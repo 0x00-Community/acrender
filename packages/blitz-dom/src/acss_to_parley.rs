@@ -479,6 +479,7 @@ pub(crate) fn style(
         letter_spacing: spacing(groups.letter_spacing(), font_size, zoom),
         text_wrap_mode: text_wrap_mode(style),
         white_space_collapse: white_space_collapse(style),
+        collapsed_space: Default::default(),
         overflow_wrap,
         word_break,
         line_break,

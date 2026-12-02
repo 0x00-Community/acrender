@@ -801,7 +801,7 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
         &self.ctx.style
     }
 
-    fn resolve_calc_value(&self, calc_ptr: *const (), parent_size: f32) -> f32 {
+    fn resolve_calc_value(&self, calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
         resolve_calc_value(calc_ptr, parent_size)
     }
 

@@ -48,8 +48,8 @@ pub(crate) fn saturating_u16(input: i64) -> u16 {
 const _CALC_HANDLE_ALIGNMENT: () = assert!(core::mem::align_of::<ComputedLp>() >= 8);
 
 #[inline]
-fn calc_handle(val: &ComputedLp) -> *const () {
-    val as *const ComputedLp as *const ()
+fn calc_handle(val: &ComputedLp) -> taffy::style::CalcHandle {
+    taffy::style::CalcHandle::from_ptr(std::ptr::from_ref(val).cast())
 }
 
 /// How lengths are used. css-viewport-1 `zoom`: computed lengths are unzoomed (what
@@ -76,7 +76,7 @@ impl<'z> Used<'z> {
     }
 
     #[inline]
-    fn calc(self, val: &ComputedLp) -> *const () {
+    fn calc(self, val: &ComputedLp) -> taffy::style::CalcHandle {
         self.calcs.handle(val, self.zoom)
     }
 }
@@ -113,7 +113,7 @@ impl CalcHandles {
         Self::default()
     }
 
-    fn handle(&self, val: &ComputedLp, zoom: f32) -> *const () {
+    fn handle(&self, val: &ComputedLp, zoom: f32) -> taffy::style::CalcHandle {
         let key = (val as *const ComputedLp as usize, zoom.to_bits());
         let mut map = self.0.borrow_mut();
         if let Some(copy) = map.get(&key) {
@@ -126,7 +126,7 @@ impl CalcHandles {
         });
         let ptr = calc_handle(&copy);
         let mut set = live();
-        set.insert(ptr as usize);
+        set.insert(ptr.ptr().addr());
         LIVE_COUNT.store(set.len(), std::sync::atomic::Ordering::Release);
         drop(set);
         map.insert(key, copy);
@@ -135,14 +135,14 @@ impl CalcHandles {
 
     /// A handle Taffy can hold to a value the caller made (a `calc()` the layout code synthesises,
     /// such as a table column's `calc(<percent> + <length>)`); it stays valid while `self` lives
-    pub fn keep(&self, val: ComputedLp) -> *const () {
+    pub fn keep(&self, val: ComputedLp) -> taffy::style::CalcHandle {
         let copy = Box::new(val);
         let ptr = calc_handle(&copy);
         let mut set = live();
-        set.insert(ptr as usize);
+        set.insert(ptr.ptr().addr());
         LIVE_COUNT.store(set.len(), std::sync::atomic::Ordering::Release);
         drop(set);
-        self.0.borrow_mut().insert((ptr as usize, u32::MAX), copy);
+        self.0.borrow_mut().insert((ptr.ptr().addr(), u32::MAX), copy);
         ptr
     }
 
@@ -151,7 +151,7 @@ impl CalcHandles {
         let map = self.0.get_mut();
         let mut live = live();
         for copy in map.values() {
-            live.remove(&(calc_handle(copy) as usize));
+            live.remove(&calc_handle(copy).ptr().addr());
         }
         LIVE_COUNT.store(live.len(), std::sync::atomic::Ordering::Release);
         drop(live);
@@ -175,10 +175,10 @@ impl Drop for CalcHandles {
 
 /// Resolve a `calc()` length-percentage created by [`length_percentage`] (a handle to an acss
 /// [`ComputedLp`] inside a live [`ComputedStyle`] or [`CalcHandles`]) against `parent_size`.
-pub fn resolve_calc_value(calc_ptr: *const (), parent_size: f32) -> f32 {
+pub fn resolve_calc_value(calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
     // SAFETY: Taffy only hands back handles made by `calc_handle`, which point to a `ComputedLp`
     // owned by a style or a `CalcHandles` that outlives the layout pass reading it
-    let calc = unsafe { &*(calc_ptr as *const ComputedLp) };
+    let calc = unsafe { &*calc_ptr.ptr().cast::<ComputedLp>() };
     calc.resolve(parent_size)
 }
 

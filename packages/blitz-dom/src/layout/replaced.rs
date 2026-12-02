@@ -52,7 +52,7 @@ enum Violation {
 pub fn compute_replaced_layout(
     inputs: LayoutInput,
     style: &impl CoreStyle,
-    resolve_calc_value: impl Fn(*const (), f32) -> f32,
+    resolve_calc_value: impl Fn(taffy::style::CalcHandle, f32) -> f32,
     context: &ReplacedContext,
 ) -> LayoutOutput {
     let LayoutInput {
@@ -95,24 +95,35 @@ pub fn compute_replaced_layout(
     let overflow_rect_for = |content_box_size: Size<f32>| {
         let start_padding = if is_rtl { padding.right } else { padding.left };
         let end_padding = if is_rtl { padding.left } else { padding.right };
-        taffy::Rect {
-            left: 0.0,
-            right: start_padding
-                + content_box_size.width
-                + if is_scroll_container {
-                    end_padding
+        let client_width = content_box_size.width + padding.left + padding.right;
+        taffy::ScrollableOverflow::new(
+            taffy::Rect {
+                left: 0.0,
+                right: if is_rtl {
+                    client_width
                 } else {
-                    0.0
+                    start_padding
+                        + content_box_size.width
+                        + if is_scroll_container {
+                            end_padding
+                        } else {
+                            0.0
+                        }
                 },
-            top: 0.0,
-            bottom: padding.top
-                + content_box_size.height
-                + if is_scroll_container {
-                    padding.bottom
-                } else {
-                    0.0
-                },
-        }
+                top: 0.0,
+                bottom: padding.top
+                    + content_box_size.height
+                    + if is_scroll_container {
+                        padding.bottom
+                    } else {
+                        0.0
+                    },
+            },
+            taffy::Point {
+                x: is_scroll_container && is_rtl,
+                y: false,
+            },
+        )
     };
 
     // Return early if both width and height are known

@@ -259,12 +259,11 @@ impl LayoutPassState<'_> {
             bottom: from_bottom(unrounded.padding.bottom),
         };
         let overflow = unrounded.scrollable_overflow_rect;
-        layout.scrollable_overflow_rect = taffy::Rect {
-            left: from_left(overflow.left),
-            right: from_left(overflow.right),
-            top: from_top(overflow.top),
-            bottom: from_top(overflow.bottom),
-        };
+        layout.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+            taffy::Rect { left: from_left(overflow.left()), right: from_left(overflow.right()),
+                top: from_top(overflow.top()), bottom: from_top(overflow.bottom()) },
+            overflow.is_reversed(),
+        );
 
         // `unrounded_layout` is left in the placer's writing mode: Taffy's cache may skip re-placing
         // this node on a later layout, and only `final_layout` is read downstream.

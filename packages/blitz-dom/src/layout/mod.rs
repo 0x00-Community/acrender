@@ -75,7 +75,7 @@ fn tag_intrinsic_sizes(
 }
 
 /// acrender: every `calc()` Taffy holds is an acss handle (acss_taffy::CalcHandles)
-pub(crate) fn resolve_calc_value(calc_ptr: *const (), parent_size: f32) -> f32 {
+pub(crate) fn resolve_calc_value(calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
     acss_taffy::resolve_calc_value(calc_ptr, parent_size)
 }
 
@@ -329,10 +329,10 @@ impl LayoutPassState<'_> {
                             // acrender: the text scrolls inside the box, so scrollHeight covers all of it
                             // (chat composers grow the box to its scrollHeight)
                             if let Some(text) = input.editor.try_layout() {
-                                output.scrollable_overflow_rect.bottom = output
-                                    .scrollable_overflow_rect
-                                    .bottom
-                                    .max(padding.top + text.height() / scale + padding.bottom);
+                                let overflow = output.scrollable_overflow_rect;
+                            let mut rect = overflow.rect();
+                            rect.bottom = rect.bottom.max(padding.top + text.height() / scale + padding.bottom);
+                            output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, overflow.is_reversed());
                             }
                         }
                     }
@@ -358,10 +358,10 @@ impl LayoutPassState<'_> {
                         let padding = style
                             .padding()
                             .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-                        output.scrollable_overflow_rect.bottom = output
-                            .scrollable_overflow_rect
-                            .bottom
-                            .max(padding.top + rows + padding.bottom);
+                        let overflow = output.scrollable_overflow_rect;
+                            let mut rect = overflow.rect();
+                            rect.bottom = rect.bottom.max(padding.top + rows + padding.bottom);
+                            output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, overflow.is_reversed());
                     }
                     return output;
                 }
@@ -586,14 +586,12 @@ impl LayoutPassState<'_> {
                     }
 
                     // HACK: Cap scrollable overflow at node size to prevent scrolling
-                    output.scrollable_overflow_rect.left = 0.0;
-                    output.scrollable_overflow_rect.top = 0.0;
-                    output.scrollable_overflow_rect.right =
-                        output.scrollable_overflow_rect.right.min(output.size.width);
-                    output.scrollable_overflow_rect.bottom = output
-                        .scrollable_overflow_rect
-                        .bottom
-                        .min(output.size.height);
+                    let overflow = output.scrollable_overflow_rect;
+                    output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+                        taffy::Rect { left: 0.0, right: overflow.right().min(output.size.width),
+                            top: 0.0, bottom: overflow.bottom().min(output.size.height) },
+                        overflow.is_reversed(),
+                    );
 
                     return output;
                 }
@@ -729,7 +727,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         *self.node_from_id_mut(node_id).unrounded_layout_mut() = *layout;
     }
 
-    fn resolve_calc_value(&self, calc_ptr: *const (), parent_size: f32) -> f32 {
+    fn resolve_calc_value(&self, calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
         resolve_calc_value(calc_ptr, parent_size)
     }
 
@@ -794,12 +792,12 @@ impl LayoutContainingBlock for LayoutPassState<'_> {
 impl taffy::CacheTree for LayoutPassState<'_> {
     #[inline]
     fn cache_get(
-        &mut self,
+        &self,
         node_id: NodeId,
         inputs: &taffy::LayoutInput,
     ) -> Option<taffy::LayoutOutput> {
-        self.node_from_id_mut(node_id)
-            .try_layout_data_mut()?
+        self.node_from_id(node_id)
+            .try_layout_data()?
             .cache
             .get(inputs)
     }

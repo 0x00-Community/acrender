@@ -110,7 +110,9 @@ impl LayoutPassState<'_> {
         child_inputs: LayoutInput,
         scale: f32,
     ) {
-        for ibox in layout.inline_boxes_mut() {
+        let box_count = layout.inline_boxes().len();
+        for index in 0..box_count {
+            layout.edit_inline_box(index, |ibox| {
             // acrender: a span's edge: as wide as that side's margin + border + padding, no height
             if let Some(edge) = crate::node::InlineEdge::of(ibox.id) {
                 let style = self.child_layout_style(&self.nodes[edge.node]);
@@ -121,7 +123,7 @@ impl LayoutPassState<'_> {
                     + side(style.border().resolve_or_zero(basis, resolve_calc_value))
                     + side(style.padding().resolve_or_zero(basis, resolve_calc_value));
                 (ibox.width, ibox.height, ibox.baseline) = (width.max(0.0) * scale, 0.0, None);
-                continue;
+                return;
             }
             let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
             let margin = style
@@ -208,6 +210,7 @@ impl LayoutPassState<'_> {
                     (margin_box_height.max(0.0) * scale).min(f32::MAX)
                 };
             }
+            });
         }
     }
 
@@ -224,7 +227,7 @@ impl LayoutPassState<'_> {
             AvailableSpace::Definite(_) => 0.0,
             AvailableSpace::MinContent => {
                 let mut width: f32 = 0.0;
-                for ibox in layout.inline_boxes_mut() {
+                for ibox in layout.floated_boxes() {
                     if crate::node::InlineEdge::of(ibox.id).is_some() {
                         continue;
                     }
@@ -261,7 +264,7 @@ impl LayoutPassState<'_> {
                 let mut left_band: f32 = 0.0;
                 let mut right_band: f32 = 0.0;
                 let mut width: f32 = 0.0;
-                for ibox in layout.inline_boxes_mut() {
+                for ibox in layout.floated_boxes() {
                     if crate::node::InlineEdge::of(ibox.id).is_some() {
                         continue;
                     }

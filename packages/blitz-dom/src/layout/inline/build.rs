@@ -1,7 +1,7 @@
 use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use parley::{
-    FontContext, InlineBox, InlineBoxKind, LayoutContext, TreeBuilder, WhiteSpaceCollapse,
+    FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, WhiteSpaceCollapse,
 };
 use acss::properties::keywords::{Float, Position as PositionProperty};
 use acss::values::text::OverflowSide;
@@ -212,13 +212,7 @@ pub(crate) fn build_inline_layout_into(
                     .map(|s| *s.groups.position())
                     .unwrap_or(PositionProperty::Static);
                 let float = style.map(|s| *s.groups.float()).unwrap_or(Float::None);
-                let box_kind = if matches!(position, PositionProperty::Absolute | PositionProperty::Fixed) {
-                    InlineBoxKind::OutOfFlow
-                } else if float != Float::None {
-                    InlineBoxKind::CustomOutOfFlow
-                } else {
-                    InlineBoxKind::InFlow
-                };
+                let is_out_of_flow = matches!(position, PositionProperty::Absolute | PositionProperty::Fixed) || float != Float::None;
 
                 match (display.outside(), display.inside()) {
                     (DisplayOutside::None, DisplayInside::None) => {
@@ -256,23 +250,24 @@ pub(crate) fn build_inline_layout_into(
                         let tag_name = &element_data.name.local;
 
                         if is_inline_box_element(tag_name) {
-                            if box_kind == InlineBoxKind::InFlow {
+                            if is_out_of_flow {
+                                builder.push_floated_box(FloatedBox { id: node_id.as_u64(), index: 0 });
+                            } else {
                                 text_transformer.word_break(builder);
+                                builder.push_inline_box(InlineBox {
+                                    id: node_id.as_u64(),
+                                    // Overridden by push_inline_box method
+                                    index: 0,
+                                    // Width and height are set during layout
+                                    width: 0.0,
+                                    height: 0.0,
+                                    baseline: None,
+                                    vertical_align: node
+                                        .style()
+                                        .map(|s| acss_to_parley::vertical_align(s))
+                                        .unwrap_or_default(),
+                                });
                             }
-                            builder.push_inline_box(InlineBox {
-                                id: node_id.as_u64(),
-                                kind: box_kind,
-                                // Overridden by push_inline_box method
-                                index: 0,
-                                // Width and height are set during layout
-                                width: 0.0,
-                                height: 0.0,
-                                baseline: None,
-                                vertical_align: node
-                                    .style()
-                                    .map(|s| acss_to_parley::vertical_align(s))
-                                    .unwrap_or_default(),
-                            });
                         } else if *tag_name == local_name!("br") {
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                             // TODO: update span id for br spans
@@ -301,7 +296,7 @@ pub(crate) fn build_inline_layout_into(
                                 .is_some_and(|s| crate::node::InlineEdge::needed(s));
                             let edge = |end: bool| InlineBox {
                                 id: crate::node::InlineEdge { node: node_id, end }.id(),
-                                kind: InlineBoxKind::InFlow,
+
                                 index: 0,
                                 // Set during layout
                                 width: 0.0,
@@ -350,23 +345,24 @@ pub(crate) fn build_inline_layout_into(
                     }
                     // Inline box
                     (_, _) => {
-                        if box_kind == InlineBoxKind::InFlow {
+                        if is_out_of_flow {
+                            builder.push_floated_box(FloatedBox { id: node_id.as_u64(), index: 0 });
+                        } else {
                             text_transformer.word_break(builder);
+                            builder.push_inline_box(InlineBox {
+                                id: node_id.as_u64(),
+                                // Overridden by push_inline_box method
+                                index: 0,
+                                // Width and height are set during layout
+                                width: 0.0,
+                                height: 0.0,
+                                baseline: None,
+                                vertical_align: node
+                                    .style()
+                                    .map(|s| acss_to_parley::vertical_align(s))
+                                    .unwrap_or_default(),
+                            });
                         }
-                        builder.push_inline_box(InlineBox {
-                            id: node_id.as_u64(),
-                            kind: box_kind,
-                            // Overridden by push_inline_box method
-                            index: 0,
-                            // Width and height are set during layout
-                            width: 0.0,
-                            height: 0.0,
-                            baseline: None,
-                            vertical_align: node
-                                .style()
-                                .map(|s| acss_to_parley::vertical_align(s))
-                                .unwrap_or_default(),
-                        });
                     }
                 };
             }
