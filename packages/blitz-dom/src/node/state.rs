@@ -1,0 +1,40 @@
+//! acrender: the dynamic state of an element that selectors match (`:hover`, `:checked`,
+//! `:disabled` …), kept by the DOM and handed to acss (`acss::State`, see acss_sync.rs).
+
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct ElementState: u64 {
+        const ACTIVE = 1 << 0;
+        const FOCUS = 1 << 1;
+        const HOVER = 1 << 2;
+        const ENABLED = 1 << 3;
+        const DISABLED = 1 << 4;
+        const CHECKED = 1 << 5;
+        const INDETERMINATE = 1 << 6;
+        const PLACEHOLDER_SHOWN = 1 << 7;
+        const URLTARGET = 1 << 8;
+        const FULLSCREEN = 1 << 9;
+        const VALID = 1 << 10;
+        const INVALID = 1 << 11;
+        const USER_VALID = 1 << 12;
+        const USER_INVALID = 1 << 13;
+        const REQUIRED = 1 << 14;
+        const OPTIONAL_ = 1 << 15;
+        const DEFINED = 1 << 16;
+        const VISITED = 1 << 17;
+        const UNVISITED = 1 << 18;
+        const VISITED_OR_UNVISITED = Self::VISITED.bits() | Self::UNVISITED.bits();
+        const DRAGOVER = 1 << 19;
+        const INRANGE = 1 << 20;
+        const OUTOFRANGE = 1 << 21;
+        const READONLY = 1 << 22;
+        const READWRITE = 1 << 23;
+        const DEFAULT = 1 << 24;
+        const FOCUS_WITHIN = 1 << 25;
+        const FOCUSRING = 1 << 26;
+        const MODAL = 1 << 27;
+        const POPOVER_OPEN = 1 << 28;
+        const OPEN = 1 << 29;
+        const AUTOFILL = 1 << 30;
+    }
+}

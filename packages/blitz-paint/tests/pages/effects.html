@@ -1,0 +1,56 @@
+<!doctype html>
+<html><head><style>
+  body { margin: 8px; font: 13px sans-serif }
+  .b { width: 100px; height: 70px; margin: 8px; display: inline-block; vertical-align: top; background: linear-gradient(135deg, #e44, #44e); padding: 4px; border: 3px solid #222 }
+  .z { zoom: 2 }
+  .half { zoom: .5 }
+  #p1 { clip-path: circle(30px) }
+  #p2 { clip-path: circle(closest-side at 20% 40%) }
+  #p3 { clip-path: circle(farthest-corner at 10px 10px) padding-box }
+  #p4 { clip-path: ellipse(40% 30% at 50% 50%) }
+  #p5 { clip-path: ellipse(closest-side farthest-side) content-box }
+  #p6 { clip-path: polygon(50% 0, 100% 100%, 0 100%) }
+  #p7 { clip-path: polygon(evenodd, 0 0, 100% 0, 10px 90%, calc(100% - 5px) 50%) }
+  #p8 { clip-path: inset(10px 20% 5px 15px) }
+  #p9 { clip-path: inset(5px round 10px) }
+  #p10 { clip-path: path('M 10 10 L 90 10 Q 50 80 10 10 Z') }
+  #p11 { clip-path: path(evenodd, 'M0 0 h80 v60 h-80 z m20 20 h40 v20 h-40 z') }
+  #p12 { clip-path: border-box }
+  #p13 { clip-path: content-box }
+  #p14 { clip-path: shape(from 10px 10px, line to 90% 10px, hline by -20px, vline to 80%, curve to 0 50% with 20% 100% / 5px 60%, smooth to 30px 5px, arc to 50% 50% of 20px cw large, close) }
+  #p15 { clip-path: xywh(5px 6px 50% 40px round 4px) }
+  #p16 { clip-path: rect(5px 80% 50px 10px) }
+  #p17 { clip-path: url(#nothing) }
+  #x1 { position: absolute; clip: rect(5px, 60px, 50px, 10px); left: 600px; top: 10px }
+  #x2 { position: absolute; clip: rect(auto, auto, 20px, auto); left: 720px; top: 10px }
+  #x3 { position: relative; clip: rect(0, 0, 0, 0) }
+  #f1 { filter: blur(3px) }
+  #f2 { filter: brightness(1.5) contrast(.7) grayscale(.5) hue-rotate(90deg) invert(.2) opacity(.8) saturate(2) sepia(.3) }
+  #f3 { filter: drop-shadow(4px 5px 3px rgba(0,0,0,.6)) }
+  #f4 { filter: drop-shadow(2px 2px red) drop-shadow(-2px -2px currentcolor); color: green }
+  #f5 { backdrop-filter: blur(5px) saturate(1.2); background: rgba(255,255,255,.3) }
+  #f6 { filter: url(#x) blur(1px) }
+  #e1 { opacity: .4 }
+  #e2 { opacity: 0 }
+  #e3 { visibility: hidden }
+  #e4 { overflow: hidden; border-radius: 20px }
+  #e5 { contain: paint }
+  #e6 { transform: rotate(10deg) scale(.9) }
+  #e7 { overflow: clip; }
+  #e8 { overflow-x: auto }
+  .inner { width: 160px; height: 30px; background: rgba(0,200,0,.6); margin-left: -20px }
+  #i1 { width: 80px; height: 50px; object-fit: cover }
+</style></head>
+<body>
+<div class="b" id="p1"></div><div class="b" id="p2"></div><div class="b" id="p3"></div><div class="b" id="p4"></div><div class="b" id="p5"></div><div class="b" id="p6"></div><div class="b" id="p7"></div><div class="b" id="p8"></div><div class="b" id="p9"></div><div class="b" id="p10"></div><div class="b" id="p11"></div><div class="b" id="p12"></div><div class="b" id="p13"></div><div class="b" id="p14"></div><div class="b" id="p15"></div><div class="b" id="p16"></div><div class="b" id="p17"></div>
+<div class="b" id="x1"></div><div class="b" id="x2"></div><div class="b" id="x3"></div>
+<div class="b" id="f1"></div><div class="b" id="f2"></div><div class="b" id="f3"></div><div class="b" id="f4"></div><div class="b" id="f5"></div><div class="b" id="f6"></div>
+<div class="b" id="e1"></div><div class="b" id="e2"></div><div class="b" id="e3"></div><div class="b" id="e4"><div class="inner"></div></div><div class="b" id="e5"><div class="inner"></div></div><div class="b" id="e6"></div><div class="b" id="e7"><div class="inner"></div></div><div class="b" id="e8"><div class="inner"></div></div>
+<section class="z">
+<div class="b" id="p3"></div><div class="b" id="p4"></div><div class="b" id="p7"></div><div class="b" id="p8"></div><div class="b" id="p9"></div><div class="b" id="p10"></div><div class="b" id="p14"></div><div class="b" id="p15"></div>
+<div class="b" id="f1"></div><div class="b" id="f3"></div><div class="b" id="f4"></div><div class="b" id="f5"></div>
+<div style="position: relative; height: 80px"><div class="b" id="x1" style="left: 10px; top: 0"></div></div>
+<div class="half"><div class="b" id="h3" style="box-shadow: 4px 4px 4px red; border-radius: 10px"></div></div>
+<div class="b" id="mutate" style="clip-path: circle(20px)"></div>
+</section>
+</body></html>

@@ -1,0 +1,120 @@
+//! The system fonts text is laid out with, away from any document: the font context documents
+//! and other text (window titles, menus, an input method's panels) start from, made once per
+//! process, the script fallbacks fontique only caches under a script's default key, the system's
+//! cascade list a character no other font has falls back through, and font bytes decoding.
+//! blitz-dom re-exports these.
+
+use std::borrow::Cow;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use parley::FontContext;
+use parley::fontique::{Blob, Collection, CollectionOptions, GenericFamily, Script, SourceCache};
+
+mod fallbacks;
+
+use fallbacks::seed_script;
+pub use fallbacks::{TextScripts, seed_fallbacks, seed_language, seed_text_fallbacks};
+
+/// The font list markers are drawn with, registered in every context
+pub const BULLET_FONT: &[u8] = include_bytes!("../assets/Mozilla_Bullet.ttf");
+
+/// The font context every document clones: the system fonts are scanned once (a `Collection` with
+/// system fonts scans them when it is made, ~25 ms and a few MB on macOS; its clones share the scan
+/// and the font data loaded through the shared `SourceCache`), the list bullet font is registered,
+/// and Latin's default fallback is resolved.
+static TEMPLATE: LazyLock<Mutex<FontContext>> = LazyLock::new(|| {
+    let mut font_ctx = FontContext {
+        source_cache: SourceCache::new_shared(),
+        collection: Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: cfg!(all(feature = "system-fonts", not(target_arch = "wasm32"))),
+        }),
+    };
+    font_ctx
+        .collection
+        .register_fonts(Blob::new(Arc::new(crate::BULLET_FONT) as _), None);
+    seed_script(&mut font_ctx.collection, Script::from_bytes(*b"Latn"));
+    prefer_browser_generics(&mut font_ctx.collection);
+    Mutex::new(font_ctx)
+});
+
+/// The families a browser on this system draws a generic family with, where fontique's own
+/// defaults differ: on macOS Chrome draws `monospace` with Menlo, fontique with Courier.
+/// The browser's family goes first, fontique's stay behind it as fallbacks.
+const BROWSER_GENERICS: &[(GenericFamily, &str)] = if cfg!(target_os = "macos") {
+    &[(GenericFamily::Monospace, "Menlo")]
+} else {
+    &[]
+};
+
+fn prefer_browser_generics(collection: &mut Collection) {
+    for &(generic, name) in BROWSER_GENERICS {
+        let Some(preferred) = collection.family_id(name) else {
+            continue;
+        };
+        let rest: Vec<_> = collection
+            .generic_families(generic)
+            .filter(|&id| id != preferred)
+            .collect();
+        collection.set_generic_families(generic, std::iter::once(preferred).chain(rest));
+    }
+}
+
+/// A font context with the system fonts, cheap to make: a clone of one made once per process.
+/// Fonts registered on it (`@font-face`) stay in it.
+pub fn system_font_ctx() -> FontContext {
+    match TEMPLATE.lock() {
+        Ok(template) => template.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+/// Decode raw font bytes, decompressing WOFF/WOFF2 if the `woff` feature is enabled.
+/// Returns the original slice unchanged for TTF/OTF input, and also on decompression
+/// failure. With the `woff` feature disabled, all input passes through unchanged.
+pub fn decode_font_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if bytes.len() < 4 {
+        return Cow::Borrowed(bytes);
+    }
+    match &bytes[0..4] {
+        #[cfg(feature = "woff")]
+        b"wOFF" => wuff::decompress_woff1(bytes)
+            .map(Cow::Owned)
+            .unwrap_or_else(|_| {
+                #[cfg(feature = "tracing")]
+                tracing::warn!("Failed to decompress woff1 font");
+                Cow::Borrowed(bytes)
+            }),
+        #[cfg(feature = "woff")]
+        b"wOF2" => wuff::decompress_woff2(bytes)
+            .map(Cow::Owned)
+            .unwrap_or_else(|_| {
+                #[cfg(feature = "tracing")]
+                tracing::warn!("Failed to decompress woff2 font");
+                Cow::Borrowed(bytes)
+            }),
+        _ => Cow::Borrowed(bytes),
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monospace_is_menlo_on_macos_as_in_chrome() {
+        let mut ctx = system_font_ctx();
+        let first = ctx
+            .collection
+            .generic_families(GenericFamily::Monospace)
+            .next();
+        let name = first.and_then(|id| ctx.collection.family_name(id).map(str::to_owned));
+        assert_eq!(name.as_deref(), Some("Menlo"));
+        assert!(
+            ctx.collection
+                .generic_families(GenericFamily::Monospace)
+                .count()
+                > 1
+        );
+    }
+}

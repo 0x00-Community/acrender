@@ -1,0 +1,40 @@
+[package]
+name = "blitz-fonts"
+description = "System font context and fallbacks for Blitz, usable without a document"
+version.workspace = true
+license = "(MIT OR Apache-2.0) AND OFL-1.1"
+homepage.workspace = true
+repository.workspace = true
+categories.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["system-fonts", "woff"]
+tracing = ["dep:tracing"]
+system-fonts = [
+    "parley/system",
+    "dep:objc2-core-foundation",
+    "dep:objc2-core-text",
+]
+woff = ["dep:wuff"]
+
+[dependencies]
+parley = { workspace = true }
+icu_properties = { workspace = true }
+smallvec = { workspace = true }
+wuff = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+# HACK: as in blitz-dom, objc2's encoding assertions panic in debug builds without this
+[target.'cfg(any(target_vendor = "apple"))'.dependencies]
+objc2 = { version = "=0.6.5", features = ["disable-encoding-assertions"] }
+# the system's cascade list a missing character falls back through (fallbacks.rs)
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "CFArray",
+    "CFString",
+], optional = true }
+objc2-core-text = { version = "0.3.2", default-features = false, features = [
+    "CTFont",
+    "CTFontDescriptor",
+], optional = true }

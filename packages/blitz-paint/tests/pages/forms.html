@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><style>
+  body { margin: 8px; font: 14px sans-serif; color: #135 }
+  .z { zoom: 2 }
+  table { border-collapse: collapse; margin: 6px }
+  td, th { border: 2px solid #c33; padding: 4px }
+  table.sep { border-collapse: separate; border-spacing: 4px 6px; border: 3px outset gray }
+  table.sep td { border: 1px solid blue; background: #eef }
+  tr.odd { background: #ffe } col.c2 { background: rgba(0,255,0,.2) } thead { background: #ddd }
+  table.hid { border-collapse: collapse; border: 3px hidden } table.hid td { border: 1px dotted green }
+  input, select, textarea { margin: 4px }
+  #t2::placeholder { color: rgb(200 0 0); opacity: .5 }
+  #accent { color: darkred }
+  fieldset { border: 2px groove #999; margin: 6px } legend { padding: 0 4px }
+  svg { border: 1px solid }
+</style></head>
+<body>
+<table><colgroup><col><col class="c2"></colgroup><thead><tr><th>a</th><th>b</th></tr></thead><tr class="odd"><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>
+<table class="sep"><tr><td>x</td><td>y</td></tr><tr class="odd"><td>z</td><td>w</td></tr></table>
+<table class="hid"><tr><td>h</td><td>i</td></tr></table>
+<input type="checkbox" checked> <input type="checkbox"> <input type="radio" checked> <input type="radio" disabled>
+<input type="range" value="30"> <span id="accent"><input type="checkbox" checked><input type="range" value="70"></span>
+<input type="text" value="typed text"> <input id="t2" type="text" placeholder="placeholder text"> <input type="text" placeholder="default placeholder">
+<select><option>one</option><option selected>two</option></select> <select multiple size="3"><option>a</option><option selected>b</option><option disabled>c</option></select>
+<textarea>multi
+line</textarea> <button>Button</button> <input type="submit" value="Submit"> <input type="hidden" value="x">
+<fieldset><legend>Legend</legend>fieldset content</fieldset>
+<svg width="60" height="40"><rect x="5" y="5" width="30" height="20" fill="orange"/><circle cx="45" cy="20" r="10" fill="none" stroke="blue"/></svg>
+<svg viewBox="0 0 10 10" width="40" height="20" style="object-position: right"><rect width="10" height="10" fill="green"/></svg>
+<section class="z">
+<table><tr><td>zoom</td><td>table</td></tr></table>
+<input type="checkbox" checked> <input type="range" value="50"> <input type="text" placeholder="zoomed" id="mutate">
+<fieldset><legend>Zoomed</legend>content</fieldset>
+</section>
+</body></html>

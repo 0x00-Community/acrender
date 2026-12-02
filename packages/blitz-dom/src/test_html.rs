@@ -1,0 +1,137 @@
+//! acrender: loads HTML text into a [`BaseDocument`] for tests (html5ever straight into the
+//! mutator; blitz-dom has no parser of its own). [`load_page`] also inlines the page's local
+//! `<link rel=stylesheet>` sheets, as the frozen judge pages (acss `scripts/judge/freeze.ts`)
+//! link theirs from `/assets/`.
+
+use std::borrow::Cow;
+use std::cell::{Ref, RefCell};
+
+use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
+use html5ever::tendril::{StrTendril, TendrilSink};
+
+use crate::node::Attribute;
+use crate::{BaseDocument, DocumentConfig, DocumentMutator, NodeId, QualName};
+
+struct Sink<'a, 'd> {
+    m: RefCell<&'a mut DocumentMutator<'d>>,
+    document: NodeId,
+}
+
+fn attrs(attrs: Vec<html5ever::Attribute>) -> Vec<Attribute> {
+    attrs
+        .into_iter()
+        .map(|a| Attribute {
+            name: a.name,
+            value: a.value.to_string(),
+        })
+        .collect()
+}
+
+impl<'a, 'd> TreeSink for Sink<'a, 'd> {
+    type Output = ();
+    type Handle = NodeId;
+    type ElemName<'e>
+        = Ref<'e, QualName>
+    where
+        Self: 'e;
+
+    fn finish(self) {}
+    fn parse_error(&self, _msg: Cow<'static, str>) {}
+    fn get_document(&self) -> NodeId {
+        self.document
+    }
+    fn elem_name<'e>(&'e self, target: &'e NodeId) -> Ref<'e, QualName> {
+        Ref::map(self.m.borrow(), |m| m.element_name(*target).unwrap())
+    }
+    fn create_element(
+        &self,
+        name: QualName,
+        a: Vec<html5ever::Attribute>,
+        _flags: ElementFlags,
+    ) -> NodeId {
+        self.m.borrow_mut().create_element(name, attrs(a))
+    }
+    fn create_comment(&self, text: StrTendril) -> NodeId {
+        self.m.borrow_mut().create_comment_node(&text)
+    }
+    fn create_pi(&self, _target: StrTendril, data: StrTendril) -> NodeId {
+        self.m.borrow_mut().create_comment_node(&data)
+    }
+    fn append(&self, parent: &NodeId, child: NodeOrText<NodeId>) {
+        let mut m = self.m.borrow_mut();
+        match child {
+            NodeOrText::AppendNode(id) => m.append_children(*parent, &[id]),
+            NodeOrText::AppendText(text) => {
+                let merged = m.last_child_id(*parent).is_some_and(|last| {
+                    m.doc.get_node(last).is_some_and(|n| n.is_text_node())
+                        && m.append_text_to_node(last, &text).is_ok()
+                });
+                if !merged {
+                    let id = m.create_text_node(&text);
+                    m.append_children(*parent, &[id]);
+                }
+            }
+        }
+    }
+    fn append_before_sibling(&self, sibling: &NodeId, child: NodeOrText<NodeId>) {
+        let mut m = self.m.borrow_mut();
+        match child {
+            NodeOrText::AppendNode(id) => m.insert_nodes_before(*sibling, &[id]),
+            NodeOrText::AppendText(text) => {
+                let id = m.create_text_node(&text);
+                m.insert_nodes_before(*sibling, &[id]);
+            }
+        }
+    }
+    fn append_based_on_parent_node(
+        &self,
+        element: &NodeId,
+        prev_element: &NodeId,
+        child: NodeOrText<NodeId>,
+    ) {
+        let has_parent = self.m.borrow().node_has_parent(*element);
+        if has_parent {
+            self.append_before_sibling(element, child)
+        } else {
+            self.append(prev_element, child)
+        }
+    }
+    fn append_doctype_to_document(
+        &self,
+        _name: StrTendril,
+        _public_id: StrTendril,
+        _system_id: StrTendril,
+    ) {
+    }
+    fn get_template_contents(&self, target: &NodeId) -> NodeId {
+        self.m.borrow_mut().template_contents(*target)
+    }
+    fn same_node(&self, x: &NodeId, y: &NodeId) -> bool {
+        x == y
+    }
+    fn set_quirks_mode(&self, _mode: QuirksMode) {}
+    fn add_attrs_if_missing(&self, target: &NodeId, a: Vec<html5ever::Attribute>) {
+        self.m.borrow_mut().add_attrs_if_missing(*target, attrs(a));
+    }
+    fn remove_from_parent(&self, target: &NodeId) {
+        self.m.borrow_mut().remove_node(*target);
+    }
+    fn reparent_children(&self, node: &NodeId, new_parent: &NodeId) {
+        self.m.borrow_mut().reparent_children(*node, *new_parent);
+    }
+}
+
+/// Parse `text` as an HTML document
+pub(crate) fn load(text: &str, config: DocumentConfig) -> BaseDocument {
+    let mut doc = BaseDocument::new(config);
+    let document = doc.root_node().id;
+    {
+        let mut m = doc.mutate();
+        let sink = Sink {
+            m: RefCell::new(&mut m),
+            document,
+        };
+        html5ever::parse_document(sink, Default::default()).one(text);
+    }
+    doc
+}

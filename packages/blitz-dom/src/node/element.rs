@@ -1,0 +1,946 @@
+use blitz_traits::node_id::NodeId;
+use kurbo::{Affine, Rect as KurboRect};
+use linebender_resource_handle::Blob;
+use markup5ever::{LocalName, QualName, local_name, ns};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use super::ElementState;
+use taffy::{Cache, prelude::Layout};
+use thin_vec::ThinVec;
+use url::Url;
+
+#[cfg(feature = "svg")]
+use super::svg::SvgImageData;
+use super::{Attribute, Attributes};
+use crate::Document;
+use crate::layout::table::TableContext;
+use crate::node::{SelectData, TextBrush, TextInputData, TextLayout};
+
+macro_rules! local_names {
+    ($($name:tt),+) => {
+        [$(local_name!($name),)+]
+    };
+}
+
+pub struct ElementData {
+    /// The elements tag name, namespace and prefix
+    pub name: QualName,
+
+    /// The element's attributes
+    pub attrs: Attributes,
+
+    /// Whether the element is focussable
+    pub is_focussable: bool,
+
+    /// Heterogeneous data that depends on the element's type.
+    /// For example:
+    ///   - The image data for \<img\> elements.
+    ///   - The parley Layout for inline roots.
+    ///   - The text editor for input/textarea elements
+    pub special_data: SpecialElementData,
+
+    pub background_images: ThinVec<Option<ImageResourceData>>,
+
+    pub mask_images: ThinVec<Option<ImageResourceData>>,
+
+    /// Parley text layout (elements with inline inner display mode only)
+    pub inline_layout_data: Option<Box<TextLayout>>,
+
+    /// Data associated with display: list-item. Note that this display mode
+    /// does not exclude inline_layout_data
+    pub list_item_data: Option<Box<ListItemLayout>>,
+
+    /// The element's template contents (\<template\> elements only)
+    pub template_contents: Option<NodeId>,
+
+    /// acrender: the `src` an \<img\> last started loading (whatever the outcome), so
+    /// inserting it into the document does not load the same source again
+    pub image_tried: Option<String>,
+
+    /// acrender: how many load attempts of this \<img\> have ended (loaded, failed or taken
+    /// from the cache), so each one can fire its own load / error event
+    pub image_loads: u32,
+    // /// Whether the node is a [HTML integration point] (https://html.spec.whatwg.org/multipage/#html-integration-point)
+    // pub mathml_annotation_xml_integration_point: bool,
+
+    // ---------------------------------------------------------------------
+    // Fields moved from `Node`. These live on the element data so that the
+    // `Node` struct itself only carries tree-structure information.
+    // ---------------------------------------------------------------------
+    /// acrender: the computed style acss gave this box (the element's own, its `::before` /
+    /// `::after`'s, or the inherit-only style of an anonymous block); `None` while unstyled
+    /// (not yet restyled, or in a `display: none` subtree). See [`Node::style`](super::Node::style).
+    pub style: Option<std::sync::Arc<acss::ComputedStyle>>,
+    /// acrender: what acss's restyle or a DOM change requires of this box (see layout/damage.rs)
+    pub damage: crate::layout::damage::RestyleDamage,
+    /// acrender: bumped whenever paint-relevant element data (special data, loaded images) is
+    /// replaced, so cached paint fragments can tell (see blitz-paint `PaintCache`)
+    pub paint_epoch: u64,
+    /// The element's state (hover, focus, checked…), the facts acss matches state pseudo-classes
+    /// against
+    pub element_state: ElementState,
+    /// Whether this node or any of its descendants may carry `RestyleDamage`.
+    /// Used by the damage propagation pass to skip unchanged subtrees.
+    pub damaged_descendants: AtomicBool,
+
+    // Pseudo element nodes
+    pub before: Option<NodeId>,
+    pub after: Option<NodeId>,
+
+    /// Detailed layout information from the most recent layout (currently
+    /// grid track sizing information for grid containers only). Used by
+    /// devtools grid inspection and out-of-flow grid-area positioning.
+    pub detailed_layout_info: taffy::DetailedLayoutInfo<String>,
+
+    // Taffy layout data:
+    pub display_constructed_as: crate::layout::display::Display,
+    /// Layout output state (`None` until layout first writes to this node).
+    pub layout_data: Option<Box<LayoutData>>,
+    pub transform: Option<Box<Affine>>,
+}
+
+/// Taffy layout output state (cache, layouts, scroll offset and overflow).
+///
+/// Lazily boxed on [`ElementData`] / [`DocumentData`]: inline-level elements
+/// are positioned by the inline (parley) layout rather than by taffy, so most
+/// nodes on text-heavy pages never allocate one.
+#[derive(Debug, Clone)]
+pub struct LayoutData {
+    pub cache: Cache,
+    pub unrounded_layout: Layout,
+    pub final_layout: Layout,
+    pub scroll_offset: crate::Point<f64>,
+    pub scrollable_overflow: KurboRect,
+    /// The writing mode this node's layout algorithm ran in (the root takes it from `<body>`),
+    /// recorded by the layout pass for CSSOM geometry lookups.
+    #[cfg(feature = "writing-mode")]
+    pub writing_mode: acss_taffy::Frame,
+}
+
+impl LayoutData {
+    pub const fn new() -> Self {
+        Self {
+            cache: Cache::new(),
+            unrounded_layout: Layout::new(),
+            final_layout: Layout::new(),
+            scroll_offset: crate::Point::ZERO,
+            scrollable_overflow: KurboRect::ZERO,
+            #[cfg(feature = "writing-mode")]
+            writing_mode: acss_taffy::Frame(acss::properties::WritingAxes {
+                vertical: false,
+                vertical_lr: false,
+                sideways_lr: false,
+                rtl: false,
+            }),
+        }
+    }
+}
+
+impl Default for LayoutData {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Shared read-only default returned by accessors for nodes whose
+/// [`LayoutData`] has never been allocated.
+pub(crate) static DEFAULT_LAYOUT_DATA: LayoutData = LayoutData::new();
+
+impl ElementData {
+    /// This element's layout output state, or a shared default if layout has
+    /// never written to this element.
+    #[inline]
+    pub fn layout_data(&self) -> &LayoutData {
+        self.layout_data.as_deref().unwrap_or(&DEFAULT_LAYOUT_DATA)
+    }
+
+    /// Mutable access to this element's layout output state, allocating it if
+    /// it does not yet exist.
+    #[inline]
+    pub fn layout_data_mut(&mut self) -> &mut LayoutData {
+        self.layout_data.get_or_insert_default()
+    }
+}
+
+impl DocumentData {
+    /// The document node's layout output state, or a shared default if layout
+    /// has never written to it.
+    #[inline]
+    pub fn layout_data(&self) -> &LayoutData {
+        self.layout_data.as_deref().unwrap_or(&DEFAULT_LAYOUT_DATA)
+    }
+
+    /// Mutable access to the document node's layout output state, allocating
+    /// it if it does not yet exist.
+    #[inline]
+    pub fn layout_data_mut(&mut self) -> &mut LayoutData {
+        self.layout_data.get_or_insert_default()
+    }
+}
+
+/// Data specific to the [`Document`](super::super::Document) root node.
+///
+/// The document node participates in layout and styling like an element, so it
+/// carries the same style/layout fields that were previously stored directly on
+/// [`Node`](super::Node).
+pub struct DocumentData {
+    /// acrender: damage on the document node (see layout/damage.rs)
+    pub damage: crate::layout::damage::RestyleDamage,
+    pub damaged_descendants: AtomicBool,
+    pub display_constructed_as: crate::layout::display::Display,
+    /// Layout output state (`None` until layout first writes to this node).
+    pub layout_data: Option<Box<LayoutData>>,
+    pub transform: Option<Box<Affine>>,
+}
+
+impl std::fmt::Debug for DocumentData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentData")
+            .field("damaged_descendants", &self.damaged_descendants)
+            .field("display_constructed_as", &self.display_constructed_as)
+            .field("layout_data", &self.layout_data)
+            .field("transform", &self.transform)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DocumentData {
+    pub fn new() -> Self {
+        Self {
+            damage: crate::layout::damage::ALL_DAMAGE,
+            damaged_descendants: AtomicBool::new(true),
+            display_constructed_as: crate::layout::display::Display::BLOCK,
+            layout_data: None,
+            transform: None,
+        }
+    }
+}
+
+impl Default for DocumentData {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clone for DocumentData {
+    fn clone(&self) -> Self {
+        // Runtime style/layout state is reset (the document node is not
+        // meaningfully cloneable), matching `ElementData`'s clone semantics.
+        Self::new()
+    }
+}
+
+impl ElementData {
+    /// acrender: the language this element declares itself: the xml:lang attribute, else lang in
+    /// no namespace on HTML and SVG elements (HTML "the language of a node")
+    pub fn own_lang(&self) -> Option<&str> {
+        let accepts_lang = self.name.ns == ns!(html) || self.name.ns == ns!(svg);
+        let mut lang = None;
+        for attr in self.attrs() {
+            if attr.name.local == local_name!("lang") {
+                if attr.name.ns == ns!(xml) {
+                    return Some(attr.value.as_str());
+                } else if attr.name.ns == ns!() && accepts_lang {
+                    lang = lang.or(Some(attr.value.as_str()));
+                }
+            }
+        }
+        lang
+    }
+}
+
+impl std::fmt::Debug for ElementData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ElementData")
+            .field("name", &self.name)
+            .field("attrs", &self.attrs)
+            .field("is_focussable", &self.is_focussable)
+            .field("special_data", &self.special_data)
+            .field("background_images", &self.background_images)
+            .field("mask_images", &self.mask_images)
+            .field("inline_layout_data", &self.inline_layout_data)
+            .field("list_item_data", &self.list_item_data)
+            .field("template_contents", &self.template_contents)
+            .field("element_state", &self.element_state)
+            .field("display_constructed_as", &self.display_constructed_as)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for ElementData {
+    /// Clones the *content* of the element (name, attributes, style attribute,
+    /// special data, etc.). Runtime style/layout state (computed style, taffy
+    /// layout, caches, pseudo-element ids, ...) is reset to its default so that
+    /// the clone behaves like a freshly-created element that has not yet been
+    /// styled or laid out.
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            attrs: self.attrs.clone(),
+            is_focussable: self.is_focussable,
+            special_data: self.special_data.clone(),
+            background_images: self.background_images.clone(),
+            mask_images: self.mask_images.clone(),
+            inline_layout_data: self.inline_layout_data.clone(),
+            list_item_data: self.list_item_data.clone(),
+            template_contents: self.template_contents,
+            image_tried: None,
+            image_loads: 0,
+
+            // Runtime state: reset to defaults.
+            style: None,
+            damage: crate::layout::damage::ALL_DAMAGE,
+            paint_epoch: self.paint_epoch,
+            element_state: self.element_state,
+            damaged_descendants: AtomicBool::new(true),
+            before: None,
+            after: None,
+            detailed_layout_info: taffy::DetailedLayoutInfo::None,
+            display_constructed_as: crate::layout::display::Display::BLOCK,
+            layout_data: None,
+            transform: None,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Default)]
+#[non_exhaustive]
+pub enum SpecialElementType {
+    Stylesheet,
+    Image,
+    Canvas,
+    TableRoot,
+    TextInput,
+    CheckboxInput,
+    #[cfg(feature = "file-input")]
+    FileInput,
+    #[default]
+    None,
+}
+
+/// Heterogeneous data that depends on the element's type.
+#[derive(Default)]
+pub enum SpecialElementData {
+    /// A sub-document such an \<iframe\> or \<web-view\> element
+    SubDocument(Box<dyn Document>),
+    /// A `<style>` / `<link>` that has a sheet (the sheet itself is acss's, see
+    /// `BaseDocument::node_sheet`)
+    Stylesheet,
+    /// An \<img\> element's image data
+    Image(Box<ImageData>),
+    /// Pre-computed table layout data
+    TableRoot(Arc<TableContext>),
+    /// Parley text editor (text inputs)
+    TextInput(TextInputData),
+    /// Checkbox checked state
+    CheckboxInput(bool),
+    /// acrender: an \<input type=range\>'s value as a fraction of its range (0..=1)
+    RangeInput(f64),
+    ColorInput([u8; 3]),
+    /// acrender: a \<select\>'s rows (see `node::select`)
+    Select(Box<SelectData>),
+    /// Selected files
+    #[cfg(feature = "file-input")]
+    FileInput(FileData),
+    /// No data (for nodes that don't need any node-specific data)
+    #[default]
+    None,
+}
+
+impl Clone for SpecialElementData {
+    fn clone(&self) -> Self {
+        match self {
+            Self::SubDocument(_) => Self::None, // TODO
+            Self::Stylesheet => Self::Stylesheet,
+            Self::Image(data) => Self::Image(data.clone()),
+            Self::TableRoot(data) => Self::TableRoot(data.clone()),
+            Self::TextInput(data) => Self::TextInput(data.clone()),
+            Self::CheckboxInput(data) => Self::CheckboxInput(*data),
+            Self::RangeInput(data) => Self::RangeInput(*data),
+            Self::ColorInput(data) => Self::ColorInput(*data),
+            Self::Select(data) => Self::Select(data.clone()),
+            #[cfg(feature = "file-input")]
+            Self::FileInput(data) => Self::FileInput(data.clone()),
+            Self::None => Self::None,
+        }
+    }
+}
+
+impl SpecialElementData {
+    pub fn take(&mut self) -> Self {
+        std::mem::take(self)
+    }
+}
+
+impl ElementData {
+    /// acrender: paint-relevant data changed (see `paint_epoch`)
+    pub fn repaint(&mut self) {
+        self.paint_epoch += 1;
+    }
+
+    pub fn new(name: QualName, attrs: Vec<Attribute>) -> Self {
+        let mut data = ElementData {
+            name,
+            attrs: Attributes::new(attrs),
+            is_focussable: false,
+            inline_layout_data: None,
+            list_item_data: None,
+            special_data: SpecialElementData::None,
+            template_contents: None,
+            image_tried: None,
+            image_loads: 0,
+            background_images: ThinVec::new(),
+            mask_images: ThinVec::new(),
+
+            style: None,
+            damage: crate::layout::damage::ALL_DAMAGE,
+            paint_epoch: 0,
+            element_state: ElementState::empty(),
+            damaged_descendants: AtomicBool::new(true),
+            before: None,
+            after: None,
+            detailed_layout_info: taffy::DetailedLayoutInfo::None,
+            display_constructed_as: crate::layout::display::Display::BLOCK,
+            layout_data: None,
+            transform: None,
+        };
+        data.flush_is_focussable();
+        data.flush_link_state();
+
+        // Mirror the `checked` attribute into the element state so that `:checked`
+        // selectors can be matched (and invalidated) from `ElementState`.
+        if data.name.local == local_name!("input")
+            && matches!(
+                data.attr(local_name!("type")),
+                Some("checkbox") | Some("radio")
+            )
+            && data.has_attr(local_name!("checked"))
+        {
+            data.element_state.insert(ElementState::CHECKED);
+        }
+
+        // The element state needs to be modified if the element can be disabled.
+        if data.can_be_disabled() {
+            data.element_state
+                .insert(match data.has_attr(local_name!("disabled")) {
+                    true => ElementState::DISABLED,
+                    false => ElementState::ENABLED,
+                });
+        }
+
+        data
+    }
+
+    pub fn attrs(&self) -> &[Attribute] {
+        &self.attrs
+    }
+
+    pub fn attr(&self, name: impl PartialEq<LocalName>) -> Option<&str> {
+        let attr = self.attrs.iter().find(|attr| name == attr.name.local)?;
+        Some(&attr.value)
+    }
+
+    pub fn attr_parsed<T: FromStr>(&self, name: impl PartialEq<LocalName>) -> Option<T> {
+        let attr = self.attrs.iter().find(|attr| name == attr.name.local)?;
+        attr.value.parse::<T>().ok()
+    }
+
+    /// Detects the presence of the attribute, treating *any* value as truthy.
+    pub fn has_attr(&self, name: impl PartialEq<LocalName>) -> bool {
+        self.attrs.iter().any(|attr| name == attr.name.local)
+    }
+
+    pub fn can_be_disabled(&self) -> bool {
+        local_names!("button", "input", "select", "textarea").contains(&self.name.local)
+    }
+
+    /// Whether this element is a link (an `<a>` or `<area>` element with an `href` attribute)
+    pub fn is_link(&self) -> bool {
+        (self.name.local == local_name!("a") || self.name.local == local_name!("area"))
+            && self.has_attr(local_name!("href"))
+    }
+
+    /// Sync the visitedness bits of `element_state` with the element's link-ness.
+    /// Blitz does not track browsing history, so all links are unvisited.
+    ///
+    /// acss matches `:link` / `:any-link` / `:visited` from these state bits, so they must be
+    /// kept accurate. Must be called whenever the `href` attribute is added or removed.
+    pub fn flush_link_state(&mut self) {
+        self.element_state
+            .remove(ElementState::VISITED_OR_UNVISITED);
+        if self.is_link() {
+            self.element_state.insert(ElementState::UNVISITED);
+        }
+    }
+
+    pub fn image_data(&self) -> Option<&ImageData> {
+        match &self.special_data {
+            SpecialElementData::Image(data) => Some(&**data),
+            _ => None,
+        }
+    }
+
+    pub fn image_data_mut(&mut self) -> Option<&mut ImageData> {
+        match self.special_data {
+            SpecialElementData::Image(ref mut data) => Some(&mut **data),
+            _ => None,
+        }
+    }
+
+    pub fn raster_image_data(&self) -> Option<&RasterImageData> {
+        match self.image_data()? {
+            ImageData::Raster(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn raster_image_data_mut(&mut self) -> Option<&mut RasterImageData> {
+        match self.image_data_mut()? {
+            ImageData::Raster(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn sub_doc_data(&self) -> Option<&dyn Document> {
+        match &self.special_data {
+            SpecialElementData::SubDocument(data) => Some(data.as_ref()),
+            _ => None,
+        }
+    }
+
+    pub fn sub_doc_data_mut(&mut self) -> Option<&mut dyn Document> {
+        match &mut self.special_data {
+            SpecialElementData::SubDocument(data) => Some(data.as_mut()),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "svg")]
+    pub fn svg_data(&self) -> Option<&usvg::Tree> {
+        match self.image_data()? {
+            ImageData::Svg(data) => Some(&data.tree),
+            _ => None,
+        }
+    }
+
+    /// acrender: the drawing commands of a simple inline SVG (painted instead of `svg_data`'s tree)
+    #[cfg(feature = "svg")]
+    pub fn svg_simple(&self) -> Option<&super::simple_svg::SimpleSvg> {
+        match self.image_data()? {
+            ImageData::Svg(data) => data.simple.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn text_input_data(&self) -> Option<&TextInputData> {
+        match &self.special_data {
+            SpecialElementData::TextInput(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn text_input_data_mut(&mut self) -> Option<&mut TextInputData> {
+        match &mut self.special_data {
+            SpecialElementData::TextInput(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn checkbox_input_checked(&self) -> Option<bool> {
+        match self.special_data {
+            SpecialElementData::CheckboxInput(checked) => Some(checked),
+            _ => None,
+        }
+    }
+
+    pub fn range_input_fraction(&self) -> Option<f64> {
+        match self.special_data {
+            SpecialElementData::RangeInput(fraction) => Some(fraction),
+            _ => None,
+        }
+    }
+
+    pub fn color_input_value(&self) -> Option<[u8; 3]> {
+        match self.special_data {
+            SpecialElementData::ColorInput(rgb) => Some(rgb),
+            _ => None,
+        }
+    }
+
+    pub fn checkbox_input_checked_mut(&mut self) -> Option<&mut bool> {
+        match self.special_data {
+            SpecialElementData::CheckboxInput(ref mut checked) => Some(checked),
+            _ => None,
+        }
+    }
+
+    /// Set the checked state of a checkbox/radio input, keeping the
+    /// `ElementState::CHECKED` bit (used for `:checked` selector matching and
+    /// invalidation) in sync with the special data.
+    /// acrender: a \<select\>'s rows
+    pub fn select_data(&self) -> Option<&SelectData> {
+        match &self.special_data {
+            SpecialElementData::Select(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn set_checkbox_input_checked(&mut self, checked: bool) {
+        if let Some(is_checked) = self.checkbox_input_checked_mut() {
+            *is_checked = checked;
+        }
+        self.element_state.set(ElementState::CHECKED, checked);
+    }
+
+    #[cfg(feature = "file-input")]
+    pub fn file_data(&self) -> Option<&FileData> {
+        match &self.special_data {
+            SpecialElementData::FileInput(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "file-input")]
+    pub fn file_data_mut(&mut self) -> Option<&mut FileData> {
+        match &mut self.special_data {
+            SpecialElementData::FileInput(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    pub fn flush_is_focussable(&mut self) {
+        let disabled: bool = self.attr_parsed(local_name!("disabled")).unwrap_or(false);
+        let tabindex: Option<i32> = self.attr_parsed(local_name!("tabindex"));
+        let contains_sub_document: bool = self.sub_doc_data().is_some();
+
+        self.is_focussable = contains_sub_document
+            || (!disabled
+                && match tabindex {
+                    Some(index) => index >= 0,
+                    None => {
+                        // Some focusable HTML elements have a default tabindex value of 0 set under the hood by the user agent.
+                        // These elements are:
+                        //   - <a> or <area> with href attribute
+                        //   - <button>, <frame>, <iframe>, <input>, <object>, <select>, <textarea>, and SVG <a> element
+                        //   - <summary> element that provides summary for a <details> element.
+
+                        if [local_name!("a"), local_name!("area")].contains(&self.name.local) {
+                            self.attr(local_name!("href")).is_some()
+                        } else {
+                            const DEFAULT_FOCUSSABLE_ELEMENTS: [LocalName; 7] = [
+                                local_name!("button"),
+                                local_name!("input"),
+                                local_name!("select"),
+                                local_name!("textarea"),
+                                local_name!("frame"),
+                                local_name!("iframe"),
+                                local_name!("summary"),
+                            ];
+                            DEFAULT_FOCUSSABLE_ELEMENTS.contains(&self.name.local)
+                        }
+                    }
+                })
+    }
+
+    pub fn set_sub_document(&mut self, sub_document: Box<dyn Document>) {
+        self.special_data = SpecialElementData::SubDocument(sub_document);
+    }
+
+    pub fn remove_sub_document(&mut self) {
+        self.special_data = SpecialElementData::None;
+    }
+
+    pub fn take_inline_layout(&mut self) -> Option<Box<TextLayout>> {
+        std::mem::take(&mut self.inline_layout_data)
+    }
+
+    pub(crate) fn is_button_input(&self) -> bool {
+        self.name.local == local_name!("input")
+            && matches!(
+                self.attr(local_name!("type")),
+                Some("button" | "submit" | "reset")
+            )
+    }
+
+    pub fn is_submit_button(&self) -> bool {
+        if self.name.local != local_name!("button") {
+            return false;
+        }
+        let type_attr = self.attr(local_name!("type"));
+        let is_submit = type_attr == Some("submit");
+        let is_auto_submit = type_attr.is_none()
+            && self.attr(LocalName::from("command")).is_none()
+            && self.attr(LocalName::from("commandfor")).is_none();
+        is_submit || is_auto_submit
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RasterImageData {
+    /// The width of the image
+    pub width: u32,
+    /// The height of the image
+    pub height: u32,
+    /// The raw image data in RGBA8 format
+    pub data: Blob<u8>,
+}
+impl RasterImageData {
+    pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
+        Self {
+            width,
+            height,
+            data: Blob::new(data),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ImageData {
+    Raster(RasterImageData),
+    #[cfg(feature = "svg")]
+    Svg(SvgImageData),
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Status {
+    Ok,
+    Error,
+    Loading,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImageResourceData {
+    /// The url of the background image
+    pub url: std::sync::Arc<Url>,
+    /// The loading status of the background image
+    pub status: Status,
+    /// The image data
+    pub image: ImageData,
+}
+
+impl ImageResourceData {
+    pub fn new(url: std::sync::Arc<Url>) -> Self {
+        Self {
+            url,
+            status: Status::Loading,
+            image: ImageData::None,
+        }
+    }
+}
+
+impl std::fmt::Debug for SpecialElementData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SpecialElementData::SubDocument(_) => f.write_str("NodeSpecificData::SubDocument"),
+            SpecialElementData::Stylesheet => f.write_str("NodeSpecificData::Stylesheet"),
+            SpecialElementData::Image(data) => match **data {
+                ImageData::Raster(_) => f.write_str("NodeSpecificData::Image(Raster)"),
+                #[cfg(feature = "svg")]
+                ImageData::Svg(_) => f.write_str("NodeSpecificData::Image(Svg)"),
+                ImageData::None => f.write_str("NodeSpecificData::Image(None)"),
+            },
+            SpecialElementData::TableRoot(_) => f.write_str("NodeSpecificData::TableRoot"),
+            SpecialElementData::TextInput(_) => f.write_str("NodeSpecificData::TextInput"),
+            SpecialElementData::CheckboxInput(_) => f.write_str("NodeSpecificData::CheckboxInput"),
+            SpecialElementData::RangeInput(_) => f.write_str("NodeSpecificData::RangeInput"),
+            SpecialElementData::ColorInput(_) => f.write_str("NodeSpecificData::ColorInput"),
+            SpecialElementData::Select(_) => f.write_str("NodeSpecificData::Select"),
+            #[cfg(feature = "file-input")]
+            SpecialElementData::FileInput(_) => f.write_str("NodeSpecificData::FileInput"),
+            SpecialElementData::None => f.write_str("NodeSpecificData::None"),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ListItemLayout {
+    pub marker: Marker,
+    pub position: ListItemLayoutPosition,
+}
+
+//We seperate chars from strings in order to optimise rendering - ie not needing to
+//construct a whole parley layout for simple char markers
+#[derive(Debug, PartialEq, Clone)]
+pub enum Marker {
+    Char(char),
+    String(String),
+}
+
+//Value depends on list-style-position, determining whether a seperate layout is created for it
+#[derive(Clone)]
+pub enum ListItemLayoutPosition {
+    Inside,
+    Outside(Box<parley::Layout<TextBrush>>),
+}
+
+impl std::fmt::Debug for ListItemLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ListItemLayout - marker {:?}", self.marker)
+    }
+}
+
+#[cfg(feature = "file-input")]
+mod file_data {
+    use std::ops::{Deref, DerefMut};
+    use std::path::PathBuf;
+
+    #[derive(Clone, Debug)]
+    pub struct FileData(pub Vec<PathBuf>);
+    impl Deref for FileData {
+        type Target = Vec<PathBuf>;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+    impl DerefMut for FileData {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.0
+        }
+    }
+    impl From<Vec<PathBuf>> for FileData {
+        fn from(files: Vec<PathBuf>) -> Self {
+            Self(files)
+        }
+    }
+}
+#[cfg(feature = "file-input")]
+pub use file_data::FileData;
+
+#[cfg(test)]
+mod tests {
+    use super::TextInputData;
+    use parley::{FontContext, LayoutContext};
+
+    /// Build a [`TextInputData`] with the given text laid out at scale 1.0.
+    fn make_input(is_multiline: bool, text: &str) -> TextInputData {
+        let mut font_ctx = FontContext::new();
+        let mut layout_ctx = LayoutContext::new();
+        let mut data = TextInputData::new(is_multiline);
+        data.editor.set_scale(1.0);
+        data.editor.set_text(text);
+        data.editor
+            .driver(&mut font_ctx, &mut layout_ctx)
+            .refresh_layout();
+        data
+    }
+
+    #[test]
+    fn short_text_does_not_scroll() {
+        let mut data = make_input(false, "hi");
+        // A wide content box that comfortably fits the text.
+        data.clamp_scroll_offset(1000.0, 100.0);
+        assert_eq!(data.scroll_offset, 0.0);
+    }
+
+    #[test]
+    fn single_line_scrolls_to_follow_caret() {
+        let text = "the quick brown fox jumps over the lazy dog repeatedly and at length";
+        let mut data = make_input(false, text);
+        let content_box_width = 40.0;
+        let content_box_height = 20.0;
+
+        // Caret at the end of a string that overflows a narrow input should scroll right.
+        data.editor
+            .driver(&mut FontContext::new(), &mut LayoutContext::new())
+            .move_to_text_end();
+        data.clamp_scroll_offset(content_box_width, content_box_height);
+
+        let layout_width = data.editor.try_layout().unwrap().full_width();
+        if layout_width > content_box_width {
+            assert!(
+                data.scroll_offset > 0.0,
+                "expected horizontal scroll for overflowing single-line input"
+            );
+            // The caret must be within the visible region after scrolling.
+            let caret = data.editor.cursor_geometry(1.5).unwrap();
+            assert!(caret.x1 as f32 <= data.scroll_offset + content_box_width + 0.5);
+            assert!(caret.x0 as f32 >= data.scroll_offset - 0.5);
+        }
+
+        // Moving the caret back to the start should reset the scroll offset.
+        data.editor
+            .driver(&mut FontContext::new(), &mut LayoutContext::new())
+            .move_to_text_start();
+        data.clamp_scroll_offset(content_box_width, content_box_height);
+        assert_eq!(data.scroll_offset, 0.0);
+    }
+
+    #[test]
+    fn multiline_scrolls_vertically_not_horizontally() {
+        let text = (0..40)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut data = make_input(true, &text);
+        // Constrain the width so wrapping is well-defined.
+        data.editor.set_width(Some(200.0));
+        data.editor
+            .driver(&mut FontContext::new(), &mut LayoutContext::new())
+            .refresh_layout();
+
+        let content_box_width = 200.0;
+        let content_box_height = 30.0;
+
+        data.editor
+            .driver(&mut FontContext::new(), &mut LayoutContext::new())
+            .move_to_text_end();
+        data.clamp_scroll_offset(content_box_width, content_box_height);
+
+        let layout_height = data.editor.try_layout().unwrap().height();
+        if layout_height > content_box_height {
+            assert!(
+                data.scroll_offset > 0.0,
+                "expected vertical scroll for overflowing multi-line input"
+            );
+        }
+    }
+
+    #[test]
+    fn scroll_by_clamps_and_bubbles() {
+        let text = (0..40)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut data = make_input(true, &text);
+        data.editor.set_width(Some(200.0));
+        data.editor
+            .driver(&mut FontContext::new(), &mut LayoutContext::new())
+            .refresh_layout();
+
+        let content_box_width = 200.0;
+        let content_box_height = 30.0;
+        let max = data.max_scroll_offset(content_box_width, content_box_height);
+        assert!(max > 0.0, "test text should overflow the content box");
+
+        // Scrolling up (positive delta decreases offset) while already at the top is a no-op and
+        // the whole delta bubbles.
+        assert_eq!(data.scroll_offset, 0.0);
+        let bubbled = data.scroll_by(15.0, content_box_width, content_box_height);
+        assert_eq!(data.scroll_offset, 0.0);
+        assert_eq!(bubbled, 15.0);
+
+        // Scrolling down moves the offset and consumes the delta.
+        let bubbled = data.scroll_by(-10.0, content_box_width, content_box_height);
+        assert_eq!(data.scroll_offset, 10.0);
+        assert_eq!(bubbled, 0.0);
+
+        // Scrolling past the end clamps to the maximum and bubbles the remainder. Starting at
+        // offset 10 with max headroom of `max - 10`, a delta of `-(max + 100)` consumes
+        // `max - 10` and bubbles the rest (`-110`).
+        let bubbled = data.scroll_by(-(max + 100.0), content_box_width, content_box_height);
+        assert_eq!(data.scroll_offset, max);
+        assert!((bubbled - (-110.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn single_line_does_not_scroll_when_text_fits() {
+        let mut data = make_input(false, "hi");
+        // Wide content box; nothing to scroll, so all delta bubbles.
+        let bubbled = data.scroll_by(-50.0, 1000.0, 100.0);
+        assert_eq!(data.scroll_offset, 0.0);
+        assert_eq!(bubbled, -50.0);
+    }
+}

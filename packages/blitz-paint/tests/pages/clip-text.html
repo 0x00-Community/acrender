@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><style>
+  body { margin: 8px; font: 700 28px/1.2 sans-serif; color: #345 }
+  .z { zoom: 2 }
+  .g { background: linear-gradient(90deg, #f00, #00f); -webkit-background-clip: text; background-clip: text; color: transparent }
+  .fill { background: linear-gradient(#fd0, #f60); background-clip: text; -webkit-text-fill-color: transparent }
+  .mix { background: linear-gradient(red, blue), yellow; background-clip: text, border-box; color: rgba(0,0,0,.2) }
+  .solid { background-color: green; background-clip: text; color: transparent; border: 3px solid; text-decoration: underline }
+  .tf { -webkit-text-fill-color: orange; color: navy; text-decoration: underline; border-bottom: 2px solid }
+  .flex { display: flex; flex-direction: column; background: linear-gradient(180deg, #fff 12%, #ffd27a 58%, #f0a23c 100%); -webkit-background-clip: text; background-clip: text; color: transparent }
+  .ib { display: inline-block; background: radial-gradient(#0f0, #060); background-clip: text; color: transparent; padding: 4px }
+  .dig span { color: transparent; background: linear-gradient(#fffbe0, #ffd865 40%, #b8680e); -webkit-background-clip: text; background-clip: text }
+  .edged { background: linear-gradient(90deg, teal, gold); background-clip: text; color: transparent; padding: 0 8px; border-radius: 4px }
+</style></head>
+<body>
+<div class="g">Gradient text block</div>
+<p class="fill">Text fill transparent</p>
+<div class="mix">Mixed layers</div>
+<div class="solid">Solid color clip</div>
+<div class="tf">Fill orange, color navy</div>
+<div class="flex"><span>BOOT</span><span>MARK</span></div>
+<div>before <b class="ib">inline block</b> after</div>
+<div class="dig">12:<span>34</span> left</div>
+<div>edge <span class="edged">edged span</span> end</div>
+<section class="z">
+<div class="g">Zoomed gradient</div>
+<div class="dig" id="mutate">9<span>87</span></div>
+</section>
+</body></html>

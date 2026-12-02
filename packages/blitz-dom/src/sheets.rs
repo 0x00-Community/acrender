@@ -1,0 +1,790 @@
+//! acrender: the document's style sheets, held by acss.
+//!
+//! User-agent sheets are added once; each `<style>` / `<link>` has at most one author sheet,
+//! kept in tree order (acss cascades sheets in the order they were inserted). A sheet's
+//! `@import`s are fetched here: acss lists the ones it has no sheet for
+//! (`acss::Engine::pending_imports`) and takes each fetched text back
+//! (`acss::Engine::set_import_sheet`); a `<link>`'s load waits for them (see `net::SheetLoad`).
+//! Its `@font-face` rules come from acss (`acss::Engine::font_faces`).
+
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, LazyLock};
+
+use blitz_traits::node_id::NodeId;
+use markup5ever::local_name;
+use url::Url;
+
+use crate::BaseDocument;
+use crate::net::{ImportHandler, ResourceHandler, SheetLoad};
+use crate::node::SpecialElementData;
+
+/// A user-agent style sheet (its text). Documents add each at most once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserAgentStylesheet(Arc<str>);
+
+impl UserAgentStylesheet {
+    pub fn parse(css: &str) -> Self {
+        Self(Arc::from(css))
+    }
+
+    /// The default user-agent stylesheet ([`DEFAULT_CSS`](crate::DEFAULT_CSS))
+    pub fn default_sheet() -> Self {
+        static SHEET: LazyLock<UserAgentStylesheet> =
+            LazyLock::new(|| UserAgentStylesheet::parse(crate::DEFAULT_CSS));
+        SHEET.clone()
+    }
+
+    pub fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+/// acrender: the user-agent style sheets of a document, in cascade order, prepared once for every
+/// document built with them: acss parses and indexes them when this is made (`acss::Shared`), and
+/// each document starts from that instead of parsing them again. Cheap to clone.
+#[derive(Clone)]
+pub struct UserAgentStyles {
+    sheets: Arc<[UserAgentStylesheet]>,
+    shared: Arc<acss::Shared>,
+}
+
+impl UserAgentStyles {
+    pub fn new(sheets: Vec<UserAgentStylesheet>) -> Self {
+        let texts: Vec<&str> = sheets.iter().map(UserAgentStylesheet::text).collect();
+        let shared = acss::Shared::new(&texts);
+        Self {
+            sheets: sheets.into(),
+            shared,
+        }
+    }
+
+    /// Just the default user-agent stylesheet ([`DEFAULT_CSS`](crate::DEFAULT_CSS)), made once per process
+    pub fn default_styles() -> Self {
+        static STYLES: LazyLock<UserAgentStyles> =
+            LazyLock::new(|| UserAgentStyles::new(vec![UserAgentStylesheet::default_sheet()]));
+        STYLES.clone()
+    }
+
+    pub fn sheets(&self) -> &[UserAgentStylesheet] {
+        &self.sheets
+    }
+
+    pub(crate) fn shared(&self) -> &acss::Shared {
+        &self.shared
+    }
+}
+
+impl std::fmt::Debug for UserAgentStyles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserAgentStyles")
+            .field("sheets", &self.sheets.len())
+            .field("prepared", &self.shared.is_prepared())
+            .finish()
+    }
+}
+
+/// The author sheet of a `<style>` or `<link>`
+pub(crate) struct NodeSheet {
+    pub(crate) id: acss::SheetId,
+    /// The `@import`s already requested (rule path, URL), so each is fetched once
+    requested: HashSet<(Vec<usize>, String)>,
+}
+
+impl BaseDocument {
+    /// Append a user-agent stylesheet. Adding a sheet that is already present is a no-op.
+    pub fn add_user_agent_stylesheet(&mut self, sheet: UserAgentStylesheet) {
+        if self.ua_sheets.iter().any(|(s, _)| *s == sheet) {
+            return;
+        }
+        let engine = self.acss.engine.get_mut();
+        if let Some(id) = engine.add_sheet(sheet.text(), acss::Origin::UserAgent, "", None) {
+            self.ua_sheets.push((sheet, id));
+        }
+    }
+
+    pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
+        if let Some(index) = self.ua_sheets.iter().position(|(s, _)| s == sheet) {
+            let (_, id) = self.ua_sheets.remove(index);
+            self.acss.engine.get_mut().remove_sheet(id);
+        }
+    }
+
+    /// The `media` attribute of a `<style>` / `<link>` (no attribute: all media)
+    pub(crate) fn sheet_media_text(&self, node_id: NodeId) -> String {
+        self.nodes[node_id]
+            .attr(local_name!("media"))
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// The acss sheet of `node_id`'s `<style>` / `<link>`
+    pub(crate) fn node_sheet(&self, node_id: NodeId) -> Option<acss::SheetId> {
+        self.node_sheets.get(&node_id).map(|s| s.id)
+    }
+
+    /// Give `node_id` (a `<style>`, or a `<link>` whose fetch `load` answered) the sheet `text`,
+    /// whose relative URLs resolve against `url`, replacing the one it had
+    pub(crate) fn set_node_sheet(
+        &mut self,
+        node_id: NodeId,
+        text: &str,
+        url: Url,
+        load: Option<Arc<SheetLoad>>,
+    ) {
+        // a <link>'s stylesheet can arrive after the element was dropped
+        let Some(node) = self.get_node(node_id) else {
+            return;
+        };
+        let is_link = node.data.is_element_with_tag_name(&local_name!("link"));
+        let is_style = node.data.is_element_with_tag_name(&local_name!("style"));
+        // a <link disabled> loads its sheet disabled
+        let disabled = is_link && node.attr(local_name!("disabled")).is_some();
+        let scope_root = node
+            .parent
+            .filter(|&p| is_style && self.nodes[p].is_element())
+            .map(|p| acss::NodeId::from_u64(p.as_u64()));
+        let media = self.sheet_media_text(node_id);
+
+        // acrender: a <style> that still has its sheet has stayed in the document since it got it
+        // (leaving drops the sheet), so its place in the cascade and its scope root are the same:
+        // new text replaces the rules in place, and acss restyles only what the rules that
+        // changed touch (identical text: nothing). A new sheet would make acss rebuild its rule
+        // index and confirm every rule again, or restyle the whole page (`@keyframes`)
+        if is_style && let Some(id) = self.node_sheet(node_id) {
+            let engine = self.acss.engine.get_mut();
+            engine.set_sheet_base_url(id, Some(url.as_str()));
+            engine.set_sheet_scope_root(id, scope_root);
+            engine.set_sheet_disabled(id, disabled);
+            if engine.set_sheet_text(id, text) {
+                // the new rules' `@import`s are fetched anew, as for a new sheet
+                if let Some(sheet) = self.node_sheets.get_mut(&node_id) {
+                    sheet.requested.clear();
+                }
+                self.stylesheet_generation += 1;
+                self.request_imports(node_id, load);
+                self.fetch_node_font_faces(node_id);
+                return;
+            }
+        }
+
+        if let Some(old) = self.node_sheets.remove(&node_id) {
+            self.acss.engine.get_mut().remove_sheet(old.id);
+        }
+        // sheets cascade in tree order, not node id order (a <link> whose href changes keeps its id)
+        let before = self
+            .node_sheets
+            .iter()
+            .filter(|&(&id, _)| self.tree_order(id, node_id).is_gt())
+            .min_by(|&(&a, _), &(&b, _)| self.tree_order(a, b))
+            .map(|(_, sheet)| sheet.id);
+        let engine = self.acss.engine.get_mut();
+        let setup = acss::SheetSetup {
+            base_url: Some(url.as_str()),
+            scope_root,
+            disabled,
+        };
+        let Some(id) = engine.add_sheet_with(text, acss::Origin::Author, &media, before, setup) else {
+            return;
+        };
+        self.node_sheets.insert(
+            node_id,
+            NodeSheet {
+                id,
+                requested: HashSet::new(),
+            },
+        );
+        if let Some(element) = self.nodes[node_id].element_data_mut() {
+            element.special_data = SpecialElementData::Stylesheet;
+        }
+        self.stylesheet_generation += 1;
+        self.request_imports(node_id, load);
+        self.fetch_node_font_faces(node_id);
+    }
+
+    /// Take the sheet of a `<style>` / `<link>` out of acss
+    pub(crate) fn remove_stylesheet_of_node(&mut self, node_id: NodeId) {
+        let Some(sheet) = self.node_sheets.remove(&node_id) else {
+            return;
+        };
+        self.acss.engine.get_mut().remove_sheet(sheet.id);
+        if let Some(element) = self.nodes.get_mut(node_id).and_then(|n| n.element_data_mut())
+            && matches!(element.special_data, SpecialElementData::Stylesheet)
+        {
+            element.special_data = SpecialElementData::None;
+        }
+        self.sheet_sources.remove(&node_id);
+        self.stylesheet_generation += 1;
+    }
+
+    /// The `media` attribute of a `<style>` / `<link>` changed: its sheet (if it has one) applies
+    /// under the new list from now on
+    pub(crate) fn update_stylesheet_media(&mut self, node_id: NodeId) {
+        let Some(id) = self.node_sheet(node_id) else {
+            return;
+        };
+        let media = self.sheet_media_text(node_id);
+        self.acss.engine.get_mut().set_sheet_media(id, &media);
+        self.stylesheet_generation += 1;
+    }
+
+    /// Fetch the `@import`s of `node_id`'s sheet acss has no sheet for yet; the `<link>` fetch
+    /// `load` waits for each
+    pub(crate) fn request_imports(&mut self, node_id: NodeId, load: Option<Arc<SheetLoad>>) {
+        let Some(sheet) = self.node_sheets.get(&node_id) else {
+            return;
+        };
+        let id = sheet.id;
+        let pending = self.acss.engine.borrow().pending_imports(id);
+        for import in pending {
+            let key = (import.path.clone(), import.url.clone());
+            let Some(sheet) = self.node_sheets.get_mut(&node_id) else {
+                return;
+            };
+            if !sheet.requested.insert(key) {
+                continue;
+            }
+            let Ok(url) = Url::parse(&import.url) else {
+                self.acss
+                    .engine
+                    .get_mut()
+                    .set_import_sheet(id, &import.path, &import.url, None, None, true);
+                continue;
+            };
+            if let Some(load) = &load {
+                load.pending.fetch_add(1, Ordering::AcqRel);
+            }
+            let handler = ResourceHandler::boxed(
+                self.tx.clone(),
+                Some(node_id),
+                self.shell_provider.clone(),
+                ImportHandler {
+                    sheet: id,
+                    path: import.path,
+                    url: import.url,
+                    load: load.clone(),
+                    opaque: false,
+                },
+            );
+            self.net_provider.fetch(self.id(), self.build_request(url), handler);
+        }
+    }
+
+    /// An `@import` of `node_id`'s sheet `sheet` was fetched (`text`, from `final_url`; readable by
+    /// the page when `origin_clean`) or failed (`None`)
+    pub(crate) fn import_loaded(
+        &mut self,
+        node_id: NodeId,
+        sheet: acss::SheetId,
+        path: &[usize],
+        url: &str,
+        text: Option<&str>,
+        final_url: Option<&str>,
+        origin_clean: bool,
+        load: Option<Arc<SheetLoad>>,
+    ) {
+        if self.node_sheet(node_id) != Some(sheet) {
+            return;
+        }
+        if self
+            .acss
+            .engine
+            .get_mut()
+            .set_import_sheet(sheet, path, url, text, final_url, origin_clean)
+        {
+            self.stylesheet_generation += 1;
+        }
+        self.request_imports(node_id, load);
+        self.fetch_node_font_faces(node_id);
+    }
+
+    /// Fetch the fonts of the `@font-face` rules of `node_id`'s sheet (and its imports)
+    pub(crate) fn fetch_node_font_faces(&mut self, node_id: NodeId) {
+        let Some(id) = self.node_sheet(node_id) else {
+            return;
+        };
+        let faces = self.acss.engine.borrow().font_faces(id);
+        let doc_id = self.id();
+        for face in &faces {
+            crate::net::fetch_font_face(
+                self.tx.clone(),
+                doc_id,
+                Some(node_id),
+                face,
+                &self.net_provider,
+                &self.shell_provider,
+                self.abort_signal.as_ref(),
+                &self.font_sources,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
+    use blitz_traits::shell::{ColorScheme, Viewport};
+
+    use crate::net::SheetLoadState;
+    use crate::{BaseDocument, DocumentConfig};
+
+    /// Serves `files` by URL path at once (a missing one fails), counting the fetches of each
+    #[derive(Default)]
+    struct Files {
+        files: HashMap<&'static str, &'static str>,
+        /// Paths answered as opaque responses (another origin, no CORS)
+        opaque: Vec<&'static str>,
+        fetched: Mutex<HashMap<String, usize>>,
+    }
+
+    impl NetProvider for Files {
+        fn fetch(&self, _: usize, request: Request, mut handler: Box<dyn NetHandler>) {
+            let path = request.url.path().to_owned();
+            if self.opaque.contains(&path.as_str()) {
+                handler.opaque();
+            }
+            *self.fetched.lock().unwrap().entry(path.clone()).or_default() += 1;
+            match self.files.get(path.as_str()) {
+                Some(text) => handler.bytes(request.url.to_string(), Bytes::from_static(text.as_bytes())),
+                None => handler.failed(request.url.to_string()),
+            }
+        }
+    }
+
+    fn page(html: &str, files: &[(&'static str, &'static str)]) -> (BaseDocument, Arc<Files>) {
+        page_with(html, files, &[])
+    }
+
+    fn page_with(
+        html: &str,
+        files: &[(&'static str, &'static str)],
+        opaque: &[&'static str],
+    ) -> (BaseDocument, Arc<Files>) {
+        let net = Arc::new(Files {
+            files: files.iter().copied().collect(),
+            opaque: opaque.to_vec(),
+            ..Files::default()
+        });
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            base_url: Some("http://test.local/".into()),
+            net_provider: Some(net.clone()),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.handle_messages();
+        doc.resolve(0.0);
+        (doc, net)
+    }
+
+    /// A font context with no system fonts: Go Regular as `serif`, Go Mono as `sans-serif`, so
+    /// that tests of family resolution do not depend on the machine's fonts
+    fn go_fonts() -> parley::FontContext {
+        use parley::fontique::{Blob, Collection, CollectionOptions, GenericFamily, SourceCache};
+        let mut ctx = parley::FontContext {
+            source_cache: SourceCache::new_shared(),
+            collection: Collection::new(CollectionOptions {
+                shared: false,
+                system_fonts: false,
+            }),
+        };
+        let fonts: [(&'static [u8], GenericFamily); 2] = [
+            (
+                include_bytes!("../assets/test-fonts/go-regular.ttf"),
+                GenericFamily::Serif,
+            ),
+            (
+                include_bytes!("../assets/test-fonts/go-mono.ttf"),
+                GenericFamily::SansSerif,
+            ),
+        ];
+        for (bytes, generic) in fonts {
+            let registered = ctx
+                .collection
+                .register_fonts(Blob::new(Arc::new(bytes) as _), None);
+            ctx.collection
+                .set_generic_families(generic, registered.iter().map(|(id, _)| *id));
+        }
+        ctx
+    }
+
+    fn page_in_fonts(html: &str, font_ctx: parley::FontContext) -> BaseDocument {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(font_ctx),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    fn value(doc: &BaseDocument, id: &str, property: &str) -> String {
+        doc.resolved_style_value(doc.get_element_by_id(id).unwrap(), property)
+    }
+
+    #[test]
+    fn imports_load_nested_and_once_in_a_cycle() {
+        let (doc, net) = page(
+            "<style>@import 'a.css'; @import 'loop.css'; @import 'missing.css';</style><div id=t></div>",
+            &[
+                ("/a.css", "@import 'b.css'; #t { width: 77px }"),
+                ("/b.css", "#t { height: 33px }"),
+                ("/loop.css", "@import 'loop.css'; #t { order: 4 }"),
+            ],
+        );
+        assert_eq!(value(&doc, "t", "width"), "77px");
+        assert_eq!(value(&doc, "t", "height"), "33px");
+        assert_eq!(value(&doc, "t", "order"), "4");
+        let fetched = net.fetched.lock().unwrap();
+        assert_eq!(fetched.get("/loop.css"), Some(&1), "a sheet that imports itself is fetched once");
+        assert_eq!(fetched.get("/missing.css"), Some(&1));
+    }
+
+    #[test]
+    fn an_opaque_import_applies_but_its_rules_are_not_readable() {
+        let (doc, _) = page_with(
+            "<style id=s>@import 'x.css'; @import 'y.css';</style><div id=t></div>",
+            &[("/x.css", "#t { width: 5px }"), ("/y.css", "#t { height: 6px }")],
+            &["/x.css"],
+        );
+        assert_eq!(value(&doc, "t", "width"), "5px");
+        let style = doc.get_element_by_id("s").unwrap();
+        assert!(!doc.stylesheet_rules_readable(style, &[0]));
+        assert_eq!(doc.stylesheet_rule_count(style, &[0]), None);
+        assert!(doc.stylesheet_rules_readable(style, &[1]));
+        assert_eq!(doc.stylesheet_rule_count(style, &[1]), Some(1));
+    }
+
+    #[test]
+    fn font_faces_under_a_media_condition_load_when_it_starts_to_match() {
+        let (mut doc, net) = page(
+            "<style>@media (min-width: 1000px) { @font-face { font-family: W; src: url(w.ttf) } }</style>",
+            &[],
+        );
+        assert_eq!(net.fetched.lock().unwrap().get("/w.ttf"), None);
+        doc.set_viewport(Viewport::new(1200, 600, 1.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        assert_eq!(net.fetched.lock().unwrap().get("/w.ttf"), Some(&1));
+        doc.set_viewport(Viewport::new(800, 600, 1.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        doc.set_viewport(Viewport::new(1300, 600, 1.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        // the font was not found: a later match tries again
+        assert_eq!(net.fetched.lock().unwrap().get("/w.ttf"), Some(&2));
+    }
+
+    #[test]
+    fn a_link_settles_after_its_imports() {
+        let (mut doc, _) = page(
+            "<link id=l rel=stylesheet href=l.css><div id=t></div>",
+            &[("/l.css", "@import 'i.css'; #t { width: 10px }"), ("/i.css", "#t { height: 20px }")],
+        );
+        let link = doc.get_element_by_id("l").unwrap();
+        assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Loaded));
+        assert_eq!(doc.take_settled_stylesheets(), vec![link]);
+        assert_eq!(value(&doc, "t", "width"), "10px");
+        assert_eq!(value(&doc, "t", "height"), "20px");
+
+        let (mut doc, _) = page("<link id=l rel=stylesheet href=gone.css>", &[]);
+        let link = doc.get_element_by_id("l").unwrap();
+        assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Failed));
+        assert_eq!(doc.take_settled_stylesheets(), vec![link]);
+    }
+
+    #[test]
+    fn sheets_cascade_in_tree_order() {
+        let (mut doc, _) = page(
+            "<div id=t></div><style id=late>#t { z-index: 2 }</style>",
+            &[],
+        );
+        assert_eq!(value(&doc, "t", "z-index"), "2");
+        // a sheet inserted before the existing one cascades before it
+        let late = doc.get_element_by_id("late").unwrap();
+        {
+            let mut m = doc.mutate();
+            let early = m.create_element(crate::qual_name!("style", html), vec![]);
+            let text = m.create_text_node("#t { z-index: 1 }");
+            m.append_children(early, &[text]);
+            m.insert_nodes_before(late, &[early]);
+        }
+        doc.resolve(0.0);
+        assert_eq!(value(&doc, "t", "z-index"), "2");
+        assert_eq!(doc.stylesheet_owner_nodes().count(), 2);
+    }
+    #[test]
+    fn the_ua_sheet_loses_no_rule_to_acss() {
+        let (doc, _) = page("", &[]);
+        let engine = doc.acss.engine.borrow();
+        for (_, id) in &doc.ua_sheets {
+            let stats = engine.sheet_stats(*id).unwrap();
+            assert_eq!(stats.invalid_rules, 0, "{stats:?}");
+        }
+    }
+
+    /// The values Chrome computes for these (its UA sheet and the HTML spec's rendering section)
+    #[test]
+    fn ua_sheet_values_follow_the_html_spec() {
+        let (doc, _) = page(
+            "<pre id=pre>x</pre><p><code id=code>c</code><kbd id=kbd>k</kbd><samp id=samp>s</samp><tt id=tt>t</tt></p>\
+             <listing id=listing>l</listing><div style='font-size: 15px'><code id=code15>c</code></div>\
+             <bdo id=bdo dir=rtl>b</bdo><bdo id=bdo2>b</bdo><pre id=pauto dir=auto>p</pre><textarea id=tauto dir=auto></textarea>\
+             <input id=iauto dir=auto type=search><input id=itext dir=auto>\
+             <dialog id=dlg open>d</dialog><marquee id=mq>m</marquee>\
+             <table><tr><td>x</td></tr><form id=tf></form></table>",
+            &[],
+        );
+        for id in ["pre", "code", "kbd", "samp", "tt", "listing"] {
+            assert_eq!(value(&doc, id, "font-family"), "monospace", "{id}");
+            assert_eq!(value(&doc, id, "font-size"), "13px", "{id}");
+        }
+        assert_eq!(value(&doc, "code15", "font-size"), "15px");
+        assert_eq!(value(&doc, "bdo", "unicode-bidi"), "isolate-override");
+        assert_eq!(value(&doc, "bdo2", "unicode-bidi"), "isolate-override");
+        assert_eq!(value(&doc, "pauto", "unicode-bidi"), "plaintext");
+        assert_eq!(value(&doc, "tauto", "unicode-bidi"), "plaintext");
+        assert_eq!(value(&doc, "iauto", "unicode-bidi"), "plaintext");
+        assert_ne!(value(&doc, "itext", "unicode-bidi"), "plaintext");
+        let px = |id: &str, property: &str| {
+            let text = value(&doc, id, property);
+            text.trim_end_matches("px").parse::<f32>().unwrap()
+        };
+        let dialog = value(&doc, "dlg", "width");
+        assert!(px("dlg", "width") < 40.0, "the dialog fits its content: {dialog}");
+        let marquee = value(&doc, "mq", "width");
+        assert!(px("mq", "width") > 700.0, "the marquee fills the line: {marquee}");
+        assert_eq!(value(&doc, "tf", "display"), "none");
+    }
+
+    /// `border`, `cellspacing` and `cellpadding` on a table, as Chrome computes them
+    #[test]
+    fn table_attributes_map_to_the_table_and_its_cells() {
+        let (mut doc, _) = page(
+            "<table id=cp cellpadding=7 cellspacing=5 border=3><tr><td id=cpc>x</td></tr></table>\
+             <table id=b0 border=0px><tbody><tr><td id=b0c>x</td></tr></tbody></table>\
+             <table id=bx border=abc><thead><tr><th id=bxc>x</th></tr></thead></table>\
+             <table id=ra border=1 rules=all><tr><td id=rac>x</td></tr></table>\
+             <table id=fv border=2 frame=void><tr><td id=fvc>x</td></tr></table>\
+             <table id=plain><tr><td id=plainc>x</td></tr></table>\
+             <table id=nested cellpadding=4><tr><td id=outer><table><tr><td id=inner>x</td></tr></table></td></tr></table>",
+            &[],
+        );
+        let get = |doc: &BaseDocument, id: &str, props: &[&str]| {
+            props.iter().map(|p| value(doc, id, p)).collect::<Vec<_>>()
+        };
+        let table = ["border-spacing", "border-top-width", "border-top-style"];
+        let cell = ["padding-top", "border-top-width", "border-top-style"];
+        assert_eq!(get(&doc, "cp", &table), ["5px", "3px", "outset"]);
+        assert_eq!(get(&doc, "cpc", &cell), ["7px", "1px", "inset"]);
+        assert_eq!(get(&doc, "b0", &table), ["2px", "0px", "none"]);
+        assert_eq!(get(&doc, "b0c", &cell), ["1px", "0px", "none"]);
+        assert_eq!(get(&doc, "bx", &table), ["2px", "1px", "outset"]);
+        assert_eq!(get(&doc, "bxc", &cell), ["1px", "1px", "inset"]);
+        assert_eq!(get(&doc, "ra", &["border-top-style"]), ["outset"]);
+        assert_eq!(
+            get(&doc, "rac", &["border-top-style", "border-top-width"]),
+            ["solid", "1px"]
+        );
+        assert_eq!(get(&doc, "fv", &["border-top-style"]), ["hidden"]);
+        assert_eq!(get(&doc, "plain", &table), ["2px", "0px", "none"]);
+        assert_eq!(get(&doc, "plainc", &cell), ["1px", "0px", "none"]);
+        assert_eq!(value(&doc, "outer", "padding-top"), "4px");
+        assert_eq!(value(&doc, "inner", "padding-top"), "1px");
+
+        let cp = doc.get_element_by_id("cp").unwrap();
+        let plain_row = doc
+            .get_node(doc.get_element_by_id("plainc").unwrap())
+            .unwrap()
+            .parent
+            .unwrap();
+        let mut m = doc.mutate();
+        m.set_attribute(cp, crate::qual_name!("cellpadding"), "9");
+        m.set_attribute(cp, crate::qual_name!("border"), "0");
+        let row = m.create_element(crate::qual_name!("tr", html), vec![]);
+        let added = m.create_element(crate::qual_name!("td", html), vec![]);
+        m.append_children(row, &[added]);
+        m.append_children(cp, &[row]);
+        m.append_children(cp, &[plain_row]);
+        drop(m);
+        doc.resolve(0.0);
+        assert_eq!(get(&doc, "cpc", &cell), ["9px", "0px", "none"]);
+        assert_eq!(doc.resolved_style_value(added, "padding-top"), "9px");
+        assert_eq!(value(&doc, "plainc", "padding-top"), "9px");
+        assert_eq!(get(&doc, "cp", &table), ["5px", "0px", "none"]);
+        let mut m = doc.mutate();
+        m.clear_attribute(cp, crate::qual_name!("cellpadding"));
+        drop(m);
+        doc.resolve(0.0);
+        assert_eq!(value(&doc, "cpc", "padding-top"), "1px");
+    }
+
+    /// New text in a `<style>` that stays in the document replaces its rules in place: the same
+    /// acss sheet, only what changed is restyled, a CSSOM-disabled sheet is enabled again (a new
+    /// sheet for the new text, as in HTML), and a `<style>` that left and came back gets a new one
+    #[test]
+    fn a_style_whose_text_changes_keeps_its_sheet() {
+        let (mut doc, _) = page(
+            "<style id=s>@keyframes k { to { opacity: 0 } } div { color: red }</style><div id=t></div><div id=u class=x></div>",
+            &[],
+        );
+        let style = doc.get_element_by_id("s").unwrap();
+        let text = doc.get_node(style).unwrap().children[0];
+        let sheet = doc.node_sheet(style).unwrap();
+        assert_eq!(value(&doc, "t", "color"), "rgb(255, 0, 0)");
+        let set_text = |doc: &mut BaseDocument, css: &str| {
+            let mut m = doc.mutate();
+            m.set_node_text(text, css);
+            drop(m);
+            doc.resolve(0.0);
+        };
+        let stats = |doc: &BaseDocument| doc.acss.engine.borrow().restyle_stats();
+
+        let before = stats(&doc);
+        set_text(&mut doc, "@keyframes k { to { opacity: 0 } } div { color: red } ");
+        assert_eq!(doc.node_sheet(style), Some(sheet));
+        let after = stats(&doc);
+        assert_eq!((after.full, after.elements), (before.full, before.elements), "the same rules restyle nothing");
+
+        set_text(&mut doc, "@keyframes k { to { opacity: 0 } } div { color: red } .x { color: green }");
+        assert_eq!(doc.node_sheet(style), Some(sheet));
+        assert_eq!(value(&doc, "t", "color"), "rgb(255, 0, 0)");
+        assert_eq!(value(&doc, "u", "color"), "rgb(0, 128, 0)");
+        let last = stats(&doc);
+        assert_eq!(last.full, before.full, "an appended rule restyles only the elements it matches");
+        assert!(last.elements - before.elements <= 1, "restyled {}", last.elements - before.elements);
+
+        assert!(doc.set_stylesheet_disabled(style, true));
+        doc.resolve(0.0);
+        assert_eq!(value(&doc, "u", "color"), "rgb(0, 0, 0)");
+        set_text(&mut doc, "div { color: blue }");
+        assert!(!doc.stylesheet_disabled(style));
+        assert_eq!(value(&doc, "u", "color"), "rgb(0, 0, 255)");
+
+        let parent = doc.get_node(style).unwrap().parent.unwrap();
+        let mut m = doc.mutate();
+        m.remove_node(style);
+        drop(m);
+        assert_eq!(doc.node_sheet(style), None);
+        let mut m = doc.mutate();
+        m.append_children(parent, &[style]);
+        drop(m);
+        doc.resolve(0.0);
+        assert!(doc.node_sheet(style).is_some_and(|again| again != sheet));
+        assert_eq!(value(&doc, "t", "color"), "rgb(0, 0, 255)");
+    }
+
+    /// An `@import` that new text of a `<style>` drops and brings back is fetched again
+    #[test]
+    fn a_style_whose_text_brings_back_an_import_loads_it_again() {
+        let (mut doc, net) = page("<style id=s>@import 'a.css';</style><div id=t></div>", &[("/a.css", "#t { width: 77px }")]);
+        assert_eq!(value(&doc, "t", "width"), "77px");
+        let style = doc.get_element_by_id("s").unwrap();
+        let text = doc.get_node(style).unwrap().children[0];
+        let set_text = |doc: &mut BaseDocument, css: &str| {
+            let mut m = doc.mutate();
+            m.set_node_text(text, css);
+            drop(m);
+            doc.handle_messages();
+            doc.resolve(0.0);
+        };
+        set_text(&mut doc, "#t { height: 3px }");
+        assert_ne!(value(&doc, "t", "width"), "77px");
+        set_text(&mut doc, "@import 'a.css';");
+        assert_eq!(value(&doc, "t", "width"), "77px");
+        assert_eq!(net.fetched.lock().unwrap().get("/a.css"), Some(&2));
+    }
+
+    /// Text widths that depend on the font the family list resolves to, as in Chrome
+    #[test]
+    fn text_follows_optical_size_and_falls_back_to_serif() {
+        let text = "This is bold, italic, struck, code and highlighted text.";
+        let span = |id: &str, font: &str| {
+            format!(
+                "<span id={id} style='display: inline-block; white-space: nowrap; font: {font}'>{text}</span>"
+            )
+        };
+        let html = [
+            span("auto", "15px system-ui"),
+            span("none", "15px system-ui; font-optical-sizing: none"),
+            span("missing", "15px NoSuchFamily"),
+            span("serif", "15px serif"),
+            span("sans", "15px sans-serif"),
+        ]
+        .join("<br>");
+        let width = |doc: &BaseDocument, id: &str| {
+            let text = value(doc, id, "width");
+            text.trim_end_matches("px").parse::<f32>().unwrap()
+        };
+        let doc = page_in_fonts(&html, go_fonts());
+        assert_eq!(width(&doc, "missing"), width(&doc, "serif"));
+        assert_ne!(width(&doc, "missing"), width(&doc, "sans"));
+        // macOS's system font has an opsz axis: Chrome gives 355.8px and, without optical
+        // sizing, 303.1px
+        if cfg!(target_os = "macos") {
+            let (doc, _) = page(&html, &[]);
+            let (auto, none) = (width(&doc, "auto"), width(&doc, "none"));
+            assert!(auto > none * 1.1, "{auto} vs {none}");
+        }
+    }
+
+    /// Canvas text (`ctx.font`) resolves its family list and optical size as element text does
+    #[test]
+    fn canvas_text_picks_fonts_as_element_text() {
+        let text = "This is bold, italic, struck, code and highlighted text.";
+        let span = |id: &str, family: &str| {
+            format!(
+                "<span id={id} style='display: inline-block; white-space: nowrap; font: 15px {family}'>{text}</span>"
+            )
+        };
+        let html = [span("ui", "system-ui"), span("missing", "NoSuchFamily")].join("<br>");
+        let (mut doc, _) = page(&html, &[]);
+        let element = |id: &str| {
+            let text = value(&doc, id, "width");
+            text.trim_end_matches("px").parse::<f32>().unwrap()
+        };
+        let (ui, missing) = (element("ui"), element("missing"));
+        let mut canvas = |family: &str| {
+            doc.layout_canvas_text(text, family, 15.0, 400.0, false, 0.0, 0.0)
+                .width()
+        };
+        // an inline-block's width is its text's width rounded up to a whole pixel
+        let system = canvas("system-ui");
+        assert_eq!(system.ceil(), ui, "{system} vs {ui}");
+        assert_eq!(canvas("NoSuchFamily").ceil(), missing);
+        assert_eq!(canvas("NoSuchFamily"), canvas("serif"));
+        assert_eq!(canvas("\"NoSuchFamily\", NotThisOne"), canvas("serif"));
+    }
+}
+
+#[cfg(test)]
+mod user_agent_styles_tests {
+    use crate::{BaseDocument, DocumentConfig, UserAgentStyles, UserAgentStylesheet};
+
+    #[test]
+    fn documents_start_from_the_prepared_user_agent_sheets() {
+        assert!(UserAgentStyles::default_styles().shared().is_prepared());
+        let extra = UserAgentStylesheet::parse("input[type=range] { width: 129px }");
+        let styles = UserAgentStyles::new(vec![UserAgentStylesheet::default_sheet(), extra.clone()]);
+        assert!(styles.shared().is_prepared());
+        let mut doc = BaseDocument::new(DocumentConfig {
+            ua_styles: Some(styles),
+            ..Default::default()
+        });
+        assert_eq!(doc.ua_sheets.len(), 2);
+        let own = doc.acss.engine.borrow().atom_count();
+        let mut alone = acss::Engine::new();
+        alone.add_sheet(crate::DEFAULT_CSS, acss::Origin::UserAgent, "", None);
+        assert!(
+            own * 10 < alone.atom_count(),
+            "a document's own atoms: {own}, parsing the default sheet itself: {}",
+            alone.atom_count()
+        );
+        doc.add_user_agent_stylesheet(extra.clone());
+        assert_eq!(doc.ua_sheets.len(), 2);
+        doc.remove_user_agent_stylesheet(&extra);
+        assert_eq!(doc.ua_sheets.len(), 1);
+    }
+}

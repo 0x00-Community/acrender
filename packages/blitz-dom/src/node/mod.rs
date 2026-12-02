@@ -1,0 +1,40 @@
+#![allow(clippy::module_inception)]
+
+mod attributes;
+mod element;
+mod inline_edge; // acrender
+mod node;
+mod select; // acrender
+pub(crate) mod scrollbar;
+mod serialize;
+#[cfg(feature = "svg")]
+mod simple_svg;
+mod state; // acrender
+#[cfg(feature = "svg")]
+mod svg;
+#[cfg(feature = "svg")]
+pub(crate) mod svg_image_css; // acrender
+mod text;
+
+pub use attributes::{Attribute, Attributes};
+pub use element::{
+    DocumentData, ElementData, ImageData, ImageResourceData, LayoutData, ListItemLayout,
+    ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData, SpecialElementType,
+    Status,
+};
+pub use inline_edge::InlineEdge;
+pub use node::*;
+pub use select::{SelectData, SelectItem, SelectItemKind, SelectPicker};
+pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
+#[cfg(feature = "svg")]
+pub use simple_svg::{Rgba, SimpleOp, SimpleSvg};
+#[cfg(feature = "svg")]
+pub(crate) use serialize::{SVG_BOX_ID, SVG_FOREIGN_ID, SVG_HIT_ID, SvgMark}; // acrender
+pub use state::ElementState; // acrender
+#[cfg(feature = "svg")]
+pub use svg::{ForeignObject, SvgFit, SvgHits, SvgImageData, SvgIntrinsicDimensions};
+#[cfg(feature = "svg")]
+pub(crate) use svg::content_size; // acrender
+#[cfg(feature = "svg")]
+pub(crate) use svg::{external_uses, inline_external_uses, missing_local_refs};
+pub use text::{TextBrush, TextInputData, TextLayout};

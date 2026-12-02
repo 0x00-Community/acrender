@@ -1,0 +1,102 @@
+[workspace]
+members = [
+    "packages/debug_timer",
+    "packages/blitz-traits",
+    "packages/blitz-fonts",
+    "packages/blitz-dom",
+    "packages/blitz-paint",
+    "packages/acss_taffy",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.3.0-beta.5"
+license = "MIT OR Apache-2.0"
+homepage = "https://github.com/dioxuslabs/blitz"
+repository = "https://github.com/dioxuslabs/blitz"
+categories = ["gui"]
+edition = "2024"
+rust-version = "1.91.0"
+
+[workspace.dependencies]
+# Blitz dependencies(in-repo)
+blitz-dom = { version = "=0.3.0-beta.5", path = "./packages/blitz-dom", default-features = false }
+blitz-fonts = { version = "=0.3.0-beta.5", path = "./packages/blitz-fonts", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.5", path = "./packages/blitz-paint", default-features = false }
+blitz-traits = { version = "=0.3.0-beta.5", path = "./packages/blitz-traits", default-features = false }
+acss_taffy = { version = "=0.3.0-beta.5", path = "./packages/acss_taffy", default-features = false }
+debug_timer = { version = "=0.1.3", path = "./packages/debug_timer" }
+# acss: 0x00-Community/acss (public; moved from Akira-TL/acss) at 0.0.24
+acss = { git = "https://github.com/0x00-Community/acss.git", rev = "f260e145846cad07930614b7099dd45d1fe3658e" }
+log = "=0.4.35"
+
+
+# HTML5ever dependencies
+markup5ever = "=0.40.0"
+
+# Other dependencies from Servo
+atomic_refcell = "=0.1.14"
+smallvec = "=1.16.6"
+thin-vec = "=0.2.21"
+
+# Taffy + Parley + Fontations
+# DioxusLabs/taffy at upstream Blitz's git revision 4e59968
+taffy = { git = "https://github.com/DioxusLabs/taffy", rev = "4e59968eda29ceeb0bbaeb3993c8cd38baa3d0a6", default-features = false, features = [
+    "std",
+    "flexbox",
+    "flexbox_balance",
+    "grid",
+    "block_layout",
+    "content_size",
+    "calc",
+    "detailed_layout_info",
+] }
+parley = { version = "=0.12.0", default-features = false, features = ["std"] }
+skrifa = { version = "=0.44.0", default-features = false, features = [
+    "std",
+] } # Should match parley and vello versions
+
+# acrender: blitz paints into the scene from the enclosing libacde checkout
+acde-scene = { path = "../../scene" }
+
+# Linebender + Fontations + SVG
+color = "=0.3.3"
+linebender_resource_handle = "=0.1.1"
+peniko = "=0.6.1"
+kurbo = "=0.13.1"
+usvg = "=0.50.0"
+svgtypes = "=0.16.2" # Should match usvg's version
+simplecss = "=0.2.2" # Should match usvg's version
+cssparser = "=0.38.0" # Should match acss's version
+
+# Input
+keyboard-types = "=0.8.3"
+
+# IO & Networking
+url = "=2.5.9"
+http = "=1.5.0"
+
+# Media & Decoding
+image = { version = "=0.25.10", default-features = false }
+wuff = "=0.2.10"
+html-escape = "=0.2.15"
+percent-encoding = "=2.3.2"
+serde = "=1.0.229"
+
+# WASM
+web-time = "=1.1.0"
+
+# Other dependencies
+bytes = "=1.12.2"
+slotmap = "=1.1.1"
+tracing = "=0.1.44"
+smol_str = "=0.3.7"
+bitflags = "=2.13.2"
+bytemuck = "=1.25.2"
+
+# Unicode (ICU4X)
+icu_casemap = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_locale_core = { version = "=2.4.0", default-features = false }
+icu_properties = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_segmenter = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+writeable = { version = "=0.6.4", default-features = false }

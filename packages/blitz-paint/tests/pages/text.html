@@ -1,0 +1,40 @@
+<!doctype html>
+<html><head><style>
+  body { margin: 8px; font: 16px/1.4 serif; color: #222 }
+  .z { zoom: 2 }
+  .u1 { text-decoration: underline }
+  .u2 { text-decoration: underline wavy red; text-underline-offset: 4px }
+  .u3 { text-decoration: overline dotted blue 3px }
+  .u4 { text-decoration: line-through double; text-decoration-color: green }
+  .u5 { text-decoration: underline dashed; text-decoration-thickness: 20%; text-underline-position: under }
+  .u6 { text-decoration: underline solid from-font; text-underline-position: from-font; text-underline-offset: 0.3em }
+  .u7 { text-decoration-line: underline overline; text-decoration-inset: 3px 10% }
+  .u8 { display: contents; text-decoration: underline }
+  .u9 { text-decoration: underline; color: blue } .u9 em { color: red; font-size: 24px }
+  .s1 { background: yellow }
+  .s2 { background: #cfc; padding: 2px 6px; border: 1px solid green; border-radius: 4px; margin: 0 3px }
+  .s3 { background: rgba(0,0,255,.2); padding: 1em 10%; border-left: 4px double red }
+  .s4 { border-bottom: 2px dashed purple }
+  .s5 { background: linear-gradient(90deg, #fcc, #ccf); border-radius: 6px }
+  .ell { width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid }
+  .ell.c { text-align: center } .ell.r { text-align: right } .ell.rtl { direction: rtl; text-align: end }
+  .clamp { width: 180px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+  ul { list-style: disc } ol { list-style: decimal } .sq { list-style: square inside }
+</style></head>
+<body>
+<p><span class="u1">underline</span> <span class="u2">wavy offset</span> <span class="u3">overline dotted</span> <span class="u4">through double</span></p>
+<p><span class="u5">dashed 20% under gqy</span> <span class="u6">from-font</span> <span class="u7">inset both lines</span> <span class="u8">contents <b>bold</b></span></p>
+<p class="u9">decorating box <em>big em</em> and more <span style="color: orange">orange</span></p>
+<p>plain <span class="s1">yellow bg</span> <span class="s2">edged span wrapping maybe over the end of a line and more words here</span> <span class="s3">percent padding</span> <span class="s4">dashed bottom</span> <span class="s5">rounded gradient</span></p>
+<div class="ell">This text is far too long to fit in the box</div>
+<div class="ell c">Centered text that overflows the box too</div>
+<div class="ell r">Right aligned text overflowing the box</div>
+<div class="ell rtl">טקסט ארוך מאוד שגולש מהתיבה בכיוון</div>
+<div class="clamp">Line clamped paragraph with enough words to wrap onto three or four lines in this narrow box.</div>
+<ul><li>disc one</li><li>disc two</li></ul><ol><li>first</li><li>second</li></ol><ul class="sq"><li>square inside</li></ul>
+<section class="z">
+<p><span class="u2">wavy offset</span> <span class="u3">overline</span> <span class="u5">dashed</span> <span class="u7">inset</span></p>
+<p><span class="s2">edged span zoomed</span> <span class="s3">percent padding zoomed</span></p>
+<div class="ell" id="mutate">Zoomed ellipsis text that is too long</div>
+</section>
+</body></html>

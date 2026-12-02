@@ -1,0 +1,6 @@
+Source workspace: https://github.com/Akira-TL/blitz
+Source revision: 7bd5e0fbf204f8cf4b6bc463cd341e6a7703ab9b
+Imported snapshot: 425cefde3e016d13981f6c6657a03f46c1cc785e
+Upstream project: https://github.com/DioxusLabs/blitz
+The snapshot compiles against libacde's in-tree scene crate.
+See LICENSE-MIT, LICENSE-APACHE, and the asset licenses.

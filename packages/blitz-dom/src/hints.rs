@@ -1,0 +1,389 @@
+//! acrender: an element's presentational hints as CSS declarations for acss
+//! (`acss::Engine::set_hints`, cascaded below every author rule).
+//!
+//! HTML's rendering section maps legacy attributes to CSS properties
+//! (<https://html.spec.whatwg.org/multipage/rendering.html>), and SVG presentation attributes are
+//! author-level hints parsed as CSS (<https://svgwg.org/svg2-draft/styling.html#PresentationAttributes>).
+//! This produces the HTML declaration text, which acss parses in UA mode, and the SVG attribute
+//! text, which acss parses as SVG presentation attributes; acss drops what is invalid.
+
+use std::fmt::Write as _;
+
+use markup5ever::{local_name, ns};
+
+use crate::node::ElementData;
+
+/// The SVG presentation attributes acss gets as hints (the ones blitz has mapped so far; SVG 2
+/// lists more)
+pub(crate) const SVG_PRESENTATION: &[&str] = &[
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "opacity",
+    "visibility",
+    "color",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "mask-type",
+];
+
+/// A length or percentage from an HTML attribute, as CSS
+enum Dimension {
+    Px(f64),
+    Percent(f64),
+}
+
+impl Dimension {
+    fn css(&self) -> String {
+        match self {
+            Dimension::Px(v) => format!("{v}px"),
+            Dimension::Percent(v) => format!("{v}%"),
+        }
+    }
+}
+
+fn is_html_space(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ')
+}
+
+/// HTML's "rules for parsing dimension values" (and, with `nonzero`, the "nonzero" variant used
+/// by the "(ignoring zero)" mappings)
+fn parse_dimension(input: &str, nonzero: bool) -> Option<Dimension> {
+    let rest = input.trim_start_matches(is_html_space);
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let mut value: f64 = rest.get(..digits)?.parse().ok()?;
+    let mut rest = &rest[digits..];
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let fraction = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if fraction > 0 {
+            let text = format!("0.{}", &after_dot[..fraction]);
+            value += text.parse::<f64>().ok()?;
+            rest = &after_dot[fraction..];
+        } else {
+            rest = after_dot;
+        }
+    }
+    if nonzero && value == 0.0 {
+        return None;
+    }
+    if rest.starts_with('%') {
+        Some(Dimension::Percent(value))
+    } else {
+        Some(Dimension::Px(value))
+    }
+}
+
+/// HTML's "rules for parsing non-negative integers" (`-0` is 0, a negative number an error)
+fn parse_non_negative_integer(input: &str) -> Option<u32> {
+    parse_integer(input).and_then(|value| u32::try_from(value).ok())
+}
+
+/// HTML's "rules for parsing integers"
+fn parse_integer(input: &str) -> Option<i32> {
+    let rest = input.trim_start_matches(is_html_space);
+    let (negative, rest) = match rest.as_bytes().first() {
+        Some(b'-') => (true, &rest[1..]),
+        Some(b'+') => (false, &rest[1..]),
+        _ => (false, rest),
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let magnitude: i64 = rest.get(..digits)?.parse().ok()?;
+    i32::try_from(if negative { -magnitude } else { magnitude }).ok()
+}
+
+/// HTML's "rules for parsing a legacy colour value", as `#rrggbb`
+fn parse_legacy_color(input: &str) -> Option<String> {
+    let input = input.trim_matches(is_html_space);
+    if input.is_empty() || input.eq_ignore_ascii_case("transparent") {
+        return None;
+    }
+    let lower = input.to_ascii_lowercase();
+    if let Some((_, rgb)) = acss::values::color::named::NAMED.iter().find(|(name, _)| *name == lower) {
+        return Some(format!("#{rgb:06x}"));
+    }
+    let chars: Vec<char> = input.chars().collect();
+    if chars.len() == 4 && chars[0] == '#' && chars[1..].iter().all(char::is_ascii_hexdigit) {
+        let mut out = String::from("#");
+        for c in &chars[1..] {
+            out.push(*c);
+            out.push(*c);
+        }
+        return Some(out);
+    }
+    let mut s: String = chars
+        .iter()
+        .map(|&c| if (c as u32) > 0xffff { "00".to_owned() } else { c.to_string() })
+        .collect();
+    if s.chars().count() > 128 {
+        s = s.chars().take(128).collect();
+    }
+    if let Some(stripped) = s.strip_prefix('#') {
+        s = stripped.to_owned();
+    }
+    let mut hex: Vec<char> = s.chars().map(|c| if c.is_ascii_hexdigit() { c } else { '0' }).collect();
+    while hex.is_empty() || hex.len() % 3 != 0 {
+        hex.push('0');
+    }
+    let mut length = hex.len() / 3;
+    let mut parts: Vec<Vec<char>> = hex.chunks(length).map(<[char]>::to_vec).collect();
+    if length > 8 {
+        for part in &mut parts {
+            part.drain(..length - 8);
+        }
+        length = 8;
+    }
+    while length > 2 && parts.iter().all(|p| p.first() == Some(&'0')) {
+        for part in &mut parts {
+            part.remove(0);
+        }
+        length -= 1;
+    }
+    let mut out = String::from("#");
+    for part in &parts {
+        let two: String = part.iter().take(2).collect();
+        let byte = u8::from_str_radix(&two, 16).ok()?;
+        let _ = write!(out, "{byte:02x}");
+    }
+    Some(out)
+}
+
+/// What acss gets for an element below every author rule: an HTML element's presentational hints
+/// as declaration text (`Engine::set_hints`), or an SVG element's presentation attributes as
+/// (property, attribute text) pairs that acss parses the SVG way (`Engine::set_presentation_attributes`)
+#[derive(PartialEq)]
+pub(crate) enum Hints {
+    Html(String),
+    Svg(Vec<(&'static str, String)>),
+}
+
+impl Hints {
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Hints::Html(text) => text.is_empty(),
+            Hints::Svg(attributes) => attributes.is_empty(),
+        }
+    }
+}
+
+/// The hints of `element`; `table` is the table a `<td>` / `<th>` is a cell of (its `cellpadding`
+/// maps to the cell's padding)
+pub(crate) fn presentational_hints(element: &ElementData, table: Option<&ElementData>) -> Hints {
+    if element.name.ns == ns!(svg) {
+        Hints::Svg(svg_presentation_attributes(element))
+    } else {
+        Hints::Html(html_hints(element, table))
+    }
+}
+
+/// The presentation attributes of SVG element `element`; on `<svg>` its `width` and `height` too
+fn svg_presentation_attributes(element: &ElementData) -> Vec<(&'static str, String)> {
+    let sizes: &[&'static str] = if &*element.name.local == "svg" { &["width", "height"] } else { &[] };
+    SVG_PRESENTATION
+        .iter()
+        .chain(sizes)
+        .filter_map(|&name| Some((name, element.attr(markup5ever::LocalName::from(name))?)))
+        // url() references are left to the serializer, which hands the attribute to usvg
+        .filter(|(_, value)| !value.contains("url("))
+        .map(|(name, value)| (name, value.to_owned()))
+        .collect()
+}
+
+/// The presentational hints of HTML element `element`, a cell of `table` if that is given
+fn html_hints(element: &ElementData, table: Option<&ElementData>) -> String {
+    let mut out = String::new();
+    let tag = &*element.name.local;
+
+    if element.name.ns != ns!(html) {
+        return out;
+    }
+
+    let is_image_input = tag == "input"
+        && element
+            .attr(local_name!("type"))
+            .is_some_and(|t| t.eq_ignore_ascii_case("image"));
+    let is_embedded = matches!(tag, "iframe" | "embed" | "video" | "object" | "img" | "marquee") || is_image_input;
+
+    for attr in element.attrs() {
+        if attr.name.ns != ns!() {
+            continue;
+        }
+        let name = &*attr.name.local;
+        let value = attr.value.as_str();
+        match name {
+            // https://html.spec.whatwg.org/multipage/rendering.html#alignment: only these elements
+            "align"
+                if matches!(
+                    tag,
+                    "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th"
+                ) =>
+            {
+                let keyword = match value.to_ascii_lowercase().as_str() {
+                    "left" => Some("-webkit-left"),
+                    "right" => Some("-webkit-right"),
+                    "center" | "middle" => Some("-webkit-center"),
+                    "justify" => Some("justify"),
+                    _ => None,
+                };
+                if let Some(keyword) = keyword {
+                    let _ = write!(out, "text-align:{keyword};");
+                }
+            }
+            "width" | "height" => {
+                let width = name == "width";
+                let maps = if width {
+                    is_embedded || matches!(tag, "table" | "col" | "colgroup" | "tr" | "td" | "th" | "hr")
+                } else {
+                    is_embedded || matches!(tag, "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th")
+                };
+                let ignoring_zero = matches!(tag, "td" | "th") || (width && tag == "table");
+                if maps && let Some(size) = parse_dimension(value, ignoring_zero) {
+                    let _ = write!(out, "{name}:{};", size.css());
+                }
+            }
+            "hspace" | "vspace" if matches!(tag, "embed" | "img" | "object" | "marquee") || is_image_input => {
+                if let Some(size) = parse_dimension(value, false) {
+                    let size = size.css();
+                    if name == "hspace" {
+                        let _ = write!(out, "margin-left:{size};margin-right:{size};");
+                    } else {
+                        let _ = write!(out, "margin-top:{size};margin-bottom:{size};");
+                    }
+                }
+            }
+            // https://html.spec.whatwg.org/multipage/rendering.html#tables-2: the widths only; the
+            // outset / inset styles come from the UA sheet's :-moz-table-border-nonzero rules, which
+            // the frame and rules attributes override there
+            "border" if tag == "table" => {
+                let px = parse_non_negative_integer(value).unwrap_or(1);
+                let _ = write!(out, "border-width:{px}px;");
+            }
+            "cellspacing" if tag == "table" => {
+                if let Some(px) = parse_non_negative_integer(value) {
+                    let _ = write!(out, "border-spacing:{px}px;");
+                }
+            }
+            // width alone would compute back to zero against border-style: none
+            "border" if matches!(tag, "img" | "object") || is_image_input => {
+                if let Some(px) = parse_non_negative_integer(value) {
+                    let _ = write!(out, "border-width:{px}px;border-style:solid;");
+                }
+            }
+            // no rightmargin / bottommargin: the spec has none and browsers ignore them
+            "marginwidth" | "marginheight" | "leftmargin" | "topmargin" if tag == "body" => {
+                if let Some(px) = parse_non_negative_integer(value) {
+                    let sides: &[&str] = match name {
+                        "marginwidth" => &["left", "right"],
+                        "marginheight" => &["top", "bottom"],
+                        "leftmargin" => &["left"],
+                        _ => &["top"],
+                    };
+                    for side in sides {
+                        let _ = write!(out, "margin-{side}:{px}px;");
+                    }
+                }
+            }
+            "bgcolor" => {
+                if let Some(color) = parse_legacy_color(value) {
+                    let _ = write!(out, "background-color:{color};");
+                }
+            }
+            "hidden" if !value.eq_ignore_ascii_case("until-found") => out.push_str("display:none;"),
+            _ => {}
+        }
+    }
+
+    match tag {
+        "td" | "th" => {
+            let padding = table
+                .and_then(|t| t.attr(local_name!("cellpadding")))
+                .and_then(parse_non_negative_integer);
+            if let Some(px) = padding {
+                let _ = write!(out, "padding:{px}px;");
+            }
+        }
+        "li" => {
+            if let Some(value) = element.attr(local_name!("value")).and_then(parse_integer) {
+                let _ = write!(out, "counter-set:list-item {value};");
+            }
+        }
+        "ol" => {
+            let start = element.attr(local_name!("start")).and_then(parse_integer);
+            let reversed = element.attr(local_name!("reversed")).is_some();
+            match (reversed, start) {
+                (true, Some(start)) => {
+                    let _ = write!(out, "counter-reset:reversed(list-item) {};", i64::from(start) + 1);
+                }
+                (true, None) => out.push_str("counter-reset:reversed(list-item);"),
+                (false, Some(start)) => {
+                    let _ = write!(out, "counter-reset:list-item {};", i64::from(start) - 1);
+                }
+                (false, None) => {}
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dimensions_follow_the_html_rules() {
+        assert!(matches!(parse_dimension("  100", false), Some(Dimension::Px(v)) if v == 100.0));
+        assert!(matches!(parse_dimension("50%", false), Some(Dimension::Percent(v)) if v == 50.0));
+        assert!(matches!(parse_dimension("12.5px", false), Some(Dimension::Px(v)) if v == 12.5));
+        assert!(matches!(parse_dimension("10xyz", false), Some(Dimension::Px(v)) if v == 10.0));
+        assert!(parse_dimension("0", true).is_none());
+        assert!(parse_dimension("-5", false).is_none());
+        assert!(parse_dimension("abc", false).is_none());
+    }
+
+    #[test]
+    fn html_integers_parse_like_the_spec() {
+        let p = parse_integer;
+        assert_eq!(p("10"), Some(10));
+        assert_eq!(p("  10xyz"), Some(10));
+        assert_eq!(p("10e10"), Some(10));
+        assert_eq!(p("-3"), Some(-3));
+        assert_eq!(p("+7"), Some(7));
+        assert_eq!(p("x10"), None);
+        assert_eq!(p(""), None);
+        assert_eq!(p("-"), None);
+        assert_eq!(p("99999999999"), None);
+        let n = parse_non_negative_integer;
+        assert_eq!(n("7px"), Some(7));
+        assert_eq!(n("-0"), Some(0));
+        assert_eq!(n("+3"), Some(3));
+        assert_eq!(n("-1"), None);
+        assert_eq!(n("abc"), None);
+    }
+
+    #[test]
+    fn legacy_colors_follow_the_html_rules() {
+        assert_eq!(parse_legacy_color("red").as_deref(), Some("#ff0000"));
+        assert_eq!(parse_legacy_color("#abc").as_deref(), Some("#aabbcc"));
+        assert_eq!(parse_legacy_color("#123456").as_deref(), Some("#123456"));
+        assert_eq!(parse_legacy_color("chucknorris").as_deref(), Some("#c00000"));
+        assert_eq!(parse_legacy_color("transparent"), None);
+        assert_eq!(parse_legacy_color(""), None);
+        assert_eq!(parse_legacy_color("fff").as_deref(), Some("#0f0f0f"));
+    }
+}

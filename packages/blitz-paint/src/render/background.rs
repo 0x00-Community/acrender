@@ -1,0 +1,1138 @@
+use super::{ElementCx, to_image_quality, to_peniko_image};
+use crate::color::Color;
+use crate::gradient::to_peniko_gradient;
+use crate::values::{self, ComputedStyle};
+use acde_scene::PaintScene;
+use blitz_dom::NodeId;
+use blitz_dom::acss::values::background::{
+    Attachment, Clip, ComputedPosition, ComputedSize, Repeat, RepeatKeyword, SizeLength, SizeOf,
+    VisualBox,
+};
+use blitz_dom::acss::values::gradient::ComputedGradient;
+use blitz_dom::acss::values::image::{ComputedImage, ImageOf};
+use blitz_dom::acss::values::mask::{CoordBox, MaskClip};
+use blitz_dom::node::{ImageData, ImageResourceData, SpecialElementData};
+use kurbo::{self, Affine, BezPath, Point, Rect, Shape, Size, Vec2};
+use peniko::{self, Fill};
+
+#[cfg(feature = "tracing")]
+use tracing::warn;
+
+/// A box from the CSS box model: the computed values of `background-clip` / `background-origin`
+/// and `mask-clip` / `mask-origin` as the painter uses them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)] // The variants are named after the CSS keywords
+pub(super) enum BoxModelBox {
+    BorderBox,
+    PaddingBox,
+    ContentBox,
+}
+
+impl From<VisualBox> for BoxModelBox {
+    fn from(value: VisualBox) -> Self {
+        match value {
+            VisualBox::BorderBox => Self::BorderBox,
+            VisualBox::PaddingBox => Self::PaddingBox,
+            VisualBox::ContentBox => Self::ContentBox,
+        }
+    }
+}
+
+impl From<Clip> for BoxModelBox {
+    fn from(value: Clip) -> Self {
+        match value.visual {
+            Some(visual) => visual.into(),
+            // TODO: support `border-area` (painted as the border box). `text` is the border box
+            // too, with the layer masked by the text (`ElementCx::with_text_clip`)
+            None => Self::BorderBox,
+        }
+    }
+}
+
+/// `mask-origin` / `mask-clip`'s SVG boxes on a box with a CSS layout box (CSS Masking 1):
+/// `fill-box` is the content box, `stroke-box` and `view-box` the border box
+impl From<CoordBox> for BoxModelBox {
+    fn from(value: CoordBox) -> Self {
+        match value {
+            CoordBox::ContentBox | CoordBox::FillBox => Self::ContentBox,
+            CoordBox::PaddingBox => Self::PaddingBox,
+            CoordBox::BorderBox | CoordBox::StrokeBox | CoordBox::ViewBox => Self::BorderBox,
+        }
+    }
+}
+
+/// As `CoordBox`; `no-clip` is the border box too, as the mask layer is clipped to it anyway
+impl From<MaskClip> for BoxModelBox {
+    fn from(value: MaskClip) -> Self {
+        match value {
+            MaskClip::ContentBox | MaskClip::FillBox => Self::ContentBox,
+            MaskClip::PaddingBox => Self::PaddingBox,
+            MaskClip::BorderBox | MaskClip::StrokeBox | MaskClip::ViewBox | MaskClip::NoClip => {
+                Self::BorderBox
+            }
+        }
+    }
+}
+
+/// The styles and image data for a single layer of a CSS image layer list
+/// (`background-image` or `mask-image`), so that the layer painting code is shared.
+pub(super) struct ImageLayerStyles<'a> {
+    /// The box's style (lengths are zoomed with its effective zoom, logical positions resolved
+    /// against its writing mode)
+    pub style: &'a ComputedStyle,
+    /// The computed value of the `background-image`/`mask-image` layer
+    pub image: &'a ComputedImage,
+    /// The loaded image resource if `image` is a `url()` image
+    pub image_data: Option<&'a ImageResourceData>,
+    pub position_x: &'a ComputedPosition,
+    pub position_y: &'a ComputedPosition,
+    pub repeat: Repeat,
+    pub size: &'a ComputedSize,
+    pub clip: BoxModelBox,
+    pub origin: BoxModelBox,
+    pub attachment: Attachment,
+}
+
+impl<'a> ImageLayerStyles<'a> {
+    pub(super) fn from_background(
+        style: &'a ComputedStyle,
+        image_data: &'a [Option<ImageResourceData>],
+        idx: usize,
+    ) -> Self {
+        let g = &style.groups;
+        Self {
+            style,
+            image: &g.background_image().0[idx],
+            image_data: image_data.get(idx).and_then(Option::as_ref),
+            position_x: get_cyclic(&g.background_position_x().0, idx),
+            position_y: get_cyclic(&g.background_position_y().0, idx),
+            repeat: *get_cyclic(&g.background_repeat().0, idx),
+            size: get_cyclic(&g.background_size().0, idx),
+            clip: (*get_cyclic(&g.background_clip().0, idx)).into(),
+            origin: (*get_cyclic(&g.background_origin().0, idx)).into(),
+            attachment: *get_cyclic(&g.background_attachment().0, idx),
+        }
+    }
+
+    pub(super) fn from_mask(
+        style: &'a ComputedStyle,
+        image_data: &'a [Option<ImageResourceData>],
+        idx: usize,
+    ) -> Self {
+        let g = &style.groups;
+        Self {
+            style,
+            image: &g.mask_image().0[idx],
+            image_data: image_data.get(idx).and_then(Option::as_ref),
+            position_x: get_cyclic(&g._webkit_mask_position_x().0, idx),
+            position_y: get_cyclic(&g._webkit_mask_position_y().0, idx),
+            repeat: *get_cyclic(&g.mask_repeat().0, idx),
+            size: get_cyclic(&g.mask_size().0, idx),
+            clip: (*get_cyclic(&g.mask_clip().0, idx)).into(),
+            origin: (*get_cyclic(&g.mask_origin().0, idx)).into(),
+            // There is no `mask-attachment` property
+            attachment: Attachment::Scroll,
+        }
+    }
+}
+
+impl ElementCx<'_, '_> {
+    pub(super) fn draw_background(&self, scene: &mut impl PaintScene) {
+        let style = &*self.style;
+        let image_data = &self.element.background_images;
+        let layer_count = style.groups.background_image().0.len();
+
+        // The background color is clipped by the clip of the last layer in the list
+        let clips = &style.groups.background_clip().0;
+        let background_clip: BoxModelBox = (*get_cyclic(clips, layer_count - 1)).into();
+
+        // Draw background color (if any)
+        // acrender: the clip path only when there is a color to fill
+        if self.clips_to_text(get_cyclic(clips, layer_count - 1)) {
+            if values::color(style, style.groups.background_color()) != Color::TRANSPARENT {
+                self.with_text_clip(scene, |scene| {
+                    self.draw_solid_bg(scene, || self.box_path(background_clip))
+                });
+            }
+        } else {
+            self.draw_solid_bg(scene, || self.box_path(background_clip));
+        }
+
+        for idx in (0..layer_count).rev() {
+            let layer = ImageLayerStyles::from_background(style, image_data, idx);
+            if layer_paints_nothing(&layer) {
+                continue;
+            }
+            let background_clip_path = self.box_path(layer.clip);
+
+            let paint = |scene: &mut _| {
+                crate::layers::maybe_with_layer(
+                    scene,
+                    Some(&background_clip_path),
+                    1.0,
+                    self.transform,
+                    None,
+                    None,
+                    |scene| {
+                        self.draw_image_layer(scene, &layer);
+                    },
+                );
+            };
+            match self.clips_to_text(get_cyclic(clips, idx)) {
+                true => self.with_text_clip(scene, paint),
+                false => paint(scene),
+            }
+        }
+    }
+
+    /// acrender: whether a background layer with this `background-clip` is clipped to the text
+    /// (`text`; `border-area text` is painted as the border box, `border-area` being unsupported).
+    /// Not on the canvas background (the root's layers, propagated)
+    fn clips_to_text(&self, clip: &Clip) -> bool {
+        clip.text && !clip.border_area && self.canvas.is_none()
+    }
+
+    /// acrender: paints `paint` (background layers) masked by the box's text: into an isolated
+    /// layer (clipped to the border box) where a `DestIn` layer then draws the glyphs the
+    /// background is clipped to (css-backgrounds-4 `background-clip: text`: the text of the box
+    /// and its in-flow descendants; for an inline element's piece of a line, its runs there)
+    fn with_text_clip<S: PaintScene>(&self, scene: &mut S, paint: impl FnOnce(&mut S)) {
+        use peniko::{BlendMode, Compose, Mix};
+        let border_box = self.frame.border_box_path();
+        scene.push_layer(
+            Fill::NonZero,
+            Mix::Normal,
+            super::mask::ALMOST_OPAQUE,
+            self.transform,
+            &border_box,
+            None,
+            None,
+        );
+        paint(scene);
+        scene.push_layer(
+            Fill::NonZero,
+            BlendMode::new(Mix::Normal, Compose::DestIn),
+            1.0,
+            self.transform,
+            &border_box,
+            None,
+            None,
+        );
+        match &self.text_clip {
+            Some(clip) => clip.draw(scene, self.context.dom, self.scale),
+            None => self.draw_box_text_mask(scene, self.node, self.transform),
+        }
+        scene.pop_layer(); // DestIn layer
+        scene.pop_layer(); // isolation layer
+    }
+
+    /// acrender: the glyphs of `node`'s text and its in-flow descendants' (not absolutely or
+    /// fixed positioned, not display: none), `transform` placing `node`'s border box, as the
+    /// painter places them (scroll offsets and transforms of the descendants included)
+    fn draw_box_text_mask(&self, scene: &mut impl PaintScene, node: &blitz_dom::Node, transform: Affine) {
+        use blitz_dom::acss::properties::keywords::Position;
+        use blitz_dom::acss::values::display::Display;
+        let doc = self.context.dom;
+        let scale = self.scale;
+        // the mask paints these nodes' text: a cached fragment depends on them too
+        if node.id != self.node.id {
+            if let Some(builder) = self.context.recording.borrow_mut().last_mut() {
+                builder.visit(doc, node, None);
+            }
+        }
+        let layout = node.final_layout();
+        let scroll = node.scroll_offset();
+        if let Some(text) = node.element_data().and_then(|e| e.inline_layout_data.as_ref()) {
+            if node.flags.is_inline_root() {
+                let x = (layout.padding.left + layout.border.left) as f64 - scroll.x;
+                let y = (layout.padding.top + layout.border.top) as f64 - scroll.y + text.block_offset as f64;
+                let at = transform * Affine::translate((x * scale, y * scale));
+                crate::text::draw_text_mask(scene, text.layout.lines(), doc, at, scale, node.id);
+            }
+        }
+        let inner = transform.pre_translate(Vec2::new(-scroll.x * scale, -scroll.y * scale));
+        let in_flow = |child: &blitz_dom::Node| {
+            child.style().is_some_and(|s| {
+                !matches!(s.groups.display(), Display::None | Display::Contents)
+                    && !matches!(s.position(), Position::Absolute | Position::Fixed)
+            })
+        };
+        let place = |child: &blitz_dom::Node, parent: Affine| {
+            let location = child.final_layout().location;
+            parent
+                * Affine::translate((location.x as f64 * scale, location.y as f64 * scale))
+                * child.transform().as_deref().copied().unwrap_or_default()
+        };
+        if let Some(children) = &*node.paint_children.borrow() {
+            for child in children.iter().filter_map(|&id| doc.get_node(id)) {
+                if in_flow(child) {
+                    self.draw_box_text_mask(scene, child, place(child, inner));
+                }
+            }
+        }
+        if let Some(context) = &node.stacking_context {
+            let tree = node.tree();
+            for hoisted in context.neg_z_hoisted_children().chain(context.pos_z_hoisted_children()) {
+                let Some(child) = doc.get_node(hoisted.node_id) else { continue };
+                if in_flow(child) {
+                    let p = hoisted.position(tree, node.id);
+                    let parent = inner.pre_translate(Vec2::new(p.x as f64 * scale, p.y as f64 * scale));
+                    self.draw_box_text_mask(scene, child, place(child, parent));
+                }
+            }
+        }
+    }
+
+    /// The path of the given CSS box model box for this element
+    pub(super) fn box_path(&self, css_box: BoxModelBox) -> BezPath {
+        // acrender: the canvas background is clipped to the whole canvas
+        if let Some(canvas) = self.canvas {
+            return canvas.to_path(0.1);
+        }
+        match css_box {
+            BoxModelBox::BorderBox => self.frame.border_box_path(),
+            BoxModelBox::PaddingBox => self.frame.padding_box_path(),
+            BoxModelBox::ContentBox => self.frame.content_box_path(),
+        }
+    }
+
+    /// The rect of the given CSS box model box for this element
+    fn box_rect(&self, css_box: BoxModelBox) -> Rect {
+        match css_box {
+            BoxModelBox::BorderBox => self.frame.border_box,
+            BoxModelBox::PaddingBox => self.frame.padding_box,
+            BoxModelBox::ContentBox => self.frame.content_box,
+        }
+    }
+
+    /// acrender: the area a layer paints (its clip box); the whole canvas for the canvas background
+    fn clip_rect(&self, css_box: BoxModelBox) -> Rect {
+        self.canvas.unwrap_or_else(|| self.box_rect(css_box))
+    }
+
+    /// Draw a single layer of a CSS image layer list (`background-image` or `mask-image`)
+    pub(super) fn draw_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
+        match layer.image {
+            ImageOf::None => {
+                // Do nothing
+            }
+            ImageOf::Gradient(gradient) => self.draw_gradient_layer(scene, gradient, layer),
+            ImageOf::Url(_) => {
+                self.draw_raster_image_layer(scene, layer);
+                #[cfg(feature = "svg")]
+                self.draw_svg_image_layer(scene, layer);
+            }
+            ImageOf::LightDark(..) => {
+                #[cfg(feature = "tracing")]
+                warn!("Implement image layer drawing for light-dark()")
+            }
+            ImageOf::CrossFade(_) => {
+                #[cfg(feature = "tracing")]
+                warn!("Implement image layer drawing for cross-fade()")
+            }
+            ImageOf::Src(_) | ImageOf::Solid(_) => {
+                #[cfg(feature = "tracing")]
+                warn!("Implement image layer drawing for image()")
+            }
+            ImageOf::Set(_) => {
+                #[cfg(feature = "tracing")]
+                warn!("Implement image layer drawing for image-set()")
+            }
+        }
+    }
+
+    /// Paint the backgrounds of the table's column groups, columns, row groups and rows
+    /// (in that order, bottom to top: CSS 2.1 §17.5.1).
+    ///
+    /// These backgrounds are only painted behind the table's cells (not in the
+    /// `border-spacing` between them, nor where a row has no cell), so they are
+    /// painted cell by cell.
+    pub(super) fn draw_table_row_backgrounds(&self, scene: &mut impl PaintScene) {
+        let SpecialElementData::TableRoot(table) = &self.element.special_data else {
+            return;
+        };
+
+        let background_color = |node_id: NodeId| -> Option<Color> {
+            let node = self.context.dom.get_node(node_id)?;
+            let style = node.style()?;
+            let color = values::color(style, style.groups.background_color());
+            (color != Color::TRANSPARENT).then_some(color)
+        };
+
+        // Resolve the (group, track) background colors once per track rather than once per cell
+        let column_colors: Vec<[Option<Color>; 2]> = table
+            .columns
+            .iter()
+            .map(|col| {
+                [
+                    col.group.and_then(background_color),
+                    background_color(col.node_id),
+                ]
+            })
+            .collect();
+        let row_colors: Vec<[Option<Color>; 2]> = table
+            .rows
+            .iter()
+            .map(|row| {
+                [
+                    row.group.and_then(background_color),
+                    background_color(row.node_id),
+                ]
+            })
+            .collect();
+        let has_color =
+            |colors: &[[Option<Color>; 2]]| colors.iter().flatten().any(Option::is_some);
+        if !has_color(&column_colors) && !has_color(&row_colors) {
+            return;
+        }
+
+        let cell_rect = |cell_id: NodeId| -> Option<Rect> {
+            let layout = self.context.dom.get_node(cell_id)?.final_layout();
+            Some(Rect::new(
+                layout.location.x as f64,
+                layout.location.y as f64,
+                (layout.location.x + layout.size.width) as f64,
+                (layout.location.y + layout.size.height) as f64,
+            ))
+        };
+
+        // In the collapsed borders model the borders are laid out as gutters between the
+        // cells, but a cell's border box (and so its background) extends to the middle of
+        // the borders around it. The gutter is split on a whole pixel so that the
+        // backgrounds of adjacent cells tile exactly.
+        let collapsed =
+            table.border_collapse == blitz_dom::acss::properties::keywords::BorderCollapse::Collapse;
+        let (gutter, bounds) = if collapsed {
+            let gap = table.style.gap.map(|gap| gap.into_raw().value() as f64);
+            let bounds = table
+                .cells
+                .iter()
+                .filter_map(|cell| cell_rect(cell.node_id))
+                .reduce(|a, b| a.union(b));
+            (Size::new(gap.width, gap.height), bounds)
+        } else {
+            (Size::ZERO, None)
+        };
+        let before = Size::new((gutter.width / 2.0).ceil(), (gutter.height / 2.0).ceil());
+        let after = gutter - before;
+
+        for cell in &table.cells {
+            let no_colors = [None, None];
+            let column = column_colors
+                .get(cell.column as usize)
+                .unwrap_or(&no_colors);
+            let row = row_colors.get(cell.row as usize).unwrap_or(&no_colors);
+            let mut colors = column.iter().chain(row).flatten().peekable();
+            if colors.peek().is_none() {
+                continue;
+            }
+            let Some(mut rect) = cell_rect(cell.node_id) else {
+                continue;
+            };
+            if let Some(bounds) = bounds {
+                rect = Rect::new(
+                    rect.x0 - before.width,
+                    rect.y0 - before.height,
+                    rect.x1 + after.width,
+                    rect.y1 + after.height,
+                )
+                .intersect(bounds);
+            }
+
+            let shape = rect.scale_from_origin(self.scale);
+            for color in colors {
+                scene.fill(Fill::NonZero, self.transform, *color, None, &shape);
+            }
+        }
+    }
+
+    fn draw_solid_bg(&self, scene: &mut impl PaintScene, shape: impl FnOnce() -> BezPath) {
+        let bg_color = values::color(&self.style, self.style.groups.background_color());
+
+        if bg_color != Color::TRANSPARENT {
+            // Fill the color
+            scene.fill(Fill::NonZero, self.transform, bg_color, None, &shape());
+        }
+    }
+
+    /// Whether the layer is positioned against the viewport
+    /// (`background-attachment: fixed`) rather than the element's origin box.
+    /// `fixed` behaves as `scroll` on elements affected by a CSS transform
+    /// (the transformed element acts as the layer's containing block).
+    fn layer_is_fixed(&self, layer: &ImageLayerStyles) -> bool {
+        layer.attachment == Attachment::Fixed && !self.is_transformed()
+    }
+
+    /// The background positioning area and the transform from its coordinate
+    /// space to the scene for a fixed layer: the viewport, unaffected by any
+    /// scrolling.
+    ///
+    /// acrender: while recording a cached fragment the commands are in the fragment's local
+    /// space, which its placement maps to the scene: the layer's transform goes through the
+    /// inverse of that placement, and the fragment is marked as only right where it is placed now
+    fn fixed_positioning_area(&self) -> (Rect, Affine) {
+        let viewport_rect = Rect::new(
+            0.0,
+            0.0,
+            self.context.width as f64,
+            self.context.height as f64,
+        );
+        let to_scene = Affine::translate((self.context.initial_x, self.context.initial_y));
+        let placement = self.context.recording.borrow_mut().last_mut().map(|b| {
+            b.fixed = true;
+            b.placement
+        });
+        let transform = match placement {
+            Some(placement) => placement.inverse() * to_scene,
+            None => to_scene,
+        };
+        (viewport_rect, transform)
+    }
+
+    /// Whether this element or any of its ancestors has a CSS transform
+    ///
+    /// TODO: this misses transformed elements whose resolved transform is the
+    /// identity (e.g. `transform: translate(0)`), and elements with
+    /// `will-change: transform`, both of which should also degrade `fixed`
+    /// to `scroll` (see WPT css/css-transforms/transform-fixed-bg-005/008)
+    fn is_transformed(&self) -> bool {
+        let mut current = Some(self.node.id);
+        while let Some(node) = current.and_then(|id| self.context.dom.get_node(id)) {
+            if node.transform().is_some() {
+                return true;
+            }
+            current = node.parent;
+        }
+        false
+    }
+
+    /// acrender: an SVG layer is tiled like a gradient (explicit tiles over the clip box, see
+    /// `gradient_axis_tiling`): it has no raster to repeat with the image brush. The picture is
+    /// recorded once, each tile clipped to its own rectangle (an image paints nothing outside its
+    /// concrete object size), and replayed per tile, within the work bound of `crate::tiles`.
+    #[cfg(feature = "svg")]
+    fn draw_svg_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
+        let Some(bg_image) = layer.image_data else {
+            return;
+        };
+        let ImageData::Svg(svg) = &bg_image.image else {
+            return;
+        };
+
+        // A zero-sized `viewBox` disables rendering of the SVG
+        if svg.intrinsic_dimensions.degenerate_view_box {
+            return;
+        }
+
+        let (origin_rect, base_transform, clip_rect) = if self.layer_is_fixed(layer) {
+            let (viewport_rect, transform) = self.fixed_positioning_area();
+            (viewport_rect, transform, viewport_rect)
+        } else {
+            (
+                self.box_rect(layer.origin),
+                self.transform,
+                self.clip_rect(layer.clip),
+            )
+        };
+
+        // Size the SVG per the CSS default sizing algorithm
+        // (https://drafts.csswg.org/css-images/#default-sizing). An SVG image
+        // may lack an intrinsic width, height, and/or aspect ratio, so each is
+        // passed separately (usvg's resolved `Tree::size` is only used as the
+        // source coordinate space of the rendered tree).
+        let intrinsic_width = svg.intrinsic_width().filter(|w| w.is_finite() && *w > 0.0);
+        let intrinsic_height = svg.intrinsic_height().filter(|h| h.is_finite() && *h > 0.0);
+        let aspect_ratio = match (intrinsic_width, intrinsic_height) {
+            (Some(w), Some(h)) => Some(w / h),
+            _ => svg.viewbox_aspect_ratio(),
+        }
+        .filter(|r| r.is_finite() && *r > 0.0);
+
+        let (bg_pos, bg_size) = compute_layer_position_and_size(
+            layer,
+            origin_rect.width() / self.scale,
+            origin_rect.height() / self.scale,
+            BackgroundSizeComputeMode::Intrinsic {
+                width: intrinsic_width,
+                height: intrinsic_height,
+                ratio: aspect_ratio,
+            },
+        );
+        if !(bg_size.width > 0.0 && bg_size.height > 0.0) {
+            return;
+        }
+        let bg_pos = (bg_pos.to_vec2() * self.scale).to_point();
+        let bg_size = bg_size * self.scale;
+
+        let Repeat {
+            x: repeat_x,
+            y: repeat_y,
+        } = layer.repeat;
+        let x = gradient_axis_tiling(
+            repeat_x,
+            origin_rect.x0,
+            origin_rect.width(),
+            clip_rect.x0,
+            clip_rect.width(),
+            bg_pos.x,
+            bg_size.width,
+        );
+        let y = gradient_axis_tiling(
+            repeat_y,
+            origin_rect.y0,
+            origin_rect.height(),
+            clip_rect.y0,
+            clip_rect.height(),
+            bg_pos.y,
+            bg_size.height,
+        );
+        let viewport =
+            super::svg_viewport_affine(svg, bg_size.width as f32, bg_size.height as f32);
+        let mut tile = acde_scene::Scene::new();
+        tile.push_clip_layer(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            &Rect::from_origin_size(Point::ZERO, bg_size),
+        );
+        super::draw_svg_image(&mut tile, svg, viewport);
+        tile.pop_layer();
+        let tiles = u64::from(x.count) * u64::from(y.count);
+        if !crate::tiles::Budget::new().spend("SVG image layer", tiles, &tile) {
+            return;
+        }
+
+        let transform = base_transform.pre_translate(Vec2 {
+            x: x.translate,
+            y: y.translate,
+        });
+        for hc in 0..y.count {
+            for wc in 0..x.count {
+                let at = transform.pre_translate(Vec2 {
+                    x: wc as f64 * x.stride,
+                    y: hc as f64 * y.stride,
+                });
+                scene.append_scene(tile.clone(), at);
+            }
+        }
+    }
+
+    fn draw_raster_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
+        let Some(bg_image) = layer.image_data else {
+            return;
+        };
+        let ImageData::Raster(image_data) = &bg_image.image else {
+            return;
+        };
+
+        let quality = to_image_quality(*self.style.groups.image_rendering());
+
+        let (origin_rect, base_transform) = if self.layer_is_fixed(layer) {
+            self.fixed_positioning_area()
+        } else {
+            (self.box_rect(layer.origin), self.transform)
+        };
+
+        let image_width = image_data.width as f64;
+        let image_height = image_data.height as f64;
+
+        let (bg_pos, bg_size) = compute_layer_position_and_size(
+            layer,
+            origin_rect.width() / self.scale,
+            origin_rect.height() / self.scale,
+            BackgroundSizeComputeMode::Size(image_width as f32, image_height as f32),
+        );
+
+        let bg_pos = (bg_pos.to_vec2() * self.scale).to_point();
+        let bg_size = bg_size * self.scale;
+
+        let x_ratio = bg_size.width / image_width;
+        let y_ratio = bg_size.height / image_height;
+
+        let Repeat {
+            x: repeat_x,
+            y: repeat_y,
+        } = layer.repeat;
+
+        let clip_rect = self.clip_rect(layer.clip);
+        let x = raster_axis_tiling(
+            repeat_x,
+            origin_rect.x0,
+            origin_rect.width(),
+            (clip_rect.x0, clip_rect.width()),
+            bg_pos.x,
+            bg_size.width,
+            image_width,
+            x_ratio,
+        );
+        let y = raster_axis_tiling(
+            repeat_y,
+            origin_rect.y0,
+            origin_rect.height(),
+            (clip_rect.y0, clip_rect.height()),
+            bg_pos.y,
+            bg_size.height,
+            image_height,
+            y_ratio,
+        );
+
+        // acrender: tile offsets in the element's space (upstream added them in screen space, so an
+        // ancestor's scale / rotation didn't apply to them)
+        let transform = base_transform.pre_translate(Vec2 {
+            x: x.translate,
+            y: y.translate,
+        });
+        let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
+
+        for hc in 0..y.count {
+            for wc in 0..x.count {
+                let transform = transform
+                    .pre_translate(Vec2 {
+                        x: wc as f64 * x.stride,
+                        y: hc as f64 * y.stride,
+                    })
+                    .pre_scale_non_uniform(x_ratio, y_ratio);
+
+                scene.fill(
+                    peniko::Fill::NonZero,
+                    transform,
+                    to_peniko_image(image_data, quality).as_ref(),
+                    None,
+                    &tile_rect,
+                );
+            }
+        }
+    }
+
+    fn draw_gradient_layer(
+        &self,
+        scene: &mut impl PaintScene,
+        gradient: &ComputedGradient,
+        layer: &ImageLayerStyles,
+    ) {
+        // For a fixed layer the positioning area (the viewport) already covers
+        // everything visible, so it also serves as the clip rect (no extension
+        // towards the clip box is needed).
+        let (origin_rect, base_transform, clip_rect) = if self.layer_is_fixed(layer) {
+            let (viewport_rect, transform) = self.fixed_positioning_area();
+            (viewport_rect, transform, viewport_rect)
+        } else {
+            (
+                self.box_rect(layer.origin),
+                self.transform,
+                self.clip_rect(layer.clip),
+            )
+        };
+
+        let (bg_pos, bg_size) = compute_layer_position_and_size(
+            layer,
+            origin_rect.width() / self.scale,
+            origin_rect.height() / self.scale,
+            BackgroundSizeComputeMode::Auto,
+        );
+
+        let bg_pos = (bg_pos.to_vec2() * self.scale).to_point();
+        let bg_size = bg_size * self.scale;
+
+        let Repeat {
+            x: repeat_x,
+            y: repeat_y,
+        } = layer.repeat;
+
+        let x = gradient_axis_tiling(
+            repeat_x,
+            origin_rect.x0,
+            origin_rect.width(),
+            clip_rect.x0,
+            clip_rect.width(),
+            bg_pos.x,
+            bg_size.width,
+        );
+        let y = gradient_axis_tiling(
+            repeat_y,
+            origin_rect.y0,
+            origin_rect.height(),
+            clip_rect.y0,
+            clip_rect.height(),
+            bg_pos.y,
+            bg_size.height,
+        );
+
+        // FIXME: https://wpt.live/css/css-backgrounds/background-size/background-size-near-zero-gradient.html
+        if x.count as u64 * y.count as u64 > 500 {
+            return;
+        }
+
+        let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
+        let bounding_box = self.frame.border_box.bounding_box();
+
+        let (gradient, gradient_transform) =
+            to_peniko_gradient(&self.style, gradient, tile_rect, bounding_box, self.scale);
+        let brush = acde_scene::Paint::Gradient(&gradient);
+
+        // acrender: tile offsets in the element's space, as for raster layers
+        let transform = base_transform.pre_translate(Vec2 {
+            x: x.translate,
+            y: y.translate,
+        });
+
+        for hc in 0..y.count {
+            for wc in 0..x.count {
+                let transform = transform.pre_translate(Vec2 {
+                    x: wc as f64 * x.stride,
+                    y: hc as f64 * y.stride,
+                });
+
+                scene.fill(
+                    peniko::Fill::NonZero,
+                    transform,
+                    brush.clone(),
+                    gradient_transform,
+                    &tile_rect,
+                );
+            }
+        }
+    }
+}
+
+fn compute_layer_position_and_size(
+    layer: &ImageLayerStyles,
+    container_w: f64,
+    container_h: f64,
+    size_mode: BackgroundSizeComputeMode,
+) -> (Point, Size) {
+    use RepeatKeyword::*;
+
+    let bg_size = compute_layer_size(layer, container_w as f32, container_h as f32, size_mode);
+
+    let bg_pos = compute_layer_position(
+        layer,
+        (container_w - bg_size.width) as f32,
+        (container_h - bg_size.height) as f32,
+    );
+
+    let (repeat_x, repeat_y) = (layer.repeat.x, layer.repeat.y);
+
+    let bg_size = if matches!(repeat_x, Round) && matches!(repeat_y, Round) {
+        let count = (container_w / bg_size.width).round();
+        let width = container_w / count;
+
+        let count = (container_h / bg_size.height).round();
+        let height = container_h / count;
+
+        Size::new(width, height)
+    } else if matches!(repeat_x, Round) {
+        let count = (container_w / bg_size.width).round();
+        let width = container_w / count;
+        Size::new(width, bg_size.height)
+    } else if matches!(repeat_y, Round) {
+        let count = (container_h / bg_size.height).round();
+        let height = container_h / count;
+        Size::new(bg_size.width, height)
+    } else {
+        bg_size
+    };
+
+    (bg_pos, bg_size)
+}
+
+#[inline]
+fn compute_layer_position(layer: &ImageLayerStyles, width: f32, height: f32) -> Point {
+    let bg_pos_x = values::resolve_position(layer.style, layer.position_x, width) as f64;
+    let bg_pos_y = values::resolve_position(layer.style, layer.position_y, height) as f64;
+
+    Point::new(bg_pos_x, bg_pos_y)
+}
+
+fn compute_layer_size(
+    layer: &ImageLayerStyles,
+    container_w: f32,
+    container_h: f32,
+    mode: BackgroundSizeComputeMode,
+) -> kurbo::Size {
+    let zoom = layer.style.effective_zoom();
+    let (width, height): (f32, f32) = match layer.size {
+        SizeOf::Explicit(width, height) => {
+            let used = |size: &SizeLength<_>, basis: f32| match size {
+                SizeLength::Auto => None,
+                SizeLength::Lp(lp) => Some(values::resolve(lp, basis, zoom)),
+            };
+            match (used(width, container_w), used(height, container_h)) {
+                (Some(width), Some(height)) => {
+                    match mode {
+                        BackgroundSizeComputeMode::Auto => (width, height),
+                        BackgroundSizeComputeMode::Size(_, _) => (width, height),
+                        BackgroundSizeComputeMode::Intrinsic { .. } => (width, height),
+                    }
+                }
+                (Some(width), None) => {
+                    let height = match mode {
+                        BackgroundSizeComputeMode::Auto => container_h,
+                        BackgroundSizeComputeMode::Size(bg_w, bg_h) => bg_h / bg_w * width,
+                        BackgroundSizeComputeMode::Intrinsic { height, ratio, .. } => ratio
+                            .map(|ratio| width / ratio)
+                            .or(height)
+                            .unwrap_or(container_h),
+                    };
+                    (width, height)
+                }
+                (None, Some(height)) => {
+                    let width = match mode {
+                        BackgroundSizeComputeMode::Auto => container_w,
+                        BackgroundSizeComputeMode::Size(bg_w, bg_h) => bg_w / bg_h * height,
+                        BackgroundSizeComputeMode::Intrinsic { width, ratio, .. } => ratio
+                            .map(|ratio| height * ratio)
+                            .or(width)
+                            .unwrap_or(container_w),
+                    };
+                    (width, height)
+                }
+                (None, None) => match mode {
+                    BackgroundSizeComputeMode::Auto => (container_w, container_h),
+                    BackgroundSizeComputeMode::Size(bg_w, bg_h) => (bg_w, bg_h),
+                    BackgroundSizeComputeMode::Intrinsic {
+                        width,
+                        height,
+                        ratio,
+                    } => default_sizing(width, height, ratio, container_w, container_h),
+                },
+            }
+        }
+        SizeOf::Cover => match mode {
+            BackgroundSizeComputeMode::Auto => (container_w, container_h),
+            BackgroundSizeComputeMode::Size(bg_w, bg_h) => {
+                // Scale to the smallest size that covers both axes
+                let ratio = (container_w / bg_w).max(container_h / bg_h);
+                (bg_w * ratio, bg_h * ratio)
+            }
+            BackgroundSizeComputeMode::Intrinsic { ratio, .. } => match ratio {
+                // Scale the aspect ratio to the smallest size that covers both axes
+                Some(ratio) => {
+                    let scale = (container_w / ratio).max(container_h);
+                    (scale * ratio, scale)
+                }
+                // No intrinsic aspect ratio: fill the positioning area
+                None => (container_w, container_h),
+            },
+        },
+        SizeOf::Contain => match mode {
+            BackgroundSizeComputeMode::Auto => (container_w, container_h),
+            BackgroundSizeComputeMode::Size(bg_w, bg_h) => {
+                // Scale to the largest size contained by both axes
+                let ratio = (container_w / bg_w).min(container_h / bg_h);
+                (bg_w * ratio, bg_h * ratio)
+            }
+            BackgroundSizeComputeMode::Intrinsic { ratio, .. } => match ratio {
+                // Scale the aspect ratio to the largest size contained by both axes
+                Some(ratio) => {
+                    let scale = (container_w / ratio).min(container_h);
+                    (scale * ratio, scale)
+                }
+                // No intrinsic aspect ratio: fill the positioning area
+                None => (container_w, container_h),
+            },
+        },
+    };
+
+    kurbo::Size {
+        width: width as f64,
+        height: height as f64,
+    }
+}
+
+enum BackgroundSizeComputeMode {
+    Auto,
+    Size(f32, f32),
+    /// Intrinsic dimensions of an image which may lack an intrinsic width,
+    /// height, and/or aspect ratio (e.g. SVG), sized per the CSS default
+    /// sizing algorithm (https://drafts.csswg.org/css-images/#default-sizing)
+    Intrinsic {
+        width: Option<f32>,
+        height: Option<f32>,
+        ratio: Option<f32>,
+    },
+}
+
+/// The CSS default sizing algorithm for the unconstrained (`auto auto`) case:
+/// resolve the concrete object size from whichever intrinsic dimensions exist,
+/// falling back to the default object size (the background positioning area).
+fn default_sizing(
+    width: Option<f32>,
+    height: Option<f32>,
+    ratio: Option<f32>,
+    container_w: f32,
+    container_h: f32,
+) -> (f32, f32) {
+    match (width, height) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, ratio.map(|r| w / r).unwrap_or(container_h)),
+        (None, Some(h)) => (ratio.map(|r| h * r).unwrap_or(container_w), h),
+        (None, None) => match ratio {
+            // Intrinsic aspect ratio only: size as if `contain` were specified
+            Some(ratio) => {
+                let scale = (container_w / ratio).min(container_h);
+                (scale * ratio, scale)
+            }
+            None => (container_w, container_h),
+        },
+    }
+}
+
+/// The placement and tiling of a background layer along one axis: a
+/// translation applied to the layer as a whole, the length of each filled
+/// rect, and the number of explicit tiles with the stride between them.
+struct AxisTiling {
+    /// Translation (in device pixels) positioning the first tile
+    translate: f64,
+    /// Length of each filled rect, in the coordinate space of the fill's transform
+    rect_len: f64,
+    /// Number of explicitly drawn tiles
+    count: u32,
+    /// Stride (in device pixels) between the starts of consecutive tiles
+    stride: f64,
+}
+
+/// Per-axis placement and tiling for a raster image layer. `Repeat`/`Round`
+/// produce a single fill covering the whole positioning area (relying on the
+/// image brush repeating), while `Space` produces `count` explicit tiles
+/// spaced `stride` apart.
+///
+/// The fill rect is in image pixel coordinates (the drawing transform is
+/// pre-scaled by `ratio`), while translations are in device pixels.
+#[allow(clippy::too_many_arguments)]
+fn raster_axis_tiling(
+    repeat: RepeatKeyword,
+    origin_start: f64,
+    origin_len: f64,
+    (clip_start, clip_len): (f64, f64),
+    bg_pos: f64,
+    tile_len: f64,
+    image_len: f64,
+    ratio: f64,
+) -> AxisTiling {
+    use RepeatKeyword::*;
+
+    match repeat {
+        Repeat | Round => {
+            // acrender: like gradients, cover the clip box when it extends beyond the origin box
+            // (the canvas background is positioned against the root box but paints the canvas)
+            let clip_is_outer =
+                clip_start < origin_start || clip_start + clip_len > origin_start + origin_len;
+            let (area_start, area_len) = if clip_is_outer {
+                (clip_start, clip_len)
+            } else {
+                (origin_start, origin_len)
+            };
+            let extend_len = extend((origin_start - area_start) + bg_pos, tile_len);
+            AxisTiling {
+                translate: area_start - extend_len,
+                rect_len: (area_len + extend_len) / ratio,
+                count: 1,
+                stride: 0.0,
+            }
+        }
+        Space => {
+            let (count, stride) = compute_space_count_and_stride(origin_len, tile_len);
+            AxisTiling {
+                translate: origin_start + if count == 1 { bg_pos } else { 0.0 },
+                rect_len: image_len,
+                count,
+                stride,
+            }
+        }
+        NoRepeat => AxisTiling {
+            translate: origin_start + bg_pos,
+            rect_len: image_len,
+            count: 1,
+            stride: 0.0,
+        },
+    }
+}
+
+/// Per-axis placement and tiling for a gradient layer. Unlike raster images,
+/// gradients cannot rely on brush repetition, so `Repeat`/`Round` also produce
+/// explicit tiles. When the clip box extends beyond the origin box, tiling
+/// starts from the clip box edge so the pattern covers the whole clipped area.
+fn gradient_axis_tiling(
+    repeat: RepeatKeyword,
+    origin_start: f64,
+    origin_len: f64,
+    clip_start: f64,
+    clip_len: f64,
+    bg_pos: f64,
+    tile_len: f64,
+) -> AxisTiling {
+    use RepeatKeyword::*;
+
+    match repeat {
+        Repeat | Round => {
+            // The clip and origin boxes are nested, so the clip box extends
+            // beyond the origin box iff it does so at either end
+            let clip_is_outer =
+                clip_start < origin_start || clip_start + clip_len > origin_start + origin_len;
+            let (area_start, area_len) = if clip_is_outer {
+                (clip_start, clip_len)
+            } else {
+                (origin_start, origin_len)
+            };
+            let extend_len = extend((origin_start - area_start) + bg_pos, tile_len);
+            let count = ((area_len + extend_len) / tile_len).ceil() as u32;
+            AxisTiling {
+                translate: area_start - extend_len,
+                rect_len: tile_len,
+                count,
+                stride: tile_len,
+            }
+        }
+        Space => {
+            let (count, stride) = compute_space_count_and_stride(origin_len, tile_len);
+            AxisTiling {
+                translate: origin_start + if count == 1 { bg_pos } else { 0.0 },
+                rect_len: tile_len,
+                count,
+                stride,
+            }
+        }
+        NoRepeat => AxisTiling {
+            translate: origin_start + bg_pos,
+            rect_len: tile_len,
+            count: 1,
+            stride: 0.0,
+        },
+    }
+}
+
+fn compute_space_count_and_stride(bg_size: f64, size: f64) -> (u32, f64) {
+    let modulo = bg_size % size;
+    let count = (((bg_size - modulo) / size) as u32).max(1);
+    let stride = if count > 1 {
+        modulo / (count - 1) as f64
+    } else {
+        0.0
+    } + size;
+
+    (count, stride)
+}
+
+/// Whether drawing the layer is guaranteed to paint nothing, making its clip
+/// layer unnecessary
+fn layer_paints_nothing(layer: &ImageLayerStyles) -> bool {
+    match layer.image {
+        ImageOf::None => true,
+        ImageOf::Url(_) => layer.image_data.is_none(),
+        _ => false,
+    }
+}
+
+#[inline]
+pub(super) fn get_cyclic<T>(values: &[T], layer_index: usize) -> &T {
+    &values[layer_index % values.len()]
+}
+
+fn extend(offset: f64, length: f64) -> f64 {
+    let extend_length = offset % length;
+    if extend_length > 0.0 {
+        length - extend_length
+    } else {
+        -extend_length
+    }
+}

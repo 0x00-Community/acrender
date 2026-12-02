@@ -1,0 +1,471 @@
+//! Resolve style and layout
+
+use blitz_traits::node_id::NodeId;
+
+use debug_timer::debug_timer;
+use kurbo::{Affine, Rect};
+use crate::layout::damage::RestyleDamage;
+
+use taffy::AvailableSpace;
+
+use crate::{
+    BaseDocument,
+    layout::{
+        LayoutPassState,
+        construct::{
+            ConstructionTask, ConstructionTaskData, ConstructionTaskResult,
+            ConstructionTaskResultData, LayoutChildren, collect_layout_children,
+        },
+        damage::{ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, ONLY_RELAYOUT},
+        inline::build_inline_layout_into,
+    },
+    node::NodeData,
+};
+
+impl BaseDocument {
+    /// Restyle the tree and then relayout it
+    pub fn resolve(&mut self, current_time_for_animations: f64) {
+        if self.try_root_element().is_none() {
+            #[cfg(feature = "tracing")]
+            tracing::warn!("No DOM - not resolving");
+            return;
+        }
+
+        // Process messages that have been sent to our message channel (e.g. loaded resource)
+        self.handle_messages();
+
+        // While render-blocking resources (e.g. stylesheets linked from the `<head>`) are
+        // still loading, don't resolve styles or layout (matching how browsers block
+        // rendering). Resolving styles before the document's stylesheets have loaded would
+        // give elements computed styles based on an incomplete cascade, and a later restyle
+        // (once the stylesheet loads) would treat those as genuine "before-change styles",
+        // spuriously starting CSS transitions from unstyled values. See issue #689.
+        //
+        // `handle_messages` above must still run so that loaded resources are ingested and
+        // this state can clear.
+        if self.has_pending_critical_resources() {
+            return;
+        }
+
+        self.resolve_scroll_animation();
+
+        // Drop scrollbar-activity entries whose fade-out has finished (also
+        // sheds entries for removed nodes).
+        {
+            use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
+            let now = web_time::Instant::now();
+            self.scrollbar_clock = now;
+            self.scrollbar_activity.retain(|_, last| {
+                now.saturating_duration_since(*last) < FADE_DELAY + FADE_DURATION
+            });
+        }
+
+        let root_node_id = self.root_element().id;
+        debug_timer!(timer, feature = "log-phase-times");
+
+        // Apply any device changes (viewport resize, zoom, color-scheme, etc)
+        // accumulated since the last resolve as a single device rebuild.
+        self.flush_pending_device_changes();
+
+        // acrender: whether layout ran, and the damage that reached the root
+        let mut laid_out = false;
+        let mut root_damage = RestyleDamage::empty();
+
+        // acrender: audit acss's element table (with ACSS_AUDIT), then its housekeeping
+        self.acss_before_restyle();
+        timer.record_time("acss");
+
+        // acrender: acss restyles; its change list gives the boxes their styles and damage
+        self.acss_restyle(current_time_for_animations);
+        self.acss_take_damage();
+        timer.record_time("style");
+
+        // Non-incremental mode is "every node is damaged every frame": mark the
+        // whole tree and let the same damage pipeline reconstruct and relayout
+        // everything.
+        if !self.incremental_layout {
+            self.mark_all_damaged();
+            timer.record_time("mark_all");
+        }
+
+        // Propagate damage flags (from mutation and restyles) up and down the tree
+        let damage = self.propagate_damage_flags(root_node_id);
+        root_damage |= damage;
+        timer.record_time("damage");
+
+        // Fix up tree for layout (insert anonymous blocks as necessary, etc)
+        self.resolve_layout_children();
+        #[cfg(debug_assertions)]
+        self.assert_layout_parents_consistent();
+        timer.record_time("construct");
+
+        let deferred_tasks = !self.deferred_construction_nodes.is_empty();
+        self.resolve_deferred_tasks();
+        // Flush background/mask images from style to dedicated storage on the
+        // nodes whose style changed (queued by the style traversal and by
+        // pseudo-element box construction), fetching any not-yet-loaded images.
+        self.flush_pending_style_images();
+        timer.record_time("pconstruct");
+
+        // Next we resolve layout with the data resolved by stlist
+        // acrender: unless it would only replay the root's cached layout and round every node again
+        if deferred_tasks || self.needs_layout(root_node_id, damage) {
+            self.resolve_layout();
+            laid_out = true;
+            // acrender: acss re-evaluates container queries against the new sizes
+            root_damage |= self.acss_settle_containers(root_node_id);
+        }
+        timer.record_time("layout");
+        if laid_out {
+            // acrender: a box whose content shrank keeps no scroll offset beyond its new end
+            self.clamp_scroll_offsets();
+            self.nodes.bump_geometry_generation();
+        }
+
+        // Resolve transforms
+        self.resolve_transforms(root_node_id);
+        timer.record_time("transform");
+
+        // Build paint children / stacking contexts for damaged subtrees. Runs
+        // after layout and transforms so that stacking-context roots created by
+        // this frame's transforms are picked up, and before damage is cleared.
+        self.build_paint_tree(root_node_id);
+        timer.record_time("paint_tree");
+
+        // Clear all damage and dirty flags, walking only subtrees which are
+        // marked as (potentially) containing damage.
+        let doc_node_id = self.root_node().id;
+        self.clear_damage_and_dirty_flags(doc_node_id);
+        timer.record_time("c_damage");
+
+        // Re-resolve the hover node from the pointer position against the fresh
+        // layout. This must run *after* the damage/dirty flags are cleared
+        // above, so that the restyle hint and ancestor `dirty_descendants`
+        // flags set by any resulting hover change survive into the next resolve
+        // pass (the clearing loop would otherwise wipe them). Any resulting
+        // restyle is picked up on the next resolve pass; a redraw is requested
+        // if the hovered node actually changes.
+        // acrender: only when something may have moved or changed what is hit: any damage (style,
+        // transforms, removed nodes) or new geometry (layout, scroll)
+        let generation = self.nodes.geometry_generation();
+        if !root_damage.is_empty() || generation != self.hover_geometry_generation {
+            self.hover_geometry_generation = generation;
+            self.refresh_hover();
+        }
+
+        let mut subdoc_is_animating = false;
+        for &node_id in &self.sub_document_nodes {
+            let node = &mut self.nodes[node_id];
+            let size = node.final_layout().size;
+            if let Some(mut sub_doc) = node.subdoc_mut().map(|doc| doc.inner_mut()) {
+                // Set viewport
+                // viewport_mut handles change detection. So we just unconditionally set the values;
+                let mut sub_viewport = sub_doc.viewport_mut();
+                sub_viewport.hidpi_scale = self.viewport.hidpi_scale;
+                sub_viewport.zoom = self.viewport.zoom;
+                sub_viewport.color_scheme = self.viewport.color_scheme;
+
+                let viewport_scale = self.viewport.scale();
+                sub_viewport.window_size = (
+                    (size.width * viewport_scale) as u32,
+                    (size.height * viewport_scale) as u32,
+                );
+                drop(sub_viewport);
+
+                sub_doc.resolve(current_time_for_animations);
+
+                subdoc_is_animating |= sub_doc.is_animating();
+            }
+        }
+        self.subdoc_is_animating = subdoc_is_animating;
+        timer.record_time("subdocs");
+
+        timer.print_times(&format!("Resolve({}): ", self.id()));
+    }
+
+    /// acrender: whether layout can change anything: something below the root needs relayout or
+    /// reconstruction, the root's cached layout is gone, or the viewport changed. Otherwise taffy would
+    /// return the root's cached layout and `round_layout` would walk the whole tree for the same result.
+    fn needs_layout(&mut self, root_node_id: NodeId, root_damage: RestyleDamage) -> bool {
+        let viewport = self.css_viewport_size();
+        let needed = root_damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC)
+            || self.laid_out_viewport != Some(viewport)
+            || self.nodes[root_node_id]
+                .try_layout_data_mut()
+                .is_none_or(|data| data.cache.is_empty());
+        self.laid_out_viewport = Some(viewport);
+        needed
+    }
+
+    fn resolve_transforms(&mut self, node_id: NodeId) -> Rect {
+        if !self.nodes.contains_key(node_id) {
+            return Rect::ZERO;
+        }
+
+        let scale = self.viewport.scale_f64();
+
+        if !self.nodes[node_id]
+            .damage()
+            .map(|d| d.contains(RestyleDamage::RECALCULATE_OVERFLOW))
+            .unwrap_or(false)
+        {
+            let node = &self.nodes[node_id];
+            let location = node.final_layout().location.map(|v| v as f64 * scale);
+
+            let mut transform = Affine::translate((location.x, location.y));
+            if let Some(t) = node.transform().as_deref() {
+                transform *= *t
+            }
+
+            let overflow = *node.scrollable_overflow();
+            return transform.transform_rect_bbox(overflow);
+        }
+
+        let node = &mut self.nodes[node_id];
+        let transform = match node.is_svg_foreign_object() {
+            true => node.transform().as_deref().copied(),
+            false => node.set_transform(scale as f32),
+        };
+
+        let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
+        let h = self.nodes[node_id].final_layout().size.height as f64 * scale;
+        let mut overflow = Rect::new(0.0, 0.0, w, h);
+
+        let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
+
+        if let Some(ref children) = layout_children {
+            for &child_id in children {
+                // Out-of-flow children are laid out relative to their containing
+                // block, not their DOM parent: they are visited (and their overflow
+                // accounted for) via the containing block's hoisted list below.
+                if self.nodes[child_id].is_out_of_flow() {
+                    continue;
+                }
+                let child_rect_in_self = self.resolve_transforms(child_id);
+                overflow = overflow.union(child_rect_in_self);
+            }
+        }
+        let hoisted_children =
+            std::mem::take(&mut *self.nodes[node_id].hoisted_children.borrow_mut());
+        for &child_id in &hoisted_children {
+            if !self.nodes.contains_key(child_id) {
+                continue;
+            }
+            let child_rect_in_self = self.resolve_transforms(child_id);
+            overflow = overflow.union(child_rect_in_self);
+        }
+        *self.nodes[node_id].hoisted_children.borrow_mut() = hoisted_children;
+        for pseudo in [self.nodes[node_id].before(), self.nodes[node_id].after()] {
+            let Some(pseudo) = pseudo else { continue };
+            if self.nodes[pseudo].is_out_of_flow() {
+                continue;
+            }
+            let child_rect_in_self = self.resolve_transforms(pseudo);
+            overflow = overflow.union(child_rect_in_self);
+        }
+
+        *self.nodes[node_id].scrollable_overflow_mut() = overflow;
+        *self.nodes[node_id].layout_children.get_mut() = layout_children;
+
+        let scaled_x = self.nodes[node_id].final_layout().location.x as f64 * scale;
+        let scaled_y = self.nodes[node_id].final_layout().location.y as f64 * scale;
+
+        let full = if let Some(t) = transform {
+            Affine::translate((scaled_x, scaled_y)) * t
+        } else {
+            Affine::translate((scaled_x, scaled_y))
+        };
+
+        full.transform_rect_bbox(overflow)
+    }
+
+    /// Ensure that the layout_children field is populated for all nodes
+    pub fn resolve_layout_children(&mut self) {
+        resolve_layout_children_recursive(self, self.root_node().id);
+
+        fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
+            // Anonymous blocks and pseudo-elements can be removed from the slab
+            // between render passes. Bail out rather than panicking on a stale key.
+            if doc.nodes.get(node_id).is_none() {
+                return;
+            }
+
+            let mut damage = doc.nodes[node_id].damage().unwrap_or(ALL_DAMAGE);
+            let _flags = doc.nodes[node_id].flags;
+
+            if damage.intersects(CONSTRUCT_FC | CONSTRUCT_BOX) {
+                //} || flags.contains(NodeFlags::IS_INLINE_ROOT) {
+
+                // Deallocate the anonymous blocks created for this node in the
+                // previous construction round. They live only in the slab, so
+                // reconstructing without freeing them would leak a slab entry per
+                // anonymous block per reconstruction.
+                let old_anonymous_blocks = std::mem::take(&mut doc.nodes[node_id].anonymous_blocks);
+                for anon_id in old_anonymous_blocks {
+                    doc.deallocate_anonymous_block(anon_id);
+                }
+
+                let mut collected = LayoutChildren::default();
+                collect_layout_children(doc, node_id, &mut collected);
+                let layout_children = collected.children;
+                doc.nodes[node_id].anonymous_blocks = collected.anonymous_blocks;
+
+                // Recurse into newly collected layout children
+                for child_id in layout_children.iter().copied() {
+                    resolve_layout_children_recursive(doc, child_id);
+                    doc.nodes[child_id].layout_parent.set(Some(node_id));
+                    doc.nodes[child_id]
+                        .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                }
+
+                *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children.clone());
+                // *doc.nodes[node_id].paint_children.borrow_mut() = Some(layout_children);
+
+                damage.remove(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                // damage.insert(RestyleDamage::RELAYOUT | RestyleDamage::REPAINT);
+            } else if damage.contains(CONSTRUCT_DESCENDENT)
+                || matches!(doc.nodes[node_id].data, NodeData::Document(_))
+            {
+                // acrender: only into subtrees with construction damage (it reaches every ancestor as
+                // CONSTRUCT_BOX, or CONSTRUCT_DESCENDENT past a container re-sorting its children or an
+                // inline `<svg>`; the document node gets no damage, see propagate_damage_flags); upstream
+                // walked the whole tree every resolve
+                let layout_children = doc.nodes[node_id].layout_children.borrow_mut().take();
+                if let Some(mut layout_children) = layout_children {
+                    // Anonymous blocks and pseudo-elements can be removed from the
+                    // slab between render passes; drop stale IDs (acrender: skipping them left
+                    // them for taffy, which indexes every layout child).
+                    layout_children.retain(|child_id| doc.nodes.contains_key(*child_id));
+                    for child_id in layout_children.iter().copied() {
+                        resolve_layout_children_recursive(doc, child_id);
+                        doc.nodes[child_id].layout_parent.set(Some(node_id));
+                    }
+
+                    *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children);
+                }
+
+                // damage.remove(CONSTRUCT_DESCENDENT);
+                // damage.insert(RestyleDamage::RELAYOUT | RestyleDamage::REPAINT);
+            }
+
+            doc.nodes[node_id].set_damage(damage);
+        }
+    }
+
+    /// Every layout child must point back at its container via
+    /// `layout_parent`, which `propagate_damage_flags` relies on to reach
+    /// anonymous boxes.
+    #[cfg(debug_assertions)]
+    fn assert_layout_parents_consistent(&self) {
+        use crate::node::NodeFlags;
+
+        for (parent_id, node) in self.nodes.iter() {
+            if !node.flags.contains(NodeFlags::IS_IN_DOCUMENT) {
+                continue;
+            }
+            let Some(children) = node.layout_children.borrow().clone() else {
+                continue;
+            };
+            for child_id in children {
+                let Some(child) = self.nodes.get(child_id) else {
+                    panic!("layout child {child_id:?} of {parent_id:?} is not in the slab");
+                };
+                debug_assert_eq!(
+                    child.layout_parent.get(),
+                    Some(parent_id),
+                    "layout_parent of {child_id:?} does not point at its layout container {parent_id:?}"
+                );
+            }
+        }
+    }
+
+    pub fn resolve_deferred_tasks(&mut self) {
+        let mut deferred_construction_nodes = std::mem::take(&mut self.deferred_construction_nodes);
+
+        // Deduplicate deferred tasks by node_id to avoid redundant work
+        deferred_construction_nodes.sort_unstable_by_key(|task| task.node_id);
+        deferred_construction_nodes.dedup_by_key(|task| task.node_id);
+
+        // acrender: sequential (the parallel-construct feature is gone), one font context lock
+        let mut font_ctx = self.font_ctx.lock().unwrap();
+        let results: Vec<ConstructionTaskResult> = deferred_construction_nodes
+            .into_iter()
+            .map(|task: ConstructionTask| match task.data {
+                ConstructionTaskData::InlineLayout(mut layout) => {
+                    layout.content_widths = None;
+                    build_inline_layout_into(
+                        &self.nodes,
+                        &mut self.layout_ctx,
+                        &mut font_ctx,
+                        &mut layout,
+                        self.viewport.scale(),
+                        task.node_id,
+                    );
+
+                    // If layout doesn't contain any inline boxes, then it is safe to populate the content_widths
+                    // cache during this parallelized stage.
+                    // if layout.layout.inline_boxes().is_empty() {
+                    //     layout.content_widths();
+                    // }
+
+                    ConstructionTaskResult {
+                        node_id: task.node_id,
+                        data: ConstructionTaskResultData::InlineLayout(layout),
+                    }
+                }
+            })
+            .collect();
+        drop(font_ctx);
+
+        for result in results {
+            match result.data {
+                ConstructionTaskResultData::InlineLayout(layout) => {
+                    self.nodes[result.node_id].clear_layout_cache();
+                    self.nodes[result.node_id]
+                        .element_data_mut()
+                        .unwrap()
+                        .inline_layout_data = Some(layout);
+                }
+            }
+        }
+
+        self.deferred_construction_nodes.clear();
+    }
+
+    /// Walk the nodes now that they're properly styled and transfer their styles to the taffy style system
+    ///
+    /// TODO: update taffy to use an associated type instead of slab key
+    /// TODO: update taffy to support traited styles so we don't even need to rely on taffy for storage
+    pub fn resolve_layout(&mut self) {
+        let (width, height) = self.css_viewport_size();
+
+        let available_space = taffy::Size {
+            width: AvailableSpace::Definite(width),
+            height: AvailableSpace::Definite(height),
+        };
+
+        let root_element_id = crate::taffy_node_id(self.root_element().id);
+
+        // println!("\n\nRESOLVE LAYOUT\n===========\n");
+
+        self.acss_layout_begins();
+        let mut state = LayoutPassState::new(self);
+        #[cfg(feature = "writing-mode")]
+        let available_space = {
+            state.layout_wm = state.layout_wm_of(crate::dom_node_id(root_element_id));
+            if state.layout_wm.is_vertical() {
+                available_space.transpose()
+            } else {
+                available_space
+            }
+        };
+        taffy::compute_root_layout(&mut state, root_element_id, available_space);
+        #[cfg(feature = "writing-mode")]
+        state.physicalise_and_round_layout(root_element_id);
+        #[cfg(not(feature = "writing-mode"))]
+        taffy::round_layout(&mut state, root_element_id);
+
+        // println!("\n\n");
+        // taffy::print_tree(self, root_node_id)
+    }
+}
