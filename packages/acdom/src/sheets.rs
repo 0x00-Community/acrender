@@ -180,6 +180,7 @@ impl BaseDocument {
             .map(|(_, sheet)| sheet.id);
         let engine = self.acss.engine.get_mut();
         let setup = acss::SheetSetup {
+            tree: None,
             base_url: Some(url.as_str()),
             scope_root,
             disabled,
@@ -619,6 +620,16 @@ mod tests {
         drop(m);
         doc.resolve(0.0);
         assert_eq!(value(&doc, "cpc", "padding-top"), "1px");
+    }
+
+    #[test]
+    fn implicit_document_scope_stays_in_its_owner_element() {
+        let (doc, _) = page(
+            "<div><style>@scope { span { color: red } } :host { color: blue }</style><span id=inside></span></div><span id=outside></span>",
+            &[],
+        );
+        assert_eq!(value(&doc, "inside", "color"), "rgb(255, 0, 0)");
+        assert_eq!(value(&doc, "outside", "color"), "rgb(0, 0, 0)");
     }
 
     /// New text in a `<style>` that stays in the document replaces its rules in place: the same

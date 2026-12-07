@@ -2,8 +2,12 @@ Source workspace: https://github.com/Akira-TL/blitz
 Source revision: 7bd5e0fbf204f8cf4b6bc463cd341e6a7703ab9b
 Imported snapshot: 425cefde3e016d13981f6c6657a03f46c1cc785e
 Upstream project: https://github.com/DioxusLabs/blitz
-The snapshot compiles against libacde's in-tree scene crate.
+The extracted renderer uses the registry acde-scene package.
 See LICENSE-MIT, LICENSE-APACHE, and the asset licenses.
 
 Public migration baseline: https://github.com/0x00-Community/libacde/tree/96bad73eb980b7904b5affdf53298e4a6d20e997/vendor/blitz
 Public subtree: bc5b7ac73c5900f5f3060e50e277cc77923791a9
+
+The acss_taffy adapter is maintained here. Its source at 39f1626 matched the
+published acss_taffy 0.3.0-beta.5.git.2bdcf42.scene.s69e5dd9 byte for byte
+before the ACSS 0.1.0 update. The license files accompany the adapter.

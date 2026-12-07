@@ -1,0 +1,1006 @@
+use std::ops::Deref;
+
+use acss::ComputedStyle;
+use acss::properties::keywords;
+use acss::values::align::AlignValue;
+use acss::values::display::{Display, Inside, Internal};
+use bitflags::bitflags;
+
+use crate::convert::{self, CalcHandles, Ident, Used};
+use crate::frame::Frame;
+use taffy::ResolveOrZero;
+
+#[cfg(feature = "grid")]
+use acss::values::grid::{ComputedTrackSize, GridTemplateAreas, RepeatCount, TrackItem};
+
+bitflags! {
+    /// Style information Taffy needs that is not part of the acss [`ComputedStyle`] (the same bits
+    /// as `stylo_taffy::StyleFlags`)
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+    pub struct StyleFlags: u8 {
+        /// The node is a replaced element (an image or a form control)
+        const IS_REPLACED = 1 << 0;
+        /// The node (an SVG foreignObject) or an inline span it lays out (as an inline root) is a
+        /// containing block for `position: absolute` boxes
+        const SPAN_ABSOLUTE_CB = 1 << 1;
+        /// The node or an inline span it lays out is a containing block for `position: fixed` boxes
+        const SPAN_FIXED_CB = 1 << 2;
+        /// The node is a button element
+        const IS_BUTTON = 1 << 3;
+        /// The node is a button-type input whose label always uses block layout
+        const IS_BUTTON_INPUT = 1 << 4;
+        /// The node is a fieldset, which establishes a new block formatting context
+        const IS_FIELDSET = 1 << 5;
+    }
+}
+
+/// A fieldset with a rendered legend while the fieldset lays out its content (the same as
+/// `stylo_taffy::LegendBand`)
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct LegendBand {
+    /// The space allocated for the block-start border
+    pub border: f32,
+    /// How much of it lies beyond the border's own width
+    pub spill: f32,
+}
+
+impl LegendBand {
+    fn shrink_dimension(self, value: taffy::Dimension) -> taffy::Dimension {
+        match value.tag() == taffy::CompactLength::LENGTH_TAG {
+            true => taffy::Dimension::length((value.value() - self.spill).max(0.0)),
+            false => value,
+        }
+    }
+
+    fn shrink_limit(self, value: taffy::LengthPercentageAuto) -> taffy::LengthPercentageAuto {
+        let raw = value.into_raw();
+        match raw.tag() == taffy::CompactLength::LENGTH_TAG {
+            true => taffy::LengthPercentageAuto::length((raw.value() - self.spill).max(0.0)),
+            false => value,
+        }
+    }
+}
+
+/// Anything that derefs to an acss [`ComputedStyle`], wrapped to implement Taffy's style traits.
+///
+/// The getters are expressed in the axes of the algorithm laying the box out (its [`Frame`]),
+/// like `stylo_taffy::TaffyStyloStyle`. Without the `writing-mode` feature every frame is
+/// horizontal and the getters return physical values.
+pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
+    /// The acss style
+    pub style: T,
+    /// Where zoomed `calc()` values live while Taffy holds their handles (see [`Used`])
+    pub calcs: &'z CalcHandles,
+    /// Extra node-derived flags that are not part of the style
+    pub flags: StyleFlags,
+    /// Set while the node is a fieldset laying out its content around a rendered legend
+    pub legend_band: Option<LegendBand>,
+    /// The writing mode of the algorithm laying this box out
+    #[cfg(feature = "writing-mode")]
+    pub layout_wm: Frame,
+    /// Whether `align-self` of this node is applied in the layout writing mode's inline axis (the
+    /// node is an item or out-of-flow child of a column flex container) rather than its block axis
+    #[cfg(feature = "writing-mode")]
+    pub align_axis_is_inline: bool,
+    /// When set, percentages in `padding` resolve against this length instead of being passed to
+    /// Taffy (a box in an orthogonal flow)
+    #[cfg(feature = "writing-mode")]
+    pub percent_basis: Option<f32>,
+}
+
+impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
+    pub fn new(style: T, flags: StyleFlags, calcs: &'z CalcHandles) -> Self {
+        let frame = Frame(style.axes);
+        Self::new_in(style, flags, calcs, frame)
+    }
+
+    /// A style expressed in the axes of `layout_wm`, the writing mode of the algorithm laying this
+    /// box out. Without the `writing-mode` feature it is ignored.
+    #[cfg_attr(not(feature = "writing-mode"), allow(unused_variables))]
+    pub fn new_in(style: T, flags: StyleFlags, calcs: &'z CalcHandles, layout_wm: Frame) -> Self {
+        Self {
+            style,
+            calcs,
+            flags,
+            legend_band: None,
+            #[cfg(feature = "writing-mode")]
+            layout_wm,
+            #[cfg(feature = "writing-mode")]
+            align_axis_is_inline: false,
+            #[cfg(feature = "writing-mode")]
+            percent_basis: None,
+        }
+    }
+
+    /// The writing mode of the algorithm laying this box out (the style's own without the
+    /// `writing-mode` feature)
+    #[inline(always)]
+    pub fn layout_wm(&self) -> Frame {
+        #[cfg(feature = "writing-mode")]
+        {
+            self.layout_wm
+        }
+        #[cfg(not(feature = "writing-mode"))]
+        {
+            Frame(self.style.axes)
+        }
+    }
+
+    #[inline(always)]
+    fn align_axis_is_inline(&self) -> bool {
+        #[cfg(feature = "writing-mode")]
+        {
+            self.align_axis_is_inline
+        }
+        #[cfg(not(feature = "writing-mode"))]
+        {
+            false
+        }
+    }
+
+    #[inline(always)]
+    fn percent_basis(&self) -> Option<f32> {
+        #[cfg(feature = "writing-mode")]
+        {
+            self.percent_basis
+        }
+        #[cfg(not(feature = "writing-mode"))]
+        {
+            None
+        }
+    }
+
+    /// Resolve percentage padding against `basis` instead of the parent's inline size (a box laid
+    /// out in an orthogonal flow). No-op without the `writing-mode` feature.
+    #[inline]
+    #[cfg_attr(not(feature = "writing-mode"), allow(unused_variables))]
+    pub fn set_percent_basis(&mut self, basis: Option<f32>) {
+        #[cfg(feature = "writing-mode")]
+        {
+            self.percent_basis = basis;
+        }
+    }
+
+    #[inline(always)]
+    fn rect<U>(&self, physical: taffy::Rect<U>) -> taffy::Rect<U> {
+        self.layout_wm().logical_rect(physical)
+    }
+
+    #[inline(always)]
+    fn size_in<U>(&self, physical: taffy::Size<U>) -> taffy::Size<U> {
+        self.layout_wm().logical_size(physical)
+    }
+
+    /// How this style's lengths are used (its effective zoom)
+    #[inline]
+    pub fn used(&self) -> Used<'z> {
+        Used::new(&self.style, self.calcs)
+    }
+
+    /// The display used for contents layout, including the button-input fixup
+    #[inline]
+    pub fn effective_display(&self) -> Display {
+        let display = *self.style.groups.display();
+        if self.flags.contains(StyleFlags::IS_BUTTON_INPUT) {
+            convert::button_input_display(display)
+        } else {
+            display
+        }
+    }
+
+    #[inline(always)]
+    fn content_box_band(&self) -> Option<LegendBand> {
+        self.legend_band
+            .filter(|_| *self.style.groups.box_sizing() == keywords::BoxSizing::ContentBox)
+    }
+
+    #[inline]
+    fn inline_item_alignment(&self, input: AlignValue) -> Option<taffy::AlignItems> {
+        convert::item_alignment(input, self.layout_wm().inline_left_is_end())
+    }
+
+    /// Item alignment in the layout writing mode's block axis; `self-start`/`self-end` resolve
+    /// against the node's own writing mode because Taffy treats its block axis as having no
+    /// direction
+    #[inline]
+    fn block_item_alignment(&self, input: AlignValue) -> Option<taffy::AlignItems> {
+        let frame = self.layout_wm();
+        let mut align = if frame.swaps_axes() {
+            convert::item_alignment(input, frame.block_left_is_end())?
+        } else {
+            convert::oof_item_alignment(input, false, false)?
+        };
+        if cfg!(feature = "writing-mode") {
+            let reversed = frame.block_start_is_reversed(self.style.axes);
+            align.keyword = match align.keyword {
+                taffy::AlignItemsKeyword::SelfStart if reversed => taffy::AlignItemsKeyword::End,
+                taffy::AlignItemsKeyword::SelfStart => taffy::AlignItemsKeyword::Start,
+                taffy::AlignItemsKeyword::SelfEnd if reversed => taffy::AlignItemsKeyword::Start,
+                taffy::AlignItemsKeyword::SelfEnd => taffy::AlignItemsKeyword::End,
+                keyword => keyword,
+            };
+        }
+        Some(align)
+    }
+
+    /// How `left` resolves for content distributed along the layout writing mode's inline or
+    /// block axis (`None`: the block axis of a horizontal writing mode, where `left`/`right`
+    /// behave as `start`)
+    #[inline]
+    fn content_left_is_end(&self, main_is_inline: bool) -> Option<bool> {
+        let frame = self.layout_wm();
+        if main_is_inline {
+            Some(frame.inline_left_is_end())
+        } else if frame.swaps_axes() {
+            Some(frame.block_left_is_end())
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn self_alignment(&self, input: AlignValue, block_axis: bool) -> Option<taffy::AlignItems> {
+        if block_axis {
+            self.block_item_alignment(input)
+        } else {
+            self.inline_item_alignment(input)
+        }
+    }
+
+    #[inline]
+    fn oof_self_alignment(&self, input: AlignValue, block_axis: bool) -> Option<taffy::AlignItems> {
+        if block_axis {
+            self.block_item_alignment(input)
+        } else {
+            let frame = self.layout_wm();
+            let own_is_rtl = frame.direction_of(self.style.axes) == taffy::Direction::Rtl;
+            convert::oof_item_alignment(input, true, own_is_rtl != frame.line_left_is_bottom())
+        }
+    }
+
+    #[inline]
+    fn justify_content_value(&self) -> taffy::AlignContent {
+        let g = &self.style.groups;
+        let main_is_inline = matches!(
+            convert::used_flex_direction(&self.style),
+            keywords::FlexDirection::Row | keywords::FlexDirection::RowReverse
+        );
+        convert::justify_content_in(
+            *g.justify_content(),
+            self.content_left_is_end(main_is_inline),
+            *g.display(),
+        )
+    }
+
+    #[cfg(feature = "grid")]
+    #[inline]
+    fn placement(
+        start: &acss::values::grid::GridLineOf<i32>,
+        end: &acss::values::grid::GridLineOf<i32>,
+    ) -> taffy::Line<taffy::GridPlacement<Ident>> {
+        taffy::Line {
+            start: convert::grid_line(start),
+            end: convert::grid_line(end),
+        }
+    }
+}
+
+impl<T: Deref<Target = ComputedStyle>> From<TaffyAcssStyle<'_, T>> for taffy::Style<Ident> {
+    fn from(value: TaffyAcssStyle<'_, T>) -> Self {
+        let mut style = convert::to_taffy_style(&value.style, value.used());
+        value.layout_wm().transpose_style(&mut style);
+        style.item_is_replaced = value.flags.contains(StyleFlags::IS_REPLACED);
+        style
+    }
+}
+
+impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T> {
+    type CustomIdent = Ident;
+
+    #[inline]
+    fn box_generation_mode(&self) -> taffy::BoxGenerationMode {
+        convert::box_generation_mode(*self.style.groups.display())
+    }
+
+    #[inline]
+    fn is_block(&self) -> bool {
+        !self
+            .flags
+            .intersects(StyleFlags::IS_BUTTON_INPUT | StyleFlags::IS_FIELDSET)
+            && convert::is_block(self.effective_display())
+    }
+
+    #[inline]
+    fn is_compressible_replaced(&self) -> bool {
+        self.flags.contains(StyleFlags::IS_REPLACED)
+    }
+
+    #[inline]
+    fn is_replaced(&self) -> bool {
+        self.flags.contains(StyleFlags::IS_REPLACED)
+    }
+
+    #[inline]
+    fn box_sizing(&self) -> taffy::BoxSizing {
+        convert::box_sizing(*self.style.groups.box_sizing())
+    }
+
+    #[inline]
+    fn direction(&self) -> taffy::Direction {
+        self.layout_wm().direction_of(self.style.axes)
+    }
+
+    #[inline]
+    fn overflow(&self) -> taffy::Point<taffy::Overflow> {
+        let g = &self.style.groups;
+        self.layout_wm().logical_point(taffy::Point {
+            x: convert::overflow(*g.overflow_x()),
+            y: convert::overflow(*g.overflow_y()),
+        })
+    }
+
+    #[inline]
+    fn scrollbar_width(&self) -> f32 {
+        0.0
+    }
+
+    #[inline]
+    fn contain(&self) -> taffy::Contain {
+        convert::contain(*self.style.groups.contain(), self.effective_display())
+    }
+
+    #[inline]
+    fn position(&self) -> taffy::Position {
+        convert::position(*self.style.groups.position())
+    }
+
+    #[inline]
+    fn is_containing_block(&self) -> taffy::ContainingBlockClaims {
+        let mut claims = convert::containing_block_claims(&self.style);
+        claims.absolute |= self.flags.contains(StyleFlags::SPAN_ABSOLUTE_CB);
+        claims.fixed |= self.flags.contains(StyleFlags::SPAN_FIXED_CB);
+        claims
+    }
+
+    #[inline]
+    fn inset(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
+        self.rect(convert::inset_rect(&self.style, self.used()))
+    }
+
+    #[inline]
+    fn size(&self) -> taffy::Size<taffy::Dimension> {
+        let g = &self.style.groups;
+        let mut height = convert::dimension(g.height(), self.used());
+        if let Some(band) = self.content_box_band() {
+            height = band.shrink_dimension(height);
+        }
+        self.size_in(taffy::Size {
+            width: convert::dimension(g.width(), self.used()),
+            height,
+        })
+    }
+
+    #[inline]
+    fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
+        let g = &self.style.groups;
+        let mut height = convert::min_size(g.min_height(), self.used());
+        if let Some(band) = self.content_box_band() {
+            height = band.shrink_limit(height);
+        }
+        self.size_in(taffy::Size {
+            width: convert::min_size(g.min_width(), self.used()),
+            height,
+        })
+    }
+
+    #[inline]
+    fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
+        let g = &self.style.groups;
+        let mut height = convert::max_size(g.max_height(), self.used());
+        if let Some(band) = self.content_box_band() {
+            height = band.shrink_limit(height);
+        }
+        self.size_in(taffy::Size {
+            width: convert::max_size(g.max_width(), self.used()),
+            height,
+        })
+    }
+
+    #[inline]
+    fn aspect_ratio(&self) -> Option<f32> {
+        self.layout_wm().logical_aspect_ratio(convert::aspect_ratio(self.style.groups.aspect_ratio()))
+    }
+
+    #[inline]
+    fn margin(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
+        let g = &self.style.groups;
+        self.rect(taffy::Rect {
+            left: convert::margin(g.margin_left(), self.used()),
+            right: convert::margin(g.margin_right(), self.used()),
+            top: convert::margin(g.margin_top(), self.used()),
+            bottom: convert::margin(g.margin_bottom(), self.used()),
+        })
+    }
+
+    #[inline]
+    fn padding(&self) -> taffy::Rect<taffy::LengthPercentage> {
+        let g = &self.style.groups;
+        let used = self.used();
+        let side = |value| convert::length_percentage(value, used);
+        let physical = taffy::Rect {
+            left: side(g.padding_left()),
+            right: side(g.padding_right()),
+            top: side(g.padding_top()),
+            bottom: side(g.padding_bottom()),
+        };
+        match self.percent_basis() {
+            Some(basis) => self.rect(physical.map(|value| {
+                taffy::LengthPercentage::length(value.resolve_or_zero(Some(basis), convert::resolve_calc_value))
+            })),
+            None => self.rect(physical),
+        }
+    }
+
+    #[inline]
+    fn border(&self) -> taffy::Rect<taffy::LengthPercentage> {
+        let g = &self.style.groups;
+        self.rect(taffy::Rect {
+            left: convert::border(g.border_left_width().0, *g.border_left_style(), self.used()),
+            right: convert::border(
+                g.border_right_width().0,
+                *g.border_right_style(),
+                self.used(),
+            ),
+            top: match self.legend_band {
+                Some(band) => taffy::LengthPercentage::length(band.border),
+                None => convert::border(g.border_top_width().0, *g.border_top_style(), self.used()),
+            },
+            bottom: convert::border(
+                g.border_bottom_width().0,
+                *g.border_bottom_style(),
+                self.used(),
+            ),
+        })
+    }
+}
+
+#[cfg(feature = "block")]
+impl<T: Deref<Target = ComputedStyle>> taffy::BlockContainerStyle for TaffyAcssStyle<'_, T> {
+    #[inline]
+    fn text_align(&self) -> taffy::TextAlign {
+        self.layout_wm().logical_text_align(convert::text_align(*self.style.groups.text_align()))
+    }
+
+    #[inline]
+    fn align_content(&self) -> taffy::AlignContent {
+        let display = self.effective_display();
+        let align_content = convert::content_alignment(*self.style.groups.align_content(), display);
+        let normal = align_content.keyword() == taffy::AlignContentKeyword::Normal;
+        if normal
+            && self
+                .flags
+                .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT)
+            && matches!(
+                display,
+                Display::Pair {
+                    inside: Inside::Flow | Inside::FlowRoot,
+                    ..
+                }
+            )
+        {
+            taffy::AlignContent::SAFE_CENTER
+        } else if normal && display == Display::Internal(Internal::TableCell) {
+            convert::table_cell_vertical_align(&self.style).unwrap_or(align_content)
+        } else {
+            align_content
+        }
+    }
+
+    #[inline]
+    fn justify_items(&self) -> taffy::AlignItems {
+        self.inline_item_alignment(*self.style.groups.justify_items())
+            .unwrap_or(taffy::AlignItems::NORMAL)
+    }
+}
+
+#[cfg(feature = "block")]
+impl<T: Deref<Target = ComputedStyle>> taffy::BlockItemStyle for TaffyAcssStyle<'_, T> {
+    #[inline]
+    fn is_table(&self) -> bool {
+        convert::is_table(self.effective_display())
+    }
+
+    #[inline]
+    fn align_self(&self) -> Option<taffy::AlignSelf> {
+        self.oof_self_alignment(*self.style.groups.align_self(), !self.align_axis_is_inline())
+    }
+
+    #[inline]
+    fn justify_self(&self) -> Option<taffy::AlignSelf> {
+        self.oof_self_alignment(*self.style.groups.justify_self(), self.align_axis_is_inline())
+    }
+
+    #[inline]
+    fn align_content(&self) -> taffy::AlignContent {
+        taffy::BlockContainerStyle::align_content(self)
+    }
+
+    #[cfg(feature = "floats")]
+    #[inline]
+    fn float(&self) -> taffy::Float {
+        self.layout_wm().logical_float(convert::float(*self.style.groups.r#float()))
+    }
+
+    #[cfg(feature = "floats")]
+    #[inline]
+    fn clear(&self) -> taffy::Clear {
+        self.layout_wm().logical_clear(convert::clear(*self.style.groups.clear()))
+    }
+}
+
+#[cfg(feature = "flexbox")]
+impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxContainerStyle for TaffyAcssStyle<'_, T> {
+    #[inline]
+    fn flex_direction(&self) -> taffy::FlexDirection {
+        convert::flex_direction(convert::used_flex_direction(&self.style))
+    }
+
+    #[inline]
+    fn flex_wrap(&self) -> taffy::FlexWrap {
+        convert::flex_wrap(*self.style.groups.flex_wrap())
+    }
+
+    #[inline]
+    fn flex_line_count(&self) -> u16 {
+        convert::flex_line_count(self.style.groups.flex_line_count().0)
+    }
+
+    #[inline]
+    fn gap(&self) -> taffy::Size<taffy::LengthPercentage> {
+        let g = &self.style.groups;
+        taffy::Size {
+            width: convert::gap(g.column_gap(), self.used()),
+            height: convert::gap(g.row_gap(), self.used()),
+        }
+    }
+
+    #[inline]
+    fn align_content(&self) -> taffy::AlignContent {
+        convert::content_alignment(
+            *self.style.groups.align_content(),
+            *self.style.groups.display(),
+        )
+    }
+
+    #[inline]
+    fn align_items(&self) -> taffy::AlignItems {
+        convert::default_item_alignment(*self.style.groups.align_items(), false)
+    }
+
+    #[inline]
+    fn justify_content(&self) -> taffy::JustifyContent {
+        self.justify_content_value()
+    }
+}
+
+#[cfg(feature = "flexbox")]
+impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxItemStyle for TaffyAcssStyle<'_, T> {
+    #[inline]
+    fn flex_basis(&self) -> taffy::Dimension {
+        convert::flex_basis(self.style.groups.flex_basis(), self.used())
+    }
+
+    #[inline]
+    fn flex_grow(&self) -> f32 {
+        self.style.groups.flex_grow().0
+    }
+
+    #[inline]
+    fn flex_shrink(&self) -> f32 {
+        self.style.groups.flex_shrink().0
+    }
+
+    #[inline]
+    fn align_self(&self) -> Option<taffy::AlignSelf> {
+        self.self_alignment(*self.style.groups.align_self(), !self.align_axis_is_inline())
+    }
+}
+
+/// The track sizes of a track list (or of a `repeat()`), skipping its `[names]` items. Nested
+/// `repeat()`s are not valid CSS and are skipped.
+#[cfg(feature = "grid")]
+#[derive(Clone)]
+pub struct Tracks<'a> {
+    items: core::slice::Iter<'a, TrackItem<ComputedTrackSize>>,
+    left: usize,
+    used: Used<'a>,
+}
+
+#[cfg(feature = "grid")]
+impl<'a> Tracks<'a> {
+    pub fn new(items: &'a [TrackItem<ComputedTrackSize>], used: Used<'a>) -> Self {
+        let left = items
+            .iter()
+            .filter(|i| matches!(i, TrackItem::Size(_)))
+            .count();
+        Self {
+            items: items.iter(),
+            left,
+            used,
+        }
+    }
+}
+
+#[cfg(feature = "grid")]
+impl Iterator for Tracks<'_> {
+    type Item = taffy::TrackSizingFunction;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for item in self.items.by_ref() {
+            if let TrackItem::Size(size) = item {
+                self.left = self.left.saturating_sub(1);
+                return Some(convert::track_size(size, self.used));
+            }
+        }
+        None
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+#[cfg(feature = "grid")]
+impl ExactSizeIterator for Tracks<'_> {}
+
+/// The line names of a track list, one set per line: acss keeps a `[names]` item only where one
+/// was written, so lines without one get an empty set.
+#[cfg(feature = "grid")]
+#[derive(Clone)]
+pub struct LineNames<'a> {
+    items: &'a [TrackItem<ComputedTrackSize>],
+    left: usize,
+}
+
+#[cfg(feature = "grid")]
+impl<'a> LineNames<'a> {
+    pub fn new(items: &'a [TrackItem<ComputedTrackSize>]) -> Self {
+        let tracks = items
+            .iter()
+            .filter(|i| !matches!(i, TrackItem::Names(_)))
+            .count();
+        Self {
+            items,
+            left: tracks + 1,
+        }
+    }
+}
+
+#[cfg(feature = "grid")]
+impl<'a> Iterator for LineNames<'a> {
+    type Item = core::slice::Iter<'a, Ident>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        let names: &'a [Ident] = match self.items.split_first() {
+            Some((TrackItem::Names(names), rest)) => {
+                self.items = rest;
+                names
+            }
+            _ => &[],
+        };
+        if let Some((_, rest)) = self.items.split_first() {
+            self.items = rest;
+        }
+        Some(names.iter())
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+#[cfg(feature = "grid")]
+impl ExactSizeIterator for LineNames<'_> {}
+
+#[cfg(feature = "grid")]
+impl<'a> taffy::TemplateLineNames<'a, Ident> for LineNames<'a> {
+    type LineNameSet<'b>
+        = core::slice::Iter<'b, Ident>
+    where
+        Self: 'b;
+}
+
+/// A `repeat()` in a track list
+#[cfg(feature = "grid")]
+#[derive(Clone, Copy)]
+pub struct Repetition<'a> {
+    count: RepeatCount,
+    items: &'a [TrackItem<ComputedTrackSize>],
+    used: Used<'a>,
+}
+
+#[cfg(feature = "grid")]
+impl taffy::GenericRepetition for Repetition<'_> {
+    type CustomIdent = Ident;
+
+    type RepetitionTrackList<'a>
+        = Tracks<'a>
+    where
+        Self: 'a;
+
+    type TemplateLineNames<'a>
+        = LineNames<'a>
+    where
+        Self: 'a;
+
+    fn count(&self) -> taffy::RepetitionCount {
+        convert::track_repeat(self.count)
+    }
+
+    fn tracks(&self) -> Self::RepetitionTrackList<'_> {
+        Tracks::new(self.items, self.used)
+    }
+
+    fn lines_names(&self) -> Self::TemplateLineNames<'_> {
+        LineNames::new(self.items)
+    }
+}
+
+/// The components of a track list: single tracks and `repeat()`s, skipping `[names]` items
+#[cfg(feature = "grid")]
+#[derive(Clone)]
+pub struct TemplateTracks<'a> {
+    items: core::slice::Iter<'a, TrackItem<ComputedTrackSize>>,
+    left: usize,
+    used: Used<'a>,
+}
+
+#[cfg(feature = "grid")]
+impl<'a> TemplateTracks<'a> {
+    fn new(items: &'a [TrackItem<ComputedTrackSize>], used: Used<'a>) -> Self {
+        let left = items
+            .iter()
+            .filter(|i| !matches!(i, TrackItem::Names(_)))
+            .count();
+        Self {
+            items: items.iter(),
+            left,
+            used,
+        }
+    }
+}
+
+#[cfg(feature = "grid")]
+impl<'a> Iterator for TemplateTracks<'a> {
+    type Item = taffy::GenericGridTemplateComponent<Ident, Repetition<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for item in self.items.by_ref() {
+            let component = match item {
+                TrackItem::Names(_) => continue,
+                TrackItem::Size(size) => taffy::GenericGridTemplateComponent::Single(
+                    convert::track_size(size, self.used),
+                ),
+                TrackItem::Repeat(count, items) => {
+                    taffy::GenericGridTemplateComponent::Repeat(Repetition {
+                        count: *count,
+                        items,
+                        used: self.used,
+                    })
+                }
+            };
+            self.left = self.left.saturating_sub(1);
+            return Some(component);
+        }
+        None
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+#[cfg(feature = "grid")]
+impl ExactSizeIterator for TemplateTracks<'_> {}
+
+#[cfg(feature = "grid")]
+#[derive(Clone)]
+pub struct AutoTracks<'a> {
+    tracks: core::slice::Iter<'a, ComputedTrackSize>,
+    used: Used<'a>,
+}
+
+#[cfg(feature = "grid")]
+impl Iterator for AutoTracks<'_> {
+    type Item = taffy::TrackSizingFunction;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.tracks
+            .next()
+            .map(|t| convert::track_size(t, self.used))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.tracks.size_hint()
+    }
+}
+
+#[cfg(feature = "grid")]
+impl ExactSizeIterator for AutoTracks<'_> {}
+
+#[cfg(feature = "grid")]
+impl<T: Deref<Target = ComputedStyle>> taffy::GridContainerStyle for TaffyAcssStyle<'_, T> {
+    type Repetition<'a>
+        = Repetition<'a>
+    where
+        Self: 'a;
+
+    type TemplateTrackList<'a>
+        = TemplateTracks<'a>
+    where
+        Self: 'a;
+
+    type AutoTrackList<'a>
+        = AutoTracks<'a>
+    where
+        Self: 'a;
+
+    type TemplateLineNames<'a>
+        = LineNames<'a>
+    where
+        Self: 'a;
+
+    type GridTemplateAreas<'a>
+        = Vec<taffy::GridTemplateArea<Ident>>
+    where
+        Self: 'a;
+
+    #[inline]
+    fn grid_template_rows(&self) -> Option<Self::TemplateTrackList<'_>> {
+        convert::template_items(self.style.groups.grid_template_rows())
+            .map(|items| TemplateTracks::new(items, self.used()))
+    }
+
+    #[inline]
+    fn grid_template_columns(&self) -> Option<Self::TemplateTrackList<'_>> {
+        convert::template_items(self.style.groups.grid_template_columns())
+            .map(|items| TemplateTracks::new(items, self.used()))
+    }
+
+    #[inline]
+    fn grid_auto_rows(&self) -> Self::AutoTrackList<'_> {
+        AutoTracks {
+            tracks: convert::auto_tracks(&self.style.groups.grid_auto_rows().0).iter(),
+            used: self.used(),
+        }
+    }
+
+    #[inline]
+    fn grid_auto_columns(&self) -> Self::AutoTrackList<'_> {
+        AutoTracks {
+            tracks: convert::auto_tracks(&self.style.groups.grid_auto_columns().0).iter(),
+            used: self.used(),
+        }
+    }
+
+    fn grid_template_areas(&self) -> Option<Self::GridTemplateAreas<'_>> {
+        match self.style.groups.grid_template_areas() {
+            GridTemplateAreas::None => None,
+            areas @ GridTemplateAreas::Rows(_) => Some(convert::grid_template_areas(areas)),
+        }
+    }
+
+    fn grid_template_area_row_count(&self) -> u16 {
+        convert::grid_template_area_counts(self.style.groups.grid_template_areas()).0
+    }
+
+    fn grid_template_area_column_count(&self) -> u16 {
+        convert::grid_template_area_counts(self.style.groups.grid_template_areas()).1
+    }
+
+    fn grid_template_column_names(&self) -> Option<Self::TemplateLineNames<'_>> {
+        convert::template_items(self.style.groups.grid_template_columns()).map(LineNames::new)
+    }
+
+    fn grid_template_row_names(&self) -> Option<Self::TemplateLineNames<'_>> {
+        convert::template_items(self.style.groups.grid_template_rows()).map(LineNames::new)
+    }
+
+    #[inline]
+    fn grid_auto_flow(&self) -> taffy::GridAutoFlow {
+        convert::grid_auto_flow(*self.style.groups.grid_auto_flow())
+    }
+
+    #[inline]
+    fn gap(&self) -> taffy::Size<taffy::LengthPercentage> {
+        let g = &self.style.groups;
+        taffy::Size {
+            width: convert::gap(g.column_gap(), self.used()),
+            height: convert::gap(g.row_gap(), self.used()),
+        }
+    }
+
+    #[inline]
+    fn align_content(&self) -> taffy::AlignContent {
+        convert::content_alignment(
+            *self.style.groups.align_content(),
+            *self.style.groups.display(),
+        )
+    }
+
+    #[inline]
+    fn justify_content(&self) -> taffy::JustifyContent {
+        self.justify_content_value()
+    }
+
+    #[inline]
+    fn align_items(&self) -> taffy::AlignItems {
+        convert::default_item_alignment(*self.style.groups.align_items(), false)
+    }
+
+    #[inline]
+    fn justify_items(&self) -> taffy::AlignItems {
+        self.inline_item_alignment(*self.style.groups.justify_items())
+            .unwrap_or(taffy::AlignItems::NORMAL)
+    }
+}
+
+#[cfg(feature = "grid")]
+impl<T: Deref<Target = ComputedStyle>> taffy::GridItemStyle for TaffyAcssStyle<'_, T> {
+    #[inline]
+    fn grid_row(&self) -> taffy::Line<taffy::GridPlacement<Ident>> {
+        let g = &self.style.groups;
+        Self::placement(g.grid_row_start(), g.grid_row_end())
+    }
+
+    #[inline]
+    fn grid_column(&self) -> taffy::Line<taffy::GridPlacement<Ident>> {
+        let g = &self.style.groups;
+        Self::placement(g.grid_column_start(), g.grid_column_end())
+    }
+
+    #[inline]
+    fn align_self(&self) -> Option<taffy::AlignSelf> {
+        self.self_alignment(*self.style.groups.align_self(), !self.align_axis_is_inline())
+    }
+
+    #[inline]
+    fn justify_self(&self) -> Option<taffy::AlignSelf> {
+        self.self_alignment(*self.style.groups.justify_self(), self.align_axis_is_inline())
+    }
+}
+
+impl<T: Deref<Target = ComputedStyle>> taffy::OofItemStyle for TaffyAcssStyle<'_, T> {
+    #[inline]
+    fn align_self(&self) -> Option<taffy::AlignSelf> {
+        self.oof_self_alignment(*self.style.groups.align_self(), !self.align_axis_is_inline())
+    }
+
+    #[inline]
+    fn justify_self(&self) -> Option<taffy::AlignSelf> {
+        self.oof_self_alignment(*self.style.groups.justify_self(), self.align_axis_is_inline())
+    }
+
+    #[inline]
+    fn is_table(&self) -> bool {
+        convert::is_table(self.effective_display())
+    }
+
+    #[cfg(feature = "grid")]
+    #[inline]
+    fn grid_row(&self) -> taffy::Line<taffy::GridPlacement<Ident>> {
+        let g = &self.style.groups;
+        Self::placement(g.grid_row_start(), g.grid_row_end())
+    }
+
+    #[cfg(feature = "grid")]
+    #[inline]
+    fn grid_column(&self) -> taffy::Line<taffy::GridPlacement<Ident>> {
+        let g = &self.style.groups;
+        Self::placement(g.grid_column_start(), g.grid_column_end())
+    }
+}
