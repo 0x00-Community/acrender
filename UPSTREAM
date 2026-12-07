@@ -4,3 +4,6 @@ Imported snapshot: 425cefde3e016d13981f6c6657a03f46c1cc785e
 Upstream project: https://github.com/DioxusLabs/blitz
 The snapshot compiles against libacde's in-tree scene crate.
 See LICENSE-MIT, LICENSE-APACHE, and the asset licenses.
+
+Public migration baseline: https://github.com/0x00-Community/libacde/tree/96bad73eb980b7904b5affdf53298e4a6d20e997/vendor/blitz
+Public subtree: bc5b7ac73c5900f5f3060e50e277cc77923791a9
