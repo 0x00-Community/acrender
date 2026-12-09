@@ -1308,6 +1308,32 @@ impl Node {
 
         let mut x = local_x + self.scroll_offset().x as f32;
         let mut y = local_y + self.scroll_offset().y as f32;
+
+        // acrender: a positive z-index box this stacking context adopted from a containing block
+        // outside it (a fixed submenu nested in a scrolling fixed menu) is painted above it and
+        // outside its overflow clip (blitz-paint render/element/tree.rs), so the clip does not
+        // stop the descent into it
+        if let Some(sc) = &self.stacking_context {
+            let (hx, hy) = if self.flags.is_inline_root() {
+                let layout = self.final_layout();
+                (x - layout.padding.left - layout.border.left, y - layout.padding.top - layout.border.top)
+            } else {
+                (x, y)
+            };
+            for hoisted_child in sc.pos_z_hoisted_children().rev() {
+                if !hoisted_child.escapes_overflow_of(self.tree(), self.id) {
+                    continue;
+                }
+                let pos = hoisted_child.position(self.tree(), self.id);
+                if let Some(hit) = self
+                    .with(hoisted_child.node_id)
+                    .hit_inner(hx - pos.x, hy - pos.y, scale, scrollbar)
+                {
+                    return Some(hit);
+                }
+            }
+        }
+
         if clipped_out {
             return own_hit(x, y);
         }
@@ -1914,6 +1940,31 @@ mod test {
             doc.hit(10.0, 50.0).map(|h| h.node_id),
             Some(first),
             "inside the scroller the scrolled card is hit"
+        );
+    }
+
+    #[test]
+    fn a_fixed_submenu_nested_in_a_scrolling_fixed_menu_is_hit_outside_the_menu() {
+        let doc = laid_out(
+            "<style>body { margin: 0 } \
+             .menu { position: fixed; left: 10px; top: 10px; width: 100px; height: 100px; \
+             overflow-y: auto; z-index: 50 } .item { position: relative; height: 20px } \
+             .sub { position: fixed; left: 150px; top: 200px; width: 80px; height: 60px; z-index: 50 } \
+             .tip { position: absolute; left: 0; top: 200px; width: 80px; height: 60px; z-index: 1 }</style>\
+             <div class=menu id=menu><div class=item id=item>a<div class=sub id=sub></div>\
+             <div class=tip id=tip></div></div></div>",
+        );
+        let (menu, sub) = (by_id(&doc, "menu"), by_id(&doc, "sub"));
+        assert_eq!(doc.hit(50.0, 80.0).map(|h| h.node_id), Some(menu));
+        assert_eq!(
+            doc.hit(180.0, 230.0).map(|h| h.node_id),
+            Some(sub),
+            "the submenu (containing block: the viewport) is not clipped by the menu"
+        );
+        assert_ne!(
+            doc.hit(40.0, 240.0).map(|h| h.node_id),
+            Some(by_id(&doc, "tip")),
+            "an absolute box contained by the menu is still clipped by it"
         );
     }
 

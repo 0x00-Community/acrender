@@ -322,6 +322,12 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         cx.draw_table_borders(scene);
                         cx.draw_border(scene);
 
+                        let scrolled_transform = cx.transform.pre_translate(Vec2 {
+                            x: -node.scroll_offset().x * self.scale,
+                            y: -node.scroll_offset().y * self.scale,
+                        });
+                        cx.draw_escaping_hoisted(scene, scrolled_transform, clip_rect, true);
+
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = should_clip.then(|| {
                             if is_text_input {
@@ -374,6 +380,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                             cx.transform = unscrolled_transform;
                             cx.draw_scrollbars(scene);
                         }
+
+                        cx.draw_escaping_hoisted(scene, scrolled_transform, clip_rect, false);
                     },
                 );
 

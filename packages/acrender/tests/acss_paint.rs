@@ -326,3 +326,44 @@ fn a_rounded_box_paints_only_the_border_edges_that_have_a_width() {
     assert!([bottom[0].x0, bottom[0].y0, bottom[0].x1, bottom[0].y1].iter().all(|v| v.is_finite()), "{bottom:?}");
     assert_eq!(bottom[0].height(), 1.0);
 }
+
+/// The clip boxes in force at the first solid fill of `rgba` (scene px), outermost first; `None`
+/// when nothing is filled with it
+fn clips_at_fill(commands: &[RenderCommand], rgba: [f32; 4]) -> Option<Vec<Rect>> {
+    let mut clips: Vec<Option<Rect>> = Vec::new();
+    for command in commands {
+        match command {
+            RenderCommand::PushClipLayer(_) | RenderCommand::PushLayer(_) => clips.push(clip_box(command)),
+            RenderCommand::PopLayer => {
+                clips.pop();
+            }
+            RenderCommand::Fill(f) if solid(&f.brush) == Some(rgba) => return Some(clips.into_iter().flatten().collect()),
+            _ => {}
+        }
+    }
+    None
+}
+
+const SUBMENU: &str = "<style>body { margin: 0 } \
+    .menu { position: fixed; left: 10px; top: 10px; width: 100px; height: 100px; overflow-y: auto; z-index: 50; \
+    background: rgb(200, 200, 200) } \
+    .item { position: relative; height: 20px } \
+    .sub { position: fixed; left: 150px; top: 200px; width: 80px; height: 60px; z-index: 50; background: rgb(0, 0, 255) } \
+    .tip { position: absolute; left: 0; top: 200px; width: 80px; height: 60px; z-index: 1; background: rgb(255, 0, 0) }\
+    </style><div class=menu><div class=item>a<div class=sub></div><div class=tip></div></div></div>";
+
+#[test]
+fn a_fixed_box_in_a_scrolling_stacking_context_escapes_its_overflow_clip() {
+    let commands = paint(SUBMENU);
+    let sub = Rect::new(150.0, 200.0, 230.0, 260.0);
+    let clips = clips_at_fill(&commands, [0.0, 0.0, 1.0, 1.0]).expect("the submenu is painted");
+    assert!(
+        clips.iter().all(|c| near(c.intersect(sub), sub)),
+        "the fixed submenu (containing block: the viewport) is not clipped by the menu it is nested in: {clips:?}"
+    );
+    let tip = clips_at_fill(&commands, [1.0, 0.0, 0.0, 1.0]);
+    assert!(
+        tip.as_ref().is_none_or(|clips| clips.iter().any(|c| near(*c, Rect::new(10.0, 10.0, 110.0, 110.0)))),
+        "an absolute box contained by the menu is still clipped (or culled) by it: {tip:?}"
+    );
+}

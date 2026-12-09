@@ -132,6 +132,14 @@ impl HoistedPaintChild {
         position
     }
 
+    /// acrender: whether the child was adopted by the stacking-context root `sc_root_id` from a
+    /// containing block outside it (a fixed box whose containing block is the viewport, nested in
+    /// a scrolling fixed menu). It paints in that stacking context, but the root's overflow clip
+    /// and scroll belong to the root's own containing-block chain, not the child's.
+    pub fn escapes_overflow_of(&self, tree: &NodeTree, sc_root_id: NodeId) -> bool {
+        !chain_offset(tree, tree[self.node_id].containing_block(), Some(sc_root_id)).1
+    }
+
     /// Whether [`Self::position`] is memoised for the current geometry generation.
     pub fn position_is_cached(&self, tree: &NodeTree) -> bool {
         self.position.get().0 == tree.geometry_generation()
@@ -187,12 +195,26 @@ impl StackingContext {
             }
             let left = position.x + location.x;
             let top = position.y + location.y;
-            Rect {
+            let mut rect = Rect {
                 left: left + (overflow.x0 / scale) as f32,
                 top: top + (overflow.y0 / scale) as f32,
                 right: left + (overflow.x1 / scale) as f32,
                 bottom: top + (overflow.y1 / scale) as f32,
+            };
+            // acrender: a box the child's own stacking context adopted from outside it (a fixed
+            // submenu of a fixed menu) lies outside the child's overflow but is hit through it
+            if node.transform().is_none()
+                && let Some(inner) = &node.stacking_context
+                && inner.children.iter().any(|c| c.escapes_overflow_of(tree, child.node_id))
+            {
+                let nested = inner.hoisted_content_bbox(tree, child.node_id, scale);
+                let scroll = node.scroll_offset();
+                rect.left = rect.left.min(left + nested.left - scroll.x as f32);
+                rect.top = rect.top.min(top + nested.top - scroll.y as f32);
+                rect.right = rect.right.max(left + nested.right - scroll.x as f32);
+                rect.bottom = rect.bottom.max(top + nested.bottom - scroll.y as f32);
             }
+            rect
         };
 
         let mut area = Rect::ZERO;

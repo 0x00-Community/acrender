@@ -366,12 +366,49 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// acrender: the hoisted children adopted from a containing block outside this stacking-context
+    /// root (`HoistedPaintChild::escapes_overflow_of`): drawn by the caller outside this element's
+    /// overflow clip, the negative ones under its content and the positive ones above it (and above
+    /// its scrollbars). `scrolled_transform` is this element's transform with its scroll applied,
+    /// which their positions are measured against.
+    pub(in crate::render) fn draw_escaping_hoisted(
+        &self,
+        scene: &mut Scene,
+        scrolled_transform: Affine,
+        clip_rect: Rect,
+        negative: bool,
+    ) {
+        let Some(hoisted) = &self.node.stacking_context else {
+            return;
+        };
+        let tree = self.node.tree();
+        let children: Vec<_> = if negative {
+            hoisted.neg_z_hoisted_children().collect()
+        } else {
+            hoisted.pos_z_hoisted_children().collect()
+        };
+        for hoisted_child in children {
+            if !hoisted_child.escapes_overflow_of(tree, self.node.id) {
+                continue;
+            }
+            let position = hoisted_child.position(tree, self.node.id);
+            let pos = kurbo::Vec2 {
+                x: position.x as f64 * self.scale,
+                y: position.y as f64 * self.scale,
+            };
+            self.render_node(scene, hoisted_child.node_id, scrolled_transform.pre_translate(pos), clip_rect);
+        }
+    }
+
     /// acrender: negative z-index descendants paint right after the stacking-context root's
     /// background and borders, below everything else the root draws itself (its replaced content,
     /// inline content and marker), not only below its children (CSS 2.1 Appendix E, step 3)
     pub(in crate::render) fn draw_negative_z_children(&self, scene: &mut Scene, parent_style_transform: Affine, clip_rect: Rect) {
         if let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.neg_z_hoisted_children() {
+                if hoisted_child.escapes_overflow_of(self.node.tree(), self.node.id) {
+                    continue;
+                }
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {
                     x: position.x as f64 * self.scale,
@@ -415,6 +452,9 @@ impl ElementCx<'_, '_> {
         // Positive z_index hoisted nodes
         if let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.pos_z_hoisted_children() {
+                if hoisted_child.escapes_overflow_of(self.node.tree(), self.node.id) {
+                    continue;
+                }
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {
                     x: position.x as f64 * self.scale,
