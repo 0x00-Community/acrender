@@ -99,9 +99,10 @@ pub enum Resource {
     Font(Bytes, FontFaceOverrides),
     /// HTML fetched for an `<iframe>` element's `src`
     DocumentSrc(String),
-    /// acrender: an SVG file an inline `<use>` points into (the requested URL, the text)
+    /// acrender: an SVG file an inline `<use>` points into (the requested URL, the text; `None`: the
+    /// fetch failed or its response is opaque, see SvgSpriteHandler)
     #[cfg(feature = "svg")]
-    SvgSprite(String, String),
+    SvgSprite(String, Option<String>),
     None,
 }
 
@@ -554,9 +555,33 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
     }
 }
 
-/// acrender: an SVG file that inline `<use>` elements point into
+/// acrender: an SVG file that inline `<use>` elements point into. Its elements are copied into the page's
+/// own inline `<svg>`, which the page may read back (getBBox, elementFromPoint, its pixels), so only a
+/// response the page could read itself is used: the request is a CORS one without credentials to other
+/// origins (same-origin requests keep them), and a response reported opaque (another origin's without
+/// CORS approval, or a redirect that went there) is never copied in, whatever mode was asked for.
 #[cfg(feature = "svg")]
-pub(crate) struct SvgSpriteHandler(pub(crate) String);
+pub(crate) struct SvgSpriteHandler {
+    url: String,
+    opaque: bool,
+}
+
+#[cfg(feature = "svg")]
+impl SvgSpriteHandler {
+    pub(crate) fn new(url: String) -> Self {
+        Self { url, opaque: false }
+    }
+}
+
+/// acrender: what a document has of an SVG file inline `<use>`s point into (see SvgSpriteHandler)
+#[cfg(feature = "svg")]
+#[derive(Clone, Debug)]
+pub(crate) enum SvgSprite {
+    Loading,
+    Loaded(Arc<str>),
+    /// the fetch failed or its response was opaque: nothing is copied in, and it is not fetched again
+    Unusable,
+}
 
 #[cfg(feature = "svg")]
 impl NetHandler for ResourceHandler<SvgSpriteHandler> {
@@ -564,9 +589,22 @@ impl NetHandler for ResourceHandler<SvgSpriteHandler> {
         "image"
     }
 
+    fn cors(&self) -> &'static str {
+        "anonymous"
+    }
+
+    fn opaque(&mut self) {
+        self.data.opaque = true;
+    }
+
+    fn failed(self: Box<Self>, resolved_url: String) {
+        let url = self.data.url.clone();
+        self.respond(resolved_url, Ok(Resource::SvgSprite(url, None)));
+    }
+
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        let url = self.data.0.clone();
+        let text = (!self.data.opaque).then(|| String::from_utf8_lossy(&bytes).into_owned());
+        let url = self.data.url.clone();
         self.respond(resolved_url, Ok(Resource::SvgSprite(url, text)));
     }
 }
@@ -931,5 +969,113 @@ mod image_origin_tests {
         net.answer("anonymous", false);
         document.handle_messages();
         assert_eq!(clean(&document, image), Some(true));
+    }
+}
+
+#[cfg(all(test, feature = "svg"))]
+mod sprite_origin_tests {
+    use crate::traits::net::{Bytes, NetHandler, NetProvider, Request};
+    use crate::{BaseDocument, DocumentConfig, qual_name};
+    use std::sync::{Arc, Mutex};
+
+    const SPRITE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg"><symbol id="s" viewBox="0 0 8 8"><rect id="hidden-shape" width="8" height="8" fill="#123456"/></symbol></svg>"##;
+
+    type Asked = (String, &'static str, Box<dyn NetHandler>);
+
+    #[derive(Default)]
+    struct Held(Mutex<Vec<Asked>>);
+    impl NetProvider for Held {
+        fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+            let cors = handler.cors();
+            self.0
+                .lock()
+                .unwrap()
+                .push((request.url.to_string(), cors, handler));
+        }
+    }
+
+    impl Held {
+        fn asked(&self) -> Vec<(String, &'static str)> {
+            let asked = self.0.lock().unwrap();
+            asked.iter().map(|(u, c, _)| (u.clone(), *c)).collect()
+        }
+
+        fn answer(&self, opaque: bool) {
+            let (url, _, mut handler) = self.0.lock().unwrap().remove(0);
+            if opaque {
+                handler.opaque();
+            }
+            handler.bytes(url, Bytes::from_static(SPRITE.as_bytes()));
+        }
+    }
+
+    fn document() -> (BaseDocument, Arc<Held>) {
+        let net = Arc::new(Held::default());
+        let document = BaseDocument::new(DocumentConfig {
+            net_provider: Some(net.clone()),
+            base_url: Some("https://page.example/".into()),
+            ..Default::default()
+        });
+        (document, net)
+    }
+
+    fn inline_svg(
+        document: &mut BaseDocument,
+        href: &str,
+    ) -> (crate::traits::node_id::NodeId, String) {
+        let root = document.root_node().id;
+        let mut mutator = document.mutate();
+        let svg = mutator.create_element(qual_name!("svg", svg), vec![]);
+        mutator.append_children(root, &[svg]);
+        drop(mutator);
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><use href="{href}"/></svg>"#
+        );
+        (svg, source)
+    }
+
+    fn loaded(
+        href: &str,
+        opaque: bool,
+    ) -> (String, Vec<(String, &'static str)>, Arc<Held>, BaseDocument) {
+        let (mut document, net) = document();
+        let (svg, source) = inline_svg(&mut document, href);
+        document.svg_with_sprites(svg, source.clone());
+        let asked = net.asked();
+        net.answer(opaque);
+        document.handle_messages();
+        let built = document.svg_with_sprites(svg, source);
+        (built, asked, net, document)
+    }
+
+    #[test]
+    fn a_sprite_is_fetched_as_a_cors_request_without_credentials_to_other_origins() {
+        let (_, asked, ..) = loaded("https://other.example/sprite.svg#s", false);
+        assert_eq!(
+            asked,
+            [("https://other.example/sprite.svg".to_owned(), "anonymous")]
+        );
+    }
+
+    #[test]
+    fn an_opaque_sprite_response_is_never_copied_into_the_page() {
+        let (built, _, net, mut document) = loaded("https://other.example/sprite.svg#s", true);
+        assert!(!built.contains("hidden-shape"), "{built}");
+        assert!(!built.contains("#123456"), "{built}");
+        let (svg, source) = inline_svg(&mut document, "https://other.example/sprite.svg#s");
+        let again = document.svg_with_sprites(svg, source);
+        assert!(!again.contains("#123456"), "{again}");
+        assert!(
+            net.asked().is_empty(),
+            "a refused sprite is not fetched again on every rebuild"
+        );
+    }
+
+    #[test]
+    fn a_same_origin_or_cors_approved_sprite_is_copied_in() {
+        let (same, ..) = loaded("/sprite.svg#s", false);
+        assert!(same.contains("#123456"), "{same}");
+        let (approved, ..) = loaded("https://other.example/sprite.svg#s", false);
+        assert!(approved.contains("#123456"), "{approved}");
     }
 }
