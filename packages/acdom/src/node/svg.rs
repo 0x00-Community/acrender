@@ -181,7 +181,8 @@ impl SvgImageData {
         // Gzip magic bytes, matching the SVGZ detection in `usvg::Tree::from_data`.
         let decompressed;
         let data = if data.starts_with(&[0x1f, 0x8b]) {
-            decompressed = usvg::decompress_svgz(data)?;
+            // acrender: inflated through a bounded reader (see util.rs SvgzBudget), not usvg's unbounded one
+            decompressed = crate::util::SvgzBudget::new().inflate(data)?;
             decompressed.as_slice()
         } else {
             data

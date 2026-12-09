@@ -163,9 +163,19 @@ pub(crate) fn parse_svg_image(
     source: &[u8],
     fonts: Option<Arc<fontdb::Database>>,
 ) -> Result<crate::node::SvgImageData, usvg::Error> {
+    parse_svg_image_within(source, fonts, &SvgzBudget::new())
+}
+
+/// acrender: parse_svg_image for an image some of whose SVGZ budget is spent already (see SvgzBudget)
+#[cfg(feature = "svg")]
+pub(crate) fn parse_svg_image_within(
+    source: &[u8],
+    fonts: Option<Arc<fontdb::Database>>,
+    budget: &SvgzBudget,
+) -> Result<crate::node::SvgImageData, usvg::Error> {
     // acrender: simple SVGs skip usvg (see simple_svg.rs); their root-only "shell" goes through the cache too
     let simple = std::str::from_utf8(source).ok().and_then(|text| {
-        crate::node::SvgImageData::simple(text, |s| parse_svg_with(s, fonts.clone()))
+        crate::node::SvgImageData::simple(text, |s| parse_svg_with_within(s, fonts.clone(), budget))
     });
     // acrender: ACRENDER_SVG_PATH=1 prints which path each inline SVG took (to check what stays on usvg)
     if std::env::var_os("ACRENDER_SVG_PATH").is_some() {
@@ -178,7 +188,7 @@ pub(crate) fn parse_svg_image(
     }
     match simple {
         Some(svg) => Ok(svg),
-        None => parse_svg_with(source, fonts),
+        None => parse_svg_with_within(source, fonts, budget),
     }
 }
 
@@ -220,6 +230,16 @@ pub(crate) fn parse_svg_with(
     source: &[u8],
     fonts: Option<Arc<fontdb::Database>>,
 ) -> Result<crate::node::SvgImageData, usvg::Error> {
+    parse_svg_with_within(source, fonts, &SvgzBudget::new())
+}
+
+/// acrender: parse_svg_with drawing SVGZ inflation (the source's own and its nested images') from `budget`
+#[cfg(feature = "svg")]
+fn parse_svg_with_within(
+    source: &[u8],
+    fonts: Option<Arc<fontdb::Database>>,
+    budget: &SvgzBudget,
+) -> Result<crate::node::SvgImageData, usvg::Error> {
     let text = has_text_element(source);
     let mut key = source.to_vec();
     if let Some(db) = fonts.as_ref().filter(|_| text) {
@@ -242,8 +262,16 @@ pub(crate) fn parse_svg_with(
         (true, Some(db)) => db,
         (true, None) => Arc::clone(&*FONT_DB),
     };
-    let options = image_svg_options(fontdb);
-    let parsed = crate::node::SvgImageData::from_data(source, &options)?;
+    let options = image_svg_options(fontdb, budget.clone());
+    let inflated;
+    let data = match source.starts_with(&GZIP_MAGIC) {
+        true => {
+            inflated = budget.inflate(source)?;
+            inflated.as_slice()
+        }
+        false => source,
+    };
+    let parsed = crate::node::SvgImageData::from_data(data, &options)?;
     if let Ok(mut cache) = SVG_CACHE
         .lock()
         .map_err(|_| ())
@@ -262,12 +290,69 @@ pub(crate) fn parse_svg_with(
 #[cfg(feature = "svg")]
 pub(crate) const SVG_DATA_IMAGE_LIMIT: usize = 32 << 20;
 
+/// acrender: the most SVG text one parse may inflate from gzip (SVGZ): the image's own source and every
+/// nested `data:` SVGZ image in it, together. SVG_DATA_IMAGE_LIMIT counts compressed bytes and gzip
+/// inflates up to about 1000:1, so a few MB of SVGZ (or many small nested ones) became GBs. The same
+/// 32 MiB as a `data:` image: far more SVG text than any real image has.
+#[cfg(feature = "svg")]
+pub(crate) const SVGZ_INFLATED_LIMIT: usize = SVG_DATA_IMAGE_LIMIT;
+
+#[cfg(feature = "svg")]
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+
+/// acrender: what is left of one parse's SVGZ_INFLATED_LIMIT. Every gzip acdom inflates goes through
+/// `inflate`, a bounded reader that stops one byte past what is left, so the output is never allocated
+/// in full first. usvg's own decompress_svgz has no bound: it is never handed gzip (see image_svg_options).
+#[cfg(feature = "svg")]
+#[derive(Clone, Debug)]
+pub(crate) struct SvgzBudget(Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(feature = "svg")]
+impl SvgzBudget {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(std::sync::atomic::AtomicUsize::new(
+            SVGZ_INFLATED_LIMIT,
+        )))
+    }
+
+    /// The inflated `gzip`, spent from the budget; an error past what is left (which spends the rest, so
+    /// a parse inflates at most the limit however many nested images try), or when the output is itself
+    /// gzip (usvg would inflate that again, unbounded)
+    pub(crate) fn inflate(&self, gzip: &[u8]) -> Result<Vec<u8>, usvg::Error> {
+        use std::io::Read;
+        use std::sync::atomic::Ordering;
+        let left = self.0.swap(0, Ordering::AcqRel);
+        let mut out = Vec::with_capacity(gzip.len().saturating_mul(4).min(left));
+        let read = flate2::read::GzDecoder::new(gzip)
+            .take(left as u64 + 1)
+            .read_to_end(&mut out);
+        self.0
+            .fetch_add(left - out.len().min(left), Ordering::AcqRel);
+        read.map_err(|_| usvg::Error::MalformedGZip)?;
+        if out.len() > left {
+            log::warn!(
+                "SVGZ not decoded: it inflates past the {SVGZ_INFLATED_LIMIT} bytes one SVG may inflate"
+            );
+            return Err(usvg::Error::MalformedGZip);
+        }
+        if out.starts_with(&GZIP_MAGIC) {
+            return Err(usvg::Error::MalformedGZip);
+        }
+        Ok(out)
+    }
+}
+
 /// acrender: options for every SVG acdom parses. An SVG is page content: it loads nothing from outside its
 /// own source. usvg's default string resolver reads any path an `<image>` or `<feImage>` names with
 /// std::fs::read (relative to the working directory), so string hrefs are refused, `data:` images are
-/// decoded only up to SVG_DATA_IMAGE_LIMIT, and there is no resources directory.
+/// decoded only up to SVG_DATA_IMAGE_LIMIT, and there is no resources directory. A gzip `data:` image (a
+/// nested SVGZ, at any depth: usvg hands nested SVGs this same resolver) is inflated here from `svgz`, the
+/// parse's budget, before usvg sees it.
 #[cfg(feature = "svg")]
-pub(crate) fn image_svg_options(fontdb: Arc<fontdb::Database>) -> usvg::Options<'static> {
+pub(crate) fn image_svg_options(
+    fontdb: Arc<fontdb::Database>,
+    svgz: SvgzBudget,
+) -> usvg::Options<'static> {
     let decode = usvg::ImageHrefResolver::default_data_resolver();
     usvg::Options {
         fontdb,
@@ -277,6 +362,10 @@ pub(crate) fn image_svg_options(fontdb: Arc<fontdb::Database>) -> usvg::Options<
                 if data.len() > SVG_DATA_IMAGE_LIMIT {
                     return None;
                 }
+                let data = match data.starts_with(&GZIP_MAGIC) {
+                    true => Arc::new(svgz.inflate(&data).ok()?),
+                    false => data,
+                };
                 decode(mime, data, options)
             }),
             resolve_string: Box::new(|_, _| None),
@@ -542,7 +631,10 @@ mod svg_href_tests {
 
     #[test]
     fn an_svg_image_refuses_a_data_url_past_the_limit() {
-        let options = super::image_svg_options(std::sync::Arc::new(usvg::fontdb::Database::new()));
+        let options = super::image_svg_options(
+            std::sync::Arc::new(usvg::fontdb::Database::new()),
+            super::SvgzBudget::new(),
+        );
         let resolve = &options.image_href_resolver.resolve_data;
         let mut within = PNG_1X1.to_vec();
         within.resize(super::SVG_DATA_IMAGE_LIMIT, 0);

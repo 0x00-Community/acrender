@@ -632,15 +632,24 @@ impl ImageHandler {
         }
     }
 
-    /// acrender: the SVG source as this image's document means it (`None`: the bytes as they are)
+    /// acrender: the SVG source as this image's document means it, inflated if it is SVGZ (`None`: the
+    /// bytes as they are), spending `svgz` (see util.rs SvgzBudget)
     #[cfg(feature = "svg")]
-    fn svg_source(&self, bytes: &[u8]) -> Option<Vec<u8>> {
-        let inflated = bytes
-            .starts_with(&[0x1f, 0x8b])
-            .then(|| usvg::decompress_svgz(bytes).ok())
-            .flatten();
-        let text = std::str::from_utf8(inflated.as_deref().unwrap_or(bytes)).ok()?;
-        self.svg.prepare(text).map(String::into_bytes)
+    fn svg_source(
+        &self,
+        bytes: &[u8],
+        svgz: &crate::util::SvgzBudget,
+    ) -> Result<Option<Vec<u8>>, usvg::Error> {
+        let inflated = match bytes.starts_with(&[0x1f, 0x8b]) {
+            true => Some(svgz.inflate(bytes)?),
+            false => None,
+        };
+        let text = inflated.as_deref().unwrap_or(bytes);
+        let prepared = std::str::from_utf8(text)
+            .ok()
+            .and_then(|text| self.svg.prepare(text))
+            .map(String::into_bytes);
+        Ok(prepared.or(inflated))
     }
 }
 
@@ -694,9 +703,12 @@ impl ImageHandler {
 
         #[cfg(feature = "svg")]
         let svg_err = {
-            use crate::util::parse_svg_image;
-            let prepared = self.svg_source(&bytes);
-            match parse_svg_image(prepared.as_deref().unwrap_or(&bytes), None) {
+            use crate::util::{SvgzBudget, parse_svg_image_within};
+            let svgz = SvgzBudget::new();
+            let parsed = self.svg_source(&bytes, &svgz).and_then(|prepared| {
+                parse_svg_image_within(prepared.as_deref().unwrap_or(&bytes), None, &svgz)
+            });
+            match parsed {
                 Ok(svg) => return Ok(ImageData::Svg(svg)),
                 Err(e) => e.to_string(),
             }
@@ -1077,5 +1089,116 @@ mod sprite_origin_tests {
         assert!(same.contains("#123456"), "{same}");
         let (approved, ..) = loaded("https://other.example/sprite.svg#s", false);
         assert!(approved.contains("#123456"), "{approved}");
+    }
+}
+
+#[cfg(all(test, feature = "svg"))]
+mod svgz_limit_tests {
+    use super::ImageHandler;
+    use crate::traits::net::Bytes;
+    use std::io::Write;
+
+    const MIB: usize = 1 << 20;
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn svg_of(size: usize, fill: &str) -> Vec<u8> {
+        let head = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="{fill}"/>"#
+        );
+        let mut svg = head.into_bytes();
+        svg.resize(size.saturating_sub(6).max(svg.len()), b' ');
+        svg.extend_from_slice(b"</svg>");
+        svg
+    }
+
+    fn data_url(bytes: &[u8]) -> String {
+        let mut url = String::from("data:image/svg+xml,");
+        for byte in bytes {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+        url
+    }
+
+    fn nesting(images: &[Vec<u8>]) -> Vec<u8> {
+        let mut svg =
+            String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">"#);
+        for (n, image) in images.iter().enumerate() {
+            svg.push_str(&format!(
+                r#"<image id="i{n}" width="8" height="8" href="{}"/>"#,
+                data_url(image)
+            ));
+        }
+        svg.push_str("</svg>");
+        svg.into_bytes()
+    }
+
+    fn images_in(group: &usvg::Group) -> usize {
+        group
+            .children()
+            .iter()
+            .map(|node| match node {
+                usvg::Node::Group(g) => images_in(g),
+                usvg::Node::Image(_) => 1,
+                _ => 0,
+            })
+            .sum()
+    }
+
+    fn handler() -> ImageHandler {
+        ImageHandler::new(
+            &url::Url::parse("https://page.example/a.svgz").unwrap(),
+            "",
+            false,
+        )
+    }
+
+    #[test]
+    fn a_small_svgz_image_still_decodes() {
+        let small = gzip(&svg_of(4096, "#00ff00"));
+        assert!(handler().parse(Bytes::from(small.clone())).is_ok());
+        let nested = crate::util::parse_svg_image(&nesting(&[small]), None).unwrap();
+        assert_eq!(images_in(nested.tree.root()), 1);
+    }
+
+    #[test]
+    fn an_svgz_image_that_inflates_past_the_limit_fails() {
+        let bomb = gzip(&svg_of(40 * MIB, "#ff0000"));
+        assert!(bomb.len() < MIB, "{} compressed bytes", bomb.len());
+        assert!(handler().parse(Bytes::from(bomb.clone())).is_err());
+        let options = usvg::Options::default();
+        assert!(crate::node::SvgImageData::from_data(&bomb, &options).is_err());
+    }
+
+    #[test]
+    fn a_nested_svgz_image_that_inflates_past_the_limit_is_left_out() {
+        let bomb = gzip(&svg_of(40 * MIB, "#ff0000"));
+        let outer = crate::util::parse_svg_image(&nesting(&[bomb.clone()]), None).unwrap();
+        assert_eq!(images_in(outer.tree.root()), 0);
+        let twice = gzip(&bomb);
+        let outer = crate::util::parse_svg_image(&nesting(&[twice]), None).unwrap();
+        assert_eq!(
+            images_in(outer.tree.root()),
+            0,
+            "gzip inside gzip is not inflated again"
+        );
+    }
+
+    #[test]
+    fn nested_svgz_images_share_one_inflation_budget_per_parse() {
+        let parts: Vec<Vec<u8>> = ["#ff0000", "#00ff00", "#0000ff"]
+            .iter()
+            .map(|fill| gzip(&svg_of(12 * MIB, fill)))
+            .collect();
+        let outer = crate::util::parse_svg_image(&nesting(&parts), None).unwrap();
+        assert_eq!(
+            images_in(outer.tree.root()),
+            2,
+            "36 MiB inflated in one parse is past the limit"
+        );
     }
 }
