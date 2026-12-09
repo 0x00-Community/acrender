@@ -2,6 +2,7 @@
 
 mod attributes;
 mod element;
+mod gauge; // acrender
 mod inline_edge; // acrender
 mod node;
 mod select; // acrender
@@ -22,6 +23,7 @@ pub use element::{
     ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData, SpecialElementType,
     Status,
 };
+pub use gauge::{Gauge, GaugeRegion}; // acrender
 pub use inline_edge::InlineEdge;
 pub use node::*;
 pub use select::{SelectData, SelectItem, SelectItemKind, SelectPicker};

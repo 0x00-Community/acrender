@@ -365,6 +365,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     cx.draw_svg(scene);
                                     cx.draw_sub_document(scene);
                                     cx.draw_input(scene);
+                                    cx.draw_gauge(scene);
                                     cx.draw_select(scene);
                                     cx.draw_text_input_text(scene, content_position);
                                 }

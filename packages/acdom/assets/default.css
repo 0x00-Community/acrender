@@ -133,6 +133,26 @@ input[type="radio"] {
     margin: 3px 3px 3px 4px;
 }
 
+/* acrender: https://html.spec.whatwg.org/#the-progress-element-2 and #the-meter-element-2, with Chrome's sizes; the
+   gauge is drawn natively and the fallback content is never rendered */
+progress {
+    appearance: auto;
+    box-sizing: border-box;
+    display: inline-block;
+    width: 10em;
+    height: 1em;
+    vertical-align: -0.2em;
+}
+
+meter {
+    appearance: auto;
+    box-sizing: border-box;
+    display: inline-block;
+    width: 5em;
+    height: 1em;
+    vertical-align: -0.2em;
+}
+
 input,
 textarea {
     border: 1px solid #999;

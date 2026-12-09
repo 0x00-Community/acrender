@@ -353,6 +353,10 @@ impl DocumentMutator<'_> {
 
         self.mutations_occurred |= node_is_in_document;
         element.attrs.set(name.clone(), value);
+        // acrender: a <progress> / <meter> paints its gauge from its attributes
+        if element.feeds_gauge(&name.local) {
+            element.repaint();
+        }
 
         // Focusability is cached on the element and comes from these
         // attributes, so it has to follow a change to one of them: a widget
@@ -487,6 +491,10 @@ impl DocumentMutator<'_> {
             return;
         }
         self.mutations_occurred |= node_is_in_document;
+        // acrender: as in `set_attribute`
+        if element.feeds_gauge(&name.local) {
+            element.repaint();
+        }
 
         // As in `set_attribute`: taking one of these away can make the element
         // unfocusable again.

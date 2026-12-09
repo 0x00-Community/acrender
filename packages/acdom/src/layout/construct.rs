@@ -461,6 +461,11 @@ fn collect_layout_children_with_wrap(
     if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
         // Handle text inputs
         let tag_name = el.name.local.as_ref();
+        // acrender: a <progress> / <meter> draws its gauge (render::form_controls); its children are
+        // fallback content for browsers without one and are never rendered
+        if el.gauge().is_some() {
+            return;
+        }
         // acrender: a select draws its own rows (layout::select), its children are not boxes
         if tag_name == "select" && el.name.ns == ns!(html) {
             super::select::create_select(doc, container_node_id);

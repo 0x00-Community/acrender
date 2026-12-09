@@ -3,7 +3,8 @@ use crate::color::{Color, contrast_ratio};
 use crate::values;
 use acde_scene::PaintScene;
 use acdom::local_name;
-use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, RoundedRect, Stroke, Vec2};
+use acdom::node::{Gauge, GaugeRegion};
+use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Stroke, Vec2};
 use peniko::Fill;
 use acdom::acss::properties::keywords::Appearance;
 
@@ -77,6 +78,67 @@ impl ElementCx<'_, '_> {
             }
             _ => {}
         }
+    }
+
+    // acrender: a <progress> / <meter> is a bar half its content box high, centred and with round ends; the part up
+    // to its position is filled (https://html.spec.whatwg.org/#the-progress-element-2,
+    // https://html.spec.whatwg.org/#the-meter-element-2). Chrome's light colours: the progress value in its default
+    // accent with a half-transparent grey edge over the whole bar, the meter value in its region's colour inside an
+    // opaque grey edge. An indeterminate progress bar is its empty track (Chrome animates a moving segment)
+    pub(super) fn draw_gauge(&self, scene: &mut impl PaintScene) {
+        let Some(gauge) = self.element.gauge() else {
+            return;
+        };
+        if !self.has_native_appearance() {
+            return;
+        }
+        let (fraction, value, edge) = match gauge {
+            Gauge::Progress(fraction) => (
+                fraction,
+                Color::from_rgb8(0, 117, 255),
+                Color::from_rgba8(118, 118, 118, 128),
+            ),
+            Gauge::Meter(fraction, region) => {
+                let value = match region {
+                    GaugeRegion::Optimum => Color::from_rgb8(16, 124, 16),
+                    GaugeRegion::Suboptimal => Color::from_rgb8(255, 185, 0),
+                    GaugeRegion::EvenLessGood => Color::from_rgb8(216, 59, 1),
+                };
+                (Some(fraction), value, Color::from_rgb8(203, 203, 203))
+            }
+        };
+        let content = self.frame.content_box;
+        let height = content.height() / 2.0;
+        if content.width() <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let top = content.center().y - height / 2.0;
+        let bar = Rect::new(content.x0, top, content.x1, top + height);
+        let radius = (height / 2.0).min(bar.width() / 2.0);
+        let track = bar.to_rounded_rect(radius);
+        scene.fill(
+            Fill::NonZero,
+            self.transform,
+            Color::from_rgb8(239, 239, 239),
+            None,
+            &track,
+        );
+        if let Some(fraction) = fraction.filter(|fraction| *fraction > 0.0) {
+            let done = Rect::new(
+                bar.x0,
+                bar.y0,
+                bar.x0 + bar.width() * fraction.min(1.0),
+                bar.y1,
+            );
+            scene.push_clip_layer(Fill::NonZero, self.transform, &track);
+            scene.fill(Fill::NonZero, self.transform, value, None, &done);
+            scene.pop_layer();
+        }
+        let line = self.scale.min(height / 2.0);
+        let outline = bar
+            .inset(-line / 2.0)
+            .to_rounded_rect((radius - line / 2.0).max(0.0));
+        scene.stroke(&Stroke::new(line), self.transform, edge, None, &outline);
     }
 }
 
