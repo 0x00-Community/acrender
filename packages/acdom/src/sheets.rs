@@ -175,13 +175,15 @@ impl BaseDocument {
         if let Some(old) = self.node_sheets.remove(&node_id) {
             self.acss.engine.get_mut().remove_sheet(old.id);
         }
-        // sheets cascade in tree order, not node id order (a <link> whose href changes keeps its id)
+        // sheets cascade in tree order, not node id order (a <link> whose href changes keeps its id),
+        // and before the adopted sheets (see `adopted.rs`)
         let before = self
             .node_sheets
             .iter()
             .filter(|&(&id, _)| self.tree_order(id, node_id).is_gt())
             .min_by(|&(&a, _), &(&b, _)| self.tree_order(a, b))
-            .map(|(_, sheet)| sheet.id);
+            .map(|(_, sheet)| sheet.id)
+            .or(self.adopted.first());
         let engine = self.acss.engine.get_mut();
         let setup = acss::SheetSetup {
             base_url: Some(url.as_str()),

@@ -281,6 +281,8 @@ pub struct BaseDocument {
     pub(crate) nodes_to_name: HashMap<String, SmallVec<[NodeId; 1]>>,
     /// Map of `<style>` and `<link>` node IDs to their acss sheets
     pub(crate) node_sheets: BTreeMap<NodeId, NodeSheet>,
+    /// acrender: the constructed sheets the document and its shadow roots adopt (see `adopted.rs`)
+    pub(crate) adopted: crate::adopted::AdoptedSheets,
     /// Incremented whenever a node's sheet changes (a stylesheet is
     /// added, replaced or removed), so that CSSOM wrappers can detect that
     /// their cached rule data is stale.
@@ -447,6 +449,7 @@ impl BaseDocument {
             subdocument_depth: config.subdocument_depth,
             url: base_url,
             node_sheets: BTreeMap::new(),
+            adopted: Default::default(),
             stylesheet_generation: 0,
             font_ctx,
             layout_ctx: parley::LayoutContext::new(),
@@ -1365,6 +1368,7 @@ impl BaseDocument {
         let engine = self.acss.engine.borrow();
         let (style_rules, declarations) = (self.ua_sheets.iter().map(|(_, id)| *id))
             .chain(self.node_sheets.values().map(|sheet| sheet.id))
+            .chain(self.adopted.ids())
             .filter_map(|id| engine.sheet_stats(id))
             .fold((0, 0), |(rules, declarations), stats| {
                 (rules + stats.style_rules, declarations + stats.declarations)
@@ -1510,6 +1514,7 @@ impl BaseDocument {
                 self.acss.engine.get_mut().remove_sheet(sheet.id);
             }
         }
+        self.drop_adopted_of_dead_hosts(&alive);
         self.sheet_loads.retain(|id, _| alive(id));
         self.sheet_sources.retain(|id, _| alive(id));
         self.settled_sheets.retain(|id| alive(id));
@@ -2482,6 +2487,7 @@ impl BaseDocument {
             for owner in owners {
                 self.fetch_node_font_faces(owner);
             }
+            self.fetch_all_adopted_font_faces();
         }
 
         // Text is shaped at a specific scale factor, so cached inline layouts

@@ -39,6 +39,7 @@ mod document;
 pub mod node;
 
 mod acss_sync; // acrender
+mod adopted; // acrender
 mod animation_events; // acrender
 mod config;
 mod device; // acrender
