@@ -1179,7 +1179,8 @@ impl<'doc> DocumentMutator<'doc> {
                     .pending_images
                     .insert(key, vec![(target_id, ImageType::Image)]);
 
-                let handler = ImageHandler::new(&src, cors, self.doc.prefers_dark()); // acrender
+                let handler = ImageHandler::new(&src, cors, self.doc.prefers_dark())
+                    .parsing_into(&self.doc.svg_cache); // acrender
                 self.doc.net_provider.fetch(
                     self.doc.id(),
                     self.doc.build_request(src),

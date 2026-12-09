@@ -103,6 +103,8 @@ pub struct SvgFit {
     /// where the root's `width`/`height` go in `source` (just after its tag name)
     at: usize,
     fonts: Option<Arc<usvg::fontdb::Database>>,
+    /// the document's parsed SVGs, which a fit parses into too
+    cache: crate::util::SvgCache,
     /// what the root declared: the box is never the `<svg>`'s intrinsic size
     declared: SvgIntrinsicDimensions,
     /// the tree's size before any fit: the CSS fallbacks for an `<svg>` with no intrinsic size read this one, so
@@ -225,6 +227,7 @@ impl SvgImageData {
         self,
         source: &str,
         fonts: Option<Arc<usvg::fontdb::Database>>,
+        cache: &crate::util::SvgCache,
         content: Option<(f32, f32)>,
     ) -> Self {
         if !self.depends_on_viewport() {
@@ -237,6 +240,7 @@ impl SvgImageData {
             source: Arc::from(stripped),
             at,
             fonts,
+            cache: cache.clone(),
             declared: self.intrinsic_dimensions,
             natural: self.tree.size(),
             made_for: None,
@@ -255,13 +259,14 @@ impl SvgImageData {
             return Err(self);
         }
         let source = format!("{} width=\"{w}\" height=\"{h}\"{}", &fit.source[..fit.at], &fit.source[fit.at..]);
-        let Ok(parsed) = crate::util::parse_svg_with(source.as_bytes(), fit.fonts.clone()) else {
+        let Ok(parsed) = crate::util::parse_svg_with(source.as_bytes(), fit.fonts.clone(), &fit.cache) else {
             return Err(self);
         };
         let fit = SvgFit {
             source: fit.source.clone(),
             at: fit.at,
             fonts: fit.fonts.clone(),
+            cache: fit.cache.clone(),
             declared: fit.declared,
             natural: fit.natural,
             made_for: Some((w, h)),
@@ -671,8 +676,8 @@ impl crate::BaseDocument {
         let source = self.svg_with_sprites(svg, source);
         let fonts = self.has_descendant(svg, "text").then(|| self.svg_fonts());
         let content = content_size(self.get_node(svg)?.final_layout());
-        let parsed = crate::util::parse_svg_with(source.as_bytes(), fonts.clone()).ok()?;
-        Some(parsed.for_inline(&source, fonts, Some(content)))
+        let parsed = crate::util::parse_svg_with(source.as_bytes(), fonts.clone(), &self.svg_cache).ok()?;
+        Some(parsed.for_inline(&source, fonts, &self.svg_cache, Some(content)))
     }
 }
 
@@ -963,7 +968,7 @@ mod fit_tests {
     const USE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="50%" class="icon"><use href="#s"/><defs><symbol id="s" viewBox="0 0 10 10"><rect x="5" width="5" height="10"/></symbol></defs></svg>"##;
 
     fn parse(source: &str) -> SvgImageData {
-        crate::util::parse_svg_with(source.as_bytes(), None).unwrap()
+        crate::util::parse_svg_with(source.as_bytes(), None, &Default::default()).unwrap()
     }
 
     #[test]
@@ -978,7 +983,7 @@ mod fit_tests {
     fn a_fitted_svg_keeps_what_its_root_declared() {
         let unfitted = parse(USE);
         let intrinsic = unfitted.intrinsic_size();
-        let fitted = unfitted.for_inline(USE, None, Some((22.0, 22.0)));
+        let fitted = unfitted.for_inline(USE, None, &Default::default(), Some((22.0, 22.0)));
         assert!(fitted.fit.is_some());
         assert_eq!((fitted.tree.size().width(), fitted.tree.size().height()), (22.0, 22.0));
         assert_eq!(fitted.intrinsic_size(), intrinsic, "the box never becomes the intrinsic size");
@@ -996,7 +1001,7 @@ mod fit_tests {
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><use href="#s"/><defs><symbol id="s"><rect width="5" height="5"/></symbol></defs></svg>"##,
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><use href="#s"/><defs><symbol id="s"><rect width="5" height="5"/></symbol></defs></svg>"##,
         ] {
-            assert!(parse(source).for_inline(source, None, Some((22.0, 22.0))).fit.is_none(), "{source}");
+            assert!(parse(source).for_inline(source, None, &Default::default(), Some((22.0, 22.0))).fit.is_none(), "{source}");
         }
     }
 }

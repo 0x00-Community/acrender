@@ -617,6 +617,10 @@ pub struct ImageHandler {
     /// acrender: what the image's document depends on if it is an SVG (see node/svg_image_css.rs)
     #[cfg(feature = "svg")]
     svg: crate::node::svg_image_css::SvgImageContext,
+    /// acrender: the parsed SVGs of the document it loads for (see util::SvgCache; a cache of its own until
+    /// `parsing_into`)
+    #[cfg(feature = "svg")]
+    svg_cache: crate::util::SvgCache,
 }
 impl ImageHandler {
     /// acrender: `url` is the image's URL (its fragment applies to an SVG); `cors`: the request's CORS mode
@@ -629,6 +633,19 @@ impl ImageHandler {
             opaque: false,
             #[cfg(feature = "svg")]
             svg: crate::node::svg_image_css::SvgImageContext::new(url, dark),
+            #[cfg(feature = "svg")]
+            svg_cache: Default::default(),
+        }
+    }
+
+    /// acrender: an SVG this loads is parsed into (and may be taken from) `cache`, its document's
+    pub(crate) fn parsing_into(self, cache: &crate::util::SvgCache) -> Self {
+        #[cfg(not(feature = "svg"))]
+        let _ = cache;
+        Self {
+            #[cfg(feature = "svg")]
+            svg_cache: cache.clone(),
+            ..self
         }
     }
 
@@ -706,7 +723,8 @@ impl ImageHandler {
             use crate::util::{SvgzBudget, parse_svg_image_within};
             let svgz = SvgzBudget::new();
             let parsed = self.svg_source(&bytes, &svgz).and_then(|prepared| {
-                parse_svg_image_within(prepared.as_deref().unwrap_or(&bytes), None, &svgz)
+                let source = prepared.as_deref().unwrap_or(&bytes);
+                parse_svg_image_within(source, None, &self.svg_cache, &svgz)
             });
             match parsed {
                 Ok(svg) => return Ok(ImageData::Svg(svg)),
@@ -1161,7 +1179,8 @@ mod svgz_limit_tests {
     fn a_small_svgz_image_still_decodes() {
         let small = gzip(&svg_of(4096, "#00ff00"));
         assert!(handler().parse(Bytes::from(small.clone())).is_ok());
-        let nested = crate::util::parse_svg_image(&nesting(&[small]), None).unwrap();
+        let nested =
+            crate::util::parse_svg_image(&nesting(&[small]), None, &Default::default()).unwrap();
         assert_eq!(images_in(nested.tree.root()), 1);
     }
 
@@ -1177,10 +1196,13 @@ mod svgz_limit_tests {
     #[test]
     fn a_nested_svgz_image_that_inflates_past_the_limit_is_left_out() {
         let bomb = gzip(&svg_of(40 * MIB, "#ff0000"));
-        let outer = crate::util::parse_svg_image(&nesting(&[bomb.clone()]), None).unwrap();
+        let outer =
+            crate::util::parse_svg_image(&nesting(&[bomb.clone()]), None, &Default::default())
+                .unwrap();
         assert_eq!(images_in(outer.tree.root()), 0);
         let twice = gzip(&bomb);
-        let outer = crate::util::parse_svg_image(&nesting(&[twice]), None).unwrap();
+        let outer =
+            crate::util::parse_svg_image(&nesting(&[twice]), None, &Default::default()).unwrap();
         assert_eq!(
             images_in(outer.tree.root()),
             0,
@@ -1194,11 +1216,85 @@ mod svgz_limit_tests {
             .iter()
             .map(|fill| gzip(&svg_of(12 * MIB, fill)))
             .collect();
-        let outer = crate::util::parse_svg_image(&nesting(&parts), None).unwrap();
+        let outer =
+            crate::util::parse_svg_image(&nesting(&parts), None, &Default::default()).unwrap();
         assert_eq!(
             images_in(outer.tree.root()),
             2,
             "36 MiB inflated in one parse is past the limit"
         );
+    }
+}
+
+#[cfg(all(test, feature = "svg"))]
+mod svg_cache_scope_tests {
+    use crate::traits::net::{Bytes, NetHandler, NetProvider, Request};
+    use crate::traits::node_id::NodeId;
+    use crate::{BaseDocument, DocumentConfig, qual_name};
+    use std::sync::{Arc, Mutex};
+
+    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><linearGradient id="g"><stop offset="0" stop-color="#123456"/><stop offset="1" stop-color="#654321"/></linearGradient></defs><rect width="8" height="8" fill="url(#g)"/></svg>"##;
+
+    #[derive(Default)]
+    struct Held(Mutex<Vec<(String, Box<dyn NetHandler>)>>);
+    impl NetProvider for Held {
+        fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((request.url.to_string(), handler));
+        }
+    }
+
+    fn tree_of(origin: &str, srcs: &[&str]) -> Vec<Arc<usvg::Tree>> {
+        let net = Arc::new(Held::default());
+        let mut document = BaseDocument::new(DocumentConfig {
+            net_provider: Some(net.clone()),
+            base_url: Some(origin.into()),
+            ..Default::default()
+        });
+        let root = document.root_node().id;
+        let imgs: Vec<NodeId> = srcs
+            .iter()
+            .map(|src| {
+                let mut mutator = document.mutate();
+                let img = mutator.create_element(qual_name!("img", html), vec![]);
+                mutator.set_attribute(img, qual_name!("src"), src);
+                mutator.append_children(root, &[img]);
+                img
+            })
+            .collect();
+        for (url, handler) in std::mem::take(&mut *net.0.lock().unwrap()) {
+            handler.bytes(url, Bytes::from_static(SVG.as_bytes()));
+        }
+        document.handle_messages();
+        imgs.iter()
+            .map(|img| {
+                let element = document.get_node(*img).unwrap().element_data().unwrap();
+                match element.image_data().unwrap() {
+                    crate::node::ImageData::Svg(svg) => svg.tree.clone(),
+                    other => panic!("not an SVG: {other:?}"),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn documents_of_two_origins_do_not_share_a_parsed_svg() {
+        let a = tree_of("https://a.example/", &["https://a.example/one.svg"]);
+        let b = tree_of("https://b.example/", &["https://b.example/one.svg"]);
+        assert!(
+            !Arc::ptr_eq(&a[0], &b[0]),
+            "the second parse found the first one's tree"
+        );
+    }
+
+    #[test]
+    fn one_document_parsing_the_same_svg_again_reuses_its_tree() {
+        let trees = tree_of(
+            "https://a.example/",
+            &["https://a.example/one.svg", "https://a.example/two.svg"],
+        );
+        assert!(Arc::ptr_eq(&trees[0], &trees[1]));
     }
 }

@@ -42,16 +42,64 @@ pub(crate) static FONT_DB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     Arc::new(db)
 });
 
-/// acrender: parsed inline SVGs by source text. An inline <svg> is re-serialized and re-parsed on every
-/// style change in its subtree (an animated Dopa face: every frame); the same source parses to the
-/// same tree, so reuse it. Bounded: cleared when it grows past this many entries.
+/// acrender: parsed SVGs by source text, one cache per document (BaseDocument::svg_cache). An inline <svg>
+/// is re-serialized and re-parsed on every style change in its subtree (an animated Dopa face: every
+/// frame); the same source parses to the same tree, so reuse it. Bounded: cleared when it grows past
+/// this many entries.
 #[cfg(feature = "svg")]
 const SVG_CACHE_LIMIT: usize = 512;
-/// acrender: SVG source (+ font database identity) -> parsed SVG and its estimated bytes
+
+/// acrender: SVG source (+ font database identity) -> parsed SVG and its estimated bytes. It is never
+/// shared between documents: a process-wide cache let one origin time a parse and learn whether another
+/// had parsed the same SVG. An ImageHandler made without the document's cache parses into one of its own.
 #[cfg(feature = "svg")]
-type SvgCache = std::collections::HashMap<Vec<u8>, (crate::node::SvgImageData, usize)>;
+#[derive(Clone, Default)]
+pub(crate) struct SvgCache(
+    Arc<std::sync::Mutex<std::collections::HashMap<Vec<u8>, (crate::node::SvgImageData, usize)>>>,
+);
+
 #[cfg(feature = "svg")]
-static SVG_CACHE: LazyLock<std::sync::Mutex<SvgCache>> = LazyLock::new(Default::default);
+impl SvgCache {
+    fn get(&self, key: &[u8]) -> Option<crate::node::SvgImageData> {
+        let cache = self.0.lock().ok()?;
+        cache.get(key).map(|(svg, _)| svg.clone())
+    }
+
+    fn insert(&self, key: Vec<u8>, svg: &crate::node::SvgImageData) {
+        if let Ok(mut cache) = self.0.lock() {
+            if cache.len() >= SVG_CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(key, (svg.clone(), svg_bytes(svg)));
+        }
+    }
+
+    /// entries and their estimated bytes (source text + parsed tree, see svg_bytes)
+    pub(crate) fn stats(&self) -> (usize, usize) {
+        self.0.lock().map_or((0, 0), |c| {
+            (c.len(), c.iter().map(|(k, (_, b))| k.len() + b).sum())
+        })
+    }
+}
+
+/// acrender: without SVG support there is nothing to cache
+#[cfg(not(feature = "svg"))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SvgCache;
+
+#[cfg(not(feature = "svg"))]
+impl SvgCache {
+    pub(crate) fn stats(&self) -> (usize, usize) {
+        (0, 0)
+    }
+}
+
+#[cfg(feature = "svg")]
+impl std::fmt::Debug for SvgCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SvgCache({} entries)", self.stats().0)
+    }
+}
 
 /// Which kind of CSS image layer list (`background-image` or `mask-image`) to
 /// flush from style to dedicated storage on the node.
@@ -158,12 +206,14 @@ pub fn walk_tree(indent: usize, node: &Node) {
 
 /// Parse an SVG image.
 /// acrender: fonts: the document's database for SVG `<text>` (see BaseDocument::svg_fonts); None: the system one
+/// acrender: cache: the parsing document's (see SvgCache)
 #[cfg(feature = "svg")]
 pub(crate) fn parse_svg_image(
     source: &[u8],
     fonts: Option<Arc<fontdb::Database>>,
+    cache: &SvgCache,
 ) -> Result<crate::node::SvgImageData, usvg::Error> {
-    parse_svg_image_within(source, fonts, &SvgzBudget::new())
+    parse_svg_image_within(source, fonts, cache, &SvgzBudget::new())
 }
 
 /// acrender: parse_svg_image for an image some of whose SVGZ budget is spent already (see SvgzBudget)
@@ -171,11 +221,14 @@ pub(crate) fn parse_svg_image(
 pub(crate) fn parse_svg_image_within(
     source: &[u8],
     fonts: Option<Arc<fontdb::Database>>,
+    cache: &SvgCache,
     budget: &SvgzBudget,
 ) -> Result<crate::node::SvgImageData, usvg::Error> {
     // acrender: simple SVGs skip usvg (see simple_svg.rs); their root-only "shell" goes through the cache too
     let simple = std::str::from_utf8(source).ok().and_then(|text| {
-        crate::node::SvgImageData::simple(text, |s| parse_svg_with_within(s, fonts.clone(), budget))
+        crate::node::SvgImageData::simple(text, |s| {
+            parse_svg_with_within(s, fonts.clone(), cache, budget)
+        })
     });
     // acrender: ACRENDER_SVG_PATH=1 prints which path each inline SVG took (to check what stays on usvg)
     if std::env::var_os("ACRENDER_SVG_PATH").is_some() {
@@ -188,21 +241,8 @@ pub(crate) fn parse_svg_image_within(
     }
     match simple {
         Some(svg) => Ok(svg),
-        None => parse_svg_with_within(source, fonts, budget),
+        None => parse_svg_with_within(source, fonts, cache, budget),
     }
-}
-
-/// acrender: entries in SVG_CACHE and their estimated bytes (source text + parsed tree, see svg_bytes)
-#[cfg(feature = "svg")]
-pub(crate) fn svg_cache_stats() -> (usize, usize) {
-    SVG_CACHE.lock().map_or((0, 0), |c| {
-        (c.len(), c.iter().map(|(k, (_, b))| k.len() + b).sum())
-    })
-}
-
-#[cfg(not(feature = "svg"))]
-pub(crate) fn svg_cache_stats() -> (usize, usize) {
-    (0, 0)
 }
 
 /// acrender: rough size of a parsed SVG: nodes and path points of the usvg tree, simple-SVG ops
@@ -221,7 +261,7 @@ fn svg_bytes(svg: &crate::node::SvgImageData) -> usize {
     group(svg.tree.root()) + svg.simple.as_ref().map_or(0, |s| s.ops.len() * 128)
 }
 
-/// usvg parse, cached by source text (see SVG_CACHE)
+/// usvg parse, cached by source text in `cache` (see SvgCache)
 /// acrender: usvg only needs fonts for <text>. An SVG without text gets an empty database; with text, the
 /// document's (fonts) or else FONT_DB, which loads every system font file (~70 ms of CPU and the reads
 /// of a few hundred files on a cold start). The cache key says which database the tree was made with.
@@ -229,8 +269,9 @@ fn svg_bytes(svg: &crate::node::SvgImageData) -> usize {
 pub(crate) fn parse_svg_with(
     source: &[u8],
     fonts: Option<Arc<fontdb::Database>>,
+    cache: &SvgCache,
 ) -> Result<crate::node::SvgImageData, usvg::Error> {
-    parse_svg_with_within(source, fonts, &SvgzBudget::new())
+    parse_svg_with_within(source, fonts, cache, &SvgzBudget::new())
 }
 
 /// acrender: parse_svg_with drawing SVGZ inflation (the source's own and its nested images') from `budget`
@@ -238,6 +279,7 @@ pub(crate) fn parse_svg_with(
 fn parse_svg_with_within(
     source: &[u8],
     fonts: Option<Arc<fontdb::Database>>,
+    cache: &SvgCache,
     budget: &SvgzBudget,
 ) -> Result<crate::node::SvgImageData, usvg::Error> {
     let text = has_text_element(source);
@@ -249,12 +291,7 @@ fn parse_svg_with_within(
     }
     // ACRENDER_SVG_CACHE=0: no cache (A/B for memory growth)
     let enabled = std::env::var_os("ACRENDER_SVG_CACHE").is_none_or(|v| v != "0");
-    if let Some(hit) = SVG_CACHE
-        .lock()
-        .ok()
-        .filter(|_| enabled)
-        .and_then(|c| c.get(&key).map(|(s, _)| s.clone()))
-    {
+    if let Some(hit) = enabled.then(|| cache.get(&key)).flatten() {
         return Ok(hit);
     }
     let fontdb = match (text, fonts) {
@@ -272,16 +309,8 @@ fn parse_svg_with_within(
         false => source,
     };
     let parsed = crate::node::SvgImageData::from_data(data, &options)?;
-    if let Ok(mut cache) = SVG_CACHE
-        .lock()
-        .map_err(|_| ())
-        .and_then(|c| if enabled { Ok(c) } else { Err(()) })
-    {
-        if cache.len() >= SVG_CACHE_LIMIT {
-            cache.clear();
-        }
-        let bytes = svg_bytes(&parsed);
-        cache.insert(key, (parsed.clone(), bytes));
+    if enabled {
+        cache.insert(key, &parsed);
     }
     Ok(parsed)
 }
@@ -406,7 +435,7 @@ mod svg_tests {
     #[test]
     fn svg_without_xmlns_parses() {
         let src = br#"<svg viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>"#;
-        let svg = parse_svg_image(src, None).unwrap();
+        let svg = parse_svg_image(src, None, &Default::default()).unwrap();
         // acrender: a simple SVG keeps its drawing commands in `simple`, not in the usvg tree
         assert!(svg.simple.is_some() || !svg.tree.root().children().is_empty());
     }
@@ -414,7 +443,7 @@ mod svg_tests {
     #[test]
     fn missing_height_is_computed_from_width_and_viewbox_ratio() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="200"><rect width="100%" height="100%" fill="green"/></svg>"#;
-        let svg = parse_svg_image(src, None).unwrap();
+        let svg = parse_svg_image(src, None, &Default::default()).unwrap();
         assert_eq!(svg.intrinsic_width(), Some(200.0));
         assert_eq!(svg.intrinsic_height(), None);
         assert_eq!(svg.viewbox_aspect_ratio(), Some(1.0));
@@ -425,7 +454,7 @@ mod svg_tests {
     #[test]
     fn viewbox_only_has_no_intrinsic_dimensions() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 485 58"></svg>"#;
-        let svg = parse_svg_image(src, None).unwrap();
+        let svg = parse_svg_image(src, None, &Default::default()).unwrap();
         assert_eq!(svg.intrinsic_width(), None);
         assert_eq!(svg.intrinsic_height(), None);
         // The aspect ratio is still available from the viewBox.
@@ -435,7 +464,7 @@ mod svg_tests {
     #[test]
     fn absolute_dimensions_are_intrinsic() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="16" viewBox="0 0 48 32"></svg>"#;
-        let svg = parse_svg_image(src, None).unwrap();
+        let svg = parse_svg_image(src, None, &Default::default()).unwrap();
         assert_eq!(svg.intrinsic_width(), Some(24.0));
         assert_eq!(svg.intrinsic_height(), Some(16.0));
     }
@@ -443,7 +472,7 @@ mod svg_tests {
     #[test]
     fn percentage_dimensions_are_not_intrinsic() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="50%" viewBox="0 0 200 100"></svg>"#;
-        let svg = parse_svg_image(src, None).unwrap();
+        let svg = parse_svg_image(src, None, &Default::default()).unwrap();
         assert_eq!(svg.intrinsic_width(), None);
         assert_eq!(svg.intrinsic_height(), None);
     }
@@ -451,7 +480,7 @@ mod svg_tests {
     #[test]
     fn unit_lengths_are_intrinsic() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24px" height="1.5em" viewBox="0 0 48 32"></svg>"#;
-        let svg = parse_svg_image(src, None).unwrap();
+        let svg = parse_svg_image(src, None, &Default::default()).unwrap();
         assert!(svg.intrinsic_width().is_some());
         assert!(svg.intrinsic_height().is_some());
     }
@@ -467,13 +496,13 @@ mod svg_tests {
             <mask id="mask1" x="0" y="0" width="1" height="1" maskContentUnits="objectBoundingBox">
             <rect width="1" height="1" clip-path="url(#clip)"/></mask></defs>
             <circle r="500" mask="url(#mask1)"/></svg>"##;
-        assert!(super::parse_svg_with(src, None).is_ok());
+        assert!(super::parse_svg_with(src, None, &Default::default()).is_ok());
     }
 
     #[test]
     fn non_numeric_dimensions_are_not_intrinsic() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" width="auto" height="foo" viewBox="0 0 200 100"></svg>"#;
-        let svg = parse_svg_image(src, None).unwrap();
+        let svg = parse_svg_image(src, None, &Default::default()).unwrap();
         assert_eq!(svg.intrinsic_width(), None);
         assert_eq!(svg.intrinsic_height(), None);
     }
@@ -519,7 +548,7 @@ mod svg_href_tests {
     }
 
     fn images_in(source: &str) -> usize {
-        let svg = parse_svg_image(source.as_bytes(), None).unwrap();
+        let svg = parse_svg_image(source.as_bytes(), None, &Default::default()).unwrap();
         images(svg.tree.root())
     }
 

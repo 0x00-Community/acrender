@@ -165,7 +165,7 @@ pub struct MemoryStats {
     /// Fonts registered from @font-face loads, and their bytes (never unregistered)
     pub fonts: usize,
     pub font_bytes: usize,
-    /// Parsed SVGs cached by source text (process-wide), and their estimated bytes
+    /// Parsed SVGs cached by source text (this document's), and their estimated bytes
     pub svg_cache: usize,
     pub svg_cache_bytes: usize,
     /// Stylesheets owned by <style> / <link> elements
@@ -333,6 +333,8 @@ pub struct BaseDocument {
     /// `font_generation` it was made at
     #[cfg(feature = "svg")]
     pub(crate) svg_fonts: Option<(u64, Arc<usvg::fontdb::Database>)>,
+    /// acrender: this document's parsed SVGs (see util::SvgCache)
+    pub(crate) svg_cache: crate::util::SvgCache,
     /// acrender: bumped whenever the document's own faces change (an @font-face or a CSS Font Loading
     /// face registered or unregistered)
     pub(crate) font_generation: u64,
@@ -480,6 +482,7 @@ impl BaseDocument {
             hover_geometry_generation: 0,
             #[cfg(feature = "svg")]
             svg_fonts: None,
+            svg_cache: Default::default(),
             font_generation: 0,
             font_faces: Default::default(),
             script_faces: Default::default(),
@@ -1370,14 +1373,15 @@ impl BaseDocument {
                 (rules + stats.style_rules, declarations + stats.declarations)
             });
         drop(engine);
+        let svg_cache = self.svg_cache.stats();
         MemoryStats {
             nodes: self.nodes.len(),
             images: self.image_cache.len(),
             image_bytes,
             fonts: self.fonts_registered.0,
             font_bytes: self.fonts_registered.1,
-            svg_cache: crate::util::svg_cache_stats().0,
-            svg_cache_bytes: crate::util::svg_cache_stats().1,
+            svg_cache: svg_cache.0,
+            svg_cache_bytes: svg_cache.1,
             stylesheets: self.node_sheets.len(),
             selectors: style_rules,
             declarations,
@@ -3678,8 +3682,8 @@ impl BaseDocument {
         svg.write_svg_marked(&mut source, true, svg.svg_viewport(), Some(node_id));
         let source = self.svg_with_sprites(root, source);
         let fonts = self.has_descendant(root, "text").then(|| self.svg_fonts());
-        let parsed = crate::util::parse_svg_with(source.as_bytes(), fonts.clone()).ok()?;
-        let parsed = parsed.for_inline(&source, fonts, Some((w, h)));
+        let parsed = crate::util::parse_svg_with(source.as_bytes(), fonts.clone(), &self.svg_cache).ok()?;
+        let parsed = parsed.for_inline(&source, fonts, &self.svg_cache, Some((w, h)));
         let rect = parsed.tree.node_by_id(crate::node::SVG_BOX_ID)?.abs_bounding_box()?;
         let rect = rect.transform(parsed.inline_viewport_transform(w, h))?;
         Some((root, [rect.x() / w, rect.y() / h, rect.width() / w, rect.height() / h]))

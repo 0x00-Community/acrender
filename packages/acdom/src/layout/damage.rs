@@ -583,6 +583,7 @@ impl BaseDocument {
     fn flush_image_layers_from_style(&mut self, node_id: NodeId, kind: ImageLayerKind) {
         let doc_id = self.id();
         let dark = self.prefers_dark(); // acrender
+        let svg_cache = self.svg_cache.clone(); // acrender
         let Some(node) = self.nodes.get_mut(node_id) else {
             return;
         };
@@ -655,7 +656,7 @@ impl BaseDocument {
                                 self.tx.clone(),
                                 None, // Don't pass node_id, we'll handle via pending_images
                                 self.shell_provider.clone(),
-                                ImageHandler::new(&new_url, "", dark),
+                                ImageHandler::new(&new_url, "", dark).parsing_into(&svg_cache), // acrender
                             ),
                         );
 

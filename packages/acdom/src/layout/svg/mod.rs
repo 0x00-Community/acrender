@@ -30,7 +30,8 @@ mod inline {
         out: &mut LayoutChildren,
     ) {
         let fonts = doc.has_descendant(svg, "text").then(|| doc.svg_fonts());
-        let parse = |s: &[u8]| crate::util::parse_svg_with(s, fonts.clone());
+        let cache = doc.svg_cache.clone();
+        let parse = |s: &[u8]| crate::util::parse_svg_with(s, fonts.clone(), &cache);
         let node = doc.get_node(svg).unwrap();
         let simple = doc
             .svg_from_dom
@@ -48,8 +49,8 @@ mod inline {
                 let source = doc.svg_with_sprites(svg, source);
                 // acrender: made for the box it was last laid out in; layout fits it again when the box changes
                 let content = crate::node::content_size(doc.get_node(svg).unwrap().final_layout());
-                crate::util::parse_svg_image(source.as_bytes(), fonts.clone())
-                    .map(|data| data.for_inline(&source, fonts, Some(content)))
+                crate::util::parse_svg_image(source.as_bytes(), fonts.clone(), &cache)
+                    .map(|data| data.for_inline(&source, fonts, &cache, Some(content)))
             }
         };
         settle_damage(doc, svg);
