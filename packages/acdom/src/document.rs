@@ -4,7 +4,7 @@ use crate::layout::damage::ALL_DAMAGE;
 use crate::device::DeviceChanges;
 use crate::mutator::ViewportMut;
 use crate::net::{Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler};
-use crate::node::{ImageData, NodeFlags, RasterImageData, SpecialElementData, Status, TextBrush};
+use crate::node::{ImageData, ImageKey, NodeFlags, SpecialElementData, Status, TextBrush};
 use crate::scrolling::ScrollAnimationState;
 use crate::selection::TextSelection;
 use crate::sheets::{NodeSheet, UserAgentStylesheet};
@@ -315,7 +315,7 @@ pub struct BaseDocument {
 
     /// Cache of loaded images, keyed by URL. Allows reusing images across multiple
     /// elements without re-fetching from the network.
-    pub(crate) image_cache: HashMap<String, ImageData>,
+    pub(crate) image_cache: HashMap<ImageKey, ImageData>,
     /// acrender: fonts registered from @font-face loads (count, bytes), see `memory`
     pub(crate) fonts_registered: (usize, usize),
     /// acrender: the viewport (CSS px) the last layout ran for; resolve skips layout when it has not
@@ -338,12 +338,12 @@ pub struct BaseDocument {
     /// face registered or unregistered)
     pub(crate) font_generation: u64,
     /// acrender: image_cache keys, oldest first (evicted past IMAGE_CACHE_*)
-    pub(crate) image_order: std::collections::VecDeque<String>,
+    pub(crate) image_order: std::collections::VecDeque<ImageKey>,
 
     /// Tracks in-flight image requests. When an image is being fetched, additional
     /// requests for the same URL are queued here instead of starting new fetches.
     /// Value is a list of (node_id, image_type) pairs waiting for the image.
-    pub(crate) pending_images: HashMap<String, Vec<(NodeId, ImageType)>>,
+    pub(crate) pending_images: HashMap<ImageKey, Vec<(NodeId, ImageType)>>,
 
     /// Nodes whose `background-image`/`mask-image` layers need flushing to
     /// dedicated storage on the node because their style changed (populated by
@@ -1253,11 +1253,11 @@ impl BaseDocument {
     /// acrender: image_cache was never evicted: every distinct URL (data: / blob: URLs a web app makes
     /// again each time it opens) kept its decoded pixels for good. Oldest entries go past 256 images
     /// or 64 MB; images in use stay alive in their nodes (the data is reference-counted).
-    pub(crate) fn cache_image(&mut self, url: String, image: ImageData) {
+    pub(crate) fn cache_image(&mut self, key: ImageKey, image: ImageData) {
         const MAX_IMAGES: usize = 256;
         const MAX_BYTES: usize = 64 << 20;
-        if self.image_cache.insert(url.clone(), image).is_none() {
-            self.image_order.push_back(url);
+        if self.image_cache.insert(key.clone(), image).is_none() {
+            self.image_order.push_back(key);
         }
         while self.image_cache.len() > MAX_IMAGES || self.memory().image_bytes > MAX_BYTES {
             let Some(old) = self.image_order.pop_front() else {
@@ -1616,24 +1616,10 @@ impl BaseDocument {
             Ok(resource) => resource,
             Err(err) => {
                 if let Some(url) = res.resolved_url.as_ref() {
-                    let waiting_nodes = self.pending_images.remove(url).unwrap_or_default();
-                    // acrender: a failed attempt of an <img> ends too (see ElementData::image_loads)
-                    for (node_id, image_type) in &waiting_nodes {
-                        if matches!(image_type, ImageType::Image)
-                            && let Some(element) = self.get_node_mut(*node_id).and_then(|n| n.element_data_mut())
-                        {
-                            element.image_loads += 1;
-                        }
-                    }
                     #[cfg(feature = "tracing")]
-                    tracing::warn!(
-                        url = url.as_str(),
-                        waiting_nodes = waiting_nodes.len(),
-                        error = err.as_str(),
-                        "Resource load failed"
-                    );
+                    tracing::warn!(url = url.as_str(), error = err.as_str(), "Resource load failed");
                     #[cfg(not(feature = "tracing"))]
-                    let _ = (waiting_nodes, err);
+                    let _ = (url, err);
                 } else {
                     #[cfg(feature = "tracing")]
                     tracing::warn!(error = err.as_str(), "Resource load failed (no url)");
@@ -1680,27 +1666,8 @@ impl BaseDocument {
                     );
                 }
             }
-            Resource::Image(_kind, width, height, image_data) => {
-                // Create the ImageData and cache it
-                let image = ImageData::Raster(RasterImageData::new(width, height, image_data));
-
-                let Some(url) = res.resolved_url.as_ref() else {
-                    return;
-                };
-
-                self.apply_loaded_image(url, image);
-            }
-            #[cfg(feature = "svg")]
-            Resource::Svg(_kind, svg) => {
-                // Create the ImageData and cache it
-                let image = ImageData::Svg(svg);
-
-                let Some(url) = res.resolved_url.as_ref() else {
-                    return;
-                };
-
-                self.apply_loaded_image(url, image);
-            }
+            Resource::Image(key, Ok(image)) => self.apply_loaded_image(key, image),
+            Resource::Image(key, Err(err)) => self.image_failed(&key, err),
             Resource::DocumentSrc(html) => {
                 let Some(node_id) = res.node_id else {
                     return;
@@ -1862,18 +1829,41 @@ impl BaseDocument {
 
     /// Cache a loaded image and apply it to all nodes waiting on it
     /// (`<img>` elements, `background-image` layers and `mask-image` layers).
-    fn apply_loaded_image(&mut self, url: &str, image: ImageData) {
+    /// acrender: an image response that could not be decoded: a failed attempt of an <img> ends too (see
+    /// ElementData::image_loads)
+    fn image_failed(&mut self, key: &ImageKey, err: String) {
+        let waiting_nodes = self.pending_images.remove(key).unwrap_or_default();
+        for (node_id, image_type) in &waiting_nodes {
+            if matches!(image_type, ImageType::Image)
+                && let Some(element) = self.get_node_mut(*node_id).and_then(|n| n.element_data_mut())
+            {
+                element.image_loads += 1;
+            }
+        }
+        #[cfg(feature = "tracing")]
+        tracing::warn!(
+            url = key.url.as_str(),
+            waiting_nodes = waiting_nodes.len(),
+            error = err.as_str(),
+            "Image load failed"
+        );
+        #[cfg(not(feature = "tracing"))]
+        let _ = err;
+    }
+
+    fn apply_loaded_image(&mut self, key: ImageKey, image: ImageData) {
         // Get all nodes waiting for this image
-        let waiting_nodes = self.pending_images.remove(url).unwrap_or_default();
+        let waiting_nodes = self.pending_images.remove(&key).unwrap_or_default();
 
         #[cfg(feature = "tracing")]
         tracing::info!(
-            "Image {url} loaded, applying to {} nodes",
+            "Image {} loaded, applying to {} nodes",
+            key.url,
             waiting_nodes.len()
         );
 
         // Cache the image
-        self.cache_image(url.to_string(), image.clone());
+        self.cache_image(key, image.clone());
 
         // Apply to all waiting nodes
         for (node_id, image_type) in waiting_nodes {

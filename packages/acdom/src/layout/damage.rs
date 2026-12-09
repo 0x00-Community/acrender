@@ -623,7 +623,8 @@ impl BaseDocument {
 
                     // Check cache first
                     let url_str = new_url.as_str();
-                    if let Some(cached_image) = self.image_cache.get(url_str) {
+                    let key = crate::node::ImageKey::new(url_str, "");
+                    if let Some(cached_image) = self.image_cache.get(&key) {
                         #[cfg(feature = "tracing")]
                         tracing::info!("Loading image {url_str} from cache");
                         Some(ImageResourceData {
@@ -631,7 +632,7 @@ impl BaseDocument {
                             status: Status::Ok,
                             image: cached_image.clone(),
                         })
-                    } else if let Some(waiting_list) = self.pending_images.get_mut(url_str) {
+                    } else if let Some(waiting_list) = self.pending_images.get_mut(&key) {
                         // Image is already being fetched, queue this node
                         #[cfg(feature = "tracing")]
                         tracing::info!("Image {url_str} already pending, queueing node {node_id}");
@@ -642,7 +643,7 @@ impl BaseDocument {
                         #[cfg(feature = "tracing")]
                         tracing::info!("Fetching image {url_str}");
                         self.pending_images
-                            .insert(url_str.to_string(), vec![(node_id, kind.image_type(idx))]);
+                            .insert(key, vec![(node_id, kind.image_type(idx))]);
 
                         self.net_provider.fetch(
                             doc_id,
@@ -654,7 +655,7 @@ impl BaseDocument {
                                 self.tx.clone(),
                                 None, // Don't pass node_id, we'll handle via pending_images
                                 self.shell_provider.clone(),
-                                ImageHandler::new(kind.image_type(idx), &new_url, dark),
+                                ImageHandler::new(&new_url, "", dark),
                             ),
                         );
 

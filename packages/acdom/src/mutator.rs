@@ -5,7 +5,7 @@ use std::ops::{Deref, DerefMut};
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler};
-use crate::node::{NodeFlags, SpecialElementData};
+use crate::node::{ImageKey, NodeFlags, SpecialElementData};
 use crate::device::DeviceChanges;
 use crate::util::ImageType;
 use crate::{
@@ -412,7 +412,10 @@ impl DocumentMutator<'_> {
 
         if (tag, attr) == tag_and_attr!("input", "checked") {
             set_input_checked_state(element, value.to_string());
-        } else if (tag, attr) == tag_and_attr!("img", "src") {
+        } else if (tag, attr) == tag_and_attr!("img", "src")
+            || (tag, attr) == tag_and_attr!("img", "crossorigin")
+        {
+            // acrender: crossorigin too, the image is fetched again under the new CORS settings
             self.load_image(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "href")
             || (tag, attr) == tag_and_attr!("link", "rel")
@@ -1137,17 +1140,18 @@ impl<'doc> DocumentMutator<'doc> {
         if let Some(raw_src) = node.attr(local_name!("src")) {
             if !raw_src.is_empty() {
                 let tried = raw_src.to_owned();
+                let cors = ImageKey::cors_of(node.attr(local_name!("crossorigin")));
                 let src = self.doc.resolve_url(raw_src);
-                let src_string = src.as_str();
+                let key = ImageKey::new(src.as_str(), cors);
                 if let Some(element) = self.doc.nodes[target_id].element_data_mut() {
                     element.image_tried = Some(tried);
                 }
 
                 // Check cache first
-                if let Some(cached_image) = self.doc.image_cache.get(src_string) {
+                if let Some(cached_image) = self.doc.image_cache.get(&key) {
                     self.doc.net_provider.reused(&src, "image");
                     #[cfg(feature = "tracing")]
-                    tracing::info!("Loading image {src_string} from cache");
+                    tracing::info!("Loading image {} from cache", key.url);
                     let node = &mut self.doc.nodes[target_id];
                     let element = node.element_data_mut().unwrap();
                     element.special_data =
@@ -1160,22 +1164,22 @@ impl<'doc> DocumentMutator<'doc> {
                 }
 
                 // Check if there's already a pending request for this URL
-                if let Some(waiting_list) = self.doc.pending_images.get_mut(src_string) {
+                if let Some(waiting_list) = self.doc.pending_images.get_mut(&key) {
                     self.doc.net_provider.reused(&src, "image");
                     #[cfg(feature = "tracing")]
-                    tracing::info!("Image {src_string} already pending, queueing node {target_id}");
+                    tracing::info!("Image {} already pending, queueing node {target_id}", key.url);
                     waiting_list.push((target_id, ImageType::Image));
                     return;
                 }
 
                 // Start fetch and track as pending
                 #[cfg(feature = "tracing")]
-                tracing::info!("Fetching image {src_string}");
+                tracing::info!("Fetching image {}", key.url);
                 self.doc
                     .pending_images
-                    .insert(src_string.to_string(), vec![(target_id, ImageType::Image)]);
+                    .insert(key, vec![(target_id, ImageType::Image)]);
 
-                let handler = ImageHandler::new(ImageType::Image, &src, self.doc.prefers_dark()); // acrender
+                let handler = ImageHandler::new(&src, cors, self.doc.prefers_dark()); // acrender
                 self.doc.net_provider.fetch(
                     self.doc.id(),
                     self.doc.build_request(src),

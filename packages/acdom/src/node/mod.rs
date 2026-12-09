@@ -20,7 +20,7 @@ mod text;
 pub use attributes::{Attribute, Attributes};
 pub use element::{
     DocumentData, ElementData, ImageData, ImageResourceData, LayoutData, ListItemLayout,
-    ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData, SpecialElementType,
+    ImageKey, ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData, SpecialElementType,
     Status,
 };
 pub use gauge::{Gauge, GaugeRegion}; // acrender

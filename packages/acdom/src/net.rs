@@ -10,7 +10,8 @@ use crate::traits::shell::ShellProvider;
 
 use url::Url;
 
-use crate::{document::DocumentEvent, util::ImageType};
+use crate::document::DocumentEvent;
+use crate::node::{ImageData, ImageKey, RasterImageData};
 
 /// acrender: the `@font-face` sources (url + descriptors, hashed) a document has loaded a font from,
 /// and the ones being fetched. A stylesheet brought again (a web app opened again) does not fetch and
@@ -77,9 +78,9 @@ pub struct FontFaceOverrides {
 
 #[derive(Clone, Debug)]
 pub enum Resource {
-    Image(ImageType, u32, u32, Arc<Vec<u8>>),
-    #[cfg(feature = "svg")]
-    Svg(ImageType, crate::node::SvgImageData),
+    /// acrender: an image response for the requests waiting on its key: the decoded image (raster or
+    /// SVG, origin-clean or not) or why it could not be decoded
+    Image(ImageKey, Result<ImageData, String>),
     /// acrender: a `<link>`'s stylesheet text and the URL it came from (its base URL)
     Css(Arc<str>, Url),
     /// acrender: the text of an `@import` of `sheet` at rule path `path` (`None`: the fetch
@@ -571,19 +572,23 @@ impl NetHandler for ResourceHandler<SvgSpriteHandler> {
 }
 
 pub struct ImageHandler {
-    kind: ImageType,
+    /// acrender: the requests this response answers (see ImageKey)
+    key: ImageKey,
+    /// acrender: see NetHandler::opaque
+    opaque: bool,
     /// acrender: what the image's document depends on if it is an SVG (see node/svg_image_css.rs)
     #[cfg(feature = "svg")]
     svg: crate::node::svg_image_css::SvgImageContext,
 }
 impl ImageHandler {
-    /// acrender: `url` is the image's URL (its fragment applies to an SVG); `dark`: the document prefers a dark color
-    /// scheme
-    pub fn new(kind: ImageType, url: &Url, dark: bool) -> Self {
+    /// acrender: `url` is the image's URL (its fragment applies to an SVG); `cors`: the request's CORS mode
+    /// (see ImageKey); `dark`: the document prefers a dark color scheme
+    pub fn new(url: &Url, cors: &'static str, dark: bool) -> Self {
         #[cfg(not(feature = "svg"))]
-        let _ = (url, dark);
+        let _ = dark;
         Self {
-            kind,
+            key: ImageKey::new(url.as_str(), cors),
+            opaque: false,
             #[cfg(feature = "svg")]
             svg: crate::node::svg_image_css::SvgImageContext::new(url, dark),
         }
@@ -606,14 +611,29 @@ impl NetHandler for ResourceHandler<ImageHandler> {
         "image"
     }
 
+    // acrender: see ImageKey
+    fn cors(&self) -> &'static str {
+        self.data.key.cors
+    }
+
+    // acrender: see NetHandler::opaque; the decoded image is not origin-clean
+    fn opaque(&mut self) {
+        self.data.opaque = true;
+    }
+
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        let result = self.data.parse(bytes);
-        self.respond(resolved_url, result)
+        let clean = !self.data.opaque;
+        let image = self
+            .data
+            .parse(bytes)
+            .map(|image| image.with_origin_clean(clean));
+        let resource = Resource::Image(self.data.key.clone(), image);
+        self.respond(resolved_url, Ok(resource))
     }
 }
 
 impl ImageHandler {
-    fn parse(&self, bytes: Bytes) -> Result<Resource, String> {
+    fn parse(&self, bytes: Bytes) -> Result<ImageData, String> {
         // acrender: an icon is decoded from its best entry alone (see `best_icon_entry`)
         let bytes = best_icon_entry(&bytes).map_or(bytes, Bytes::from);
         let image_err = match image::ImageReader::new(Cursor::new(&bytes))
@@ -625,12 +645,11 @@ impl ImageHandler {
                 let width = image.width();
                 let height = image.height();
                 let raw_rgba8_data = image.into_rgba8().into_raw();
-                return Ok(Resource::Image(
-                    self.kind,
+                return Ok(ImageData::Raster(RasterImageData::new(
                     width,
                     height,
                     Arc::new(raw_rgba8_data),
-                ));
+                )));
             }
             Err(e) => e.to_string(),
         };
@@ -640,7 +659,7 @@ impl ImageHandler {
             use crate::util::parse_svg_image;
             let prepared = self.svg_source(&bytes);
             match parse_svg_image(prepared.as_deref().unwrap_or(&bytes), None) {
-                Ok(svg) => return Ok(Resource::Svg(self.kind, svg)),
+                Ok(svg) => return Ok(ImageData::Svg(svg)),
                 Err(e) => e.to_string(),
             }
         };
@@ -763,5 +782,154 @@ mod tests {
         );
         assert_eq!(&one[10..14], &[1, 0, 0, 0], "1 plane, depth unknown");
         assert_eq!(&one[22..], b"big");
+    }
+}
+
+#[cfg(test)]
+mod image_origin_tests {
+    use crate::traits::net::{Bytes, NetHandler, NetProvider, Request};
+    use crate::traits::node_id::NodeId;
+    use crate::{BaseDocument, DocumentConfig, qual_name};
+    use std::sync::{Arc, Mutex};
+
+    const PNG_1X1: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 248, 207, 80,
+        15, 0, 3, 134, 1, 128, 90, 52, 125, 107, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
+    type Asked = (String, &'static str, Box<dyn NetHandler>);
+
+    #[derive(Default)]
+    struct Held(Mutex<Vec<Asked>>);
+    impl NetProvider for Held {
+        fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+            let cors = handler.cors();
+            self.0
+                .lock()
+                .unwrap()
+                .push((request.url.to_string(), cors, handler));
+        }
+    }
+
+    impl Held {
+        fn answer(&self, cors: &str, opaque: bool) {
+            let mut asked = self.0.lock().unwrap();
+            let at = asked
+                .iter()
+                .position(|(_, c, _)| *c == cors)
+                .expect("asked for");
+            let (url, _, mut handler) = asked.remove(at);
+            if opaque {
+                handler.opaque();
+            }
+            handler.bytes(url, Bytes::from_static(PNG_1X1));
+        }
+
+        fn modes(&self) -> Vec<(String, &'static str)> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(u, c, _)| (u.clone(), *c))
+                .collect()
+        }
+    }
+
+    fn img(document: &mut BaseDocument, src: &str, crossorigin: Option<&str>) -> NodeId {
+        let root = document.root_node().id;
+        let mut mutator = document.mutate();
+        let img = mutator.create_element(qual_name!("img", html), vec![]);
+        if let Some(mode) = crossorigin {
+            mutator.set_attribute(img, qual_name!("crossorigin"), mode);
+        }
+        mutator.set_attribute(img, qual_name!("src"), src);
+        mutator.append_children(root, &[img]);
+        img
+    }
+
+    fn clean(document: &BaseDocument, img: NodeId) -> Option<bool> {
+        let element = document.get_node(img)?.element_data()?;
+        let image = element.image_data()?;
+        (!matches!(image, crate::node::ImageData::None)).then(|| image.origin_clean())
+    }
+
+    fn document() -> (BaseDocument, Arc<Held>) {
+        let net = Arc::new(Held::default());
+        let document = BaseDocument::new(DocumentConfig {
+            net_provider: Some(net.clone()),
+            base_url: Some("http://test.local/".into()),
+            ..Default::default()
+        });
+        (document, net)
+    }
+
+    #[test]
+    fn an_img_is_fetched_in_the_cors_mode_of_its_crossorigin_attribute() {
+        let (mut document, net) = document();
+        img(&mut document, "https://cdn.example/a.png", None);
+        img(
+            &mut document,
+            "https://cdn.example/a.png",
+            Some("anonymous"),
+        );
+        img(
+            &mut document,
+            "https://cdn.example/b.png",
+            Some("use-credentials"),
+        );
+        img(&mut document, "https://cdn.example/c.png", Some(""));
+        let mut modes = net.modes();
+        modes.sort();
+        assert_eq!(
+            modes,
+            [
+                ("https://cdn.example/a.png".to_owned(), ""),
+                ("https://cdn.example/a.png".to_owned(), "anonymous"),
+                ("https://cdn.example/b.png".to_owned(), "use-credentials"),
+                ("https://cdn.example/c.png".to_owned(), "anonymous"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_opaque_response_decodes_to_an_image_that_is_not_origin_clean() {
+        let (mut document, net) = document();
+        let plain = img(&mut document, "https://cdn.example/a.png", None);
+        let cors = img(
+            &mut document,
+            "https://cdn.example/a.png",
+            Some("anonymous"),
+        );
+        net.answer("", true);
+        net.answer("anonymous", false);
+        document.handle_messages();
+        assert_eq!(clean(&document, plain), Some(false));
+        assert_eq!(clean(&document, cors), Some(true));
+
+        let again = img(&mut document, "https://cdn.example/a.png", None);
+        let again_cors = img(
+            &mut document,
+            "https://cdn.example/a.png",
+            Some("anonymous"),
+        );
+        assert!(net.modes().is_empty(), "both are taken from the cache");
+        assert_eq!(clean(&document, again), Some(false));
+        assert_eq!(clean(&document, again_cors), Some(true));
+    }
+
+    #[test]
+    fn changing_crossorigin_fetches_the_image_again_in_the_new_mode() {
+        let (mut document, net) = document();
+        let image = img(&mut document, "https://cdn.example/a.png", None);
+        net.answer("", true);
+        document.handle_messages();
+        assert_eq!(clean(&document, image), Some(false));
+        document
+            .mutate()
+            .set_attribute(image, qual_name!("crossorigin"), "anonymous");
+        net.answer("anonymous", false);
+        document.handle_messages();
+        assert_eq!(clean(&document, image), Some(true));
     }
 }

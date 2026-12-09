@@ -86,6 +86,8 @@ pub struct SvgImageData {
     pub foreign_objects: Vec<ForeignObject>, // acrender
     /// acrender: set on an inline `<svg>` whose tree depends on its viewport (see [`SvgFit`])
     pub fit: Option<Arc<SvgFit>>,
+    /// acrender: see RasterImageData::origin_clean
+    pub origin_clean: bool,
 }
 
 /// acrender: an inline `<svg>` without a `viewBox` and with a missing or percentage `width`/`height` is drawn in
@@ -201,6 +203,7 @@ impl SvgImageData {
             intrinsic_dimensions: SvgIntrinsicDimensions::from_xmltree(&doc),
             foreign_objects,
             fit: None,
+            origin_clean: true,
         })
     }
 

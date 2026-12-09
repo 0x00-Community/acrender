@@ -684,6 +684,9 @@ pub struct RasterImageData {
     pub height: u32,
     /// The raw image data in RGBA8 format
     pub data: Blob<u8>,
+    /// acrender: the page may read these pixels (HTML "origin-clean"): false when they came from an opaque
+    /// response (see NetHandler::opaque)
+    pub origin_clean: bool,
 }
 impl RasterImageData {
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
@@ -691,6 +694,7 @@ impl RasterImageData {
             width,
             height,
             data: Blob::new(data),
+            origin_clean: true,
         }
     }
 }
@@ -701,6 +705,56 @@ pub enum ImageData {
     #[cfg(feature = "svg")]
     Svg(SvgImageData),
     None,
+}
+
+impl ImageData {
+    /// acrender: whether the page may read the image's pixels (see RasterImageData::origin_clean)
+    pub fn origin_clean(&self) -> bool {
+        match self {
+            ImageData::Raster(raster) => raster.origin_clean,
+            #[cfg(feature = "svg")]
+            ImageData::Svg(svg) => svg.origin_clean,
+            ImageData::None => true,
+        }
+    }
+
+    /// acrender: the same image, from a response that was or was not opaque
+    pub(crate) fn with_origin_clean(mut self, clean: bool) -> Self {
+        match &mut self {
+            ImageData::Raster(raster) => raster.origin_clean = clean,
+            #[cfg(feature = "svg")]
+            ImageData::Svg(svg) => svg.origin_clean = clean,
+            ImageData::None => {}
+        }
+        self
+    }
+}
+
+/// acrender: what an image is fetched and cached under: its URL and the CORS mode of the request ("" for
+/// no-cors, "anonymous" or "use-credentials"), since the same URL fetched in another mode is another
+/// response, one the page may read or not
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ImageKey {
+    pub url: String,
+    pub cors: &'static str,
+}
+
+impl ImageKey {
+    pub fn new(url: impl Into<String>, cors: &'static str) -> Self {
+        Self {
+            url: url.into(),
+            cors,
+        }
+    }
+
+    /// acrender: the CORS mode an element's `crossorigin` attribute asks for
+    pub fn cors_of(attribute: Option<&str>) -> &'static str {
+        match attribute {
+            None => "",
+            Some(mode) if mode.eq_ignore_ascii_case("use-credentials") => "use-credentials",
+            Some(_) => "anonymous",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
