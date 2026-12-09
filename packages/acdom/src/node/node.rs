@@ -2006,6 +2006,33 @@ mod test {
         );
     }
 
+    #[cfg(feature = "scrollbars")]
+    #[test]
+    fn a_scrollers_thumb_is_found_over_its_positioned_rows() {
+        use taffy::AbsoluteAxis;
+        for position in ["static", "relative"] {
+            let mut doc = laid_out(&format!(
+                "<style>body {{ margin: 0 }} #s {{ width: 100px; height: 100px; overflow: auto }} \
+                 .row {{ position: {position}; height: 40px }}</style>\
+                 <div id=s><div class=row></div><div class=row></div><div class=row></div>\
+                 <div class=row></div><div class=row></div><div class=row></div></div>"
+            ));
+            let s = by_id(&doc, "s");
+            doc.scroll_node_by(s, 0.0, -40.0, |_| {});
+            let thumb = doc.nodes[s]
+                .scrollbar_thumb(AbsoluteAxis::Vertical)
+                .expect("the scroller overflows");
+            let center = thumb.center();
+            let (hit, bar) = doc.hit_with_scrollbar(center.x as f32, center.y as f32);
+            assert!(hit.is_some(), "{position}: something is under the thumb");
+            assert_eq!(
+                bar.map(|b| (b.node_id, b.axis)),
+                Some((s, AbsoluteAxis::Vertical)),
+                "{position}: the thumb above the rows is found (positioned rows are layers above the scroller)"
+            );
+        }
+    }
+
     #[test]
     fn a_textarea_wraps_long_words_and_long_lines() {
         let doc = laid_out(

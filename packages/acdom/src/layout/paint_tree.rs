@@ -116,8 +116,9 @@ pub struct HoistedPaintChild {
     pub node_id: NodeId,
     pub z_index: i32,
     /// acrender: the entry paints (and hit-tests) only the overlay scrollbars of `node_id`, a
-    /// scroll container that is not a stacking context, right after the layers it contains: they
-    /// show above its positioned content, as in Chromium (`Node::hoisted_scrollbars`)
+    /// scroll container that is not a stacking context, right after the layers it contains
+    /// (`z_index` is the highest of theirs, at least 0): they show above its positioned content,
+    /// as in Chromium (`Node::hoisted_scrollbars`)
     pub scrollbars: bool,
     /// `(geometry generation, offset from the stacking-context root)`, see
     /// [`Self::position`]. Generation `0` is never current.
@@ -468,16 +469,20 @@ impl BaseDocument {
 
                 // acrender: a scroll container that is not a stacking context paints its overlay
                 // scrollbars after the layers it contains (those whose containing-block chain
-                // passes through it), not under them
+                // passes through it), not under them: the entry follows them in tree order and
+                // takes the highest z-index among them, so the z-sort keeps it after the last
                 let child = &self.nodes[child_id];
-                let hoist = !is_sc_root
-                    && child.clips_overflow()
-                    && entries[first_descendant..]
+                let contained_z = match !is_sc_root && child.clips_overflow() {
+                    true => entries[first_descendant..]
                         .iter()
-                        .any(|entry| !entry.scrollbars && self.contains_box(child_id, entry.node_id));
-                child.hoisted_scrollbars.set(hoist);
-                if hoist {
-                    let mut entry = HoistedPaintChild::new(child_id, 0);
+                        .filter(|entry| !entry.scrollbars && self.contains_box(child_id, entry.node_id))
+                        .map(|entry| entry.z_index)
+                        .max(),
+                    false => None,
+                };
+                child.hoisted_scrollbars.set(contained_z.is_some());
+                if let Some(z_index) = contained_z {
+                    let mut entry = HoistedPaintChild::new(child_id, z_index.max(0));
                     entry.scrollbars = true;
                     entries.push(entry);
                 }
