@@ -14,8 +14,11 @@ use taffy::{
 
 use crate::BaseDocument;
 use crate::layout::LayoutPassState;
-use crate::layout::display::{DisplayInside, DisplayOutside};
+use crate::layout::display::{Display, DisplayInside, DisplayOutside};
+use crate::node::{NodeFlags, NodeKind};
+use thin_vec::ThinVec;
 
+use super::construct::create_anonymous_box_node;
 use super::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC};
 use super::resolve_calc_value;
 
@@ -192,9 +195,12 @@ fn percent_plus_length(
     dim.into()
 }
 
+/// Build the table context of `table_root_node_id`. The anonymous rows and cells its table fixup
+/// makes directly under it are pushed to `anonymous` (acrender: the table's own anonymous blocks).
 pub(crate) fn build_table_context(
     doc: &mut BaseDocument,
     table_root_node_id: NodeId,
+    anonymous: &mut ThinVec<NodeId>,
 ) -> (TableContext, Vec<NodeId>) {
     let mut cells: Vec<TableCell> = Vec::new();
     let mut oof_children: Vec<(NodeId, taffy::Position)> = Vec::new();
@@ -203,13 +209,10 @@ pub(crate) fn build_table_context(
     let mut cursor = ColumnCursor::default();
 
     let wm = table_wm(doc, table_root_node_id);
-    let root_node = &mut doc.nodes[table_root_node_id];
-
-    let children = std::mem::take(&mut root_node.children);
-
-    let Some(table_style) = root_node.style().cloned() else {
+    let Some(table_style) = doc.nodes[table_root_node_id].style().cloned() else {
         panic!("Ignoring table because it has no styles");
     };
+    let children = fixed_up_children(doc, table_root_node_id, Tabular::Table, anonymous);
     let calcs = acss_taffy::CalcHandles::new();
 
     let mut style = table_taffy_style(&table_style, &calcs, wm);
@@ -279,6 +282,7 @@ pub(crate) fn build_table_context(
                 &mut column_sizes,
                 &mut first_cell_border,
                 &mut percent_columns,
+                anonymous,
             );
         }
     }
@@ -404,8 +408,6 @@ pub(crate) fn build_table_context(
         .map(|cell| cell.node_id)
         .chain(oof_children.iter().map(|(node_id, _)| *node_id))
         .collect();
-    let root_node = &mut doc.nodes[table_root_node_id];
-    root_node.children = children;
 
     (
         TableContext {
@@ -435,7 +437,7 @@ fn collect_columns(
     column_sizes: &mut Vec<TrackSizingFunction>,
 ) {
     let node = &doc.nodes[node_id];
-    if !node.is_element() {
+    if node.element_data().is_none() {
         return;
     }
     let Some(display) = node.display_style() else {
@@ -519,10 +521,11 @@ fn collect_table_cells(
     columns: &mut Vec<TrackSizingFunction>,
     first_cell_border: &mut Option<Arc<ComputedStyle>>,
     percent_columns: &mut Vec<(u16, f32, f32)>,
+    anonymous: &mut ThinVec<NodeId>,
 ) {
     let node = &mut doc.nodes[node_id];
 
-    if !node.is_element() {
+    if node.element_data().is_none() {
         return;
     }
 
@@ -551,35 +554,38 @@ fn collect_table_cells(
     match display.inside() {
         DisplayInside::TableRowGroup
         | DisplayInside::TableHeaderGroup
-        | DisplayInside::TableFooterGroup
-        | DisplayInside::Contents => {
+        | DisplayInside::TableFooterGroup => {
+            node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             let first_row = rows.len();
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().copied() {
-                doc.nodes[child_id]
-                    .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                collect_table_cells(
-                    doc,
-                    child_id,
-                    wm,
-                    calcs,
-                    is_fixed,
-                    border_collapse,
-                    row,
-                    cursor,
-                    cells,
-                    oof_children,
-                    rows,
-                    columns,
-                    first_cell_border,
-                    percent_columns,
-                );
-            }
-            doc.nodes[node_id].children = children;
-            if display.inside() != DisplayInside::Contents {
-                for row in &mut rows[first_row..] {
-                    row.group.get_or_insert(node_id);
-                }
+            with_fixed_up_children(
+                doc,
+                node_id,
+                Tabular::RowGroup,
+                anonymous,
+                |doc, children, anonymous| {
+                    for child_id in children {
+                        collect_table_cells(
+                            doc,
+                            child_id,
+                            wm,
+                            calcs,
+                            is_fixed,
+                            border_collapse,
+                            row,
+                            cursor,
+                            cells,
+                            oof_children,
+                            rows,
+                            columns,
+                            first_cell_border,
+                            percent_columns,
+                            anonymous,
+                        );
+                    }
+                },
+            );
+            for row in &mut rows[first_row..] {
+                row.group.get_or_insert(node_id);
             }
         }
         DisplayInside::TableRow => {
@@ -599,26 +605,33 @@ fn collect_table_cells(
                 is_constrained: height.is_some(),
             });
 
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().copied() {
-                collect_table_cells(
-                    doc,
-                    child_id,
-                    wm,
-                    calcs,
-                    is_fixed,
-                    border_collapse,
-                    row,
-                    cursor,
-                    cells,
-                    oof_children,
-                    rows,
-                    columns,
-                    first_cell_border,
-                    percent_columns,
-                );
-            }
-            doc.nodes[node_id].children = children;
+            with_fixed_up_children(
+                doc,
+                node_id,
+                Tabular::Row,
+                anonymous,
+                |doc, children, anonymous| {
+                    for child_id in children {
+                        collect_table_cells(
+                            doc,
+                            child_id,
+                            wm,
+                            calcs,
+                            is_fixed,
+                            border_collapse,
+                            row,
+                            cursor,
+                            cells,
+                            oof_children,
+                            rows,
+                            columns,
+                            first_cell_border,
+                            percent_columns,
+                            anonymous,
+                        );
+                    }
+                },
+            );
         }
         DisplayInside::TableCell => {
             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -734,26 +747,179 @@ fn collect_table_cells(
 
             cursor.place(colspan, rowspan);
         }
+        // acrender: after the fixup only a table caption is none of the above: captions are not laid
+        // out yet
         DisplayInside::Flow
         | DisplayInside::FlowRoot
         | DisplayInside::Flex
-        | DisplayInside::Grid => {
+        | DisplayInside::Grid
+        | DisplayInside::Table => {
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            // Probably a table caption: ignore
-            // println!(
-            //     "Warning: ignoring non-table typed descendent of table ({:?})",
-            //     display.inside()
-            // );
         }
-        DisplayInside::TableColumnGroup | DisplayInside::TableColumn | DisplayInside::Table => {
+        // Columns were collected by `collect_columns`
+        DisplayInside::TableColumnGroup | DisplayInside::TableColumn => {
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            //Ignore
         }
-        DisplayInside::None => {
+        DisplayInside::None | DisplayInside::Contents => {
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            // Ignore
         }
     }
+}
+
+/// acrender: the kinds of box whose children the table fixup corrects
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tabular {
+    Table,
+    RowGroup,
+    Row,
+}
+
+/// acrender: whether a box with `display` is a proper child of a `level` box, which the table fixup
+/// leaves where it is (CSS Tables 3 §3.3): a table's row groups, rows, captions, column groups and
+/// columns, a row group's rows, a row's cells. Any other child is wrapped.
+fn is_proper_child(level: Tabular, display: Display) -> bool {
+    match level {
+        Tabular::Table => {
+            display.outside() == DisplayOutside::TableCaption
+                || matches!(
+                    display.inside(),
+                    DisplayInside::TableRowGroup
+                        | DisplayInside::TableHeaderGroup
+                        | DisplayInside::TableFooterGroup
+                        | DisplayInside::TableRow
+                        | DisplayInside::TableColumnGroup
+                        | DisplayInside::TableColumn
+                )
+        }
+        Tabular::RowGroup => display.inside() == DisplayInside::TableRow,
+        Tabular::Row => display.inside() == DisplayInside::TableCell,
+    }
+}
+
+/// acrender: the boxes `container_id`'s children generate, in order: its `::before`, its children
+/// and its `::after`, with `display: contents` children replaced by their own (recursively) and
+/// comments, `display: none` children and unstyled elements left out
+fn tabular_children(doc: &mut BaseDocument, container_id: NodeId, out: &mut Vec<NodeId>) {
+    let node = &doc.nodes[container_id];
+    let child_ids: Vec<NodeId> = node
+        .before()
+        .into_iter()
+        .chain(node.children.iter().copied())
+        .chain(node.after())
+        .collect();
+    for child_id in child_ids {
+        let child = &mut doc.nodes[child_id];
+        match child.data.kind() {
+            NodeKind::Comment | NodeKind::Document => continue,
+            NodeKind::Text => {
+                out.push(child_id);
+                continue;
+            }
+            NodeKind::Element | NodeKind::AnonymousBlock => {}
+        }
+        let Some(display) = child.display_style() else {
+            continue;
+        };
+        if display.is_none() || display.is_contents() {
+            child.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+        }
+        if display.is_contents() {
+            tabular_children(doc, child_id, out);
+        } else if !display.is_none() {
+            out.push(child_id);
+        }
+    }
+}
+
+/// acrender: `container_id`'s children as a `level` box of a table holds them after the table fixup
+/// (CSS Tables 3 §3.3, CSS 2.1 §17.2.1). Proper children and out-of-flow children stay; each run of
+/// other children (with the white space between them) is wrapped in an anonymous row (in a table or
+/// row group) or cell (in a row), which is pushed to `anonymous`. White space outside a run
+/// generates no box. An anonymous box inherits from the box whose children it wraps, the nearest
+/// box that is not an anonymous table box.
+fn fixed_up_children(
+    doc: &mut BaseDocument,
+    container_id: NodeId,
+    level: Tabular,
+    anonymous: &mut ThinVec<NodeId>,
+) -> Vec<NodeId> {
+    let mut children = Vec::new();
+    tabular_children(doc, container_id, &mut children);
+
+    let container = &doc.nodes[container_id];
+    let style_parent = match container.parent {
+        Some(parent) if container.flags.is_anonymous_table_box() => parent,
+        _ => container_id,
+    };
+    let wrapper = match level {
+        Tabular::Table | Tabular::RowGroup => NodeFlags::IS_ANONYMOUS_TABLE_ROW,
+        Tabular::Row => NodeFlags::IS_ANONYMOUS_TABLE_CELL,
+    };
+
+    let mut boxes = Vec::with_capacity(children.len());
+    let mut run: Option<NodeId> = None;
+    let mut white_space: Vec<NodeId> = Vec::new();
+    for child_id in children {
+        let child = &doc.nodes[child_id];
+        if child.is_whitespace_node() {
+            if run.is_some() {
+                white_space.push(child_id);
+            }
+            continue;
+        }
+        if child.is_out_of_flow() {
+            boxes.push(child_id);
+            continue;
+        }
+        if child
+            .display_style()
+            .is_some_and(|display| is_proper_child(level, display))
+        {
+            run = None;
+            white_space.clear();
+            boxes.push(child_id);
+            continue;
+        }
+        let wrapper_id = match run {
+            Some(wrapper_id) => wrapper_id,
+            None => {
+                let wrapper_id = create_anonymous_box_node(doc, style_parent, wrapper);
+                anonymous.push(wrapper_id);
+                boxes.push(wrapper_id);
+                run = Some(wrapper_id);
+                wrapper_id
+            }
+        };
+        let wrapped = &mut doc.nodes[wrapper_id].children;
+        wrapped.extend(white_space.drain(..));
+        wrapped.push(child_id);
+    }
+    boxes
+}
+
+/// acrender: run `f` on `node_id`'s fixed-up children (as a `level` box) and the list that owns the
+/// anonymous boxes made for them. An anonymous row's cells belong to the owner of the row
+/// (`anonymous`); the anonymous rows and cells inside a row group or row belong to it, so they
+/// restyle with it, and those of its previous construction are freed first.
+fn with_fixed_up_children(
+    doc: &mut BaseDocument,
+    node_id: NodeId,
+    level: Tabular,
+    anonymous: &mut ThinVec<NodeId>,
+    f: impl FnOnce(&mut BaseDocument, Vec<NodeId>, &mut ThinVec<NodeId>),
+) {
+    if doc.nodes[node_id].flags.is_anonymous_table_box() {
+        let children = fixed_up_children(doc, node_id, level, anonymous);
+        f(doc, children, anonymous);
+        return;
+    }
+    for old in std::mem::take(&mut doc.nodes[node_id].anonymous_blocks) {
+        doc.deallocate_anonymous_block(old);
+    }
+    let mut owned = ThinVec::new();
+    let children = fixed_up_children(doc, node_id, level, &mut owned);
+    f(doc, children, &mut owned);
+    doc.nodes[node_id].anonymous_blocks = owned;
 }
 
 pub struct RangeIter(Range<usize>);
@@ -846,5 +1012,273 @@ impl taffy::LayoutGridContainer for TableTreeWrapper<'_, '_> {
         detailed_grid_info: DetailedGridInfo<String>,
     ) {
         *self.ctx.computed_grid_info.borrow_mut() = Some(detailed_grid_info);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use markup5ever::{QualName, local_name, ns};
+
+    use crate::layout::display::{DisplayInside, DisplayOutside};
+    use crate::node::{NodeFlags, SpecialElementData};
+    use crate::{BaseDocument, DocumentConfig, NodeId, test_html};
+
+    fn load(html: &str) -> BaseDocument {
+        let viewport = Some(Viewport::new(800, 600, 1.0, ColorScheme::Light));
+        let config = DocumentConfig {
+            viewport,
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(html, config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    fn by_id(doc: &BaseDocument, name: &str) -> NodeId {
+        doc.nodes
+            .iter()
+            .find(|(_, n)| {
+                n.element_data()
+                    .is_some_and(|el| el.attr(local_name!("id")) == Some(name))
+            })
+            .map(|(key, _)| key)
+            .unwrap()
+    }
+
+    fn rect(doc: &BaseDocument, name: &str) -> (f32, f32, f32, f32) {
+        let node = &doc.nodes[by_id(doc, name)];
+        let point = node.absolute_position(0.0, 0.0);
+        let (x, y) = (point.x, point.y);
+        let size = node.final_layout().size;
+        (x, y, size.width, size.height)
+    }
+
+    fn table(doc: &BaseDocument, id: NodeId) -> &super::TableContext {
+        match &doc.nodes[id].element_data().unwrap().special_data {
+            SpecialElementData::TableRoot(context) => context,
+            _ => panic!("not a table root"),
+        }
+    }
+
+    #[test]
+    fn block_children_of_a_table_share_an_anonymous_row_and_cell() {
+        let doc = load(
+            "<style>body { margin: 0 }</style>\
+             <div id=t style=\"display: table\"><div id=a style=\"height: 20px\">a</div><div id=b style=\"height: 20px\">b</div></div>",
+        );
+        assert_eq!(rect(&doc, "t").3, 40.0);
+        assert_eq!(rect(&doc, "b").1, 20.0);
+        let (a, b) = (by_id(&doc, "a"), by_id(&doc, "b"));
+        let cell = doc.nodes[a].layout_parent.get().unwrap();
+        assert_eq!(doc.nodes[b].layout_parent.get(), Some(cell));
+        assert!(
+            doc.nodes[cell]
+                .flags
+                .contains(NodeFlags::IS_ANONYMOUS_TABLE_CELL)
+        );
+        let display = doc.nodes[cell].display_style().unwrap();
+        assert_eq!(
+            (display.outside(), display.inside()),
+            (DisplayOutside::InternalTable, DisplayInside::TableCell)
+        );
+        let context = table(&doc, by_id(&doc, "t"));
+        assert_eq!((context.rows.len(), context.cells.len()), (1, 1));
+        let row = context.rows[0].node_id;
+        assert!(
+            doc.nodes[row]
+                .flags
+                .contains(NodeFlags::IS_ANONYMOUS_TABLE_ROW)
+        );
+        assert_eq!(
+            doc.nodes[row].display_style().unwrap().inside(),
+            DisplayInside::TableRow
+        );
+    }
+
+    #[test]
+    fn a_min_width_table_around_a_block_fills_its_container() {
+        let doc = load(
+            "<style>body { margin: 0 }</style>\
+             <div style=\"width: 300px\"><div id=t style=\"display: table; min-width: 100%\"><div style=\"height: 40px\">x</div></div></div>",
+        );
+        assert_eq!(rect(&doc, "t"), (0.0, 0.0, 300.0, 40.0));
+    }
+
+    #[test]
+    fn a_block_beside_a_cell_gets_its_own_anonymous_cell() {
+        let doc = load(
+            "<style>body { margin: 0; font: 16px/20px sans-serif }</style>\
+             <div style=\"display: table; width: 400px; border-spacing: 0\">\
+               <div id=cell style=\"display: table-cell; width: 100px; height: 50px\"></div>\
+               <div id=blk style=\"width: 200px\">Beside the cell</div>\
+             </div>\
+             <table style=\"border-spacing: 0\"><tr><td id=td style=\"padding: 0; display: block\">A block td</td></tr></table>",
+        );
+        assert_eq!(rect(&doc, "cell"), (0.0, 0.0, 100.0, 50.0));
+        let blk = rect(&doc, "blk");
+        assert_eq!((blk.0, blk.2), (100.0, 200.0));
+        let td = rect(&doc, "td");
+        assert_eq!(td.1, 50.0);
+        assert!(td.2 > 0.0 && td.3 == 20.0);
+    }
+
+    #[test]
+    fn cells_outside_rows_get_an_anonymous_row_per_run() {
+        let doc = load(
+            "<style>body { margin: 0 } .c { display: table-cell; height: 10px }</style>\
+             <div id=t style=\"display: table; border-spacing: 0\">\
+               <div id=a class=c style=\"width: 50px\"></div><div id=b class=c style=\"width: 50px\"></div>\
+               <div style=\"display: table-row\"><div id=c class=c style=\"width: 20px\"></div></div>\
+               <div id=d class=c style=\"width: 30px\"></div>\
+             </div>",
+        );
+        assert_eq!(rect(&doc, "t"), (0.0, 0.0, 100.0, 30.0));
+        assert_eq!(rect(&doc, "a"), (0.0, 0.0, 50.0, 10.0));
+        assert_eq!(rect(&doc, "b"), (50.0, 0.0, 50.0, 10.0));
+        assert_eq!(rect(&doc, "c"), (0.0, 10.0, 50.0, 10.0));
+        assert_eq!(rect(&doc, "d"), (0.0, 20.0, 50.0, 10.0));
+        assert_eq!(table(&doc, by_id(&doc, "t")).rows.len(), 3);
+    }
+
+    #[test]
+    fn children_of_row_groups_and_rows_are_wrapped_too() {
+        let doc = load(
+            "<style>body { margin: 0; font: 16px/20px sans-serif }</style>\
+             <div id=t style=\"display: table; border-spacing: 0\">\
+               <div id=g style=\"display: table-row-group\"><div id=gb style=\"height: 30px; width: 40px\">g</div></div>\
+               <div style=\"display: table-row\"><div id=c style=\"display: table-cell; width: 50px\"></div><span id=s>s</span> <div id=rb>b</div></div>\
+             </div>",
+        );
+        assert_eq!(rect(&doc, "gb").3, 30.0);
+        assert_eq!(rect(&doc, "t").3, 70.0);
+        let (s, rb) = (rect(&doc, "s"), rect(&doc, "rb"));
+        assert_eq!((s.0, s.1), (50.0, 30.0));
+        assert_eq!((rb.0, rb.1), (50.0, 50.0));
+        let context = table(&doc, by_id(&doc, "t"));
+        assert_eq!(context.rows[0].group, Some(by_id(&doc, "g")));
+    }
+
+    #[test]
+    fn white_space_between_table_parts_makes_no_boxes() {
+        let doc = load(
+            "<table id=t>\n  <tr>\n    <td>x</td>\n  </tr>\n</table>\n<div id=d style=\"display: table; white-space: pre\"> <div style=\"display: table-row\"> <div style=\"display: table-cell\">x</div> </div> </div>",
+        );
+        for name in ["t", "d"] {
+            let context = table(&doc, by_id(&doc, name));
+            assert_eq!((context.rows.len(), context.cells.len()), (1, 1), "{name}");
+            assert!(
+                !doc.nodes[context.cells[0].node_id].is_anonymous(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn white_space_inside_a_wrapped_run_is_kept() {
+        let doc = load(
+            "<style>body { margin: 0; font: 16px monospace } div { display: table }</style>\
+             <div id=spaced><span>a</span> <span>b</span></div><div id=tight><span>a</span><span>b</span></div>",
+        );
+        assert!(rect(&doc, "spaced").2 > rect(&doc, "tight").2);
+    }
+
+    #[test]
+    fn generated_content_and_text_of_a_table_are_wrapped() {
+        let doc = load(
+            "<style>body { margin: 0; font: 16px/20px sans-serif } #t::before { content: \"before\" }</style>\
+             <div id=t style=\"display: table\">text</div>",
+        );
+        let t = by_id(&doc, "t");
+        assert_eq!(rect(&doc, "t").3, 20.0);
+        let context = table(&doc, t);
+        assert_eq!(context.cells.len(), 1);
+        let cell = context.cells[0].node_id;
+        assert_eq!(doc.nodes[cell].children.len(), 2);
+        assert_eq!(doc.nodes[cell].children[0], doc.nodes[t].before().unwrap());
+    }
+
+    fn style_value(doc: &BaseDocument, node: NodeId, name: &str) -> Option<String> {
+        doc.nodes[node].style().and_then(|s| s.value(name))
+    }
+
+    #[test]
+    fn anonymous_rows_and_cells_restyle_with_the_box_they_wrap() {
+        let mut doc = load(
+            "<div id=t style=\"display: table\">t<div id=g style=\"display: table-row-group\">g</div></div>\
+             <div id=o><span style=\"display: table-cell\">o</span></div>",
+        );
+        let style = QualName::new(None, ns!(), "style".into());
+        for (name, css) in [
+            ("t", "display: table; color: rgb(0, 128, 0)"),
+            ("g", "display: table-row-group; color: rgb(0, 0, 255)"),
+            ("o", "color: rgb(255, 0, 0)"),
+        ] {
+            let id = by_id(&doc, name);
+            doc.mutate().set_attribute(id, style.clone(), css);
+            doc.resolve(0.0);
+            let expected = css.rsplit(": ").next().unwrap();
+            let mut anonymous: Vec<NodeId> = doc.nodes[id].anonymous_blocks.to_vec();
+            let mut seen = 0;
+            while let Some(anon) = anonymous.pop() {
+                anonymous.extend(doc.nodes[anon].anonymous_blocks.iter().copied());
+                if doc.nodes[anon].flags.is_anonymous_table_box() {
+                    seen += 1;
+                    assert_eq!(
+                        style_value(&doc, anon, "color").as_deref(),
+                        Some(expected),
+                        "{name}"
+                    );
+                }
+            }
+            assert!(seen >= 2, "{name}: {seen} anonymous table boxes");
+        }
+    }
+
+    #[test]
+    fn reconstruction_frees_the_anonymous_boxes_it_replaces() {
+        let mut doc = load(
+            "<div id=t style=\"display: table\"><div>t</div>\
+               <div id=g style=\"display: table-row-group\"><div>g</div>\
+                 <div id=r style=\"display: table-row\"><div>r</div></div></div></div>",
+        );
+        for name in ["t", "g", "r"] {
+            let parent = by_id(&doc, name);
+            let before = doc.nodes.len();
+            for _ in 0..20 {
+                let mut mutator = doc.mutate();
+                let div = QualName::new(None, ns!(html), local_name!("div"));
+                let child = mutator.create_element(div, Vec::new());
+                let text = mutator.create_text_node("x");
+                mutator.append_children(child, &[text]);
+                mutator.append_children(parent, &[child]);
+                drop(mutator);
+                doc.resolve(0.0);
+                doc.mutate().remove_and_drop_node(child);
+                doc.resolve(0.0);
+                assert_eq!(doc.nodes.len(), before, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_added_to_a_table_later_is_laid_out() {
+        let mut doc =
+            load("<style>body { margin: 0 }</style><div id=t style=\"display: table\"></div>");
+        let t = by_id(&doc, "t");
+        let mut mutator = doc.mutate();
+        let child = mutator.create_element(
+            QualName::new(None, ns!(html), local_name!("div")),
+            Vec::new(),
+        );
+        mutator.append_children(t, &[child]);
+        mutator.set_attribute(
+            child,
+            QualName::new(None, ns!(), "style".into()),
+            "height: 40px",
+        );
+        drop(mutator);
+        doc.resolve(0.0);
+        assert_eq!(rect(&doc, "t").3, 40.0);
     }
 }

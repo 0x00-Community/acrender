@@ -50,6 +50,12 @@ bitflags! {
         /// acrender: whether the node is a child of its parent's shadow root (the page put it
         /// there through the `ShadowRoot`); its subtree is the parent's shadow tree for styling
         const IS_SHADOW_CHILD = 0b00100000;
+        /// acrender: whether the node is an anonymous table-row box wrapping children of a table or
+        /// row group that are not rows (CSS Tables 3 §3.3 table fixup)
+        const IS_ANONYMOUS_TABLE_ROW = 0b01000000;
+        /// acrender: whether the node is an anonymous table-cell box wrapping children of a table row
+        /// that are not cells (CSS Tables 3 §3.3 table fixup)
+        const IS_ANONYMOUS_TABLE_CELL = 0b10000000;
     }
 }
 
@@ -77,6 +83,15 @@ impl NodeFlags {
     #[inline(always)]
     pub fn is_anonymous_table(&self) -> bool {
         self.contains(Self::IS_ANONYMOUS_TABLE)
+    }
+
+    /// acrender: whether the node is an anonymous table box (table, row or cell) made by the table
+    /// fixup; its `parent` is the box whose children it wraps
+    #[inline(always)]
+    pub fn is_anonymous_table_box(&self) -> bool {
+        self.intersects(
+            Self::IS_ANONYMOUS_TABLE | Self::IS_ANONYMOUS_TABLE_ROW | Self::IS_ANONYMOUS_TABLE_CELL,
+        )
     }
 
     #[inline(always)]

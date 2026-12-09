@@ -148,33 +148,42 @@ impl LayoutChildren {
         kind: NodeFlags,
         doc: &mut BaseDocument,
     ) -> NodeId {
-        const NAME: QualName = QualName {
-            prefix: None,
-            ns: ns!(html),
-            local: local_name!("div"),
-        };
-        let node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(ElementData::new(
-            NAME,
-            Vec::new(),
-        ))));
-
-        doc.nodes[node_id].flags.insert(kind);
-        if doc.nodes[container_node_id]
-            .flags
-            .contains(NodeFlags::IS_IN_DOCUMENT)
-        {
-            doc.nodes[node_id].flags.insert(NodeFlags::IS_IN_DOCUMENT);
-        }
-        doc.nodes[node_id].parent = Some(container_node_id);
-        doc.nodes[node_id]
-            .layout_parent
-            .set(Some(container_node_id));
-        doc.acss_refresh_box(node_id); // acrender
-
+        let node_id = create_anonymous_box_node(doc, container_node_id, kind);
         self.children.push(node_id);
         self.anonymous_blocks.push(node_id);
         node_id
     }
+}
+
+/// Create an anonymous box of `kind` (no flag: a block) whose style inherits from `parent_id`'s,
+/// laid out under it until construction says otherwise. It is no one's layout child or owned
+/// anonymous block yet: the caller records it.
+pub(crate) fn create_anonymous_box_node(
+    doc: &mut BaseDocument,
+    parent_id: NodeId,
+    kind: NodeFlags,
+) -> NodeId {
+    const NAME: QualName = QualName {
+        prefix: None,
+        ns: ns!(html),
+        local: local_name!("div"),
+    };
+    let node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(ElementData::new(
+        NAME,
+        Vec::new(),
+    ))));
+
+    doc.nodes[node_id].flags.insert(kind);
+    if doc.nodes[parent_id]
+        .flags
+        .contains(NodeFlags::IS_IN_DOCUMENT)
+    {
+        doc.nodes[node_id].flags.insert(NodeFlags::IS_IN_DOCUMENT);
+    }
+    doc.nodes[node_id].parent = Some(parent_id);
+    doc.nodes[node_id].layout_parent.set(Some(parent_id));
+    doc.acss_refresh_box(node_id); // acrender
+    node_id
 }
 
 fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node) {
@@ -555,7 +564,10 @@ fn collect_layout_children_with_wrap(
         }
 
         DisplayInside::Table => {
-            let (table_context, tlayout_children) = build_table_context(doc, container_node_id);
+            // acrender: the table's ::before / ::after are among the children its fixup wraps in
+            // anonymous rows and cells (table.rs), so they are not pushed here
+            let (table_context, tlayout_children) =
+                build_table_context(doc, container_node_id, &mut out.anonymous_blocks);
             #[allow(clippy::arc_with_non_send_sync)]
             let data = SpecialElementData::TableRoot(Arc::new(table_context));
             doc.nodes[container_node_id]
@@ -567,13 +579,7 @@ fn collect_layout_children_with_wrap(
                 .unwrap();
             element.special_data = data;
             element.repaint(); // acrender
-            if let Some(before) = doc.nodes[container_node_id].before() {
-                out.push(before, doc);
-            }
             out.extend(&tlayout_children, doc);
-            if let Some(after) = doc.nodes[container_node_id].after() {
-                out.push(after, doc);
-            }
         }
 
         // Flow, FlowRoot and TableCell. Table parts among the children whose

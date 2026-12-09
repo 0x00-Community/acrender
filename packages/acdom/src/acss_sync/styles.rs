@@ -8,14 +8,14 @@
 use std::sync::Arc;
 
 use acss::ComputedStyle;
-use acss::values::display::{Display, Inside, Outside};
+use acss::values::display::{Display, Inside, Internal, Outside};
 
 use acss::properties::Affects;
 
 use super::id;
 use crate::BaseDocument;
 use crate::layout::damage::{ALL_DAMAGE, style_damage};
-use crate::node::{Node, NodeData};
+use crate::node::{Node, NodeData, NodeFlags};
 use crate::traits::node_id::NodeId;
 
 /// What kind of box a node is to acss
@@ -54,6 +54,10 @@ impl BaseDocument {
             BoxKind::Anonymous(owner) => {
                 let display = if node.flags.is_anonymous_table() {
                     Display::Pair { outside: Outside::Block, inside: Inside::Table, list_item: false }
+                } else if node.flags.contains(NodeFlags::IS_ANONYMOUS_TABLE_ROW) {
+                    Display::Internal(Internal::TableRow)
+                } else if node.flags.contains(NodeFlags::IS_ANONYMOUS_TABLE_CELL) {
+                    Display::Internal(Internal::TableCell)
                 } else {
                     Display::BLOCK
                 };
@@ -141,14 +145,19 @@ impl BaseDocument {
         }
     }
 
-    /// The anonymous blocks `owner` made inherit its style: refresh them
+    /// The anonymous blocks `owner` made inherit its style: refresh them, and the anonymous boxes
+    /// they own in turn (an anonymous table's rows and cells, the blocks in an anonymous cell), each
+    /// after the box it inherits from
     fn acss_refresh_anonymous_blocks(&mut self, owner: NodeId, impact: Affects) {
         let Some(node) = self.nodes.get(owner) else {
             return;
         };
-        let blocks: Vec<NodeId> = node.anonymous_blocks.iter().copied().collect();
-        for block in blocks {
+        let mut stack: Vec<NodeId> = node.anonymous_blocks.iter().rev().copied().collect();
+        while let Some(block) = stack.pop() {
             self.acss_restyle_box(block, impact);
+            if let Some(node) = self.nodes.get(block) {
+                stack.extend(node.anonymous_blocks.iter().rev().copied());
+            }
         }
     }
 
