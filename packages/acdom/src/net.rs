@@ -26,10 +26,10 @@ pub(crate) struct FontSourceSet {
 }
 
 /// acrender: one fetch of a `<link>`'s stylesheet, with the sheets it `@import`s (its critical
-/// subresources): `pending` counts the responses the document has not handled yet, so the link's
-/// `load` / `error` waits for all of them, and a response of an earlier fetch (the href changed,
-/// the link left the document) is told apart by `request`. `opaque` is NetHandler::opaque for
-/// the link's own sheet
+/// subresources), or of what a `<link rel=preload>` points to: `pending` counts the responses the
+/// document has not handled yet, so the link's `load` / `error` waits for all of them, and a
+/// response of an earlier fetch (the href changed, the link left the document) is told apart by
+/// `request`. `opaque` is NetHandler::opaque for the link's own sheet
 #[derive(Debug)]
 pub struct SheetLoad {
     pub(crate) node: NodeId,
@@ -175,6 +175,17 @@ pub struct ResourceLoadResponse {
     pub result: Result<Resource, String>,
 }
 
+/// acrender: the CORS settings a `crossorigin` attribute stands for
+/// (https://html.spec.whatwg.org/#cors-settings-attributes): absent is no-cors (""), the empty
+/// string and any unknown value are "anonymous"
+pub fn cors_setting(value: Option<&str>) -> &'static str {
+    match value {
+        None => "",
+        Some(value) if value.eq_ignore_ascii_case("use-credentials") => "use-credentials",
+        Some(_) => "anonymous",
+    }
+}
+
 impl crate::BaseDocument {
     /// acrender: whether the image of `node_id` is still being fetched (its response not yet handled)
     pub fn is_image_pending(&self, node_id: NodeId) -> bool {
@@ -225,6 +236,36 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
         let base = Url::parse(&resolved_url).unwrap_or_else(|_| self.data.source_url.clone());
         self.respond(resolved_url, Ok(Resource::Css(Arc::from(css), base)));
         self.settle(&self.data.load, false); // acrender
+    }
+}
+
+/// acrender: the fetch of a `<link rel=preload>` (see `preload.rs`): its answer is not used or kept,
+/// it only settles the link's fetch (see SheetLoad), so the link fires `load` or `error`
+pub(crate) struct PreloadHandler {
+    pub(crate) destination: &'static str,
+    pub(crate) cors: &'static str,
+    pub(crate) load: Option<Arc<SheetLoad>>,
+}
+
+impl NetHandler for ResourceHandler<PreloadHandler> {
+    fn destination(&self) -> &'static str {
+        self.data.destination
+    }
+
+    fn cors(&self) -> &'static str {
+        self.data.cors
+    }
+
+    fn preload(&self) -> bool {
+        true
+    }
+
+    fn failed(self: Box<Self>, _resolved_url: String) {
+        self.settle(&self.data.load, true);
+    }
+
+    fn bytes(self: Box<Self>, _resolved_url: String, _bytes: Bytes) {
+        self.settle(&self.data.load, false);
     }
 }
 

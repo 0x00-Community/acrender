@@ -416,11 +416,18 @@ impl DocumentMutator<'_> {
         {
             // acrender: crossorigin too, the sheet is fetched again under the new CORS settings
             self.load_linked_stylesheet(node_id);
-        } else if (tag, attr) == tag_and_attr!("link", "media")
-            || (tag, attr) == tag_and_attr!("style", "media")
-        {
+        } else if (tag, attr) == tag_and_attr!("link", "media") {
+            // acrender: and a preload link's media chooses whether it fetches
+            self.doc.update_stylesheet_media(node_id);
+            self.doc.link_preload_changed(node_id);
+        } else if (tag, attr) == tag_and_attr!("style", "media") {
             // acrender
             self.doc.update_stylesheet_media(node_id);
+        } else if (tag, attr) == tag_and_attr!("link", "as")
+            || (tag, attr) == tag_and_attr!("link", "type")
+        {
+            // acrender: they choose what a preload link fetches
+            self.doc.link_preload_changed(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "disabled") {
             // acrender: the disabled attribute disables the link's style sheet
             self.doc.set_stylesheet_disabled(node_id, true);
@@ -526,12 +533,19 @@ impl DocumentMutator<'_> {
         } else if (tag, attr) == tag_and_attr!("link", "disabled") {
             // acrender
             self.doc.set_stylesheet_disabled(node_id, false);
-        } else if ((tag, attr) == tag_and_attr!("link", "media")
-            || (tag, attr) == tag_and_attr!("style", "media"))
-            && node_is_in_document
-        {
+        } else if (tag, attr) == tag_and_attr!("link", "media") && node_is_in_document {
+            // acrender: see set_attribute_inner
+            self.doc.update_stylesheet_media(node_id);
+            self.doc.link_preload_changed(node_id);
+        } else if (tag, attr) == tag_and_attr!("style", "media") && node_is_in_document {
             // acrender
             self.doc.update_stylesheet_media(node_id);
+        } else if ((tag, attr) == tag_and_attr!("link", "as")
+            || (tag, attr) == tag_and_attr!("link", "type"))
+            && node_is_in_document
+        {
+            // acrender: see set_attribute_inner
+            self.doc.link_preload_changed(node_id);
         } else if (tag, attr) == tag_and_attr!("iframe", "srcdoc") && node_is_in_document {
             // Fall back to loading from the `src` attribute (if any)
             self.load_iframe(node_id);
@@ -1101,9 +1115,9 @@ impl<'doc> DocumentMutator<'doc> {
         }
     }
 
-    // acrender: both moved to BaseDocument (fetch_linked_stylesheet, unload_linked_stylesheet)
+    // acrender: both moved to BaseDocument (fetch_link, unload_linked_stylesheet)
     fn load_linked_stylesheet(&mut self, target_id: NodeId) {
-        self.doc.fetch_linked_stylesheet(target_id);
+        self.doc.fetch_link(target_id);
     }
 
     fn unload_stylesheet(&mut self, node_id: NodeId) {

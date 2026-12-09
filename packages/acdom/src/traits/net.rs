@@ -55,6 +55,13 @@ pub trait NetHandler: Send + Sync + 'static {
     /// read (a stylesheet's rules)
     fn opaque(&mut self) {}
 
+    /// acrender: the request is a `<link rel=preload>`'s: its response is only fetched, not used
+    /// by what its destination names, so a provider that judges responses by destination (the
+    /// type a stylesheet must have, the statuses an image may come with) judges it as a preload
+    fn preload(&self) -> bool {
+        false
+    }
+
     /// acrender: the request has no usable response (not found, refused, a status or type its
     /// destination does not take). A handler for which no bytes and no response are the same
     /// thing leaves this as it is; a stylesheet overrides it, an empty sheet being a loaded one

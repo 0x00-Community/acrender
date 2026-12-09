@@ -354,8 +354,8 @@ pub struct BaseDocument {
     // keyed by request id
     pub(crate) pending_critical_resources: HashSet<usize>,
 
-    /// acrender: the current stylesheet fetch of each `<link>` in the document (see SheetLoad),
-    /// and the links whose fetch has settled since `take_settled_stylesheets`
+    /// acrender: the current stylesheet or preload fetch of each `<link>` in the document (see
+    /// SheetLoad), and the links whose fetch has settled since `take_settled_stylesheets`
     pub(crate) sheet_loads: HashMap<NodeId, Arc<crate::net::SheetLoad>>,
     pub(crate) settled_sheets: Vec<NodeId>,
     /// acrender: for the sheet each `<link>` has now, the URL it was fetched from, whether its
@@ -1110,7 +1110,7 @@ impl BaseDocument {
     }
 
     pub fn reload_resource_by_href(&mut self, href_to_reload: &str) {
-        // acrender: through fetch_linked_stylesheet, like any other fetch of a link's sheet
+        // acrender: through fetch_link, like any other fetch of a link's sheet
         let links: Vec<NodeId> = self
             .node_sheets
             .keys()
@@ -1124,7 +1124,7 @@ impl BaseDocument {
             })
             .collect();
         for node_id in links {
-            self.fetch_linked_stylesheet(node_id);
+            self.fetch_link(node_id);
         }
     }
 
@@ -1141,12 +1141,14 @@ impl BaseDocument {
     }
 
     /// acrender: fetch the stylesheet of the `<link>` `node_id` (was in
-    /// `DocumentMutator::load_linked_stylesheet`). The fetch is recorded as the link's current
-    /// one (see SheetLoad): what an earlier fetch of this link still answers is dropped. A link
-    /// that does not link a stylesheet (any more) loses the sheet it has.
-    pub(crate) fn fetch_linked_stylesheet(&mut self, node_id: NodeId) {
+    /// `DocumentMutator::load_linked_stylesheet`), or what it preloads (`preload_link`). The
+    /// fetch is recorded as the link's current one (see SheetLoad): what an earlier fetch of this
+    /// link still answers is dropped. A link that does not link a stylesheet (any more) loses the
+    /// sheet it has.
+    pub(crate) fn fetch_link(&mut self, node_id: NodeId) {
         if !self.links_stylesheet(node_id) {
-            return self.unload_linked_stylesheet(node_id);
+            self.unload_linked_stylesheet(node_id);
+            return self.preload_link(node_id);
         }
         let node = &self.nodes[node_id];
         let mut is_in_head = false;
@@ -1166,13 +1168,7 @@ impl BaseDocument {
             self.shell_provider.clone(),
             StylesheetHandler {
                 source_url: url.clone(),
-                cors: match node.attr(local_name!("crossorigin")) {
-                    None => "",
-                    Some(value) if value.eq_ignore_ascii_case("use-credentials") => {
-                        "use-credentials"
-                    }
-                    Some(_) => "anonymous",
-                },
+                cors: crate::net::cors_setting(node.attr(local_name!("crossorigin"))), // acrender
                 load: None,
             },
         );
@@ -1198,9 +1194,9 @@ impl BaseDocument {
     }
 
     /// acrender: the `<link>` `node_id` stops linking a stylesheet (it left the document, lost
-    /// its href or `stylesheet` in rel): its sheet goes, and its fetch is forgotten, so what
-    /// that fetch still answers is dropped and nothing is reported for it; a fetch that is
-    /// forgotten (here or by a newer one) stops holding back the first paint
+    /// its href or `stylesheet` in rel) or what it preloaded: its sheet goes, and its fetch is
+    /// forgotten, so what that fetch still answers is dropped and nothing is reported for it; a
+    /// fetch that is forgotten (here or by a newer one) stops holding back the first paint
     pub(crate) fn unload_linked_stylesheet(&mut self, node_id: NodeId) {
         if let Some(load) = self.sheet_loads.remove(&node_id) {
             self.pending_critical_resources.remove(&load.request);
@@ -1217,8 +1213,9 @@ impl BaseDocument {
         Some((url.as_str(), *opaque, *request))
     }
 
-    /// acrender: where the current stylesheet fetch of the `<link>` `node_id` stands: None when
-    /// it has none (not in the document, no href, rel without `stylesheet`)
+    /// acrender: where the current stylesheet or preload fetch of the `<link>` `node_id` stands:
+    /// None when it has none (not in the document, no href, rel without `stylesheet`, nothing it
+    /// preloads)
     pub fn stylesheet_load(&self, node_id: NodeId) -> Option<crate::net::SheetLoadState> {
         use crate::net::SheetLoadState;
         let load = self.sheet_loads.get(&node_id)?;
@@ -1232,7 +1229,7 @@ impl BaseDocument {
     }
 
     /// acrender: the links whose stylesheet fetch settled (loaded and applied, or failed) since
-    /// the last call, each once for each fetch
+    /// the last call, or whose preload fetch did, each once for each fetch
     pub fn take_settled_stylesheets(&mut self) -> Vec<NodeId> {
         std::mem::take(&mut self.settled_sheets)
     }
