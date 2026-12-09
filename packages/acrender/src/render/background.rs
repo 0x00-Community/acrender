@@ -263,21 +263,13 @@ impl ElementCx<'_, '_> {
                 * Affine::translate((location.x as f64 * scale, location.y as f64 * scale))
                 * child.transform().as_deref().copied().unwrap_or_default()
         };
-        if let Some(children) = &*node.paint_children.borrow() {
+        // acrender: the layout children, not the paint children: in-flow positioned descendants
+        // paint as layers of their stacking context, wherever that is, but their text is still
+        // part of this element's
+        if let Some(children) = &*node.layout_children.borrow() {
             for child in children.iter().filter_map(|&id| doc.get_node(id)) {
                 if in_flow(child) {
                     self.draw_box_text_mask(scene, child, place(child, inner));
-                }
-            }
-        }
-        if let Some(context) = &node.stacking_context {
-            let tree = node.tree();
-            for hoisted in context.neg_z_hoisted_children().chain(context.pos_z_hoisted_children()) {
-                let Some(child) = doc.get_node(hoisted.node_id) else { continue };
-                if in_flow(child) {
-                    let p = hoisted.position(tree, node.id);
-                    let parent = inner.pre_translate(Vec2::new(p.x as f64 * scale, p.y as f64 * scale));
-                    self.draw_box_text_mask(scene, child, place(child, parent));
                 }
             }
         }

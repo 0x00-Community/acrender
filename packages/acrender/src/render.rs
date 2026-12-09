@@ -32,7 +32,7 @@ use kurbo::Stroke;
 
 use crate::values::{self, ComputedStyle, Style};
 use acdom::acss::properties::keywords::{
-    Direction, ImageRendering, Overflow, Position, TextAlign, Visibility,
+    Direction, ImageRendering, Overflow, TextAlign, Visibility,
 };
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::display::{Display, Inside, Internal, Outside};
@@ -524,6 +524,16 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
             alpha: 1.0,
         },
     }
+}
+
+/// acrender: an element's own overflow clip, as `render_element` pushed it (`shape` at `transform`),
+/// with the cull rectangle outside it: layers adopted from a containing block outside the element
+/// leave it (`ElementCx::draw_layers`)
+#[derive(Clone, Copy)]
+struct OwnClip<'s> {
+    shape: &'s kurbo::BezPath,
+    transform: Affine,
+    cull: Rect,
 }
 
 /// A context of loaded and hot data to draw the element from

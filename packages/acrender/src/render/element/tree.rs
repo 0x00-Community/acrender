@@ -163,16 +163,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 
         // acrender: while recording a fragment `transform` is in the fragment's local space; its
         // placement on screen (where this frame puts it) maps it back for culling
-        let placement = self
-            .recording
-            .borrow()
-            .last()
-            .map_or(Affine::IDENTITY, |b| b.placement);
-        let screen_transform = Affine::translate(Vec2 {
-            x: -self.initial_x,
-            y: -self.initial_y,
-        }) * placement
-            * transform;
+        let screen_transform = self.screen_transform(transform);
         let screen_bbox = screen_transform.transform_rect_bbox(overflow.union(border_box));
 
         // Cull elements that fall entirely outside the current clip rectangle. In addition to
@@ -322,12 +313,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         cx.draw_table_borders(scene);
                         cx.draw_border(scene);
 
-                        let scrolled_transform = cx.transform.pre_translate(Vec2 {
-                            x: -node.scroll_offset().x * self.scale,
-                            y: -node.scroll_offset().y * self.scale,
-                        });
-                        cx.draw_escaping_hoisted(scene, scrolled_transform, clip_rect, true);
-
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = should_clip.then(|| {
                             if is_text_input {
@@ -335,6 +320,13 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                             } else {
                                 cx.frame.padding_box_path()
                             }
+                        });
+                        // acrender: layers adopted from a containing block outside this element
+                        // paint outside its overflow clip, in their place in the paint order
+                        let own_clip = clip.as_ref().map(|shape| OwnClip {
+                            shape,
+                            transform: cx.transform,
+                            cull: clip_rect,
                         });
 
                         // Clip layer if box requires clipping. Opacity set to 1.0
@@ -358,7 +350,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     x: -node.scroll_offset().x * self.scale,
                                     y: -node.scroll_offset().y * self.scale,
                                 });
-                                cx.draw_negative_z_children(scene, cx.transform, child_clip_rect);
+                                cx.draw_negative_z_children(scene, cx.transform, child_clip_rect, own_clip);
                                 cx.draw_image(scene);
                                 cx.draw_canvas_picture(scene);
                                 #[cfg(feature = "svg")]
@@ -369,19 +361,19 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                 cx.draw_text_input_text(scene, content_position);
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect);
+                                cx.draw_children(scene, cx.transform, child_clip_rect, own_clip);
                             },
                         );
 
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
+                        // acrender: unless the stacking context draws them after the layers this
+                        // element contains (`Node::hoisted_scrollbars`)
                         #[cfg(feature = "scrollbars")]
-                        {
+                        if !node.hoisted_scrollbars.get() {
                             cx.transform = unscrolled_transform;
                             cx.draw_scrollbars(scene);
                         }
-
-                        cx.draw_escaping_hoisted(scene, scrolled_transform, clip_rect, false);
                     },
                 );
 
@@ -397,6 +389,21 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         if css_clip_rect.is_some() {
             scene.pop_layer();
         }
+    }
+
+    /// acrender: `transform` (in the space of the fragment being recorded, if any) to the screen:
+    /// the fragment's placement on screen this frame maps it back, as culling needs
+    pub(in crate::render) fn screen_transform(&self, transform: Affine) -> Affine {
+        let placement = self
+            .recording
+            .borrow()
+            .last()
+            .map_or(Affine::IDENTITY, |b| b.placement);
+        Affine::translate(Vec2 {
+            x: -self.initial_x,
+            y: -self.initial_y,
+        }) * placement
+            * transform
     }
 
     pub(in crate::render) fn render_node(

@@ -44,6 +44,8 @@ struct Dep {
     hoisted: Vec<(NodeId, (f32, f32))>,
     selection: Option<(usize, usize)>,
     scrollbar: f32,
+    /// acrender: its overlay scrollbars are painted by its stacking context (`Node::hoisted_scrollbars`)
+    hoisted_scrollbars: bool,
     viewport_scroll: Option<(f64, f64)>,
     /// Culled: its scrollable overflow (which takes in its descendants, not visited), compared
     /// since a descendant can move into view on its own
@@ -106,6 +108,7 @@ impl Dep {
             hoisted: hoisted_of(doc, node).collect(),
             selection,
             scrollbar: doc.scrollbar_opacity(node.id),
+            hoisted_scrollbars: node.hoisted_scrollbars.get(),
             viewport_scroll: root.then(|| viewport_scroll_of(doc)),
             overflow: None,
         }
@@ -134,6 +137,7 @@ impl Dep {
             && self.scroll == scroll_of(node)
             && self.selection == selection.get(&self.node).copied()
             && self.scrollbar == doc.scrollbar_opacity(node.id)
+            && self.hoisted_scrollbars == node.hoisted_scrollbars.get()
             && self.viewport_scroll == self.root.then(|| viewport_scroll_of(doc))
             && self.children.as_deref() == node.paint_children.borrow().as_deref()
             && self.hoisted.iter().copied().eq(hoisted_of(doc, node))

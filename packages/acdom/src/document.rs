@@ -841,15 +841,12 @@ impl BaseDocument {
                 .borrow_mut()
                 .retain(|c| *c != node_id);
         }
-        // A positioned box is painted from its containing block's paint children or a stacking
-        // context's hoisted children, further up than its layout parent; both are only rebuilt for
+        // acrender: a layer (a positioned box or a stacking-context root) is painted from a stacking
+        // context's hoisted children, further up than its layout parent; they are only rebuilt for
         // damaged subtrees, and hit testing reads them before the next resolve
         // (a removed subtree's styles may already be gone: an out-of-flow box still has its block)
-        let positioned = node.oof_containing_block.get().is_some()
-            || node.style().is_some_and(|s| {
-                *s.groups.position() != acss::properties::keywords::Position::Static
-            });
-        if positioned {
+        let layer = node.oof_containing_block.get().is_some() || node.paints_as_layer(node.is_stacking_context_root(true));
+        if layer {
             for start in [node.oof_containing_block.get(), node.layout_parent.get()] {
                 let mut up = start;
                 while let Some(ancestor) = up.and_then(|id| self.nodes.get_mut(id)) {

@@ -119,6 +119,10 @@ pub struct Node {
     /// stacking context on its last (non-skipped) paint-tree build. Replayed
     /// when the subtree is skipped as clean. Empty for stacking-context roots.
     pub sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
+    /// acrender: this scroll container's overlay scrollbars are painted by an entry of its
+    /// stacking context after the layers it contains, not by the box itself (see
+    /// `HoistedPaintChild::scrollbars`)
+    pub hoisted_scrollbars: Cell<bool>,
 
     // Flags
     pub flags: NodeFlags,
@@ -341,6 +345,7 @@ impl Node {
             paint_children: RefCell::new(None),
             stacking_context: None,
             sc_contribution_cache: RefCell::new(ThinVec::new()),
+            hoisted_scrollbars: Cell::new(false),
 
             flags: NodeFlags::empty(),
             out_of_flow: AtomicBool::new(false),
@@ -1163,7 +1168,7 @@ impl Node {
         let position = *style.groups.position();
         let has_z_index = *style.groups.z_index() != ComputedZIndex::Auto;
 
-        if style.groups.opacity().0 != 1.0 || self.is_svg_foreign_object() {
+        if self.is_svg_foreign_object() {
             return true;
         }
 
@@ -1172,60 +1177,29 @@ impl Node {
             Position::Relative | Position::Absolute => has_z_index,
             Position::Static => has_z_index && is_flex_or_grid_item,
         };
-        if position_based {
-            return true;
-        }
-
-        if !style.groups.transform().0.is_empty()
-            || !matches!(style.groups.rotate(), ComputedRotate::None)
-            || !matches!(style.groups.scale(), ComputedScale::None)
-            || !matches!(style.groups.translate(), ComputedTranslate::None)
-        {
-            return true;
-        }
-
-        if self.applies_atomic_paint_effect() {
-            return true;
-        }
-
-        if *style.groups.isolation() == keywords::Isolation::Isolate {
-            return true;
-        }
-
-        // TODO: mix-blend-mode
-        // TODO: contain
-
-        false
+        position_based || style_forms_stacking_context(&style.groups)
     }
 
-    /// Whether this node's styles apply an atomic paint effect (opacity, filter,
-    /// clip-path, mask) to its subtree.
-    pub(crate) fn applies_atomic_paint_effect(&self) -> bool {
-        use acss::values::image::ImageOf;
-        use acss::values::shape::ClipPathOf;
+    /// acrender: whether the box paints as a layer of its nearest stacking context rather than in
+    /// its parent's paint order: a stacking-context root (`is_stacking_context_root`, as resolved
+    /// for its parent) or a positioned box (CSS 2.1 Appendix E steps 8 and 9).
+    pub fn paints_as_layer(&self, is_stacking_context_root: bool) -> bool {
+        is_stacking_context_root
+            || self.style().is_some_and(|style| {
+                *style.groups.position() != Position::Static
+                    && !matches!(style.groups.display(), acss::values::display::Display::None)
+            })
+    }
 
-        let Some(style) = self.style() else {
-            return false;
-        };
-
-        if style.groups.opacity().0 != 1.0 {
-            return true;
-        }
-
-        if !style.groups.filter().0.is_empty() {
-            return true;
-        }
-
-        if !matches!(style.groups.clip_path(), ClipPathOf::None) {
-            return true;
-        }
-
-        style
-            .groups
-            .mask_image()
-            .0
-            .iter()
-            .any(|image| !matches!(image, ImageOf::None))
+    /// acrender: the z-index the box is stacked by: its `z-index` where that applies (positioned
+    /// boxes, flex and grid items), else `0` (a stacking context made by opacity, a transform ...
+    /// stacks like `z-index: 0`).
+    pub fn used_z_index(&self, is_flex_or_grid_item: bool) -> i32 {
+        let applies = is_flex_or_grid_item
+            || self
+                .style()
+                .is_some_and(|style| *style.groups.position() != Position::Static);
+        if applies { self.z_index() } else { 0 }
     }
 
     /// Takes an (x, y) position (relative to the *parent's* top-left corner) and returns:
@@ -1306,37 +1280,22 @@ impl Node {
             })
         };
 
-        let mut x = local_x + self.scroll_offset().x as f32;
-        let mut y = local_y + self.scroll_offset().y as f32;
-
-        // acrender: a positive z-index box this stacking context adopted from a containing block
-        // outside it (a fixed submenu nested in a scrolling fixed menu) is painted above it and
-        // outside its overflow clip (blitz-paint render/element/tree.rs), so the clip does not
-        // stop the descent into it
-        if let Some(sc) = &self.stacking_context {
-            let (hx, hy) = if self.flags.is_inline_root() {
-                let layout = self.final_layout();
-                (x - layout.padding.left - layout.border.left, y - layout.padding.top - layout.border.top)
-            } else {
-                (x, y)
-            };
-            for hoisted_child in sc.pos_z_hoisted_children().rev() {
-                if !hoisted_child.escapes_overflow_of(self.tree(), self.id) {
-                    continue;
-                }
-                let pos = hoisted_child.position(self.tree(), self.id);
-                if let Some(hit) = self
-                    .with(hoisted_child.node_id)
-                    .hit_inner(hx - pos.x, hy - pos.y, scale, scrollbar)
-                {
-                    return Some(hit);
-                }
-            }
-        }
-
-        if clipped_out {
-            return own_hit(x, y);
-        }
+        // acrender: `(x, y)` is in this box's border-box space with its scroll applied, where its
+        // children and the layers of its stacking context are placed (blitz-paint
+        // render/element/tree.rs); hit testing goes through them in the reverse of paint order
+        let x = local_x + self.scroll_offset().x as f32;
+        let y = local_y + self.scroll_offset().y as f32;
+        let sc = self.stacking_context.as_deref();
+        // acrender: the layers in reverse paint order; with this box's overflow clip around the
+        // point (`clipped_out`), only those adopted from a containing block outside it (a fixed
+        // submenu nested in a scrolling fixed menu), which paint outside the clip
+        let layers = |negative: bool, scrollbar: &mut Option<crate::node::ScrollbarRef>| {
+            sc?.layers(negative)
+                .iter()
+                .rev()
+                .filter(|child| !clipped_out || child.escapes_overflow_of(self.tree(), self.id))
+                .find_map(|child| self.hit_layer(child, x, y, scale, scrollbar))
+        };
 
         let overflow_rect = self.final_layout().scrollable_overflow_rect;
         let matches_content = !(x < 0.0
@@ -1344,7 +1303,7 @@ impl Node {
             || y < 0.0
             || y > overflow_rect.bottom() + self.scroll_offset().y as f32);
 
-        let matches_hoisted_content = match &self.stacking_context {
+        let matches_hoisted_content = match sc {
             Some(sc) => {
                 // Both the point (after the scroll adjustment above) and the
                 // bbox are in this node's unscrolled content coordinates.
@@ -1373,81 +1332,38 @@ impl Node {
             *scrollbar = Some(sb);
         }
 
-        let content_box_offset = taffy::Point {
-            x: self.final_layout().padding.left + self.final_layout().border.left,
-            y: self.final_layout().padding.top + self.final_layout().border.top,
-        };
-        if self.flags.is_inline_root() {
-            x -= content_box_offset.x;
-            y -= content_box_offset.y;
+        // acrender: layers with z-index >= 0, positioned boxes with z-index: auto among them in tree order
+        // (CSS 2.1 Appendix E steps 8 and 9)
+        if matches_hoisted_content && let Some(hit) = layers(false, scrollbar) {
+            return Some(hit);
         }
 
-        // Positive z_index hoisted children
-        if matches_hoisted_content {
-            if let Some(hoisted) = &self.stacking_context {
-                for hoisted_child in hoisted.pos_z_hoisted_children().rev() {
-                    let pos = hoisted_child.position(self.tree(), self.id);
-                    let x = x - pos.x;
-                    let y = y - pos.y;
-                    if let Some(hit) = self
-                        .with(hoisted_child.node_id)
-                        .hit_inner(x, y, scale, scrollbar)
-                    {
-                        return Some(hit);
-                    }
-                }
+        if clipped_out {
+            if matches_hoisted_content && let Some(hit) = layers(true, scrollbar) {
+                return Some(hit);
             }
+            return own_hit(x, y);
         }
 
-        // Call `.hit()` on each child in turn. If any return `Some` then return that value. Else return `Some(self.id).
+        // acrender: in-flow children: floats over blocks, later over earlier (steps 4 to 7)
         for child_id in self.paint_children.borrow().iter().flatten().rev() {
             // acrender: a list the next resolve has not rebuilt yet may still name a removed node
             let Some(child) = self.tree().get(*child_id) else {
                 continue;
             };
-            let child_position = child.taffy_position();
-            let mut child_x = x;
-            let mut child_y = y;
-            if child_position.is_out_of_flow() {
-                // Out-of-flow children's layout location is relative to this node's
-                // border box, so undo the inline-root content-box offset applied above
-                if self.flags.is_inline_root() {
-                    child_x += content_box_offset.x;
-                    child_y += content_box_offset.y;
-                }
-                // Fixed-position children of the root element are positioned
-                // against the viewport and do not scroll with it. (A fixed box
-                // whose containing block is a transformed ancestor scrolls with
-                // that ancestor like any other out-of-flow box.)
-                if child_position == taffy::Position::Fixed && self.containing_block().is_none() {
-                    child_x -= self.scroll_offset().x as f32;
-                    child_y -= self.scroll_offset().y as f32;
-                    let viewport_scroll = self.tree().viewport_scroll();
-                    child_x -= viewport_scroll.x as f32;
-                    child_y -= viewport_scroll.y as f32;
-                }
-            }
-            if let Some(hit) = child.hit_inner(child_x, child_y, scale, scrollbar) {
+            if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
                 return Some(hit);
             }
         }
 
-        // Negative z_index hoisted children
-        if matches_hoisted_content {
-            if let Some(hoisted) = &self.stacking_context {
-                for hoisted_child in hoisted.neg_z_hoisted_children().rev() {
-                    let pos = hoisted_child.position(self.tree(), self.id);
-                    let x = x - pos.x;
-                    let y = y - pos.y;
-                    if let Some(hit) = self
-                        .with(hoisted_child.node_id)
-                        .hit_inner(x, y, scale, scrollbar)
-                    {
-                        return Some(hit);
-                    }
-                }
+        // acrender: the text is relative to the content box
+        let (x, y) = match self.flags.is_inline_root() {
+            true => {
+                let layout = self.final_layout();
+                (x - layout.padding.left - layout.border.left, y - layout.padding.top - layout.border.top)
             }
-        }
+            false => (x, y),
+        };
 
         // Inline children
         if self.flags.is_inline_root() {
@@ -1477,13 +1393,48 @@ impl Node {
             }
         }
 
+        // acrender: negative z-index layers paint above this box's background and borders, below
+        // all else it paints (CSS 2.1 Appendix E step 3)
+        if matches_hoisted_content && let Some(hit) = layers(true, scrollbar) {
+            return Some(hit);
+        }
+
         // Self (this node)
         own_hit(x, y)
     }
 
+    /// acrender: hit-test the layer `child` of this stacking-context root at `(x, y)` (see
+    /// `hit_inner`), inside the overflow clips between them ([`HoistedPaintChild::clips`]).
+    fn hit_layer(
+        &self,
+        child: &HoistedPaintChild,
+        x: f32,
+        y: f32,
+        scale: f64,
+        scrollbar: &mut Option<crate::node::ScrollbarRef>,
+    ) -> Option<HitResult> {
+        let tree = self.tree();
+        let node = tree.get(child.node_id)?;
+        if !child.clips_contain(tree, self.id, x, y) {
+            return None;
+        }
+        let pos = child.position(tree, self.id);
+        if child.scrollbars {
+            // acrender: the scroll container's thumb, above the layers it contains: noted like
+            // any thumb (`scrollbar`), the descent goes on to what is under it
+            let location = node.final_layout().location;
+            let (local_x, local_y) = (x - pos.x - location.x, y - pos.y - location.y);
+            if let Some(thumb) = node.scrollbar_at_local(local_x as f64, local_y as f64) {
+                *scrollbar = Some(thumb);
+            }
+            return None;
+        }
+        node.hit_inner(x - pos.x, y - pos.y, scale, scrollbar)
+    }
+
     /// acrender: whether this element clips its overflow (`overflow` other than `visible` on
     /// either axis), as painting does; the root element's overflow goes to the viewport instead
-    fn clips_overflow(&self) -> bool {
+    pub(crate) fn clips_overflow(&self) -> bool {
         use acss::properties::keywords::Overflow;
         let is_root_element = self
             .parent
@@ -1881,6 +1832,57 @@ impl std::fmt::Debug for Node {
 pub(crate) fn style_is_out_of_flow(style: &acss::ComputedStyle) -> bool {
     matches!(style.groups.position(), Position::Absolute | Position::Fixed)
         && !style.is_display_none()
+}
+
+/// acrender: whether a box's own style (other than `position` and `z-index`) makes it a stacking
+/// context: opacity below 1, a transform, perspective or 3D context, a filter or backdrop filter,
+/// clip-path, mask, `isolation: isolate`, a blend mode, layout or paint containment (also from a
+/// size `container-type`, as acss's fixed containing block has it), or `will-change` naming one of
+/// those (css-transforms-2, filter-effects, css-masking, compositing-1, css-contain-2 §3.2 / §3.4,
+/// css-will-change-1).
+pub(crate) fn style_forms_stacking_context(groups: &acss::properties::Groups) -> bool {
+    use acss::values::effects::Contain;
+    use acss::values::image::ImageOf;
+    use acss::values::shape::ClipPathOf;
+    use acss::values::ui::WillChange;
+
+    let contains = match groups.contain() {
+        Contain::None => false,
+        Contain::Strict | Contain::Content => true,
+        Contain::Flags(flags) => flags.layout || flags.paint,
+    } && {
+        let display = Display::from_acss(*groups.display());
+        let inline_flow = display.outside() == DisplayOutside::Inline && display.inside() == DisplayInside::Flow;
+        let internal_table = display.outside() == DisplayOutside::InternalTable && display.inside() != DisplayInside::TableCell;
+        !inline_flow && !internal_table
+    };
+    let will_change = match groups.will_change() {
+        WillChange::Auto => false,
+        WillChange::Features(features) => features.iter().any(|f| {
+            matches!(
+                &*f.to_ascii_lowercase(),
+                "opacity" | "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "filter"
+                    | "backdrop-filter" | "clip-path" | "mask" | "mask-image" | "isolation" | "mix-blend-mode" | "contain"
+                    | "offset-path"
+            )
+        }),
+    };
+    groups.opacity().0 != 1.0
+        || !groups.transform().0.is_empty()
+        || !matches!(groups.rotate(), ComputedRotate::None)
+        || !matches!(groups.scale(), ComputedScale::None)
+        || !matches!(groups.translate(), ComputedTranslate::None)
+        || !matches!(groups.perspective(), acss::values::transform::ComputedPerspective::None)
+        || *groups.transform_style() == keywords::TransformStyle::Preserve3d
+        || !groups.filter().0.is_empty()
+        || !groups.backdrop_filter().0.is_empty()
+        || !matches!(groups.clip_path(), ClipPathOf::None)
+        || groups.mask_image().0.iter().any(|image| !matches!(image, ImageOf::None))
+        || *groups.isolation() == keywords::Isolation::Isolate
+        || *groups.mix_blend_mode() != keywords::MixBlendMode::Normal
+        || contains
+        || groups.container_type().size.is_some()
+        || will_change
 }
 
 #[cfg(test)]

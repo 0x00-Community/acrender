@@ -468,7 +468,14 @@ pub(crate) fn style_damage(old: Option<&ComputedStyle>, new: Option<&ComputedSty
                     || o.word_spacing() != n.word_spacing()
                     || o.text_rendering() != n.text_rendering()))
     };
-    match impact {
+    // acrender: whether the box is a stacking context decides where it paints (as a layer or in its
+    // parent's order), whichever property flips that (`mask-image` is only a repaint in acss's table)
+    let stacking = if crate::node::style_forms_stacking_context(o) != crate::node::style_forms_stacking_context(n) {
+        RestyleDamage::REBUILD_STACKING_CONTEXT
+    } else {
+        RestyleDamage::empty()
+    };
+    stacking | match impact {
         Affects::Nothing => RestyleDamage::empty(),
         Affects::Rebuild => ALL_DAMAGE,
         _ if box_tree_needs_rebuild() || text_shaping_needs_recollect() => ALL_DAMAGE,

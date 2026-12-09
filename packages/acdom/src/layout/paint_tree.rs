@@ -2,21 +2,24 @@
 //! `Node::stacking_context`) from the laid-out box tree.
 //!
 //! The pass runs once per frame after layout and builds *topology* only: which
-//! node ids each node paints itself and which z-indexed descendants are hoisted
-//! to the nearest stacking-context root. Geometry (a hoisted box's offset from
-//! its stacking-context root) is derived at use time from `final_layout()` and
-//! memoised per geometry generation, so replaying a cached list for a clean
-//! subtree can never paint or hit-test a box where layout no longer puts it.
+//! node ids each node paints itself and which descendants paint as layers of
+//! the nearest stacking-context root (acrender: positioned boxes and stacking
+//! contexts, CSS 2.1 Appendix E). Geometry (a layer's offset from its
+//! stacking-context root and the overflow clips between them) is derived at use
+//! time from `final_layout()` and memoised per geometry generation, so
+//! replaying a cached list for a clean subtree can never paint or hit-test a box
+//! where layout no longer puts it. Painting (blitz-paint) and hit testing
+//! (`Node::hit_inner`) walk the same lists, in opposite orders.
 
 use crate::traits::node_id::NodeId;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use thin_vec::ThinVec;
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::tree::NodeTree;
 use crate::{BaseDocument, Node};
-use acss::properties::keywords::{Float, Position};
+use acss::properties::keywords::Float;
 use crate::layout::damage::RestyleDamage;
 use crate::layout::display::DisplayInside;
 use taffy::{Point, Rect};
@@ -99,14 +102,32 @@ fn fixed_scroll_cancel(tree: &NodeTree, id: NodeId) -> Point<f32> {
     Point::ZERO
 }
 
-/// A child with a z_index that is hoisted up to it's containing Stacking Context for paint purposes
+/// acrender: a box that paints as a layer of its nearest stacking context (CSS 2.1 Appendix E
+/// steps 3, 8 and 9): a stacking-context root (`z_index` is its z-index, `0` for `auto`) or a
+/// positioned box with `z-index: auto` (`z_index` `0`), which paints as if it were one but leaves
+/// its positioned descendants and stacking contexts to the same stacking context.
 #[derive(Debug, Clone)]
 pub struct HoistedPaintChild {
     pub node_id: NodeId,
     pub z_index: i32,
+    /// acrender: the entry paints (and hit-tests) only the overlay scrollbars of `node_id`, a
+    /// scroll container that is not a stacking context, right after the layers it contains: they
+    /// show above its positioned content, as in Chromium (`Node::hoisted_scrollbars`)
+    pub scrollbars: bool,
     /// `(geometry generation, offset from the stacking-context root)`, see
     /// [`Self::position`]. Generation `0` is never current.
     position: Cell<(u64, Point<f32>)>,
+    /// `(geometry generation, clips)`, see [`Self::clips`].
+    clips: RefCell<(u64, ThinVec<LayerClip>)>,
+}
+
+/// acrender: an overflow clip a layer paints and hit-tests through: the clipping box and the offset
+/// of its border box from the stacking-context root's (as [`HoistedPaintChild::position`] plus the
+/// box's own location).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerClip {
+    pub node_id: NodeId,
+    pub offset: Point<f32>,
 }
 
 impl HoistedPaintChild {
@@ -114,8 +135,60 @@ impl HoistedPaintChild {
         Self {
             node_id,
             z_index,
+            scrollbars: false,
             position: Cell::new((0, Point::ZERO)),
+            clips: RefCell::new((0, ThinVec::new())),
         }
+    }
+
+    /// acrender: the boxes between the stacking-context root `sc_root_id` and the child whose
+    /// overflow clip applies to it, outermost first: the ones on its containing-block chain (an
+    /// overflow clip applies to the boxes it contains, not to every descendant). None for a child
+    /// adopted from a containing block outside the root ([`Self::escapes_overflow_of`]). The root's
+    /// own clip is not among them. Computed at most once per geometry generation.
+    pub fn clips(&self, tree: &NodeTree, sc_root_id: NodeId) -> std::cell::Ref<'_, [LayerClip]> {
+        let generation = tree.geometry_generation();
+        if self.clips.borrow().0 != generation {
+            let mut clips = ThinVec::new();
+            let mut current = tree[self.node_id].containing_block();
+            let mut reached = false;
+            while let Some(id) = current {
+                if id == sc_root_id {
+                    reached = true;
+                    break;
+                }
+                let Some(node) = tree.get(id) else {
+                    break;
+                };
+                if node.clips_overflow() {
+                    let position = hoisted_child_position(tree, sc_root_id, id);
+                    let location = node.final_layout().location;
+                    clips.push(LayerClip {
+                        node_id: id,
+                        offset: add(position, location),
+                    });
+                }
+                current = node.containing_block();
+            }
+            if !reached {
+                clips.clear();
+            }
+            clips.reverse();
+            *self.clips.borrow_mut() = (generation, clips);
+        }
+        std::cell::Ref::map(self.clips.borrow(), |(_, clips)| clips.as_slice())
+    }
+
+    /// acrender: whether the point `(x, y)`, in the stacking-context root's unscrolled border-box
+    /// space plus its scroll (where its layers are placed), is inside every clip of [`Self::clips`]
+    /// (their padding boxes, as painted).
+    pub fn clips_contain(&self, tree: &NodeTree, sc_root_id: NodeId, x: f32, y: f32) -> bool {
+        self.clips(tree, sc_root_id).iter().all(|clip| {
+            let layout = tree[clip.node_id].final_layout();
+            let (x, y) = (x - clip.offset.x, y - clip.offset.y);
+            (layout.border.left..=layout.size.width - layout.border.right).contains(&x)
+                && (layout.border.top..=layout.size.height - layout.border.bottom).contains(&y)
+        })
     }
 
     /// The child's offset from the border box of its stacking-context root
@@ -251,6 +324,15 @@ impl StackingContext {
         (self.negative_z_count as usize)..self.children.len()
     }
 
+    /// acrender: the layers with negative z-index, or the others (z-index auto / 0 in tree order,
+    /// then the positive ones), in paint order
+    pub fn layers(&self, negative: bool) -> &[HoistedPaintChild] {
+        match negative {
+            true => &self.children[self.neg_z_range()],
+            false => &self.children[self.pos_z_range()],
+        }
+    }
+
     pub fn neg_z_hoisted_children(
         &self,
     ) -> impl ExactSizeIterator<Item = &HoistedPaintChild> + DoubleEndedIterator {
@@ -268,9 +350,12 @@ impl BaseDocument {
     /// Rebuild `paint_children` and `stacking_context` for the tree rooted at
     /// `root_id` from the laid-out box tree.
     ///
-    /// Each node's layout children are placed either in its `paint_children`
-    /// (sorted by paint order) or, when they have a non-zero `z-index` and are
-    /// positioned or flex/grid items, in the nearest ancestor stacking context.
+    /// acrender: each node's layout children are placed either in its `paint_children` (in-flow
+    /// blocks and floats, painted by the node) or, when they paint as layers (positioned boxes and
+    /// stacking-context roots, see [`HoistedPaintChild`]), in the nearest ancestor stacking
+    /// context, in tree order. An out-of-flow box is visited at its layout parent like any other
+    /// box: its containing block places it ([`hoisted_child_position`]) and decides which overflow
+    /// clips apply ([`HoistedPaintChild::clips`]), its ancestors decide where it paints.
     ///
     /// Subtrees whose stored damage lacks `REBUILD_STACKING_CONTEXT` are skipped: their
     /// own lists are still valid and the entries they contributed to the
@@ -318,10 +403,10 @@ impl BaseDocument {
             return;
         };
 
-        // Entries hoisted out of this subtree are collected directly into the
-        // storage that will hold them afterwards: the node's own stacking
-        // context for a root, otherwise its contribution cache (from which
-        // they are copied into the enclosing stacking context below).
+        // Entries collected from this subtree go directly into the storage
+        // that will hold them afterwards: the node's own stacking context for
+        // a root, otherwise its contribution cache (from which they are copied
+        // into the enclosing stacking context below).
         let mut entries = {
             let node = &mut self.nodes[node_id];
             let mut entries = match stacking_context {
@@ -341,93 +426,56 @@ impl BaseDocument {
             let is_flex_or_grid =
                 matches!(display.inside(), DisplayInside::Flex | DisplayInside::Grid);
 
-            // Out-of-flow boxes are laid out (and painted) relative to their
-            // containing block, as recorded by Taffy's out-of-flow pass in the
-            // containing block's `hoisted_children`. A box whose containing
-            // block is not its layout parent is owned by the containing block;
-            // its layout parent neither visits nor lists it.
-            let owned_here = |doc: &Self, child_id: NodeId| -> bool {
-                doc.nodes[child_id]
-                    .oof_containing_block
-                    .get()
-                    .is_none_or(|cb| cb == node_id)
-            };
-            // Boxes hoisted to this node from further down the tree, keyed by
-            // the index of the layout child they descend from: they are visited
-            // and listed in tree order, directly after that child (CSS 2.1
-            // Appendix E). Boxes whose layout-parent chain does not lead through
-            // a layout child of this node come after all of them.
-            let mut hoisted_past_parent: Vec<(usize, NodeId)> = self.nodes[node_id]
-                .hoisted_children
-                .borrow()
-                .iter()
-                .copied()
-                .filter(|&id| {
-                    self.nodes
-                        .get(id)
-                        .is_some_and(|n| n.layout_parent.get() != Some(node_id))
-                        && !self.painted_by_stacking_root_below(id, node_id)
-                })
-                .map(|id| {
-                    let anchor = self
-                        .layout_child_containing(node_id, id)
-                        .and_then(|anchor| children.iter().position(|&c| c == anchor))
-                        .unwrap_or(children.len());
-                    (anchor, id)
-                })
-                .collect();
-            hoisted_past_parent.sort_by_key(|&(anchor, _)| anchor);
-            let mut next_hoisted = 0;
-
             let mut paint_children = self.nodes[node_id]
                 .paint_children
                 .borrow_mut()
                 .take()
                 .unwrap_or_default();
             paint_children.clear();
-            paint_children.reserve(children.len() + hoisted_past_parent.len());
+            paint_children.reserve(children.len());
 
-            for (index, &child_id) in children.iter().enumerate() {
-                if owned_here(self, child_id) {
-                    let is_sc_root = self.nodes[child_id].is_stacking_context_root(is_flex_or_grid);
-                    self.build_paint_tree_impl(
-                        child_id,
-                        match is_sc_root {
-                            true => None,
-                            false => Some(&mut entries),
-                        },
-                    );
-
-                    // Only stacking contexts with a non-zero z-index are lifted
-                    // out of tree order into the enclosing stacking context's
-                    // z-sorted list (CSS 2.1 Appendix E).
-                    let z_index = self.nodes[child_id].z_index();
-                    if is_sc_root && z_index != 0 {
-                        entries.push(HoistedPaintChild::new(child_id, z_index))
-                    } else {
-                        paint_children.push(child_id);
-                    }
+            // acrender: layout children are in (order-modified) tree order. An entry is
+            // pushed before its subtree is visited: a layer that is not a
+            // stacking-context root shares the list with its descendants'.
+            for &child_id in children.iter() {
+                let child = &self.nodes[child_id];
+                let is_sc_root = child.is_stacking_context_root(is_flex_or_grid);
+                if child.paints_as_layer(is_sc_root) {
+                    let z_index = match is_sc_root {
+                        true => child.used_z_index(is_flex_or_grid),
+                        false => 0,
+                    };
+                    entries.push(HoistedPaintChild::new(child_id, z_index));
+                } else {
+                    paint_children.push(child_id);
                 }
+                let first_descendant = entries.len();
+                self.build_paint_tree_impl(
+                    child_id,
+                    match is_sc_root {
+                        true => None,
+                        false => Some(&mut entries),
+                    },
+                );
 
-                while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
-                    && anchor == index
-                {
-                    self.attach_hoisted_past_parent(hoisted_id, &mut paint_children, &mut entries);
-                    next_hoisted += 1;
+                // acrender: a scroll container that is not a stacking context paints its overlay
+                // scrollbars after the layers it contains (those whose containing-block chain
+                // passes through it), not under them
+                let child = &self.nodes[child_id];
+                let hoist = !is_sc_root
+                    && child.clips_overflow()
+                    && entries[first_descendant..]
+                        .iter()
+                        .any(|entry| !entry.scrollbars && self.contains_box(child_id, entry.node_id));
+                child.hoisted_scrollbars.set(hoist);
+                if hoist {
+                    let mut entry = HoistedPaintChild::new(child_id, 0);
+                    entry.scrollbars = true;
+                    entries.push(entry);
                 }
             }
-            for &(_, hoisted_id) in &hoisted_past_parent[next_hoisted..] {
-                self.attach_hoisted_past_parent(hoisted_id, &mut paint_children, &mut entries);
-            }
 
-            if stacking_context.is_none() {
-                for adopted in self.hoisted_into_stacking_root(node_id) {
-                    self.attach_hoisted_past_parent(adopted, &mut paint_children, &mut entries);
-                }
-            }
-
-            paint_children
-                .sort_by_cached_key(|id| node_to_paint_order(&self.nodes[*id], is_flex_or_grid));
+            paint_children.sort_by_cached_key(|id| node_to_paint_order(&self.nodes[*id]));
 
             let node = &self.nodes[node_id];
             *node.paint_children.borrow_mut() = Some(paint_children);
@@ -444,142 +492,29 @@ impl BaseDocument {
             node.stacking_context = Some(Box::new(StackingContext::from_children(entries)));
         }
     }
+}
 
-    /// acrender: a z-indexed box paints in the stacking context of its nearest
-    /// stacking-context ancestor (CSS 2.1 Appendix E), which may lie below its
-    /// containing block: the containing block places it, but leaves it to that
-    /// root to paint.
-    fn painted_by_stacking_root_below(&self, id: NodeId, containing_block: NodeId) -> bool {
-        self.nodes[id].z_index() != 0 && self.stacking_root_below(id, containing_block).is_some()
-    }
-
-    /// The nearest stacking-context root strictly between `id` and its
-    /// containing block, following `layout_parent`.
-    fn stacking_root_below(&self, id: NodeId, containing_block: NodeId) -> Option<NodeId> {
-        let mut current = self.nodes.get(id)?.layout_parent.get()?;
-        while current != containing_block {
-            let node = self.nodes.get(current)?;
-            let parent = node.layout_parent.get();
-            let in_flex_or_grid = parent
-                .and_then(|p| self.nodes.get(p))
-                .and_then(|p| p.display_style())
-                .is_some_and(|d| matches!(d.inside(), DisplayInside::Flex | DisplayInside::Grid));
-            if node.is_stacking_context_root(in_flex_or_grid) {
-                return Some(current);
+impl BaseDocument {
+    /// acrender: whether `id`'s containing-block chain passes through `container`
+    fn contains_box(&self, container: NodeId, id: NodeId) -> bool {
+        let mut current = self.nodes.get(id).and_then(|n| n.containing_block());
+        while let Some(block) = current {
+            if block == container {
+                return true;
             }
-            current = parent?;
+            current = self.nodes.get(block).and_then(|n| n.containing_block());
         }
-        None
-    }
-
-    /// acrender: the z-indexed boxes hoisted to an ancestor containing block
-    /// past `sc_root_id` whose nearest stacking-context root is `sc_root_id`.
-    fn hoisted_into_stacking_root(&self, sc_root_id: NodeId) -> Vec<NodeId> {
-        let mut adopted = Vec::new();
-        let mut ancestor = self.nodes[sc_root_id].layout_parent.get();
-        while let Some(containing_block) = ancestor {
-            for &id in self.nodes[containing_block]
-                .hoisted_children
-                .borrow()
-                .iter()
-            {
-                if self
-                    .nodes
-                    .get(id)
-                    .is_some_and(|n| n.layout_parent.get() != Some(containing_block))
-                    && self.nodes[id].z_index() != 0
-                    && self.stacking_root_below(id, containing_block) == Some(sc_root_id)
-                {
-                    adopted.push(id);
-                }
-            }
-            ancestor = self.nodes[containing_block].layout_parent.get();
-        }
-        adopted
-    }
-
-    /// The layout child of `node_id` whose subtree contains `id`, following
-    /// `layout_parent`.
-    fn layout_child_containing(&self, node_id: NodeId, id: NodeId) -> Option<NodeId> {
-        let mut current = id;
-        loop {
-            let parent = self.nodes.get(current)?.layout_parent.get()?;
-            if parent == node_id {
-                return Some(current);
-            }
-            current = parent;
-        }
-    }
-
-    /// Visit an out-of-flow box hoisted to its containing block past its
-    /// layout parent and place it in the paint lists: z-indexed boxes go to
-    /// the enclosing stacking context like any other z-indexed positioned
-    /// child, the rest join `paint_children` at the same paint level as other
-    /// positioned boxes (the caller's stable sort keeps tree order).
-    fn attach_hoisted_past_parent(
-        &mut self,
-        child_id: NodeId,
-        paint_children: &mut ThinVec<NodeId>,
-        entries: &mut ThinVec<HoistedPaintChild>,
-    ) {
-        self.build_paint_tree_impl(
-            child_id,
-            match self.nodes[child_id].is_stacking_context_root(false) {
-                true => None,
-                false => Some(entries),
-            },
-        );
-
-        let z_index = self.nodes[child_id].z_index();
-        if z_index != 0 {
-            entries.push(HoistedPaintChild::new(child_id, z_index));
-        } else {
-            paint_children.push(child_id);
-        }
+        false
     }
 }
 
+/// acrender: paint sort key of an in-flow child: floats paint above the in-flow
+/// blocks (CSS 2.1 Appendix E steps 4 and 5); the stable sort keeps tree
+/// order within each.
 #[inline(always)]
-fn position_to_order(pos: Position) -> i32 {
-    match pos {
-        Position::Static => 0,
-        // All positioned descendants with z-index: auto share one paint
-        // level (CSS 2.1 Appendix E step 8); the stable sort keeps them in
-        // tree order among themselves, above in-flow content and floats.
-        Position::Relative | Position::Sticky | Position::Absolute | Position::Fixed => 2,
-    }
-}
-#[inline(always)]
-fn float_to_order(pos: Float) -> i32 {
-    match pos {
-        Float::None => 0,
-        _ => 1,
-    }
-}
-
-/// Paint sort key: (paint level, order-modified position). Positioned
-/// (z-index: auto) descendants paint above in-flow content (CSS 2.1
-/// Appendix E step 8); within a level the stable sort preserves
-/// (order-modified) document order.
-#[inline(always)]
-fn node_to_paint_order(node: &Node, is_flex_or_grid: bool) -> (i32, i32) {
-    let Some(style) = node.style() else {
-        return (0, 0);
-    };
-    let position = *style.groups.position();
-    let order = style.groups.order().0;
-    if is_flex_or_grid {
-        match position {
-            Position::Static => (0, order),
-            Position::Relative | Position::Sticky => (2, order),
-            // Out-of-flow children are not flex/grid items: `order` does
-            // not apply; tree order does.
-            Position::Absolute | Position::Fixed => (2, 0),
-        }
-    } else {
-        (
-            position_to_order(position) + float_to_order(*style.groups.float()),
-            0,
-        )
+fn node_to_paint_order(node: &Node) -> i32 {
+    match node.style().map(|style| *style.groups.float()) {
+        None | Some(Float::None) => 0,
+        Some(_) => 1,
     }
 }

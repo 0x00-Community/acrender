@@ -366,108 +366,211 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    /// acrender: the hoisted children adopted from a containing block outside this stacking-context
-    /// root (`HoistedPaintChild::escapes_overflow_of`): drawn by the caller outside this element's
-    /// overflow clip, the negative ones under its content and the positive ones above it (and above
-    /// its scrollbars). `scrolled_transform` is this element's transform with its scroll applied,
-    /// which their positions are measured against.
-    pub(in crate::render) fn draw_escaping_hoisted(
-        &self,
-        scene: &mut Scene,
-        scrolled_transform: Affine,
-        clip_rect: Rect,
-        negative: bool,
-    ) {
-        let Some(hoisted) = &self.node.stacking_context else {
-            return;
-        };
-        let tree = self.node.tree();
-        let children: Vec<_> = if negative {
-            hoisted.neg_z_hoisted_children().collect()
-        } else {
-            hoisted.pos_z_hoisted_children().collect()
-        };
-        for hoisted_child in children {
-            if !hoisted_child.escapes_overflow_of(tree, self.node.id) {
-                continue;
-            }
-            let position = hoisted_child.position(tree, self.node.id);
-            let pos = kurbo::Vec2 {
-                x: position.x as f64 * self.scale,
-                y: position.y as f64 * self.scale,
-            };
-            self.render_node(scene, hoisted_child.node_id, scrolled_transform.pre_translate(pos), clip_rect);
-        }
-    }
-
     /// acrender: negative z-index descendants paint right after the stacking-context root's
     /// background and borders, below everything else the root draws itself (its replaced content,
     /// inline content and marker), not only below its children (CSS 2.1 Appendix E, step 3)
-    pub(in crate::render) fn draw_negative_z_children(&self, scene: &mut Scene, parent_style_transform: Affine, clip_rect: Rect) {
-        if let Some(hoisted) = &self.node.stacking_context {
-            for hoisted_child in hoisted.neg_z_hoisted_children() {
-                if hoisted_child.escapes_overflow_of(self.node.tree(), self.node.id) {
+    pub(in crate::render) fn draw_negative_z_children(
+        &self,
+        scene: &mut Scene,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+        own_clip: Option<OwnClip>,
+    ) {
+        self.draw_layers(scene, true, parent_style_transform, clip_rect, own_clip);
+    }
+
+    /// acrender: in-flow children (blocks, then floats; CSS 2.1 Appendix E steps 4 to 7), then the
+    /// layers with z-index >= 0: positioned boxes and stacking contexts with z-index auto or 0 in
+    /// tree order, then the positive z-index ones (steps 8 and 9)
+    pub(in crate::render) fn draw_children(
+        &self,
+        scene: &mut Scene,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+        own_clip: Option<OwnClip>,
+    ) {
+        if let Some(children) = &*self.node.paint_children.borrow() {
+            for child_id in children {
+                self.render_node(scene, *child_id, parent_style_transform, clip_rect);
+            }
+        }
+        self.draw_layers(scene, false, parent_style_transform, clip_rect, own_clip);
+    }
+
+    /// acrender: the layers of this stacking-context root with negative (or non-negative) z-index,
+    /// in paint order, placed against `transform` (this element's, with its scroll applied), each
+    /// inside the overflow clips between it and this root (`HoistedPaintChild::clips`).
+    /// Consecutive layers under the same clips share their clip layers. A layer adopted from a
+    /// containing block outside this element (`HoistedPaintChild::escapes_overflow_of`) leaves
+    /// this element's own overflow clip (`own_clip`, inside which this is called) and culls
+    /// against what is outside it. A layer entirely outside its clips or the cull rectangle is
+    /// culled here, before it becomes a reference of the fragment being recorded (a row scrolled
+    /// out of a scroller's view, which painted inside the scroller's fragment when it was not a
+    /// layer). A scroll container's scrollbar entry draws its overlay scrollbars.
+    fn draw_layers(&self, scene: &mut Scene, negative: bool, transform: Affine, clip_rect: Rect, own_clip: Option<OwnClip>) {
+        let Some(sc) = &self.node.stacking_context else {
+            return;
+        };
+        let tree = self.node.tree();
+        let mut open: Vec<acdom::LayerClip> = Vec::new();
+        let mut visible = clip_rect;
+        let mut pushed = 0;
+        let mut noted: Vec<NodeId> = Vec::new();
+        for child in sc.layers(negative) {
+            let Some(node) = tree.get(child.node_id) else {
+                continue;
+            };
+            let position = child.position(tree, self.node.id);
+            let at = transform.pre_translate(kurbo::Vec2 {
+                x: position.x as f64 * self.scale,
+                y: position.y as f64 * self.scale,
+            });
+
+            if let Some(own) = own_clip
+                && child.escapes_overflow_of(tree, self.node.id)
+            {
+                for _ in 0..pushed {
+                    scene.pop_layer();
+                }
+                pushed = 0;
+                open.clear();
+                visible = clip_rect;
+                if self.layer_culled(node, at, own.cull) {
                     continue;
                 }
-                let position = hoisted_child.position(self.node.tree(), self.node.id);
-                let pos = kurbo::Vec2 {
-                    x: position.x as f64 * self.scale,
-                    y: position.y as f64 * self.scale,
-                };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
+                scene.pop_layer();
+                self.draw_layer(scene, child, node, at, own.cull);
+                layers::push_layer(scene, own.shape, 1.0, own.transform, None, None);
+                continue;
             }
+
+            let clips = child.clips(tree, self.node.id);
+            let same_clips = *clips == *open;
+            if !same_clips {
+                visible = clip_rect;
+                for clip in clips.iter() {
+                    visible = visible.intersect(self.layer_clip_bounds(clip, transform, &mut noted));
+                }
+            }
+            if self.layer_culled(node, at, visible) {
+                if !same_clips {
+                    for _ in 0..pushed {
+                        scene.pop_layer();
+                    }
+                    pushed = 0;
+                    open.clear();
+                    visible = clip_rect;
+                }
+                continue;
+            }
+            if !same_clips {
+                for _ in 0..pushed {
+                    scene.pop_layer();
+                }
+                pushed = 0;
+                for clip in clips.iter() {
+                    if self.push_layer_clip(scene, clip, transform) {
+                        pushed += 1;
+                    }
+                }
+                open.clear();
+                open.extend_from_slice(&clips);
+            }
+            drop(clips);
+            let cull = if self.context.scrollport_cull { visible } else { clip_rect };
+            self.draw_layer(scene, child, node, at, cull);
+        }
+        for _ in 0..pushed {
+            scene.pop_layer();
         }
     }
 
-    pub(in crate::render) fn draw_children(&self, scene: &mut Scene, parent_style_transform: Affine, clip_rect: Rect) {
-        // Regular children
-        if let Some(children) = &*self.node.paint_children.borrow() {
-            for child_id in children {
-                // Fixed-position children of the root element are positioned against
-                // the viewport and do not scroll with it, so cancel out the viewport
-                // scroll (applied in `paint_scene`). A fixed box contained by a
-                // transformed ancestor scrolls with it like any out-of-flow box.
-                let child = &self.context.dom.as_ref().tree()[*child_id];
-                let fixed = child.style().is_some_and(|s| s.position() == Position::Fixed);
-                let child_transform = if fixed
-                    && Some(self.node.id) == self.context.root_element_id
-                {
-                    let scroll = self.context.dom.as_ref().viewport_scroll();
-                    parent_style_transform.pre_translate(kurbo::Vec2 {
-                        x: scroll.x * self.scale,
-                        y: scroll.y * self.scale,
-                    })
-                } else {
-                    parent_style_transform
-                };
-                self.render_node(scene, *child_id, child_transform, clip_rect);
+    /// acrender: one entry of `draw_layers`: the layer's box, or a scroll container's overlay
+    /// scrollbars (unscrolled, at its border box; a fragment being recorded depends on their
+    /// opacity through the container's dependency)
+    fn draw_layer(&self, scene: &mut Scene, child: &acdom::HoistedPaintChild, node: &Node, at: Affine, cull: Rect) {
+        if !child.scrollbars {
+            self.render_node(scene, child.node_id, at, cull);
+            return;
+        }
+        #[cfg(feature = "scrollbars")]
+        {
+            if let Some(builder) = self.context.recording.borrow_mut().last_mut() {
+                builder.visit(self.context.dom, node, None);
+            }
+            let location = node.final_layout().location;
+            let transform = at * Affine::translate(Vec2::new(location.x as f64, location.y as f64) * self.scale);
+            if let Some(cx) = self.context.element_cx(node, *node.final_layout(), transform) {
+                cx.draw_scrollbars(scene);
             }
         }
+        #[cfg(not(feature = "scrollbars"))]
+        let _ = (scene, node, at, cull);
+    }
 
-        // Positive z_index hoisted nodes
-        if let Some(hoisted) = &self.node.stacking_context {
-            for hoisted_child in hoisted.pos_z_hoisted_children() {
-                if hoisted_child.escapes_overflow_of(self.node.tree(), self.node.id) {
-                    continue;
-                }
-                let position = hoisted_child.position(self.node.tree(), self.node.id);
-                let pos = kurbo::Vec2 {
-                    x: position.x as f64 * self.scale,
-                    y: position.y as f64 * self.scale,
-                };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
+    /// acrender: the screen bounds of the padding box of `clip.node_id` (what its overflow clip
+    /// leaves visible); a fragment being recorded depends on that box (noted once per box)
+    fn layer_clip_bounds(&self, clip: &acdom::LayerClip, transform: Affine, noted: &mut Vec<NodeId>) -> Rect {
+        let dom = self.context.dom;
+        let Some(node) = dom.get_node(clip.node_id) else {
+            return Rect::ZERO;
+        };
+        if !noted.contains(&clip.node_id) {
+            noted.push(clip.node_id);
+            if let Some(builder) = self.context.recording.borrow_mut().last_mut() {
+                builder.visit(dom, node, None);
             }
         }
+        let layout = node.final_layout();
+        let scale = self.scale;
+        let padding_box = Rect::new(
+            layout.border.left as f64 * scale,
+            layout.border.top as f64 * scale,
+            (layout.size.width - layout.border.right) as f64 * scale,
+            (layout.size.height - layout.border.bottom) as f64 * scale,
+        );
+        let at = transform.pre_translate(kurbo::Vec2 {
+            x: clip.offset.x as f64 * scale,
+            y: clip.offset.y as f64 * scale,
+        });
+        self.context.screen_transform(at).transform_rect_bbox(padding_box)
+    }
+
+    /// acrender: whether the layer `node`, placed with `transform` (its parent's, before its own
+    /// location), lies entirely outside `visible` (screen space); a fragment being recorded notes
+    /// it as culled with its scrollable overflow, as `render_element` notes a culled element
+    fn layer_culled(&self, node: &Node, transform: Affine, visible: Rect) -> bool {
+        let layout = node.final_layout();
+        let scale = self.scale;
+        let border_box = Rect::new(0.0, 0.0, layout.size.width as f64 * scale, layout.size.height as f64 * scale);
+        let overflow = *node.scrollable_overflow();
+        let local = transform
+            * Affine::translate(Vec2::new(layout.location.x as f64, layout.location.y as f64) * scale)
+            * node.transform().as_deref().copied().unwrap_or_default();
+        let bbox = self.context.screen_transform(local).transform_rect_bbox(overflow.union(border_box));
+        let culled = bbox.x1 < visible.x0 || bbox.x0 > visible.x1 || bbox.y1 < visible.y0 || bbox.y0 > visible.y1;
+        if culled && let Some(builder) = self.context.recording.borrow_mut().last_mut() {
+            builder.visit(self.context.dom, node, None);
+            builder.painted(Some(overflow), Rect::ZERO);
+        }
+        culled
+    }
+
+    /// acrender: clip to the padding box of `clip.node_id` (its corners included), as its own
+    /// overflow clip does (render/element/tree.rs); `layer_clip_bounds` noted the box as a
+    /// dependency. Whether it pushed a layer.
+    fn push_layer_clip(&self, scene: &mut Scene, clip: &acdom::LayerClip, transform: Affine) -> bool {
+        let dom = self.context.dom;
+        let Some((node, style)) = dom.get_node(clip.node_id).and_then(|node| Some((node, node.style()?))) else {
+            return false;
+        };
+        let frame = create_css_rect(style, node.final_layout(), self.scale);
+        let at = transform.pre_translate(kurbo::Vec2 {
+            x: clip.offset.x as f64 * self.scale,
+            y: clip.offset.y as f64 * self.scale,
+        });
+        layers::push_layer(scene, &frame.padding_box_path(), 1.0, at, None, None);
+        true
     }
 
     #[cfg(feature = "svg")]
