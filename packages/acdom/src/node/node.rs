@@ -1971,6 +1971,43 @@ mod test {
     }
 
     #[test]
+    fn hit_testing_after_a_layers_clipping_box_is_dropped_does_not_panic() {
+        let mut doc = laid_out(
+            "<style>body { margin: 0 } #root { position: relative; z-index: 0 } \
+             #clip { overflow: hidden; width: 100px; height: 50px } \
+             #layer { position: relative; width: 80px; height: 40px }</style>\
+             <div id=root><div id=clip><div id=layer></div></div><div id=dest></div></div>",
+        );
+        let (clip, layer, dest) = (
+            by_id(&doc, "clip"),
+            by_id(&doc, "layer"),
+            by_id(&doc, "dest"),
+        );
+        assert_eq!(
+            doc.hit(10.0, 10.0).map(|h| h.node_id),
+            Some(layer),
+            "the layer is hit inside its clip (memoising the clip)"
+        );
+        {
+            let mut mutator = doc.mutate();
+            mutator.remove_node(layer);
+            mutator.append_children(dest, &[layer]);
+            mutator.remove_and_drop_node(clip);
+        }
+        let hit = doc.hit(10.0, 10.0).map(|h| h.node_id);
+        assert!(
+            hit.is_none_or(|id| doc.get_node(id).is_some()),
+            "before the next resolve a hit names no removed node: {hit:?}"
+        );
+        doc.resolve(0.0);
+        assert_eq!(
+            doc.hit(10.0, 10.0).map(|h| h.node_id),
+            Some(layer),
+            "after the resolve the moved layer is hit in its new place"
+        );
+    }
+
+    #[test]
     fn a_textarea_wraps_long_words_and_long_lines() {
         let doc = laid_out(
             "<style>textarea { width: 100px; padding: 0; border: 0; \

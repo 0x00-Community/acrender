@@ -816,6 +816,10 @@ impl BaseDocument {
         let node = self.nodes.remove(node_id)?;
         self.acss_destroyed(node_id, &node); // acrender
         self.forget_layout_child(&node, node_id);
+        // acrender: paint geometry memoised for the current generation (layer offsets, the
+        // overflow clips between a layer and its stacking context) may name this node; hit
+        // testing before the next resolve recomputes it from the live tree
+        self.nodes.bump_geometry_generation();
         Some(node)
     }
 

@@ -575,6 +575,9 @@ impl DocumentMutator<'_> {
         // Update child_idx values
         if let Some(parent_id) = node.parent.take() {
             self.mutations_occurred |= node_is_in_document;
+            // acrender: memoised paint geometry may follow the detached subtree (see
+            // `BaseDocument::remove_node_from_tree`)
+            self.doc.nodes.bump_geometry_generation();
             let parent = &mut self.doc.nodes[parent_id];
             parent.insert_damage(ALL_DAMAGE);
             parent.children.retain(|id| *id != node_id);

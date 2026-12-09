@@ -33,7 +33,10 @@ use taffy::{Point, Rect};
 /// hoisted by Taffy, otherwise `layout_parent`, which is set for every layout
 /// child by `resolve_layout_children`, anonymous blocks included).
 pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: NodeId) -> Point<f32> {
-    let child = &tree[child_id];
+    // acrender: hit testing can run between a removal and the next resolve
+    let Some(child) = tree.get(child_id) else {
+        return Point::ZERO;
+    };
     let (position, reached) = chain_offset(tree, child.containing_block(), Some(sc_root_id));
     let position = add(position, fixed_scroll_cancel(tree, child_id));
     if reached {
@@ -87,7 +90,9 @@ fn chain_offset(
 /// chain walk applies is cancelled. A fixed box contained by a transformed
 /// ancestor scrolls with it.
 fn fixed_scroll_cancel(tree: &NodeTree, id: NodeId) -> Point<f32> {
-    let node = &tree[id];
+    let Some(node) = tree.get(id) else {
+        return Point::ZERO;
+    };
     if node.taffy_position() == taffy::Position::Fixed
         && let Some(cb) = node.containing_block().and_then(|id| tree.get(id))
         && cb.containing_block().is_none()
@@ -150,7 +155,7 @@ impl HoistedPaintChild {
         let generation = tree.geometry_generation();
         if self.clips.borrow().0 != generation {
             let mut clips = ThinVec::new();
-            let mut current = tree[self.node_id].containing_block();
+            let mut current = tree.get(self.node_id).and_then(|node| node.containing_block());
             let mut reached = false;
             while let Some(id) = current {
                 if id == sc_root_id {
@@ -181,10 +186,14 @@ impl HoistedPaintChild {
 
     /// acrender: whether the point `(x, y)`, in the stacking-context root's unscrolled border-box
     /// space plus its scroll (where its layers are placed), is inside every clip of [`Self::clips`]
-    /// (their padding boxes, as painted).
+    /// (their padding boxes, as painted). A clipping box removed since the lists were built (hit
+    /// testing runs between a mutation and the next resolve) contains nothing.
     pub fn clips_contain(&self, tree: &NodeTree, sc_root_id: NodeId, x: f32, y: f32) -> bool {
         self.clips(tree, sc_root_id).iter().all(|clip| {
-            let layout = tree[clip.node_id].final_layout();
+            let Some(node) = tree.get(clip.node_id) else {
+                return false;
+            };
+            let layout = node.final_layout();
             let (x, y) = (x - clip.offset.x, y - clip.offset.y);
             (layout.border.left..=layout.size.width - layout.border.right).contains(&x)
                 && (layout.border.top..=layout.size.height - layout.border.bottom).contains(&y)
@@ -210,7 +219,8 @@ impl HoistedPaintChild {
     /// a scrolling fixed menu). It paints in that stacking context, but the root's overflow clip
     /// and scroll belong to the root's own containing-block chain, not the child's.
     pub fn escapes_overflow_of(&self, tree: &NodeTree, sc_root_id: NodeId) -> bool {
-        !chain_offset(tree, tree[self.node_id].containing_block(), Some(sc_root_id)).1
+        let start = tree.get(self.node_id).and_then(|node| node.containing_block());
+        !chain_offset(tree, start, Some(sc_root_id)).1
     }
 
     /// Whether [`Self::position`] is memoised for the current geometry generation.
@@ -258,8 +268,9 @@ impl StackingContext {
             return cached;
         }
 
-        let child_rect = |child: &HoistedPaintChild| -> Rect<f32> {
-            let node = &tree[child.node_id];
+        // acrender: an entry whose node was removed since the lists were built has no area
+        let child_rect = |child: &HoistedPaintChild| -> Option<Rect<f32>> {
+            let node = tree.get(child.node_id)?;
             let position = child.position(tree, sc_root_id);
             let location = node.final_layout().location;
             let mut overflow = *node.scrollable_overflow();
@@ -287,19 +298,16 @@ impl StackingContext {
                 rect.right = rect.right.max(left + nested.right - scroll.x as f32);
                 rect.bottom = rect.bottom.max(top + nested.bottom - scroll.y as f32);
             }
-            rect
+            Some(rect)
         };
 
-        let mut area = Rect::ZERO;
-        if let Some((first, rest)) = self.children.split_first() {
-            area = child_rect(first);
-            for child in rest {
-                let pos = child_rect(child);
-                area.left = area.left.min(pos.left);
-                area.top = area.top.min(pos.top);
-                area.right = area.right.max(pos.right);
-                area.bottom = area.bottom.max(pos.bottom);
-            }
+        let mut rects = self.children.iter().filter_map(child_rect);
+        let mut area = rects.next().unwrap_or(Rect::ZERO);
+        for pos in rects {
+            area.left = area.left.min(pos.left);
+            area.top = area.top.min(pos.top);
+            area.right = area.right.max(pos.right);
+            area.bottom = area.bottom.max(pos.bottom);
         }
         self.hoisted_content_bbox.set((generation, area));
         area
