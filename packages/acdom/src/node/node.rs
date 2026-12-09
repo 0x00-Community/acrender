@@ -1836,10 +1836,10 @@ pub(crate) fn style_is_out_of_flow(style: &acss::ComputedStyle) -> bool {
 
 /// acrender: whether a box's own style (other than `position` and `z-index`) makes it a stacking
 /// context: opacity below 1, a transform, perspective or 3D context, a filter or backdrop filter,
-/// clip-path, mask, `isolation: isolate`, a blend mode, layout or paint containment (also from a
-/// size `container-type`, as acss's fixed containing block has it), or `will-change` naming one of
-/// those (css-transforms-2, filter-effects, css-masking, compositing-1, css-contain-2 §3.2 / §3.4,
-/// css-will-change-1).
+/// clip-path, mask, `isolation: isolate`, a blend mode, layout or paint containment, or
+/// `will-change` naming one of those (css-transforms-2, filter-effects, css-masking,
+/// compositing-1, css-contain-2 §3.2 / §3.4, css-will-change-1). A size container
+/// (`container-type`) is not one: Chromium paints it in tree order with the in-flow blocks.
 pub(crate) fn style_forms_stacking_context(groups: &acss::properties::Groups) -> bool {
     use acss::values::effects::Contain;
     use acss::values::image::ImageOf;
@@ -1881,7 +1881,6 @@ pub(crate) fn style_forms_stacking_context(groups: &acss::properties::Groups) ->
         || *groups.isolation() == keywords::Isolation::Isolate
         || *groups.mix_blend_mode() != keywords::MixBlendMode::Normal
         || contains
-        || groups.container_type().size.is_some()
         || will_change
 }
 
