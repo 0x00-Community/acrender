@@ -322,12 +322,13 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                             }
                         });
                         // acrender: layers adopted from a containing block outside this element
-                        // paint outside its overflow clip, in their place in the paint order
-                        let own_clip = clip.as_ref().map(|shape| OwnClip {
-                            shape,
+                        // paint outside its overflow clip, in their place in the paint order; a
+                        // stacking context paints its scrollbars among its layers
+                        let own = OwnPaint {
+                            clip: clip.as_ref(),
                             transform: cx.transform,
                             cull: clip_rect,
-                        });
+                        };
 
                         // Clip layer if box requires clipping. Opacity set to 1.0
                         layers::maybe_with_layer(
@@ -350,7 +351,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     x: -node.scroll_offset().x * self.scale,
                                     y: -node.scroll_offset().y * self.scale,
                                 });
-                                cx.draw_negative_z_children(scene, cx.transform, child_clip_rect, own_clip);
+                                cx.draw_negative_z_children(scene, cx.transform, child_clip_rect, own);
                                 cx.draw_image(scene);
                                 cx.draw_canvas_picture(scene);
                                 #[cfg(feature = "svg")]
@@ -361,18 +362,18 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                 cx.draw_text_input_text(scene, content_position);
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect, own_clip);
+                                cx.draw_children(scene, cx.transform, child_clip_rect, own);
                             },
                         );
 
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
-                        // acrender: unless the stacking context draws them after the layers this
-                        // element contains (`Node::hoisted_scrollbars`)
+                        // acrender: unless a stacking context draws them after the layers this
+                        // element contains: this element's own (`draw_layers`) or its nearest
+                        // (`Node::hoisted_scrollbars`)
                         #[cfg(feature = "scrollbars")]
-                        if !node.hoisted_scrollbars.get() {
-                            cx.transform = unscrolled_transform;
-                            cx.draw_scrollbars(scene);
+                        if node.stacking_context.is_none() && !node.hoisted_scrollbars.get() {
+                            cx.draw_scrollbars(scene, unscrolled_transform);
                         }
                     },
                 );

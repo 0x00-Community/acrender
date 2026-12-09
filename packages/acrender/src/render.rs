@@ -526,17 +526,17 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
     }
 }
 
-/// acrender: an element's own overflow clip, as `render_element` pushed it (`shape` at `transform`),
-/// with the cull rectangle outside it: layers adopted from a containing block outside the element
-/// leave it (`ElementCx::draw_layers`)
+/// acrender: what a stacking-context root paints of its own around its layers
+/// (`ElementCx::draw_layers`): its overflow clip as `render_element` pushed it (`clip` at
+/// `transform`, its unscrolled transform), which layers adopted from a containing block outside
+/// it leave, culling against `cull`; and its overlay scrollbars (at `transform`)
 #[derive(Clone, Copy)]
-struct OwnClip<'s> {
-    shape: &'s kurbo::BezPath,
+struct OwnPaint<'s> {
+    clip: Option<&'s kurbo::BezPath>,
     transform: Affine,
     cull: Rect,
 }
 
-/// A context of loaded and hot data to draw the element from
 struct ElementCx<'dom, 'a> {
     context: &'dom DocumentPainter<'dom, 'a>,
     frame: CssBox,

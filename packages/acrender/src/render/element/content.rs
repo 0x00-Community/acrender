@@ -11,7 +11,7 @@ impl ElementCx<'_, '_> {
     /// Geometry comes from [`Node::scrollbar_thumb`], shared with the
     /// thumb-drag hit testing in blitz-dom.
     #[cfg(feature = "scrollbars")]
-    pub(in crate::render) fn draw_scrollbars(&self, scene: &mut impl PaintScene) {
+    pub(in crate::render) fn draw_scrollbars(&self, scene: &mut impl PaintScene, transform: Affine) {
         // css-scrollbars-1 scrollbar-color: author thumb/track colors
         use acdom::node::ScrollbarRef;
         use taffy::AbsoluteAxis;
@@ -84,7 +84,7 @@ impl ElementCx<'_, '_> {
                 };
                 scene.fill(
                     Fill::NonZero,
-                    self.transform,
+                    transform,
                     track_color.multiply_alpha(opacity),
                     None,
                     &track_rect,
@@ -108,7 +108,7 @@ impl ElementCx<'_, '_> {
             };
             scene.fill(
                 Fill::NonZero,
-                self.transform,
+                transform,
                 color.multiply_alpha(opacity),
                 None,
                 &rect.to_rounded_rect(radius),
@@ -120,7 +120,7 @@ impl ElementCx<'_, '_> {
                 let stroke_rect = rect.inset(-stroke_width / 2.0);
                 scene.stroke(
                     &Stroke::new(stroke_width),
-                    self.transform,
+                    transform,
                     stroke_color.multiply_alpha(opacity),
                     None,
                     &stroke_rect.to_rounded_rect(radius - stroke_width / 2.0),
@@ -374,9 +374,9 @@ impl ElementCx<'_, '_> {
         scene: &mut Scene,
         parent_style_transform: Affine,
         clip_rect: Rect,
-        own_clip: Option<OwnClip>,
+        own: OwnPaint,
     ) {
-        self.draw_layers(scene, true, parent_style_transform, clip_rect, own_clip);
+        self.draw_layers(scene, true, parent_style_transform, clip_rect, own);
     }
 
     /// acrender: in-flow children (blocks, then floats; CSS 2.1 Appendix E steps 4 to 7), then the
@@ -387,14 +387,14 @@ impl ElementCx<'_, '_> {
         scene: &mut Scene,
         parent_style_transform: Affine,
         clip_rect: Rect,
-        own_clip: Option<OwnClip>,
+        own: OwnPaint,
     ) {
         if let Some(children) = &*self.node.paint_children.borrow() {
             for child_id in children {
                 self.render_node(scene, *child_id, parent_style_transform, clip_rect);
             }
         }
-        self.draw_layers(scene, false, parent_style_transform, clip_rect, own_clip);
+        self.draw_layers(scene, false, parent_style_transform, clip_rect, own);
     }
 
     /// acrender: the layers of this stacking-context root with negative (or non-negative) z-index,
@@ -402,87 +402,98 @@ impl ElementCx<'_, '_> {
     /// inside the overflow clips between it and this root (`HoistedPaintChild::clips`).
     /// Consecutive layers under the same clips share their clip layers. A layer adopted from a
     /// containing block outside this element (`HoistedPaintChild::escapes_overflow_of`) leaves
-    /// this element's own overflow clip (`own_clip`, inside which this is called) and culls
-    /// against what is outside it. A layer entirely outside its clips or the cull rectangle is
-    /// culled here, before it becomes a reference of the fragment being recorded (a row scrolled
-    /// out of a scroller's view, which painted inside the scroller's fragment when it was not a
-    /// layer). A scroll container's scrollbar entry draws its overlay scrollbars.
-    fn draw_layers(&self, scene: &mut Scene, negative: bool, transform: Affine, clip_rect: Rect, own_clip: Option<OwnClip>) {
+    /// this element's own overflow clip (`own.clip`, inside which this is called) and culls
+    /// against what is outside it. This element's overlay scrollbars follow the last layer it
+    /// contains (the adopted ones may cover them), as a scroll container's scrollbar entry does
+    /// for one that is not a stacking context. A layer entirely outside its clips or the cull
+    /// rectangle is culled here, before it becomes a reference of the fragment being recorded (a
+    /// row scrolled out of a scroller's view, which painted inside the scroller's fragment when it
+    /// was not a layer).
+    fn draw_layers(&self, scene: &mut Scene, negative: bool, transform: Affine, clip_rect: Rect, own: OwnPaint) {
         let Some(sc) = &self.node.stacking_context else {
             return;
         };
         let tree = self.node.tree();
-        let mut open: Vec<acdom::LayerClip> = Vec::new();
+        let entries = sc.layers(negative);
+        let mut clips = LayerClips::default();
         let mut visible = clip_rect;
-        let mut pushed = 0;
         let mut noted: Vec<NodeId> = Vec::new();
-        for child in sc.layers(negative) {
-            let Some(node) = tree.get(child.node_id) else {
-                continue;
-            };
-            let position = child.position(tree, self.node.id);
-            let at = transform.pre_translate(kurbo::Vec2 {
-                x: position.x as f64 * self.scale,
-                y: position.y as f64 * self.scale,
-            });
 
-            if let Some(own) = own_clip
-                && child.escapes_overflow_of(tree, self.node.id)
-            {
-                for _ in 0..pushed {
-                    scene.pop_layer();
+        let scrollbars_after = (!negative).then(|| {
+            entries
+                .iter()
+                .rposition(|child| tree.get(child.node_id).is_some() && !child.escapes_overflow_of(tree, self.node.id))
+        });
+        if scrollbars_after == Some(None) {
+            self.draw_own_scrollbars(scene, own);
+        }
+
+        for (index, child) in entries.iter().enumerate() {
+            if let Some(node) = tree.get(child.node_id) {
+                let position = child.position(tree, self.node.id);
+                let at = transform.pre_translate(kurbo::Vec2 {
+                    x: position.x as f64 * self.scale,
+                    y: position.y as f64 * self.scale,
+                });
+                match own.clip {
+                    Some(shape) if child.escapes_overflow_of(tree, self.node.id) => {
+                        clips.close(scene);
+                        visible = clip_rect;
+                        if !self.layer_culled(node, at, own.cull) {
+                            scene.pop_layer();
+                            self.draw_layer(scene, child, node, at, own.cull);
+                            layers::push_layer(scene, shape, 1.0, own.transform, None, None);
+                        }
+                    }
+                    _ => {
+                        let chain = child.clips(tree, self.node.id);
+                        if *chain != *clips.open {
+                            clips.close(scene);
+                            visible = clip_rect;
+                            for clip in chain.iter() {
+                                visible = visible.intersect(self.layer_clip_bounds(clip, transform, &mut noted));
+                            }
+                        }
+                        if !self.layer_culled(node, at, visible) {
+                            if *chain != *clips.open {
+                                for clip in chain.iter() {
+                                    if self.push_layer_clip(scene, clip, transform) {
+                                        clips.pushed += 1;
+                                    }
+                                }
+                                clips.open.extend_from_slice(&chain);
+                            }
+                            drop(chain);
+                            let cull = if self.context.scrollport_cull { visible } else { clip_rect };
+                            self.draw_layer(scene, child, node, at, cull);
+                        }
+                    }
                 }
-                pushed = 0;
-                open.clear();
+            }
+            if scrollbars_after == Some(Some(index)) {
+                clips.close(scene);
                 visible = clip_rect;
-                if self.layer_culled(node, at, own.cull) {
-                    continue;
-                }
+                self.draw_own_scrollbars(scene, own);
+            }
+        }
+        clips.close(scene);
+    }
+
+    /// acrender: this element's overlay scrollbars, unscrolled and outside its overflow clip (left
+    /// and pushed again: `draw_layers` runs inside it)
+    fn draw_own_scrollbars(&self, scene: &mut Scene, own: OwnPaint) {
+        #[cfg(feature = "scrollbars")]
+        {
+            if let Some(shape) = own.clip {
                 scene.pop_layer();
-                self.draw_layer(scene, child, node, at, own.cull);
-                layers::push_layer(scene, own.shape, 1.0, own.transform, None, None);
-                continue;
+                self.draw_scrollbars(scene, own.transform);
+                layers::push_layer(scene, shape, 1.0, own.transform, None, None);
+            } else {
+                self.draw_scrollbars(scene, own.transform);
             }
-
-            let clips = child.clips(tree, self.node.id);
-            let same_clips = *clips == *open;
-            if !same_clips {
-                visible = clip_rect;
-                for clip in clips.iter() {
-                    visible = visible.intersect(self.layer_clip_bounds(clip, transform, &mut noted));
-                }
-            }
-            if self.layer_culled(node, at, visible) {
-                if !same_clips {
-                    for _ in 0..pushed {
-                        scene.pop_layer();
-                    }
-                    pushed = 0;
-                    open.clear();
-                    visible = clip_rect;
-                }
-                continue;
-            }
-            if !same_clips {
-                for _ in 0..pushed {
-                    scene.pop_layer();
-                }
-                pushed = 0;
-                for clip in clips.iter() {
-                    if self.push_layer_clip(scene, clip, transform) {
-                        pushed += 1;
-                    }
-                }
-                open.clear();
-                open.extend_from_slice(&clips);
-            }
-            drop(clips);
-            let cull = if self.context.scrollport_cull { visible } else { clip_rect };
-            self.draw_layer(scene, child, node, at, cull);
         }
-        for _ in 0..pushed {
-            scene.pop_layer();
-        }
+        #[cfg(not(feature = "scrollbars"))]
+        let _ = (scene, own);
     }
 
     /// acrender: one entry of `draw_layers`: the layer's box, or a scroll container's overlay
@@ -501,7 +512,7 @@ impl ElementCx<'_, '_> {
             let location = node.final_layout().location;
             let transform = at * Affine::translate(Vec2::new(location.x as f64, location.y as f64) * self.scale);
             if let Some(cx) = self.context.element_cx(node, *node.final_layout(), transform) {
-                cx.draw_scrollbars(scene);
+                cx.draw_scrollbars(scene, transform);
             }
         }
         #[cfg(not(feature = "scrollbars"))]
@@ -824,5 +835,23 @@ impl ElementCx<'_, '_> {
                 DocumentPainter::new(&sub_doc, scale, width, height, initial_x, initial_y);
             painter.paint_scene(scene);
         }
+    }
+}
+
+/// acrender: the clip layers `draw_layers` has pushed for the current run of layers (the overflow
+/// clips they share)
+#[derive(Default)]
+struct LayerClips {
+    open: Vec<acdom::LayerClip>,
+    pushed: usize,
+}
+
+impl LayerClips {
+    fn close(&mut self, scene: &mut Scene) {
+        for _ in 0..self.pushed {
+            scene.pop_layer();
+        }
+        self.pushed = 0;
+        self.open.clear();
     }
 }
