@@ -242,10 +242,7 @@ pub(crate) fn parse_svg_with(
         (true, Some(db)) => db,
         (true, None) => Arc::clone(&*FONT_DB),
     };
-    let options = usvg::Options {
-        fontdb,
-        ..Default::default()
-    };
+    let options = image_svg_options(fontdb);
     let parsed = crate::node::SvgImageData::from_data(source, &options)?;
     if let Ok(mut cache) = SVG_CACHE
         .lock()
@@ -259,6 +256,33 @@ pub(crate) fn parse_svg_with(
         cache.insert(key, (parsed.clone(), bytes));
     }
     Ok(parsed)
+}
+
+/// acrender: the largest decoded `data:` image an SVG may embed
+#[cfg(feature = "svg")]
+pub(crate) const SVG_DATA_IMAGE_LIMIT: usize = 32 << 20;
+
+/// acrender: options for every SVG acdom parses. An SVG is page content: it loads nothing from outside its
+/// own source. usvg's default string resolver reads any path an `<image>` or `<feImage>` names with
+/// std::fs::read (relative to the working directory), so string hrefs are refused, `data:` images are
+/// decoded only up to SVG_DATA_IMAGE_LIMIT, and there is no resources directory.
+#[cfg(feature = "svg")]
+pub(crate) fn image_svg_options(fontdb: Arc<fontdb::Database>) -> usvg::Options<'static> {
+    let decode = usvg::ImageHrefResolver::default_data_resolver();
+    usvg::Options {
+        fontdb,
+        resources_dir: None,
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(move |mime, data, options| {
+                if data.len() > SVG_DATA_IMAGE_LIMIT {
+                    return None;
+                }
+                decode(mime, data, options)
+            }),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    }
 }
 
 /// acrender: whether an SVG source has a `<text>` (also `<svg:text>`) element
@@ -363,6 +387,171 @@ mod svg_tests {
         let svg = parse_svg_image(src, None).unwrap();
         assert_eq!(svg.intrinsic_width(), None);
         assert_eq!(svg.intrinsic_height(), None);
+    }
+}
+
+#[cfg(all(test, feature = "svg"))]
+mod svg_href_tests {
+    use super::parse_svg_image;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    const PNG_1X1: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 248, 207, 80,
+        15, 0, 3, 134, 1, 128, 90, 52, 125, 107, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    const PNG_1X1_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    fn images(group: &usvg::Group) -> usize {
+        let mut count = 0;
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(g) => count += images(g),
+                usvg::Node::Image(image) => {
+                    count += 1;
+                    if let usvg::ImageKind::SVG(tree) = image.kind() {
+                        count += images(tree.root());
+                    }
+                }
+                _ => {}
+            }
+            if let usvg::Node::Group(g) = node {
+                for filter in g.filters() {
+                    for primitive in filter.primitives() {
+                        if let usvg::filter::Kind::Image(fe) = primitive.kind() {
+                            count += images(fe.root());
+                        }
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    fn images_in(source: &str) -> usize {
+        let svg = parse_svg_image(source.as_bytes(), None).unwrap();
+        images(svg.tree.root())
+    }
+
+    fn local_png(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("acdom-svg-href-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, PNG_1X1).unwrap();
+        path
+    }
+
+    fn relative_to_cwd(path: &Path) -> String {
+        let cwd = std::env::current_dir().unwrap();
+        let ups = cwd.components().count() - 1;
+        format!(
+            "{}{}",
+            "../".repeat(ups),
+            path.strip_prefix("/").unwrap().display()
+        )
+    }
+
+    fn percent(svg: &str) -> String {
+        svg.replace('%', "%25")
+            .replace('<', "%3C")
+            .replace('>', "%3E")
+            .replace('"', "%22")
+            .replace('#', "%23")
+            .replace(' ', "%20")
+    }
+
+    #[test]
+    fn an_svg_image_loads_no_local_file_by_absolute_path() {
+        let png = local_png("absolute.png");
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="{}" width="4" height="4"/></svg>"#,
+            png.display()
+        );
+        assert_eq!(images_in(&source), 0);
+    }
+
+    #[test]
+    fn an_svg_image_loads_no_local_file_by_relative_path() {
+        let png = local_png("relative.png");
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="4" height="4"><image xlink:href="{}" width="4" height="4"/></svg>"#,
+            relative_to_cwd(&png)
+        );
+        assert_eq!(images_in(&source), 0);
+    }
+
+    #[test]
+    fn an_svg_fe_image_loads_no_local_file() {
+        let png = local_png("filter.png");
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><filter id="f" x="0" y="0" width="4" height="4" filterUnits="userSpaceOnUse"><feImage href="{}" width="4" height="4"/></filter><rect width="4" height="4" filter="url(#f)"/></svg>"#,
+            png.display()
+        );
+        assert_eq!(images_in(&source), 0);
+    }
+
+    #[test]
+    fn an_svg_nested_as_data_loads_no_local_file_either() {
+        let png = local_png("nested.png");
+        let inner = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="{}" width="4" height="4"/></svg>"#,
+            png.display()
+        );
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="data:image/svg+xml,{}" width="4" height="4"/></svg>"#,
+            percent(&inner)
+        );
+        assert_eq!(images_in(&source), 1);
+    }
+
+    #[test]
+    fn an_svg_image_does_not_open_a_named_pipe() {
+        let dir = std::env::temp_dir().join(format!("acdom-svg-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pipe.png");
+        let _ = std::fs::remove_file(&fifo);
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="{}" width="4" height="4"/></svg>"#,
+            fifo.display()
+        );
+        let (done, parsed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(images_in(&source)).unwrap());
+        let answer = parsed.recv_timeout(Duration::from_secs(5));
+        if answer.is_err() {
+            drop(std::fs::OpenOptions::new().write(true).open(&fifo));
+        }
+        let _ = std::fs::remove_file(&fifo);
+        assert_eq!(answer, Ok(0));
+    }
+
+    #[test]
+    fn an_svg_image_still_draws_a_data_url_raster() {
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="data:image/png;base64,{PNG_1X1_BASE64}" width="4" height="4"/></svg>"#
+        );
+        assert_eq!(images_in(&source), 1);
+    }
+
+    #[test]
+    fn an_svg_image_refuses_a_data_url_past_the_limit() {
+        let options = super::image_svg_options(std::sync::Arc::new(usvg::fontdb::Database::new()));
+        let resolve = &options.image_href_resolver.resolve_data;
+        let mut within = PNG_1X1.to_vec();
+        within.resize(super::SVG_DATA_IMAGE_LIMIT, 0);
+        assert!(resolve("image/png", std::sync::Arc::new(within), &options).is_some());
+        let mut past = PNG_1X1.to_vec();
+        past.resize(super::SVG_DATA_IMAGE_LIMIT + 1, 0);
+        assert!(resolve("image/png", std::sync::Arc::new(past), &options).is_none());
+        assert!((options.image_href_resolver.resolve_string)("/etc/hosts", &options).is_none());
+        assert!(options.resources_dir.is_none());
     }
 }
 
