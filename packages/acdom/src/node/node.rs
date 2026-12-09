@@ -47,6 +47,9 @@ bitflags! {
         /// Whether the node is an anonymous table box wrapping table parts outside a table
         /// (CSS 2.1 §17.2.1) rather than an anonymous block box
         const IS_ANONYMOUS_TABLE = 0b00010000;
+        /// acrender: whether the node is a child of its parent's shadow root (the page put it
+        /// there through the `ShadowRoot`); its subtree is the parent's shadow tree for styling
+        const IS_SHADOW_CHILD = 0b00100000;
     }
 }
 

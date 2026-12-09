@@ -145,6 +145,9 @@ impl BaseDocument {
             .filter(|&p| is_style && self.nodes[p].is_element())
             .map(|p| acss::NodeId::from_u64(p.as_u64()));
         let media = self.sheet_media_text(node_id);
+        let tree = self
+            .shadow_host_of(node_id)
+            .map(|host| acss::NodeId::from_u64(host.as_u64()));
 
         // acrender: a <style> that still has its sheet has stayed in the document since it got it
         // (leaving drops the sheet), so its place in the cascade and its scope root are the same:
@@ -155,6 +158,7 @@ impl BaseDocument {
             let engine = self.acss.engine.get_mut();
             engine.set_sheet_base_url(id, Some(url.as_str()));
             engine.set_sheet_scope_root(id, scope_root);
+            engine.set_sheet_tree(id, tree);
             engine.set_sheet_disabled(id, disabled);
             if engine.set_sheet_text(id, text) {
                 // the new rules' `@import`s are fetched anew, as for a new sheet
@@ -180,9 +184,9 @@ impl BaseDocument {
             .map(|(_, sheet)| sheet.id);
         let engine = self.acss.engine.get_mut();
         let setup = acss::SheetSetup {
-            tree: None,
             base_url: Some(url.as_str()),
             scope_root,
+            tree,
             disabled,
         };
         let Some(id) = engine.add_sheet_with(text, acss::Origin::Author, &media, before, setup) else {
@@ -494,6 +498,29 @@ mod tests {
         let link = doc.get_element_by_id("l").unwrap();
         assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Failed));
         assert_eq!(doc.take_settled_stylesheets(), vec![link]);
+    }
+
+    #[test]
+    fn a_shadow_root_childs_style_applies_to_its_tree_only() {
+        let (mut doc, _) = page(
+            "<x-host id=host><style id=s>:host { z-index: 3 } b { z-index: 2 }</style><b id=inner></b></x-host><b id=out></b>",
+            &[],
+        );
+        assert_eq!(value(&doc, "out", "z-index"), "2");
+        assert_eq!(value(&doc, "host", "z-index"), "auto");
+        for id in ["s", "inner"] {
+            let node = doc.get_element_by_id(id).unwrap();
+            doc.set_shadow_child(node, true);
+        }
+        doc.resolve(0.0);
+        assert_eq!(value(&doc, "out", "z-index"), "auto");
+        assert_eq!(value(&doc, "inner", "z-index"), "2");
+        assert_eq!(value(&doc, "host", "z-index"), "3");
+        let style = doc.get_element_by_id("s").unwrap();
+        doc.set_shadow_child(style, false);
+        doc.resolve(0.0);
+        assert_eq!(value(&doc, "out", "z-index"), "2");
+        assert_eq!(value(&doc, "inner", "z-index"), "auto");
     }
 
     #[test]

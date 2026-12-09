@@ -444,8 +444,69 @@ impl BaseDocument {
         }
     }
 
+    /// acrender: `node` is (`on`) or stops being a child of its parent's shadow root. The page's
+    /// shadow DOM keeps a shadow root's children as children of the host, so this flag is what
+    /// tells them from the host's own (light) children; acss scopes the sheets of the shadow tree
+    /// to it (see acss `docs/cascade.md`「Shadow DOM」). The sheets of `<style>` / `<link>`
+    /// elements under `node` move to the tree they are in now
+    pub fn set_shadow_child(&mut self, node: NodeId, on: bool) {
+        let Some(n) = self.nodes.get_mut(node) else {
+            return;
+        };
+        let flag = crate::node::NodeFlags::IS_SHADOW_CHILD;
+        if n.flags.contains(flag) == on || (on && n.parent.is_none()) {
+            return;
+        }
+        n.flags.set(flag, on);
+        let parent_is_element = n.parent.is_some_and(|p| self.acss_is_element(p));
+        if self.acss_is_element(node) && parent_is_element {
+            let result = self.acss.engine.get_mut().set_shadow_child(id(node), on);
+            self.acss_result(result, "set_shadow_child", node);
+        }
+        self.retarget_sheets_under(node);
+    }
+
+    /// acrender: the host whose shadow tree `node` is in: the parent of the nearest shadow root
+    /// child at or above it; None in the document's own tree
+    pub(crate) fn shadow_host_of(&self, node: NodeId) -> Option<NodeId> {
+        let flag = crate::node::NodeFlags::IS_SHADOW_CHILD;
+        let mut cursor = Some(node);
+        while let Some(current) = cursor {
+            let n = self.nodes.get(current)?;
+            if n.flags.contains(flag) {
+                return n.parent;
+            }
+            cursor = n.parent;
+        }
+        None
+    }
+
+    fn retarget_sheets_under(&mut self, root: NodeId) {
+        if self.node_sheets.is_empty() {
+            return;
+        }
+        let mut stack = vec![root];
+        let mut moved = Vec::new();
+        while let Some(current) = stack.pop() {
+            let Some(n) = self.nodes.get(current) else {
+                continue;
+            };
+            if let Some(sheet) = self.node_sheets.get(&current) {
+                moved.push((sheet.id, self.shadow_host_of(current)));
+            }
+            stack.extend(n.children.iter().copied());
+        }
+        let engine = self.acss.engine.get_mut();
+        for (sheet, tree) in moved {
+            engine.set_sheet_tree(sheet, tree.map(id));
+        }
+    }
+
     /// `child` was taken out of `old_parent`'s `children` (and its `parent` cleared).
     pub(crate) fn acss_detached(&mut self, child: NodeId, old_parent: NodeId) {
+        if let Some(n) = self.nodes.get_mut(child) {
+            n.flags.remove(crate::node::NodeFlags::IS_SHADOW_CHILD);
+        }
         let parent_is_element = self.acss_is_element(old_parent);
         if self.acss_is_element(child) {
             let result = if parent_is_element {
@@ -647,6 +708,13 @@ impl acss::Host for Facts<'_> {
             .nodes
             .get(NodeId::from_u64(node.as_u64()))
             .is_some_and(|n| n.flags.in_xml_document())
+    }
+
+    fn shadow_child(&self, node: acss::NodeId) -> bool {
+        self.0
+            .nodes
+            .get(NodeId::from_u64(node.as_u64()))
+            .is_some_and(|n| n.flags.contains(crate::node::NodeFlags::IS_SHADOW_CHILD))
     }
 
     fn auto_direction(&self, node: acss::NodeId) -> Option<acss::properties::keywords::Direction> {
