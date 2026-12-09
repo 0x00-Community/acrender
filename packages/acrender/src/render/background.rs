@@ -4,6 +4,7 @@ use crate::gradient::to_peniko_gradient;
 use crate::values::{self, ComputedStyle};
 use acde_scene::PaintScene;
 use acdom::NodeId;
+use acdom::acss::properties::keywords::Visibility;
 use acdom::acss::values::background::{
     Attachment, Clip, ComputedPosition, ComputedSize, Repeat, RepeatKeyword, SizeLength, SizeOf,
     VisualBox,
@@ -347,6 +348,10 @@ impl ElementCx<'_, '_> {
         let background_color = |node_id: NodeId| -> Option<Color> {
             let node = self.context.dom.get_node(node_id)?;
             let style = node.style()?;
+            // acrender: a hidden column, column group, row or row group paints no background
+            if *style.groups.visibility() != Visibility::Visible {
+                return None;
+            }
             let color = values::color(style, style.groups.background_color());
             (color != Color::TRANSPARENT).then_some(color)
         };

@@ -1246,21 +1246,14 @@ impl Node {
         use acss::properties::keywords::PointerEvents;
         use acss::properties::keywords::Visibility;
 
-        // Don't hit on visbility:hidden elements
-        if let Some(style) = self.style() {
-            if matches!(
-                style.groups.visibility(),
-                Visibility::Hidden | Visibility::Collapse
-            ) {
-                return None;
-            }
-        }
-
         // pointer-events:none makes this element transparent to hits, but its
         // descendants are still tested (one may restore pointer-events:auto).
-        let pointer_events_none = self
-            .style()
-            .is_some_and(|style| *style.groups.pointer_events() == PointerEvents::None);
+        // acrender: so does `visibility: hidden` / `collapse` (CSS 2.1 §11.2: a visible descendant
+        // of a hidden box is shown, and hit)
+        let pointer_events_none = self.style().is_some_and(|style| {
+            *style.groups.pointer_events() == PointerEvents::None
+                || *style.groups.visibility() != Visibility::Visible
+        });
 
         // acrender: the point in this box's own (border-box, unscrolled) coordinates: the
         // transform applies to the box with its scrolled content, so it is undone first
@@ -1395,10 +1388,10 @@ impl Node {
                     Cluster::from_point_exact(layout, x * scale, y * scale)
                 {
                     let node_id = cluster.style().brush.id;
-                    let text_pointer_events_none = self
-                        .with(node_id)
-                        .style()
-                        .is_some_and(|style| *style.groups.pointer_events() == PointerEvents::None);
+                    let text_pointer_events_none = self.with(node_id).style().is_some_and(|style| {
+                        *style.groups.pointer_events() == PointerEvents::None
+                            || *style.groups.visibility() != Visibility::Visible
+                    });
                     if !text_pointer_events_none {
                         return Some(HitResult {
                             node_id,

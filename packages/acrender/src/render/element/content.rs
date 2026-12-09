@@ -25,6 +25,12 @@ impl ElementCx<'_, '_> {
             ),
         };
 
+        // acrender: a scroller with `visibility: hidden` shows no scrollbars (they are its own
+        // painting), wherever they are drawn (here, after its layers or as a layer entry)
+        if *self.style.groups.visibility() != Visibility::Visible {
+            return;
+        }
+
         let drag_target = self.context.scrollbar_drag_target;
         let hovered_thumb = self.context.hovered_scrollbar;
 

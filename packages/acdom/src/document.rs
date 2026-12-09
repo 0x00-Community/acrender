@@ -1980,10 +1980,19 @@ impl BaseDocument {
     /// As with [`element_from_point`](Self::element_from_point), layout should be
     /// resolved before calling this method.
     pub fn elements_from_point(&self, x: f32, y: f32) -> Vec<NodeId> {
+        use acss::properties::keywords::Visibility;
         let mut element_ids = Vec::new();
         let mut current = self.element_from_point(x, y);
         while let Some(node_id) = current {
-            element_ids.push(node_id);
+            // acrender: an ancestor with `visibility: hidden` is not a hit-test target (only the visible
+            // box inside it was hit)
+            let hidden = self
+                .get_node(node_id)
+                .and_then(|node| node.style())
+                .is_some_and(|style| *style.groups.visibility() != Visibility::Visible);
+            if !hidden {
+                element_ids.push(node_id);
+            }
             current = self
                 .get_node(node_id)
                 .and_then(|node| node.parent)

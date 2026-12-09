@@ -202,6 +202,12 @@ impl Node {
         if !cfg!(feature = "scrollbars") {
             return None;
         }
+        // acrender: a scroller with `visibility: hidden` paints no thumbs, so none is hit
+        if self.style().is_some_and(|style| {
+            *style.groups.visibility() != acss::properties::keywords::Visibility::Visible
+        }) {
+            return None;
+        }
         for axis in [AbsoluteAxis::Vertical, AbsoluteAxis::Horizontal] {
             if !self.wants_scrollbar(axis) {
                 continue;

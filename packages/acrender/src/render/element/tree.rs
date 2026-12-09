@@ -68,10 +68,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             return;
         }
 
-        // Hide elements with a visibility style other than visible
-        if *style.groups.visibility() != Visibility::Visible {
-            return;
-        }
+        // acrender: `visibility: hidden` / `collapse` hides only what the element paints itself; its
+        // descendants paint by their own `visibility` (CSS 2.1 §11.2), and its clips and effects still
+        // apply to them
+        let shown = *style.groups.visibility() == Visibility::Visible;
 
         let opacity = style.groups.opacity().0;
         if opacity == 0.0 {
@@ -250,7 +250,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 
         // acrender: the outline is drawn last (below), over the background and content
         let outline_transform = cx.transform;
-        cx.draw_outset_box_shadow(scene);
+        if shown {
+            cx.draw_outset_box_shadow(scene);
+        }
 
         // clip-path clip ayer
         layers::maybe_with_layer(
@@ -305,13 +307,17 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                     shape,
                     |scene| {
                         // acrender: the canvas already has this element's background
-                        if Some(node_id) != self.canvas_background {
+                        if shown && Some(node_id) != self.canvas_background {
                             cx.draw_background(scene);
                         }
-                        cx.draw_inset_box_shadow(scene);
+                        if shown {
+                            cx.draw_inset_box_shadow(scene);
+                        }
                         cx.draw_table_row_backgrounds(scene);
-                        cx.draw_table_borders(scene);
-                        cx.draw_border(scene);
+                        if shown {
+                            cx.draw_table_borders(scene);
+                            cx.draw_border(scene);
+                        }
 
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = should_clip.then(|| {
@@ -352,16 +358,20 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     y: -node.scroll_offset().y * self.scale,
                                 });
                                 cx.draw_negative_z_children(scene, cx.transform, child_clip_rect, own);
-                                cx.draw_image(scene);
-                                cx.draw_canvas_picture(scene);
-                                #[cfg(feature = "svg")]
-                                cx.draw_svg(scene);
-                                cx.draw_sub_document(scene);
-                                cx.draw_input(scene);
-                                cx.draw_select(scene);
-                                cx.draw_text_input_text(scene, content_position);
+                                if shown {
+                                    cx.draw_image(scene);
+                                    cx.draw_canvas_picture(scene);
+                                    #[cfg(feature = "svg")]
+                                    cx.draw_svg(scene);
+                                    cx.draw_sub_document(scene);
+                                    cx.draw_input(scene);
+                                    cx.draw_select(scene);
+                                    cx.draw_text_input_text(scene, content_position);
+                                }
                                 cx.draw_inline_layout(scene, content_position);
-                                cx.draw_marker(scene, content_position);
+                                if shown {
+                                    cx.draw_marker(scene, content_position);
+                                }
                                 cx.draw_children(scene, cx.transform, child_clip_rect, own);
                             },
                         );
@@ -385,7 +395,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         );
 
         cx.transform = outline_transform;
-        cx.draw_outline(scene);
+        if shown {
+            cx.draw_outline(scene);
+        }
 
         if css_clip_rect.is_some() {
             scene.pop_layer();

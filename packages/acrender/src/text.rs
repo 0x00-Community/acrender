@@ -4,7 +4,7 @@ use kurbo::{Affine, Rect};
 use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
 use peniko::Fill;
 use std::collections::HashMap;
-use acdom::acss::properties::keywords::BorderStyle;
+use acdom::acss::properties::keywords::{BorderStyle, Visibility};
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::display::{Display, Inside, Outside};
@@ -147,6 +147,9 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     let Some(style) = doc.get_node(node_id).and_then(|node| node.style()) else {
                         continue;
                     };
+                    if !shown(style) {
+                        continue;
+                    }
                     let bg_color = values::color(style, style.groups.background_color());
                     if bg_color == Color::TRANSPARENT {
                         continue;
@@ -241,7 +244,7 @@ impl InlineFragment {
         let Some(style) = node.style() else {
             return;
         };
-        if self.top > self.bottom {
+        if self.top > self.bottom || !shown(style) {
             return;
         }
         let scale = painter.dom.viewport().scale_f64();
@@ -667,8 +670,25 @@ pub(crate) fn stroke_text<'a>(
                         glyphs(),
                     )
                 };
+                // acrender: the text of a box with `visibility: hidden` is not painted; decorations its
+                // ancestors propagate are still drawn under the visible text around it
+                let own = doc.get_node(style.brush.id).and_then(|node| node.style());
+                if own.is_some_and(|own| !shown(own)) {
+                    if let (Some((_, x)), Some((_, marker))) = (cut_here, &ellipsis) {
+                        let root_color = stack.first().map_or(text_color, |e| e.text_color);
+                        draw_ellipsis_marker(
+                            scene,
+                            marker,
+                            (x, glyph_run.baseline()),
+                            root_color,
+                            transform,
+                            scale,
+                        );
+                    }
+                    continue;
+                }
                 if mask.is_none() {
-                    if let Some(own) = doc.get_node(style.brush.id).and_then(|node| node.style()) {
+                    if let Some(own) = own {
                         let x0 = glyph_run.offset() as f64;
                         let baseline = glyph_run.baseline() as f64;
                         let bounds = Rect::new(
@@ -792,4 +812,9 @@ pub(crate) fn draw_text_selection(
         let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
         scene.fill(Fill::NonZero, transform, SELECTION_COLOR, None, &rect);
     });
+}
+
+/// acrender: whether a box's own painting shows (`visibility: visible`)
+fn shown(style: &values::ComputedStyle) -> bool {
+    *style.groups.visibility() == Visibility::Visible
 }
