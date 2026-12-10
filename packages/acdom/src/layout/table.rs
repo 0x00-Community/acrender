@@ -1466,4 +1466,57 @@ mod tests {
         assert_eq!(client_rect(&doc, "cf"), (6.0, 105.0, 84.0, 22.0), "the footer group follows the header");
     }
 
+    /// The `offsetLeft` / `offsetTop` / `offsetWidth` / `offsetHeight` and `offsetParent` Chrome
+    /// gives the parts of a table and what is inside its cells (kit page i65o.html): a static
+    /// element is measured from the padding edge of its table or cell, a positioned one skips both.
+    #[test]
+    fn table_parts_are_offset_from_their_table_as_in_chrome() {
+        let doc = load(
+            "<!doctype html><style>html, body { margin: 0; font: 14px sans-serif } table { border-spacing: 4px; margin: 10px; border: 3px solid } td { padding: 4px; width: 60px; height: 20px }</style>\
+             <table id=t><tbody id=tb><tr id=r1><td id=c11><span id=rs style=\"position: relative\">a</span></td><td id=c12>bb</td></tr><tr id=r2><td id=c21><span id=is>c</span></td><td id=c22><div id=d style=\"height: 4px\"></div><div id=rd style=\"position: relative; height: 4px\"></div></td></tr></tbody></table>\
+             <div id=w style=\"position: relative; margin: 7px; border: 1px solid\"><table id=t2 style=\"position: relative; border-spacing: 0\"><tr id=r3><td id=c31 style=\"padding: 0\"><div id=d3 style=\"height: 4px; width: 4px\"></div></td></tr></table></div>",
+        );
+        let offset_parent = |name: &str| {
+            let node = &doc.nodes[by_id(&doc, name)];
+            let parent = match node.inline_root_ancestor() {
+                Some(root) if node.inline_fragment_boxes().is_some() => {
+                    if root.is_offset_parent(node.is_static_position()) {
+                        Some(root)
+                    } else {
+                        root.offset_parent_above(node.is_static_position())
+                    }
+                }
+                _ => node.offset_parent(),
+            };
+            parent.and_then(|parent| parent.element_data()?.attr(local_name!("id")).map(str::to_owned))
+        };
+        let offset = |name: &str| {
+            let rect = doc.offset_rect(by_id(&doc, name)).unwrap();
+            (rect.x, rect.y, rect.width, rect.height)
+        };
+        for (name, rect, parent) in [
+            ("t", (10.0, 10.0, 154.0, 74.0), None),
+            ("tb", (4.0, 4.0, 140.0, 60.0), Some("t")),
+            ("r1", (4.0, 4.0, 140.0, 28.0), Some("t")),
+            ("r2", (4.0, 36.0, 140.0, 28.0), Some("t")),
+            ("c11", (4.0, 4.0, 68.0, 28.0), Some("t")),
+            ("c12", (76.0, 4.0, 68.0, 28.0), Some("t")),
+            ("c22", (76.0, 36.0, 68.0, 28.0), Some("t")),
+            ("d", (4.0, 10.0, 60.0, 4.0), Some("c22")),
+            ("rd", (93.0, 63.0, 60.0, 4.0), None),
+            ("t2", (10.0, 10.0, 66.0, 26.0), Some("w")),
+            ("r3", (0.0, 0.0, 60.0, 20.0), Some("t2")),
+            ("c31", (0.0, 0.0, 60.0, 20.0), Some("t2")),
+            ("d3", (0.0, 8.0, 4.0, 4.0), Some("c31")),
+        ] {
+            assert_eq!(offset(name), rect, "{name}: offsetLeft / Top / Width / Height");
+            assert_eq!(offset_parent(name).as_deref(), parent, "{name}: offsetParent (None: body)");
+        }
+        // Inline text: only the x offsets, the heights depend on the font
+        assert_eq!(offset("rs").0, 21.0, "a positioned span skips its cell and table");
+        assert_eq!(offset_parent("rs"), None);
+        assert_eq!(offset("is").0, 4.0, "a static span is offset from its cell");
+        assert_eq!(offset_parent("is").as_deref(), Some("c21"));
+    }
+
 }

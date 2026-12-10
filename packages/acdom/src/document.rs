@@ -2618,10 +2618,11 @@ impl BaseDocument {
 
         // Resolve the offsetParent from the inline root (the root itself if it is positioned)
         let inline_root = node.inline_root_ancestor()?;
-        let offset_parent = if inline_root.is_offset_parent() {
+        let element_is_static = node.is_static_position();
+        let offset_parent = if inline_root.is_offset_parent(element_is_static) {
             Some(inline_root)
         } else {
-            inline_root.offset_parent()
+            inline_root.offset_parent_above(element_is_static)
         };
         // Make the position relative to the offsetParent's padding edge
         if let Some(parent) = offset_parent.filter(|parent| !parent.is_static_body()) {

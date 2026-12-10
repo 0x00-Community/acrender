@@ -1546,9 +1546,14 @@ impl Node {
             .unwrap_or(crate::util::Point { x, y })
     }
 
-    /// Whether this node can act as an [`offset_parent`](Self::offset_parent): a positioned
-    /// element, or one of the elements that always qualify (`body`, `td`, `th`).
-    pub(crate) fn is_offset_parent(&self) -> bool {
+    /// Whether this node can act as the [`offset_parent`](Self::offset_parent) of an element
+    /// below it: a positioned element or `body`, and for a non-positioned element
+    /// (`element_is_static`) also `td`, `th` or `table` (CSSOM View).
+    ///
+    /// acrender: `table` was missing, so the offsets of a table's cells, rows and row groups were
+    /// measured from the page instead of their table (0x00-Community/libacde#65), and `td` / `th`
+    /// also counted for a positioned element
+    pub(crate) fn is_offset_parent(&self, element_is_static: bool) -> bool {
         let Some(styles) = self.style() else {
             return false;
         };
@@ -1556,8 +1561,17 @@ impl Node {
             return true;
         }
         self.data.is_element_with_tag_name(&local_name!("body"))
-            || self.data.is_element_with_tag_name(&local_name!("td"))
-            || self.data.is_element_with_tag_name(&local_name!("th"))
+            || (element_is_static
+                && (self.data.is_element_with_tag_name(&local_name!("td"))
+                    || self.data.is_element_with_tag_name(&local_name!("th"))
+                    || self.data.is_element_with_tag_name(&local_name!("table"))))
+    }
+
+    /// acrender: whether this element is not positioned (`position: static`), which decides the
+    /// elements that may be its [`offset_parent`](Self::offset_parent)
+    pub(crate) fn is_static_position(&self) -> bool {
+        self.style()
+            .is_none_or(|styles| *styles.groups.position() == Position::Static)
     }
 
     /// Whether this node is a non-positioned `body` element. When such an element is the
@@ -1573,10 +1587,16 @@ impl Node {
     /// The nearest layout ancestor that [is an offset parent](Self::is_offset_parent), as in
     /// CSSOM View's `offsetParent`.
     pub fn offset_parent(&self) -> Option<&Node> {
+        self.offset_parent_above(self.is_static_position())
+    }
+
+    /// acrender: the nearest layout ancestor that is an offset parent of an element that is
+    /// positioned or not (`element_is_static`): of an inline element, above its inline root
+    pub(crate) fn offset_parent_above(&self, element_is_static: bool) -> Option<&Node> {
         let mut node = self;
         loop {
             node = self.with(node.containing_block()?);
-            if node.is_offset_parent() {
+            if node.is_offset_parent(element_is_static) {
                 return Some(node);
             }
         }
@@ -1695,6 +1715,7 @@ impl Node {
         let mut x = 0.0;
         let mut y = 0.0;
         let mut current = self;
+        let element_is_static = self.is_static_position();
 
         // Non-atomic inlines have no layout box of their own: start from the first
         // fragment box (relative to the inline root's border box) and continue the
@@ -1707,7 +1728,7 @@ impl Node {
             let Some(inline_root) = self.inline_root_ancestor() else {
                 return crate::util::Point { x, y };
             };
-            if inline_root.is_offset_parent() && !inline_root.is_static_body() {
+            if inline_root.is_offset_parent(element_is_static) && !inline_root.is_static_body() {
                 let border = inline_root.final_layout().border;
                 return crate::util::Point {
                     x: x - border.left,
@@ -1726,7 +1747,7 @@ impl Node {
                 break;
             };
             let parent = self.with(parent_id);
-            if parent.is_offset_parent() && !parent.is_static_body() {
+            if parent.is_offset_parent(element_is_static) && !parent.is_static_body() {
                 let border = parent.final_layout().border;
                 x -= border.left;
                 y -= border.top;
