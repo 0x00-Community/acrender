@@ -411,42 +411,21 @@ pub(crate) fn image_svg_options(
 /// other record keeps its offset (offsets count from the start of the file). Such a face draws its outline
 /// glyphs, as HTML text does (it paints no SVG glyphs either); a font whose glyphs are only in its SVG table
 /// draws what its outline tables hold for them (OpenType requires glyf or CFF beside SVG), often nothing.
-/// `None` when the bytes are not a font file whose table directories can be read: that font is left out.
+/// `None` when the bytes are not a font file whose table directories [`table_directories`] can read, or when a
+/// directory of the result still lists an `SVG ` table: that font is left out.
 #[cfg(feature = "svg")]
 pub(crate) fn without_svg_glyphs(font: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
-    const SVG: &[u8; 4] = b"SVG ";
-    let u16_at =
-        |bytes: &[u8], at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
-    let u32_at =
-        |bytes: &[u8], at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
-    let directories: Vec<usize> = match font.get(..4)? {
-        b"ttcf" => {
-            let count = u32_at(font, 8)? as usize;
-            let mut offsets = (0..count)
-                .map(|n| Some(u32_at(font, 12usize.checked_add(n.checked_mul(4)?)?)? as usize))
-                .collect::<Option<Vec<usize>>>()?;
-            offsets.sort_unstable();
-            offsets.dedup();
-            offsets
-        }
-        [0, 1, 0, 0] | b"OTTO" | b"true" | b"typ1" => vec![0],
-        _ => return None,
-    };
+    const SVG: &[u8] = b"SVG ";
     let mut edited: Option<Vec<u8>> = None;
-    for directory in directories {
-        let bytes = edited.as_deref().unwrap_or(font);
-        let tables = usize::from(u16_at(bytes, directory.checked_add(4)?)?);
-        let records = directory.checked_add(12)?;
-        let end = records.checked_add(tables.checked_mul(16)?)?;
-        if end > bytes.len() {
-            return None;
-        }
-        let kept: Vec<[u8; 16]> = bytes[records..end]
-            .chunks_exact(16)
+    for (directory, end) in table_directories(font)? {
+        let records = directory + 12;
+        let kept: Vec<&[u8; 16]> = font[records..end]
+            .as_chunks::<16>()
+            .0
+            .iter()
             .filter(|record| &record[..4] != SVG)
-            .map(|record| record.try_into().expect("16 bytes"))
             .collect();
-        if kept.len() == tables {
+        if kept.len() == (end - records) / 16 {
             continue;
         }
         let out = edited.get_or_insert_with(|| font.to_vec());
@@ -463,10 +442,78 @@ pub(crate) fn without_svg_glyphs(font: &[u8]) -> Option<std::borrow::Cow<'_, [u8
         out[directory + 10..directory + 12].copy_from_slice(&(count * 16 - range).to_be_bytes());
         out[records..end].fill(0);
         for (n, record) in kept.iter().enumerate() {
-            out[records + 16 * n..records + 16 * (n + 1)].copy_from_slice(record);
+            out[records + 16 * n..records + 16 * (n + 1)].copy_from_slice(*record);
         }
     }
-    Some(edited.map_or(std::borrow::Cow::Borrowed(font), std::borrow::Cow::Owned))
+    let out = edited.map_or(std::borrow::Cow::Borrowed(font), std::borrow::Cow::Owned);
+    let lists_svg = |&(directory, end): &(usize, usize)| {
+        out[directory + 12..end]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .any(|record| &record[..4] == SVG)
+    };
+    if table_directories(&out)?.iter().any(lists_svg) {
+        return None;
+    }
+    Some(out)
+}
+
+/// acrender: the table directories of `font` (a font file or collection) as the range of each one's header and
+/// records, sorted. `None` when the bytes are not a font file or collection, when a directory runs past the end,
+/// counts more than 4095 tables (its searchRange, 16 times the largest power of two not above that count, is a
+/// u16), or shares bytes with another directory or with the collection's header: editing one directory would
+/// then change another, or which directories there are.
+#[cfg(feature = "svg")]
+fn table_directories(font: &[u8]) -> Option<Vec<(usize, usize)>> {
+    let u16_at = |at: usize| {
+        Some(u16::from_be_bytes(
+            font.get(at..at.checked_add(2)?)?.try_into().ok()?,
+        ))
+    };
+    let u32_at = |at: usize| {
+        Some(u32::from_be_bytes(
+            font.get(at..at.checked_add(4)?)?.try_into().ok()?,
+        ))
+    };
+    let (header, starts) = match font.get(..4)? {
+        b"ttcf" => {
+            let count = usize::try_from(u32_at(8)?).ok()?;
+            let header = count.checked_mul(4)?.checked_add(12)?;
+            if header > font.len() {
+                return None;
+            }
+            let starts = (0..count)
+                .map(|n| usize::try_from(u32_at(12 + 4 * n)?).ok())
+                .collect::<Option<Vec<usize>>>()?;
+            (header, starts)
+        }
+        [0, 1, 0, 0] | b"OTTO" | b"true" | b"typ1" => (0, vec![0]),
+        _ => return None,
+    };
+    let mut directories = starts
+        .into_iter()
+        .map(|start| {
+            let tables = u16_at(start.checked_add(4)?)?;
+            if tables > 4095 {
+                return None;
+            }
+            let end = start
+                .checked_add(12)?
+                .checked_add(16 * usize::from(tables))?;
+            (end <= font.len()).then_some((start, end))
+        })
+        .collect::<Option<Vec<(usize, usize)>>>()?;
+    directories.sort_unstable();
+    directories.dedup();
+    let mut taken = header;
+    for &(start, end) in &directories {
+        if start < taken {
+            return None;
+        }
+        taken = end;
+    }
+    Some(directories)
 }
 
 /// acrender: whether an SVG source has a `<text>` (also `<svg:text>`) element
@@ -751,7 +798,7 @@ mod svg_href_tests {
         out
     }
 
-    fn svg_text_with(font: &[u8]) -> crate::node::SvgImageData {
+    fn svg_text_with(font: &[u8], faces: usize) -> crate::node::SvgImageData {
         std::fs::create_dir_all("/tmp/j8probe").unwrap();
         std::fs::write(SVG_GLYPH_MARKER, PNG_1X1).unwrap();
         let mut document = crate::BaseDocument::new(crate::DocumentConfig::default());
@@ -764,7 +811,7 @@ mod svg_href_tests {
         });
         assert_eq!(
             probe.count(),
-            1,
+            faces,
             "the page's font is still there for <text>"
         );
         super::parse_svg_with(SVG_GLYPH_TEXT.as_bytes(), Some(fonts), &Default::default()).unwrap()
@@ -790,9 +837,112 @@ mod svg_href_tests {
         );
     }
 
+    /// The tags of the table records of the directory at `start` of `font`
+    fn tags_at(font: &[u8], start: usize) -> Vec<[u8; 4]> {
+        let tables = u16::from_be_bytes([font[start + 4], font[start + 5]]) as usize;
+        (0..tables)
+            .map(|n| font[start + 12 + 16 * n..][..4].try_into().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_collection_whose_directories_overlap_is_left_out() {
+        // Face A's directory at 32 has four records (44..108), face B's at 52 starts inside A's
+        // first record: B's numTables is the high half of that record's length, and B's records
+        // (64..128) are the checksums of A's records shifted down once A loses its SVG record.
+        // Cleaning A then B, each in the other's bytes, moves the "SVG " at 108 into A's records.
+        let mut font = vec![0u8; 140];
+        font[..4].copy_from_slice(b"ttcf");
+        font[4..8].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        font[8..12].copy_from_slice(&2u32.to_be_bytes());
+        font[12..16].copy_from_slice(&32u32.to_be_bytes());
+        font[16..20].copy_from_slice(&52u32.to_be_bytes());
+        font[32..36].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        font[36..38].copy_from_slice(&4u16.to_be_bytes());
+        font[44..48].copy_from_slice(b"AAAA");
+        font[52..56].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        font[56..60].copy_from_slice(&0x0004_0000u32.to_be_bytes());
+        font[60..64].copy_from_slice(b"SVG ");
+        font[76..84].copy_from_slice(b"BBBBSVG ");
+        font[92..100].copy_from_slice(b"CCCCSVG ");
+        font[108..116].copy_from_slice(b"SVG ZZZZ");
+        let out = super::without_svg_glyphs(&font);
+        assert!(
+            out.is_none(),
+            "directories that share bytes; the copy's directories list SVG: {:?}",
+            out.as_deref().map(|out| [32, 52].map(|start| {
+                (start, tags_at(out, start).contains(b"SVG "))
+            }))
+        );
+    }
+
+    #[test]
+    fn a_collection_loses_the_svg_record_of_each_face() {
+        let tables = u16::from_be_bytes([SVG_GLYPH_FONT[4], SVG_GLYPH_FONT[5]]) as usize;
+        let directory = 12 + 16 * tables;
+        let shift = 20 + 2 * directory;
+        let mut font = b"ttcf".to_vec();
+        font.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        font.extend_from_slice(&2u32.to_be_bytes());
+        font.extend_from_slice(&20u32.to_be_bytes());
+        font.extend_from_slice(&(20 + directory as u32).to_be_bytes());
+        for _ in 0..2 {
+            let mut moved = SVG_GLYPH_FONT[..directory].to_vec();
+            for record in 0..tables {
+                let at = 12 + 16 * record + 8;
+                let offset = u32::from_be_bytes(moved[at..at + 4].try_into().unwrap());
+                moved[at..at + 4].copy_from_slice(&(offset + shift as u32).to_be_bytes());
+            }
+            font.extend_from_slice(&moved);
+        }
+        font.extend_from_slice(SVG_GLYPH_FONT);
+        let out = super::without_svg_glyphs(&font).expect("a well-formed collection");
+        for start in [20, 20 + directory] {
+            let before = tags_at(&font, start);
+            assert!(before.contains(b"SVG "));
+            assert_eq!(tags_at(&out, start).len(), tables - 1);
+            let kept: Vec<&[u8; 16]> = font[start + 12..start + directory]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .filter(|record| &record[..4] != b"SVG ")
+                .collect();
+            let now: Vec<&[u8; 16]> = out[start + 12..start + directory - 16]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .collect();
+            assert_eq!(now, kept, "the other records, unchanged and in order");
+        }
+        let mut fonts = usvg::fontdb::Database::new();
+        fonts.load_font_data(out.into_owned());
+        let faces = fonts.faces().filter(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name == "AcdeSvgGlyphProbe")
+        });
+        assert_eq!(faces.count(), 2);
+        let svg = svg_text_with(&font, 2);
+        assert_eq!(images(svg.tree.root()), 0, "in a two-face collection");
+        assert!(paths(svg.tree.root()) > 0);
+    }
+
+    #[test]
+    fn a_directory_of_more_tables_than_its_header_can_count_is_left_out() {
+        let tables = 4097;
+        let mut font = vec![0u8; 12 + 16 * tables];
+        font[..4].copy_from_slice(&[0, 1, 0, 0]);
+        font[4..6].copy_from_slice(&(tables as u16).to_be_bytes());
+        for record in font[12..].as_chunks_mut::<16>().0 {
+            record[..4].copy_from_slice(b"AAAA");
+        }
+        font[12..16].copy_from_slice(b"SVG ");
+        assert!(super::without_svg_glyphs(&font).is_none());
+    }
+
     #[test]
     fn a_page_font_svg_glyph_reads_no_local_file() {
-        let svg = svg_text_with(SVG_GLYPH_FONT);
+        let svg = svg_text_with(SVG_GLYPH_FONT, 1);
         assert_eq!(
             images(svg.tree.root()),
             0,
@@ -802,7 +952,7 @@ mod svg_href_tests {
             paths(svg.tree.root()) > 0,
             "the glyph is drawn from its outline"
         );
-        let svg = svg_text_with(&collection_of(SVG_GLYPH_FONT));
+        let svg = svg_text_with(&collection_of(SVG_GLYPH_FONT), 1);
         assert_eq!(images(svg.tree.root()), 0, "in a font collection");
         assert!(paths(svg.tree.root()) > 0);
     }
