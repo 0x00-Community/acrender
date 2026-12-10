@@ -1457,6 +1457,13 @@ mod tests {
         assert_eq!(client_rect(&doc, "sr4"), (0.0, 0.0, 0.0, 0.0));
         assert_eq!(rect(&doc, "sr4").2, 0.0);
         assert_eq!(client_rect(&doc, "sepb"), (16.0, 14.0, 132.0, 54.0), "the group spans the rows left");
+        let group = by_id(&doc, "cb");
+        let mut mutator = doc.mutate();
+        mutator.set_attribute(group, QualName::new(None, ns!(), "style".into()), "display: none");
+        drop(mutator);
+        doc.resolve(0.0);
+        assert_eq!(client_rect(&doc, "cb"), (0.0, 0.0, 0.0, 0.0), "a hidden row group");
+        assert_eq!(client_rect(&doc, "cf"), (6.0, 105.0, 84.0, 22.0), "the footer group follows the header");
     }
 
 }
