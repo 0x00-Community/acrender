@@ -615,7 +615,7 @@ impl SvgHits {
         let mut p = usvg::tiny_skia_path::Point::from_xy(fx * w, fy * h);
         self.data.inline_viewport_transform(w, h).invert()?.map_point(&mut p);
         let point = kurbo::Point::new(f64::from(p.x), f64::from(p.y));
-        let target = hit_group(self.data.tree.root(), point, None)?;
+        let target = hit_group(doc, self.data.tree.root(), point, None)?;
         doc.get_node(target).map(|n| n.id)
     }
 }
@@ -679,48 +679,125 @@ pub(crate) fn content_size(layout: &taffy::Layout) -> (f32, f32) {
     (w, h)
 }
 
+/// acrender: which parts of a shape `pointer-events` lets a point hit (SVG 2 §16.6): the interior
+/// and the stroke, either only where painted (fill / stroke other than `none`) or whatever their
+/// paint, and only while visible or regardless of `visibility`
+#[derive(Clone, Copy)]
+struct PointerEventsOn {
+    visible_only: bool,
+    fill: Option<bool>,
+    stroke: Option<bool>,
+    bounding_box: bool,
+}
+
+impl PointerEventsOn {
+    /// For `owner`'s computed `pointer-events` (it inherits); `None` when it takes no hits
+    fn of(doc: &crate::BaseDocument, owner: Option<crate::traits::node_id::NodeId>) -> Option<Self> {
+        use acss::properties::keywords::PointerEvents as P;
+        let value = owner
+            .and_then(|owner| doc.get_node(owner))
+            .and_then(|node| node.style().map(|style| *style.groups.pointer_events()))
+            .unwrap_or(P::Auto);
+        // `Some(true)`: where painted; `Some(false)`: whatever the paint; `None`: never
+        let (visible_only, fill, stroke) = match value {
+            P::None => return None,
+            P::BoundingBox => return Some(Self { visible_only: false, fill: None, stroke: None, bounding_box: true }),
+            P::Auto | P::Visiblepainted => (true, Some(true), Some(true)),
+            P::Visiblefill => (true, Some(false), None),
+            P::Visiblestroke => (true, None, Some(false)),
+            P::Visible => (true, Some(false), Some(false)),
+            P::Painted => (false, Some(true), Some(true)),
+            P::Fill => (false, Some(false), None),
+            P::Stroke => (false, None, Some(false)),
+            P::All => (false, Some(false), Some(false)),
+        };
+        Some(Self { visible_only, fill, stroke, bounding_box: false })
+    }
+
+    /// Whether the interior (`painted`: the fill is not `none`) or the stroke takes hits
+    fn takes(self, part: Option<bool>, painted: bool) -> bool {
+        part.is_some_and(|only_painted| painted || !only_painted)
+    }
+}
+
 fn hit_group(
+    doc: &crate::BaseDocument,
     group: &usvg::Group,
     p: kurbo::Point,
     owner: Option<crate::traits::node_id::NodeId>,
 ) -> Option<crate::traits::node_id::NodeId> {
     let marked = group.id().strip_prefix(super::SVG_HIT_ID).and_then(|id| id.parse().ok());
     let owner = marked.map(crate::traits::node_id::NodeId::from_u64).or(owner);
+    // acrender: `pointer-events` of the element the content belongs to (0x00-Community/libacde#88):
+    // `none` lets the point through to what is under it
+    let on = || PointerEventsOn::of(doc, owner);
     group.children().iter().rev().find_map(|child| match child {
-        usvg::Node::Group(g) => hit_group(g, p, owner),
-        usvg::Node::Path(path) => hit_path(path, p).then_some(owner).flatten(),
+        usvg::Node::Group(g) => hit_group(doc, g, p, owner),
+        usvg::Node::Path(path) => on().is_some_and(|on| hit_path(path, p, on)).then_some(owner).flatten(),
         usvg::Node::Image(image) => {
             let r = image.abs_bounding_box();
             let r = kurbo::Rect::new(r.left().into(), r.top().into(), r.right().into(), r.bottom().into());
-            (image.is_visible() && r.contains(p)).then_some(owner).flatten()
+            let shown = |on: PointerEventsOn| image.is_visible() || !on.visible_only;
+            (on().is_some_and(shown) && r.contains(p)).then_some(owner).flatten()
         }
-        usvg::Node::Text(text) => hit_group(text.flattened(), p, owner),
+        usvg::Node::Text(text) => on().is_some_and(|on| hit_text(text, p, on)).then_some(owner).flatten(),
     })
 }
 
-fn hit_path(path: &usvg::Path, p: kurbo::Point) -> bool {
-    use kurbo::{ParamCurveNearest, Shape};
-    const ACCURACY: f64 = 0.05;
-    if !path.is_visible() {
-        return false;
-    }
-    let Some(local) = path.abs_transform().invert().map(|t| {
+/// `p` in the user space of a node with this absolute transform; `None` when it is not invertible
+fn local_point(transform: usvg::Transform, p: kurbo::Point) -> Option<kurbo::Point> {
+    transform.invert().map(|t| {
         let mut q = usvg::tiny_skia_path::Point::from_xy(p.x as f32, p.y as f32);
         t.map_point(&mut q);
         kurbo::Point::new(f64::from(q.x), f64::from(q.y))
-    }) else {
+    })
+}
+
+fn rect_contains(r: usvg::Rect, p: kurbo::Point) -> bool {
+    kurbo::Rect::new(r.left().into(), r.top().into(), r.right().into(), r.bottom().into()).contains(p)
+}
+
+fn hit_path(path: &usvg::Path, p: kurbo::Point, on: PointerEventsOn) -> bool {
+    use kurbo::{ParamCurveNearest, Shape};
+    const ACCURACY: f64 = 0.05;
+    if on.visible_only && !path.is_visible() {
+        return false;
+    }
+    let Some(local) = local_point(path.abs_transform(), p) else {
         return false;
     };
+    if on.bounding_box {
+        return path.bounding_box().is_some_and(|bbox| rect_contains(bbox, local));
+    }
     let shape = bez_path(path.data());
-    let filled = path.fill().is_some_and(|fill| match fill.rule() {
-        usvg::FillRule::NonZero => shape.winding(local) != 0,
-        usvg::FillRule::EvenOdd => shape.winding(local) % 2 != 0,
-    });
+    let filled = on.takes(on.fill, path.fill().is_some())
+        && match path.fill().map_or(usvg::FillRule::NonZero, |fill| fill.rule()) {
+            usvg::FillRule::NonZero => shape.winding(local) != 0,
+            usvg::FillRule::EvenOdd => shape.winding(local) % 2 != 0,
+        };
+    // a stroke of `none` has no width usvg keeps, so only a painted stroke is hit
     filled
         || path.stroke().is_some_and(|stroke| {
             let half = f64::from(stroke.width().get()) / 2.0;
-            shape.segments().any(|segment| segment.nearest(local, ACCURACY).distance_sq <= half * half)
+            on.takes(on.stroke, true)
+                && shape.segments().any(|segment| segment.nearest(local, ACCURACY).distance_sq <= half * half)
         })
+}
+
+/// acrender: text takes hits in the cells of its characters (their advance by the font's ascent and
+/// descent), as in Chromium, not only on the glyphs' ink (0x00-Community/libacde#88): usvg's bounding
+/// box of a text is the union of those cells
+fn hit_text(text: &usvg::Text, p: kurbo::Point, on: PointerEventsOn) -> bool {
+    let spans = || text.chunks().iter().flat_map(|chunk| chunk.spans());
+    if on.visible_only && !spans().any(|span| span.is_visible()) {
+        return false;
+    }
+    let painted_fill = spans().any(|span| span.fill().is_some());
+    let painted_stroke = spans().any(|span| span.stroke().is_some());
+    if !on.bounding_box && !on.takes(on.fill, painted_fill) && !on.takes(on.stroke, painted_stroke) {
+        return false;
+    }
+    local_point(text.abs_transform(), p).is_some_and(|local| rect_contains(text.bounding_box(), local))
 }
 
 fn bez_path(data: &usvg::tiny_skia_path::Path) -> kurbo::BezPath {
@@ -771,6 +848,46 @@ mod inline_svg_tests {
         assert_eq!(hits.hit(&doc, 0.9, 0.7), Some(by_id(&doc, "c")), "on the circle's stroke");
         assert_eq!(hits.hit(&doc, 0.7, 0.7), None, "inside the unfilled circle");
         assert_eq!(hits.hit(&doc, 0.95, 0.05), None, "nothing painted, defs are not painted");
+    }
+
+    // acrender: 0x00-Community/libacde#88, with the elements Chrome 158's elementFromPoint gives for
+    // the same page (`None`: the <svg> itself)
+    #[test]
+    fn pointer_events_and_text_cells_decide_hits_as_in_chrome() {
+        let html = "<style>body { margin: 0 } .through { pointer-events: none }</style>\
+            <svg id=s width=400 height=300 style=\"display: block\">\
+            <rect id=under x=0 y=0 width=200 height=100 fill=\"#ccc\" />\
+            <rect id=pen x=0 y=0 width=100 height=100 fill=\"#f00\" class=through />\
+            <rect id=tr x=200 y=0 width=100 height=100 fill=transparent />\
+            <rect id=op x=300 y=0 width=100 height=100 fill=\"#00f\" opacity=0.01 />\
+            <text id=t x=10 y=200 font-size=60 font-family=sans-serif>Hi.</text>\
+            <rect id=vh x=200 y=150 width=100 height=100 fill=\"#0f0\" visibility=hidden />\
+            <g class=through><rect id=gin x=300 y=150 width=100 height=100 fill=\"#0f0\" /></g>\
+            <rect id=vf x=0 y=250 width=100 height=50 fill=none stroke=\"#000\" style=\"pointer-events: visibleFill\" />\
+            <rect id=vs x=200 y=250 width=100 height=50 fill=\"#00f\" visibility=hidden style=\"pointer-events: all\" />\
+            </svg>";
+        let viewport = Some(Viewport::new(400, 300, 1.0, ColorScheme::Light));
+        let config = DocumentConfig { viewport, ..DocumentConfig::default() };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let svg = by_id(&doc, "s");
+        let hits = doc.svg_hits(svg).unwrap();
+        let at = |x: f32, y: f32| hits.hit(&doc, x / 400.0, y / 300.0);
+        assert_eq!(at(50.0, 50.0), Some(by_id(&doc, "under")), "pointer-events: none lets the point through");
+        assert_eq!(at(350.0, 200.0), None, "pointer-events: none inherited from a <g>");
+        assert_eq!(at(250.0, 50.0), Some(by_id(&doc, "tr")), "a transparent fill is painted");
+        assert_eq!(at(350.0, 50.0), Some(by_id(&doc, "op")));
+        assert_eq!(at(250.0, 200.0), None, "visibility: hidden");
+        assert_eq!(at(50.0, 275.0), Some(by_id(&doc, "vf")), "visibleFill: the unpainted interior");
+        assert_eq!(at(250.0, 275.0), Some(by_id(&doc, "vs")), "all: hidden and still hit");
+        // Chrome hits "Hi." across its cells (x 10 to 83, y 145 to 214), between the glyphs too; usvg's
+        // cells are a little shorter (its ascent and descent for the font)
+        let t = by_id(&doc, "t");
+        for x in [12.0, 30.0, 46.0, 62.0, 78.0] {
+            assert_eq!(at(x, 180.0), Some(t), "the text at x {x}");
+        }
+        assert_eq!(at(30.0, 160.0), Some(t), "above the glyphs, under the ascent");
+        assert_eq!(at(120.0, 180.0), None, "past the text");
     }
 
     #[test]
