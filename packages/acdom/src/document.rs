@@ -1425,7 +1425,14 @@ impl BaseDocument {
         let own_faces = self.font_faces.values().flatten().map(|(blob, _)| blob);
         let script_faces = self.script_faces.values().map(|face| face.blob());
         for blob in own_faces.chain(script_faces) {
-            db.load_font_source(fontdb::Source::Binary(Arc::new(blob.clone())));
+            // acrender: the page's fonts without their SVG glyphs (see util::without_svg_glyphs)
+            match crate::util::without_svg_glyphs(blob.as_ref()) {
+                Some(std::borrow::Cow::Borrowed(_)) => {
+                    db.load_font_source(fontdb::Source::Binary(Arc::new(blob.clone())));
+                }
+                Some(std::borrow::Cow::Owned(stripped)) => db.load_font_data(stripped),
+                None => {}
+            }
         }
         let lang = self
             .nodes

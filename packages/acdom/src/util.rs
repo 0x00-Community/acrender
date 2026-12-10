@@ -403,6 +403,72 @@ pub(crate) fn image_svg_options(
     }
 }
 
+/// acrender: `font` (a font file or collection, as fontdb takes it) as SVG `<text>` may use it: without an `SVG `
+/// table. usvg (0.50, text/cache.rs) parses a glyph's SVG document with usvg::Options::default(), whose resolver
+/// reads any file an `<image>` names and which inflates SVGZ without bound, and it has no hook to change those
+/// options. A page's @font-face or FontFace font is page content, so its SVG glyphs are never handed to usvg: the
+/// `SVG ` record is taken out of each face's table directory. The table's bytes stay, unreferenced, and every
+/// other record keeps its offset (offsets count from the start of the file). Such a face draws its outline
+/// glyphs, as HTML text does (it paints no SVG glyphs either); a font whose glyphs are only in its SVG table
+/// draws what its outline tables hold for them (OpenType requires glyf or CFF beside SVG), often nothing.
+/// `None` when the bytes are not a font file whose table directories can be read: that font is left out.
+#[cfg(feature = "svg")]
+pub(crate) fn without_svg_glyphs(font: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    const SVG: &[u8; 4] = b"SVG ";
+    let u16_at =
+        |bytes: &[u8], at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
+    let u32_at =
+        |bytes: &[u8], at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    let directories: Vec<usize> = match font.get(..4)? {
+        b"ttcf" => {
+            let count = u32_at(font, 8)? as usize;
+            let mut offsets = (0..count)
+                .map(|n| Some(u32_at(font, 12usize.checked_add(n.checked_mul(4)?)?)? as usize))
+                .collect::<Option<Vec<usize>>>()?;
+            offsets.sort_unstable();
+            offsets.dedup();
+            offsets
+        }
+        [0, 1, 0, 0] | b"OTTO" | b"true" | b"typ1" => vec![0],
+        _ => return None,
+    };
+    let mut edited: Option<Vec<u8>> = None;
+    for directory in directories {
+        let bytes = edited.as_deref().unwrap_or(font);
+        let tables = usize::from(u16_at(bytes, directory.checked_add(4)?)?);
+        let records = directory.checked_add(12)?;
+        let end = records.checked_add(tables.checked_mul(16)?)?;
+        if end > bytes.len() {
+            return None;
+        }
+        let kept: Vec<[u8; 16]> = bytes[records..end]
+            .chunks_exact(16)
+            .filter(|record| &record[..4] != SVG)
+            .map(|record| record.try_into().expect("16 bytes"))
+            .collect();
+        if kept.len() == tables {
+            continue;
+        }
+        let out = edited.get_or_insert_with(|| font.to_vec());
+        let count = kept.len() as u16;
+        let selector = if count == 0 {
+            0
+        } else {
+            15 - count.leading_zeros() as u16
+        };
+        let range = if count == 0 { 0 } else { 16u16 << selector };
+        out[directory + 4..directory + 6].copy_from_slice(&count.to_be_bytes());
+        out[directory + 6..directory + 8].copy_from_slice(&range.to_be_bytes());
+        out[directory + 8..directory + 10].copy_from_slice(&selector.to_be_bytes());
+        out[directory + 10..directory + 12].copy_from_slice(&(count * 16 - range).to_be_bytes());
+        out[records..end].fill(0);
+        for (n, record) in kept.iter().enumerate() {
+            out[records + 16 * n..records + 16 * (n + 1)].copy_from_slice(record);
+        }
+    }
+    Some(edited.map_or(std::borrow::Cow::Borrowed(font), std::borrow::Cow::Owned))
+}
+
 /// acrender: whether an SVG source has a `<text>` (also `<svg:text>`) element
 #[cfg(feature = "svg")]
 pub(crate) fn has_text_element(source: &[u8]) -> bool {
@@ -532,6 +598,7 @@ mod svg_href_tests {
                         count += images(tree.root());
                     }
                 }
+                usvg::Node::Text(text) => count += images(text.flattened()),
                 _ => {}
             }
             if let usvg::Node::Group(g) = node {
@@ -648,6 +715,96 @@ mod svg_href_tests {
         }
         let _ = std::fs::remove_file(&fifo);
         assert_eq!(answer, Ok(0));
+    }
+
+    /// assets/test-fonts/svg-glyph-image.ttf (made by svg-glyph-image.py): family AcdeSvgGlyphProbe, whose
+    /// "A" has an outline and an SVG glyph that is an `<image>` of SVG_GLYPH_MARKER
+    const SVG_GLYPH_FONT: &[u8] = include_bytes!("../assets/test-fonts/svg-glyph-image.ttf");
+    const SVG_GLYPH_MARKER: &str = "/tmp/j8probe/acdom-svg-glyph-marker.png";
+    const SVG_GLYPH_TEXT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text x="10" y="80" font-family="AcdeSvgGlyphProbe" font-size="50">A</text></svg>"#;
+
+    fn paths(group: &usvg::Group) -> usize {
+        group
+            .children()
+            .iter()
+            .map(|node| match node {
+                usvg::Node::Group(g) => paths(g),
+                usvg::Node::Text(text) => paths(text.flattened()),
+                usvg::Node::Path(_) => 1,
+                usvg::Node::Image(_) => 0,
+            })
+            .sum()
+    }
+
+    /// `font` (a TrueType font) as the only font of a collection
+    fn collection_of(font: &[u8]) -> Vec<u8> {
+        let mut out = b"ttcf".to_vec();
+        out.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 16]);
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        let mut moved = font.to_vec();
+        for record in 0..tables {
+            let at = 12 + 16 * record + 8;
+            let offset = u32::from_be_bytes(moved[at..at + 4].try_into().unwrap()) + 16;
+            moved[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+        out.extend_from_slice(&moved);
+        out
+    }
+
+    fn svg_text_with(font: &[u8]) -> crate::node::SvgImageData {
+        std::fs::create_dir_all("/tmp/j8probe").unwrap();
+        std::fs::write(SVG_GLYPH_MARKER, PNG_1X1).unwrap();
+        let mut document = crate::BaseDocument::new(crate::DocumentConfig::default());
+        assert!(document.register_font_face(1, font, "Probe", Default::default()));
+        let fonts = document.svg_fonts();
+        let probe = fonts.faces().filter(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name == "AcdeSvgGlyphProbe")
+        });
+        assert_eq!(
+            probe.count(),
+            1,
+            "the page's font is still there for <text>"
+        );
+        super::parse_svg_with(SVG_GLYPH_TEXT.as_bytes(), Some(fonts), &Default::default()).unwrap()
+    }
+
+    #[test]
+    fn only_a_font_with_svg_glyphs_is_copied() {
+        let plain = include_bytes!("../assets/test-fonts/go-regular.ttf");
+        assert!(matches!(
+            super::without_svg_glyphs(plain),
+            Some(std::borrow::Cow::Borrowed(_))
+        ));
+        assert!(matches!(
+            super::without_svg_glyphs(SVG_GLYPH_FONT),
+            Some(std::borrow::Cow::Owned(_))
+        ));
+        assert!(super::without_svg_glyphs(b"wOF2 not decoded").is_none());
+        let mut cut = SVG_GLYPH_FONT[..20].to_vec();
+        cut[4..6].copy_from_slice(&12u16.to_be_bytes());
+        assert!(
+            super::without_svg_glyphs(&cut).is_none(),
+            "a directory past the end"
+        );
+    }
+
+    #[test]
+    fn a_page_font_svg_glyph_reads_no_local_file() {
+        let svg = svg_text_with(SVG_GLYPH_FONT);
+        assert_eq!(
+            images(svg.tree.root()),
+            0,
+            "the glyph's <image> of a local file"
+        );
+        assert!(
+            paths(svg.tree.root()) > 0,
+            "the glyph is drawn from its outline"
+        );
+        let svg = svg_text_with(&collection_of(SVG_GLYPH_FONT));
+        assert_eq!(images(svg.tree.root()), 0, "in a font collection");
+        assert!(paths(svg.tree.root()) > 0);
     }
 
     #[test]
