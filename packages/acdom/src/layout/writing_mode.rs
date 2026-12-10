@@ -214,6 +214,47 @@ impl LayoutPassState<'_> {
         parent_pos: Point<f32>,
         rounded_parent_pos: Point<f32>,
     ) {
+        let (pos, rounded_pos, size) =
+            self.physicalise_and_round_one(node_id, placer_wm, placer_size, parent_pos, rounded_parent_pos);
+
+        let wm = self.layout_wm_of(dom_node_id(node_id));
+        self.node_from_id_mut(node_id)
+            .layout_data_mut()
+            .writing_mode = wm;
+        for index in 0..self.child_count(node_id) {
+            let child = self.get_child_id(node_id, index);
+            if !self.is_out_of_flow(child) {
+                self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos);
+            }
+        }
+        for index in 0..self.hoisted_child_count(node_id) {
+            let child = self.get_hoisted_child_id(node_id, index);
+            self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos);
+        }
+        // acrender: a table's rows and row groups are not among its layout children, but have a
+        // box placed in its border box as the cells are (`TableContext::part_layouts`)
+        let parts: Vec<NodeId> = match &self.nodes[dom_node_id(node_id)].element_data().map(|e| &e.special_data) {
+            Some(crate::node::SpecialElementData::TableRoot(table)) => table.parts().map(crate::taffy_node_id).collect(),
+            _ => Vec::new(),
+        };
+        for part in parts {
+            if self.nodes.contains_key(dom_node_id(part)) {
+                self.physicalise_and_round_one(part, wm, size, pos, rounded_pos);
+            }
+        }
+    }
+
+    /// Convert the `unrounded_layout` of `node_id` to physical coordinates and round it into its
+    /// `final_layout` (see [`Self::physicalise_and_round_layout`]); its position in the page,
+    /// unrounded and rounded, and its physical size, for its children.
+    fn physicalise_and_round_one(
+        &mut self,
+        node_id: NodeId,
+        placer_wm: WritingMode,
+        placer_size: Size<f32>,
+        parent_pos: Point<f32>,
+        rounded_parent_pos: Point<f32>,
+    ) -> (Point<f32>, Point<f32>, Size<f32>) {
         let unrounded = physical_layout(self.get_unrounded_layout(node_id), placer_wm, placer_size);
 
         let pos = Point {
@@ -268,21 +309,7 @@ impl LayoutPassState<'_> {
         // `unrounded_layout` is left in the placer's writing mode: Taffy's cache may skip re-placing
         // this node on a later layout, and only `final_layout` is read downstream.
         self.set_final_layout(node_id, &layout);
-
-        let wm = self.layout_wm_of(dom_node_id(node_id));
-        self.node_from_id_mut(node_id)
-            .layout_data_mut()
-            .writing_mode = wm;
-        for index in 0..self.child_count(node_id) {
-            let child = self.get_child_id(node_id, index);
-            if !self.is_out_of_flow(child) {
-                self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos);
-            }
-        }
-        for index in 0..self.hoisted_child_count(node_id) {
-            let child = self.get_hoisted_child_id(node_id, index);
-            self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos);
-        }
+        (pos, rounded_pos, size)
     }
 }
 

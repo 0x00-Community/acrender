@@ -47,6 +47,102 @@ pub struct TableContext {
     calcs: acss_taffy::CalcHandles,
 }
 
+impl TableContext {
+    /// acrender: the rows and row groups (each group once, after its rows), which get a box of
+    /// their own from [`Self::part_layouts`] though Taffy lays out only the cells
+    #[cfg(feature = "writing-mode")]
+    pub(crate) fn parts(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let mut groups: Vec<NodeId> = Vec::new();
+        self.rows.iter().map(|row| row.node_id).chain(
+            self.rows
+                .iter()
+                .filter_map(|row| row.group)
+                .filter(move |group| {
+                    let new = !groups.contains(group);
+                    if new {
+                        groups.push(*group);
+                    }
+                    new
+                }),
+        )
+    }
+
+    /// acrender: the border boxes of the table's rows and row groups (0x00-Community/libacde#65),
+    /// relative to the table's border box like its cells, from the last grid the table was laid out
+    /// with. The table's grid places only the cells, so without these the rows had no box: no
+    /// `getBoundingClientRect`, `offsetHeight` or click point.
+    ///
+    /// As in Chromium, a row spans the columns (from the start of the first to the end of the last)
+    /// over its own row track, and a row group spans its rows. With collapsed borders, which are
+    /// laid out as the gutters between tracks (and as the table's border), a row reaches the middle
+    /// of the borders around it, as the cells' backgrounds do.
+    pub(crate) fn part_layouts(&self) -> Vec<(NodeId, taffy::Layout)> {
+        let info = self.computed_grid_info.borrow();
+        let Some(info) = info.as_ref() else {
+            return Vec::new();
+        };
+        let (half_x, half_y) = match self.border_collapse {
+            BorderCollapse::Collapse => {
+                let gap = self.style.gap.map(|gap| gap.into_raw().value());
+                (gap.width / 2.0, gap.height / 2.0)
+            }
+            BorderCollapse::Separate => (0.0, 0.0),
+        };
+        // the columns' extent: tracks may be listed right to left (`direction: rtl`)
+        let (left, right) = match info.columns.empty_axis_line {
+            Some(line) => (line, line),
+            None => info
+                .columns
+                .positions
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), track| {
+                    (left.min(track.start.min(track.end)), right.max(track.start.max(track.end)))
+                }),
+        };
+        let (left, right) = (left - half_x, right + half_x);
+        let first = info.rows.negative_implicit_tracks as usize;
+        let layout = |top: f32, bottom: f32| taffy::Layout {
+            location: taffy::Point { x: left, y: top },
+            size: taffy::Size { width: right - left, height: bottom - top },
+            ..taffy::Layout::new()
+        };
+
+        let mut out: Vec<(NodeId, taffy::Layout)> = Vec::with_capacity(self.rows.len());
+        let mut groups: Vec<(NodeId, f32, f32)> = Vec::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            let Some(track) = info.rows.positions.get(first + index) else {
+                continue;
+            };
+            let (top, bottom) = (track.start - half_y, track.end + half_y);
+            out.push((row.node_id, layout(top, bottom)));
+            let Some(group) = row.group else {
+                continue;
+            };
+            match groups.iter_mut().find(|(id, ..)| *id == group) {
+                Some((_, _, end)) => *end = bottom,
+                None => groups.push((group, top, bottom)),
+            }
+        }
+        out.extend(groups.into_iter().map(|(group, top, bottom)| (group, layout(top, bottom))));
+        out
+    }
+}
+
+/// acrender: a row's or row group's layout rounded as Taffy rounds a box, but with its table's
+/// border box as the origin (the table's position in the page is not known while it is laid out)
+#[cfg(not(feature = "writing-mode"))]
+pub(crate) fn round_in_place(layout: &taffy::Layout) -> taffy::Layout {
+    let (x, y) = (layout.location.x.round(), layout.location.y.round());
+    taffy::Layout {
+        location: taffy::Point { x, y },
+        size: taffy::Size {
+            width: (layout.location.x + layout.size.width).round() - x,
+            height: (layout.location.y + layout.size.height).round() - y,
+        },
+        ..*layout
+    }
+}
+
 impl std::fmt::Debug for TableContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TableContext")
@@ -401,6 +497,15 @@ pub(crate) fn build_table_context(
             top: style.gap.height,
             bottom: style.gap.height,
         };
+    }
+
+    // acrender: a row's or row group's box is placed in the table's border box, as the cells are
+    // (`TableContext::part_layouts`): the table is the box its location is relative to
+    // (an anonymous row was made with its row group there)
+    for row in &rows {
+        for part in std::iter::once(row.node_id).chain(row.group) {
+            doc.nodes[part].layout_parent.set(Some(table_root_node_id));
+        }
     }
 
     let layout_children = cells
@@ -822,6 +927,13 @@ fn tabular_children(doc: &mut BaseDocument, container_id: NodeId, out: &mut Vec<
         };
         if display.is_none() || display.is_contents() {
             child.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+        }
+        if display.is_none() {
+            // acrender: no box (Chromium's rect for it is all zeros): a row or cell hidden since its
+            // table was last laid out kept its box
+            *child.unrounded_layout_mut() = taffy::Layout::new();
+            *child.final_layout_mut() = taffy::Layout::new();
+            child.layout_parent.set(None);
         }
         if display.is_contents() {
             tabular_children(doc, child_id, out);
@@ -1281,4 +1393,70 @@ mod tests {
         doc.resolve(0.0);
         assert_eq!(rect(&doc, "t").3, 40.0);
     }
+
+    // acrender: the rows and row groups of 0x00-Community/libacde#65, with the boxes Chrome 158 gives them
+    // (getBoundingClientRect, the same page); empty cells of fixed sizes, so fonts play no part
+    const ROWS: &str = "<!doctype html><style>body { margin: 0 } td { padding: 0; width: 40px; height: 20px } table { margin: 5px; padding: 3px; border: 2px solid }</style><table id=sep style=\"border-spacing: 6px 4px\"><tbody id=sepb><tr id=sr1><td></td><td></td><td rowspan=2 style=\"height: 50px\"></td></tr><tr id=sr2><td></td></tr><tr id=sr3></tr><tr id=sr4><td></td><td></td><td></td></tr></tbody></table><table id=col style=\"border-collapse: collapse; padding: 0\"><tfoot id=cf><tr id=cfr><td></td><td></td></tr></tfoot><thead id=ch><tr id=chr><td></td><td></td></tr></thead><tbody id=cb><tr id=cbr1><td></td><td></td></tr><tr id=cbr2><td></td><td></td></tr></tbody></table><table id=rtl dir=rtl style=\"border-spacing: 4px\"><tr id=rr><td></td><td style=\"width: 60px\"></td></tr></table><div style=\"display: table\" id=anon><div id=ab style=\"height: 10px; width: 30px\"></div></div><style>#col td { border: 2px solid }</style>";
+
+    fn client_rect(doc: &BaseDocument, name: &str) -> (f64, f64, f64, f64) {
+        let r = doc.get_client_bounding_rect(by_id(doc, name)).unwrap();
+        (r.x, r.y, r.width, r.height)
+    }
+
+    #[test]
+    fn rows_and_row_groups_have_the_boxes_chrome_gives_them() {
+        let doc = load(ROWS);
+        for (name, chrome) in [
+            // separated borders: a row spans the columns over its track (a rowspan cell makes the first
+            // two rows 23px); a row without cells is a track of no height; a row group spans its rows
+            ("sepb", (16.0, 14.0, 132.0, 78.0)),
+            ("sr1", (16.0, 14.0, 132.0, 23.0)),
+            ("sr2", (16.0, 41.0, 132.0, 23.0)),
+            ("sr3", (16.0, 68.0, 132.0, 0.0)),
+            ("sr4", (16.0, 72.0, 132.0, 20.0)),
+            // collapsed borders: from the middle of the borders around it, with the header group
+            // first and the footer group last whatever their order in the source
+            ("ch", (6.0, 107.0, 84.0, 22.0)),
+            ("chr", (6.0, 107.0, 84.0, 22.0)),
+            ("cb", (6.0, 129.0, 84.0, 44.0)),
+            ("cbr1", (6.0, 129.0, 84.0, 22.0)),
+            ("cbr2", (6.0, 151.0, 84.0, 22.0)),
+            ("cf", (6.0, 173.0, 84.0, 22.0)),
+            ("cfr", (6.0, 173.0, 84.0, 22.0)),
+            // right to left
+            ("rr", (14.0, 210.0, 104.0, 20.0)),
+        ] {
+            assert_eq!(client_rect(&doc, name), chrome, "{name}: getBoundingClientRect");
+            let (x, y, width, height) = rect(&doc, name);
+            assert_eq!((x as f64, y as f64, width as f64, height as f64), chrome, "{name}: the rounded layout");
+        }
+    }
+
+    #[test]
+    fn a_row_box_follows_its_table_when_it_moves() {
+        let mut doc = load(ROWS);
+        let sep = by_id(&doc, "sep");
+        let mut mutator = doc.mutate();
+        mutator.set_attribute(sep, QualName::new(None, ns!(), "style".into()), "border-spacing: 6px 4px; margin-left: 25px");
+        drop(mutator);
+        doc.resolve(0.0);
+        assert_eq!(client_rect(&doc, "sr2"), (36.0, 41.0, 132.0, 23.0));
+        assert_eq!(client_rect(&doc, "rr"), (14.0, 210.0, 104.0, 20.0), "a table after it stays where it was");
+    }
+
+
+    #[test]
+    fn a_row_hidden_later_has_no_box() {
+        let mut doc = load(ROWS);
+        let row = by_id(&doc, "sr4");
+        assert_eq!(client_rect(&doc, "sr4"), (16.0, 72.0, 132.0, 20.0));
+        let mut mutator = doc.mutate();
+        mutator.set_attribute(row, QualName::new(None, ns!(), "style".into()), "display: none");
+        drop(mutator);
+        doc.resolve(0.0);
+        assert_eq!(client_rect(&doc, "sr4"), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(rect(&doc, "sr4").2, 0.0);
+        assert_eq!(client_rect(&doc, "sepb"), (16.0, 14.0, 132.0, 54.0), "the group spans the rows left");
+    }
+
 }

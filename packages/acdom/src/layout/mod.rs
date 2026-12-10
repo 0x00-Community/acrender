@@ -559,6 +559,21 @@ impl LayoutPassState<'_> {
                     // Absolutely positioned children take no part in the table grid. Their
                     // static position is the top-left of the table's content box.
                     let context = table_wrapper.ctx;
+
+                    // acrender: the rows and row groups, which the grid does not place (see
+                    // `TableContext::part_layouts`). `physicalise_and_round_layout` rounds them in
+                    // page coordinates with the cells; without it (no writing-mode support) they
+                    // are rounded here, relative to the table
+                    if inputs.run_mode == RunMode::PerformLayout {
+                        for (part, layout) in context.part_layouts() {
+                            let part = &mut self.nodes[part];
+                            *part.unrounded_layout_mut() = layout;
+                            #[cfg(not(feature = "writing-mode"))]
+                            {
+                                *part.final_layout_mut() = table::round_in_place(&layout);
+                            }
+                        }
+                    }
                     if inputs.run_mode == RunMode::PerformLayout && !context.oof_children.is_empty()
                     {
                         let style = &context.style;
