@@ -32,14 +32,19 @@ fn gradient(paint: &Paint) -> Option<&Gradient> {
 /// The bounding box of a clip layer's path in the scene (its transform applied)
 fn clip_box(command: &RenderCommand) -> Option<Rect> {
     match command {
-        RenderCommand::PushClipLayer(c) => Some(c.transform.transform_rect_bbox(c.clip.bounding_box())),
+        RenderCommand::PushClipLayer(c) => {
+            Some(c.transform.transform_rect_bbox(c.clip.bounding_box()))
+        }
         RenderCommand::PushLayer(l) => Some(l.transform.transform_rect_bbox(l.clip.bounding_box())),
         _ => None,
     }
 }
 
 fn near(a: Rect, b: Rect) -> bool {
-    (a.x0 - b.x0).abs() < 0.01 && (a.y0 - b.y0).abs() < 0.01 && (a.x1 - b.x1).abs() < 0.01 && (a.y1 - b.y1).abs() < 0.01
+    (a.x0 - b.x0).abs() < 0.01
+        && (a.y0 - b.y0).abs() < 0.01
+        && (a.x1 - b.x1).abs() < 0.01
+        && (a.y1 - b.y1).abs() < 0.01
 }
 
 fn glyph_runs(commands: &[RenderCommand]) -> Vec<&acde_scene::GlyphRunCommand> {
@@ -57,7 +62,9 @@ fn glyph_runs(commands: &[RenderCommand]) -> Vec<&acde_scene::GlyphRunCommand> {
 fn text_clip_group(commands: &[RenderCommand]) -> &[RenderCommand] {
     let dest_in = commands
         .iter()
-        .position(|c| matches!(c, RenderCommand::PushLayer(l) if l.blend.compose == Compose::DestIn))
+        .position(
+            |c| matches!(c, RenderCommand::PushLayer(l) if l.blend.compose == Compose::DestIn),
+        )
         .expect("a DestIn layer");
     let start = commands[..dest_in]
         .iter()
@@ -89,8 +96,16 @@ fn background_clip_text_masks_the_background_with_the_glyphs() {
     let group = text_clip_group(&commands);
     // the isolation layer and the DestIn layer are the border box
     let border_box = clip_box(&group[0]).unwrap();
-    assert!(near(border_box, Rect::new(0.0, 0.0, 200.0, border_box.y1)), "{border_box:?}");
-    let dest_in = group.iter().position(|c| matches!(c, RenderCommand::PushLayer(l) if l.blend.compose == Compose::DestIn)).unwrap();
+    assert!(
+        near(border_box, Rect::new(0.0, 0.0, 200.0, border_box.y1)),
+        "{border_box:?}"
+    );
+    let dest_in = group
+        .iter()
+        .position(
+            |c| matches!(c, RenderCommand::PushLayer(l) if l.blend.compose == Compose::DestIn),
+        )
+        .unwrap();
     assert!(near(clip_box(&group[dest_in]).unwrap(), border_box));
     // the gradient is painted inside, before the mask
     let fill = group[..dest_in]
@@ -100,7 +115,9 @@ fn background_clip_text_masks_the_background_with_the_glyphs() {
             _ => None,
         })
         .expect("the gradient inside the group");
-    let GradientKind::Linear(line) = fill.kind else { panic!("linear: {:?}", fill.kind) };
+    let GradientKind::Linear(line) = fill.kind else {
+        panic!("linear: {:?}", fill.kind)
+    };
     assert_eq!((line.start.x, line.end.x), (0.0, 200.0));
     // the mask: the two glyphs, opaque
     let mask = glyph_runs(&group[dest_in..]);
@@ -108,7 +125,10 @@ fn background_clip_text_masks_the_background_with_the_glyphs() {
     assert_eq!(mask[0].glyphs.len(), 2);
     assert_eq!(solid(&mask[0].brush), Some([0.0, 0.0, 0.0, 1.0]));
     // no gradient outside the group (the box is not filled), and the text itself is transparent
-    let outside = commands.iter().filter(|c| matches!(c, RenderCommand::Fill(f) if gradient(&f.brush).is_some())).count();
+    let outside = commands
+        .iter()
+        .filter(|c| matches!(c, RenderCommand::Fill(f) if gradient(&f.brush).is_some()))
+        .count();
     assert_eq!(outside, 1);
     let runs = glyph_runs(&commands);
     let text = runs.last().unwrap();
@@ -136,7 +156,11 @@ fn background_clip_text_takes_descendants_text() {
         .map(|g| g.transform)
         .collect();
     for run in glyph_runs(group) {
-        assert!(text.contains(&run.transform), "{:?} not among {text:?}", run.transform);
+        assert!(
+            text.contains(&run.transform),
+            "{:?} not among {text:?}",
+            run.transform
+        );
     }
 }
 
@@ -166,7 +190,10 @@ fn text_fill_color_fills_glyphs_and_currentcolor_decorations() {
     assert_eq!(runs.len(), 1);
     let orange = [1.0, 165.0 / 255.0, 0.0, 1.0];
     let fill = solid(&runs[0].brush).unwrap();
-    assert!(fill.iter().zip(orange).all(|(a, b)| (a - b).abs() < 1e-6), "{fill:?}");
+    assert!(
+        fill.iter().zip(orange).all(|(a, b)| (a - b).abs() < 1e-6),
+        "{fill:?}"
+    );
     let underline = commands
         .iter()
         .find_map(|c| match c {
@@ -175,7 +202,13 @@ fn text_fill_color_fills_glyphs_and_currentcolor_decorations() {
         })
         .expect("the underline");
     // text-decoration-color: currentcolor is the fill colour (Chrome 158); the border is `color`
-    assert!(underline.iter().zip(orange).all(|(a, b)| (a - b).abs() < 1e-6), "{underline:?}");
+    assert!(
+        underline
+            .iter()
+            .zip(orange)
+            .all(|(a, b)| (a - b).abs() < 1e-6),
+        "{underline:?}"
+    );
 }
 
 /// The clip of the first clip layer after the body's (the box's clip-path)
@@ -192,21 +225,56 @@ fn clip_path_shapes() {
         )
     };
     // closest-side of the centre by default; lengths zoomed
-    assert!(near(first_clip(&page("circle(30px)", 1.0)), Rect::new(20.0, 20.0, 80.0, 80.0)));
-    assert!(near(first_clip(&page("circle(30px)", 2.0)), Rect::new(40.0, 40.0, 160.0, 160.0)));
-    assert!(near(first_clip(&page("circle()", 1.0)), Rect::new(0.0, 0.0, 100.0, 100.0)));
-    assert!(near(first_clip(&page("ellipse(40% 30% at 50% 50%)", 1.0)), Rect::new(10.0, 20.0, 90.0, 80.0)));
+    assert!(near(
+        first_clip(&page("circle(30px)", 1.0)),
+        Rect::new(20.0, 20.0, 80.0, 80.0)
+    ));
+    assert!(near(
+        first_clip(&page("circle(30px)", 2.0)),
+        Rect::new(40.0, 40.0, 160.0, 160.0)
+    ));
+    assert!(near(
+        first_clip(&page("circle()", 1.0)),
+        Rect::new(0.0, 0.0, 100.0, 100.0)
+    ));
+    assert!(near(
+        first_clip(&page("ellipse(40% 30% at 50% 50%)", 1.0)),
+        Rect::new(10.0, 20.0, 90.0, 80.0)
+    ));
     // inset() is top right bottom left; xywh() and rect() compute to it
-    assert!(near(first_clip(&page("inset(10px 20% 5px 15px)", 1.0)), Rect::new(15.0, 10.0, 80.0, 95.0)));
-    assert!(near(first_clip(&page("xywh(5px 6px 50% 40px)", 1.0)), Rect::new(5.0, 6.0, 55.0, 46.0)));
-    assert!(near(first_clip(&page("rect(5px 80% 50px 10px)", 1.0)), Rect::new(10.0, 5.0, 80.0, 50.0)));
-    assert!(near(first_clip(&page("polygon(50% 0, 100% 100%, 0 100%)", 1.0)), Rect::new(0.0, 0.0, 100.0, 100.0)));
-    assert!(near(first_clip(&page("polygon(10px 20px, 30px 20px, 30px 70px)", 2.0)), Rect::new(20.0, 40.0, 60.0, 140.0)));
+    assert!(near(
+        first_clip(&page("inset(10px 20% 5px 15px)", 1.0)),
+        Rect::new(15.0, 10.0, 80.0, 95.0)
+    ));
+    assert!(near(
+        first_clip(&page("xywh(5px 6px 50% 40px)", 1.0)),
+        Rect::new(5.0, 6.0, 55.0, 46.0)
+    ));
+    assert!(near(
+        first_clip(&page("rect(5px 80% 50px 10px)", 1.0)),
+        Rect::new(10.0, 5.0, 80.0, 50.0)
+    ));
+    assert!(near(
+        first_clip(&page("polygon(50% 0, 100% 100%, 0 100%)", 1.0)),
+        Rect::new(0.0, 0.0, 100.0, 100.0)
+    ));
+    assert!(near(
+        first_clip(&page("polygon(10px 20px, 30px 20px, 30px 70px)", 2.0)),
+        Rect::new(20.0, 40.0, 60.0, 140.0)
+    ));
     // shape(): `from` is the first point; hline / vline to a percentage of the reference box
-    assert!(near(first_clip(&page("shape(from 10px 10px, hline to 50%, vline by 30px, close)", 1.0)), Rect::new(10.0, 10.0, 50.0, 40.0)));
+    assert!(near(
+        first_clip(&page(
+            "shape(from 10px 10px, hline to 50%, vline by 30px, close)",
+            1.0
+        )),
+        Rect::new(10.0, 10.0, 50.0, 40.0)
+    ));
     // the reference box
     assert!(near(
-        first_clip("<style>body { margin: 0 } div { width: 100px; height: 100px; padding: 10px; border: 5px solid; clip-path: content-box }</style><div></div>"),
+        first_clip(
+            "<style>body { margin: 0 } div { width: 100px; height: 100px; padding: 10px; border: 5px solid; clip-path: content-box }</style><div></div>"
+        ),
         Rect::new(15.0, 15.0, 115.0, 115.0)
     ));
 }
@@ -233,13 +301,27 @@ fn linear_gradient_geometry_and_stops() {
             _ => None,
         })
         .expect("a gradient");
-    let GradientKind::Linear(line) = g.kind else { panic!("linear: {:?}", g.kind) };
+    let GradientKind::Linear(line) = g.kind else {
+        panic!("linear: {:?}", g.kind)
+    };
     let got = [line.start.x, line.start.y, line.end.x, line.end.y];
-    assert!(got.iter().zip([0.0, 25.0, 100.0, 25.0]).all(|(a, b)| (a - b).abs() < 1e-9), "{got:?}");
-    let stops: Vec<(f32, [f32; 4])> = g.stops.iter().map(|s| (s.offset, s.color.components)).collect();
+    assert!(
+        got.iter()
+            .zip([0.0, 25.0, 100.0, 25.0])
+            .all(|(a, b)| (a - b).abs() < 1e-9),
+        "{got:?}"
+    );
+    let stops: Vec<(f32, [f32; 4])> = g
+        .stops
+        .iter()
+        .map(|s| (s.offset, s.color.components))
+        .collect();
     // the painter pads the line's ends with the first / last colour
     let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
-    assert_eq!(stops, vec![(0.0, red), (0.2, red), (0.8, blue), (1.0, blue)]);
+    assert_eq!(
+        stops,
+        vec![(0.0, red), (0.2, red), (0.8, blue), (1.0, blue)]
+    );
 }
 
 #[test]
@@ -251,7 +333,12 @@ fn background_clip_text_takes_text_decorations() {
          <div id=t>Hi</div>",
     );
     let group = text_clip_group(&commands);
-    let dest_in = group.iter().position(|c| matches!(c, RenderCommand::PushLayer(l) if l.blend.compose == Compose::DestIn)).unwrap();
+    let dest_in = group
+        .iter()
+        .position(
+            |c| matches!(c, RenderCommand::PushLayer(l) if l.blend.compose == Compose::DestIn),
+        )
+        .unwrap();
     let underline = group[dest_in..].iter().find_map(|c| match c {
         RenderCommand::Stroke(s) => solid(&s.brush),
         _ => None,
@@ -282,26 +369,46 @@ fn clip_path_arcs_and_path_zoom() {
     // expected values from Chrome 158's hit testing of the same clip paths
     // (document.elementFromPoint inside / outside the clip)
     let page = |clip: &str, zoom: f32| {
-        format!("<style>body {{ margin: 0 }} div {{ width: 200px; height: 100px; background: red; clip-path: {clip}; zoom: {zoom} }}</style><div></div>")
+        format!(
+            "<style>body {{ margin: 0 }} div {{ width: 200px; height: 100px; background: red; clip-path: {clip}; zoom: {zoom} }}</style><div></div>"
+        )
     };
     // cw / sweep flag 1 goes clockwise: from the left point over the top
-    for clip in ["shape(from 0 50px, arc to 100px 50px of 50px cw, close)", "path('M0 50 A50 50 0 0 1 100 50 Z')"] {
+    for clip in [
+        "shape(from 0 50px, arc to 100px 50px of 50px cw, close)",
+        "path('M0 50 A50 50 0 0 1 100 50 Z')",
+    ] {
         assert!(clip_contains(&page(clip, 1.0), (50.0, 10.0)), "{clip}");
         assert!(!clip_contains(&page(clip, 1.0), (50.0, 90.0)), "{clip}");
     }
-    for clip in ["shape(from 0 50px, arc to 100px 50px of 50px, close)", "path('M0 50 A50 50 0 0 0 100 50 Z')"] {
+    for clip in [
+        "shape(from 0 50px, arc to 100px 50px of 50px, close)",
+        "path('M0 50 A50 50 0 0 0 100 50 Z')",
+    ] {
         assert!(!clip_contains(&page(clip, 1.0), (50.0, 10.0)), "{clip}");
         assert!(clip_contains(&page(clip, 1.0), (50.0, 90.0)), "{clip}");
     }
     // the rotation is in degrees: rotated 90deg the 40 x 10 ellipse bulges 10px to the right
-    for clip in ["path('M50 10 A40 10 90 0 1 50 90 Z')", "shape(from 50px 10px, arc to 50px 90px of 40px 10px cw rotate 90deg, close)"] {
+    for clip in [
+        "path('M50 10 A40 10 90 0 1 50 90 Z')",
+        "shape(from 50px 10px, arc to 50px 90px of 40px 10px cw rotate 90deg, close)",
+    ] {
         assert!(clip_contains(&page(clip, 1.0), (55.0, 50.0)), "{clip}");
         assert!(!clip_contains(&page(clip, 1.0), (80.0, 50.0)), "{clip}");
     }
-    assert!(clip_contains(&page("path('M50 10 A40 10 0 0 1 50 90 Z')", 1.0), (80.0, 50.0)));
+    assert!(clip_contains(
+        &page("path('M50 10 A40 10 0 0 1 50 90 Z')", 1.0),
+        (80.0, 50.0)
+    ));
     // path() numbers are zoomed
-    assert!(clip_contains(&page("path('M0 0 H50 V50 H0 Z')", 2.0), (90.0, 90.0)));
-    assert!(!clip_contains(&page("path('M0 0 H50 V50 H0 Z')", 2.0), (110.0, 50.0)));
+    assert!(clip_contains(
+        &page("path('M0 0 H50 V50 H0 Z')", 2.0),
+        (90.0, 90.0)
+    ));
+    assert!(!clip_contains(
+        &page("path('M0 0 H50 V50 H0 Z')", 2.0),
+        (110.0, 50.0)
+    ));
 }
 
 #[test]
@@ -323,7 +430,12 @@ fn a_rounded_box_paints_only_the_border_edges_that_have_a_width() {
     assert_eq!(edges("0"), []);
     let bottom = edges("0 0 1px 0");
     assert_eq!(bottom.len(), 1);
-    assert!([bottom[0].x0, bottom[0].y0, bottom[0].x1, bottom[0].y1].iter().all(|v| v.is_finite()), "{bottom:?}");
+    assert!(
+        [bottom[0].x0, bottom[0].y0, bottom[0].x1, bottom[0].y1]
+            .iter()
+            .all(|v| v.is_finite()),
+        "{bottom:?}"
+    );
     assert_eq!(bottom[0].height(), 1.0);
 }
 
@@ -333,11 +445,15 @@ fn clips_at_fill(commands: &[RenderCommand], rgba: [f32; 4]) -> Option<Vec<Rect>
     let mut clips: Vec<Option<Rect>> = Vec::new();
     for command in commands {
         match command {
-            RenderCommand::PushClipLayer(_) | RenderCommand::PushLayer(_) => clips.push(clip_box(command)),
+            RenderCommand::PushClipLayer(_) | RenderCommand::PushLayer(_) => {
+                clips.push(clip_box(command))
+            }
             RenderCommand::PopLayer => {
                 clips.pop();
             }
-            RenderCommand::Fill(f) if solid(&f.brush) == Some(rgba) => return Some(clips.into_iter().flatten().collect()),
+            RenderCommand::Fill(f) if solid(&f.brush) == Some(rgba) => {
+                return Some(clips.into_iter().flatten().collect());
+            }
             _ => {}
         }
     }
@@ -363,7 +479,9 @@ fn a_fixed_box_in_a_scrolling_stacking_context_escapes_its_overflow_clip() {
     );
     let tip = clips_at_fill(&commands, [1.0, 0.0, 0.0, 1.0]);
     assert!(
-        tip.as_ref().is_none_or(|clips| clips.iter().any(|c| near(*c, Rect::new(10.0, 10.0, 110.0, 110.0)))),
+        tip.as_ref().is_none_or(|clips| clips
+            .iter()
+            .any(|c| near(*c, Rect::new(10.0, 10.0, 110.0, 110.0)))),
         "an absolute box contained by the menu is still clipped (or culled) by it: {tip:?}"
     );
 }

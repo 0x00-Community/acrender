@@ -29,9 +29,22 @@ pub(super) fn draw_text_shadows<S: PaintScene>(
             continue;
         }
         let reach = std_deviation * 3.0;
-        let filter: Filter = [GaussianBlur { std_deviation: std_deviation as f32 }.into()].into_iter().collect();
+        let filter: Filter = [GaussianBlur {
+            std_deviation: std_deviation as f32,
+        }
+        .into()]
+        .into_iter()
+        .collect();
         let clip = bounds.inflate(reach, reach);
-        scene.push_layer(Fill::NonZero, Mix::Normal, 1.0, shifted, &clip, Some(Arc::new(filter)), None);
+        scene.push_layer(
+            Fill::NonZero,
+            Mix::Normal,
+            1.0,
+            shifted,
+            &clip,
+            Some(Arc::new(filter)),
+            None,
+        );
         draw(scene, color, shifted);
         scene.pop_layer();
     }

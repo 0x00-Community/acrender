@@ -118,18 +118,48 @@ fn flatten(scene: &Scene, pieces: &[acrender::Piece]) -> Vec<RenderCommand> {
 }
 
 /// Panics when the cached frame isn't the reference paint (to float noise)
-fn check_cache(name: &str, frame: &str, doc: &mut BaseDocument, cache: &mut acrender::PaintCache, scale: f32, size: (u32, u32)) {
+fn check_cache(
+    name: &str,
+    frame: &str,
+    doc: &mut BaseDocument,
+    cache: &mut acrender::PaintCache,
+    scale: f32,
+    size: (u32, u32),
+) {
     let none = HashSet::new();
     let mut reference = Scene::new();
-    acrender::paint_scene_reference(&mut reference, doc, (scale as f64, size.0, size.1), true, &none);
+    acrender::paint_scene_reference(
+        &mut reference,
+        doc,
+        (scale as f64, size.0, size.1),
+        true,
+        &none,
+    );
     let (mut scene, mut pieces) = (Scene::new(), Vec::new());
-    acrender::paint_scene_cached(&mut scene, &mut pieces, doc, (scale as f64, size.0, size.1), cache, true, &none);
+    acrender::paint_scene_cached(
+        &mut scene,
+        &mut pieces,
+        doc,
+        (scale as f64, size.0, size.1),
+        cache,
+        true,
+        &none,
+    );
     let mut dumper = Dumper::default();
     let want = dumper.commands(&reference.commands);
     let got = dumper.commands(&flatten(&scene, &pieces));
-    assert_eq!(want.len(), got.len(), "{name}: cached {frame} frame has {} commands, the reference {}", got.len(), want.len());
+    assert_eq!(
+        want.len(),
+        got.len(),
+        "{name}: cached {frame} frame has {} commands, the reference {}",
+        got.len(),
+        want.len()
+    );
     for (i, (w, g)) in want.iter().zip(&got).enumerate() {
-        assert!(dump::same_within(w, g, 1e-6), "{name}: cached {frame} frame differs at {i}:\n  reference {w}\n  cached    {g}");
+        assert!(
+            dump::same_within(w, g, 1e-6),
+            "{name}: cached {frame} frame differs at {i}:\n  reference {w}\n  cached    {g}"
+        );
     }
 }
 
@@ -152,7 +182,11 @@ struct Totals {
 fn compare(
     old: &[String],
     new: &[String],
-) -> ((usize, usize, usize, usize, usize), BTreeMap<&'static str, usize>, Vec<(String, String)>) {
+) -> (
+    (usize, usize, usize, usize, usize),
+    BTreeMap<&'static str, usize>,
+    Vec<(String, String)>,
+) {
     // paired on keys (numbers rounded), so commands that differ by noise still pair up
     let keys = |lines: &[String]| lines.iter().map(|l| dump::key(l)).collect::<Vec<_>>();
     let pairs = dump::matches(&keys(old), &keys(new));
@@ -211,8 +245,13 @@ fn compare(
 
 fn judge(pages: Vec<Page>) {
     let out = std::env::var("PAINT_JUDGE_OUT").ok().map(PathBuf::from);
-    let baseline = std::env::var("PAINT_JUDGE_BASELINE").ok().map(PathBuf::from);
-    let show: usize = std::env::var("PAINT_JUDGE_SHOW").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let baseline = std::env::var("PAINT_JUDGE_BASELINE")
+        .ok()
+        .map(PathBuf::from);
+    let show: usize = std::env::var("PAINT_JUDGE_SHOW")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     if let Some(out) = &out {
         std::fs::create_dir_all(out).unwrap();
     }
@@ -271,7 +310,10 @@ fn judge(pages: Vec<Page>) {
             let target = doc
                 .tree()
                 .iter()
-                .find(|(_, n)| n.element_data().is_some_and(|e| e.attr(acdom::local_name!("id")) == Some("mutate")))
+                .find(|(_, n)| {
+                    n.element_data()
+                        .is_some_and(|e| e.attr(acdom::local_name!("id")) == Some("mutate"))
+                })
                 .map(|(id, _)| id);
             // a reused frame re-records only the fragments that change every frame (form
             // controls, iframes, canvases): the styles (acss `Arc`s) are kept between frames
@@ -284,17 +326,30 @@ fn judge(pages: Vec<Page>) {
                 cache.stats.reused
             );
             if let Some(target) = target {
-                doc.mutate().set_style_property(target, "outline", "3px solid rgb(9, 99, 199)");
+                doc.mutate()
+                    .set_style_property(target, "outline", "3px solid rgb(9, 99, 199)");
                 doc.resolve(0.0);
                 check_cache(&key, "restyled", &mut doc, &mut cache, scale, size);
                 // an inherited change on an ancestor: the text of every fragment below it
                 let body = doc.try_root_element().and_then(|root| {
-                    root.children.iter().copied().find(|&c| doc.get_node(c).is_some_and(|n| n.data.is_element_with_tag_name(&acdom::local_name!("body"))))
+                    root.children.iter().copied().find(|&c| {
+                        doc.get_node(c).is_some_and(|n| {
+                            n.data.is_element_with_tag_name(&acdom::local_name!("body"))
+                        })
+                    })
                 });
                 if let Some(body) = body {
-                    doc.mutate().set_style_property(body, "color", "rgb(200, 30, 40)");
+                    doc.mutate()
+                        .set_style_property(body, "color", "rgb(200, 30, 40)");
                     doc.resolve(0.0);
-                    check_cache(&key, "restyled (inherited)", &mut doc, &mut cache, scale, size);
+                    check_cache(
+                        &key,
+                        "restyled (inherited)",
+                        &mut doc,
+                        &mut cache,
+                        scale,
+                        size,
+                    );
                 }
             }
         }

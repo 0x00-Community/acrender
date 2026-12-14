@@ -64,10 +64,12 @@ impl Node {
         let current_color = style.groups.color();
         match style.groups.scrollbar_color() {
             acss::values::effects::ScrollbarColorOf::Auto => ScrollbarColor::Auto,
-            acss::values::effects::ScrollbarColorOf::Colors(thumb, track) => ScrollbarColor::Colors {
-                thumb: thumb.resolve(current_color),
-                track: track.resolve(current_color),
-            },
+            acss::values::effects::ScrollbarColorOf::Colors(thumb, track) => {
+                ScrollbarColor::Colors {
+                    thumb: thumb.resolve(current_color),
+                    track: track.resolve(current_color),
+                }
+            }
         }
     }
 

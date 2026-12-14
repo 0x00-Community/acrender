@@ -11,7 +11,11 @@ impl ElementCx<'_, '_> {
     /// Geometry comes from [`Node::scrollbar_thumb`], shared with the
     /// thumb-drag hit testing in blitz-dom.
     #[cfg(feature = "scrollbars")]
-    pub(in crate::render) fn draw_scrollbars(&self, scene: &mut impl PaintScene, transform: Affine) {
+    pub(in crate::render) fn draw_scrollbars(
+        &self,
+        scene: &mut impl PaintScene,
+        transform: Affine,
+    ) {
         // css-scrollbars-1 scrollbar-color: author thumb/track colors
         use acdom::node::ScrollbarRef;
         use taffy::AbsoluteAxis;
@@ -137,7 +141,10 @@ impl ElementCx<'_, '_> {
 
     /// acrender: "…" for `text-overflow: ellipsis` (when the box clips its overflow) and
     /// `-webkit-line-clamp`, with the marker shaped by layout.
-    pub(in crate::render) fn ellipsis<'l>(&self, text_layout: &'l TextLayout) -> Option<crate::text::Ellipsis<'l>> {
+    pub(in crate::render) fn ellipsis<'l>(
+        &self,
+        text_layout: &'l TextLayout,
+    ) -> Option<crate::text::Ellipsis<'l>> {
         use acdom::acss::values::text::OverflowSide;
         let marker = text_layout.ellipsis.as_ref()?;
         let groups = &self.style.groups;
@@ -146,13 +153,19 @@ impl ElementCx<'_, '_> {
         // a fraction of a pixel narrower than the text once rounded, which is no overflow (Chrome keeps layout in
         // fractional units and snaps only when painting)
         let u = self.node.unrounded_layout();
-        let unrounded = (u.size.width - u.border.left - u.border.right - u.padding.left - u.padding.right) as f64 * self.scale;
+        let unrounded =
+            (u.size.width - u.border.left - u.border.right - u.padding.left - u.padding.right)
+                as f64
+                * self.scale;
         Some(crate::text::Ellipsis {
             end: self.frame.content_box.width().max(unrounded) as f32,
             marker,
             // the end side's value (one value is the end side's, two are left then right)
             overflow: clips
-                && matches!(groups.text_overflow().0.last(), Some(OverflowSide::Ellipsis)),
+                && matches!(
+                    groups.text_overflow().0.last(),
+                    Some(OverflowSide::Ellipsis)
+                ),
             clamp_line: text_layout.clamp.map(|n| n - 1),
             align: {
                 let rtl = *groups.direction() == Direction::Rtl;
@@ -415,7 +428,14 @@ impl ElementCx<'_, '_> {
     /// rectangle is culled here, before it becomes a reference of the fragment being recorded (a
     /// row scrolled out of a scroller's view, which painted inside the scroller's fragment when it
     /// was not a layer).
-    fn draw_layers(&self, scene: &mut Scene, negative: bool, transform: Affine, clip_rect: Rect, own: OwnPaint) {
+    fn draw_layers(
+        &self,
+        scene: &mut Scene,
+        negative: bool,
+        transform: Affine,
+        clip_rect: Rect,
+        own: OwnPaint,
+    ) {
         let Some(sc) = &self.node.stacking_context else {
             return;
         };
@@ -426,9 +446,9 @@ impl ElementCx<'_, '_> {
         let mut noted: Vec<NodeId> = Vec::new();
 
         let scrollbars_after = (!negative).then(|| {
-            entries
-                .iter()
-                .rposition(|child| tree.get(child.node_id).is_some() && !child.escapes_overflow_of(tree, self.node.id))
+            entries.iter().rposition(|child| {
+                tree.get(child.node_id).is_some() && !child.escapes_overflow_of(tree, self.node.id)
+            })
         });
         if scrollbars_after == Some(None) {
             self.draw_own_scrollbars(scene, own);
@@ -457,7 +477,8 @@ impl ElementCx<'_, '_> {
                             clips.close(scene);
                             visible = clip_rect;
                             for clip in chain.iter() {
-                                visible = visible.intersect(self.layer_clip_bounds(clip, transform, &mut noted));
+                                visible = visible
+                                    .intersect(self.layer_clip_bounds(clip, transform, &mut noted));
                             }
                         }
                         if !self.layer_culled(node, at, visible) {
@@ -470,7 +491,11 @@ impl ElementCx<'_, '_> {
                                 clips.open.extend_from_slice(&chain);
                             }
                             drop(chain);
-                            let cull = if self.context.scrollport_cull { visible } else { clip_rect };
+                            let cull = if self.context.scrollport_cull {
+                                visible
+                            } else {
+                                clip_rect
+                            };
                             self.draw_layer(scene, child, node, at, cull);
                         }
                     }
@@ -505,7 +530,14 @@ impl ElementCx<'_, '_> {
     /// acrender: one entry of `draw_layers`: the layer's box, or a scroll container's overlay
     /// scrollbars (unscrolled, at its border box; a fragment being recorded depends on their
     /// opacity through the container's dependency)
-    fn draw_layer(&self, scene: &mut Scene, child: &acdom::HoistedPaintChild, node: &Node, at: Affine, cull: Rect) {
+    fn draw_layer(
+        &self,
+        scene: &mut Scene,
+        child: &acdom::HoistedPaintChild,
+        node: &Node,
+        at: Affine,
+        cull: Rect,
+    ) {
         if !child.scrollbars {
             self.render_node(scene, child.node_id, at, cull);
             return;
@@ -516,8 +548,12 @@ impl ElementCx<'_, '_> {
                 builder.visit(self.context.dom, node, None);
             }
             let location = node.final_layout().location;
-            let transform = at * Affine::translate(Vec2::new(location.x as f64, location.y as f64) * self.scale);
-            if let Some(cx) = self.context.element_cx(node, *node.final_layout(), transform) {
+            let transform = at
+                * Affine::translate(Vec2::new(location.x as f64, location.y as f64) * self.scale);
+            if let Some(cx) = self
+                .context
+                .element_cx(node, *node.final_layout(), transform)
+            {
                 cx.draw_scrollbars(scene, transform);
             }
         }
@@ -527,7 +563,12 @@ impl ElementCx<'_, '_> {
 
     /// acrender: the screen bounds of the padding box of `clip.node_id` (what its overflow clip
     /// leaves visible); a fragment being recorded depends on that box (noted once per box)
-    fn layer_clip_bounds(&self, clip: &acdom::LayerClip, transform: Affine, noted: &mut Vec<NodeId>) -> Rect {
+    fn layer_clip_bounds(
+        &self,
+        clip: &acdom::LayerClip,
+        transform: Affine,
+        noted: &mut Vec<NodeId>,
+    ) -> Rect {
         let dom = self.context.dom;
         let Some(node) = dom.get_node(clip.node_id) else {
             return Rect::ZERO;
@@ -550,7 +591,9 @@ impl ElementCx<'_, '_> {
             x: clip.offset.x as f64 * scale,
             y: clip.offset.y as f64 * scale,
         });
-        self.context.screen_transform(at).transform_rect_bbox(padding_box)
+        self.context
+            .screen_transform(at)
+            .transform_rect_bbox(padding_box)
     }
 
     /// acrender: whether the layer `node`, placed with `transform` (its parent's, before its own
@@ -559,13 +602,26 @@ impl ElementCx<'_, '_> {
     fn layer_culled(&self, node: &Node, transform: Affine, visible: Rect) -> bool {
         let layout = node.final_layout();
         let scale = self.scale;
-        let border_box = Rect::new(0.0, 0.0, layout.size.width as f64 * scale, layout.size.height as f64 * scale);
+        let border_box = Rect::new(
+            0.0,
+            0.0,
+            layout.size.width as f64 * scale,
+            layout.size.height as f64 * scale,
+        );
         let overflow = *node.scrollable_overflow();
         let local = transform
-            * Affine::translate(Vec2::new(layout.location.x as f64, layout.location.y as f64) * scale)
+            * Affine::translate(
+                Vec2::new(layout.location.x as f64, layout.location.y as f64) * scale,
+            )
             * node.transform().as_deref().copied().unwrap_or_default();
-        let bbox = self.context.screen_transform(local).transform_rect_bbox(overflow.union(border_box));
-        let culled = bbox.x1 < visible.x0 || bbox.x0 > visible.x1 || bbox.y1 < visible.y0 || bbox.y0 > visible.y1;
+        let bbox = self
+            .context
+            .screen_transform(local)
+            .transform_rect_bbox(overflow.union(border_box));
+        let culled = bbox.x1 < visible.x0
+            || bbox.x0 > visible.x1
+            || bbox.y1 < visible.y0
+            || bbox.y0 > visible.y1;
         if culled && let Some(builder) = self.context.recording.borrow_mut().last_mut() {
             builder.visit(self.context.dom, node, None);
             builder.painted(Some(overflow), Rect::ZERO);
@@ -576,9 +632,17 @@ impl ElementCx<'_, '_> {
     /// acrender: clip to the padding box of `clip.node_id` (its corners included), as its own
     /// overflow clip does (render/element/tree.rs); `layer_clip_bounds` noted the box as a
     /// dependency. Whether it pushed a layer.
-    fn push_layer_clip(&self, scene: &mut Scene, clip: &acdom::LayerClip, transform: Affine) -> bool {
+    fn push_layer_clip(
+        &self,
+        scene: &mut Scene,
+        clip: &acdom::LayerClip,
+        transform: Affine,
+    ) -> bool {
         let dom = self.context.dom;
-        let Some((node, style)) = dom.get_node(clip.node_id).and_then(|node| Some((node, node.style()?))) else {
+        let Some((node, style)) = dom
+            .get_node(clip.node_id)
+            .and_then(|node| Some((node, node.style()?)))
+        else {
             return false;
         };
         let frame = create_css_rect(style, node.final_layout(), self.scale);
@@ -601,9 +665,14 @@ impl ElementCx<'_, '_> {
         // acrender: an inline <svg> without a viewBox is not fitted to its box: its user units are CSS px from the
         // content
         // box origin (its overflow clips it, see default.css)
-        if self.element.name.local == local_name!("svg") && svg.intrinsic_dimensions.view_box.is_none() {
+        if self.element.name.local == local_name!("svg")
+            && svg.intrinsic_dimensions.view_box.is_none()
+        {
             let origin = self.frame.content_box.origin();
-            let inner = Affine::translate(Vec2 { x: origin.x, y: origin.y }) * Affine::scale(self.scale);
+            let inner = Affine::translate(Vec2 {
+                x: origin.x,
+                y: origin.y,
+            }) * Affine::scale(self.scale);
             match self.svg_simple {
                 Some(simple) => draw_simple_svg(scene, simple, self.transform * inner),
                 None => draw_svg_tree(scene, &svg.tree, self.transform, inner),
@@ -756,9 +825,21 @@ impl ElementCx<'_, '_> {
     /// content box like an image, in a layer of its own (clearRect / destination-* only touch the canvas);
     /// a <video>'s and an <iframe>'s picture the same way
     pub(in crate::render) fn draw_canvas_picture(&self, scene: &mut impl PaintScene) {
-        let video = self.node.data.is_element_with_tag_name(&local_name!("video"));
-        let iframe = self.node.data.is_element_with_tag_name(&local_name!("iframe"));
-        if !video && !iframe && !self.node.data.is_element_with_tag_name(&local_name!("canvas")) {
+        let video = self
+            .node
+            .data
+            .is_element_with_tag_name(&local_name!("video"));
+        let iframe = self
+            .node
+            .data
+            .is_element_with_tag_name(&local_name!("iframe"));
+        if !video
+            && !iframe
+            && !self
+                .node
+                .data
+                .is_element_with_tag_name(&local_name!("canvas"))
+        {
             return;
         }
         let Some(picture) = self.context.dom.canvas_picture(self.node.id) else {

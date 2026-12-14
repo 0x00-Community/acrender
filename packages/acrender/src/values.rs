@@ -101,7 +101,8 @@ pub(crate) fn position(style: &ComputedStyle, position: &ComputedPosition) -> Co
                     _ => None,
                 })
                 .unwrap_or(true);
-            let at_start = matches!(side, Side::Start | Side::LogicalStart) == flow_starts_at_origin;
+            let at_start =
+                matches!(side, Side::Start | Side::LogicalStart) == flow_starts_at_origin;
             let offset = offset.clone().unwrap_or(ComputedLp::Px(0.0));
             match at_start {
                 true => offset,

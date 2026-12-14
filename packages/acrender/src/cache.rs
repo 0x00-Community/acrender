@@ -14,13 +14,13 @@
 //! are re-recorded every frame.
 use std::collections::HashMap;
 
-use acde_scene::Scene;
 use acde_scene::RenderCommand;
+use acde_scene::Scene;
+use acdom::acss::properties::keywords::Overflow;
+use acdom::acss::values::display::{Display, Internal, Outside};
 use acdom::node::{NodeData, SpecialElementData};
 use acdom::{BaseDocument, Node, NodeId};
 use kurbo::{Affine, Point, Rect, Vec2};
-use acdom::acss::properties::keywords::Overflow;
-use acdom::acss::values::display::{Display, Internal, Outside};
 use taffy::Layout;
 
 use crate::values::Style;
@@ -539,7 +539,13 @@ impl PaintCache {
     fn list_item(node: &Node) -> bool {
         const MANY: usize = 16;
         let block = node.style().is_some_and(|s| {
-            matches!(s.groups.display(), Display::Pair { outside: Outside::Block, .. })
+            matches!(
+                s.groups.display(),
+                Display::Pair {
+                    outside: Outside::Block,
+                    ..
+                }
+            )
         });
         block
             && node

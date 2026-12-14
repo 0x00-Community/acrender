@@ -191,7 +191,8 @@ impl BaseDocument {
             tree,
             disabled,
         };
-        let Some(id) = engine.add_sheet_with(text, acss::Origin::Author, &media, before, setup) else {
+        let Some(id) = engine.add_sheet_with(text, acss::Origin::Author, &media, before, setup)
+        else {
             return;
         };
         self.node_sheets.insert(
@@ -215,7 +216,10 @@ impl BaseDocument {
             return;
         };
         self.acss.engine.get_mut().remove_sheet(sheet.id);
-        if let Some(element) = self.nodes.get_mut(node_id).and_then(|n| n.element_data_mut())
+        if let Some(element) = self
+            .nodes
+            .get_mut(node_id)
+            .and_then(|n| n.element_data_mut())
             && matches!(element.special_data, SpecialElementData::Stylesheet)
         {
             element.special_data = SpecialElementData::None;
@@ -252,10 +256,14 @@ impl BaseDocument {
                 continue;
             }
             let Ok(url) = Url::parse(&import.url) else {
-                self.acss
-                    .engine
-                    .get_mut()
-                    .set_import_sheet(id, &import.path, &import.url, None, None, true);
+                self.acss.engine.get_mut().set_import_sheet(
+                    id,
+                    &import.path,
+                    &import.url,
+                    None,
+                    None,
+                    true,
+                );
                 continue;
             };
             if let Some(load) = &load {
@@ -273,7 +281,8 @@ impl BaseDocument {
                     opaque: false,
                 },
             );
-            self.net_provider.fetch(self.id(), self.build_request(url), handler);
+            self.net_provider
+                .fetch(self.id(), self.build_request(url), handler);
         }
     }
 
@@ -293,12 +302,14 @@ impl BaseDocument {
         if self.node_sheet(node_id) != Some(sheet) {
             return;
         }
-        if self
-            .acss
-            .engine
-            .get_mut()
-            .set_import_sheet(sheet, path, url, text, final_url, origin_clean)
-        {
+        if self.acss.engine.get_mut().set_import_sheet(
+            sheet,
+            path,
+            url,
+            text,
+            final_url,
+            origin_clean,
+        ) {
             self.stylesheet_generation += 1;
         }
         self.request_imports(node_id, load);
@@ -353,9 +364,16 @@ mod tests {
             if self.opaque.contains(&path.as_str()) {
                 handler.opaque();
             }
-            *self.fetched.lock().unwrap().entry(path.clone()).or_default() += 1;
+            *self
+                .fetched
+                .lock()
+                .unwrap()
+                .entry(path.clone())
+                .or_default() += 1;
             match self.files.get(path.as_str()) {
-                Some(text) => handler.bytes(request.url.to_string(), Bytes::from_static(text.as_bytes())),
+                Some(text) => {
+                    handler.bytes(request.url.to_string(), Bytes::from_static(text.as_bytes()))
+                }
                 None => handler.failed(request.url.to_string()),
             }
         }
@@ -447,7 +465,11 @@ mod tests {
         assert_eq!(value(&doc, "t", "height"), "33px");
         assert_eq!(value(&doc, "t", "order"), "4");
         let fetched = net.fetched.lock().unwrap();
-        assert_eq!(fetched.get("/loop.css"), Some(&1), "a sheet that imports itself is fetched once");
+        assert_eq!(
+            fetched.get("/loop.css"),
+            Some(&1),
+            "a sheet that imports itself is fetched once"
+        );
         assert_eq!(fetched.get("/missing.css"), Some(&1));
     }
 
@@ -455,7 +477,10 @@ mod tests {
     fn an_opaque_import_applies_but_its_rules_are_not_readable() {
         let (doc, _) = page_with(
             "<style id=s>@import 'x.css'; @import 'y.css';</style><div id=t></div>",
-            &[("/x.css", "#t { width: 5px }"), ("/y.css", "#t { height: 6px }")],
+            &[
+                ("/x.css", "#t { width: 5px }"),
+                ("/y.css", "#t { height: 6px }"),
+            ],
             &["/x.css"],
         );
         assert_eq!(value(&doc, "t", "width"), "5px");
@@ -488,7 +513,10 @@ mod tests {
     fn a_link_settles_after_its_imports() {
         let (mut doc, _) = page(
             "<link id=l rel=stylesheet href=l.css><div id=t></div>",
-            &[("/l.css", "@import 'i.css'; #t { width: 10px }"), ("/i.css", "#t { height: 20px }")],
+            &[
+                ("/l.css", "@import 'i.css'; #t { width: 10px }"),
+                ("/i.css", "#t { height: 20px }"),
+            ],
         );
         let link = doc.get_element_by_id("l").unwrap();
         assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Loaded));
@@ -583,9 +611,15 @@ mod tests {
             text.trim_end_matches("px").parse::<f32>().unwrap()
         };
         let dialog = value(&doc, "dlg", "width");
-        assert!(px("dlg", "width") < 40.0, "the dialog fits its content: {dialog}");
+        assert!(
+            px("dlg", "width") < 40.0,
+            "the dialog fits its content: {dialog}"
+        );
         let marquee = value(&doc, "mq", "width");
-        assert!(px("mq", "width") > 700.0, "the marquee fills the line: {marquee}");
+        assert!(
+            px("mq", "width") > 700.0,
+            "the marquee fills the line: {marquee}"
+        );
         assert_eq!(value(&doc, "tf", "display"), "none");
     }
 
@@ -683,18 +717,35 @@ mod tests {
         let stats = |doc: &BaseDocument| doc.acss.engine.borrow().restyle_stats();
 
         let before = stats(&doc);
-        set_text(&mut doc, "@keyframes k { to { opacity: 0 } } div { color: red } ");
+        set_text(
+            &mut doc,
+            "@keyframes k { to { opacity: 0 } } div { color: red } ",
+        );
         assert_eq!(doc.node_sheet(style), Some(sheet));
         let after = stats(&doc);
-        assert_eq!((after.full, after.elements), (before.full, before.elements), "the same rules restyle nothing");
+        assert_eq!(
+            (after.full, after.elements),
+            (before.full, before.elements),
+            "the same rules restyle nothing"
+        );
 
-        set_text(&mut doc, "@keyframes k { to { opacity: 0 } } div { color: red } .x { color: green }");
+        set_text(
+            &mut doc,
+            "@keyframes k { to { opacity: 0 } } div { color: red } .x { color: green }",
+        );
         assert_eq!(doc.node_sheet(style), Some(sheet));
         assert_eq!(value(&doc, "t", "color"), "rgb(255, 0, 0)");
         assert_eq!(value(&doc, "u", "color"), "rgb(0, 128, 0)");
         let last = stats(&doc);
-        assert_eq!(last.full, before.full, "an appended rule restyles only the elements it matches");
-        assert!(last.elements - before.elements <= 1, "restyled {}", last.elements - before.elements);
+        assert_eq!(
+            last.full, before.full,
+            "an appended rule restyles only the elements it matches"
+        );
+        assert!(
+            last.elements - before.elements <= 1,
+            "restyled {}",
+            last.elements - before.elements
+        );
 
         assert!(doc.set_stylesheet_disabled(style, true));
         doc.resolve(0.0);
@@ -719,7 +770,10 @@ mod tests {
     /// An `@import` that new text of a `<style>` drops and brings back is fetched again
     #[test]
     fn a_style_whose_text_brings_back_an_import_loads_it_again() {
-        let (mut doc, net) = page("<style id=s>@import 'a.css';</style><div id=t></div>", &[("/a.css", "#t { width: 77px }")]);
+        let (mut doc, net) = page(
+            "<style id=s>@import 'a.css';</style><div id=t></div>",
+            &[("/a.css", "#t { width: 77px }")],
+        );
         assert_eq!(value(&doc, "t", "width"), "77px");
         let style = doc.get_element_by_id("s").unwrap();
         let text = doc.get_node(style).unwrap().children[0];
@@ -807,7 +861,8 @@ mod user_agent_styles_tests {
     fn documents_start_from_the_prepared_user_agent_sheets() {
         assert!(UserAgentStyles::default_styles().shared().is_prepared());
         let extra = UserAgentStylesheet::parse("input[type=range] { width: 129px }");
-        let styles = UserAgentStyles::new(vec![UserAgentStylesheet::default_sheet(), extra.clone()]);
+        let styles =
+            UserAgentStyles::new(vec![UserAgentStylesheet::default_sheet(), extra.clone()]);
         assert!(styles.shared().is_prepared());
         let mut doc = BaseDocument::new(DocumentConfig {
             ua_styles: Some(styles),

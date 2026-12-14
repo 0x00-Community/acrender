@@ -6,9 +6,9 @@
 //! `transform-origin`, grid track sizes) it is the *used* value, computed from
 //! the most recent layout.
 
-use acss::properties::{LonghandId, PropertyId};
-use acss::properties::registry::RegisterError;
 use crate::traits::node_id::NodeId;
+use acss::properties::registry::RegisterError;
+use acss::properties::{LonghandId, PropertyId};
 
 use crate::BaseDocument;
 use crate::acss_sync::AcssInputs;
@@ -96,7 +96,9 @@ impl BaseDocument {
             return String::new();
         }
         match self.acss_answer_inputs(node) {
-            Some((inputs, stored)) => self.resolve_used(node_id, node, &inputs, stored, property_name),
+            Some((inputs, stored)) => {
+                self.resolve_used(node_id, node, &inputs, stored, property_name)
+            }
             None => String::new(),
         }
     }
@@ -383,8 +385,8 @@ impl BaseDocument {
             // otherwise (including when no box is generated) they resolve to `0px`
             "min-width" | "min-height" => {
                 let is_auto = inputs.min_is_auto(property_name == "min-width");
-                let preserves_auto =
-                    generates_box && (inputs.has_aspect_ratio() || inputs.is_flex_or_grid_item(node_id));
+                let preserves_auto = generates_box
+                    && (inputs.has_aspect_ratio() || inputs.is_flex_or_grid_item(node_id));
                 if is_auto && !preserves_auto {
                     return format_px(0.0);
                 }

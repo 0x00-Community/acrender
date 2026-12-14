@@ -1,15 +1,15 @@
 use acde_scene::PaintScene;
-use acdom::{BaseDocument, NodeId, node::TextBrush};
-use kurbo::{Affine, Rect};
-use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
-use peniko::Fill;
-use std::collections::HashMap;
 use acdom::acss::properties::keywords::{BorderStyle, Visibility};
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::display::{Display, Inside, Outside};
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::length::ComputedMargin;
+use acdom::{BaseDocument, NodeId, node::TextBrush};
+use kurbo::{Affine, Rect};
+use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
+use peniko::Fill;
+use std::collections::HashMap;
 
 use crate::color::Color;
 use crate::values;
@@ -57,7 +57,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
         let mut open: Vec<InlineFragment> = carried
             .drain(..)
             .map(|(node, order)| {
-                InlineFragment::new(node, None, metrics.inline_min_coord as f64, order, line_index)
+                InlineFragment::new(
+                    node,
+                    None,
+                    metrics.inline_min_coord as f64,
+                    order,
+                    line_index,
+                )
             })
             .collect();
         let mut runs_of: Vec<InlineFragment> = Vec::new();
@@ -71,7 +77,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     match edge.end {
                         false => {
                             opened += 1;
-                            open.push(InlineFragment::new(edge.node, Some(x0), x1, opened, line_index));
+                            open.push(InlineFragment::new(
+                                edge.node,
+                                Some(x0),
+                                x1,
+                                opened,
+                                line_index,
+                            ));
                         }
                         true => {
                             if let Some(at) = open.iter().rposition(|f| f.node == edge.node) {
@@ -111,14 +123,25 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                         let node = doc.get_node(id);
                         let style = node.and_then(|n| n.style());
                         let inline_box = style.is_some_and(|s| {
-                            matches!(s.groups.display(), Display::Pair { outside: Outside::Inline, inside: Inside::Flow, .. })
+                            matches!(
+                                s.groups.display(),
+                                Display::Pair {
+                                    outside: Outside::Inline,
+                                    inside: Inside::Flow,
+                                    ..
+                                }
+                            )
                         });
                         if !inline_box {
                             break;
                         }
                         let has_images = *imaged.entry(id).or_insert_with(|| {
                             style.is_some_and(|s| {
-                                s.groups.background_image().0.iter().any(|i| !matches!(i, ImageOf::None))
+                                s.groups
+                                    .background_image()
+                                    .0
+                                    .iter()
+                                    .any(|i| !matches!(i, ImageOf::None))
                             })
                         });
                         // an element with edges is open here: its edge fragment paints its images
@@ -127,7 +150,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                                 Some(at) => at,
                                 None => {
                                     opened += 1;
-                                    runs_of.push(InlineFragment::new(id, Some(x0), x0, opened, line_index));
+                                    runs_of.push(InlineFragment::new(
+                                        id,
+                                        Some(x0),
+                                        x0,
+                                        opened,
+                                        line_index,
+                                    ));
                                     runs_of.len() - 1
                                 }
                             };
@@ -282,8 +311,12 @@ impl InlineFragment {
             y1: px(g.padding_bottom()),
         };
         // border box: the edge boxes hold margin + border + padding; vertically the content area grown
-        let x0 = self.start.map_or(self.left, |x| x + margin(g.margin_left()));
-        let x1 = self.end.map_or(self.right, |x| x - margin(g.margin_right()));
+        let x0 = self
+            .start
+            .map_or(self.left, |x| x + margin(g.margin_left()));
+        let x1 = self
+            .end
+            .map_or(self.right, |x| x - margin(g.margin_right()));
         let y0 = self.top - padding.y0 - border.y0;
         let y1 = self.bottom + padding.y1 + border.y1;
         if x1 <= x0 {
@@ -304,8 +337,20 @@ impl InlineFragment {
             bottom_left: radius(g.border_bottom_left_radius(), at_start),
         };
         let frame = CssBox::new(Rect::new(0.0, 0.0, w, h), border, padding, 0.0, radii);
-        let text_clip = TextClip { layout, line: self.line, node: self.node, inline_root, transform };
-        painter.draw_inline_fragment(scene, node, frame, transform * Affine::translate((x0, y0)), text_clip);
+        let text_clip = TextClip {
+            layout,
+            line: self.line,
+            node: self.node,
+            inline_root,
+            transform,
+        };
+        painter.draw_inline_fragment(
+            scene,
+            node,
+            frame,
+            transform * Affine::translate((x0, y0)),
+            text_clip,
+        );
     }
 }
 
@@ -325,11 +370,22 @@ impl TextClip<'_> {
     /// The mask: the element's runs on the line and their decorations, opaque
     pub(crate) fn draw(&self, scene: &mut impl PaintScene, doc: &BaseDocument, scale: f64) {
         let mut context = DrawTextContext {
-            mask: Some(TextMask { only: Some(self.node) }),
+            mask: Some(TextMask {
+                only: Some(self.node),
+            }),
             ..DrawTextContext::default()
         };
         let line = self.layout.lines().skip(self.line).take(1);
-        stroke_text(scene, line, doc, self.transform, scale, self.inline_root, None, &mut context);
+        stroke_text(
+            scene,
+            line,
+            doc,
+            self.transform,
+            scale,
+            self.inline_root,
+            None,
+            &mut context,
+        );
     }
 }
 
@@ -343,8 +399,20 @@ pub(crate) fn draw_text_mask<'a>(
     scale: f64,
     inline_root_id: NodeId,
 ) {
-    let mut context = DrawTextContext { mask: Some(TextMask::default()), ..DrawTextContext::default() };
-    stroke_text(scene, lines, doc, transform, scale, inline_root_id, None, &mut context);
+    let mut context = DrawTextContext {
+        mask: Some(TextMask::default()),
+        ..DrawTextContext::default()
+    };
+    stroke_text(
+        scene,
+        lines,
+        doc,
+        transform,
+        scale,
+        inline_root_id,
+        None,
+        &mut context,
+    );
 }
 
 /// Per-font-face cache of the OS/2 `usWinAscent / unitsPerEm` ratio, keyed by the font
@@ -697,7 +765,14 @@ pub(crate) fn stroke_text<'a>(
                             x0 + glyph_run.advance() as f64,
                             baseline + metrics.descent as f64,
                         );
-                        shadow::draw_text_shadows(scene, own, scale, transform, bounds, &mut paint_glyphs);
+                        shadow::draw_text_shadows(
+                            scene,
+                            own,
+                            scale,
+                            transform,
+                            bounds,
+                            &mut paint_glyphs,
+                        );
                     }
                 }
                 paint_glyphs(scene, text_color, transform);

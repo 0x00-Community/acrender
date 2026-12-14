@@ -143,10 +143,11 @@ impl LayoutPassState<'_> {
             && inputs.known_dimensions.width.is_none()
             && !is_intrinsic_inline_measurement
         {
-            let inline_size_is_auto =
-                taffy::CoreStyle::size(&self.doc.layout_style_of(&self.nodes[dom_node_id(node_id)]))
-                    .width
-                    .is_auto();
+            let inline_size_is_auto = taffy::CoreStyle::size(
+                &self.doc.layout_style_of(&self.nodes[dom_node_id(node_id)]),
+            )
+            .width
+            .is_auto();
             if inline_size_is_auto {
                 // css-writing-modes-3 §7.3.1: an auto inline size in an orthogonal flow is
                 // fit-content against the available space in that axis: the containing block's
@@ -214,8 +215,13 @@ impl LayoutPassState<'_> {
         parent_pos: Point<f32>,
         rounded_parent_pos: Point<f32>,
     ) {
-        let (pos, rounded_pos, size) =
-            self.physicalise_and_round_one(node_id, placer_wm, placer_size, parent_pos, rounded_parent_pos);
+        let (pos, rounded_pos, size) = self.physicalise_and_round_one(
+            node_id,
+            placer_wm,
+            placer_size,
+            parent_pos,
+            rounded_parent_pos,
+        );
 
         let wm = self.layout_wm_of(dom_node_id(node_id));
         self.node_from_id_mut(node_id)
@@ -233,8 +239,13 @@ impl LayoutPassState<'_> {
         }
         // acrender: a table's rows and row groups are not among its layout children, but have a
         // box placed in its border box as the cells are (`TableContext::part_layouts`)
-        let parts: Vec<NodeId> = match &self.nodes[dom_node_id(node_id)].element_data().map(|e| &e.special_data) {
-            Some(crate::node::SpecialElementData::TableRoot(table)) => table.parts().map(crate::taffy_node_id).collect(),
+        let parts: Vec<NodeId> = match &self.nodes[dom_node_id(node_id)]
+            .element_data()
+            .map(|e| &e.special_data)
+        {
+            Some(crate::node::SpecialElementData::TableRoot(table)) => {
+                table.parts().map(crate::taffy_node_id).collect()
+            }
             _ => Vec::new(),
         };
         for part in parts {
@@ -301,8 +312,12 @@ impl LayoutPassState<'_> {
         };
         let overflow = unrounded.scrollable_overflow_rect;
         layout.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
-            taffy::Rect { left: from_left(overflow.left()), right: from_left(overflow.right()),
-                top: from_top(overflow.top()), bottom: from_top(overflow.bottom()) },
+            taffy::Rect {
+                left: from_left(overflow.left()),
+                right: from_left(overflow.right()),
+                top: from_top(overflow.top()),
+                bottom: from_top(overflow.bottom()),
+            },
             overflow.is_reversed(),
         );
 

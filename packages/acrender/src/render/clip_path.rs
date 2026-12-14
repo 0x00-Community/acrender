@@ -47,7 +47,8 @@ impl ElementCx<'_, '_> {
             // URL references (e.g. `clip-path: url(#myClip)`) are not yet supported
             ClipPathOf::Url(_) => None,
             ClipPathOf::Shape(shape, geometry_box) => {
-                let reference_box = self.resolve_geometry_box(geometry_box.unwrap_or(GeometryBox::BorderBox));
+                let reference_box =
+                    self.resolve_geometry_box(geometry_box.unwrap_or(GeometryBox::BorderBox));
                 match shape {
                     Some(shape) => self.basic_shape_to_path(shape, reference_box),
                     None => Some(Rect::from(reference_box).into_path(0.1)),
@@ -89,7 +90,11 @@ impl ElementCx<'_, '_> {
     }
 
     /// Convert a CSS basic-shape to a kurbo BezPath
-    fn basic_shape_to_path(&self, shape: &ComputedBasicShape, reference_box: ReferenceBox) -> Option<BezPath> {
+    fn basic_shape_to_path(
+        &self,
+        shape: &ComputedBasicShape,
+        reference_box: ReferenceBox,
+    ) -> Option<BezPath> {
         let style = &*self.style;
         let w = reference_box.width;
         let h = reference_box.height;
@@ -155,7 +160,9 @@ impl ElementCx<'_, '_> {
                 Some(Rect::new(x0, y0, x1, y1).into_path(0.1))
             }
             ShapeOf::Rect(sides, _round) => {
-                let side = |side: &Option<ComputedLp>, basis: f64, auto: f64| side.as_ref().map_or(auto, |l| lp(l, basis));
+                let side = |side: &Option<ComputedLp>, basis: f64, auto: f64| {
+                    side.as_ref().map_or(auto, |l| lp(l, basis))
+                };
                 let x0 = ox + side(&sides[3], w, 0.0);
                 let y0 = oy + side(&sides[0], h, 0.0);
                 let x1 = ox + side(&sides[1], w, w);
@@ -167,7 +174,10 @@ impl ElementCx<'_, '_> {
             }
             // path() numbers are px: zoomed (as Chrome 158 clips with them)
             ShapeOf::Path(_fill, commands) => svg_path_to_bezpath(commands).map(|mut p| {
-                p.apply_affine(kurbo::Affine::translate((ox, oy)) * kurbo::Affine::scale(style.effective_zoom() as f64));
+                p.apply_affine(
+                    kurbo::Affine::translate((ox, oy))
+                        * kurbo::Affine::scale(style.effective_zoom() as f64),
+                );
                 p
             }),
             ShapeOf::Shape(_fill, from, commands) => {
@@ -177,7 +187,15 @@ impl ElementCx<'_, '_> {
                         values::resolve_position(style, &p.y, h as f32) as f64,
                     )
                 };
-                shape_to_bezpath(point(from), commands, w, h, &|l, basis| lp(l, basis), &point).map(|mut p| {
+                shape_to_bezpath(
+                    point(from),
+                    commands,
+                    w,
+                    h,
+                    &|l, basis| lp(l, basis),
+                    &point,
+                )
+                .map(|mut p| {
                     p.apply_affine(kurbo::Affine::translate((ox, oy)));
                     p
                 })
@@ -259,8 +277,12 @@ fn resolve_shape_radius(
             dp.hypot(ds)
         }
         Extent::ClosestCorner => {
-            let dp = center_offset_primary.min(primary_size - center_offset_primary).max(0.0);
-            let ds = center_offset_secondary.min(secondary_size - center_offset_secondary).max(0.0);
+            let dp = center_offset_primary
+                .min(primary_size - center_offset_primary)
+                .max(0.0);
+            let ds = center_offset_secondary
+                .min(secondary_size - center_offset_secondary)
+                .max(0.0);
             dp.hypot(ds)
         }
     }
@@ -278,7 +300,12 @@ struct PathBuilder {
 
 impl PathBuilder {
     fn new() -> Self {
-        Self { bez: BezPath::new(), cur: Point::ZERO, subpath_start: Point::ZERO, last_control: None }
+        Self {
+            bez: BezPath::new(),
+            cur: Point::ZERO,
+            subpath_start: Point::ZERO,
+            last_control: None,
+        }
     }
 
     fn close(&mut self) {
@@ -323,8 +350,22 @@ impl PathBuilder {
 
     /// An elliptical arc; `sweep` (clockwise) and `x_rotation` (radians) as kurbo's [`SvgArc`]
     /// takes them
-    fn arc_to(&mut self, p: Point, radii: Vec2, x_rotation: f64, large_arc: bool, sweep: bool) -> Option<()> {
-        let svg_arc = SvgArc { from: self.cur, to: p, radii, x_rotation, large_arc, sweep };
+    fn arc_to(
+        &mut self,
+        p: Point,
+        radii: Vec2,
+        x_rotation: f64,
+        large_arc: bool,
+        sweep: bool,
+    ) -> Option<()> {
+        let svg_arc = SvgArc {
+            from: self.cur,
+            to: p,
+            radii,
+            x_rotation,
+            large_arc,
+            sweep,
+        };
         let arc = kurbo::Arc::from_svg_arc(&svg_arc)?;
         for el in arc.append_iter(0.1) {
             self.bez.push(el);
@@ -344,7 +385,11 @@ fn svg_path_to_bezpath(commands: &[PathCommand]) -> Option<BezPath> {
     }
     let mut b = PathBuilder::new();
     for command in commands {
-        let origin = if command.relative { b.cur.to_vec2() } else { Vec2::ZERO };
+        let origin = if command.relative {
+            b.cur.to_vec2()
+        } else {
+            Vec2::ZERO
+        };
         let at = |x: f32, y: f32| Point::new(x as f64, y as f64) + origin;
         match command.segment {
             Segment::Close => b.close(),
@@ -352,13 +397,32 @@ fn svg_path_to_bezpath(commands: &[PathCommand]) -> Option<BezPath> {
             Segment::Line { x, y } => b.line_to(at(x, y)),
             Segment::Horizontal { x } => b.line_to(Point::new(x as f64 + origin.x, b.cur.y)),
             Segment::Vertical { y } => b.line_to(Point::new(b.cur.x, y as f64 + origin.y)),
-            Segment::Curve { x1, y1, x2, y2, x, y } => b.cubic_to(at(x1, y1), at(x2, y2), at(x, y)),
+            Segment::Curve {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => b.cubic_to(at(x1, y1), at(x2, y2), at(x, y)),
             Segment::Smooth { x2, y2, x, y } => b.cubic_to(b.reflected(), at(x2, y2), at(x, y)),
             Segment::Quad { x1, y1, x, y } => b.quad_to(at(x1, y1), at(x, y)),
             Segment::SmoothQuad { x, y } => b.quad_to(b.reflected(), at(x, y)),
-            Segment::Arc { rx, ry, rotation, large, sweep, x, y } => {
-                b.arc_to(at(x, y), Vec2::new(rx as f64, ry as f64), (rotation as f64).to_radians(), large, sweep)?
-            }
+            Segment::Arc {
+                rx,
+                ry,
+                rotation,
+                large,
+                sweep,
+                x,
+                y,
+            } => b.arc_to(
+                at(x, y),
+                Vec2::new(rx as f64, ry as f64),
+                (rotation as f64).to_radians(),
+                large,
+                sweep,
+            )?,
         }
     }
     Some(b.bez)
@@ -430,7 +494,14 @@ fn shape_to_bezpath(
                     None => b.quad_to(b.reflected(), p),
                 }
             }
-            CommandOf::Arc { end: e, rx, ry, cw, large, rotate } => {
+            CommandOf::Arc {
+                end: e,
+                rx,
+                ry,
+                cw,
+                large,
+                rotate,
+            } => {
                 let p = end(e, cur);
                 // one radius is both, resolved against each axis
                 let radii = Vec2::new(lp(rx, w), lp(ry.as_ref().unwrap_or(rx), h));

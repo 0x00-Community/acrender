@@ -155,12 +155,18 @@ impl CssBox {
             path.line_to(self.corner(c0, BorderBox));
         } else {
             match self.corner_needs_infill(c0) {
-                true => {
-                    self.insert_corner(&mut path, c0, self.partial_corner_arc(c0, PaddingBox, edge, Anticlockwise))
-                }
+                true => self.insert_corner(
+                    &mut path,
+                    c0,
+                    self.partial_corner_arc(c0, PaddingBox, edge, Anticlockwise),
+                ),
                 false => path.move_to(self.corner(c0, PaddingBox)),
             }
-            self.insert_corner(&mut path, c0, self.partial_corner_arc(c0, BorderBox, edge, Clockwise));
+            self.insert_corner(
+                &mut path,
+                c0,
+                self.partial_corner_arc(c0, BorderBox, edge, Clockwise),
+            );
         }
 
         // 2. Second corner
@@ -168,11 +174,17 @@ impl CssBox {
             path.line_to(self.corner(c1, BorderBox));
             path.line_to(self.corner(c1, PaddingBox));
         } else {
-            self.insert_corner(&mut path, c1, self.partial_corner_arc(c1, BorderBox, edge, Clockwise));
+            self.insert_corner(
+                &mut path,
+                c1,
+                self.partial_corner_arc(c1, BorderBox, edge, Clockwise),
+            );
             match self.corner_needs_infill(c1) {
-                true => {
-                    self.insert_corner(&mut path, c1, self.partial_corner_arc(c1, PaddingBox, edge, Anticlockwise))
-                }
+                true => self.insert_corner(
+                    &mut path,
+                    c1,
+                    self.partial_corner_arc(c1, PaddingBox, edge, Anticlockwise),
+                ),
                 false => path.line_to(self.corner(c1, PaddingBox)),
             }
         }

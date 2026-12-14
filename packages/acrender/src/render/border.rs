@@ -188,7 +188,11 @@ impl ElementCx<'_, '_> {
             let bw = self.frame.border_width;
             let uniform_width = bw.x0 == bw.y0 && bw.x0 == bw.x1 && bw.x0 == bw.y1 && bw.x0 > 0.0;
             // acrender: the stroked shortcuts draw elliptical corners only; other shapes take the per-edge fill
-            if same_color && uniform_width && color.components[3] > 0.0 && self.frame.has_round_corners() {
+            if same_color
+                && uniform_width
+                && color.components[3] > 0.0
+                && self.frame.has_round_corners()
+            {
                 let bb = self.frame.border_box;
                 let pb = self.frame.padding_box;
                 let width = (bb.width() - pb.width()) / 2.0;

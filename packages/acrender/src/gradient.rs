@@ -8,8 +8,8 @@ use acdom::acss::values::background::ComputedPosition;
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::color::ComputedColor;
 use acdom::acss::values::gradient::{
-    ComputedGradient, ComputedStopPosition, Direction, Extent, Horizontal, Kind, RadialSize,
-    Shape, Stop, Vertical,
+    ComputedGradient, ComputedStopPosition, Direction, Extent, Horizontal, Kind, RadialSize, Shape,
+    Stop, Vertical,
 };
 use color::DynamicColor;
 use kurbo::{self, Affine, Point, Rect, Vec2};
@@ -342,9 +342,8 @@ fn resolve_color_stops(
 ) -> (f32, f32) {
     let mut hint: Option<f32> = None;
 
-    let color_of = |color: &ComputedColor| {
-        DynamicColor::from_alpha_color(values::color(style, color))
-    };
+    let color_of =
+        |color: &ComputedColor| DynamicColor::from_alpha_color(values::color(style, color));
     for (idx, item) in items.iter().enumerate() {
         let (color, offset) = match item {
             Stop::Color(color, positions) => match positions.first() {
@@ -525,9 +524,7 @@ fn resolve_angle_color_stops(
                     Some(percent / 100.0)
                 }
                 ComputedStopPosition::Angle(angle) => Some((values::degrees(angle) / 360.0) as f32),
-                ComputedStopPosition::Length(ComputedLp::Percent(percent)) => {
-                    Some(percent / 100.0)
-                }
+                ComputedStopPosition::Length(ComputedLp::Percent(percent)) => Some(percent / 100.0),
                 ComputedStopPosition::Length(_) => None,
             }
         },
@@ -562,7 +559,10 @@ mod tests {
     fn gradient_percentage_overflow_is_clamped() {
         for percentage in [f32::MAX, f32::MIN] {
             let value = ComputedLp::Percent(percentage);
-            assert_eq!(resolve_gradient_length(&value, 300.0, 1.0), percentage as f64);
+            assert_eq!(
+                resolve_gradient_length(&value, 300.0, 1.0),
+                percentage as f64
+            );
         }
     }
 

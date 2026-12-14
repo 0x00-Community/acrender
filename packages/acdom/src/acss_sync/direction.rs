@@ -59,7 +59,11 @@ impl BaseDocument {
                 return strong_direction(&text.content);
             }
             let data = child_node.element_data()?;
-            let unread = [local_name!("script"), local_name!("style"), local_name!("textarea")];
+            let unread = [
+                local_name!("script"),
+                local_name!("style"),
+                local_name!("textarea"),
+            ];
             if keeps_its_direction(data) || unread.into_iter().any(|l| is_html(data, l)) {
                 return None;
             }

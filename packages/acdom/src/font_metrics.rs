@@ -13,8 +13,7 @@ use skrifa::metrics::{GlyphMetrics, Metrics};
 fn find_font_for(query: &mut Query, ch: char) -> Option<QueryFont> {
     let mut font = None;
     query.matches_with(|q_font: &QueryFont| {
-            let Ok(font_ref) = skrifa::FontRef::from_index(q_font.blob.as_ref(), q_font.index)
-        else {
+        let Ok(font_ref) = skrifa::FontRef::from_index(q_font.blob.as_ref(), q_font.index) else {
             return QueryStatus::Continue;
         };
 
@@ -117,7 +116,11 @@ pub(crate) fn acss_font_metrics(
     let font_ctx = &mut *font_ctx;
     let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
     // the same family mapping as text layout's, so `ex` / `ch` measure the font text uses
-    let families = face.family.0.iter().map(crate::acss_to_parley::query_font_family);
+    let families = face
+        .family
+        .0
+        .iter()
+        .map(crate::acss_to_parley::query_font_family);
     query.set_families(families);
     query.set_attributes(Attributes {
         width: FontWidth::from_percentage(face.width / 100.0),

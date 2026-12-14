@@ -3,15 +3,15 @@ use std::collections::HashSet;
 use std::mem;
 use std::ops::{Deref, DerefMut};
 
+use crate::device::DeviceChanges;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler};
 use crate::node::{ImageKey, NodeFlags, SpecialElementData};
-use crate::device::DeviceChanges;
+use crate::traits::shell::Viewport;
 use crate::util::ImageType;
 use crate::{
     Attribute, BaseDocument, Document, ElementData, Node, NodeData, QualName, local_name, qual_name,
 };
-use crate::traits::shell::Viewport;
 use thin_vec::ThinVec;
 
 /// acrender: attributes of an HTML element that only feed selector matching and presentational hints
@@ -766,16 +766,10 @@ impl DocumentMutator<'_> {
                 .take_while(|(o, n)| o == n)
                 .count();
             for &id in old_chain.iter().skip(same_count) {
-                self.doc
-                    .change_state(id, |node| {
-                        node.remove_focus_within()
-                    });
+                self.doc.change_state(id, |node| node.remove_focus_within());
             }
             for &id in new_chain.iter().skip(same_count) {
-                self.doc
-                    .change_state(id, |node| {
-                        node.add_focus_within()
-                    });
+                self.doc.change_state(id, |node| node.add_focus_within());
             }
         }
 
@@ -937,7 +931,11 @@ impl<'doc> DocumentMutator<'doc> {
         // Add/Update inline stylesheets (<style> elements)
         // acrender: only <style> elements in the document (not a DOMParser / template / detached one) style it
         for id in self.style_nodes.drain() {
-            if self.doc.get_node(id).is_some_and(|n| n.flags.is_in_document()) {
+            if self
+                .doc
+                .get_node(id)
+                .is_some_and(|n| n.flags.is_in_document())
+            {
                 self.doc.process_style_element(id);
             }
         }
@@ -1167,7 +1165,10 @@ impl<'doc> DocumentMutator<'doc> {
                 if let Some(waiting_list) = self.doc.pending_images.get_mut(&key) {
                     self.doc.net_provider.reused(&src, "image");
                     #[cfg(feature = "tracing")]
-                    tracing::info!("Image {} already pending, queueing node {target_id}", key.url);
+                    tracing::info!(
+                        "Image {} already pending, queueing node {target_id}",
+                        key.url
+                    );
                     waiting_list.push((target_id, ImageType::Image));
                     return;
                 }
@@ -1574,7 +1575,11 @@ mod test {
         };
         let _ = (p, detached);
         assert_eq!(document.named_element("a"), Some(img));
-        assert_eq!(document.named_element("b"), None, "a p's name is not a window name");
+        assert_eq!(
+            document.named_element("b"),
+            None,
+            "a p's name is not a window name"
+        );
         assert_eq!(document.named_element("c"), None, "not in the document");
         let svg_img = {
             let mut mutator = document.mutate();
@@ -1594,7 +1599,11 @@ mod test {
             let mut mutator = document.mutate();
             mutator.set_attribute(div, qual_name!("id"), "a");
         }
-        assert_eq!(document.named_element("a"), Some(div), "an earlier element by id wins");
+        assert_eq!(
+            document.named_element("a"),
+            Some(div),
+            "an earlier element by id wins"
+        );
         {
             let mut mutator = document.mutate();
             mutator.clear_attribute(div, qual_name!("id"));
@@ -1612,7 +1621,11 @@ mod test {
             mutator.set_attribute(img, qual_name!("name"), "z");
             mutator.remove_node(img);
         }
-        assert_eq!(document.named_element("z"), None, "removed from the document");
+        assert_eq!(
+            document.named_element("z"),
+            None,
+            "removed from the document"
+        );
     }
 
     #[derive(Default)]

@@ -45,7 +45,10 @@ impl Feed {
 
 impl BaseDocument {
     pub(super) fn acss_feed(&self, feed: &mut Feed) {
-        self.acss.engine.borrow_mut().set_base_url(Some(self.url().as_ref()));
+        self.acss
+            .engine
+            .borrow_mut()
+            .set_base_url(Some(self.url().as_ref()));
         if feed.synced {
             for key in std::mem::take(&mut feed.dirty_nodes) {
                 match self.nodes.get(key) {
@@ -86,28 +89,44 @@ impl BaseDocument {
         let engine = self.acss.engine.get_mut();
         if feed.inline.get(&node) != Some(&written) {
             engine
-                .set_inline_style(id(node), if written.is_empty() { None } else { Some(&written) })
+                .set_inline_style(
+                    id(node),
+                    if written.is_empty() {
+                        None
+                    } else {
+                        Some(&written)
+                    },
+                )
                 .ok()?;
             feed.inline.insert(node, written.clone());
         }
         let mut replaced = false;
         for edit in edits {
             match *edit {
-                InlineEdit::Set(name, value, _) if acss::properties::custom::trim_css(value).is_empty() => {
+                InlineEdit::Set(name, value, _)
+                    if acss::properties::custom::trim_css(value).is_empty() =>
+                {
                     engine.remove_inline_property(id(node), name).ok()?;
                 }
                 InlineEdit::Set(name, value, important) => {
                     let priority = if important { "important" } else { "" };
-                    engine.set_inline_property(id(node), name, value, priority).ok()?;
+                    engine
+                        .set_inline_property(id(node), name, value, priority)
+                        .ok()?;
                 }
                 InlineEdit::Text(text) => {
                     let text = text.trim();
-                    engine.set_inline_style(id(node), if text.is_empty() { None } else { Some(text) }).ok()?;
+                    engine
+                        .set_inline_style(id(node), if text.is_empty() { None } else { Some(text) })
+                        .ok()?;
                     replaced = true;
                 }
             }
         }
-        let serialized = engine.inline_style(id(node)).map(acss::properties::DeclarationBlock::css_text).unwrap_or_default();
+        let serialized = engine
+            .inline_style(id(node))
+            .map(acss::properties::DeclarationBlock::css_text)
+            .unwrap_or_default();
         if serialized == written && !replaced {
             return None;
         }
@@ -116,12 +135,7 @@ impl BaseDocument {
     }
 
     /// acrender: hand acss `node`'s presentational hints and inline style when they changed
-    fn acss_sync_node(
-        &self,
-        feed: &mut Feed,
-        key: NodeId,
-        node: &crate::node::Node,
-    ) {
+    fn acss_sync_node(&self, feed: &mut Feed, key: NodeId, node: &crate::node::Node) {
         let NodeData::Element(data) = &node.data else {
             return;
         };
@@ -131,9 +145,14 @@ impl BaseDocument {
         {
             let mut engine = self.acss.engine.borrow_mut();
             let _ = match &hints {
-                Hints::Html(text) => engine.set_hints(id(key), (!text.is_empty()).then_some(text.as_str())),
+                Hints::Html(text) => {
+                    engine.set_hints(id(key), (!text.is_empty()).then_some(text.as_str()))
+                }
                 Hints::Svg(attributes) => {
-                    let attributes: Vec<(&str, &str)> = attributes.iter().map(|(name, value)| (*name, value.as_str())).collect();
+                    let attributes: Vec<(&str, &str)> = attributes
+                        .iter()
+                        .map(|(name, value)| (*name, value.as_str()))
+                        .collect();
                     engine.set_presentation_attributes(id(key), &attributes)
                 }
             };
@@ -151,7 +170,8 @@ impl BaseDocument {
             let _ = self
                 .acss
                 .engine
-                .borrow_mut().set_inline_style(id(key), if text.is_empty() { None } else { Some(&text) });
+                .borrow_mut()
+                .set_inline_style(id(key), if text.is_empty() { None } else { Some(&text) });
         }
         feed.inline.insert(key, text);
     }

@@ -69,8 +69,16 @@ impl BaseDocument {
         if name.is_empty() {
             return None;
         }
-        let ids = self.nodes_to_id.get(name).map(SmallVec::as_slice).unwrap_or_default();
-        let names = self.nodes_to_name.get(name).map(SmallVec::as_slice).unwrap_or_default();
+        let ids = self
+            .nodes_to_id
+            .get(name)
+            .map(SmallVec::as_slice)
+            .unwrap_or_default();
+        let names = self
+            .nodes_to_name
+            .get(name)
+            .map(SmallVec::as_slice)
+            .unwrap_or_default();
         match (ids, names) {
             ([], []) => None,
             ([only], []) | ([], [only]) => Some(*only),
@@ -127,11 +135,11 @@ impl BaseDocument {
         selector: &str,
     ) -> Result<Option<NodeId>, InvalidSelector> {
         let (roots, scope) = self.query_roots(scope);
-        let found = self
-            .acss
-            .engine
-            .borrow_mut()
-            .query_first(&Facts(self), &roots, scope, selector)?;
+        let found =
+            self.acss
+                .engine
+                .borrow_mut()
+                .query_first(&Facts(self), &roots, scope, selector)?;
         Ok(found.map(document_id))
     }
 
@@ -161,11 +169,11 @@ impl BaseDocument {
         selector: &str,
     ) -> Result<SmallVec<[NodeId; 32]>, InvalidSelector> {
         let (roots, scope) = self.query_roots(scope);
-        let found = self
-            .acss
-            .engine
-            .borrow_mut()
-            .query_all(&Facts(self), &roots, scope, selector)?;
+        let found =
+            self.acss
+                .engine
+                .borrow_mut()
+                .query_all(&Facts(self), &roots, scope, selector)?;
         Ok(found.into_iter().map(document_id).collect())
     }
 
@@ -188,7 +196,11 @@ impl BaseDocument {
     /// specified as a string.
     ///
     /// Non-element nodes never match.
-    pub fn matches_selector(&self, node_id: NodeId, selector: &str) -> Result<bool, InvalidSelector> {
+    pub fn matches_selector(
+        &self,
+        node_id: NodeId,
+        selector: &str,
+    ) -> Result<bool, InvalidSelector> {
         let mut engine = self.acss.engine.borrow_mut();
         // a selector that does not parse is an error even on a node that cannot match
         let matches = engine.matches(&Facts(self), acss_id(node_id), selector)?;
@@ -199,7 +211,11 @@ impl BaseDocument {
     /// `node_id`.
     ///
     /// Non-element nodes never match and return `None`.
-    pub fn closest(&self, node_id: NodeId, selector: &str) -> Result<Option<NodeId>, InvalidSelector> {
+    pub fn closest(
+        &self,
+        node_id: NodeId,
+        selector: &str,
+    ) -> Result<Option<NodeId>, InvalidSelector> {
         let mut engine = self.acss.engine.borrow_mut();
         let found = engine.closest(&Facts(self), acss_id(node_id), selector)?;
         let is_element = self.nodes.get(node_id).is_some_and(|n| n.is_element());
@@ -221,7 +237,12 @@ mod tests {
     fn ids(doc: &BaseDocument, found: &[NodeId]) -> Vec<String> {
         found
             .iter()
-            .map(|&n| doc.nodes[n].attr(markup5ever::local_name!("id")).unwrap_or_default().to_owned())
+            .map(|&n| {
+                doc.nodes[n]
+                    .attr(markup5ever::local_name!("id"))
+                    .unwrap_or_default()
+                    .to_owned()
+            })
             .collect()
     }
 
@@ -233,8 +254,17 @@ mod tests {
         assert_eq!(ids(&doc, &all), ["a", "b"]);
         // the scope itself never matches, but ancestors outside it take part in combinators
         assert_eq!(doc.query_selector_in(scope, "section").unwrap(), None);
-        assert_eq!(ids(&doc, &doc.query_selector_all_in(scope, ".box p.x").unwrap()), ["a", "b"]);
-        assert_eq!(ids(&doc, &doc.query_selector_all_in(scope, ":scope > p").unwrap()), ["a"]);
+        assert_eq!(
+            ids(&doc, &doc.query_selector_all_in(scope, ".box p.x").unwrap()),
+            ["a", "b"]
+        );
+        assert_eq!(
+            ids(
+                &doc,
+                &doc.query_selector_all_in(scope, ":scope > p").unwrap()
+            ),
+            ["a"]
+        );
         let first = doc.query_selector("p.x.y").unwrap();
         assert_eq!(ids(&doc, &first.into_iter().collect::<Vec<_>>()), ["a"]);
         assert!(doc.query_selector("p[").is_err());
@@ -263,13 +293,20 @@ mod tests {
             let root = m.create_element(crate::qual_name!("div", html), vec![]);
             let leaf = m.create_element(
                 crate::qual_name!("span", html),
-                vec![crate::Attribute { name: crate::qual_name!("class"), value: "k".into() }],
+                vec![crate::Attribute {
+                    name: crate::qual_name!("class"),
+                    value: "k".into(),
+                }],
             );
             m.append_children(root, &[leaf]);
             (root, leaf)
         };
         assert_eq!(doc.query_selector_in(root, ".k").unwrap(), Some(leaf));
-        assert_eq!(doc.query_selector(".k").unwrap(), None, "not in the document");
+        assert_eq!(
+            doc.query_selector(".k").unwrap(),
+            None,
+            "not in the document"
+        );
     }
 }
 
@@ -293,5 +330,7 @@ pub(crate) fn window_name(node: &crate::node::Node) -> Option<String> {
     if !names_window(node) {
         return None;
     }
-    node.attr(markup5ever::local_name!("name")).filter(|n| !n.is_empty()).map(str::to_owned)
+    node.attr(markup5ever::local_name!("name"))
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
 }

@@ -296,7 +296,10 @@ impl BaseDocument {
                     let event = BlitzScrollEvent {
                         scroll_top: offset.y,
                         scroll_left: offset.x,
-                        scroll_width: layout.size.width.max(layout.scrollable_overflow_rect.right())
+                        scroll_width: layout
+                            .size
+                            .width
+                            .max(layout.scrollable_overflow_rect.right())
                             as i32,
                         scroll_height: layout
                             .size
@@ -454,7 +457,11 @@ impl BaseDocument {
                     Some(root) => {
                         let layout = root.final_layout();
                         (
-                            layout.size.width.max(layout.scrollable_overflow_rect.right()) as f64,
+                            layout
+                                .size
+                                .width
+                                .max(layout.scrollable_overflow_rect.right())
+                                as f64,
                             layout
                                 .size
                                 .height

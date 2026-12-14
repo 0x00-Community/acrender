@@ -369,7 +369,12 @@ impl NetHandler for ResourceHandler<FontFaceHandler> {
     // acrender: a failed fetch is no font (not an empty one registered as loaded): the source
     // stops being in flight and may be fetched again
     fn failed(self: Box<Self>, resolved_url: String) {
-        self.data.font_sources.lock().unwrap().pending.remove(&self.data.source);
+        self.data
+            .font_sources
+            .lock()
+            .unwrap()
+            .pending
+            .remove(&self.data.source);
         self.respond(resolved_url, Err(String::from("not loaded")));
     }
 
@@ -491,7 +496,9 @@ pub(crate) fn fetch_font_face(
             // TODO: support local fonts in @font-face
             return None;
         };
-        let mut format = format.as_deref().map_or(FontFormat::None, FontFormat::from_hint);
+        let mut format = format
+            .as_deref()
+            .map_or(FontFormat::None, FontFormat::from_hint);
         // A url with no extension, such as a `data:` url, is sniffed from its bytes once fetched.
         if format == FontFormat::None
             && let Some((_, end)) = url.rsplit_once('.')

@@ -1,3 +1,4 @@
+use super::ElementState;
 use crate::traits::node_id::NodeId;
 use kurbo::{Affine, Rect as KurboRect};
 use linebender_resource_handle::Blob;
@@ -5,7 +6,6 @@ use markup5ever::{LocalName, QualName, local_name, ns};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use super::ElementState;
 use taffy::{Cache, prelude::Layout};
 use thin_vec::ThinVec;
 use url::Url;

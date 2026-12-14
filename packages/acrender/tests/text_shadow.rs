@@ -10,7 +10,9 @@ fn paint(html: &str) -> Vec<RenderCommand> {
 }
 
 fn page(shadow: &str) -> String {
-    format!("<body style=\"margin:0\"><p style=\"color: rgb(0, 0, 0); text-shadow: {shadow}\">Hi</p></body>")
+    format!(
+        "<body style=\"margin:0\"><p style=\"color: rgb(0, 0, 0); text-shadow: {shadow}\">Hi</p></body>"
+    )
 }
 
 fn runs(commands: &[RenderCommand]) -> Vec<([f32; 4], kurbo::Affine)> {
@@ -42,13 +44,22 @@ fn one_shadow_is_the_glyphs_again_offset_and_in_its_colour_before_the_text() {
     let runs = runs(&commands);
     assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), [RED, BLACK]);
     assert_eq!(offset(runs[0].1, runs[1].1), (2.0, 3.0));
-    assert!(!commands.iter().any(|c| matches!(c, RenderCommand::PushLayer(l) if l.filter.is_some())));
+    assert!(
+        !commands
+            .iter()
+            .any(|c| matches!(c, RenderCommand::PushLayer(l) if l.filter.is_some()))
+    );
 }
 
 #[test]
 fn several_shadows_paint_the_last_listed_lowest() {
-    let runs = runs(&paint(&page("1px 1px rgb(255, 0, 0), 4px 5px rgb(0, 0, 255)")));
-    assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), [BLUE, RED, BLACK]);
+    let runs = runs(&paint(&page(
+        "1px 1px rgb(255, 0, 0), 4px 5px rgb(0, 0, 255)",
+    )));
+    assert_eq!(
+        runs.iter().map(|r| r.0).collect::<Vec<_>>(),
+        [BLUE, RED, BLACK]
+    );
     assert_eq!(offset(runs[0].1, runs[2].1), (4.0, 5.0));
     assert_eq!(offset(runs[1].1, runs[2].1), (1.0, 1.0));
 }
@@ -56,14 +67,18 @@ fn several_shadows_paint_the_last_listed_lowest() {
 #[test]
 fn a_blurred_shadow_is_drawn_in_a_blur_layer_of_half_the_radius() {
     let commands = paint(&page("0 0 4px rgb(255, 0, 0)"));
-    let blurred = |c: &RenderCommand| matches!(c, RenderCommand::PushLayer(l) if l.filter.is_some());
+    let blurred =
+        |c: &RenderCommand| matches!(c, RenderCommand::PushLayer(l) if l.filter.is_some());
     let layer = commands.iter().position(blurred).expect("a filter layer");
-    let RenderCommand::PushLayer(l) = &commands[layer] else { unreachable!() };
-    let filter = format!("{:?}", l.filter);
-    assert!(filter.contains("GaussianBlur") && filter.contains("std_deviation: 2.0"), "{filter}");
-    let red = |c: &RenderCommand| {
-        matches!(c, RenderCommand::GlyphRun(g) if matches!(&g.brush, Paint::Solid(c) if c.components == RED))
+    let RenderCommand::PushLayer(l) = &commands[layer] else {
+        unreachable!()
     };
+    let filter = format!("{:?}", l.filter);
+    assert!(
+        filter.contains("GaussianBlur") && filter.contains("std_deviation: 2.0"),
+        "{filter}"
+    );
+    let red = |c: &RenderCommand| matches!(c, RenderCommand::GlyphRun(g) if matches!(&g.brush, Paint::Solid(c) if c.components == RED));
     assert!(red(&commands[layer + 1]));
     assert!(matches!(commands[layer + 2], RenderCommand::PopLayer));
     assert_eq!(runs(&commands).last().map(|r| r.0), Some(BLACK));
@@ -72,5 +87,8 @@ fn a_blurred_shadow_is_drawn_in_a_blur_layer_of_half_the_radius() {
 #[test]
 fn none_paints_the_text_alone() {
     let commands = paint(&page("none"));
-    assert_eq!(runs(&commands).iter().map(|r| r.0).collect::<Vec<_>>(), [BLACK]);
+    assert_eq!(
+        runs(&commands).iter().map(|r| r.0).collect::<Vec<_>>(),
+        [BLACK]
+    );
 }

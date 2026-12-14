@@ -1,5 +1,5 @@
-use acss::properties::keywords::BaselineSource;
 use crate::traits::node_id::NodeId;
+use acss::properties::keywords::BaselineSource;
 use taffy::{
     AvailableSpace, CompactLength, CoreStyle as _, LayoutInput, LayoutPartialTree as _,
     MaybeMath as _, Overflow, ResolveOrZero as _, Size,
@@ -113,103 +113,104 @@ impl LayoutPassState<'_> {
         let box_count = layout.inline_boxes().len();
         for index in 0..box_count {
             layout.edit_inline_box(index, |ibox| {
-            // acrender: a span's edge: as wide as that side's margin + border + padding, no height
-            if let Some(edge) = crate::node::InlineEdge::of(ibox.id) {
-                let style = self.child_layout_style(&self.nodes[edge.node]);
-                let side = |r: taffy::Rect<f32>| if edge.end { r.right } else { r.left };
-                // percentages: of the containing block's width (this inline container's content box)
-                let basis = child_inputs.parent_size;
-                let width = side(style.margin().resolve_or_zero(basis, resolve_calc_value))
-                    + side(style.border().resolve_or_zero(basis, resolve_calc_value))
-                    + side(style.padding().resolve_or_zero(basis, resolve_calc_value));
-                (ibox.width, ibox.height, ibox.baseline) = (width.max(0.0) * scale, 0.0, None);
-                return;
-            }
-            let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
-            let margin = style
-                .margin()
-                .resolve_or_zero(parent_size, resolve_calc_value);
+                // acrender: a span's edge: as wide as that side's margin + border + padding, no height
+                if let Some(edge) = crate::node::InlineEdge::of(ibox.id) {
+                    let style = self.child_layout_style(&self.nodes[edge.node]);
+                    let side = |r: taffy::Rect<f32>| if edge.end { r.right } else { r.left };
+                    // percentages: of the containing block's width (this inline container's content box)
+                    let basis = child_inputs.parent_size;
+                    let width = side(style.margin().resolve_or_zero(basis, resolve_calc_value))
+                        + side(style.border().resolve_or_zero(basis, resolve_calc_value))
+                        + side(style.padding().resolve_or_zero(basis, resolve_calc_value));
+                    (ibox.width, ibox.height, ibox.baseline) = (width.max(0.0) * scale, 0.0, None);
+                    return;
+                }
+                let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
+                let margin = style
+                    .margin()
+                    .resolve_or_zero(parent_size, resolve_calc_value);
 
-            #[cfg(feature = "floats")]
-            let is_floated = style.float().is_floated();
-            #[cfg(not(feature = "floats"))]
-            let is_floated = false;
+                #[cfg(feature = "floats")]
+                let is_floated = style.float().is_floated();
+                #[cfg(not(feature = "floats"))]
+                let is_floated = false;
 
-            let is_out_of_flow = style.position().is_out_of_flow();
-            // `baseline-source: auto` selects the last baseline for inline-blocks and the first
-            // for other atomic inlines. A block-axis scroll-container inline-block (except buttons)
-            // instead uses its bottom margin edge, but only with `auto` (css-align-3 §9.1).
-            // `overflow: clip` is not a scroll container. Exported scroll-container baselines
-            // are clamped to the border box.
-            // A layout-contained box is treated as having no baseline (css-contain-1 §3.3).
-            let overflow = style.overflow();
-            let box_style = &style.style.groups;
-            let is_flow = matches!(
-                Display::from_acss(style.effective_display()).inside(),
-                DisplayInside::Flow | DisplayInside::FlowRoot
-            );
-            let baseline_source = *box_style.baseline_source();
-            let uses_last_baseline = match baseline_source {
-                BaselineSource::Auto => is_flow,
-                BaselineSource::First => false,
-                BaselineSource::Last => true,
-            };
-            let is_scroll_container = !matches!(overflow.y, Overflow::Visible | Overflow::Clip);
-            let is_block_axis_scroll_container = is_flow
-                && is_scroll_container
-                && !style
-                    .flags
-                    .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
-            let contain_layout = match box_style.contain() {
-                acss::values::effects::Contain::None => false,
-                acss::values::effects::Contain::Strict
-                | acss::values::effects::Contain::Content => true,
-                acss::values::effects::Contain::Flags(f) => f.layout,
-            };
-            let exports_baseline = !(baseline_source == BaselineSource::Auto
-                && is_block_axis_scroll_container)
-                && !contain_layout;
-            let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
-            drop(style);
+                let is_out_of_flow = style.position().is_out_of_flow();
+                // `baseline-source: auto` selects the last baseline for inline-blocks and the first
+                // for other atomic inlines. A block-axis scroll-container inline-block (except buttons)
+                // instead uses its bottom margin edge, but only with `auto` (css-align-3 §9.1).
+                // `overflow: clip` is not a scroll container. Exported scroll-container baselines
+                // are clamped to the border box.
+                // A layout-contained box is treated as having no baseline (css-contain-1 §3.3).
+                let overflow = style.overflow();
+                let box_style = &style.style.groups;
+                let is_flow = matches!(
+                    Display::from_acss(style.effective_display()).inside(),
+                    DisplayInside::Flow | DisplayInside::FlowRoot
+                );
+                let baseline_source = *box_style.baseline_source();
+                let uses_last_baseline = match baseline_source {
+                    BaselineSource::Auto => is_flow,
+                    BaselineSource::First => false,
+                    BaselineSource::Last => true,
+                };
+                let is_scroll_container = !matches!(overflow.y, Overflow::Visible | Overflow::Clip);
+                let is_block_axis_scroll_container = is_flow
+                    && is_scroll_container
+                    && !style
+                        .flags
+                        .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
+                let contain_layout = match box_style.contain() {
+                    acss::values::effects::Contain::None => false,
+                    acss::values::effects::Contain::Strict
+                    | acss::values::effects::Contain::Content => true,
+                    acss::values::effects::Contain::Flags(f) => f.layout,
+                };
+                let exports_baseline = !(baseline_source == BaselineSource::Auto
+                    && is_block_axis_scroll_container)
+                    && !contain_layout;
+                let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
+                drop(style);
 
-            if is_out_of_flow || is_floated {
-                ibox.width = 0.0;
-                ibox.height = 0.0;
-                ibox.baseline = None;
-            } else {
-                let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
-                ibox.width = (margin.left + margin.right + output.size.width) * scale;
-                ibox.baseline = if exports_baseline {
-                    let baseline = if uses_last_baseline {
-                        output.baselines.last.or(output.baselines.first)
-                    } else {
-                        output.baselines.first.or(output.baselines.last)
-                    };
-                    baseline.map(|baseline| {
-                        let baseline = if is_scroll_container {
-                            baseline.clamp(0.0, output.size.height)
+                if is_out_of_flow || is_floated {
+                    ibox.width = 0.0;
+                    ibox.height = 0.0;
+                    ibox.baseline = None;
+                } else {
+                    let output =
+                        self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
+                    ibox.width = (margin.left + margin.right + output.size.width) * scale;
+                    ibox.baseline = if exports_baseline {
+                        let baseline = if uses_last_baseline {
+                            output.baselines.last.or(output.baselines.first)
                         } else {
-                            baseline
+                            output.baselines.first.or(output.baselines.last)
                         };
-                        (margin.top + baseline) * scale
-                    })
-                } else {
-                    None
-                };
-                // Vertical margins adjust the space the box reserves in the line. A box with a
-                // baseline splits that space into ascent (`margin.top + baseline`) and descent
-                // (`margin.bottom + height - baseline`), either of which may be negative. A box
-                // without a baseline sits on the baseline and cannot reserve negative space.
-                // Kept finite: huge author lengths can sum to infinity, which is taller than
-                // the line breaker's `f32::MAX` height limit, and it then yields
-                // `MaxHeightExceeded` for this box forever without advancing.
-                let margin_box_height = margin.top + margin.bottom + output.size.height;
-                ibox.height = if ibox.baseline.is_some() {
-                    (margin_box_height * scale).min(f32::MAX)
-                } else {
-                    (margin_box_height.max(0.0) * scale).min(f32::MAX)
-                };
-            }
+                        baseline.map(|baseline| {
+                            let baseline = if is_scroll_container {
+                                baseline.clamp(0.0, output.size.height)
+                            } else {
+                                baseline
+                            };
+                            (margin.top + baseline) * scale
+                        })
+                    } else {
+                        None
+                    };
+                    // Vertical margins adjust the space the box reserves in the line. A box with a
+                    // baseline splits that space into ascent (`margin.top + baseline`) and descent
+                    // (`margin.bottom + height - baseline`), either of which may be negative. A box
+                    // without a baseline sits on the baseline and cannot reserve negative space.
+                    // Kept finite: huge author lengths can sum to infinity, which is taller than
+                    // the line breaker's `f32::MAX` height limit, and it then yields
+                    // `MaxHeightExceeded` for this box forever without advancing.
+                    let margin_box_height = margin.top + margin.bottom + output.size.height;
+                    ibox.height = if ibox.baseline.is_some() {
+                        (margin_box_height * scale).min(f32::MAX)
+                    } else {
+                        (margin_box_height.max(0.0) * scale).min(f32::MAX)
+                    };
+                }
             });
         }
     }

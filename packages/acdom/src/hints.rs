@@ -114,7 +114,10 @@ fn parse_legacy_color(input: &str) -> Option<String> {
         return None;
     }
     let lower = input.to_ascii_lowercase();
-    if let Some((_, rgb)) = acss::values::color::named::NAMED.iter().find(|(name, _)| *name == lower) {
+    if let Some((_, rgb)) = acss::values::color::named::NAMED
+        .iter()
+        .find(|(name, _)| *name == lower)
+    {
         return Some(format!("#{rgb:06x}"));
     }
     let chars: Vec<char> = input.chars().collect();
@@ -128,7 +131,13 @@ fn parse_legacy_color(input: &str) -> Option<String> {
     }
     let mut s: String = chars
         .iter()
-        .map(|&c| if (c as u32) > 0xffff { "00".to_owned() } else { c.to_string() })
+        .map(|&c| {
+            if (c as u32) > 0xffff {
+                "00".to_owned()
+            } else {
+                c.to_string()
+            }
+        })
         .collect();
     if s.chars().count() > 128 {
         s = s.chars().take(128).collect();
@@ -136,7 +145,10 @@ fn parse_legacy_color(input: &str) -> Option<String> {
     if let Some(stripped) = s.strip_prefix('#') {
         s = stripped.to_owned();
     }
-    let mut hex: Vec<char> = s.chars().map(|c| if c.is_ascii_hexdigit() { c } else { '0' }).collect();
+    let mut hex: Vec<char> = s
+        .chars()
+        .map(|c| if c.is_ascii_hexdigit() { c } else { '0' })
+        .collect();
     while hex.is_empty() || hex.len() % 3 != 0 {
         hex.push('0');
     }
@@ -193,7 +205,11 @@ pub(crate) fn presentational_hints(element: &ElementData, table: Option<&Element
 
 /// The presentation attributes of SVG element `element`; on `<svg>` its `width` and `height` too
 fn svg_presentation_attributes(element: &ElementData) -> Vec<(&'static str, String)> {
-    let sizes: &[&'static str] = if &*element.name.local == "svg" { &["width", "height"] } else { &[] };
+    let sizes: &[&'static str] = if &*element.name.local == "svg" {
+        &["width", "height"]
+    } else {
+        &[]
+    };
     SVG_PRESENTATION
         .iter()
         .chain(sizes)
@@ -217,7 +233,10 @@ fn html_hints(element: &ElementData, table: Option<&ElementData>) -> String {
         && element
             .attr(local_name!("type"))
             .is_some_and(|t| t.eq_ignore_ascii_case("image"));
-    let is_embedded = matches!(tag, "iframe" | "embed" | "video" | "object" | "img" | "marquee") || is_image_input;
+    let is_embedded = matches!(
+        tag,
+        "iframe" | "embed" | "video" | "object" | "img" | "marquee"
+    ) || is_image_input;
 
     for attr in element.attrs() {
         if attr.name.ns != ns!() {
@@ -230,7 +249,20 @@ fn html_hints(element: &ElementData, table: Option<&ElementData>) -> String {
             "align"
                 if matches!(
                     tag,
-                    "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th"
+                    "div"
+                        | "p"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "thead"
+                        | "tbody"
+                        | "tfoot"
+                        | "tr"
+                        | "td"
+                        | "th"
                 ) =>
             {
                 let keyword = match value.to_ascii_lowercase().as_str() {
@@ -247,16 +279,26 @@ fn html_hints(element: &ElementData, table: Option<&ElementData>) -> String {
             "width" | "height" => {
                 let width = name == "width";
                 let maps = if width {
-                    is_embedded || matches!(tag, "table" | "col" | "colgroup" | "tr" | "td" | "th" | "hr")
+                    is_embedded
+                        || matches!(
+                            tag,
+                            "table" | "col" | "colgroup" | "tr" | "td" | "th" | "hr"
+                        )
                 } else {
-                    is_embedded || matches!(tag, "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th")
+                    is_embedded
+                        || matches!(
+                            tag,
+                            "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th"
+                        )
                 };
                 let ignoring_zero = matches!(tag, "td" | "th") || (width && tag == "table");
                 if maps && let Some(size) = parse_dimension(value, ignoring_zero) {
                     let _ = write!(out, "{name}:{};", size.css());
                 }
             }
-            "hspace" | "vspace" if matches!(tag, "embed" | "img" | "object" | "marquee") || is_image_input => {
+            "hspace" | "vspace"
+                if matches!(tag, "embed" | "img" | "object" | "marquee") || is_image_input =>
+            {
                 if let Some(size) = parse_dimension(value, false) {
                     let size = size.css();
                     if name == "hspace" {
@@ -327,7 +369,11 @@ fn html_hints(element: &ElementData, table: Option<&ElementData>) -> String {
             let reversed = element.attr(local_name!("reversed")).is_some();
             match (reversed, start) {
                 (true, Some(start)) => {
-                    let _ = write!(out, "counter-reset:reversed(list-item) {};", i64::from(start) + 1);
+                    let _ = write!(
+                        out,
+                        "counter-reset:reversed(list-item) {};",
+                        i64::from(start) + 1
+                    );
                 }
                 (true, None) => out.push_str("counter-reset:reversed(list-item);"),
                 (false, Some(start)) => {
@@ -381,7 +427,10 @@ mod tests {
         assert_eq!(parse_legacy_color("red").as_deref(), Some("#ff0000"));
         assert_eq!(parse_legacy_color("#abc").as_deref(), Some("#aabbcc"));
         assert_eq!(parse_legacy_color("#123456").as_deref(), Some("#123456"));
-        assert_eq!(parse_legacy_color("chucknorris").as_deref(), Some("#c00000"));
+        assert_eq!(
+            parse_legacy_color("chucknorris").as_deref(),
+            Some("#c00000")
+        );
         assert_eq!(parse_legacy_color("transparent"), None);
         assert_eq!(parse_legacy_color(""), None);
         assert_eq!(parse_legacy_color("fff").as_deref(), Some("#0f0f0f"));

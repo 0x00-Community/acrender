@@ -2,21 +2,21 @@ use crate::traits::node_id::NodeId;
 use core::str;
 use std::sync::Arc;
 
-use markup5ever::{QualName, local_name, ns};
-use parley::StyleProperty;
 use acss::properties::keywords::{Float, Position as PositionProperty};
 use acss::values::content::{ContentOf, ItemOf};
+use markup5ever::{QualName, local_name, ns};
+use parley::StyleProperty;
 
 use super::display::{Display, DisplayInside, DisplayOutside};
 use thin_vec::ThinVec;
 
 use crate::{
-    BaseDocument, ElementData, Node, NodeData,
+    BaseDocument, ElementData, Node, NodeData, acss_to_parley,
     layout::damage::{
         CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, sort_layout_children_by_order,
     },
     node::{NodeFlags, NodeKind, SpecialElementData, TextBrush, TextInputData, TextLayout},
-    acss_to_parley, qual_name,
+    qual_name,
     traversal::{iter_children, iter_children_and_pseudos},
 };
 
@@ -135,7 +135,8 @@ impl LayoutChildren {
         if self.anonymous_table_id.is_none() {
             self.maybe_push_anon_block(doc);
             let table = NodeFlags::IS_ANONYMOUS_TABLE;
-            self.anonymous_table_id = Some(self.create_anonymous_box(container_node_id, table, doc));
+            self.anonymous_table_id =
+                Some(self.create_anonymous_box(container_node_id, table, doc));
         }
         doc.nodes[self.anonymous_table_id.unwrap()]
             .children
@@ -447,9 +448,13 @@ fn collect_layout_children_with_wrap(
 
     flush_pseudo_elements(doc, container_node_id);
 
-    let checkbox = doc.nodes[container_node_id].data.downcast_element().is_some_and(|el| {
-        el.name.local == local_name!("input") && matches!(el.attr(local_name!("type")), Some("checkbox" | "radio"))
-    });
+    let checkbox = doc.nodes[container_node_id]
+        .data
+        .downcast_element()
+        .is_some_and(|el| {
+            el.name.local == local_name!("input")
+                && matches!(el.attr(local_name!("type")), Some("checkbox" | "radio"))
+        });
     if checkbox {
         create_checkbox_input(doc, container_node_id);
         // acrender: with `appearance: none` it is an ordinary box, its ::before / ::after are laid out
@@ -773,7 +778,10 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
 }
 
 fn is_table_part(display_outside: DisplayOutside) -> bool {
-    matches!(display_outside, DisplayOutside::InternalTable | DisplayOutside::TableCaption)
+    matches!(
+        display_outside,
+        DisplayOutside::InternalTable | DisplayOutside::TableCaption
+    )
 }
 
 /// Handles the cases where there are text nodes or inline nodes that need to be wrapped in an anonymous block node
@@ -807,8 +815,8 @@ fn collect_complex_layout_children(
         };
 
         let is_whitespace_node = doc.nodes[child_id].is_whitespace_node();
-        let between_table_parts =
-            out.anonymous_table_id.is_some() && doc.nodes[child_id].is_collapsible_whitespace_node();
+        let between_table_parts = out.anonymous_table_id.is_some()
+            && doc.nodes[child_id].is_collapsible_whitespace_node();
 
         // Skip comment nodes. Note that we do *not* skip `Display::None` nodes as they may need to be hidden.
         // Taffy knows how to deal with `Display::None` children.
@@ -1063,8 +1071,8 @@ pub(crate) fn find_inline_layout_embedded_boxes(
 
 #[cfg(test)]
 mod tests {
-    use crate::{BaseDocument, DocumentConfig, NodeId};
     use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, NodeId};
 
     fn by_id(doc: &BaseDocument, name: &str) -> NodeId {
         doc.nodes
@@ -1079,7 +1087,10 @@ mod tests {
 
     fn load(html: &str) -> BaseDocument {
         let viewport = Some(Viewport::new(300, 300, 1.0, ColorScheme::Light));
-        let config = DocumentConfig { viewport, ..DocumentConfig::default() };
+        let config = DocumentConfig {
+            viewport,
+            ..DocumentConfig::default()
+        };
         let mut doc = crate::test_html::load(html, config);
         doc.resolve(0.0);
         doc
@@ -1108,7 +1119,10 @@ mod tests {
         let parent = doc.nodes[a].layout_parent.get();
         assert_eq!(parent, doc.nodes[b].layout_parent.get());
         assert!(doc.nodes[parent.unwrap()].flags.is_anonymous_table());
-        let (a, b) = (doc.nodes[a].final_layout().location, doc.nodes[b].final_layout().location);
+        let (a, b) = (
+            doc.nodes[a].final_layout().location,
+            doc.nodes[b].final_layout().location,
+        );
         assert!(b.x > a.x && a.y == b.y);
     }
 }

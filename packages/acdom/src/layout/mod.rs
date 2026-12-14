@@ -128,9 +128,7 @@ impl<'doc> LayoutPassState<'doc> {
         let root_id = doc.try_root_element().map(|root| root.id);
         Self {
             #[cfg(feature = "writing-mode")]
-            root_wm: root_id.map_or(acss_taffy::Frame::default(), |id| {
-                doc.root_layout_wm(id)
-            }),
+            root_wm: root_id.map_or(acss_taffy::Frame::default(), |id| doc.root_layout_wm(id)),
             doc,
             #[cfg(feature = "writing-mode")]
             root_id,
@@ -297,7 +295,9 @@ impl LayoutPassState<'_> {
                         &style,
                         resolve_calc_value,
                         |_known_size, _available_space| taffy::Size {
-                            width: cols.map(|cols| cols * font_size.unwrap_or(16.0) * 0.6).unwrap_or(300.0),
+                            width: cols
+                                .map(|cols| cols * font_size.unwrap_or(16.0) * 0.6)
+                                .unwrap_or(300.0),
                             height: line_height * rows,
                         },
                     );
@@ -330,9 +330,12 @@ impl LayoutPassState<'_> {
                             // (chat composers grow the box to its scrollHeight)
                             if let Some(text) = input.editor.try_layout() {
                                 let overflow = output.scrollable_overflow_rect;
-                            let mut rect = overflow.rect();
-                            rect.bottom = rect.bottom.max(padding.top + text.height() / scale + padding.bottom);
-                            output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, overflow.is_reversed());
+                                let mut rect = overflow.rect();
+                                rect.bottom = rect
+                                    .bottom
+                                    .max(padding.top + text.height() / scale + padding.bottom);
+                                output.scrollable_overflow_rect =
+                                    taffy::ScrollableOverflow::new(rect, overflow.is_reversed());
                             }
                         }
                     }
@@ -359,9 +362,10 @@ impl LayoutPassState<'_> {
                             .padding()
                             .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
                         let overflow = output.scrollable_overflow_rect;
-                            let mut rect = overflow.rect();
-                            rect.bottom = rect.bottom.max(padding.top + rows + padding.bottom);
-                            output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, overflow.is_reversed());
+                        let mut rect = overflow.rect();
+                        rect.bottom = rect.bottom.max(padding.top + rows + padding.bottom);
+                        output.scrollable_overflow_rect =
+                            taffy::ScrollableOverflow::new(rect, overflow.is_reversed());
                     }
                     return output;
                 }
@@ -476,10 +480,20 @@ impl LayoutPassState<'_> {
                         SpecialElementData::SubDocument(_) | SpecialElementData::None => {
                             // acrender: a <video> with a frame is as big as its frames
                             match video_size {
-                                Some((width, height)) if element_data.name.local == local_name!("video") && width > 0.0 && height > 0.0 => (
-                                    IntrinsicSizes { width: Some(width), height: Some(height), ratio: Some(width / height) },
-                                    DEFAULT_OBJECT_SIZE,
-                                ),
+                                Some((width, height))
+                                    if element_data.name.local == local_name!("video")
+                                        && width > 0.0
+                                        && height > 0.0 =>
+                                {
+                                    (
+                                        IntrinsicSizes {
+                                            width: Some(width),
+                                            height: Some(height),
+                                            ratio: Some(width / height),
+                                        },
+                                        DEFAULT_OBJECT_SIZE,
+                                    )
+                                }
                                 _ => tag_intrinsic_sizes(&element_data.name.local, attr_size),
                             }
                         }
@@ -510,8 +524,12 @@ impl LayoutPassState<'_> {
                     let node = &self.doc.nodes[dom_node_id(node_id)];
                     let mut style = self.layout_style_of(node);
                     style.set_percent_basis(orthogonal_percent_basis);
-                    let output =
-                        compute_replaced_layout(inputs, &style, resolve_calc_value, &replaced_context);
+                    let output = compute_replaced_layout(
+                        inputs,
+                        &style,
+                        resolve_calc_value,
+                        &replaced_context,
+                    );
                     drop(style);
                     #[cfg(feature = "svg")]
                     if inputs.run_mode == RunMode::PerformLayout {
@@ -603,8 +621,12 @@ impl LayoutPassState<'_> {
                     // HACK: Cap scrollable overflow at node size to prevent scrolling
                     let overflow = output.scrollable_overflow_rect;
                     output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
-                        taffy::Rect { left: 0.0, right: overflow.right().min(output.size.width),
-                            top: 0.0, bottom: overflow.bottom().min(output.size.height) },
+                        taffy::Rect {
+                            left: 0.0,
+                            right: overflow.right().min(output.size.width),
+                            top: 0.0,
+                            bottom: overflow.bottom().min(output.size.height),
+                        },
                         overflow.is_reversed(),
                     );
 

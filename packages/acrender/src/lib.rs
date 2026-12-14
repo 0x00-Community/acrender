@@ -136,7 +136,12 @@ fn paint_viewport(
 
 /// acrender: an open drop-down box's list of options (see [`acdom::node::SelectPicker`]), to draw
 /// on top of the page
-pub fn paint_select_picker(scene: &mut Scene, doc: &BaseDocument, picker: &acdom::node::SelectPicker, scale: f64) {
+pub fn paint_select_picker(
+    scene: &mut Scene,
+    doc: &BaseDocument,
+    picker: &acdom::node::SelectPicker,
+    scale: f64,
+) {
     render::form_controls::draw_picker(scene, doc, picker, scale);
 }
 

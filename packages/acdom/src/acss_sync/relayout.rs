@@ -51,7 +51,11 @@ impl BaseDocument {
         let mut root_damage = RestyleDamage::empty();
         let mut seen = vec![self.acss_container_sizes()];
         for _ in 0..acss::Engine::CONTAINER_ROUNDS {
-            let changed = self.acss.engine.borrow_mut().containers_changed(&Facts(self));
+            let changed = self
+                .acss
+                .engine
+                .borrow_mut()
+                .containers_changed(&Facts(self));
             if !changed {
                 return root_damage;
             }
@@ -71,27 +75,27 @@ impl BaseDocument {
             }
             if seen.contains(&sizes) {
                 self.acss.relayout.counts.container_cycles += 1;
-                log_warning(
-                    format!(
-                        "acss: url={} container sizes came back to earlier ones after {} relayouts; stopped",
-                        self.url(),
-                        seen.len()
-                    ),
-                );
+                log_warning(format!(
+                    "acss: url={} container sizes came back to earlier ones after {} relayouts; stopped",
+                    self.url(),
+                    seen.len()
+                ));
                 return root_damage;
             }
             seen.push(sizes);
         }
-        let unsettled = self.acss.engine.borrow_mut().containers_changed(&Facts(self));
+        let unsettled = self
+            .acss
+            .engine
+            .borrow_mut()
+            .containers_changed(&Facts(self));
         if unsettled {
             self.acss.relayout.counts.container_unsettled += 1;
-            log_warning(
-                format!(
-                    "acss: url={} container sizes still changing after {} relayouts; the next restyle sees them",
-                    self.url(),
-                    acss::Engine::CONTAINER_ROUNDS
-                ),
-            );
+            log_warning(format!(
+                "acss: url={} container sizes still changing after {} relayouts; the next restyle sees them",
+                self.url(),
+                acss::Engine::CONTAINER_ROUNDS
+            ));
         }
         root_damage
     }
@@ -107,7 +111,8 @@ impl BaseDocument {
                     && self
                         .acss
                         .engine
-                        .borrow().style(id(*key))
+                        .borrow()
+                        .style(id(*key))
                         .is_some_and(|s| s.groups.container_type().size.is_some())
             })
             .map(|(key, _)| {
@@ -167,7 +172,12 @@ mod tests {
         let doc = load(html);
         let height = |name: &str| doc.nodes[by_id(&doc, name)].final_layout().size.height;
         assert_eq!(
-            [width(&doc, "a"), width(&doc, "b"), width(&doc, "c"), width(&doc, "d")],
+            [
+                width(&doc, "a"),
+                width(&doc, "b"),
+                width(&doc, "c"),
+                width(&doc, "d")
+            ],
             [20.0, 50.0, 200.0, 40.0]
         );
         assert_eq!(height("a"), 10.0);

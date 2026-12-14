@@ -1,13 +1,18 @@
 use crate::NodeTree;
+use crate::device::DeviceChanges;
 use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::ALL_DAMAGE;
-use crate::device::DeviceChanges;
 use crate::mutator::ViewportMut;
 use crate::net::{Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler};
 use crate::node::{ImageData, ImageKey, NodeFlags, SpecialElementData, Status, TextBrush};
 use crate::scrolling::ScrollAnimationState;
 use crate::selection::TextSelection;
 use crate::sheets::{NodeSheet, UserAgentStylesheet};
+use crate::traits::events::HitResult;
+use crate::traits::navigation::{DummyNavigationProvider, NavigationProvider};
+use crate::traits::net::{AbortSignal, DummyNetProvider, NetProvider, Request};
+use crate::traits::node_id::NodeId;
+use crate::traits::shell::{DummyShellProvider, ShellProvider, Viewport};
 use crate::traversal::TreeTraverser;
 use crate::url::DocumentUrl;
 use crate::util::ImageType;
@@ -15,11 +20,6 @@ use crate::{
     DocumentConfig, DocumentMutator, DummyHtmlParserProvider, ElementData, HtmlParserProvider,
     MediaType, Node, NodeData, TextNodeData,
 };
-use crate::traits::events::HitResult;
-use crate::traits::navigation::{DummyNavigationProvider, NavigationProvider};
-use crate::traits::net::{AbortSignal, DummyNetProvider, NetProvider, Request};
-use crate::traits::node_id::NodeId;
-use crate::traits::shell::{DummyShellProvider, ShellProvider, Viewport};
 use linebender_resource_handle::Blob;
 use markup5ever::{LocalName, local_name};
 use parley::PlainEditorDriver;
@@ -37,7 +37,6 @@ use std::task::{Context as TaskContext, Waker};
 use thin_vec::ThinVec;
 use url::Url;
 use web_time::Instant;
-
 
 pub enum DocGuard<'a> {
     Ref(&'a BaseDocument),
@@ -719,7 +718,9 @@ impl BaseDocument {
     /// acrender: set one declaration of the element's inline style (as
     /// `element.style.setProperty` does, see `edit_inline_style`); an invalid value changes nothing
     pub fn set_style_property(&mut self, node_id: NodeId, name: &str, value: &str) {
-        if let Some(text) = self.edit_inline_style(node_id, &[crate::InlineEdit::Set(name, value, false)]) {
+        if let Some(text) =
+            self.edit_inline_style(node_id, &[crate::InlineEdit::Set(name, value, false)])
+        {
             self.mutate()
                 .set_attribute(node_id, crate::qual_name!("style"), &text);
         }
@@ -727,7 +728,9 @@ impl BaseDocument {
 
     /// acrender: remove one declaration of the element's inline style
     pub fn remove_style_property(&mut self, node_id: NodeId, name: &str) {
-        if let Some(text) = self.edit_inline_style(node_id, &[crate::InlineEdit::Set(name, "", false)]) {
+        if let Some(text) =
+            self.edit_inline_style(node_id, &[crate::InlineEdit::Set(name, "", false)])
+        {
             self.mutate()
                 .set_attribute(node_id, crate::qual_name!("style"), &text);
         }
@@ -854,7 +857,8 @@ impl BaseDocument {
         // context's hoisted children, further up than its layout parent; they are only rebuilt for
         // damaged subtrees, and hit testing reads them before the next resolve
         // (a removed subtree's styles may already be gone: an out-of-flow box still has its block)
-        let layer = node.oof_containing_block.get().is_some() || node.paints_as_layer(node.is_stacking_context_root(true));
+        let layer = node.oof_containing_block.get().is_some()
+            || node.paints_as_layer(node.is_stacking_context_root(true));
         if layer {
             for start in [node.oof_containing_block.get(), node.layout_parent.get()] {
                 let mut up = start;
@@ -957,9 +961,7 @@ impl BaseDocument {
                 let id = node.id;
                 maybe_id = node.parent;
                 if node.flags.is_in_document() {
-                    self.change_state(id, |node| {
-                        node.remove_focus_within()
-                    });
+                    self.change_state(id, |node| node.remove_focus_within());
                 } else {
                     self.nodes[id].remove_focus_within();
                     self.acss_state_changed(id); // acrender
@@ -1515,7 +1517,12 @@ impl BaseDocument {
                 *id = None;
             }
         }
-        let dead: Vec<NodeId> = self.node_sheets.keys().copied().filter(|id| !alive(id)).collect();
+        let dead: Vec<NodeId> = self
+            .node_sheets
+            .keys()
+            .copied()
+            .filter(|id| !alive(id))
+            .collect();
         for id in dead {
             if let Some(sheet) = self.node_sheets.remove(&id) {
                 self.acss.engine.get_mut().remove_sheet(sheet.id);
@@ -1627,7 +1634,11 @@ impl BaseDocument {
             Err(err) => {
                 if let Some(url) = res.resolved_url.as_ref() {
                     #[cfg(feature = "tracing")]
-                    tracing::warn!(url = url.as_str(), error = err.as_str(), "Resource load failed");
+                    tracing::warn!(
+                        url = url.as_str(),
+                        error = err.as_str(),
+                        "Resource load failed"
+                    );
                     #[cfg(not(feature = "tracing"))]
                     let _ = (url, err);
                 } else {
@@ -1738,7 +1749,9 @@ impl BaseDocument {
             }
             #[cfg(feature = "svg")]
             Resource::SvgSprite(url, text) => {
-                let sprite = text.map_or(crate::net::SvgSprite::Unusable, |text| crate::net::SvgSprite::Loaded(Arc::from(text)));
+                let sprite = text.map_or(crate::net::SvgSprite::Unusable, |text| {
+                    crate::net::SvgSprite::Loaded(Arc::from(text))
+                });
                 self.svg_sprites.insert(url.clone(), sprite);
                 for node_id in self.svg_sprite_waiters.remove(&url).unwrap_or_default() {
                     if let Some(node) = self.nodes.get_mut(node_id) {
@@ -1772,7 +1785,9 @@ impl BaseDocument {
         }
         for url in urls.values() {
             match self.svg_sprites.get(url) {
-                Some(crate::net::SvgSprite::Loaded(_) | crate::net::SvgSprite::Unusable) => continue,
+                Some(crate::net::SvgSprite::Loaded(_) | crate::net::SvgSprite::Unusable) => {
+                    continue;
+                }
                 Some(crate::net::SvgSprite::Loading) => {
                     if let Some(waiting) = self.svg_sprite_waiters.get_mut(url) {
                         waiting.push(node_id);
@@ -1784,11 +1799,18 @@ impl BaseDocument {
             let Ok(parsed) = url::Url::parse(url) else {
                 continue;
             };
-            self.svg_sprites.insert(url.clone(), crate::net::SvgSprite::Loading);
+            self.svg_sprites
+                .insert(url.clone(), crate::net::SvgSprite::Loading);
             self.svg_sprite_waiters.insert(url.clone(), vec![node_id]);
             let handler = crate::net::SvgSpriteHandler::new(url.clone());
-            let boxed = crate::net::ResourceHandler::boxed(self.tx.clone(), Some(node_id), self.shell_provider.clone(), handler);
-            self.net_provider.fetch(self.id(), self.build_request(parsed), boxed);
+            let boxed = crate::net::ResourceHandler::boxed(
+                self.tx.clone(),
+                Some(node_id),
+                self.shell_provider.clone(),
+                handler,
+            );
+            self.net_provider
+                .fetch(self.id(), self.build_request(parsed), boxed);
         }
         let sprites = &self.svg_sprites;
         crate::node::inline_external_uses(&source, |path| match sprites.get(urls.get(path)?)? {
@@ -1813,14 +1835,21 @@ impl BaseDocument {
             let Some(node) = self.get_element_by_id(&id).and_then(|n| self.get_node(n)) else {
                 continue;
             };
-            if node.element_data().is_none_or(|e| e.name.ns != markup5ever::ns!(svg)) {
+            if node
+                .element_data()
+                .is_none_or(|e| e.name.ns != markup5ever::ns!(svg))
+            {
                 continue;
             }
             let mut piece = String::new();
             match node.style().is_some() {
                 true => {
                     let mut svg = node.parent;
-                    while let Some(p) = svg.filter(|&p| self.nodes[p].element_data().is_some_and(|e| e.name.local != local_name!("svg"))) {
+                    while let Some(p) = svg.filter(|&p| {
+                        self.nodes[p]
+                            .element_data()
+                            .is_some_and(|e| e.name.local != local_name!("svg"))
+                    }) {
                         svg = self.nodes[p].parent;
                     }
                     let viewport = svg.map_or((0.0, 0.0), |p| self.nodes[p].svg_viewport());
@@ -1849,7 +1878,9 @@ impl BaseDocument {
         let waiting_nodes = self.pending_images.remove(key).unwrap_or_default();
         for (node_id, image_type) in &waiting_nodes {
             if matches!(image_type, ImageType::Image)
-                && let Some(element) = self.get_node_mut(*node_id).and_then(|n| n.element_data_mut())
+                && let Some(element) = self
+                    .get_node_mut(*node_id)
+                    .and_then(|n| n.element_data_mut())
             {
                 element.image_loads += 1;
             }
@@ -2056,13 +2087,9 @@ impl BaseDocument {
     pub fn clear_focus(&mut self) {
         if let Some(id) = self.focus_node_id {
             let shell_provider = self.shell_provider.clone();
-            self.change_state(id, |node| {
-                node.blur(shell_provider)
-            });
+            self.change_state(id, |node| node.blur(shell_provider));
             for &ancestor in self.node_element_ancestors(id).iter() {
-                self.change_state(ancestor, |node| {
-                    node.remove_focus_within()
-                });
+                self.change_state(ancestor, |node| node.remove_focus_within());
             }
             self.focus_node_id = None;
             self.shell_provider.request_redraw();
@@ -2091,14 +2118,11 @@ impl BaseDocument {
 
         // Remove focus from the old node
         if let Some(id) = self.focus_node_id {
-            self.change_state(id, |node| {
-                node.blur(shell_provider.clone())
-            });
+            self.change_state(id, |node| node.blur(shell_provider.clone()));
         }
 
         // Focus the new node
-        self.change_state(focus_node_id, |node| node.focus(shell_provider),
-        );
+        self.change_state(focus_node_id, |node| node.focus(shell_provider));
 
         // Update :focus-within on the ancestor chains (shared prefix stays)
         let old_node_path = self.maybe_node_element_ancestors(self.focus_node_id);
@@ -2109,14 +2133,10 @@ impl BaseDocument {
             .take_while(|(o, n)| o == n)
             .count();
         for &id in old_node_path.iter().skip(same_count) {
-            self.change_state(id, |node| {
-                node.remove_focus_within()
-            });
+            self.change_state(id, |node| node.remove_focus_within());
         }
         for &id in new_node_path.iter().skip(same_count) {
-            self.change_state(id, |node| {
-                node.add_focus_within()
-            });
+            self.change_state(id, |node| node.add_focus_within());
         }
 
         self.focus_node_id = Some(focus_node_id);
@@ -2230,8 +2250,7 @@ impl BaseDocument {
         x: f32,
         y: f32,
     ) -> (Option<HitResult>, Option<crate::node::ScrollbarRef>) {
-        if self.root_node().first_element_child().is_none()
-        {
+        if self.root_node().first_element_child().is_none() {
             #[cfg(feature = "tracing")]
             tracing::warn!("No DOM - not resolving hit test");
             return (None, None);
@@ -3091,8 +3110,8 @@ mod zoom_tests {
 #[cfg(test)]
 mod hover_state_tests {
     use super::*;
-    use crate::{Attribute, qual_name};
     use crate::traits::shell::ColorScheme;
+    use crate::{Attribute, qual_name};
 
     /// Build `<html><body style="margin:0"><div style="width:300px">some text
     /// <div style="height:50px"></div></div></body></html>` manually (the HTML
@@ -3188,8 +3207,8 @@ mod hover_state_tests {
 #[cfg(test)]
 mod hover_invalidation_tests {
     use super::*;
-    use crate::{Attribute, QualName, qual_name};
     use crate::traits::shell::ColorScheme;
+    use crate::{Attribute, QualName, qual_name};
 
     /// Build `<html><body style="margin:0"><div style="width:300px;height:100px">
     /// <span>text</span></div></body></html>` with a `div:hover` rule.
@@ -3227,7 +3246,11 @@ mod hover_invalidation_tests {
     }
 
     fn bg_color(doc: &BaseDocument, id: NodeId) -> String {
-        doc.nodes[id].style().unwrap().value("background-color").unwrap()
+        doc.nodes[id]
+            .style()
+            .unwrap()
+            .value("background-color")
+            .unwrap()
     }
 
     fn text_color(doc: &BaseDocument, id: NodeId) -> String {
@@ -3681,26 +3704,46 @@ impl BaseDocument {
         let mut source = String::new();
         let svg = &self.nodes[root];
         let layout = svg.final_layout();
-        let w = layout.size.width - layout.border.left - layout.border.right - layout.padding.left - layout.padding.right;
-        let h = layout.size.height - layout.border.top - layout.border.bottom - layout.padding.top - layout.padding.bottom;
+        let w = layout.size.width
+            - layout.border.left
+            - layout.border.right
+            - layout.padding.left
+            - layout.padding.right;
+        let h = layout.size.height
+            - layout.border.top
+            - layout.border.bottom
+            - layout.padding.top
+            - layout.padding.bottom;
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
         svg.write_svg_marked(&mut source, true, svg.svg_viewport(), Some(node_id));
         let source = self.svg_with_sprites(root, source);
         let fonts = self.has_descendant(root, "text").then(|| self.svg_fonts());
-        let parsed = crate::util::parse_svg_with(source.as_bytes(), fonts.clone(), &self.svg_cache).ok()?;
+        let parsed =
+            crate::util::parse_svg_with(source.as_bytes(), fonts.clone(), &self.svg_cache).ok()?;
         let parsed = parsed.for_inline(&source, fonts, &self.svg_cache, Some((w, h)));
-        let rect = parsed.tree.node_by_id(crate::node::SVG_BOX_ID)?.abs_bounding_box()?;
+        let rect = parsed
+            .tree
+            .node_by_id(crate::node::SVG_BOX_ID)?
+            .abs_bounding_box()?;
         let rect = rect.transform(parsed.inline_viewport_transform(w, h))?;
-        Some((root, [rect.x() / w, rect.y() / h, rect.width() / w, rect.height() / h]))
+        Some((
+            root,
+            [
+                rect.x() / w,
+                rect.y() / h,
+                rect.width() / w,
+                rect.height() / h,
+            ],
+        ))
     }
 }
 
 #[cfg(test)]
 mod geometry_tests {
-    use crate::{BaseDocument, DocumentConfig, scrolling::ScrollBehavior};
     use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, scrolling::ScrollBehavior};
 
     fn by_id(doc: &BaseDocument, name: &str) -> crate::NodeId {
         doc.nodes
@@ -3731,12 +3774,26 @@ mod geometry_tests {
             let mut doc = crate::test_html::load(&html, config);
             doc.resolve(0.0);
             let (s, c) = (by_id(&doc, "s"), by_id(&doc, "c"));
-            let before = (doc.get_client_bounding_rect(s).unwrap(), doc.get_client_bounding_rect(c).unwrap());
+            let before = (
+                doc.get_client_bounding_rect(s).unwrap(),
+                doc.get_client_bounding_rect(c).unwrap(),
+            );
             doc.scroll_to(s, 30.0, 40.0, ScrollBehavior::Instant);
             doc.resolve(0.0);
-            let after = (doc.get_client_bounding_rect(s).unwrap(), doc.get_client_bounding_rect(c).unwrap());
-            assert_eq!((after.0.x, after.0.y), (before.0.x, before.0.y), "{wm}: the scroller stays");
-            assert_ne!((after.1.x, after.1.y), (before.1.x, before.1.y), "{wm}: its content moves");
+            let after = (
+                doc.get_client_bounding_rect(s).unwrap(),
+                doc.get_client_bounding_rect(c).unwrap(),
+            );
+            assert_eq!(
+                (after.0.x, after.0.y),
+                (before.0.x, before.0.y),
+                "{wm}: the scroller stays"
+            );
+            assert_ne!(
+                (after.1.x, after.1.y),
+                (before.1.x, before.1.y),
+                "{wm}: its content moves"
+            );
         }
     }
 }

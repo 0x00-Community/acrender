@@ -197,7 +197,11 @@ mod tests {
     use super::*;
 
     fn pair(outside: Outside, inside: Inside, list_item: bool) -> Display {
-        Display::from_acss(AcssDisplay::Pair { outside, inside, list_item })
+        Display::from_acss(AcssDisplay::Pair {
+            outside,
+            inside,
+            list_item,
+        })
     }
 
     #[test]
@@ -205,15 +209,27 @@ mod tests {
         assert_eq!(Display::from_acss(AcssDisplay::None), Display::NONE);
         assert_eq!(Display::from_acss(AcssDisplay::Contents), Display::CONTENTS);
         assert_eq!(pair(Outside::Inline, Inside::Flow, false), Display::INLINE);
-        assert_eq!(pair(Outside::Inline, Inside::FlowRoot, false), Display::INLINE_BLOCK);
+        assert_eq!(
+            pair(Outside::Inline, Inside::FlowRoot, false),
+            Display::INLINE_BLOCK
+        );
         assert_eq!(pair(Outside::Block, Inside::Flow, false), Display::BLOCK);
-        assert_eq!(pair(Outside::Block, Inside::FlowRoot, false), Display::FLOW_ROOT);
+        assert_eq!(
+            pair(Outside::Block, Inside::FlowRoot, false),
+            Display::FLOW_ROOT
+        );
         let inline_flex = pair(Outside::Inline, Inside::Flex, false);
-        assert_eq!((inline_flex.outside(), inline_flex.inside()), (DisplayOutside::Inline, DisplayInside::Flex));
+        assert_eq!(
+            (inline_flex.outside(), inline_flex.inside()),
+            (DisplayOutside::Inline, DisplayInside::Flex)
+        );
         assert_eq!(pair(Outside::Block, Inside::Grid, false), Display::GRID);
         assert_eq!(pair(Outside::Block, Inside::Table, false), Display::TABLE);
         let row = Display::from_acss(AcssDisplay::Internal(Internal::TableRow));
-        assert_eq!((row.outside(), row.inside()), (DisplayOutside::InternalTable, DisplayInside::TableRow));
+        assert_eq!(
+            (row.outside(), row.inside()),
+            (DisplayOutside::InternalTable, DisplayInside::TableRow)
+        );
         let caption = Display::from_acss(AcssDisplay::Internal(Internal::TableCaption));
         assert_eq!(caption.outside(), DisplayOutside::TableCaption);
         let list_item = pair(Outside::Block, Inside::Flow, true);
@@ -221,8 +237,14 @@ mod tests {
         assert_eq!(list_item.inside(), DisplayInside::Flow);
         assert_eq!(pair(Outside::Inline, Inside::Ruby, false), Display::INLINE);
         assert_eq!(pair(Outside::RunIn, Inside::Flow, false), Display::BLOCK);
-        assert_eq!(pair(Outside::Block, Inside::WebkitBox, false), Display::FLEX);
-        assert_eq!(pair(Outside::Inline, Inside::FlowRoot, true).css(), "inline-block list-item");
+        assert_eq!(
+            pair(Outside::Block, Inside::WebkitBox, false),
+            Display::FLEX
+        );
+        assert_eq!(
+            pair(Outside::Inline, Inside::FlowRoot, true).css(),
+            "inline-block list-item"
+        );
         assert_eq!(Display::INLINE.for_button_input(), Display::INLINE_BLOCK);
         assert_eq!(Display::FLEX.for_button_input(), Display::BLOCK);
         assert_eq!(Display::NONE.for_button_input(), Display::NONE);

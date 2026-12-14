@@ -42,14 +42,17 @@ mod acss_sync; // acrender
 mod adopted; // acrender
 mod animation_events; // acrender
 mod config;
-mod device; // acrender
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
+mod device; // acrender
+mod font_loading;
 mod font_metrics;
 pub mod fonts;
-pub mod traits; // acrender
-mod font_loading; // acrender
+pub mod traits; // acrender // acrender
 pub use font_loading::{FaceDescriptors, font_face_bytes_valid};
+mod acss_to_kurbo; // acrender
+mod acss_to_parley; // acrender
+mod hints; // acrender
 mod html;
 /// Loading of `<iframe>` elements into sub-documents.
 mod iframe;
@@ -65,9 +68,6 @@ mod resolved_style;
 mod scrolling;
 mod selection;
 mod sheets; // acrender
-mod acss_to_kurbo; // acrender
-mod hints; // acrender
-mod acss_to_parley; // acrender
 #[cfg(test)]
 mod test_html; // acrender
 pub mod traversal;
@@ -84,7 +84,9 @@ pub mod net;
 pub mod util;
 
 pub use crate::layout::display::{Display as BoxDisplay, DisplayInside, DisplayOutside}; // acrender
-pub use crate::layout::paint_tree::{HoistedPaintChild, LayerClip, StackingContext, hoisted_child_position};
+pub use crate::layout::paint_tree::{
+    HoistedPaintChild, LayerClip, StackingContext, hoisted_child_position,
+};
 pub use crate::layout::replaced::IntrinsicSizes;
 pub use crate::layout::select::{parse_non_negative_integer, select_mode}; // acrender
 pub use crate::layout::text_transform::{full_size_kana, full_width};
@@ -92,15 +94,15 @@ pub use crate::layout::text_transform::{full_size_kana, full_width};
 pub use crate::traits::node_id::NodeId;
 // Re-export taffy: it is part of blitz-dom's public API (e.g. `Node::style`,
 // `Node::final_layout`)
-pub use animation_events::{AnimationEvent, AnimationEventKind}; // acrender
-pub use acss_sync::acss_audit_totals; // acrender
 pub use acss_sync::InlineEdit; // acrender
-pub use fonts::{CanvasFont, CanvasTextShaper}; // acrender
+pub use acss_sync::acss_audit_totals; // acrender
+pub use animation_events::{AnimationEvent, AnimationEventKind}; // acrender
 pub use config::{DocumentConfig, MediaType};
 pub use document::{
     BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, MemoryStats, PlainDocument,
 };
-pub use sheets::{UserAgentStyles, UserAgentStylesheet}; // acrender
+pub use fonts::{BULLET_FONT, decode_font_bytes, seed_text_fallbacks, system_font_ctx}; // acrender
+pub use fonts::{CanvasFont, CanvasTextShaper}; // acrender
 pub use markup5ever::{
     LocalName, Namespace, NamespaceStaticSet, Prefix, PrefixStaticSet, QualName, local_name,
     namespace_prefix, namespace_url, ns,
@@ -108,8 +110,8 @@ pub use markup5ever::{
 pub use mutator::DocumentMutator;
 pub use node::{Attribute, DocumentData, ElementData, Node, NodeData, TextNodeData};
 pub use parley::FontContext;
-pub use fonts::{BULLET_FONT, decode_font_bytes, seed_text_fallbacks, system_font_ctx}; // acrender
 pub use scrolling::{ScrollBehavior, ScrollLogicalPosition};
+pub use sheets::{UserAgentStyles, UserAgentStylesheet}; // acrender
 pub use tree::NodeTree;
 
 /// Convert a Blitz [`NodeId`] into a [`taffy::NodeId`] (which wraps a `u64`).
@@ -124,8 +126,8 @@ pub fn dom_node_id(id: taffy::NodeId) -> NodeId {
     NodeId::from_u64(u64::from(id))
 }
 pub use acss_to_kurbo::resolve_2d_transform;
-pub use node::ElementState; // acrender
 pub use html::{DummyHtmlParserProvider, HtmlParserProvider};
+pub use node::ElementState; // acrender
 pub use util::Point;
 
 // acrender: embedders read layout types (e.g. `taffy::Position`) from the same taffy as the document

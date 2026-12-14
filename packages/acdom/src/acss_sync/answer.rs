@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
+use crate::traits::node_id::NodeId;
 use acss::ComputedStyle;
 use acss::properties::{PropertyId, keywords};
 use acss::values::background::ComputedPosition;
 use acss::values::display::{Display, Inside, Outside};
 use acss::values::grid::{GridTemplateAreas, GridTemplateOf};
 use acss::values::length::{ComputedMargin, SizeOf};
-use crate::traits::node_id::NodeId;
 
 use crate::BaseDocument;
 use crate::node::{Node, NodeData};
@@ -49,10 +49,11 @@ impl BaseDocument {
     /// acrender: the style of `node_id`'s `::placeholder` (an `<input>` / `<textarea>` showing its
     /// placeholder), computed on demand; `None` when no rule targets `::placeholder`
     pub fn placeholder_style(&self, node_id: NodeId) -> Option<Arc<ComputedStyle>> {
-        self.acss
-            .engine
-            .borrow_mut()
-            .pseudo_style_of(&super::Facts(self), id(node_id), acss::Pseudo::Placeholder)
+        self.acss.engine.borrow_mut().pseudo_style_of(
+            &super::Facts(self),
+            id(node_id),
+            acss::Pseudo::Placeholder,
+        )
     }
 
     /// acrender: the inputs `getComputedStyle` reads for `node`, and whether acss stores the style
@@ -95,7 +96,9 @@ impl AcssInputs<'_> {
     /// `None` when the engine does not know it
     pub(crate) fn physical_name(&self, name: &str) -> Option<String> {
         Some(match PropertyId::parse(name)? {
-            PropertyId::Longhand(longhand) => self.style.axes.to_physical(longhand).name().to_owned(),
+            PropertyId::Longhand(longhand) => {
+                self.style.axes.to_physical(longhand).name().to_owned()
+            }
             PropertyId::Shorthand(_) | PropertyId::Custom(_) => name.to_owned(),
         })
     }
@@ -103,9 +106,13 @@ impl AcssInputs<'_> {
     /// The longhands of a shorthand, in order
     pub(crate) fn longhands(&self, shorthand: &str) -> Option<Vec<String>> {
         match PropertyId::parse(shorthand)? {
-            PropertyId::Shorthand(shorthand) => {
-                Some(shorthand.longhands().iter().map(|l| l.name().to_owned()).collect())
-            }
+            PropertyId::Shorthand(shorthand) => Some(
+                shorthand
+                    .longhands()
+                    .iter()
+                    .map(|l| l.name().to_owned())
+                    .collect(),
+            ),
             _ => None,
         }
     }
@@ -116,9 +123,19 @@ impl AcssInputs<'_> {
             none: display == Display::None,
             inline_flow: matches!(
                 display,
-                Display::Pair { outside: Outside::Inline, inside: Inside::Flow, .. }
+                Display::Pair {
+                    outside: Outside::Inline,
+                    inside: Inside::Flow,
+                    ..
+                }
             ),
-            grid: matches!(display, Display::Pair { inside: Inside::Grid, .. }),
+            grid: matches!(
+                display,
+                Display::Pair {
+                    inside: Inside::Grid,
+                    ..
+                }
+            ),
         }
     }
 
@@ -179,7 +196,15 @@ impl AcssInputs<'_> {
             };
             match *style.groups.display() {
                 Display::Contents => parent_id = parent.parent,
-                display => return matches!(display, Display::Pair { inside: Inside::Flex | Inside::Grid, .. }),
+                display => {
+                    return matches!(
+                        display,
+                        Display::Pair {
+                            inside: Inside::Flex | Inside::Grid,
+                            ..
+                        }
+                    );
+                }
             }
         }
         false
@@ -187,11 +212,20 @@ impl AcssInputs<'_> {
 
     /// `transform-origin` (x, y, depth) or `perspective-origin` (x, y, 0) against a box of this
     /// size; `None` when it cannot be resolved here (the computed value is used)
-    pub(crate) fn origin(&self, perspective: bool, width: f32, height: f32) -> Option<(f32, f32, f32)> {
+    pub(crate) fn origin(
+        &self,
+        perspective: bool,
+        width: f32,
+        height: f32,
+    ) -> Option<(f32, f32, f32)> {
         let g = &self.style.groups;
         if perspective {
             let origin = g.perspective_origin();
-            Some((self.position_px(&origin.x, width)?, self.position_px(&origin.y, height)?, 0.0))
+            Some((
+                self.position_px(&origin.x, width)?,
+                self.position_px(&origin.y, height)?,
+                0.0,
+            ))
         } else {
             let origin = g.transform_origin();
             Some((
@@ -205,22 +239,36 @@ impl AcssInputs<'_> {
     /// The used `transform` against a box of this size, serialized; `None` for `none`
     pub(crate) fn transform(&self, width: f32, height: f32) -> Option<String> {
         let zoom = self.style.effective_zoom();
-        self.style.groups.transform().used_css(width / zoom, height / zoom)
+        self.style
+            .groups
+            .transform()
+            .used_css(width / zoom, height / zoom)
     }
 
     pub(crate) fn grid_template_is_none(&self, rows: bool) -> bool {
         let g = &self.style.groups;
-        let template = if rows { g.grid_template_rows() } else { g.grid_template_columns() };
+        let template = if rows {
+            g.grid_template_rows()
+        } else {
+            g.grid_template_columns()
+        };
         matches!(template, GridTemplateOf::None)
     }
 
     pub(crate) fn grid_areas_are_none(&self) -> bool {
-        matches!(self.style.groups.grid_template_areas(), GridTemplateAreas::None)
+        matches!(
+            self.style.groups.grid_template_areas(),
+            GridTemplateAreas::None
+        )
     }
 
     /// The computed `grid-template-rows` (`rows`) or `-columns`, serialized
     pub(crate) fn grid_template_css(&self, rows: bool) -> String {
-        let name = if rows { "grid-template-rows" } else { "grid-template-columns" };
+        let name = if rows {
+            "grid-template-rows"
+        } else {
+            "grid-template-columns"
+        };
         self.style.value(name).unwrap_or_default()
     }
 
@@ -255,15 +303,28 @@ mod tests {
         let by_id = |name: &str| {
             doc.nodes
                 .iter()
-                .find(|(_, n)| n.element_data().and_then(|e| e.attr(markup5ever::local_name!("id"))) == Some(name))
+                .find(|(_, n)| {
+                    n.element_data()
+                        .and_then(|e| e.attr(markup5ever::local_name!("id")))
+                        == Some(name)
+                })
                 .map(|(k, _)| k)
                 .unwrap()
         };
         let (t, u) = (by_id("t"), by_id("u"));
-        assert_eq!(doc.resolved_style_value(t, "transform"), "matrix(1, 0, 0, 1, 50, 0)");
-        assert_eq!(doc.resolved_style_value(u, "transform"), "matrix(1, 0, 0, 1, 10, 0)");
+        assert_eq!(
+            doc.resolved_style_value(t, "transform"),
+            "matrix(1, 0, 0, 1, 50, 0)"
+        );
+        assert_eq!(
+            doc.resolved_style_value(u, "transform"),
+            "matrix(1, 0, 0, 1, 10, 0)"
+        );
         assert_eq!(doc.resolved_style_value(t, "transform-origin"), "10px 10px");
-        assert_eq!(doc.resolved_style_value(t, "perspective-origin"), "30px 4px");
+        assert_eq!(
+            doc.resolved_style_value(t, "perspective-origin"),
+            "30px 4px"
+        );
         assert_eq!(doc.resolved_style_value(t, "width"), "100px");
         assert_eq!(doc.resolved_style_value(t, "top"), "5px");
     }
@@ -285,7 +346,11 @@ mod tests {
             let node = doc
                 .nodes
                 .iter()
-                .find(|(_, n)| n.element_data().and_then(|e| e.attr(markup5ever::local_name!("id"))) == Some(name))
+                .find(|(_, n)| {
+                    n.element_data()
+                        .and_then(|e| e.attr(markup5ever::local_name!("id")))
+                        == Some(name)
+                })
                 .map(|(k, _)| k)
                 .unwrap();
             doc.resolved_style_value(node, property)

@@ -1,5 +1,5 @@
-use crate::{BaseDocument, Document, DocumentConfig, DocumentMutator, PlainDocument};
 use crate::traits::node_id::NodeId;
+use crate::{BaseDocument, Document, DocumentConfig, DocumentMutator, PlainDocument};
 
 pub trait HtmlParserProvider {
     fn parse_inner_html<'m, 'doc>(

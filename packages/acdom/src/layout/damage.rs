@@ -2,6 +2,7 @@ use crate::traits::node_id::NodeId;
 #[cfg(feature = "svg")]
 use markup5ever::local_name;
 
+use crate::layout::display::{Display, DisplayInside, DisplayOutside};
 use crate::net::ResourceHandler;
 use crate::node::{Node, NodeFlags};
 use crate::tree::NodeTree;
@@ -12,7 +13,6 @@ use acss::ComputedStyle;
 use acss::properties::Affects;
 use acss::properties::keywords::Position;
 use acss::values::image::ImageOf;
-use crate::layout::display::{Display, DisplayInside, DisplayOutside};
 use thin_vec::ThinVec;
 
 bitflags::bitflags! {
@@ -139,7 +139,11 @@ impl BaseDocument {
         #[cfg(feature = "svg")]
         if is_svg {
             damage_for_parent = own_damage | (damage_from_children & RestyleDamage::REPAINT);
-            let boxes = self.nodes[node_id].layout_children.borrow().as_ref().is_some_and(|c| !c.is_empty());
+            let boxes = self.nodes[node_id]
+                .layout_children
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| !c.is_empty());
             if own_damage.contains(CONSTRUCT_BOX) || (boxes && !damage.is_empty()) {
                 damage_for_parent.insert(RestyleDamage::RELAYOUT);
             }
@@ -310,7 +314,6 @@ impl BaseDocument {
         damage_for_parent
     }
 
-
     /// Mark every node in the document with `ALL_DAMAGE` (non-incremental
     /// mode). Iterates the node slotmap directly rather than walking the tree,
     /// which is cheaper and also reaches pseudo-elements and anonymous boxes
@@ -411,7 +414,12 @@ impl BaseDocument {
 /// formatting context of a block, a list item's marker, a pseudo-element's content) or the text
 /// shaping (direction, bidi, white space, transforms, breaking, spacing, rendering) rebuilds, and
 /// a changed `order` of an in-flow box reorders its container's children.
-pub(crate) fn style_damage(old: Option<&ComputedStyle>, new: Option<&ComputedStyle>, impact: Affects, pseudo: bool) -> RestyleDamage {
+pub(crate) fn style_damage(
+    old: Option<&ComputedStyle>,
+    new: Option<&ComputedStyle>,
+    impact: Affects,
+    pseudo: bool,
+) -> RestyleDamage {
     let (Some(old), Some(new)) = (old, new) else {
         return ALL_DAMAGE;
     };
@@ -432,9 +440,15 @@ pub(crate) fn style_damage(old: Option<&ComputedStyle>, new: Option<&ComputedSty
             return true;
         }
         let new_display = Display::from_acss(*n.display());
-        if new_display.outside() == DisplayOutside::Block && new_display.inside() == DisplayInside::Flow {
+        if new_display.outside() == DisplayOutside::Block
+            && new_display.inside() == DisplayInside::Flow
+        {
             let scrollable = |g: &acss::properties::Groups| {
-                !matches!(g.overflow_x(), acss::properties::keywords::Overflow::Visible | acss::properties::keywords::Overflow::Clip)
+                !matches!(
+                    g.overflow_x(),
+                    acss::properties::keywords::Overflow::Visible
+                        | acss::properties::keywords::Overflow::Clip
+                )
             };
             if scrollable(o) != scrollable(n)
                 || o.column_count() != n.column_count()
@@ -448,7 +462,8 @@ pub(crate) fn style_damage(old: Option<&ComputedStyle>, new: Option<&ComputedSty
         if Display::from_acss(*o.display()).is_list_item()
             && (o.list_style_position() != n.list_style_position()
                 || o.list_style_image() != n.list_style_image()
-                || (matches!(n.list_style_image(), ImageOf::None) && o.list_style_type() != n.list_style_type()))
+                || (matches!(n.list_style_image(), ImageOf::None)
+                    && o.list_style_type() != n.list_style_type()))
         {
             return true;
         }
@@ -470,26 +485,32 @@ pub(crate) fn style_damage(old: Option<&ComputedStyle>, new: Option<&ComputedSty
     };
     // acrender: whether the box is a stacking context decides where it paints (as a layer or in its
     // parent's order), whichever property flips that (`mask-image` is only a repaint in acss's table)
-    let stacking = if crate::node::style_forms_stacking_context(o) != crate::node::style_forms_stacking_context(n) {
+    let stacking = if crate::node::style_forms_stacking_context(o)
+        != crate::node::style_forms_stacking_context(n)
+    {
         RestyleDamage::REBUILD_STACKING_CONTEXT
     } else {
         RestyleDamage::empty()
     };
-    stacking | match impact {
-        Affects::Nothing => RestyleDamage::empty(),
-        Affects::Rebuild => ALL_DAMAGE,
-        _ if box_tree_needs_rebuild() || text_shaping_needs_recollect() => ALL_DAMAGE,
-        Affects::Layout if o.order() != n.order() && !matches!(n.position(), Position::Absolute | Position::Fixed) => {
-            RestyleDamage::RELAYOUT | REORDER_CHILDREN
+    stacking
+        | match impact {
+            Affects::Nothing => RestyleDamage::empty(),
+            Affects::Rebuild => ALL_DAMAGE,
+            _ if box_tree_needs_rebuild() || text_shaping_needs_recollect() => ALL_DAMAGE,
+            Affects::Layout
+                if o.order() != n.order()
+                    && !matches!(n.position(), Position::Absolute | Position::Fixed) =>
+            {
+                RestyleDamage::RELAYOUT | REORDER_CHILDREN
+            }
+            Affects::Layout => RestyleDamage::RELAYOUT,
+            Affects::Overflow => RestyleDamage::RECALCULATE_OVERFLOW,
+            // acss counts the individual transforms as stacking; their matrix is resolved with the
+            // overflow (`resolve_transforms`), so a change to it needs that level
+            Affects::Stacking if transform_changed(o, n) => RestyleDamage::RECALCULATE_OVERFLOW,
+            Affects::Stacking => RestyleDamage::REBUILD_STACKING_CONTEXT,
+            Affects::Repaint => RestyleDamage::REPAINT,
         }
-        Affects::Layout => RestyleDamage::RELAYOUT,
-        Affects::Overflow => RestyleDamage::RECALCULATE_OVERFLOW,
-        // acss counts the individual transforms as stacking; their matrix is resolved with the
-        // overflow (`resolve_transforms`), so a change to it needs that level
-        Affects::Stacking if transform_changed(o, n) => RestyleDamage::RECALCULATE_OVERFLOW,
-        Affects::Stacking => RestyleDamage::REBUILD_STACKING_CONTEXT,
-        Affects::Repaint => RestyleDamage::REPAINT,
-    }
 }
 
 /// acrender: whether what `resolve_2d_transform` reads changed
@@ -679,12 +700,22 @@ mod tests {
     use crate::{BaseDocument, DocumentConfig, NodeId, test_html};
 
     fn by_id(doc: &BaseDocument, name: &str) -> NodeId {
-        doc.nodes.iter().find(|(_, n)| n.element_data().is_some_and(|el| el.attr(markup5ever::local_name!("id")) == Some(name))).map(|(key, _)| key).unwrap()
+        doc.nodes
+            .iter()
+            .find(|(_, n)| {
+                n.element_data()
+                    .is_some_and(|el| el.attr(markup5ever::local_name!("id")) == Some(name))
+            })
+            .map(|(key, _)| key)
+            .unwrap()
     }
 
     #[test]
     fn reordering_an_inline_flex_in_an_anonymous_block_moves_its_items() {
-        let config = DocumentConfig { viewport: Some(Viewport::new(300, 300, 1.0, ColorScheme::Light)), ..DocumentConfig::default() };
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(300, 300, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
         let mut doc = test_html::load(
             "<style>body { margin: 0 } span { display: inline-flex } span div { width: 50px; height: 20px }</style>\
             <p>x</p><span id=f><div id=a></div><div id=b></div></span>",
@@ -695,7 +726,11 @@ mod tests {
         assert!(doc.nodes[doc.nodes[f].layout_parent.get().unwrap()].is_anonymous());
         let x = |doc: &BaseDocument, id: NodeId| doc.nodes[id].final_layout().location.x;
         assert_eq!((x(&doc, a), x(&doc, b)), (0.0, 50.0));
-        doc.mutate().set_attribute(a, crate::QualName::new(None, markup5ever::ns!(), "style".into()), "order: 1");
+        doc.mutate().set_attribute(
+            a,
+            crate::QualName::new(None, markup5ever::ns!(), "style".into()),
+            "order: 1",
+        );
         doc.resolve(0.0);
         assert_eq!((x(&doc, a), x(&doc, b)), (50.0, 0.0));
     }

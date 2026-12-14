@@ -1,11 +1,18 @@
+use super::ElementState;
 use crate::Document;
+use crate::layout::damage::RestyleDamage;
+use crate::layout::display::{Display, DisplayInside, DisplayOutside};
 use crate::layout::paint_tree::{HoistedPaintChild, StackingContext};
-use bitflags::bitflags;
 use crate::traits::events::{
     BlitzPointerEvent, BlitzPointerId, DomEventData, HitResult, PointerCoords,
 };
 use crate::traits::node_id::NodeId;
 use crate::traits::shell::ShellProvider;
+use acss::properties::keywords;
+use acss::properties::keywords::{Position, WhiteSpaceCollapse};
+use acss::values::number::ComputedZIndex;
+use acss::values::transform::{ComputedRotate, ComputedScale, ComputedTranslate};
+use bitflags::bitflags;
 use keyboard_types::Modifiers;
 use kurbo::{Affine, Rect as KurboRect};
 use markup5ever::{LocalName, local_name};
@@ -14,13 +21,6 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use acss::properties::keywords;
-use acss::properties::keywords::{Position, WhiteSpaceCollapse};
-use acss::values::number::ComputedZIndex;
-use acss::values::transform::{ComputedRotate, ComputedScale, ComputedTranslate};
-use crate::layout::damage::RestyleDamage;
-use crate::layout::display::{Display, DisplayInside, DisplayOutside};
-use super::ElementState;
 use taffy::{Cache, prelude::Layout};
 use thin_vec::ThinVec;
 
@@ -344,11 +344,7 @@ impl Node {
 }
 
 impl Node {
-    pub(crate) fn new(
-        tree: *mut crate::NodeTree,
-        id: NodeId,
-        data: NodeData,
-    ) -> Self {
+    pub(crate) fn new(tree: *mut crate::NodeTree, id: NodeId, data: NodeData) -> Self {
         Self {
             tree,
 
@@ -1065,9 +1061,8 @@ impl Node {
     /// `<body>` to the root (css-writing-modes-3 §8).
     #[cfg(feature = "writing-mode")]
     pub(crate) fn has_containment(&self) -> bool {
-        self.style().is_some_and(|style| {
-            *style.groups.contain() != acss::values::effects::Contain::None
-        })
+        self.style()
+            .is_some_and(|style| *style.groups.contain() != acss::values::effects::Contain::None)
     }
 
     /// Whether the node is a flex container with a column `flex-direction`, i.e. aligns its
@@ -1371,7 +1366,10 @@ impl Node {
         let (x, y) = match self.flags.is_inline_root() {
             true => {
                 let layout = self.final_layout();
-                (x - layout.padding.left - layout.border.left, y - layout.padding.top - layout.border.top)
+                (
+                    x - layout.padding.left - layout.border.left,
+                    y - layout.padding.top - layout.border.top,
+                )
             }
             false => (x, y),
         };
@@ -1388,10 +1386,11 @@ impl Node {
                     Cluster::from_point_exact(layout, x * scale, y * scale)
                 {
                     let node_id = cluster.style().brush.id;
-                    let text_pointer_events_none = self.with(node_id).style().is_some_and(|style| {
-                        *style.groups.pointer_events() == PointerEvents::None
-                            || *style.groups.visibility() != Visibility::Visible
-                    });
+                    let text_pointer_events_none =
+                        self.with(node_id).style().is_some_and(|style| {
+                            *style.groups.pointer_events() == PointerEvents::None
+                                || *style.groups.visibility() != Visibility::Visible
+                        });
                     if !text_pointer_events_none {
                         return Some(HitResult {
                             node_id,
@@ -1862,8 +1861,10 @@ impl std::fmt::Debug for Node {
 /// block's hoisted child list rather than from its parent (`display: none` boxes generate
 /// no box and are never hoisted).
 pub(crate) fn style_is_out_of_flow(style: &acss::ComputedStyle) -> bool {
-    matches!(style.groups.position(), Position::Absolute | Position::Fixed)
-        && !style.is_display_none()
+    matches!(
+        style.groups.position(),
+        Position::Absolute | Position::Fixed
+    ) && !style.is_display_none()
 }
 
 /// acrender: whether a box's own style (other than `position` and `z-index`) makes it a stacking
@@ -1884,8 +1885,10 @@ pub(crate) fn style_forms_stacking_context(groups: &acss::properties::Groups) ->
         Contain::Flags(flags) => flags.layout || flags.paint,
     } && {
         let display = Display::from_acss(*groups.display());
-        let inline_flow = display.outside() == DisplayOutside::Inline && display.inside() == DisplayInside::Flow;
-        let internal_table = display.outside() == DisplayOutside::InternalTable && display.inside() != DisplayInside::TableCell;
+        let inline_flow =
+            display.outside() == DisplayOutside::Inline && display.inside() == DisplayInside::Flow;
+        let internal_table = display.outside() == DisplayOutside::InternalTable
+            && display.inside() != DisplayInside::TableCell;
         !inline_flow && !internal_table
     };
     let will_change = match groups.will_change() {
@@ -1893,8 +1896,21 @@ pub(crate) fn style_forms_stacking_context(groups: &acss::properties::Groups) ->
         WillChange::Features(features) => features.iter().any(|f| {
             matches!(
                 &*f.to_ascii_lowercase(),
-                "opacity" | "transform" | "translate" | "rotate" | "scale" | "perspective" | "transform-style" | "filter"
-                    | "backdrop-filter" | "clip-path" | "mask" | "mask-image" | "isolation" | "mix-blend-mode" | "contain"
+                "opacity"
+                    | "transform"
+                    | "translate"
+                    | "rotate"
+                    | "scale"
+                    | "perspective"
+                    | "transform-style"
+                    | "filter"
+                    | "backdrop-filter"
+                    | "clip-path"
+                    | "mask"
+                    | "mask-image"
+                    | "isolation"
+                    | "mix-blend-mode"
+                    | "contain"
                     | "offset-path"
             )
         }),
@@ -1904,12 +1920,19 @@ pub(crate) fn style_forms_stacking_context(groups: &acss::properties::Groups) ->
         || !matches!(groups.rotate(), ComputedRotate::None)
         || !matches!(groups.scale(), ComputedScale::None)
         || !matches!(groups.translate(), ComputedTranslate::None)
-        || !matches!(groups.perspective(), acss::values::transform::ComputedPerspective::None)
+        || !matches!(
+            groups.perspective(),
+            acss::values::transform::ComputedPerspective::None
+        )
         || *groups.transform_style() == keywords::TransformStyle::Preserve3d
         || !groups.filter().0.is_empty()
         || !groups.backdrop_filter().0.is_empty()
         || !matches!(groups.clip_path(), ClipPathOf::None)
-        || groups.mask_image().0.iter().any(|image| !matches!(image, ImageOf::None))
+        || groups
+            .mask_image()
+            .0
+            .iter()
+            .any(|image| !matches!(image, ImageOf::None))
         || *groups.isolation() == keywords::Isolation::Isolate
         || *groups.mix_blend_mode() != keywords::MixBlendMode::Normal
         || contains

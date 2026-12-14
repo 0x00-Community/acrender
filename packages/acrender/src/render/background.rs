@@ -230,7 +230,12 @@ impl ElementCx<'_, '_> {
     /// acrender: the glyphs of `node`'s text and its in-flow descendants' (not absolutely or
     /// fixed positioned, not display: none), `transform` placing `node`'s border box, as the
     /// painter places them (scroll offsets and transforms of the descendants included)
-    fn draw_box_text_mask(&self, scene: &mut impl PaintScene, node: &acdom::Node, transform: Affine) {
+    fn draw_box_text_mask(
+        &self,
+        scene: &mut impl PaintScene,
+        node: &acdom::Node,
+        transform: Affine,
+    ) {
         use acdom::acss::properties::keywords::Position;
         use acdom::acss::values::display::Display;
         let doc = self.context.dom;
@@ -243,10 +248,14 @@ impl ElementCx<'_, '_> {
         }
         let layout = node.final_layout();
         let scroll = node.scroll_offset();
-        if let Some(text) = node.element_data().and_then(|e| e.inline_layout_data.as_ref()) {
+        if let Some(text) = node
+            .element_data()
+            .and_then(|e| e.inline_layout_data.as_ref())
+        {
             if node.flags.is_inline_root() {
                 let x = (layout.padding.left + layout.border.left) as f64 - scroll.x;
-                let y = (layout.padding.top + layout.border.top) as f64 - scroll.y + text.block_offset as f64;
+                let y = (layout.padding.top + layout.border.top) as f64 - scroll.y
+                    + text.block_offset as f64;
                 let at = transform * Affine::translate((x * scale, y * scale));
                 crate::text::draw_text_mask(scene, text.layout.lines(), doc, at, scale, node.id);
             }
@@ -583,8 +592,7 @@ impl ElementCx<'_, '_> {
             bg_pos.y,
             bg_size.height,
         );
-        let viewport =
-            super::svg_viewport_affine(svg, bg_size.width as f32, bg_size.height as f32);
+        let viewport = super::svg_viewport_affine(svg, bg_size.width as f32, bg_size.height as f32);
         let mut tile = acde_scene::Scene::new();
         tile.push_clip_layer(
             Fill::NonZero,
@@ -854,13 +862,11 @@ fn compute_layer_size(
                 SizeLength::Lp(lp) => Some(values::resolve(lp, basis, zoom)),
             };
             match (used(width, container_w), used(height, container_h)) {
-                (Some(width), Some(height)) => {
-                    match mode {
-                        BackgroundSizeComputeMode::Auto => (width, height),
-                        BackgroundSizeComputeMode::Size(_, _) => (width, height),
-                        BackgroundSizeComputeMode::Intrinsic { .. } => (width, height),
-                    }
-                }
+                (Some(width), Some(height)) => match mode {
+                    BackgroundSizeComputeMode::Auto => (width, height),
+                    BackgroundSizeComputeMode::Size(_, _) => (width, height),
+                    BackgroundSizeComputeMode::Intrinsic { .. } => (width, height),
+                },
                 (Some(width), None) => {
                     let height = match mode {
                         BackgroundSizeComputeMode::Auto => container_h,

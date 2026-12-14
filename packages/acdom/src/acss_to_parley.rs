@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 
+use crate::traits::node_id::NodeId;
 use acss::ComputedStyle;
 use acss::properties::keywords;
 use acss::values::calc::ComputedLp;
@@ -13,7 +14,6 @@ use acss::values::font::{ComputedFontStyle, ComputedLineHeight, Family};
 use acss::values::font_features::{FontVariantEastAsian, FontVariantLigatures, SettingsOf};
 use acss::values::svg::BaselineShiftOf;
 use acss::values::text::SpacingOf;
-use crate::traits::node_id::NodeId;
 
 use crate::node::TextBrush;
 
@@ -335,9 +335,8 @@ pub(crate) fn text_align(style: &ComputedStyle) -> parley::Alignment {
 pub(crate) fn text_align_last(style: &ComputedStyle) -> Option<parley::Alignment> {
     use keywords::TextAlignLast as L;
     match style.groups.text_align_last() {
-        L::Auto | L::MatchParent => {
-            (*style.groups.text_align() == keywords::TextAlign::JustifyAll).then_some(parley::Alignment::Justify)
-        }
+        L::Auto | L::MatchParent => (*style.groups.text_align() == keywords::TextAlign::JustifyAll)
+            .then_some(parley::Alignment::Justify),
         L::Start => Some(parley::Alignment::Start),
         L::End => Some(parley::Alignment::End),
         L::Left => Some(parley::Alignment::Left),

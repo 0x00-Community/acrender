@@ -96,19 +96,32 @@ mod inline {
     impl LayoutPassState<'_> {
         /// acrender: an inline `<svg>` whose tree depends on its viewport is made again for the content box it was
         /// just given (see SvgFit), before its foreignObjects are placed from that tree
-        pub(crate) fn fit_inline_svg(&mut self, svg: taffy::NodeId, size: Size<f32>, parent_width: Option<f32>) {
+        pub(crate) fn fit_inline_svg(
+            &mut self,
+            svg: taffy::NodeId,
+            size: Size<f32>,
+            parent_width: Option<f32>,
+        ) {
             let node = &self.nodes[dom_node_id(svg)];
-            let Some(ImageData::Svg(data)) = node.element_data().and_then(|e| e.image_data()) else {
+            let Some(ImageData::Svg(data)) = node.element_data().and_then(|e| e.image_data())
+            else {
                 return;
             };
             if data.fit.is_none() {
                 return;
             }
             let style = self.layout_style_of(node);
-            let edge = style.padding().resolve_or_zero(parent_width, resolve_calc_value)
-                + style.border().resolve_or_zero(parent_width, resolve_calc_value);
+            let edge = style
+                .padding()
+                .resolve_or_zero(parent_width, resolve_calc_value)
+                + style
+                    .border()
+                    .resolve_or_zero(parent_width, resolve_calc_value);
             drop(style);
-            let content = (size.width - edge.horizontal_axis_sum(), size.height - edge.vertical_axis_sum());
+            let content = (
+                size.width - edge.horizontal_axis_sum(),
+                size.height - edge.vertical_axis_sum(),
+            );
             let Ok(fitted) = data.clone().fitted(Some(content)) else {
                 return;
             };
@@ -132,10 +145,16 @@ mod inline {
                 return;
             }
             let style = self.layout_style_of(node);
-            let edge = style.padding().resolve_or_zero(parent_width, resolve_calc_value)
-                + style.border().resolve_or_zero(parent_width, resolve_calc_value);
-            let (width, height) =
-                (size.width - edge.horizontal_axis_sum(), size.height - edge.vertical_axis_sum());
+            let edge = style
+                .padding()
+                .resolve_or_zero(parent_width, resolve_calc_value)
+                + style
+                    .border()
+                    .resolve_or_zero(parent_width, resolve_calc_value);
+            let (width, height) = (
+                size.width - edge.horizontal_axis_sum(),
+                size.height - edge.vertical_axis_sum(),
+            );
             let fit = affine(data.inline_viewport_transform(width, height));
             let content = Affine::translate((f64::from(edge.left), f64::from(edge.top))) * fit;
             let objects = data.foreign_objects.clone();
@@ -145,17 +164,27 @@ mod inline {
                 let Some(node) = self.nodes.get(object.node) else {
                     continue;
                 };
-                let size = Size { width: object.size.0, height: object.size.1 };
+                let size = Size {
+                    width: object.size.0,
+                    height: object.size.1,
+                };
                 let style = self.layout_style_of(node);
-                let padding = style.padding().resolve_or_zero(Some(size.width), resolve_calc_value);
-                let border = style.border().resolve_or_zero(Some(size.width), resolve_calc_value);
+                let padding = style
+                    .padding()
+                    .resolve_or_zero(Some(size.width), resolve_calc_value);
+                let border = style
+                    .border()
+                    .resolve_or_zero(Some(size.width), resolve_calc_value);
                 drop(style);
                 let inputs = LayoutInput {
                     run_mode: RunMode::PerformLayout,
                     sizing_mode: SizingMode::InherentSize,
                     axis: RequestedAxis::Both,
                     known_dimensions: size.map(Some),
-                    known_dimensions_are_definite: Size { width: true, height: true },
+                    known_dimensions_are_definite: Size {
+                        width: true,
+                        height: true,
+                    },
                     parent_size: size.map(Some),
                     available_space: size.map(AvailableSpace::Definite),
                     vertical_margins_are_collapsible: Line::FALSE,
@@ -185,8 +214,8 @@ pub(crate) use inline::construct_inline_svg;
 
 #[cfg(all(test, feature = "svg"))]
 mod tests {
-    use crate::{BaseDocument, DocumentConfig, NodeId};
     use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, NodeId};
 
     fn by_id(doc: &BaseDocument, name: &str) -> NodeId {
         doc.nodes
@@ -201,7 +230,10 @@ mod tests {
 
     fn load(html: &str) -> BaseDocument {
         let viewport = Some(Viewport::new(300, 300, 1.0, ColorScheme::Light));
-        let config = DocumentConfig { viewport, ..DocumentConfig::default() };
+        let config = DocumentConfig {
+            viewport,
+            ..DocumentConfig::default()
+        };
         let mut doc = crate::test_html::load(html, config);
         doc.resolve(0.0);
         doc
@@ -231,7 +263,11 @@ mod tests {
     fn a_foreign_object_is_placed_by_the_svg_transforms() {
         let doc = load(PAGE);
         let f = by_id(&doc, "f");
-        let transform = doc.nodes[f].transform().as_deref().copied().expect("a transform");
+        let transform = doc.nodes[f]
+            .transform()
+            .as_deref()
+            .copied()
+            .expect("a transform");
         assert_eq!(transform.as_coeffs(), [2.0, 0.0, 0.0, 2.0, 30.0, 50.0]);
     }
 
@@ -240,14 +276,19 @@ mod tests {
         let doc = load(PAGE);
         let hit = |x, y| doc.hit(x, y).map(|h| h.node_id);
         assert_eq!(hit(40.0, 55.0), Some(by_id(&doc, "d")));
-        assert_eq!(hit(91.0, 91.0), Some(by_id(&doc, "a")), "positioned against the foreignObject");
+        assert_eq!(
+            hit(91.0, 91.0),
+            Some(by_id(&doc, "a")),
+            "positioned against the foreignObject"
+        );
         assert_eq!(hit(5.0, 5.0), Some(by_id(&doc, "s")));
     }
 
     fn drawn(doc: &BaseDocument, svg: NodeId) -> Option<(f64, f64)> {
         use crate::node::{ImageData, SimpleOp};
         use kurbo::Shape as _;
-        let Some(ImageData::Svg(data)) = doc.nodes[svg].element_data().and_then(|e| e.image_data()) else {
+        let Some(ImageData::Svg(data)) = doc.nodes[svg].element_data().and_then(|e| e.image_data())
+        else {
             return None;
         };
         let bounds = match &data.simple {
@@ -255,13 +296,20 @@ mod tests {
                 .ops
                 .iter()
                 .filter_map(|op| match op {
-                    SimpleOp::Fill { path, .. } | SimpleOp::Stroke { path, .. } => Some(path.bounding_box()),
+                    SimpleOp::Fill { path, .. } | SimpleOp::Stroke { path, .. } => {
+                        Some(path.bounding_box())
+                    }
                     _ => None,
                 })
                 .reduce(|a, b| a.union(b))?,
             None => {
                 let r = data.tree.root().abs_bounding_box()?;
-                kurbo::Rect::new(r.left().into(), r.top().into(), r.right().into(), r.bottom().into())
+                kurbo::Rect::new(
+                    r.left().into(),
+                    r.top().into(),
+                    r.right().into(),
+                    r.bottom().into(),
+                )
             }
         };
         Some((bounds.width(), bounds.height()))
@@ -276,7 +324,10 @@ mod tests {
     }
 
     fn anonymous_damage(doc: &BaseDocument) -> usize {
-        doc.nodes.iter().filter(|(_, n)| n.is_anonymous() && n.damage().is_some_and(|d| !d.is_empty())).count()
+        doc.nodes
+            .iter()
+            .filter(|(_, n)| n.is_anonymous() && n.damage().is_some_and(|d| !d.is_empty()))
+            .count()
     }
 
     fn snapshot(doc: &BaseDocument, svg: NodeId) -> Option<*const usvg::Tree> {
@@ -306,7 +357,11 @@ mod tests {
         assert!(built.is_some());
         assert_eq!(anonymous_damage(&doc), 0);
         doc.resolve(0.0);
-        assert_eq!(snapshot(&doc, s), built, "an unchanged frame builds the <svg> again");
+        assert_eq!(
+            snapshot(&doc, s),
+            built,
+            "an unchanged frame builds the <svg> again"
+        );
     }
 
     #[test]
@@ -325,12 +380,18 @@ mod tests {
         assert!(built.is_some());
         assert_eq!(anonymous_damage(&doc), 0);
         doc.resolve(0.0);
-        assert_eq!(snapshot(&doc, s), built, "an unchanged frame builds the <svg> again");
+        assert_eq!(
+            snapshot(&doc, s),
+            built,
+            "an unchanged frame builds the <svg> again"
+        );
     }
 
     #[test]
     fn a_foreign_object_without_a_size_lays_out_nothing_visible() {
-        let doc = load("<svg width=100 height=100><foreignObject id=f><p id=p>x</p></foreignObject></svg>");
+        let doc = load(
+            "<svg width=100 height=100><foreignObject id=f><p id=p>x</p></foreignObject></svg>",
+        );
         let size = doc.nodes[by_id(&doc, "f")].final_layout().size;
         assert_eq!((size.width, size.height), (0.0, 0.0));
         assert!(doc.nodes[by_id(&doc, "p")].final_layout().size.height > 0.0);

@@ -9,7 +9,10 @@ use parley::{
 
 mod system;
 
-pub use system::{BULLET_FONT, TextScripts, decode_font_bytes, seed_fallbacks, seed_language, seed_text_fallbacks, system_font_ctx};
+pub use system::{
+    BULLET_FONT, TextScripts, decode_font_bytes, seed_fallbacks, seed_language,
+    seed_text_fallbacks, system_font_ctx,
+};
 
 use crate::node::TextBrush;
 

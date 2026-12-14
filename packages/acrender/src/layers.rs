@@ -53,7 +53,10 @@ pub(crate) fn maybe_with_layer<S: PaintScene>(
 
 /// acrender: like `maybe_with_layer`, but a layer with a backdrop filter also carries the element's
 /// shape (corners, system glass), so the area handed to the compositor has the element's corners and glass
-#[allow(clippy::too_many_arguments, reason = "maybe_with_layer's arguments and the corner shape")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "maybe_with_layer's arguments and the corner shape"
+)]
 pub(crate) fn maybe_with_shaped_layer<S: PaintScene>(
     scene: &mut S,
     clip: Option<&impl Shape>,
@@ -65,7 +68,15 @@ pub(crate) fn maybe_with_shaped_layer<S: PaintScene>(
     paint: impl FnOnce(&mut S),
 ) {
     let (Some(clip), Some(layer_shape)) = (clip, layer_shape) else {
-        return maybe_with_layer(scene, clip, opacity, transform, filter, backdrop_filter, paint);
+        return maybe_with_layer(
+            scene,
+            clip,
+            opacity,
+            transform,
+            filter,
+            backdrop_filter,
+            paint,
+        );
     };
     scene.push_shaped_layer(
         Fill::NonZero,

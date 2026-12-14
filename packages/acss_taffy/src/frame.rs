@@ -210,8 +210,12 @@ impl Frame {
     #[inline]
     pub fn logical_text_align(self, align: taffy::TextAlign) -> taffy::TextAlign {
         match align {
-            taffy::TextAlign::LegacyLeft if self.line_left_is_bottom() => taffy::TextAlign::LegacyRight,
-            taffy::TextAlign::LegacyRight if self.line_left_is_bottom() => taffy::TextAlign::LegacyLeft,
+            taffy::TextAlign::LegacyLeft if self.line_left_is_bottom() => {
+                taffy::TextAlign::LegacyRight
+            }
+            taffy::TextAlign::LegacyRight if self.line_left_is_bottom() => {
+                taffy::TextAlign::LegacyLeft
+            }
             other => other,
         }
     }
@@ -255,12 +259,22 @@ mod tests {
     #[test]
     fn vertical_rl_maps_sides_like_stylo_taffy() {
         let rl = frame(WritingMode::VerticalRl, Direction::Ltr);
-        let r = rl.logical_rect(taffy::Rect { left: 1, right: 2, top: 3, bottom: 4 });
+        let r = rl.logical_rect(taffy::Rect {
+            left: 1,
+            right: 2,
+            top: 3,
+            bottom: 4,
+        });
         assert_eq!((r.left, r.right, r.top, r.bottom), (3, 4, 2, 1));
         assert_eq!(rl.direction(), taffy::Direction::Ltr);
         assert!(rl.block_left_is_end());
         let lr = frame(WritingMode::VerticalLr, Direction::Rtl);
-        let r = lr.logical_rect(taffy::Rect { left: 1, right: 2, top: 3, bottom: 4 });
+        let r = lr.logical_rect(taffy::Rect {
+            left: 1,
+            right: 2,
+            top: 3,
+            bottom: 4,
+        });
         assert_eq!((r.left, r.right, r.top, r.bottom), (3, 4, 1, 2));
         assert_eq!(lr.direction(), taffy::Direction::Rtl);
         assert!(!lr.block_left_is_end());

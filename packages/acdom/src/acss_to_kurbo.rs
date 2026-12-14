@@ -7,7 +7,9 @@
 
 use acss::ComputedStyle;
 use acss::values::angle::ComputedAngle;
-use acss::values::transform::{ComputedRotate, ComputedRotateAxis, ComputedScale, ComputedTranslate};
+use acss::values::transform::{
+    ComputedRotate, ComputedRotateAxis, ComputedScale, ComputedTranslate,
+};
 use kurbo::{Affine, Vec2};
 
 fn radians(angle: &ComputedAngle) -> Option<f64> {
@@ -22,16 +24,24 @@ fn radians(angle: &ComputedAngle) -> Option<f64> {
 pub fn resolve_2d_transform(style: &ComputedStyle, width: f32, height: f32) -> Option<Affine> {
     let groups = &style.groups;
     let zoom = style.effective_zoom();
-    let (w, h) = if zoom > 0.0 { (width / zoom, height / zoom) } else { (width, height) };
+    let (w, h) = if zoom > 0.0 {
+        (width / zoom, height / zoom)
+    } else {
+        (width, height)
+    };
 
     let translate = match groups.translate() {
         ComputedTranslate::None => None,
-        ComputedTranslate::Offsets(x, y, _z) => Some(Vec2::new(x.resolve(w) as f64, y.resolve(h) as f64)),
+        ComputedTranslate::Offsets(x, y, _z) => {
+            Some(Vec2::new(x.resolve(w) as f64, y.resolve(h) as f64))
+        }
     };
     let rotate = match groups.rotate() {
         ComputedRotate::None => None,
         ComputedRotate::Around(ComputedRotateAxis::Z, angle) => radians(angle),
-        ComputedRotate::Around(ComputedRotateAxis::Vector(x, y, z), angle) if *x == 0.0 && *y == 0.0 && *z != 0.0 => {
+        ComputedRotate::Around(ComputedRotateAxis::Vector(x, y, z), angle)
+            if *x == 0.0 && *y == 0.0 && *z != 0.0 =>
+        {
             radians(angle).map(|r| r * z.signum() as f64)
         }
         ComputedRotate::Around(_, _) => None,
@@ -44,14 +54,19 @@ pub fn resolve_2d_transform(style: &ComputedStyle, width: f32, height: f32) -> O
     let transform = if list.0.is_empty() {
         None
     } else {
-        list.to_matrix(w, h).filter(is_2d).map(|m| Affine::new([m[0], m[1], m[4], m[5], m[12], m[13]].map(f64::from)))
+        list.to_matrix(w, h)
+            .filter(is_2d)
+            .map(|m| Affine::new([m[0], m[1], m[4], m[5], m[12], m[13]].map(f64::from)))
     };
     if translate.is_none() && rotate.is_none() && scale.is_none() && transform.is_none() {
         return None;
     }
 
     let origin = groups.transform_origin();
-    let origin = Affine::translate(Vec2::new(origin.x.resolve(w) as f64, origin.y.resolve(h) as f64));
+    let origin = Affine::translate(Vec2::new(
+        origin.x.resolve(w) as f64,
+        origin.y.resolve(h) as f64,
+    ));
     let mut resolved = Affine::IDENTITY;
     if let Some(t) = translate {
         resolved *= Affine::translate(t);
@@ -75,26 +90,41 @@ pub fn resolve_2d_transform(style: &ComputedStyle, width: f32, height: f32) -> O
 /// A 4×4 matrix (row-major, translation in the last row) that only has 2D components
 fn is_2d(m: &[f32; 16]) -> bool {
     let zero = |i: usize| m[i] == 0.0;
-    zero(2) && zero(3) && zero(6) && zero(7) && zero(8) && zero(9) && m[10] == 1.0 && zero(11) && zero(14) && m[15] == 1.0
+    zero(2)
+        && zero(3)
+        && zero(6)
+        && zero(7)
+        && zero(8)
+        && zero(9)
+        && m[10] == 1.0
+        && zero(11)
+        && zero(14)
+        && m[15] == 1.0
 }
 
 #[cfg(test)]
 mod tests {
     use crate::test_html;
-    use crate::{DocumentConfig, NodeId};
     use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{DocumentConfig, NodeId};
 
     fn transform_of(css: &str) -> Option<kurbo::Affine> {
         let config = DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
             ..DocumentConfig::default()
         };
-        let mut doc = test_html::load(&format!("<style>#t {{ width: 100px; height: 50px; {css} }}</style><div id=t></div>"), config);
+        let mut doc = test_html::load(
+            &format!("<style>#t {{ width: 100px; height: 50px; {css} }}</style><div id=t></div>"),
+            config,
+        );
         doc.resolve(0.0);
         let id: NodeId = doc
             .nodes
             .iter()
-            .find(|(_, n)| n.element_data().is_some_and(|e| e.attr(markup5ever::local_name!("id")) == Some("t")))
+            .find(|(_, n)| {
+                n.element_data()
+                    .is_some_and(|e| e.attr(markup5ever::local_name!("id")) == Some("t"))
+            })
             .map(|(k, _)| k)
             .unwrap();
         let node = &doc.nodes[id];
@@ -103,20 +133,38 @@ mod tests {
     }
 
     fn close(a: kurbo::Affine, b: [f64; 6]) -> bool {
-        a.as_coeffs().iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+        a.as_coeffs()
+            .iter()
+            .zip(b)
+            .all(|(x, y)| (x - y).abs() < 1e-4)
     }
 
     #[test]
     fn transforms_resolve_about_the_origin() {
         assert_eq!(transform_of(""), None);
-        assert!(close(transform_of("transform: translate(10px, 50%)").unwrap(), [1.0, 0.0, 0.0, 1.0, 10.0, 25.0]));
+        assert!(close(
+            transform_of("transform: translate(10px, 50%)").unwrap(),
+            [1.0, 0.0, 0.0, 1.0, 10.0, 25.0]
+        ));
         // rotate(90deg) about the centre (50px, 25px)
-        assert!(close(transform_of("transform: rotate(90deg)").unwrap(), [0.0, 1.0, -1.0, 0.0, 75.0, -25.0]));
-        assert!(close(transform_of("scale: 2; transform-origin: 0 0").unwrap(), [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]));
-        assert!(close(transform_of("translate: 5px 6px").unwrap(), [1.0, 0.0, 0.0, 1.0, 5.0, 6.0]));
+        assert!(close(
+            transform_of("transform: rotate(90deg)").unwrap(),
+            [0.0, 1.0, -1.0, 0.0, 75.0, -25.0]
+        ));
+        assert!(close(
+            transform_of("scale: 2; transform-origin: 0 0").unwrap(),
+            [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]
+        ));
+        assert!(close(
+            transform_of("translate: 5px 6px").unwrap(),
+            [1.0, 0.0, 0.0, 1.0, 5.0, 6.0]
+        ));
         assert_eq!(transform_of("transform: rotateX(30deg)"), None);
         // zoom 2: the box is 200x100 laid out, translations double
-        assert!(close(transform_of("zoom: 2; transform: translate(10px, 50%)").unwrap(), [1.0, 0.0, 0.0, 1.0, 20.0, 50.0]));
+        assert!(close(
+            transform_of("zoom: 2; transform: translate(10px, 50%)").unwrap(),
+            [1.0, 0.0, 0.0, 1.0, 20.0, 50.0]
+        ));
     }
 
     /// A transform changed by a class (acss counts it as a stacking change) moves the box
@@ -133,14 +181,26 @@ mod tests {
         doc.resolve(0.0);
         let id = doc.get_element_by_id("t").unwrap();
         assert_eq!(doc.nodes[id].transform().as_deref().copied(), None);
-        let class = markup5ever::QualName::new(None, markup5ever::ns!(), markup5ever::local_name!("class"));
+        let class =
+            markup5ever::QualName::new(None, markup5ever::ns!(), markup5ever::local_name!("class"));
         doc.mutate().set_attribute(id, class.clone(), "on");
         doc.resolve(0.0);
-        let moved = doc.nodes[id].transform().as_deref().copied().expect("a transform");
+        let moved = doc.nodes[id]
+            .transform()
+            .as_deref()
+            .copied()
+            .expect("a transform");
         assert!(close(moved, [1.0, 0.0, 0.0, 1.0, 30.0, 0.0]), "{moved:?}");
         doc.mutate().set_attribute(id, class, "r");
         doc.resolve(0.0);
-        let turned = doc.nodes[id].transform().as_deref().copied().expect("a transform");
-        assert!(close(turned, [0.0, 1.0, -1.0, 0.0, 10.0, 0.0]), "{turned:?}");
+        let turned = doc.nodes[id]
+            .transform()
+            .as_deref()
+            .copied()
+            .expect("a transform");
+        assert!(
+            close(turned, [0.0, 1.0, -1.0, 0.0, 10.0, 0.0]),
+            "{turned:?}"
+        );
     }
 }

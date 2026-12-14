@@ -242,7 +242,10 @@ impl BaseDocument {
                     acss::EventKind::TransitionCancel => K::TransitionCancel,
                 },
                 node: NodeId::from_u64(e.node.as_u64()),
-                pseudo: e.pseudo.map(|p| p.selector().to_owned()).unwrap_or_default(),
+                pseudo: e
+                    .pseudo
+                    .map(|p| p.selector().to_owned())
+                    .unwrap_or_default(),
                 name: e.name.to_string(),
                 elapsed: e.elapsed,
             })
@@ -423,7 +426,8 @@ impl BaseDocument {
                 let before = self.acss_next_element_sibling(parent, child);
                 self.acss
                     .engine
-                    .borrow_mut().insert(id(child), id(parent), before.map(id))
+                    .borrow_mut()
+                    .insert(id(child), id(parent), before.map(id))
             } else if parent == self.root_node_id {
                 self.acss_document_element_changed()
             } else {
@@ -544,7 +548,11 @@ impl BaseDocument {
             return;
         }
         let count = self.acss_text_count(parent);
-        let result = self.acss.engine.get_mut().set_text_children(id(parent), count);
+        let result = self
+            .acss
+            .engine
+            .get_mut()
+            .set_text_children(id(parent), count);
         self.acss_result(result, "text", parent);
         self.acss_direction_changed_from(parent);
     }
@@ -815,7 +823,6 @@ mod tests {
         }
     }
 
-
     fn font_px(doc: &BaseDocument, node: NodeId) -> f32 {
         doc.get_node(node)
             .and_then(|n| n.style())
@@ -874,7 +881,11 @@ mod tests {
         assert_eq!((font_px(&doc, p), font_px(&doc, bdi)), (10.0, 20.0));
         doc.mutate().set_node_text(text, "\u{627}\u{628}");
         doc.resolve(0.0);
-        assert_eq!(font_px(&doc, p), 20.0, "the paragraph turns rtl with its text");
+        assert_eq!(
+            font_px(&doc, p),
+            20.0,
+            "the paragraph turns rtl with its text"
+        );
         clean(&doc);
     }
 
@@ -925,12 +936,23 @@ mod tests {
             (cell, div)
         };
         let value = |doc: &BaseDocument, node: NodeId, name: &str| {
-            doc.acss.engine.borrow().style(super::id(node)).and_then(|s| s.value(name))
+            doc.acss
+                .engine
+                .borrow()
+                .style(super::id(node))
+                .and_then(|s| s.value(name))
         };
         doc.resolve(0.0);
-        assert_eq!(value(&doc, div, "text-align").as_deref(), Some("-webkit-center"));
+        assert_eq!(
+            value(&doc, div, "text-align").as_deref(),
+            Some("-webkit-center")
+        );
         // an attribute (a presentational hint), a CSSOM inline edit, a new sheet
-        doc.mutate().set_attribute(div, markup5ever::QualName::new(None, markup5ever::ns!(), "align".into()), "right");
+        doc.mutate().set_attribute(
+            div,
+            markup5ever::QualName::new(None, markup5ever::ns!(), "align".into()),
+            "right",
+        );
         doc.set_style_property(cell, "order", "3");
         {
             let mut m = doc.mutate();
@@ -940,7 +962,10 @@ mod tests {
             m.append_children(html, &[style]);
         }
         doc.resolve(0.0);
-        assert_eq!(value(&doc, div, "text-align").as_deref(), Some("-webkit-right"));
+        assert_eq!(
+            value(&doc, div, "text-align").as_deref(),
+            Some("-webkit-right")
+        );
         assert_eq!(value(&doc, cell, "order").as_deref(), Some("3"));
         assert_eq!(value(&doc, cell, "z-index").as_deref(), Some("7"));
         doc.remove_style_property(cell, "order");
@@ -958,7 +983,11 @@ mod tests {
             div
         };
         let value = |doc: &BaseDocument, name: &str| {
-            doc.acss.engine.borrow().style(super::id(div)).and_then(|s| s.value(name))
+            doc.acss
+                .engine
+                .borrow()
+                .style(super::id(div))
+                .and_then(|s| s.value(name))
         };
         doc.set_style_property(div, "color", "hsl(from hsl(180 0 50%) h s l)");
         doc.resolve(0.0);
@@ -967,27 +996,57 @@ mod tests {
             Some("order: 2; color: hsl(from rgb(128, 128, 128) h s l);"),
             "the attribute is the serialization"
         );
-        assert_eq!(value(&doc, "color").as_deref(), Some("color(srgb 0.5 0.5 0.5)"), "not the reparsed serialization");
+        assert_eq!(
+            value(&doc, "color").as_deref(),
+            Some("color(srgb 0.5 0.5 0.5)"),
+            "not the reparsed serialization"
+        );
         assert_eq!(value(&doc, "order").as_deref(), Some("2"));
-        assert_eq!(doc.edit_inline_style(div, &[crate::InlineEdit::Set("color", "bogus(", false)]), None);
-        assert_eq!(doc.edit_inline_style(div, &[crate::InlineEdit::Set("nonsense", "1", false)]), None);
+        assert_eq!(
+            doc.edit_inline_style(div, &[crate::InlineEdit::Set("color", "bogus(", false)]),
+            None
+        );
+        assert_eq!(
+            doc.edit_inline_style(div, &[crate::InlineEdit::Set("nonsense", "1", false)]),
+            None
+        );
         let both = doc.edit_inline_style(
             div,
-            &[crate::InlineEdit::Set("z-index", "4", false), crate::InlineEdit::Set("opacity", "0.5", true)],
+            &[
+                crate::InlineEdit::Set("z-index", "4", false),
+                crate::InlineEdit::Set("opacity", "0.5", true),
+            ],
         );
         assert_eq!(
             both.as_deref(),
-            Some("order: 2; color: hsl(from rgb(128, 128, 128) h s l); z-index: 4; opacity: 0.5 !important;"),
+            Some(
+                "order: 2; color: hsl(from rgb(128, 128, 128) h s l); z-index: 4; opacity: 0.5 !important;"
+            ),
             "a batch keeps every edit"
         );
-        let text = doc.edit_inline_style(div, &[crate::InlineEdit::Text("color: hsl(from hsl(0 50% 50%) h s l)")]).unwrap_or_default();
+        let text = doc
+            .edit_inline_style(
+                div,
+                &[crate::InlineEdit::Text(
+                    "color: hsl(from hsl(0 50% 50%) h s l)",
+                )],
+            )
+            .unwrap_or_default();
         doc.mutate().set_attribute(div, qual_name!("style"), &text);
         doc.resolve(0.0);
-        assert_eq!(value(&doc, "color").as_deref(), Some("color(srgb 0.75 0.25 0.25)"));
+        assert_eq!(
+            value(&doc, "color").as_deref(),
+            Some("color(srgb 0.75 0.25 0.25)")
+        );
         assert_eq!(value(&doc, "order").as_deref(), Some("0"));
-        doc.mutate().set_attribute(div, qual_name!("style"), "order: 5");
+        doc.mutate()
+            .set_attribute(div, qual_name!("style"), "order: 5");
         doc.resolve(0.0);
-        assert_eq!(value(&doc, "order").as_deref(), Some("5"), "a script's own attribute text is parsed as usual");
+        assert_eq!(
+            value(&doc, "order").as_deref(),
+            Some("5"),
+            "a script's own attribute text is parsed as usual"
+        );
     }
 
     #[test]
@@ -1011,12 +1070,18 @@ mod tests {
         doc.resolve(0.0);
         let first = doc.take_animation_events();
         assert!(
-            first.iter().any(|e| e.node == animated && e.name == "fade" && e.kind == crate::animation_events::AnimationEventKind::AnimationStart),
+            first.iter().any(|e| e.node == animated
+                && e.name == "fade"
+                && e.kind == crate::animation_events::AnimationEventKind::AnimationStart),
             "{first:?}"
         );
         doc.resolve(5.0);
         assert_eq!(doc.resolved_style_value(animated, "opacity"), "0.5");
-        assert_eq!(doc.resolved_style_value(animated, "width"), "40px", "the used width, over acss's style");
+        assert_eq!(
+            doc.resolved_style_value(animated, "width"),
+            "40px",
+            "the used width, over acss's style"
+        );
     }
 
     #[test]
@@ -1030,10 +1095,19 @@ mod tests {
             (table, div)
         };
         doc.resolve(0.0);
-        let acss = |doc: &BaseDocument, node: NodeId, p: &str| doc.acss.engine.borrow().style(super::id(node)).and_then(|s| s.value(p));
+        let acss = |doc: &BaseDocument, node: NodeId, p: &str| {
+            doc.acss
+                .engine
+                .borrow()
+                .style(super::id(node))
+                .and_then(|s| s.value(p))
+        };
         assert_eq!(acss(&doc, table, "text-align").as_deref(), Some("start"));
         assert_eq!(acss(&doc, table, "margin-left").as_deref(), Some("auto"));
-        assert_eq!(acss(&doc, div, "text-align").as_deref(), Some("-webkit-center"));
+        assert_eq!(
+            acss(&doc, div, "text-align").as_deref(),
+            Some("-webkit-center")
+        );
     }
 
     #[test]
@@ -1053,7 +1127,13 @@ mod tests {
             (details, dialog)
         };
         doc.resolve(0.0);
-        let z = |doc: &BaseDocument, node: NodeId| doc.acss.engine.borrow().style(super::id(node)).and_then(|s| s.value("z-index"));
+        let z = |doc: &BaseDocument, node: NodeId| {
+            doc.acss
+                .engine
+                .borrow()
+                .style(super::id(node))
+                .and_then(|s| s.value("z-index"))
+        };
         assert_eq!(z(&doc, details).as_deref(), Some("auto"));
         assert_eq!(z(&doc, dialog).as_deref(), Some("7"));
         doc.mutate().set_attribute(details, qual_name!("open"), "");
@@ -1075,7 +1155,10 @@ mod tests {
         clean(&doc);
         doc.resolve(0.0);
         assert!(doc.acss.engine.borrow().is_in_document(super::id(fresh)));
-        assert!(doc.nodes[fresh].style().is_some(), "the new root element is styled");
+        assert!(
+            doc.nodes[fresh].style().is_some(),
+            "the new root element is styled"
+        );
     }
 
     #[test]
@@ -1198,8 +1281,7 @@ mod tests {
                 m.append_children(style, &[css]);
                 m.append_children(head, &[style]);
                 m.append_children(html, &[head]);
-                let outer =
-                    m.create_element(qual_name!("div", html), vec![attr("fooBar", "")]);
+                let outer = m.create_element(qual_name!("div", html), vec![attr("fooBar", "")]);
                 let inner = m.create_element(qual_name!("i", html), vec![]);
                 m.append_children(outer, &[inner]);
                 m.append_children(body, &[outer]);
@@ -1216,12 +1298,12 @@ mod tests {
                     doc.set_in_xml_document(node, true);
                 }
             }
-                doc.resolve(0.0);
-            let margin = doc
-                .acss
-                .engine
-                .borrow_mut()
-                .computed_value(&super::Facts(&doc), super::id(inner), "margin-top");
+            doc.resolve(0.0);
+            let margin = doc.acss.engine.borrow_mut().computed_value(
+                &super::Facts(&doc),
+                super::id(inner),
+                "margin-top",
+            );
             (doc, outer, margin)
         };
         let (_, _, margin) = build(false);

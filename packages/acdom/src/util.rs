@@ -3,7 +3,6 @@ use color::{AlphaColor, Srgb};
 
 pub type Color = AlphaColor<Srgb>;
 
-
 #[cfg(feature = "svg")]
 use std::sync::{Arc, LazyLock};
 #[cfg(feature = "svg")]

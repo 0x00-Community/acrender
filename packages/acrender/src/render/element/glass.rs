@@ -12,13 +12,25 @@ impl ElementCx<'_, '_> {
         let property = |name: &str| custom_property(&self.style, name);
         let warn = |line: String| log::warn!("{line}");
         // acrender: the preset follows the system glass level, glass merges with its container's
-        let glass = Glass::from_properties_at(Level::preferred(), property, warn).map(|g| g.scaled(self.scale));
+        let glass = Glass::from_properties_at(Level::preferred(), property, warn)
+            .map(|g| g.scaled(self.scale));
         let container = self.glass_container();
-        let container = container.as_ref().map(|(id, spacing)| (*id, spacing.as_str()));
+        let container = container
+            .as_ref()
+            .map(|(id, spacing)| (*id, spacing.as_str()));
         let group = glass
-            .and_then(|_| Membership::from_properties(self.glass_layer(), container, property, warn))
+            .and_then(|_| {
+                Membership::from_properties(self.glass_layer(), container, property, warn)
+            })
             .map(|m| m.scaled(self.scale));
-        LayerShape { corners: Corners { radius, exponent: exponent(k) }, glass, group }
+        LayerShape {
+            corners: Corners {
+                radius,
+                exponent: exponent(k),
+            },
+            glass,
+            group,
+        }
     }
 
     /// acrender: the glass merge container: `--acde-glass-merge` is inherited like every custom
@@ -28,7 +40,10 @@ impl ElementCx<'_, '_> {
         let merge = |id| custom_property(tree.get(id)?.style()?, "acde-glass-merge");
         let mut at = self.node.parent?;
         let value = merge(at)?;
-        while let Some(up) = tree[at].parent.filter(|&up| merge(up).as_ref() == Some(&value)) {
+        while let Some(up) = tree[at]
+            .parent
+            .filter(|&up| merge(up).as_ref() == Some(&value))
+        {
             at = up;
         }
         Some((at.as_u64(), value))
@@ -39,7 +54,9 @@ impl ElementCx<'_, '_> {
     fn glass_layer(&self) -> u64 {
         let tree = self.context.dom.as_ref().tree();
         let is_glass = |id| {
-            let Some(style) = tree.get(id).and_then(|n| n.style()) else { return false };
+            let Some(style) = tree.get(id).and_then(|n| n.style()) else {
+                return false;
+            };
             let filtered = !style.groups.backdrop_filter().0.is_empty();
             let property = |name: &str| custom_property(style, name);
             filtered && Glass::from_properties_at(Level::preferred(), property, |_| {}).is_some()
@@ -57,5 +74,7 @@ impl ElementCx<'_, '_> {
 
 /// acrender: the text of a custom property (named without its leading `--`) in acss's computed style
 fn custom_property(style: &ComputedStyle, name: &str) -> Option<String> {
-    style.custom_value(&Name::new(&format!("--{name}"))).map(|value| value.to_string())
+    style
+        .custom_value(&Name::new(&format!("--{name}")))
+        .map(|value| value.to_string())
 }

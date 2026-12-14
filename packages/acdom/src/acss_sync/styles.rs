@@ -35,8 +35,12 @@ fn box_kind(doc: &BaseDocument, node: &Node) -> BoxKind {
             };
             let parent = doc.nodes.get(parent_id).and_then(|p| p.element_data());
             match parent {
-                Some(p) if p.before == Some(node.id) => BoxKind::Pseudo(parent_id, acss::Pseudo::Before),
-                Some(p) if p.after == Some(node.id) => BoxKind::Pseudo(parent_id, acss::Pseudo::After),
+                Some(p) if p.before == Some(node.id) => {
+                    BoxKind::Pseudo(parent_id, acss::Pseudo::Before)
+                }
+                Some(p) if p.after == Some(node.id) => {
+                    BoxKind::Pseudo(parent_id, acss::Pseudo::After)
+                }
                 _ => BoxKind::Anonymous(parent_id),
             }
         }
@@ -50,10 +54,16 @@ impl BaseDocument {
         let node = self.nodes.get(node_id)?;
         match box_kind(self, node) {
             BoxKind::Element => self.acss.engine.borrow().style(id(node_id)),
-            BoxKind::Pseudo(element, pseudo) => self.acss.engine.borrow().pseudo_style(id(element), pseudo),
+            BoxKind::Pseudo(element, pseudo) => {
+                self.acss.engine.borrow().pseudo_style(id(element), pseudo)
+            }
             BoxKind::Anonymous(owner) => {
                 let display = if node.flags.is_anonymous_table() {
-                    Display::Pair { outside: Outside::Block, inside: Inside::Table, list_item: false }
+                    Display::Pair {
+                        outside: Outside::Block,
+                        inside: Inside::Table,
+                        list_item: false,
+                    }
                 } else if node.flags.contains(NodeFlags::IS_ANONYMOUS_TABLE_ROW) {
                     Display::Internal(Internal::TableRow)
                 } else if node.flags.contains(NodeFlags::IS_ANONYMOUS_TABLE_CELL) {
@@ -96,8 +106,16 @@ impl BaseDocument {
 
     /// acss's style for `element`'s `::before` (`before`) or `::after`; `None` when it has none
     /// (no `content` to generate)
-    pub(crate) fn acss_pseudo_style(&self, element: NodeId, before: bool) -> Option<Arc<ComputedStyle>> {
-        let pseudo = if before { acss::Pseudo::Before } else { acss::Pseudo::After };
+    pub(crate) fn acss_pseudo_style(
+        &self,
+        element: NodeId,
+        before: bool,
+    ) -> Option<Arc<ComputedStyle>> {
+        let pseudo = if before {
+            acss::Pseudo::Before
+        } else {
+            acss::Pseudo::After
+        };
         self.acss.engine.borrow().pseudo_style(id(element), pseudo)
     }
 
@@ -111,8 +129,15 @@ impl BaseDocument {
     /// mask images for a flush when they changed
     fn acss_restyle_box(&mut self, node_id: NodeId, impact: Affects) {
         let new = self.acss_box_style(node_id);
-        let pseudo = matches!(self.nodes.get(node_id).map(|n| &n.data), Some(NodeData::AnonymousBlock(_)));
-        let Some(data) = self.nodes.get_mut(node_id).and_then(|n| n.element_data_mut()) else {
+        let pseudo = matches!(
+            self.nodes.get(node_id).map(|n| &n.data),
+            Some(NodeData::AnonymousBlock(_))
+        );
+        let Some(data) = self
+            .nodes
+            .get_mut(node_id)
+            .and_then(|n| n.element_data_mut())
+        else {
             return;
         };
         // acrender: custom property maps only feed var(), whose results are in the other fields: compare what is drawn
@@ -130,13 +155,17 @@ impl BaseDocument {
         let damage = style_damage(old.as_deref(), new.as_deref(), impact, pseudo);
         let images_changed = match (&old, &new) {
             (Some(o), Some(n)) => {
-                o.groups.background_image() != n.groups.background_image() || o.groups.mask_image() != n.groups.mask_image()
+                o.groups.background_image() != n.groups.background_image()
+                    || o.groups.mask_image() != n.groups.mask_image()
             }
             _ => true,
         };
         let node = &mut self.nodes[node_id];
-        let out_of_flow = node.style().is_some_and(|s| crate::node::style_is_out_of_flow(s));
-        node.out_of_flow.store(out_of_flow, std::sync::atomic::Ordering::Relaxed);
+        let out_of_flow = node
+            .style()
+            .is_some_and(|s| crate::node::style_is_out_of_flow(s));
+        node.out_of_flow
+            .store(out_of_flow, std::sync::atomic::Ordering::Relaxed);
         if !damage.is_empty() {
             node.insert_damage(damage);
         }
@@ -212,7 +241,10 @@ impl BaseDocument {
                 self.acss_restyle_box(anonymous, Affects::Rebuild);
             }
             for element in elements {
-                if self.nodes[element].style().is_none_or(|s| s.is_display_none()) {
+                if self.nodes[element]
+                    .style()
+                    .is_none_or(|s| s.is_display_none())
+                {
                     self.acss_clear_styles_below(element);
                 }
             }
@@ -226,7 +258,10 @@ impl BaseDocument {
             match change.pseudo {
                 None => {
                     self.acss_restyle_box(element, change.impact);
-                    if self.nodes[element].style().is_none_or(|s| s.is_display_none()) {
+                    if self.nodes[element]
+                        .style()
+                        .is_none_or(|s| s.is_display_none())
+                    {
                         self.acss_clear_styles_below(element);
                     } else {
                         self.acss_refresh_anonymous_blocks(element, change.impact);
@@ -289,7 +324,8 @@ mod tests {
     }
 
     fn set_class(doc: &mut BaseDocument, node: NodeId, class: &str) {
-        doc.mutate().set_attribute(node, QualName::new(None, ns!(), "class".into()), class);
+        doc.mutate()
+            .set_attribute(node, QualName::new(None, ns!(), "class".into()), class);
         doc.resolve(0.0);
     }
 
@@ -308,10 +344,23 @@ mod tests {
         let a = by_id(&doc, "a");
         assert_eq!(value(&doc, a, "color").as_deref(), Some("rgb(0, 128, 0)"));
         let before = doc.nodes[a].before().expect("::before box");
-        assert_eq!(value(&doc, before, "color").as_deref(), Some("rgb(0, 0, 255)"));
-        let anonymous = doc.nodes[a].anonymous_blocks.first().copied().expect("anonymous block for the text");
-        assert_eq!(value(&doc, anonymous, "color").as_deref(), Some("rgb(0, 128, 0)"));
-        assert_eq!(value(&doc, anonymous, "padding-top").as_deref(), Some("0px"));
+        assert_eq!(
+            value(&doc, before, "color").as_deref(),
+            Some("rgb(0, 0, 255)")
+        );
+        let anonymous = doc.nodes[a]
+            .anonymous_blocks
+            .first()
+            .copied()
+            .expect("anonymous block for the text");
+        assert_eq!(
+            value(&doc, anonymous, "color").as_deref(),
+            Some("rgb(0, 128, 0)")
+        );
+        assert_eq!(
+            value(&doc, anonymous, "padding-top").as_deref(),
+            Some("0px")
+        );
         assert_eq!(value(&doc, anonymous, "display").as_deref(), Some("block"));
 
         let old = doc.nodes[a].style().cloned().unwrap();
@@ -319,11 +368,18 @@ mod tests {
         assert_eq!(value(&doc, a, "font-size").as_deref(), Some("30px"));
         assert!(!std::sync::Arc::ptr_eq(&old, doc.nodes[a].style().unwrap()));
         // a font change rebuilds the boxes: read the new ones
-        let anonymous = doc.nodes[a].anonymous_blocks.first().copied().expect("anonymous block for the text");
+        let anonymous = doc.nodes[a]
+            .anonymous_blocks
+            .first()
+            .copied()
+            .expect("anonymous block for the text");
         let before = doc.nodes[a].before().expect("::before box");
         assert_eq!(value(&doc, anonymous, "font-size").as_deref(), Some("30px"));
         assert_eq!(value(&doc, before, "font-size").as_deref(), Some("30px"));
-        assert_eq!(value(&doc, by_id(&doc, "b"), "font-size").as_deref(), Some("30px"));
+        assert_eq!(
+            value(&doc, by_id(&doc, "b"), "font-size").as_deref(),
+            Some("30px")
+        );
 
         let host = by_id(&doc, "host");
         let c = by_id(&doc, "c");
@@ -337,7 +393,8 @@ mod tests {
 
     #[test]
     fn an_unchanged_style_keeps_its_arc() {
-        let mut doc = load(r#"<style>.x { color: red }</style><div id="a"></div><div id="b"></div>"#);
+        let mut doc =
+            load(r#"<style>.x { color: red }</style><div id="a"></div><div id="b"></div>"#);
         let a = by_id(&doc, "a");
         let b = by_id(&doc, "b");
         let old = doc.nodes[a].style().cloned().unwrap();
@@ -353,7 +410,10 @@ mod tests {
         let mut viewport = doc.viewport().clone();
         viewport.window_size = (400, 600);
         doc.set_viewport(viewport);
-        assert!(!doc.media_matches("(max-width: 500px)"), "acss still has the old device until it is handed over");
+        assert!(
+            !doc.media_matches("(max-width: 500px)"),
+            "acss still has the old device until it is handed over"
+        );
         assert!(doc.media_matches_now("(max-width: 500px)"));
         assert!(doc.media_matches("(max-width: 500px)"));
     }
@@ -377,14 +437,22 @@ mod tests {
 
     #[test]
     fn the_accent_restyles_accentcolor() {
-        let mut doc = load("<style>p { color: AccentColor; background-color: AccentColorText }</style><p id=p>x</p>");
+        let mut doc = load(
+            "<style>p { color: AccentColor; background-color: AccentColorText }</style><p id=p>x</p>",
+        );
         let p = by_id(&doc, "p");
         assert_eq!(value(&doc, p, "color").as_deref(), Some("rgb(0, 117, 255)"));
         let mut viewport = doc.viewport().clone();
         viewport.accent = Some([255, 214, 10]);
         doc.set_viewport(viewport);
         doc.resolve(0.0);
-        assert_eq!(value(&doc, p, "color").as_deref(), Some("rgb(255, 214, 10)"));
-        assert_eq!(value(&doc, p, "background-color").as_deref(), Some("rgb(0, 0, 0)"));
+        assert_eq!(
+            value(&doc, p, "color").as_deref(),
+            Some("rgb(255, 214, 10)")
+        );
+        assert_eq!(
+            value(&doc, p, "background-color").as_deref(),
+            Some("rgb(0, 0, 0)")
+        );
     }
 }

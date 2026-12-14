@@ -134,7 +134,10 @@ impl BaseDocument {
         path: &[usize],
     ) -> Option<Vec<String>> {
         let id = self.node_sheet(node_id)?;
-        self.acss.engine.borrow().rule_style_property_names(id, path)
+        self.acss
+            .engine
+            .borrow()
+            .rule_style_property_names(id, path)
     }
 
     /// The serialized value of `property` in the declarations of the rule at
@@ -227,7 +230,10 @@ impl BaseDocument {
         key: &str,
     ) -> Result<(), CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
-        self.acss.engine.get_mut().keyframe_set_key_text(id, path, key)
+        self.acss
+            .engine
+            .get_mut()
+            .keyframe_set_key_text(id, path, key)
     }
 
     /// Rename the `@keyframes` rule at `path` (`CSSKeyframesRule.name` setter)
@@ -238,7 +244,10 @@ impl BaseDocument {
         name: &str,
     ) -> Result<(), CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
-        self.acss.engine.get_mut().keyframes_set_name(id, path, name)
+        self.acss
+            .engine
+            .get_mut()
+            .keyframes_set_name(id, path, name)
     }
 
     /// The index of the keyframe in the `@keyframes` rule at `path` whose key is `key`

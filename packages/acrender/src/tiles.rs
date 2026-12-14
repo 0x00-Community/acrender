@@ -49,7 +49,11 @@ impl Budget {
     pub(crate) fn spend(&mut self, what: &str, tiles: u64, tile: &Scene) -> bool {
         let work = tiles.saturating_mul(weight(tile));
         if work > self.0 {
-            log::warn!("{what} not painted: {tiles} tiles of {} commands (work {work}, {} left of {MAX_TILED_WORK})", tile.commands.len(), self.0);
+            log::warn!(
+                "{what} not painted: {tiles} tiles of {} commands (work {work}, {} left of {MAX_TILED_WORK})",
+                tile.commands.len(),
+                self.0
+            );
             return false;
         }
         self.0 -= work;

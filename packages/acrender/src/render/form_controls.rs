@@ -2,11 +2,11 @@ use super::ElementCx;
 use crate::color::{Color, contrast_ratio};
 use crate::values;
 use acde_scene::PaintScene;
+use acdom::acss::properties::keywords::Appearance;
 use acdom::local_name;
 use acdom::node::{Gauge, GaugeRegion};
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Stroke, Vec2};
 use peniko::Fill;
-use acdom::acss::properties::keywords::Appearance;
 
 impl ElementCx<'_, '_> {
     // acrender: checkboxes, radio buttons and range inputs are drawn in the text colour (stylo's servo build has no
@@ -30,7 +30,13 @@ impl ElementCx<'_, '_> {
         }
         if let Some([r, g, b]) = self.element.color_input_value() {
             let color = Color::from_rgb8(r, g, b);
-            return draw_color_swatch(scene, self.frame.content_box, self.transform, color, self.scale);
+            return draw_color_swatch(
+                scene,
+                self.frame.content_box,
+                self.transform,
+                color,
+                self.scale,
+            );
         }
         // acrender: `appearance: none` draws no widget, the element's own boxes show
         if !self.has_native_appearance() {
@@ -41,7 +47,14 @@ impl ElementCx<'_, '_> {
         // acrender: a range input is a track, its filled part and a thumb
         if let Some(fraction) = self.element.range_input_fraction() {
             let content = self.frame.content_box;
-            draw_range(scene, fraction, content, self.transform, accent_color, self.scale);
+            draw_range(
+                scene,
+                fraction,
+                content,
+                self.transform,
+                accent_color,
+                self.scale,
+            );
             return;
         }
         let Some(checked) = self.element.checkbox_input_checked() else {
@@ -142,33 +155,76 @@ impl ElementCx<'_, '_> {
     }
 }
 
-fn draw_color_swatch(scene: &mut impl PaintScene, content: kurbo::Rect, transform: Affine, color: Color, scale: f64) {
+fn draw_color_swatch(
+    scene: &mut impl PaintScene,
+    content: kurbo::Rect,
+    transform: Affine,
+    color: Color,
+    scale: f64,
+) {
     let swatch = content.inset((-2.0 * scale, -4.0 * scale));
     if swatch.width() <= 0.0 || swatch.height() <= 0.0 {
         return;
     }
     scene.fill(Fill::NonZero, transform, color, None, &swatch);
     let edge = swatch.inset(-0.5 * scale);
-    scene.stroke(&Stroke::new(scale), transform, Color::from_rgb8(0x77, 0x77, 0x77), None, &edge);
+    scene.stroke(
+        &Stroke::new(scale),
+        transform,
+        Color::from_rgb8(0x77, 0x77, 0x77),
+        None,
+        &edge,
+    );
 }
 
-fn draw_range(scene: &mut impl PaintScene, fraction: f64, content: kurbo::Rect, transform: Affine, accent: Color, scale: f64) {
+fn draw_range(
+    scene: &mut impl PaintScene,
+    fraction: f64,
+    content: kurbo::Rect,
+    transform: Affine,
+    accent: Color,
+    scale: f64,
+) {
     let radius = (8.0 * scale).min(content.height() / 2.0).max(1.0);
     let track = (4.0 * scale).min(content.height()).max(1.0);
     let cy = content.center().y;
     let left = content.x0 + radius;
     let right = (content.x1 - radius).max(left);
     let x = left + (right - left) * fraction.clamp(0.0, 1.0);
-    let rail = RoundedRect::new(content.x0, cy - track / 2.0, content.x1, cy + track / 2.0, track / 2.0);
-    scene.fill(Fill::NonZero, transform, Color::from_rgba8(128, 128, 128, 90), None, &rail);
+    let rail = RoundedRect::new(
+        content.x0,
+        cy - track / 2.0,
+        content.x1,
+        cy + track / 2.0,
+        track / 2.0,
+    );
+    scene.fill(
+        Fill::NonZero,
+        transform,
+        Color::from_rgba8(128, 128, 128, 90),
+        None,
+        &rail,
+    );
     if x > content.x0 {
-        let filled = RoundedRect::new(content.x0, cy - track / 2.0, x, cy + track / 2.0, track / 2.0);
+        let filled = RoundedRect::new(
+            content.x0,
+            cy - track / 2.0,
+            x,
+            cy + track / 2.0,
+            track / 2.0,
+        );
         scene.fill(Fill::NonZero, transform, accent, None, &filled);
     }
     let thumb = Circle::new(Point::new(x, cy), radius);
     scene.fill(Fill::NonZero, transform, accent, None, &thumb);
     let inner = Circle::new(Point::new(x, cy), (radius - 2.0 * scale).max(0.0));
-    scene.fill(Fill::NonZero, transform, Color::from_rgba8(255, 255, 255, 255), None, &inner);
+    scene.fill(
+        Fill::NonZero,
+        transform,
+        Color::from_rgba8(255, 255, 255, 255),
+        None,
+        &inner,
+    );
 }
 
 fn draw_checkbox(

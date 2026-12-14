@@ -156,7 +156,8 @@ impl Node {
         let (w, h) = viewport;
         let diagonal = ((w * w + h * h) / 2.0).sqrt();
         let lp = |v: &ComputedLp, basis: f32| v.resolve(basis);
-        let zero = |v: &ComputedLp| matches!(v, ComputedLp::Px(n) | ComputedLp::Percent(n) if *n == 0.0);
+        let zero =
+            |v: &ComputedLp| matches!(v, ComputedLp::Px(n) | ComputedLp::Percent(n) if *n == 0.0);
         let svg = &style.groups;
         let mut out = Vec::new();
         let mut put = |name: &'static str, value: f32, initial: bool| {
@@ -310,8 +311,13 @@ impl Node {
             let mut name = String::new();
             write_attr_name(&attr.name, &mut name);
             // acrender: usvg refuses a root of no width or height
-            let empty_side = root && matches!(name.as_str(), "width" | "height") && number(&name) == Some(0.0);
-            let value = if empty_side { "1".to_owned() } else { resolve(&attr.value) };
+            let empty_side =
+                root && matches!(name.as_str(), "width" | "height") && number(&name) == Some(0.0);
+            let value = if empty_side {
+                "1".to_owned()
+            } else {
+                resolve(&attr.value)
+            };
             attrs.push((name, value));
         }
         for (name, value) in &geometry {
@@ -348,17 +354,36 @@ impl Node {
     /// acrender: `write_svg` with the element `mark` wrapped in `<g id="{SVG_BOX_ID}">`, whose box usvg then gives
     /// (see BaseDocument::svg_box)
     #[cfg(feature = "svg")]
-    pub(crate) fn write_svg_marked(&self, out: &mut String, root: bool, viewport: (f32, f32), mark: Option<crate::traits::node_id::NodeId>) {
-        self.write_svg_grouped(out, root, viewport, mark.map_or(SvgMark::None, SvgMark::Box));
+    pub(crate) fn write_svg_marked(
+        &self,
+        out: &mut String,
+        root: bool,
+        viewport: (f32, f32),
+        mark: Option<crate::traits::node_id::NodeId>,
+    ) {
+        self.write_svg_grouped(
+            out,
+            root,
+            viewport,
+            mark.map_or(SvgMark::None, SvgMark::Box),
+        );
     }
 
     // acrender
     #[cfg(feature = "svg")]
-    pub(crate) fn write_svg_grouped(&self, out: &mut String, root: bool, viewport: (f32, f32), mark: SvgMark) {
+    pub(crate) fn write_svg_grouped(
+        &self,
+        out: &mut String,
+        root: bool,
+        viewport: (f32, f32),
+        mark: SvgMark,
+    ) {
         let group = match mark {
             _ if root => None,
             SvgMark::Box(id) if id == self.id => Some(String::from(SVG_BOX_ID)),
-            SvgMark::Hits if self.svg_hit_target() => Some(format!("{SVG_HIT_ID}{}", self.id.as_u64())),
+            SvgMark::Hits if self.svg_hit_target() => {
+                Some(format!("{SVG_HIT_ID}{}", self.id.as_u64()))
+            }
             _ => None,
         };
         if let Some(id) = &group {
@@ -376,12 +401,24 @@ impl Node {
     #[cfg(feature = "svg")]
     fn svg_hit_target(&self) -> bool {
         const TARGETS: [&str; 13] = [
-            "a", "circle", "ellipse", "g", "image", "line", "path", "polygon", "polyline", "rect", "svg", "text", "use",
+            "a", "circle", "ellipse", "g", "image", "line", "path", "polygon", "polyline", "rect",
+            "svg", "text", "use",
         ];
-        const RESOURCES: [&str; 9] =
-            ["clipPath", "defs", "filter", "linearGradient", "marker", "mask", "pattern", "radialGradient", "symbol"];
+        const RESOURCES: [&str; 9] = [
+            "clipPath",
+            "defs",
+            "filter",
+            "linearGradient",
+            "marker",
+            "mask",
+            "pattern",
+            "radialGradient",
+            "symbol",
+        ];
         fn in_svg(n: &Node) -> Option<&str> {
-            n.element_data().filter(|e| e.name.ns == ns!(svg)).map(|e| &*e.name.local)
+            n.element_data()
+                .filter(|e| e.name.ns == ns!(svg))
+                .map(|e| &*e.name.local)
         }
         if !in_svg(self).is_some_and(|tag| TARGETS.contains(&tag)) {
             return false;
@@ -485,14 +522,19 @@ impl Node {
     #[cfg(feature = "svg")]
     fn write_svg_foreign_object(&self, out: &mut String, el: &SvgElement) {
         let attr = |out: &mut String, name: &str, written: &[&str]| {
-            let Some((_, value)) = el.attrs.iter().find(|(n, _)| n == name) else { return };
+            let Some((_, value)) = el.attrs.iter().find(|(n, _)| n == name) else {
+                return;
+            };
             for written in written {
                 out.push_str(&format!(" {written}=\""));
                 encode_quoted_attribute_to_string(value, out);
                 out.push('"');
             }
         };
-        out.push_str(&format!("<g id=\"{SVG_FOREIGN_ID}{}\" visibility=\"hidden\"", self.id.as_u64()));
+        out.push_str(&format!(
+            "<g id=\"{SVG_FOREIGN_ID}{}\" visibility=\"hidden\"",
+            self.id.as_u64()
+        ));
         attr(out, "transform", &["transform"]);
         out.push_str("><line");
         attr(out, "x", &["x1", "x2"]);
@@ -629,7 +671,13 @@ pub(crate) struct SvgElement<'a> {
 /// acrender: a color as `rgb()` / `rgba()` in sRGB, components clipped to its gamut
 pub(crate) fn srgb_css(color: &acss::values::color::AbsoluteColor) -> String {
     let [r, g, b, a] = color.to_srgb();
-    let channel = |v: f32| if v.is_nan() { 0 } else { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    let channel = |v: f32| {
+        if v.is_nan() {
+            0
+        } else {
+            (v.clamp(0.0, 1.0) * 255.0).round() as u8
+        }
+    };
     let (r, g, b) = (channel(r), channel(g), channel(b));
     let alpha = if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) };
     match alpha >= 1.0 {
@@ -645,7 +693,11 @@ fn svg_paint_css(paint: &acss::values::svg::ComputedPaint, style: &acss::Compute
     match paint {
         PaintOf::Color(color) => srgb_css(&color.resolve(current)),
         PaintOf::Url(url, Some(Fallback::Color(color))) => {
-            format!("url(\"{}\") {}", url.href, srgb_css(&color.resolve(current)))
+            format!(
+                "url(\"{}\") {}",
+                url.href,
+                srgb_css(&color.resolve(current))
+            )
         }
         PaintOf::Url(url, Some(Fallback::None)) => format!("url(\"{}\") none", url.href),
         PaintOf::Url(url, None) => format!("url(\"{}\")", url.href),

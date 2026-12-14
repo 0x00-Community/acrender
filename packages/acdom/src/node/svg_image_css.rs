@@ -54,16 +54,33 @@ struct ColorScheme {
 impl ColorScheme {
     /// acrender: `None`: inherit (`inherit`, `unset`) or an invalid value
     fn parse(value: &str) -> Option<Option<Self>> {
-        let words: Vec<String> = value.split_ascii_whitespace().map(str::to_ascii_lowercase).collect();
+        let words: Vec<String> = value
+            .split_ascii_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect();
         match words.as_slice() {
             [] => None,
             [one] if one == "inherit" || one == "unset" => Some(None),
             [one] if one == "initial" || one == "normal" => Some(Some(Self::default())),
-            _ if words.iter().any(|w| matches!(w.as_str(), "normal" | "inherit" | "unset" | "initial")) => None,
-            _ if !words.iter().all(|w| w.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')) => None,
+            _ if words
+                .iter()
+                .any(|w| matches!(w.as_str(), "normal" | "inherit" | "unset" | "initial")) =>
+            {
+                None
+            }
+            _ if !words.iter().all(|w| {
+                w.chars()
+                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+            }) =>
+            {
+                None
+            }
             _ => {
                 let listed = |name: &str| words.iter().any(|w| w == name);
-                Some(Some(Self { light: listed("light"), dark: listed("dark") }))
+                Some(Some(Self {
+                    light: listed("light"),
+                    dark: listed("dark"),
+                }))
             }
         }
     }
@@ -94,11 +111,14 @@ impl simplecss::Element for Matched<'_, '_> {
     }
 
     fn attribute_matches(&self, name: &str, operator: simplecss::AttributeOperator<'_>) -> bool {
-        self.0.attribute(name).is_some_and(|value| operator.matches(value))
+        self.0
+            .attribute(name)
+            .is_some_and(|value| operator.matches(value))
     }
 
     fn pseudo_class_matches(&self, class: simplecss::PseudoClass<'_>) -> bool {
-        matches!(class, simplecss::PseudoClass::FirstChild) && self.0.prev_sibling_element().is_none()
+        matches!(class, simplecss::PseudoClass::FirstChild)
+            && self.0.prev_sibling_element().is_none()
     }
 }
 
@@ -110,8 +130,13 @@ impl Edits {
     /// acrender: `None` when a range is out of bounds, not on character boundaries, or overlaps (or is) another
     fn apply(mut self, source: &str) -> Option<String> {
         self.0.sort_by_key(|(range, _)| (range.start, range.end));
-        let fits = |r: &Range<usize>| r.start <= r.end && source.is_char_boundary(r.start) && source.is_char_boundary(r.end);
-        let apart = self.0.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start && pair[0].0 != pair[1].0);
+        let fits = |r: &Range<usize>| {
+            r.start <= r.end && source.is_char_boundary(r.start) && source.is_char_boundary(r.end)
+        };
+        let apart = self
+            .0
+            .windows(2)
+            .all(|pair| pair[0].0.end <= pair[1].0.start && pair[0].0 != pair[1].0);
         if !apart || !self.0.iter().all(|(range, _)| fits(range)) {
             return None;
         }
@@ -175,8 +200,15 @@ fn decode(raw: &str, attribute: bool) -> Option<String> {
 
 impl SvgImageContext {
     pub(crate) fn new(url: &url::Url, dark: bool) -> Self {
-        let fragment = url.fragment().map(|f| percent_encoding::percent_decode_str(f).decode_utf8_lossy().into_owned());
-        Self { fragment: fragment.filter(|f| !f.is_empty()), dark }
+        let fragment = url.fragment().map(|f| {
+            percent_encoding::percent_decode_str(f)
+                .decode_utf8_lossy()
+                .into_owned()
+        });
+        Self {
+            fragment: fragment.filter(|f| !f.is_empty()),
+            dark,
+        }
     }
 
     /// acrender: the source as this image's document means it, or `None` when it needs no rewriting (or is not XML)
@@ -187,15 +219,25 @@ impl SvgImageContext {
         if !light_dark && !target && !media {
             return None;
         }
-        let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        };
         let doc = roxmltree::Document::parse_with_options(source, options).ok()?;
         let mut edits = Edits::default();
         let target = target && self.mark_target(&doc, source, &mut edits);
         let schemes = light_dark.then(|| self.schemes(&doc));
-        let sheet_scheme = schemes.as_ref().map(|schemes| Self::sheet_scheme(&doc, schemes));
+        let sheet_scheme = schemes
+            .as_ref()
+            .map(|schemes| Self::sheet_scheme(&doc, schemes));
         for node in doc.descendants().filter(|n| n.is_element()) {
-            let Some(scheme) = schemes.as_ref().and_then(|s| s.get(&node.id())) else { continue };
-            for attr in node.attributes().filter(|a| contains_ignore_ascii_case(a.value(), "light-dark(")) {
+            let Some(scheme) = schemes.as_ref().and_then(|s| s.get(&node.id())) else {
+                continue;
+            };
+            for attr in node
+                .attributes()
+                .filter(|a| contains_ignore_ascii_case(a.value(), "light-dark("))
+            {
                 if let Cow::Owned(value) = resolve_light_dark(attr.value(), *scheme)
                     && Self::spells(source, &doc, attr.range_value(), attr.value(), true)
                 {
@@ -216,7 +258,11 @@ impl SvgImageContext {
                 css = Cow::Owned(resolve_light_dark(&css, scheme).into_owned());
             }
             let content = Self::content(source, style);
-            if css != original && content.clone().is_some_and(|range| Self::spells(source, &doc, range, &original, false)) {
+            if css != original
+                && content
+                    .clone()
+                    .is_some_and(|range| Self::spells(source, &doc, range, &original, false))
+            {
                 edits.0.push((content.unwrap_or_default(), escape(&css)));
             }
         }
@@ -228,13 +274,22 @@ impl SvgImageContext {
 
     /// acrender: marks the element the fragment indicates; false when there is none
     fn mark_target(&self, doc: &roxmltree::Document, source: &str, edits: &mut Edits) -> bool {
-        let Some(fragment) = self.fragment.as_deref() else { return false };
-        let Some(element) = doc.descendants().find(|n| n.is_element() && n.attribute("id") == Some(fragment)) else {
+        let Some(fragment) = self.fragment.as_deref() else {
+            return false;
+        };
+        let Some(element) = doc
+            .descendants()
+            .find(|n| n.is_element() && n.attribute("id") == Some(fragment))
+        else {
             return false;
         };
         let start = element.range().start;
-        let Some(tag) = source.get(start..).and_then(|tag| tag.strip_prefix('<')) else { return false };
-        let name = tag.find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>').unwrap_or(tag.len());
+        let Some(tag) = source.get(start..).and_then(|tag| tag.strip_prefix('<')) else {
+            return false;
+        };
+        let name = tag
+            .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+            .unwrap_or(tag.len());
         let local = tag[..name].rsplit(':').next().unwrap_or_default();
         if start < doc.root_element().range().start || local != element.tag_name().name() {
             return false;
@@ -252,7 +307,11 @@ impl SvgImageContext {
             return None;
         }
         let range = element.range();
-        let after_attributes = element.attributes().map(|a| a.range().end).max().unwrap_or(range.start);
+        let after_attributes = element
+            .attributes()
+            .map(|a| a.range().end)
+            .max()
+            .unwrap_or(range.start);
         let start = after_attributes + source.get(after_attributes..range.end)?.find('>')? + 1;
         let end = range.start + source.get(range.clone())?.rfind("</")?;
         (start <= end).then_some(start..end)
@@ -261,25 +320,56 @@ impl SvgImageContext {
     /// acrender: whether `range` of the source is where the document has `value` (text or an attribute value)
     /// written out, so that it can be written again: in the document element (not a DTD's entity), and decoding to
     /// it
-    fn spells(source: &str, doc: &roxmltree::Document, range: Range<usize>, value: &str, attribute: bool) -> bool {
-        range.start >= doc.root_element().range().start && source.get(range).and_then(|raw| decode(raw, attribute)).is_some_and(|decoded| decoded == value)
+    fn spells(
+        source: &str,
+        doc: &roxmltree::Document,
+        range: Range<usize>,
+        value: &str,
+        attribute: bool,
+    ) -> bool {
+        range.start >= doc.root_element().range().start
+            && source
+                .get(range)
+                .and_then(|raw| decode(raw, attribute))
+                .is_some_and(|decoded| decoded == value)
     }
 
     /// acrender: the `<style>` elements usvg reads (no `type`, an empty one or `text/css`)
-    fn style_elements<'a, 'input>(doc: &'a roxmltree::Document<'input>) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
-        doc.descendants().filter(|n| n.has_tag_name("style")).filter(|n| n.attribute("type").is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css")))
+    fn style_elements<'a, 'input>(
+        doc: &'a roxmltree::Document<'input>,
+    ) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
+        doc.descendants()
+            .filter(|n| n.has_tag_name("style"))
+            .filter(|n| {
+                n.attribute("type")
+                    .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css"))
+            })
     }
 
     /// acrender: the used color scheme of every element
     fn schemes(&self, doc: &roxmltree::Document) -> HashMap<roxmltree::NodeId, Scheme> {
-        let texts: Vec<String> = Self::style_elements(doc).map(|n| n.children().filter_map(|c| c.text()).collect()).collect();
+        let texts: Vec<String> = Self::style_elements(doc)
+            .map(|n| n.children().filter_map(|c| c.text()).collect())
+            .collect();
         let mut sheet = simplecss::StyleSheet::new();
         for text in &texts {
             sheet.parse_more(text);
         }
-        let rules: Vec<(&simplecss::Selector, &simplecss::Declaration)> =
-            sheet.rules.iter().flat_map(|rule| rule.declarations.iter().filter(|d| d.name == "color-scheme").map(move |d| (&rule.selector, d))).collect();
-        let preferred = if self.dark { Scheme::Dark } else { Scheme::Light };
+        let rules: Vec<(&simplecss::Selector, &simplecss::Declaration)> = sheet
+            .rules
+            .iter()
+            .flat_map(|rule| {
+                rule.declarations
+                    .iter()
+                    .filter(|d| d.name == "color-scheme")
+                    .map(move |d| (&rule.selector, d))
+            })
+            .collect();
+        let preferred = if self.dark {
+            Scheme::Dark
+        } else {
+            Scheme::Light
+        };
         let mut out = HashMap::new();
         let mut stack = vec![(doc.root_element(), ColorScheme::default())];
         while let Some((node, inherited)) = stack.pop() {
@@ -295,7 +385,9 @@ impl SvgImageContext {
                 }
             }
             let style = node.attribute("style").unwrap_or_default();
-            for declaration in simplecss::DeclarationTokenizer::from(style).filter(|d| d.name == "color-scheme") {
+            for declaration in
+                simplecss::DeclarationTokenizer::from(style).filter(|d| d.name == "color-scheme")
+            {
                 cascade(declaration.important, declaration.value);
             }
             let computed = match specified.and_then(|(_, value)| ColorScheme::parse(&value)) {
@@ -303,23 +395,38 @@ impl SvgImageContext {
                 Some(None) | None => inherited,
             };
             out.insert(node.id(), computed.used(preferred));
-            stack.extend(node.children().filter(|c| c.is_element()).map(|c| (c, computed.clone())));
+            stack.extend(
+                node.children()
+                    .filter(|c| c.is_element())
+                    .map(|c| (c, computed.clone())),
+            );
         }
         out
     }
 
     /// acrender: the scheme for `light-dark()` in style sheets: the one all elements share, else the root's
-    fn sheet_scheme(doc: &roxmltree::Document, schemes: &HashMap<roxmltree::NodeId, Scheme>) -> Scheme {
-        let root = schemes.get(&doc.root_element().id()).copied().unwrap_or(Scheme::Light);
+    fn sheet_scheme(
+        doc: &roxmltree::Document,
+        schemes: &HashMap<roxmltree::NodeId, Scheme>,
+    ) -> Scheme {
+        let root = schemes
+            .get(&doc.root_element().id())
+            .copied()
+            .unwrap_or(Scheme::Light);
         if schemes.values().any(|s| *s != root) {
-            log::debug!("light-dark() in an SVG image's style sheet resolved with the root's color scheme ({root:?}); its elements' differ");
+            log::debug!(
+                "light-dark() in an SVG image's style sheet resolved with the root's color scheme ({root:?}); its elements' differ"
+            );
         }
         root
     }
 }
 
 fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
-    haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 /// acrender: text for an attribute value or character data: markup characters as references
@@ -345,7 +452,9 @@ fn mark_target_selectors(css: &str) -> Cow<'_, str> {
     let mut colon: Option<usize> = None;
     loop {
         let start = parser.position().byte_index();
-        let Ok(token) = parser.next_including_whitespace_and_comments() else { break };
+        let Ok(token) = parser.next_including_whitespace_and_comments() else {
+            break;
+        };
         let after_colon = colon.take();
         let is_colon = matches!(token, Token::Colon);
         let is_target = matches!(token, Token::Ident(name) if name.eq_ignore_ascii_case("target"));
@@ -355,7 +464,10 @@ fn mark_target_selectors(css: &str) -> Cow<'_, str> {
         if is_colon {
             colon = Some(start);
         } else if let Some(at) = after_colon.filter(|at| is_target && !css[..*at].ends_with(':')) {
-            edits.0.push((at..parser.position().byte_index(), format!("[{TARGET_MARK}]")));
+            edits.0.push((
+                at..parser.position().byte_index(),
+                format!("[{TARGET_MARK}]"),
+            ));
         }
     }
     match edits.apply(css) {
@@ -366,7 +478,13 @@ fn mark_target_selectors(css: &str) -> Cow<'_, str> {
 
 /// acrender: whether `token` opens a block the parser enters with `parse_nested_block`
 fn opens_block(token: &Token) -> bool {
-    matches!(token, Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock)
+    matches!(
+        token,
+        Token::Function(_)
+            | Token::ParenthesisBlock
+            | Token::SquareBracketBlock
+            | Token::CurlyBracketBlock
+    )
 }
 
 /// acrender: consumes the block the last token opened, so that positions after it are exact
@@ -396,11 +514,20 @@ fn resolve_light_dark_at(css: &str, scheme: Scheme, depth: usize) -> Cow<'_, str
     }
 }
 
-fn light_dark_edits(css: &str, parser: &mut Parser, scheme: Scheme, edits: &mut Edits, depth: usize) {
+fn light_dark_edits(
+    css: &str,
+    parser: &mut Parser,
+    scheme: Scheme,
+    edits: &mut Edits,
+    depth: usize,
+) {
     loop {
         let start = parser.position().byte_index();
-        let Ok(token) = parser.next_including_whitespace_and_comments() else { break };
-        let light_dark = matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("light-dark"));
+        let Ok(token) = parser.next_including_whitespace_and_comments() else {
+            break;
+        };
+        let light_dark =
+            matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("light-dark"));
         if !opens_block(token) {
             continue;
         }
@@ -436,7 +563,9 @@ fn light_dark_edits(css: &str, parser: &mut Parser, scheme: Scheme, edits: &mut 
             Ok(())
         });
         let end = parser.position().byte_index();
-        let Some((light, dark)) = arguments else { continue };
+        let Some((light, dark)) = arguments else {
+            continue;
+        };
         let chosen = match scheme {
             Scheme::Light => light,
             Scheme::Dark => dark,
@@ -458,7 +587,9 @@ fn resolve_scheme_media_at(css: &str, dark: bool, depth: usize) -> Cow<'_, str> 
     let mut edits = Edits::default();
     loop {
         let start = parser.position().byte_index();
-        let Ok(token) = parser.next_including_whitespace_and_comments() else { break };
+        let Ok(token) = parser.next_including_whitespace_and_comments() else {
+            break;
+        };
         let media = matches!(token, Token::AtKeyword(name) if name.eq_ignore_ascii_case("media"));
         if opens_block(token) {
             skip_block(&mut parser);
@@ -491,7 +622,10 @@ fn resolve_scheme_media_at(css: &str, dark: bool, depth: usize) -> Cow<'_, str> 
         let Some((query, body)) = rule else { continue };
         let end = parser.position().byte_index();
         match media_list_matches(&css[query], dark) {
-            Some(true) if depth < MAX_CSS_DEPTH => edits.0.push((start..end, resolve_scheme_media_at(&css[body], dark, depth + 1).into_owned())),
+            Some(true) if depth < MAX_CSS_DEPTH => edits.0.push((
+                start..end,
+                resolve_scheme_media_at(&css[body], dark, depth + 1).into_owned(),
+            )),
             Some(true) => edits.0.push((start..end, css[body].to_owned())),
             Some(false) => edits.0.push((start..end, String::new())),
             None => {}
@@ -520,7 +654,11 @@ fn media_list_matches(list: &str, dark: bool) -> Option<bool> {
             }
             Ok(Token::Ident(word)) => query.push(Piece::Word(word.to_ascii_lowercase())),
             Ok(Token::ParenthesisBlock) => {
-                let feature = parser.parse_nested_block(|nested| Ok::<_, cssparser::ParseError<()>>(scheme_feature(nested, dark))).ok()?;
+                let feature = parser
+                    .parse_nested_block(|nested| {
+                        Ok::<_, cssparser::ParseError<()>>(scheme_feature(nested, dark))
+                    })
+                    .ok()?;
                 query.push(Piece::Feature(feature?));
             }
             Ok(_) => return None,
@@ -563,10 +701,14 @@ fn query_matches(query: &[Piece]) -> Option<bool> {
     let mut want_and = false;
     for (at, piece) in rest.iter().enumerate() {
         match piece {
-            Piece::Word(word) if at == 0 && matches!(word.as_str(), "all" | "screen") => want_and = true,
+            Piece::Word(word) if at == 0 && matches!(word.as_str(), "all" | "screen") => {
+                want_and = true
+            }
             Piece::Word(word) if at == 0 && word == "print" => (matched, want_and) = (false, true),
             Piece::Word(word) if want_and && word == "and" => want_and = false,
-            Piece::Feature(feature) if !want_and => (matched, want_and) = (matched && *feature, true),
+            Piece::Feature(feature) if !want_and => {
+                (matched, want_and) = (matched && *feature, true)
+            }
             _ => return None,
         }
     }
@@ -578,35 +720,104 @@ mod tests {
     use super::*;
 
     fn context(fragment: Option<&str>, dark: bool) -> SvgImageContext {
-        SvgImageContext { fragment: fragment.map(str::to_owned), dark }
+        SvgImageContext {
+            fragment: fragment.map(str::to_owned),
+            dark,
+        }
     }
 
     #[test]
     fn light_dark_resolves_by_scheme_and_nests() {
-        assert_eq!(resolve_light_dark("light-dark(#f00, #0f0)", Scheme::Light), "#f00");
-        assert_eq!(resolve_light_dark("light-dark(#f00, #0f0)", Scheme::Dark), "#0f0");
-        assert_eq!(resolve_light_dark("stroke: LIGHT-DARK(rgb(1, 2, 3), red) ; fill: blue", Scheme::Light), "stroke: rgb(1, 2, 3) ; fill: blue");
-        assert_eq!(resolve_light_dark("a{fill:light-dark(light-dark(red,blue),green)}", Scheme::Light), "a{fill:red}");
-        assert_eq!(resolve_light_dark("a{fill:light-dark(red,green)}", Scheme::Dark), "a{fill:green}");
-        assert_eq!(resolve_light_dark("light-dark(red)", Scheme::Light), "light-dark(red)", "not two arguments: left as it is");
-        assert_eq!(resolve_light_dark("content: 'light-dark(a, b)'", Scheme::Light), "content: 'light-dark(a, b)'");
+        assert_eq!(
+            resolve_light_dark("light-dark(#f00, #0f0)", Scheme::Light),
+            "#f00"
+        );
+        assert_eq!(
+            resolve_light_dark("light-dark(#f00, #0f0)", Scheme::Dark),
+            "#0f0"
+        );
+        assert_eq!(
+            resolve_light_dark(
+                "stroke: LIGHT-DARK(rgb(1, 2, 3), red) ; fill: blue",
+                Scheme::Light
+            ),
+            "stroke: rgb(1, 2, 3) ; fill: blue"
+        );
+        assert_eq!(
+            resolve_light_dark(
+                "a{fill:light-dark(light-dark(red,blue),green)}",
+                Scheme::Light
+            ),
+            "a{fill:red}"
+        );
+        assert_eq!(
+            resolve_light_dark("a{fill:light-dark(red,green)}", Scheme::Dark),
+            "a{fill:green}"
+        );
+        assert_eq!(
+            resolve_light_dark("light-dark(red)", Scheme::Light),
+            "light-dark(red)",
+            "not two arguments: left as it is"
+        );
+        assert_eq!(
+            resolve_light_dark("content: 'light-dark(a, b)'", Scheme::Light),
+            "content: 'light-dark(a, b)'"
+        );
     }
 
     #[test]
     fn scheme_media_rules_are_decided_and_others_left() {
         let sheet = ".p{fill:#000}@media (prefers-color-scheme:dark){.p{fill:#fff}}";
         assert_eq!(resolve_scheme_media(sheet, false), ".p{fill:#000}");
-        assert_eq!(resolve_scheme_media(sheet, true), ".p{fill:#000}.p{fill:#fff}");
-        assert_eq!(resolve_scheme_media("@media screen and (prefers-color-scheme: light){a{b:c}}", false), "a{b:c}");
-        assert_eq!(resolve_scheme_media("@media not all and (prefers-color-scheme: light){a{b:c}}", false), "");
-        assert_eq!(resolve_scheme_media("@media print, (prefers-color-scheme: dark){a{b:c}}", true), "a{b:c}");
+        assert_eq!(
+            resolve_scheme_media(sheet, true),
+            ".p{fill:#000}.p{fill:#fff}"
+        );
+        assert_eq!(
+            resolve_scheme_media(
+                "@media screen and (prefers-color-scheme: light){a{b:c}}",
+                false
+            ),
+            "a{b:c}"
+        );
+        assert_eq!(
+            resolve_scheme_media(
+                "@media not all and (prefers-color-scheme: light){a{b:c}}",
+                false
+            ),
+            ""
+        );
+        assert_eq!(
+            resolve_scheme_media("@media print, (prefers-color-scheme: dark){a{b:c}}", true),
+            "a{b:c}"
+        );
         assert_eq!(resolve_scheme_media("@media print{a{b:c}}", true), "");
-        assert_eq!(resolve_scheme_media("@MEDIA ONLY SCREEN {a{b:c}}", true), "a{b:c}");
-        assert_eq!(resolve_scheme_media("@media (prefers-color-scheme:dark){@media (prefers-color-scheme:light){a{}}b{}}", true), "b{}");
-        for kept in ["@media (min-width: 30px){a{}}", "@media (prefers-color-scheme: dark) and (hover){a{}}", "@media (prefers-color-scheme){a{}}"] {
-            assert_eq!(resolve_scheme_media(kept, true), kept, "asks for more than the scheme: left as it is");
+        assert_eq!(
+            resolve_scheme_media("@MEDIA ONLY SCREEN {a{b:c}}", true),
+            "a{b:c}"
+        );
+        assert_eq!(
+            resolve_scheme_media(
+                "@media (prefers-color-scheme:dark){@media (prefers-color-scheme:light){a{}}b{}}",
+                true
+            ),
+            "b{}"
+        );
+        for kept in [
+            "@media (min-width: 30px){a{}}",
+            "@media (prefers-color-scheme: dark) and (hover){a{}}",
+            "@media (prefers-color-scheme){a{}}",
+        ] {
+            assert_eq!(
+                resolve_scheme_media(kept, true),
+                kept,
+                "asks for more than the scheme: left as it is"
+            );
         }
-        assert_eq!(resolve_scheme_media("a{content:'@media (prefers-color-scheme:dark){}'}", true), "a{content:'@media (prefers-color-scheme:dark){}'}");
+        assert_eq!(
+            resolve_scheme_media("a{content:'@media (prefers-color-scheme:dark){}'}", true),
+            "a{content:'@media (prefers-color-scheme:dark){}'}"
+        );
     }
 
     #[test]
@@ -615,10 +826,18 @@ mod tests {
         let light = context(None, false).prepare(ICON).unwrap();
         assert!(light.contains("<style>.p{fill:#000}</style>"), "{light}");
         let dark = context(None, true).prepare(ICON).unwrap();
-        assert!(dark.contains("<style>.p{fill:#000}.p{fill:#fff}</style>"), "{dark}");
+        assert!(
+            dark.contains("<style>.p{fill:#000}.p{fill:#fff}</style>"),
+            "{dark}"
+        );
         let tree = usvg::Tree::from_str(&dark, &usvg::Options::default()).unwrap();
-        let usvg::Node::Path(rect) = &tree.root().children()[0] else { panic!("a rect") };
-        assert_eq!(rect.fill().map(|f| f.paint().clone()), Some(usvg::Paint::Color(usvg::Color::white())));
+        let usvg::Node::Path(rect) = &tree.root().children()[0] else {
+            panic!("a rect")
+        };
+        assert_eq!(
+            rect.fill().map(|f| f.paint().clone()),
+            Some(usvg::Paint::Color(usvg::Color::white()))
+        );
     }
 
     #[test]
@@ -627,16 +846,28 @@ mod tests {
             mark_target_selectors("svg>[id]{display:none}svg>[id]:target{display:inline}"),
             "svg>[id]{display:none}svg>[id][acde-target]{display:inline}"
         );
-        assert_eq!(mark_target_selectors(":TARGET, a::target-text {}"), "[acde-target], a::target-text {}");
-        assert_eq!(mark_target_selectors("a { b:target }"), "a { b:target }", "not in declarations");
-        assert_eq!(mark_target_selectors("/* :target */ a {}"), "/* :target */ a {}");
+        assert_eq!(
+            mark_target_selectors(":TARGET, a::target-text {}"),
+            "[acde-target], a::target-text {}"
+        );
+        assert_eq!(
+            mark_target_selectors("a { b:target }"),
+            "a { b:target }",
+            "not in declarations"
+        );
+        assert_eq!(
+            mark_target_selectors("/* :target */ a {}"),
+            "/* :target */ a {}"
+        );
     }
 
     #[test]
     fn color_scheme_picks_the_used_scheme() {
         let used = |value: &str, dark: bool| {
             let preferred = if dark { Scheme::Dark } else { Scheme::Light };
-            ColorScheme::parse(value).flatten().map(|c| c.used(preferred))
+            ColorScheme::parse(value)
+                .flatten()
+                .map(|c| c.used(preferred))
         };
         assert_eq!(used("light dark", false), Some(Scheme::Light));
         assert_eq!(used("light dark", true), Some(Scheme::Dark));
@@ -658,14 +889,23 @@ mod tests {
         let dark = context(None, true).prepare(LD).unwrap();
         assert!(dark.contains(r#"style="stroke: #0f0""#), "{dark}");
         let normal = LD.replace(r#" style="color-scheme: light dark""#, "");
-        assert!(context(None, true).prepare(&normal).unwrap().contains(r#"style="stroke: #f00""#), "no color-scheme: light");
+        assert!(
+            context(None, true)
+                .prepare(&normal)
+                .unwrap()
+                .contains(r#"style="stroke: #f00""#),
+            "no color-scheme: light"
+        );
     }
 
     #[test]
     fn light_dark_follows_color_scheme_from_sheets_and_inheritance() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><style>.d{color-scheme:dark}</style><g class="d"><rect fill="light-dark(red, green)"/></g><rect fill="light-dark(red, green)"/></svg>"##;
         let out = context(None, false).prepare(svg).unwrap();
-        assert!(out.contains(r#"<g class="d"><rect fill="green"/>"#), "{out}");
+        assert!(
+            out.contains(r#"<g class="d"><rect fill="green"/>"#),
+            "{out}"
+        );
         assert!(out.contains(r#"</g><rect fill="red"/>"#), "{out}");
     }
 
@@ -682,18 +922,36 @@ mod tests {
     #[test]
     fn the_fragment_marks_its_element_and_target_selectors() {
         let out = context(Some("c"), false).prepare(SPRITE).unwrap();
-        assert!(out.contains("svg&gt;[id][acde-target]{display:inline}"), "{out}");
+        assert!(
+            out.contains("svg&gt;[id][acde-target]{display:inline}"),
+            "{out}"
+        );
         assert!(out.contains(r#"<circle acde-target="" id="c""#), "{out}");
         assert!(out.contains(r#"<rect id="a" width"#), "{out}");
-        assert_eq!(context(None, false).prepare(SPRITE), None, "no fragment: nothing matches :target");
-        assert_eq!(context(Some("nope"), false).prepare(SPRITE), None, "no element with that id");
+        assert_eq!(
+            context(None, false).prepare(SPRITE),
+            None,
+            "no fragment: nothing matches :target"
+        );
+        assert_eq!(
+            context(Some("nope"), false).prepare(SPRITE),
+            None,
+            "no element with that id"
+        );
     }
 
     #[test]
     fn cdata_and_references_in_style_text_are_rewritten_whole() {
-        let cdata = SPRITE.replace("<style>", "<style><![CDATA[").replace("</style>", "]]></style>");
+        let cdata = SPRITE
+            .replace("<style>", "<style><![CDATA[")
+            .replace("</style>", "]]></style>");
         let out = context(Some("a"), false).prepare(&cdata).unwrap();
-        assert!(out.contains("<style>svg&gt;[id]{display:none}svg&gt;[id][acde-target]{display:inline}</style>"), "{out}");
+        assert!(
+            out.contains(
+                "<style>svg&gt;[id]{display:none}svg&gt;[id][acde-target]{display:inline}</style>"
+            ),
+            "{out}"
+        );
         let referenced = SPRITE.replace("svg>[", "svg&gt;[");
         let out = context(Some("a"), false).prepare(&referenced).unwrap();
         assert!(out.contains("svg&gt;[id][acde-target]"), "{out}");
@@ -703,28 +961,51 @@ mod tests {
     #[test]
     fn the_fragment_is_percent_decoded() {
         let url = url::Url::parse("http://x/sprite.svg#a%20b").unwrap();
-        assert_eq!(SvgImageContext::new(&url, false).fragment.as_deref(), Some("a b"));
+        assert_eq!(
+            SvgImageContext::new(&url, false).fragment.as_deref(),
+            Some("a b")
+        );
         let url = url::Url::parse("http://x/sprite.svg#").unwrap();
         assert_eq!(SvgImageContext::new(&url, false).fragment, None);
     }
 
     fn shown(out: &str, id: &str) -> bool {
-        let doc = roxmltree::Document::parse_with_options(out, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).unwrap();
-        let marked = doc.descendants().find(|n| n.attribute("id") == Some(id)).is_some_and(|n| n.has_attribute(TARGET_MARK));
-        let sheet: String = doc.descendants().filter(|n| n.has_tag_name("style")).flat_map(|n| n.children().filter_map(|c| c.text())).collect();
+        let doc = roxmltree::Document::parse_with_options(
+            out,
+            roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let marked = doc
+            .descendants()
+            .find(|n| n.attribute("id") == Some(id))
+            .is_some_and(|n| n.has_attribute(TARGET_MARK));
+        let sheet: String = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("style"))
+            .flat_map(|n| n.children().filter_map(|c| c.text()))
+            .collect();
         marked && sheet.contains("[id][acde-target]{display:inline}")
     }
 
     #[test]
     fn references_in_the_sheet_are_decoded_and_written_again() {
-        let svg = SPRITE.replace("svg>[id]{display:none}svg>[id]:target", "svg&gt;[id]{display:none}svg&#62;[id]:target");
+        let svg = SPRITE.replace(
+            "svg>[id]{display:none}svg>[id]:target",
+            "svg&gt;[id]{display:none}svg&#62;[id]:target",
+        );
         let out = context(Some("c"), false).prepare(&svg).unwrap();
         assert!(shown(&out, "c"), "{out}");
     }
 
     #[test]
     fn cdata_mixed_with_text_is_written_again() {
-        let svg = SPRITE.replace("svg>[id]:target{display:inline}", "<![CDATA[svg>[id]:target{display:inline}]]>");
+        let svg = SPRITE.replace(
+            "svg>[id]:target{display:inline}",
+            "<![CDATA[svg>[id]:target{display:inline}]]>",
+        );
         let out = context(Some("c"), false).prepare(&svg).unwrap();
         assert!(shown(&out, "c"), "{out}");
     }
@@ -732,21 +1013,42 @@ mod tests {
     #[test]
     fn dtd_entities_are_left_alone_without_panicking() {
         let in_sheet = SPRITE
-            .replace("<svg ", r#"<!DOCTYPE svg [<!ENTITY show "svg>[id]:target{display:inline}">]><svg "#)
+            .replace(
+                "<svg ",
+                r#"<!DOCTYPE svg [<!ENTITY show "svg>[id]:target{display:inline}">]><svg "#,
+            )
             .replace("svg>[id]:target{display:inline}</style>", "&show;</style>");
         let out = context(Some("c"), false).prepare(&in_sheet);
-        assert!(
-            out.as_deref()
-                .is_none_or(|out| roxmltree::Document::parse_with_options(out, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).is_ok())
-        );
+        assert!(out.as_deref().is_none_or(|out| {
+            roxmltree::Document::parse_with_options(
+                out,
+                roxmltree::ParsingOptions {
+                    allow_dtd: true,
+                    ..Default::default()
+                },
+            )
+            .is_ok()
+        }));
         let element = SPRITE
-            .replace("<svg ", r#"<!DOCTYPE svg [<!ENTITY c "<circle id='c' cx='15' cy='15' r='14'/>">]><svg "#)
+            .replace(
+                "<svg ",
+                r#"<!DOCTYPE svg [<!ENTITY c "<circle id='c' cx='15' cy='15' r='14'/>">]><svg "#,
+            )
             .replace(r#"<circle id="c" cx="15" cy="15" r="14"/>"#, "&c;");
-        assert_eq!(context(Some("c"), false).prepare(&element), None, "an element from an entity is not marked");
+        assert_eq!(
+            context(Some("c"), false).prepare(&element),
+            None,
+            "an element from an entity is not marked"
+        );
         let attribute = r#"<!DOCTYPE svg [<!ENTITY ld "light-dark(red, green)">]><svg xmlns="http://www.w3.org/2000/svg"><rect fill="&ld;"/></svg>"#;
         assert_eq!(context(None, false).prepare(attribute), None);
         let multibyte = r#"<svg xmlns="http://www.w3.org/2000/svg"><style>/* 图标 */ svg>[id]:target{display:inline}</style><g id="c"/></svg>"#;
-        assert!(context(Some("c"), false).prepare(multibyte).unwrap().contains("/* 图标 */ svg&gt;[id][acde-target]"));
+        assert!(
+            context(Some("c"), false)
+                .prepare(multibyte)
+                .unwrap()
+                .contains("/* 图标 */ svg&gt;[id][acde-target]")
+        );
     }
 
     #[test]
@@ -755,25 +1057,61 @@ mod tests {
         assert_eq!(edits.apply("abcdef"), None);
         let edits = Edits(vec![(1..1, "a".into()), (1..1, "b".into())]);
         assert_eq!(edits.apply("abcdef"), None);
-        assert_eq!(Edits(vec![(1..2, "x".into())]).apply("图"), None, "not on a character boundary");
+        assert_eq!(
+            Edits(vec![(1..2, "x".into())]).apply("图"),
+            None,
+            "not on a character boundary"
+        );
         assert_eq!(Edits(vec![(4..9, "x".into())]).apply("abc"), None);
-        assert_eq!(Edits(vec![(3..3, "!".into()), (0..1, "A".into())]).apply("abc").as_deref(), Some("Abc!"));
+        assert_eq!(
+            Edits(vec![(3..3, "!".into()), (0..1, "A".into())])
+                .apply("abc")
+                .as_deref(),
+            Some("Abc!")
+        );
     }
 
     #[test]
     fn deep_nesting_ends_and_is_left_as_it_is() {
         let deep = 10_000;
-        let parens = format!("light-dark({}red{}, blue)", "(".repeat(deep), ")".repeat(deep));
+        let parens = format!(
+            "light-dark({}red{}, blue)",
+            "(".repeat(deep),
+            ")".repeat(deep)
+        );
         let out = resolve_light_dark(&parens, Scheme::Light);
-        assert!(out.starts_with("((") && out.ends_with("))"), "the light argument, its own nesting left alone");
-        let calls = format!("{}red{}", "light-dark(".repeat(deep), ", blue)".repeat(deep));
+        assert!(
+            out.starts_with("((") && out.ends_with("))"),
+            "the light argument, its own nesting left alone"
+        );
+        let calls = format!(
+            "{}red{}",
+            "light-dark(".repeat(deep),
+            ", blue)".repeat(deep)
+        );
         let out = resolve_light_dark(&calls, Scheme::Dark);
         assert_eq!(out, "blue", "the outer call's dark argument");
         let out = resolve_light_dark(&calls, Scheme::Light);
-        assert!(out.starts_with("light-dark(") && out.len() < calls.len(), "resolved down to the depth bound");
-        let sheet = format!("a{{fill:light-dark(red, green)}} b{{fill:{}}}", "(".repeat(deep) + &")".repeat(deep));
-        assert_eq!(resolve_light_dark(&sheet, Scheme::Dark).split('}').next(), Some("a{fill:green"));
-        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" style="color-scheme: light dark"><rect style="fill: {calls}" stroke="light-dark(red, green)"/></svg>"#);
-        assert!(context(None, true).prepare(&svg).unwrap().contains(r#"stroke="green""#));
+        assert!(
+            out.starts_with("light-dark(") && out.len() < calls.len(),
+            "resolved down to the depth bound"
+        );
+        let sheet = format!(
+            "a{{fill:light-dark(red, green)}} b{{fill:{}}}",
+            "(".repeat(deep) + &")".repeat(deep)
+        );
+        assert_eq!(
+            resolve_light_dark(&sheet, Scheme::Dark).split('}').next(),
+            Some("a{fill:green")
+        );
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" style="color-scheme: light dark"><rect style="fill: {calls}" stroke="light-dark(red, green)"/></svg>"#
+        );
+        assert!(
+            context(None, true)
+                .prepare(&svg)
+                .unwrap()
+                .contains(r#"stroke="green""#)
+        );
     }
 }

@@ -14,4 +14,6 @@ pub use wrapper::{LegendBand, StyleFlags, TaffyAcssStyle};
 
 pub mod convert;
 #[doc(inline)]
-pub use convert::{CalcHandles, Ident, Used, is_acss_calc, resolve_calc_value, to_taffy_style, to_taffy_style_in};
+pub use convert::{
+    CalcHandles, Ident, Used, is_acss_calc, resolve_calc_value, to_taffy_style, to_taffy_style_in,
+};

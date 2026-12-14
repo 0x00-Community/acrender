@@ -30,7 +30,13 @@ impl AnimationEventKind {
     }
 
     pub fn is_transition(self) -> bool {
-        matches!(self, Self::TransitionRun | Self::TransitionStart | Self::TransitionEnd | Self::TransitionCancel)
+        matches!(
+            self,
+            Self::TransitionRun
+                | Self::TransitionStart
+                | Self::TransitionEnd
+                | Self::TransitionCancel
+        )
     }
 }
 

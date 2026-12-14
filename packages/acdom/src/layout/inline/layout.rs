@@ -403,8 +403,10 @@ impl LayoutPassState<'_> {
         #[cfg(feature = "floats")]
         let outer_block_ctx = block_ctx;
         #[cfg(feature = "floats")]
-        let mut block_ctx =
-            outer_block_ctx.sub_context(container_pb.top, taffy::FloatInsets::new(container_pb.left, container_pb.right));
+        let mut block_ctx = outer_block_ctx.sub_context(
+            container_pb.top,
+            taffy::FloatInsets::new(container_pb.left, container_pb.right),
+        );
         // block_ctx.apply_content_box_inset(taffy::FloatInsets::new(container_pb.left, container_pb.right));
 
         if inputs.run_mode == taffy::RunMode::ComputeSize
@@ -589,7 +591,6 @@ impl LayoutPassState<'_> {
 
                         // dbg!(&layout.size);
                         // dbg!(&layout.location);
-
                     }
                 }
             }
@@ -705,12 +706,17 @@ impl LayoutPassState<'_> {
         let mut span_cb_flags = StyleFlags::empty();
         let ordinary_boxes = inline_layout.layout.lines().flat_map(|line| {
             line.items().filter_map(move |item| match item {
-                parley::layout::PositionedLayoutItem::InlineBox(ibox) => Some((Some(line.clone()), ibox.id, ibox.x, ibox.y)),
+                parley::layout::PositionedLayoutItem::InlineBox(ibox) => {
+                    Some((Some(line.clone()), ibox.id, ibox.x, ibox.y))
+                }
                 _ => None,
             })
         });
         let extracted_boxes = inline_layout.layout.floated_boxes().map(|ibox| {
-            let (line, x) = inline_layout.layout.primary_caret(ibox.index).map_or((None, 0.0), |(line, x)| (Some(line), x));
+            let (line, x) = inline_layout
+                .layout
+                .primary_caret(ibox.index)
+                .map_or((None, 0.0), |(line, x)| (Some(line), x));
             (line, ibox.id, x, 0.0)
         });
         for (line, box_id, box_x, box_y) in ordinary_boxes.chain(extracted_boxes) {
@@ -720,8 +726,7 @@ impl LayoutPassState<'_> {
             let order = ibox_order;
             ibox_order += 1;
             if inputs.run_mode == RunMode::PerformLayout {
-                span_cb_flags |=
-                    self.inline_span_cb_flags(node_id, NodeId::from_u64(box_id));
+                span_cb_flags |= self.inline_span_cb_flags(node_id, NodeId::from_u64(box_id));
             }
             let node = &self.nodes[NodeId::from_u64(box_id)];
             let style = self.child_layout_style(node);
@@ -747,16 +752,14 @@ impl LayoutPassState<'_> {
             // `auto` self-alignment to defer to, so it behaves as `normal`.
             let justify_self =
                 OofItemStyle::justify_self(&style).unwrap_or(taffy::AlignItems::NORMAL);
-            let align_self =
-                OofItemStyle::align_self(&style).unwrap_or(taffy::AlignItems::NORMAL);
+            let align_self = OofItemStyle::align_self(&style).unwrap_or(taffy::AlignItems::NORMAL);
 
             // The static position of an absolutely positioned box depends on the
             // display its hypothetical box would have had (the display specified
             // before position:absolute blockified it): inline-level boxes sit at
             // their position within the line, while block-level boxes start at the
             // content-box left edge of their containing block.
-            let is_inline_level = Display::from_acss(style.style.original_display)
-                .outside()
+            let is_inline_level = Display::from_acss(style.style.original_display).outside()
                 == DisplayOutside::Inline;
 
             // Resolve relative inset offsets against the containing block
@@ -788,10 +791,14 @@ impl LayoutPassState<'_> {
                 //   zero-sized) and spans the line box in the block axis.
                 // - A block-level box's rectangle spans the containing block's content
                 //   box in the inline axis and is zero-height below the line box.
-                let (line_top, line_bottom) = line.as_ref().map_or((line_box_top, line_box_top), |line| {
-                    let metrics = line.metrics();
-                    (metrics.block_min_coord / scale + line_box_top, metrics.block_max_coord / scale + line_box_top)
-                });
+                let (line_top, line_bottom) =
+                    line.as_ref().map_or((line_box_top, line_box_top), |line| {
+                        let metrics = line.metrics();
+                        (
+                            metrics.block_min_coord / scale + line_box_top,
+                            metrics.block_max_coord / scale + line_box_top,
+                        )
+                    });
                 let (inline_area, block_area) = if is_inline_level {
                     let x = (box_x / scale) + container_pb.left;
                     (
@@ -848,8 +855,7 @@ impl LayoutPassState<'_> {
                 // Re-measure the box to get its border-box size (this hits the layout
                 // cache). The size cannot be recovered from `ibox` dimensions as the
                 // space reserved in the line is clamped to be non-negative.
-                let mut output =
-                    self.compute_child_layout(taffy::NodeId::from(box_id), box_inputs);
+                let mut output = self.compute_child_layout(taffy::NodeId::from(box_id), box_inputs);
                 let size = output.size;
                 let node = &mut self.nodes[NodeId::from_u64(box_id)];
 
@@ -874,8 +880,7 @@ impl LayoutPassState<'_> {
                     (box_x / scale) + margin.left + container_pb.left + inset_offset.x;
                 // Parley positions the margin box; offset to the border box even
                 // when a negative top margin makes it extend above the margin box.
-                layout.location.y =
-                    (box_y / scale) + margin.top + line_box_top + inset_offset.y;
+                layout.location.y = (box_y / scale) + margin.top + line_box_top + inset_offset.y;
                 layout.padding = padding; //.map(|p| p / scale);
                 layout.border = border; //.map(|p| p / scale);
                 layout.margin = margin;
@@ -934,8 +939,12 @@ impl LayoutPassState<'_> {
                     height: measured_size.height,
                 } + padding.sum_axes();
                 taffy::ScrollableOverflow::new(
-                    taffy::Rect { left: 0.0, right: content_extent.width,
-                        top: 0.0, bottom: content_extent.height + block_offset.max(0.0) },
+                    taffy::Rect {
+                        left: 0.0,
+                        right: content_extent.width,
+                        top: 0.0,
+                        bottom: content_extent.height + block_offset.max(0.0),
+                    },
                     taffy::Point { x: false, y: false },
                 )
             },

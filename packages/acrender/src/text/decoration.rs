@@ -1,13 +1,13 @@
 use acde_scene::PaintScene;
-use acdom::{BaseDocument, NodeId};
-use kurbo::{Affine, BezPath, Cap, Circle, Rect, Stroke};
-use peniko::Fill;
 use acdom::acss::properties::keywords::TextDecorationStyle;
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::{ComputedThickness, DecorationLine, ThicknessOf};
 use acdom::acss::values::display::Display;
 use acdom::acss::values::length::ComputedMargin;
 use acdom::acss::values::text::{ComputedTextDecorationInset, TextDecorationInsetOf};
+use acdom::{BaseDocument, NodeId};
+use kurbo::{Affine, BezPath, Cap, Circle, Rect, Stroke};
+use peniko::Fill;
 
 use super::{WinAscentCache, win_ascent};
 use crate::color::Color;
@@ -81,7 +81,10 @@ pub(super) struct DecorationStackEntry {
 }
 
 /// Resolve the cached style values for a single node into a [`DecorationStackEntry`].
-pub(super) fn resolve_decoration_entry(doc: &BaseDocument, node_id: NodeId) -> DecorationStackEntry {
+pub(super) fn resolve_decoration_entry(
+    doc: &BaseDocument,
+    node_id: NodeId,
+) -> DecorationStackEntry {
     let Some(style) = doc.get_node(node_id).and_then(|node| node.style()) else {
         return DecorationStackEntry {
             node_id,

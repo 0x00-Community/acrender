@@ -3,6 +3,7 @@
 //!
 //! <https://drafts.csswg.org/css-text/#text-transform-property>
 
+use acss::properties::keywords::WhiteSpaceCollapse;
 #[cfg(feature = "text-transform-icu")]
 use icu_casemap::options::{LeadingAdjustment, TitlecaseOptions, TrailingCase};
 #[cfg(feature = "text-transform-icu")]
@@ -12,7 +13,6 @@ use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 use icu_properties::{CodePointMapData, CodePointMapDataBorrowed};
 use icu_segmenter::{WordSegmenter, WordSegmenterBorrowed, options::WordBreakInvariantOptions};
 use parley::{Brush, TreeBuilder};
-use acss::properties::keywords::WhiteSpaceCollapse;
 #[cfg(feature = "text-transform-icu")]
 use writeable::Writeable;
 

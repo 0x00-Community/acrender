@@ -357,7 +357,12 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     x: -node.scroll_offset().x * self.scale,
                                     y: -node.scroll_offset().y * self.scale,
                                 });
-                                cx.draw_negative_z_children(scene, cx.transform, child_clip_rect, own);
+                                cx.draw_negative_z_children(
+                                    scene,
+                                    cx.transform,
+                                    child_clip_rect,
+                                    own,
+                                );
                                 if shown {
                                     cx.draw_image(scene);
                                     cx.draw_canvas_picture(scene);

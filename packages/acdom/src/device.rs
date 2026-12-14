@@ -4,8 +4,8 @@
 //! [`resolve`](crate::BaseDocument::resolve), however many changes came since the last one;
 //! and the environment variables `env()` reads that the embedder gives.
 
-use bitflags::bitflags;
 use crate::traits::shell::{ColorScheme, Viewport};
+use bitflags::bitflags;
 
 use crate::{BaseDocument, MediaType};
 
@@ -93,8 +93,14 @@ mod tests {
     #[test]
     fn reduced_transparency_is_a_device_change_acss_sees() {
         let old = Viewport::new(800, 600, 1.0, ColorScheme::Light);
-        let new = Viewport { reduced_transparency: true, ..old.clone() };
-        assert_eq!(DeviceChanges::from_viewports(&old, &new), DeviceChanges::REDUCED_TRANSPARENCY);
+        let new = Viewport {
+            reduced_transparency: true,
+            ..old.clone()
+        };
+        assert_eq!(
+            DeviceChanges::from_viewports(&old, &new),
+            DeviceChanges::REDUCED_TRANSPARENCY
+        );
         assert!(!acss_device(&old, MediaType::Screen).reduced_transparency);
         assert!(acss_device(&new, MediaType::Screen).reduced_transparency);
     }
@@ -102,9 +108,18 @@ mod tests {
     #[test]
     fn the_accent_is_a_device_change_acss_sees() {
         let old = Viewport::new(800, 600, 1.0, ColorScheme::Light);
-        let new = Viewport { accent: Some([255, 214, 10]), ..old.clone() };
-        assert_eq!(DeviceChanges::from_viewports(&old, &new), DeviceChanges::ACCENT);
+        let new = Viewport {
+            accent: Some([255, 214, 10]),
+            ..old.clone()
+        };
+        assert_eq!(
+            DeviceChanges::from_viewports(&old, &new),
+            DeviceChanges::ACCENT
+        );
         assert_eq!(acss_device(&old, MediaType::Screen).accent, None);
-        assert_eq!(acss_device(&new, MediaType::Screen).accent, Some([255, 214, 10]));
+        assert_eq!(
+            acss_device(&new, MediaType::Screen).accent,
+            Some([255, 214, 10])
+        );
     }
 }

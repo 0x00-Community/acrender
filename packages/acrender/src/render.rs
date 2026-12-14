@@ -2,9 +2,9 @@ mod background;
 mod border;
 mod box_shadow;
 mod clip_path;
+mod element;
 pub(crate) mod form_controls;
 mod mask;
-mod element;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -673,8 +673,8 @@ fn create_css_box(
 }
 
 #[cfg(feature = "svg")]
-pub use element::svg_image::svg_picture;
-#[cfg(feature = "svg")]
 pub(crate) use element::svg_image::draw_svg_image;
+#[cfg(feature = "svg")]
+pub use element::svg_image::svg_picture;
 #[cfg(feature = "svg")]
 use element::svg_image::{draw_simple_svg, draw_svg_tree};

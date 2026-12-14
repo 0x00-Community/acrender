@@ -91,19 +91,24 @@ impl TableContext {
         // the columns' extent: tracks may be listed right to left (`direction: rtl`)
         let (left, right) = match info.columns.empty_axis_line {
             Some(line) => (line, line),
-            None => info
-                .columns
-                .positions
-                .iter()
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), track| {
-                    (left.min(track.start.min(track.end)), right.max(track.start.max(track.end)))
-                }),
+            None => info.columns.positions.iter().fold(
+                (f32::INFINITY, f32::NEG_INFINITY),
+                |(left, right), track| {
+                    (
+                        left.min(track.start.min(track.end)),
+                        right.max(track.start.max(track.end)),
+                    )
+                },
+            ),
         };
         let (left, right) = (left - half_x, right + half_x);
         let first = info.rows.negative_implicit_tracks as usize;
         let layout = |top: f32, bottom: f32| taffy::Layout {
             location: taffy::Point { x: left, y: top },
-            size: taffy::Size { width: right - left, height: bottom - top },
+            size: taffy::Size {
+                width: right - left,
+                height: bottom - top,
+            },
             ..taffy::Layout::new()
         };
 
@@ -123,7 +128,11 @@ impl TableContext {
                 None => groups.push((group, top, bottom)),
             }
         }
-        out.extend(groups.into_iter().map(|(group, top, bottom)| (group, layout(top, bottom))));
+        out.extend(
+            groups
+                .into_iter()
+                .map(|(group, top, bottom)| (group, layout(top, bottom))),
+        );
         out
     }
 }
@@ -331,7 +340,10 @@ pub(crate) fn build_table_context(
     let border_collapse = *table_style.groups.border_collapse();
     let zoom = table_style.effective_zoom();
     let spacing = table_style.groups.border_spacing();
-    let (spacing_x, spacing_y) = (spacing.horizontal.resolve(0.0) * zoom, spacing.vertical.resolve(0.0) * zoom);
+    let (spacing_x, spacing_y) = (
+        spacing.horizontal.resolve(0.0) * zoom,
+        spacing.vertical.resolve(0.0) * zoom,
+    );
 
     let mut columns: Vec<TableColumn> = Vec::new();
     let mut column_sizes: Vec<taffy::TrackSizingFunction> = Vec::new();
@@ -478,10 +490,12 @@ pub(crate) fn build_table_context(
             .as_ref()
             .map(|cell| {
                 let (g, z) = (&cell.groups, cell.effective_zoom());
-                let x = side_width(g.border_left_width().0, *g.border_left_style(), z)
-                    .max(side_width(g.border_right_width().0, *g.border_right_style(), z));
-                let y = side_width(g.border_top_width().0, *g.border_top_style(), z)
-                    .max(side_width(g.border_bottom_width().0, *g.border_bottom_style(), z));
+                let x = side_width(g.border_left_width().0, *g.border_left_style(), z).max(
+                    side_width(g.border_right_width().0, *g.border_right_style(), z),
+                );
+                let y = side_width(g.border_top_width().0, *g.border_top_style(), z).max(
+                    side_width(g.border_bottom_width().0, *g.border_bottom_style(), z),
+                );
                 taffy::Size {
                     width: style_helpers::length(x),
                     height: style_helpers::length(y),
@@ -1426,9 +1440,17 @@ mod tests {
             // right to left
             ("rr", (14.0, 210.0, 104.0, 20.0)),
         ] {
-            assert_eq!(client_rect(&doc, name), chrome, "{name}: getBoundingClientRect");
+            assert_eq!(
+                client_rect(&doc, name),
+                chrome,
+                "{name}: getBoundingClientRect"
+            );
             let (x, y, width, height) = rect(&doc, name);
-            assert_eq!((x as f64, y as f64, width as f64, height as f64), chrome, "{name}: the rounded layout");
+            assert_eq!(
+                (x as f64, y as f64, width as f64, height as f64),
+                chrome,
+                "{name}: the rounded layout"
+            );
         }
     }
 
@@ -1437,13 +1459,20 @@ mod tests {
         let mut doc = load(ROWS);
         let sep = by_id(&doc, "sep");
         let mut mutator = doc.mutate();
-        mutator.set_attribute(sep, QualName::new(None, ns!(), "style".into()), "border-spacing: 6px 4px; margin-left: 25px");
+        mutator.set_attribute(
+            sep,
+            QualName::new(None, ns!(), "style".into()),
+            "border-spacing: 6px 4px; margin-left: 25px",
+        );
         drop(mutator);
         doc.resolve(0.0);
         assert_eq!(client_rect(&doc, "sr2"), (36.0, 41.0, 132.0, 23.0));
-        assert_eq!(client_rect(&doc, "rr"), (14.0, 210.0, 104.0, 20.0), "a table after it stays where it was");
+        assert_eq!(
+            client_rect(&doc, "rr"),
+            (14.0, 210.0, 104.0, 20.0),
+            "a table after it stays where it was"
+        );
     }
-
 
     #[test]
     fn a_row_hidden_later_has_no_box() {
@@ -1451,19 +1480,39 @@ mod tests {
         let row = by_id(&doc, "sr4");
         assert_eq!(client_rect(&doc, "sr4"), (16.0, 72.0, 132.0, 20.0));
         let mut mutator = doc.mutate();
-        mutator.set_attribute(row, QualName::new(None, ns!(), "style".into()), "display: none");
+        mutator.set_attribute(
+            row,
+            QualName::new(None, ns!(), "style".into()),
+            "display: none",
+        );
         drop(mutator);
         doc.resolve(0.0);
         assert_eq!(client_rect(&doc, "sr4"), (0.0, 0.0, 0.0, 0.0));
         assert_eq!(rect(&doc, "sr4").2, 0.0);
-        assert_eq!(client_rect(&doc, "sepb"), (16.0, 14.0, 132.0, 54.0), "the group spans the rows left");
+        assert_eq!(
+            client_rect(&doc, "sepb"),
+            (16.0, 14.0, 132.0, 54.0),
+            "the group spans the rows left"
+        );
         let group = by_id(&doc, "cb");
         let mut mutator = doc.mutate();
-        mutator.set_attribute(group, QualName::new(None, ns!(), "style".into()), "display: none");
+        mutator.set_attribute(
+            group,
+            QualName::new(None, ns!(), "style".into()),
+            "display: none",
+        );
         drop(mutator);
         doc.resolve(0.0);
-        assert_eq!(client_rect(&doc, "cb"), (0.0, 0.0, 0.0, 0.0), "a hidden row group");
-        assert_eq!(client_rect(&doc, "cf"), (6.0, 105.0, 84.0, 22.0), "the footer group follows the header");
+        assert_eq!(
+            client_rect(&doc, "cb"),
+            (0.0, 0.0, 0.0, 0.0),
+            "a hidden row group"
+        );
+        assert_eq!(
+            client_rect(&doc, "cf"),
+            (6.0, 105.0, 84.0, 22.0),
+            "the footer group follows the header"
+        );
     }
 
     /// The `offsetLeft` / `offsetTop` / `offsetWidth` / `offsetHeight` and `offsetParent` Chrome
@@ -1488,7 +1537,12 @@ mod tests {
                 }
                 _ => node.offset_parent(),
             };
-            parent.and_then(|parent| parent.element_data()?.attr(local_name!("id")).map(str::to_owned))
+            parent.and_then(|parent| {
+                parent
+                    .element_data()?
+                    .attr(local_name!("id"))
+                    .map(str::to_owned)
+            })
         };
         let offset = |name: &str| {
             let rect = doc.offset_rect(by_id(&doc, name)).unwrap();
@@ -1509,14 +1563,25 @@ mod tests {
             ("c31", (0.0, 0.0, 60.0, 20.0), Some("t2")),
             ("d3", (0.0, 8.0, 4.0, 4.0), Some("c31")),
         ] {
-            assert_eq!(offset(name), rect, "{name}: offsetLeft / Top / Width / Height");
-            assert_eq!(offset_parent(name).as_deref(), parent, "{name}: offsetParent (None: body)");
+            assert_eq!(
+                offset(name),
+                rect,
+                "{name}: offsetLeft / Top / Width / Height"
+            );
+            assert_eq!(
+                offset_parent(name).as_deref(),
+                parent,
+                "{name}: offsetParent (None: body)"
+            );
         }
         // Inline text: only the x offsets, the heights depend on the font
-        assert_eq!(offset("rs").0, 21.0, "a positioned span skips its cell and table");
+        assert_eq!(
+            offset("rs").0,
+            21.0,
+            "a positioned span skips its cell and table"
+        );
         assert_eq!(offset_parent("rs"), None);
         assert_eq!(offset("is").0, 4.0, "a static span is offset from its cell");
         assert_eq!(offset_parent("is").as_deref(), Some("c21"));
     }
-
 }

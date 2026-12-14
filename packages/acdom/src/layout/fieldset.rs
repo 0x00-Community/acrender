@@ -17,8 +17,8 @@
 //! Not done: vertical writing modes (the legend is laid out as ordinary content there), the legend
 //! staying out of the fieldset's overflow clip, and the legacy `align` attribute.
 
-use markup5ever::local_name;
 use acss::properties::keywords::{Float, Position};
+use markup5ever::local_name;
 
 use crate::layout::display::{DisplayInside, DisplayOutside};
 use acss_taffy::LegendBand;
@@ -66,7 +66,10 @@ pub(crate) fn legend_candidate(
             display.inside(),
             DisplayInside::None | DisplayInside::Contents
         ) && *style.groups.float() == Float::None
-            && !matches!(style.groups.position(), Position::Absolute | Position::Fixed)
+            && !matches!(
+                style.groups.position(),
+                Position::Absolute | Position::Fixed
+            )
     })
 }
 

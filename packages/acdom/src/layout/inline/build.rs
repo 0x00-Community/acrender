@@ -1,10 +1,8 @@
 use crate::traits::node_id::NodeId;
-use markup5ever::local_name;
-use parley::{
-    FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, WhiteSpaceCollapse,
-};
 use acss::properties::keywords::{Float, Position as PositionProperty};
 use acss::values::text::OverflowSide;
+use markup5ever::local_name;
+use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, WhiteSpaceCollapse};
 
 use crate::{
     NodeData, acss_to_parley,
@@ -117,7 +115,10 @@ pub(crate) fn build_inline_layout_into(
     // the end side (the second value, or the only one) of `text-overflow`
     // or, for a clamped box (`line-clamp`), its `block-ellipsis`
     let text_overflow = root_node_style.is_some_and(|s| {
-        matches!(s.groups.text_overflow().0.last(), Some(OverflowSide::Ellipsis))
+        matches!(
+            s.groups.text_overflow().0.last(),
+            Some(OverflowSide::Ellipsis)
+        )
     });
     let marker: Option<&str> = if text_overflow {
         Some("\u{2026}")
@@ -212,7 +213,10 @@ pub(crate) fn build_inline_layout_into(
                     .map(|s| *s.groups.position())
                     .unwrap_or(PositionProperty::Static);
                 let float = style.map(|s| *s.groups.float()).unwrap_or(Float::None);
-                let is_out_of_flow = matches!(position, PositionProperty::Absolute | PositionProperty::Fixed) || float != Float::None;
+                let is_out_of_flow = matches!(
+                    position,
+                    PositionProperty::Absolute | PositionProperty::Fixed
+                ) || float != Float::None;
 
                 match (display.outside(), display.inside()) {
                     (DisplayOutside::None, DisplayInside::None) => {
@@ -251,7 +255,10 @@ pub(crate) fn build_inline_layout_into(
 
                         if is_inline_box_element(tag_name) {
                             if is_out_of_flow {
-                                builder.push_floated_box(FloatedBox { id: node_id.as_u64(), index: 0 });
+                                builder.push_floated_box(FloatedBox {
+                                    id: node_id.as_u64(),
+                                    index: 0,
+                                });
                             } else {
                                 text_transformer.word_break(builder);
                                 builder.push_inline_box(InlineBox {
@@ -346,7 +353,10 @@ pub(crate) fn build_inline_layout_into(
                     // Inline box
                     (_, _) => {
                         if is_out_of_flow {
-                            builder.push_floated_box(FloatedBox { id: node_id.as_u64(), index: 0 });
+                            builder.push_floated_box(FloatedBox {
+                                id: node_id.as_u64(),
+                                index: 0,
+                            });
                         } else {
                             text_transformer.word_break(builder);
                             builder.push_inline_box(InlineBox {

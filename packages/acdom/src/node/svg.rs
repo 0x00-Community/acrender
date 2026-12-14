@@ -120,7 +120,8 @@ impl SvgFit {
         let doc = parse_xml(source)?;
         let root = doc.root_element();
         let start = root.range().start + 1;
-        let at = start + source[start..].find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
+        let at =
+            start + source[start..].find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
         let mut cut: Vec<std::ops::Range<usize>> = root
             .attributes()
             .filter(|a| a.namespace().is_none() && matches!(a.name(), "width" | "height"))
@@ -147,8 +148,13 @@ pub struct ForeignObject {
 impl ForeignObject {
     fn collect(group: &usvg::Group, out: &mut Vec<Self>) {
         for child in group.children() {
-            let usvg::Node::Group(g) = child else { continue };
-            let marked = g.id().strip_prefix(super::SVG_FOREIGN_ID).and_then(|id| id.parse().ok());
+            let usvg::Node::Group(g) = child else {
+                continue;
+            };
+            let marked = g
+                .id()
+                .strip_prefix(super::SVG_FOREIGN_ID)
+                .and_then(|id| id.parse().ok());
             let Some(node) = marked.map(crate::traits::node_id::NodeId::from_u64) else {
                 Self::collect(g, out);
                 continue;
@@ -161,8 +167,17 @@ impl ForeignObject {
                 _ => None,
             });
             let edges = bounds.map(|r| [r.left(), r.top(), r.right(), r.bottom()]);
-            let joined = edges.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
-            let Some([left, top, right, bottom]) = joined else { continue };
+            let joined = edges.reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            });
+            let Some([left, top, right, bottom]) = joined else {
+                continue;
+            };
             out.push(Self {
                 node,
                 size: (right - left, bottom - top),
@@ -213,7 +228,9 @@ impl SvgImageData {
     /// acrender: whether usvg resolves this root against its viewport (no `viewBox`, and a `width` or `height`
     /// missing or a percentage); only a tree parsed by usvg, a simple SVG has no `<use>` and no percentages
     fn depends_on_viewport(&self) -> bool {
-        let relative = |len: Option<svgtypes::Length>| len.is_none_or(|len| len.unit == svgtypes::LengthUnit::Percent);
+        let relative = |len: Option<svgtypes::Length>| {
+            len.is_none_or(|len| len.unit == svgtypes::LengthUnit::Percent)
+        };
         let dims = &self.intrinsic_dimensions;
         self.simple.is_none()
             && dims.view_box.is_none()
@@ -245,21 +262,39 @@ impl SvgImageData {
             natural: self.tree.size(),
             made_for: None,
         };
-        Self { fit: Some(Arc::new(fit)), ..self }.fitted(content).unwrap_or_else(|unfitted| unfitted)
+        Self {
+            fit: Some(Arc::new(fit)),
+            ..self
+        }
+        .fitted(content)
+        .unwrap_or_else(|unfitted| unfitted)
     }
 
     /// acrender: the same `<svg>` made for the content box `content`; `Err(self)` when nothing changes (no fit, the
     /// tree was already made for that box, the box is empty)
     pub(crate) fn fitted(self, content: Option<(f32, f32)>) -> Result<Self, Self> {
-        let Some(fit) = self.fit.clone() else { return Err(self) };
-        let Some((w, h)) = content.filter(|&(w, h)| w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) else {
+        let Some(fit) = self.fit.clone() else {
             return Err(self);
         };
-        if fit.made_for.is_some_and(|(mw, mh)| (mw - w).abs() < 0.01 && (mh - h).abs() < 0.01) {
+        let Some((w, h)) =
+            content.filter(|&(w, h)| w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite())
+        else {
+            return Err(self);
+        };
+        if fit
+            .made_for
+            .is_some_and(|(mw, mh)| (mw - w).abs() < 0.01 && (mh - h).abs() < 0.01)
+        {
             return Err(self);
         }
-        let source = format!("{} width=\"{w}\" height=\"{h}\"{}", &fit.source[..fit.at], &fit.source[fit.at..]);
-        let Ok(parsed) = crate::util::parse_svg_with(source.as_bytes(), fit.fonts.clone(), &fit.cache) else {
+        let source = format!(
+            "{} width=\"{w}\" height=\"{h}\"{}",
+            &fit.source[..fit.at],
+            &fit.source[fit.at..]
+        );
+        let Ok(parsed) =
+            crate::util::parse_svg_with(source.as_bytes(), fit.fonts.clone(), &fit.cache)
+        else {
             return Err(self);
         };
         let fit = SvgFit {
@@ -271,13 +306,19 @@ impl SvgImageData {
             natural: fit.natural,
             made_for: Some((w, h)),
         };
-        Ok(Self { intrinsic_dimensions: fit.declared, fit: Some(Arc::new(fit)), ..parsed })
+        Ok(Self {
+            intrinsic_dimensions: fit.declared,
+            fit: Some(Arc::new(fit)),
+            ..parsed
+        })
     }
 
     /// acrender: the size the CSS fallbacks use for an `<svg>` with no intrinsic size: the tree's own, or for a
     /// fitted inline `<svg>` the one it had before any fit (see [`SvgFit::natural`])
     fn natural_size(&self) -> usvg::Size {
-        self.fit.as_ref().map_or_else(|| self.tree.size(), |fit| fit.natural)
+        self.fit
+            .as_ref()
+            .map_or_else(|| self.tree.size(), |fit| fit.natural)
     }
 
     /// acrender: a simple SVG (see simple_svg.rs) without parsing it with usvg. `shell` parses just the
@@ -520,7 +561,10 @@ fn view_box_transform(
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 
 fn parse_xml(text: &str) -> Option<roxmltree::Document<'_>> {
-    let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
     roxmltree::Document::parse_with_options(text, options).ok()
 }
 
@@ -531,10 +575,15 @@ pub(crate) fn external_uses(source: &str) -> Vec<String> {
     };
     let mut hrefs: Vec<String> = Vec::new();
     for node in doc.descendants().filter(|n| n.has_tag_name("use")) {
-        let Some(href) = node.attribute("href").or_else(|| node.attribute((XLINK, "href"))) else {
+        let Some(href) = node
+            .attribute("href")
+            .or_else(|| node.attribute((XLINK, "href")))
+        else {
             continue;
         };
-        let external = href.split_once('#').is_some_and(|(path, id)| !path.is_empty() && !id.is_empty());
+        let external = href
+            .split_once('#')
+            .is_some_and(|(path, id)| !path.is_empty() && !id.is_empty());
         if external && !hrefs.iter().any(|known| known == href) {
             hrefs.push(href.to_owned());
         }
@@ -544,7 +593,9 @@ pub(crate) fn external_uses(source: &str) -> Vec<String> {
 
 /// acrender: the ids `source` refers to (`href="#id"`, `xlink:href="#id"`, `url(#id)`) that it does not define
 pub(crate) fn missing_local_refs(source: &str) -> Vec<String> {
-    let defined = |id: &str| source.contains(&format!("id=\"{id}\"")) || source.contains(&format!("id='{id}'"));
+    let defined = |id: &str| {
+        source.contains(&format!("id=\"{id}\"")) || source.contains(&format!("id='{id}'"))
+    };
     let mut refs: Vec<String> = Vec::new();
     let mut add = |id: &str| {
         let id = id.trim();
@@ -552,7 +603,13 @@ pub(crate) fn missing_local_refs(source: &str) -> Vec<String> {
             refs.push(id.to_owned());
         }
     };
-    for (pattern, end) in [("href=\"#", '"'), ("href='#", '\''), ("url(#", ')'), ("url(\"#", '"'), ("url('#", '\'')] {
+    for (pattern, end) in [
+        ("href=\"#", '"'),
+        ("href='#", '\''),
+        ("url(#", ')'),
+        ("url(\"#", '"'),
+        ("url('#", '\''),
+    ] {
         let mut rest = source;
         while let Some(at) = rest.find(pattern) {
             rest = &rest[at + pattern.len()..];
@@ -566,7 +623,10 @@ pub(crate) fn missing_local_refs(source: &str) -> Vec<String> {
 
 /// acrender: usvg resolves `<use>` only inside the same document; copy each element an external `<use>`
 /// points at (from `sprite(path)`, the loaded file) into a `<defs>` of `source` under a local id
-pub(crate) fn inline_external_uses(source: &str, sprite: impl Fn(&str) -> Option<Arc<str>>) -> String {
+pub(crate) fn inline_external_uses(
+    source: &str,
+    sprite: impl Fn(&str) -> Option<Arc<str>>,
+) -> String {
     let mut out = source.to_owned();
     let mut defs = String::new();
     for (n, href) in external_uses(source).iter().enumerate() {
@@ -579,7 +639,10 @@ pub(crate) fn inline_external_uses(source: &str, sprite: impl Fn(&str) -> Option
         let Some(external) = parse_xml(&text) else {
             continue;
         };
-        let Some(target) = external.descendants().find(|node| node.attribute("id") == Some(id)) else {
+        let Some(target) = external
+            .descendants()
+            .find(|node| node.attribute("id") == Some(id))
+        else {
             continue;
         };
         let local = format!("acde-sprite-{n}-{id}");
@@ -616,13 +679,21 @@ impl SvgHits {
         self.svg == svg && Self::painted(doc, svg) == Some(self.painted)
     }
 
-    pub fn hit(&self, doc: &crate::BaseDocument, fx: f32, fy: f32) -> Option<crate::traits::node_id::NodeId> {
+    pub fn hit(
+        &self,
+        doc: &crate::BaseDocument,
+        fx: f32,
+        fy: f32,
+    ) -> Option<crate::traits::node_id::NodeId> {
         let (w, h) = content_size(doc.get_node(self.svg)?.final_layout());
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
         let mut p = usvg::tiny_skia_path::Point::from_xy(fx * w, fy * h);
-        self.data.inline_viewport_transform(w, h).invert()?.map_point(&mut p);
+        self.data
+            .inline_viewport_transform(w, h)
+            .invert()?
+            .map_point(&mut p);
         let point = kurbo::Point::new(f64::from(p.x), f64::from(p.y));
         let target = hit_group(doc, self.data.tree.root(), point, None)?;
         doc.get_node(target).map(|n| n.id)
@@ -676,7 +747,8 @@ impl crate::BaseDocument {
         let source = self.svg_with_sprites(svg, source);
         let fonts = self.has_descendant(svg, "text").then(|| self.svg_fonts());
         let content = content_size(self.get_node(svg)?.final_layout());
-        let parsed = crate::util::parse_svg_with(source.as_bytes(), fonts.clone(), &self.svg_cache).ok()?;
+        let parsed =
+            crate::util::parse_svg_with(source.as_bytes(), fonts.clone(), &self.svg_cache).ok()?;
         Some(parsed.for_inline(&source, fonts, &self.svg_cache, Some(content)))
     }
 }
@@ -701,7 +773,10 @@ struct PointerEventsOn {
 
 impl PointerEventsOn {
     /// For `owner`'s computed `pointer-events` (it inherits); `None` when it takes no hits
-    fn of(doc: &crate::BaseDocument, owner: Option<crate::traits::node_id::NodeId>) -> Option<Self> {
+    fn of(
+        doc: &crate::BaseDocument,
+        owner: Option<crate::traits::node_id::NodeId>,
+    ) -> Option<Self> {
         use acss::properties::keywords::PointerEvents as P;
         let value = owner
             .and_then(|owner| doc.get_node(owner))
@@ -710,7 +785,14 @@ impl PointerEventsOn {
         // `Some(true)`: where painted; `Some(false)`: whatever the paint; `None`: never
         let (visible_only, fill, stroke) = match value {
             P::None => return None,
-            P::BoundingBox => return Some(Self { visible_only: false, fill: None, stroke: None, bounding_box: true }),
+            P::BoundingBox => {
+                return Some(Self {
+                    visible_only: false,
+                    fill: None,
+                    stroke: None,
+                    bounding_box: true,
+                });
+            }
             P::Auto | P::Visiblepainted => (true, Some(true), Some(true)),
             P::Visiblefill => (true, Some(false), None),
             P::Visiblestroke => (true, None, Some(false)),
@@ -720,7 +802,12 @@ impl PointerEventsOn {
             P::Stroke => (false, None, Some(false)),
             P::All => (false, Some(false), Some(false)),
         };
-        Some(Self { visible_only, fill, stroke, bounding_box: false })
+        Some(Self {
+            visible_only,
+            fill,
+            stroke,
+            bounding_box: false,
+        })
     }
 
     /// Whether the interior (`painted`: the fill is not `none`) or the stroke takes hits
@@ -735,21 +822,39 @@ fn hit_group(
     p: kurbo::Point,
     owner: Option<crate::traits::node_id::NodeId>,
 ) -> Option<crate::traits::node_id::NodeId> {
-    let marked = group.id().strip_prefix(super::SVG_HIT_ID).and_then(|id| id.parse().ok());
-    let owner = marked.map(crate::traits::node_id::NodeId::from_u64).or(owner);
+    let marked = group
+        .id()
+        .strip_prefix(super::SVG_HIT_ID)
+        .and_then(|id| id.parse().ok());
+    let owner = marked
+        .map(crate::traits::node_id::NodeId::from_u64)
+        .or(owner);
     // acrender: `pointer-events` of the element the content belongs to (0x00-Community/libacde#88):
     // `none` lets the point through to what is under it
     let on = || PointerEventsOn::of(doc, owner);
     group.children().iter().rev().find_map(|child| match child {
         usvg::Node::Group(g) => hit_group(doc, g, p, owner),
-        usvg::Node::Path(path) => on().is_some_and(|on| hit_path(path, p, on)).then_some(owner).flatten(),
+        usvg::Node::Path(path) => on()
+            .is_some_and(|on| hit_path(path, p, on))
+            .then_some(owner)
+            .flatten(),
         usvg::Node::Image(image) => {
             let r = image.abs_bounding_box();
-            let r = kurbo::Rect::new(r.left().into(), r.top().into(), r.right().into(), r.bottom().into());
+            let r = kurbo::Rect::new(
+                r.left().into(),
+                r.top().into(),
+                r.right().into(),
+                r.bottom().into(),
+            );
             let shown = |on: PointerEventsOn| image.is_visible() || !on.visible_only;
-            (on().is_some_and(shown) && r.contains(p)).then_some(owner).flatten()
+            (on().is_some_and(shown) && r.contains(p))
+                .then_some(owner)
+                .flatten()
         }
-        usvg::Node::Text(text) => on().is_some_and(|on| hit_text(text, p, on)).then_some(owner).flatten(),
+        usvg::Node::Text(text) => on()
+            .is_some_and(|on| hit_text(text, p, on))
+            .then_some(owner)
+            .flatten(),
     })
 }
 
@@ -763,7 +868,13 @@ fn local_point(transform: usvg::Transform, p: kurbo::Point) -> Option<kurbo::Poi
 }
 
 fn rect_contains(r: usvg::Rect, p: kurbo::Point) -> bool {
-    kurbo::Rect::new(r.left().into(), r.top().into(), r.right().into(), r.bottom().into()).contains(p)
+    kurbo::Rect::new(
+        r.left().into(),
+        r.top().into(),
+        r.right().into(),
+        r.bottom().into(),
+    )
+    .contains(p)
 }
 
 fn hit_path(path: &usvg::Path, p: kurbo::Point, on: PointerEventsOn) -> bool {
@@ -776,11 +887,16 @@ fn hit_path(path: &usvg::Path, p: kurbo::Point, on: PointerEventsOn) -> bool {
         return false;
     };
     if on.bounding_box {
-        return path.bounding_box().is_some_and(|bbox| rect_contains(bbox, local));
+        return path
+            .bounding_box()
+            .is_some_and(|bbox| rect_contains(bbox, local));
     }
     let shape = bez_path(path.data());
     let filled = on.takes(on.fill, path.fill().is_some())
-        && match path.fill().map_or(usvg::FillRule::NonZero, |fill| fill.rule()) {
+        && match path
+            .fill()
+            .map_or(usvg::FillRule::NonZero, |fill| fill.rule())
+        {
             usvg::FillRule::NonZero => shape.winding(local) != 0,
             usvg::FillRule::EvenOdd => shape.winding(local) % 2 != 0,
         };
@@ -789,7 +905,9 @@ fn hit_path(path: &usvg::Path, p: kurbo::Point, on: PointerEventsOn) -> bool {
         || path.stroke().is_some_and(|stroke| {
             let half = f64::from(stroke.width().get()) / 2.0;
             on.takes(on.stroke, true)
-                && shape.segments().any(|segment| segment.nearest(local, ACCURACY).distance_sq <= half * half)
+                && shape
+                    .segments()
+                    .any(|segment| segment.nearest(local, ACCURACY).distance_sq <= half * half)
         })
 }
 
@@ -803,10 +921,12 @@ fn hit_text(text: &usvg::Text, p: kurbo::Point, on: PointerEventsOn) -> bool {
     }
     let painted_fill = spans().any(|span| span.fill().is_some());
     let painted_stroke = spans().any(|span| span.stroke().is_some());
-    if !on.bounding_box && !on.takes(on.fill, painted_fill) && !on.takes(on.stroke, painted_stroke) {
+    if !on.bounding_box && !on.takes(on.fill, painted_fill) && !on.takes(on.stroke, painted_stroke)
+    {
         return false;
     }
-    local_point(text.abs_transform(), p).is_some_and(|local| rect_contains(text.bounding_box(), local))
+    local_point(text.abs_transform(), p)
+        .is_some_and(|local| rect_contains(text.bounding_box(), local))
 }
 
 fn bez_path(data: &usvg::tiny_skia_path::Path) -> kurbo::BezPath {
@@ -827,13 +947,16 @@ fn bez_path(data: &usvg::tiny_skia_path::Path) -> kurbo::BezPath {
 
 #[cfg(test)]
 mod inline_svg_tests {
-    use crate::{BaseDocument, DocumentConfig, NodeId};
     use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, NodeId};
 
     fn by_id(doc: &BaseDocument, name: &str) -> NodeId {
         doc.nodes
             .iter()
-            .find(|(_, n)| n.element_data().is_some_and(|el| el.attr(markup5ever::local_name!("id")) == Some(name)))
+            .find(|(_, n)| {
+                n.element_data()
+                    .is_some_and(|el| el.attr(markup5ever::local_name!("id")) == Some(name))
+            })
             .map(|(key, _)| key)
             .unwrap()
     }
@@ -847,16 +970,31 @@ mod inline_svg_tests {
             <circle id=c cx=7 cy=7 r=2 fill=none stroke=black stroke-width=1 />\
             <text id=t x=0 y=10 font-size=2>hi</text></svg>";
         let viewport = Some(Viewport::new(200, 200, 1.0, ColorScheme::Light));
-        let config = DocumentConfig { viewport, ..DocumentConfig::default() };
+        let config = DocumentConfig {
+            viewport,
+            ..DocumentConfig::default()
+        };
         let mut doc = crate::test_html::load(html, config);
         doc.resolve(0.0);
         let svg = by_id(&doc, "s");
         let hits = doc.svg_hits(svg).unwrap();
         assert!(hits.is_for(&doc, svg));
-        assert_eq!(hits.hit(&doc, 0.2, 0.2), Some(by_id(&doc, "a")), "a filled rect inside a group");
-        assert_eq!(hits.hit(&doc, 0.9, 0.7), Some(by_id(&doc, "c")), "on the circle's stroke");
+        assert_eq!(
+            hits.hit(&doc, 0.2, 0.2),
+            Some(by_id(&doc, "a")),
+            "a filled rect inside a group"
+        );
+        assert_eq!(
+            hits.hit(&doc, 0.9, 0.7),
+            Some(by_id(&doc, "c")),
+            "on the circle's stroke"
+        );
         assert_eq!(hits.hit(&doc, 0.7, 0.7), None, "inside the unfilled circle");
-        assert_eq!(hits.hit(&doc, 0.95, 0.05), None, "nothing painted, defs are not painted");
+        assert_eq!(
+            hits.hit(&doc, 0.95, 0.05),
+            None,
+            "nothing painted, defs are not painted"
+        );
     }
 
     // acrender: 0x00-Community/libacde#88, with the elements Chrome 158's elementFromPoint gives for
@@ -876,26 +1014,53 @@ mod inline_svg_tests {
             <rect id=vs x=200 y=250 width=100 height=50 fill=\"#00f\" visibility=hidden style=\"pointer-events: all\" />\
             </svg>";
         let viewport = Some(Viewport::new(400, 300, 1.0, ColorScheme::Light));
-        let config = DocumentConfig { viewport, ..DocumentConfig::default() };
+        let config = DocumentConfig {
+            viewport,
+            ..DocumentConfig::default()
+        };
         let mut doc = crate::test_html::load(html, config);
         doc.resolve(0.0);
         let svg = by_id(&doc, "s");
         let hits = doc.svg_hits(svg).unwrap();
         let at = |x: f32, y: f32| hits.hit(&doc, x / 400.0, y / 300.0);
-        assert_eq!(at(50.0, 50.0), Some(by_id(&doc, "under")), "pointer-events: none lets the point through");
-        assert_eq!(at(350.0, 200.0), None, "pointer-events: none inherited from a <g>");
-        assert_eq!(at(250.0, 50.0), Some(by_id(&doc, "tr")), "a transparent fill is painted");
+        assert_eq!(
+            at(50.0, 50.0),
+            Some(by_id(&doc, "under")),
+            "pointer-events: none lets the point through"
+        );
+        assert_eq!(
+            at(350.0, 200.0),
+            None,
+            "pointer-events: none inherited from a <g>"
+        );
+        assert_eq!(
+            at(250.0, 50.0),
+            Some(by_id(&doc, "tr")),
+            "a transparent fill is painted"
+        );
         assert_eq!(at(350.0, 50.0), Some(by_id(&doc, "op")));
         assert_eq!(at(250.0, 200.0), None, "visibility: hidden");
-        assert_eq!(at(50.0, 275.0), Some(by_id(&doc, "vf")), "visibleFill: the unpainted interior");
-        assert_eq!(at(250.0, 275.0), Some(by_id(&doc, "vs")), "all: hidden and still hit");
+        assert_eq!(
+            at(50.0, 275.0),
+            Some(by_id(&doc, "vf")),
+            "visibleFill: the unpainted interior"
+        );
+        assert_eq!(
+            at(250.0, 275.0),
+            Some(by_id(&doc, "vs")),
+            "all: hidden and still hit"
+        );
         // Chrome hits "Hi." across its cells (x 10 to 83, y 145 to 214), between the glyphs too; usvg's
         // cells are a little shorter (its ascent and descent for the font)
         let t = by_id(&doc, "t");
         for x in [12.0, 30.0, 46.0, 62.0, 78.0] {
             assert_eq!(at(x, 180.0), Some(t), "the text at x {x}");
         }
-        assert_eq!(at(30.0, 160.0), Some(t), "above the glyphs, under the ascent");
+        assert_eq!(
+            at(30.0, 160.0),
+            Some(t),
+            "above the glyphs, under the ascent"
+        );
         assert_eq!(at(120.0, 180.0), None, "past the text");
     }
 
@@ -908,17 +1073,27 @@ mod inline_svg_tests {
             <text id=big y=20 font-size=16>Hello world</text><text id=small y=20 font-size=8>Hello world</text>\
             </svg><p id=p>not in an svg</p>";
         let viewport = Some(Viewport::new(200, 200, 1.0, ColorScheme::Light));
-        let config = DocumentConfig { viewport, ..DocumentConfig::default() };
+        let config = DocumentConfig {
+            viewport,
+            ..DocumentConfig::default()
+        };
         let mut doc = crate::test_html::load(html, config);
         doc.resolve(0.0);
         let mut bbox = |name: &str| {
             let node = by_id(&doc, name);
             doc.svg_bbox(node)
         };
-        assert_eq!(bbox("r"), Some([1.0, 2.0, 10.0, 20.0]), "its own transform is not applied");
+        assert_eq!(
+            bbox("r"),
+            Some([1.0, 2.0, 10.0, 20.0]),
+            "its own transform is not applied"
+        );
         assert_eq!(bbox("g"), Some([0.0, 0.0, 10.0, 10.0]));
         let (big, small) = (bbox("big").unwrap(), bbox("small").unwrap());
-        assert!(small[2] > 0.0 && (big[2] / small[2] - 2.0).abs() < 0.1, "text at its font size: {big:?} {small:?}");
+        assert!(
+            small[2] > 0.0 && (big[2] / small[2] - 2.0).abs() < 0.1,
+            "text at its font size: {big:?} {small:?}"
+        );
         assert_eq!(bbox("p"), None);
         assert_eq!(bbox("s"), None, "the outermost svg is not inside one");
     }
@@ -945,8 +1120,13 @@ mod sprite_tests {
 
     #[test]
     fn the_target_is_copied_in_under_a_local_id() {
-        let inlined = inline_external_uses(PAGE, |path| (path == "/icons.svg").then(|| Arc::from(SPRITE)));
-        assert!(inlined.contains(r##"<use href="#acde-sprite-0-github">"##), "{inlined}");
+        let inlined = inline_external_uses(PAGE, |path| {
+            (path == "/icons.svg").then(|| Arc::from(SPRITE))
+        });
+        assert!(
+            inlined.contains(r##"<use href="#acde-sprite-0-github">"##),
+            "{inlined}"
+        );
         assert!(inlined.contains(r#"<defs><symbol id="acde-sprite-0-github" viewBox="0 0 16 16"><path d="M0 0h16v16z"/></symbol></defs></svg>"#), "{inlined}");
         assert!(!inlined.contains("symbol id=\"x\""));
         assert!(usvg::Tree::from_str(&inlined, &usvg::Options::default()).is_ok());
@@ -976,7 +1156,10 @@ mod fit_tests {
         let (out, at) = SvgFit::strip(USE).unwrap();
         assert_eq!(&out[..at], "<svg");
         assert!(!out.contains("width=\"50%\""), "{out}");
-        assert!(out.contains(r#"<rect x="5" width="5" height="10"/>"#), "{out}");
+        assert!(
+            out.contains(r#"<rect x="5" width="5" height="10"/>"#),
+            "{out}"
+        );
     }
 
     #[test]
@@ -985,13 +1168,26 @@ mod fit_tests {
         let intrinsic = unfitted.intrinsic_size();
         let fitted = unfitted.for_inline(USE, None, &Default::default(), Some((22.0, 22.0)));
         assert!(fitted.fit.is_some());
-        assert_eq!((fitted.tree.size().width(), fitted.tree.size().height()), (22.0, 22.0));
-        assert_eq!(fitted.intrinsic_size(), intrinsic, "the box never becomes the intrinsic size");
-        assert!(fitted.intrinsic_width().is_none(), "50% is no intrinsic width");
+        assert_eq!(
+            (fitted.tree.size().width(), fitted.tree.size().height()),
+            (22.0, 22.0)
+        );
+        assert_eq!(
+            fitted.intrinsic_size(),
+            intrinsic,
+            "the box never becomes the intrinsic size"
+        );
+        assert!(
+            fitted.intrinsic_width().is_none(),
+            "50% is no intrinsic width"
+        );
         let again = fitted.fitted(Some((22.0, 22.0)));
         assert!(again.is_err(), "the same box: nothing to do");
         let grown = again.unwrap_err().fitted(Some((40.0, 30.0))).unwrap();
-        assert_eq!((grown.tree.size().width(), grown.tree.size().height()), (40.0, 30.0));
+        assert_eq!(
+            (grown.tree.size().width(), grown.tree.size().height()),
+            (40.0, 30.0)
+        );
         assert_eq!(grown.intrinsic_size(), intrinsic);
     }
 
@@ -1001,7 +1197,13 @@ mod fit_tests {
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><use href="#s"/><defs><symbol id="s"><rect width="5" height="5"/></symbol></defs></svg>"##,
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><use href="#s"/><defs><symbol id="s"><rect width="5" height="5"/></symbol></defs></svg>"##,
         ] {
-            assert!(parse(source).for_inline(source, None, &Default::default(), Some((22.0, 22.0))).fit.is_none(), "{source}");
+            assert!(
+                parse(source)
+                    .for_inline(source, None, &Default::default(), Some((22.0, 22.0)))
+                    .fit
+                    .is_none(),
+                "{source}"
+            );
         }
     }
 }

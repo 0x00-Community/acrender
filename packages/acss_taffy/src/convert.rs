@@ -142,7 +142,9 @@ impl CalcHandles {
         set.insert(ptr.ptr().addr());
         LIVE_COUNT.store(set.len(), std::sync::atomic::Ordering::Release);
         drop(set);
-        self.0.borrow_mut().insert((ptr.ptr().addr(), u32::MAX), copy);
+        self.0
+            .borrow_mut()
+            .insert((ptr.ptr().addr(), u32::MAX), copy);
         ptr
     }
 
@@ -242,7 +244,8 @@ pub fn dimension(val: &Size, used: Used<'_>) -> taffy::Dimension {
 /// acrender: a `calc-size()` whose calculation does not depend on the basis size (an endpoint of
 /// an `interpolate-size` animation, `calc-size(any, …)`, a percentage basis) is that length
 fn size_free(calc: &CalcSize) -> Option<ComputedLp> {
-    calc.size_free().map(|node| ComputedLp::from_node(node).within(Range::NonNegative))
+    calc.size_free()
+        .map(|node| ComputedLp::from_node(node).within(Range::NonNegative))
 }
 
 /// `min-width`/`min-height`: Taffy supports no sizing keywords here, so they are `auto`.
@@ -997,7 +1000,11 @@ pub fn grid_template_area_counts(input: &GridTemplateAreas) -> (u16, u16) {
 /// Eagerly convert an entire acss style into a [`taffy::Style`] in the style's own axes.
 /// [`to_taffy_style`] expressed in the axes of `frame`, the writing mode of the algorithm laying
 /// the box out (mirrors `stylo_taffy::convert::to_taffy_style_in`)
-pub fn to_taffy_style_in(style: &ComputedStyle, used: Used<'_>, frame: crate::Frame) -> taffy::Style<Ident> {
+pub fn to_taffy_style_in(
+    style: &ComputedStyle,
+    used: Used<'_>,
+    frame: crate::Frame,
+) -> taffy::Style<Ident> {
     let mut taffy_style = to_taffy_style(style, used);
     frame.transpose_style(&mut taffy_style);
     taffy_style

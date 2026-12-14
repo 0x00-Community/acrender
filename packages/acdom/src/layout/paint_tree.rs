@@ -17,11 +17,11 @@ use std::ops::Range;
 use thin_vec::ThinVec;
 
 use crate::layout::damage::ALL_DAMAGE;
+use crate::layout::damage::RestyleDamage;
+use crate::layout::display::DisplayInside;
 use crate::tree::NodeTree;
 use crate::{BaseDocument, Node};
 use acss::properties::keywords::Float;
-use crate::layout::damage::RestyleDamage;
-use crate::layout::display::DisplayInside;
 use taffy::{Point, Rect};
 
 /// Offset of the hoisted child `child_id` from the border box of its
@@ -156,7 +156,9 @@ impl HoistedPaintChild {
         let generation = tree.geometry_generation();
         if self.clips.borrow().0 != generation {
             let mut clips = ThinVec::new();
-            let mut current = tree.get(self.node_id).and_then(|node| node.containing_block());
+            let mut current = tree
+                .get(self.node_id)
+                .and_then(|node| node.containing_block());
             let mut reached = false;
             while let Some(id) = current {
                 if id == sc_root_id {
@@ -220,7 +222,9 @@ impl HoistedPaintChild {
     /// a scrolling fixed menu). It paints in that stacking context, but the root's overflow clip
     /// and scroll belong to the root's own containing-block chain, not the child's.
     pub fn escapes_overflow_of(&self, tree: &NodeTree, sc_root_id: NodeId) -> bool {
-        let start = tree.get(self.node_id).and_then(|node| node.containing_block());
+        let start = tree
+            .get(self.node_id)
+            .and_then(|node| node.containing_block());
         !chain_offset(tree, start, Some(sc_root_id)).1
     }
 
@@ -290,7 +294,10 @@ impl StackingContext {
             // submenu of a fixed menu) lies outside the child's overflow but is hit through it
             if node.transform().is_none()
                 && let Some(inner) = &node.stacking_context
-                && inner.children.iter().any(|c| c.escapes_overflow_of(tree, child.node_id))
+                && inner
+                    .children
+                    .iter()
+                    .any(|c| c.escapes_overflow_of(tree, child.node_id))
             {
                 let nested = inner.hoisted_content_bbox(tree, child.node_id, scale);
                 let scroll = node.scroll_offset();
@@ -475,7 +482,9 @@ impl BaseDocument {
                 let contained_z = match !is_sc_root && child.clips_overflow() {
                     true => entries[first_descendant..]
                         .iter()
-                        .filter(|entry| !entry.scrollbars && self.contains_box(child_id, entry.node_id))
+                        .filter(|entry| {
+                            !entry.scrollbars && self.contains_box(child_id, entry.node_id)
+                        })
                         .map(|entry| entry.z_index)
                         .max(),
                     false => None,

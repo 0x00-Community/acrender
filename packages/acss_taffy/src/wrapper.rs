@@ -408,7 +408,8 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn aspect_ratio(&self) -> Option<f32> {
-        self.layout_wm().logical_aspect_ratio(convert::aspect_ratio(self.style.groups.aspect_ratio()))
+        self.layout_wm()
+            .logical_aspect_ratio(convert::aspect_ratio(self.style.groups.aspect_ratio()))
     }
 
     #[inline]
@@ -435,7 +436,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         };
         match self.percent_basis() {
             Some(basis) => self.rect(physical.map(|value| {
-                taffy::LengthPercentage::length(value.resolve_or_zero(Some(basis), convert::resolve_calc_value))
+                taffy::LengthPercentage::length(
+                    value.resolve_or_zero(Some(basis), convert::resolve_calc_value),
+                )
             })),
             None => self.rect(physical),
         }
@@ -468,7 +471,8 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 impl<T: Deref<Target = ComputedStyle>> taffy::BlockContainerStyle for TaffyAcssStyle<'_, T> {
     #[inline]
     fn text_align(&self) -> taffy::TextAlign {
-        self.layout_wm().logical_text_align(convert::text_align(*self.style.groups.text_align()))
+        self.layout_wm()
+            .logical_text_align(convert::text_align(*self.style.groups.text_align()))
     }
 
     #[inline]
@@ -512,12 +516,18 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockItemStyle for TaffyAcssStyle<
 
     #[inline]
     fn align_self(&self) -> Option<taffy::AlignSelf> {
-        self.oof_self_alignment(*self.style.groups.align_self(), !self.align_axis_is_inline())
+        self.oof_self_alignment(
+            *self.style.groups.align_self(),
+            !self.align_axis_is_inline(),
+        )
     }
 
     #[inline]
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
-        self.oof_self_alignment(*self.style.groups.justify_self(), self.align_axis_is_inline())
+        self.oof_self_alignment(
+            *self.style.groups.justify_self(),
+            self.align_axis_is_inline(),
+        )
     }
 
     #[inline]
@@ -528,13 +538,15 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockItemStyle for TaffyAcssStyle<
     #[cfg(feature = "floats")]
     #[inline]
     fn float(&self) -> taffy::Float {
-        self.layout_wm().logical_float(convert::float(*self.style.groups.r#float()))
+        self.layout_wm()
+            .logical_float(convert::float(*self.style.groups.r#float()))
     }
 
     #[cfg(feature = "floats")]
     #[inline]
     fn clear(&self) -> taffy::Clear {
-        self.layout_wm().logical_clear(convert::clear(*self.style.groups.clear()))
+        self.layout_wm()
+            .logical_clear(convert::clear(*self.style.groups.clear()))
     }
 }
 
@@ -602,7 +614,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxItemStyle for TaffyAcssStyl
 
     #[inline]
     fn align_self(&self) -> Option<taffy::AlignSelf> {
-        self.self_alignment(*self.style.groups.align_self(), !self.align_axis_is_inline())
+        self.self_alignment(
+            *self.style.groups.align_self(),
+            !self.align_axis_is_inline(),
+        )
     }
 }
 
@@ -965,24 +980,36 @@ impl<T: Deref<Target = ComputedStyle>> taffy::GridItemStyle for TaffyAcssStyle<'
 
     #[inline]
     fn align_self(&self) -> Option<taffy::AlignSelf> {
-        self.self_alignment(*self.style.groups.align_self(), !self.align_axis_is_inline())
+        self.self_alignment(
+            *self.style.groups.align_self(),
+            !self.align_axis_is_inline(),
+        )
     }
 
     #[inline]
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
-        self.self_alignment(*self.style.groups.justify_self(), self.align_axis_is_inline())
+        self.self_alignment(
+            *self.style.groups.justify_self(),
+            self.align_axis_is_inline(),
+        )
     }
 }
 
 impl<T: Deref<Target = ComputedStyle>> taffy::OofItemStyle for TaffyAcssStyle<'_, T> {
     #[inline]
     fn align_self(&self) -> Option<taffy::AlignSelf> {
-        self.oof_self_alignment(*self.style.groups.align_self(), !self.align_axis_is_inline())
+        self.oof_self_alignment(
+            *self.style.groups.align_self(),
+            !self.align_axis_is_inline(),
+        )
     }
 
     #[inline]
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
-        self.oof_self_alignment(*self.style.groups.justify_self(), self.align_axis_is_inline())
+        self.oof_self_alignment(
+            *self.style.groups.justify_self(),
+            self.align_axis_is_inline(),
+        )
     }
 
     #[inline]

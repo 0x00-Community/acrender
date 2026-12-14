@@ -1,8 +1,8 @@
 use crate::traits::node_id::NodeId;
-use markup5ever::local_name;
-use parley::FontFamily;
 use acss::properties::keywords::ListStylePosition;
 use acss::values::list::ListStyleType;
+use markup5ever::local_name;
+use parley::FontFamily;
 
 use crate::{
     BaseDocument, acss_to_parley,
@@ -57,7 +57,10 @@ fn node_list_item_child(
     let node = &doc.nodes[child_id];
 
     // We only care about elements with display: list-item (li's have this automatically)
-    if !node.display_style().is_some_and(|display| display.is_list_item()) {
+    if !node
+        .display_style()
+        .is_some_and(|display| display.is_list_item())
+    {
         return None;
     }
 

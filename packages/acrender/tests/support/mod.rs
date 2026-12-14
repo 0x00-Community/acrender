@@ -10,10 +10,10 @@ use std::borrow::Cow;
 use std::cell::{Ref, RefCell};
 use std::path::Path;
 
+use acdom::traits::shell::{ColorScheme, Viewport};
 use acdom::{
     Attribute, BaseDocument, DocumentConfig, DocumentMutator, NodeId, QualName, local_name, ns,
 };
-use acdom::traits::shell::{ColorScheme, Viewport};
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
 

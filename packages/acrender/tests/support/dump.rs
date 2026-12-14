@@ -96,7 +96,10 @@ impl Dumper {
     }
 
     /// The lines for `commands`
-    pub fn commands<'a>(&mut self, commands: impl IntoIterator<Item = &'a RenderCommand>) -> Vec<String> {
+    pub fn commands<'a>(
+        &mut self,
+        commands: impl IntoIterator<Item = &'a RenderCommand>,
+    ) -> Vec<String> {
         commands.into_iter().map(|c| self.command(c)).collect()
     }
 }
@@ -215,9 +218,8 @@ pub fn known_cause(old: &str, new: &str, tolerance: f64) -> Option<&'static str>
         return None;
     }
     let close = |x: f64, y: f64| (x - y).abs() <= tolerance * x.abs().max(y.abs()).max(1.0);
-    let alpha8 = |x: f64, y: f64| {
-        (0.0..=1.0).contains(&x) && (x as f32 * 255.0).round() / 255.0 == y as f32
-    };
+    let alpha8 =
+        |x: f64, y: f64| (0.0..=1.0).contains(&x) && (x as f32 * 255.0).round() / 255.0 == y as f32;
     let mut cause = "noise";
     for (&x, &y) in no.iter().zip(&nn) {
         if close(x, y) {

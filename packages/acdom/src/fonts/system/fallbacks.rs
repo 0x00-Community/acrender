@@ -277,7 +277,9 @@ mod cascade {
     /// (never called while the template is locked: documents only clone it)
     fn read_list(locale: Option<&str>) -> List {
         let names = cascade_names(locale);
-        let mut template = crate::fonts::system::TEMPLATE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut template = crate::fonts::system::TEMPLATE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let collection = &mut template.collection;
         let mut list: Vec<(FamilyId, Box<str>)> = Vec::new();
         for name in names {
@@ -429,7 +431,10 @@ mod tests {
         assert!(!FallbackKey::new(latin, zh.as_ref()).is_tracked());
         assert_eq!(collection.fallback_families(key).count(), 0);
         let family = collection
-            .register_fonts(Blob::new(Arc::new(crate::fonts::system::BULLET_FONT) as _), None)
+            .register_fonts(
+                Blob::new(Arc::new(crate::fonts::system::BULLET_FONT) as _),
+                None,
+            )
             .first()
             .map(|(id, _)| *id)
             .unwrap();

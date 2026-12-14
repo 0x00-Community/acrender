@@ -1,7 +1,6 @@
 use crate::traits::node_id::NodeId;
 use std::cmp::Ordering;
 
-
 use crate::{BaseDocument, Node};
 
 macro_rules! iter_children {

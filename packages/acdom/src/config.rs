@@ -1,9 +1,9 @@
-use crate::{HtmlParserProvider, UserAgentStyles};
 use crate::traits::{
     navigation::NavigationProvider,
     net::{AbortSignal, NetProvider},
     shell::{ShellProvider, Viewport},
 };
+use crate::{HtmlParserProvider, UserAgentStyles};
 use parley::FontContext;
 use std::sync::Arc;
 

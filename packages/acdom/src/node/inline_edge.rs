@@ -37,7 +37,8 @@ impl InlineEdge {
         use acss::values::calc::ComputedLp;
         use acss::values::length::ComputedMargin;
         let g = &style.groups;
-        let zero = |lp: &ComputedLp| matches!(lp, ComputedLp::Px(v) | ComputedLp::Percent(v) if *v == 0.0);
+        let zero =
+            |lp: &ComputedLp| matches!(lp, ComputedLp::Px(v) | ComputedLp::Percent(v) if *v == 0.0);
         let margin = |m: &ComputedMargin| matches!(m, ComputedMargin::Lp(l) if !zero(l));
         let border = [
             (g.border_top_width().0, *g.border_top_style()),

@@ -2,9 +2,9 @@
 
 use crate::traits::node_id::NodeId;
 
+use crate::layout::damage::RestyleDamage;
 use debug_timer::debug_timer;
 use kurbo::{Affine, Rect};
-use crate::layout::damage::RestyleDamage;
 
 use taffy::AvailableSpace;
 
