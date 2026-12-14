@@ -25,6 +25,7 @@ dependencies = [
  "color",
  "cssparser",
  "debug_timer",
+ "flate2",
  "html-escape",
  "html5ever",
  "http",
