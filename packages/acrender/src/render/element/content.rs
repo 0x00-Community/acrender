@@ -235,6 +235,7 @@ impl ElementCx<'_, '_> {
                 self.scale,
                 self.node.id,
                 self.ellipsis(text_layout),
+                Some(&text_layout.text),
                 &mut draw_text_context,
             );
         }
@@ -298,8 +299,8 @@ impl ElementCx<'_, '_> {
                 .placeholder
                 .as_ref()
                 .filter(|_| input_data.editor.raw_text().is_empty())
-                .and_then(|p| p.try_layout());
-            if let Some(layout) = placeholder {
+                .and_then(|p| Some((p.try_layout()?, p.raw_text())));
+            if let Some((layout, placeholder_text)) = placeholder {
                 let style = self.context.dom.placeholder_style(self.node.id);
                 let color = values::current_color(style.as_deref().unwrap_or(&self.style));
                 let opacity = style.as_ref().map_or(1.0, |s| s.groups.opacity().0);
@@ -312,6 +313,7 @@ impl ElementCx<'_, '_> {
                     self.scale,
                     self.node.id,
                     None,
+                    Some(placeholder_text),
                     &mut draw_text_context,
                 );
                 return;
@@ -324,6 +326,7 @@ impl ElementCx<'_, '_> {
                 self.scale,
                 self.node.id,
                 None,
+                Some(input_data.editor.raw_text()),
                 &mut draw_text_context,
             );
         }
@@ -368,6 +371,10 @@ impl ElementCx<'_, '_> {
                 y: pos.y + y_offset as f64,
             };
 
+            let marker_text = match marker {
+                Marker::Char(char) => char.to_string(),
+                Marker::String(text) => text.clone(),
+            };
             let transform =
                 self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
 
@@ -380,6 +387,7 @@ impl ElementCx<'_, '_> {
                 self.scale,
                 self.node.id,
                 None,
+                Some(&marker_text),
                 &mut draw_text_context,
             );
         }

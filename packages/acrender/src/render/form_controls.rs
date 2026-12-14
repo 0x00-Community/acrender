@@ -348,6 +348,7 @@ impl ElementCx<'_, '_> {
                     self.scale,
                     self.node.id,
                     None,
+                    None,
                     &mut text,
                 );
             }
@@ -372,6 +373,7 @@ impl ElementCx<'_, '_> {
                 self.transform * Affine::translate((content.x0, y)),
                 self.scale,
                 self.node.id,
+                None,
                 None,
                 &mut text,
             );
@@ -471,6 +473,7 @@ pub(crate) fn draw_picker(
             Affine::translate((x, y)),
             scale,
             node.id,
+            None,
             None,
             &mut text,
         );

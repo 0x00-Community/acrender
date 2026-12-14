@@ -388,6 +388,7 @@ impl TextClip<'_> {
             scale,
             self.inline_root,
             None,
+            None,
             &mut context,
         );
     }
@@ -414,6 +415,7 @@ pub(crate) fn draw_text_mask<'a>(
         transform,
         scale,
         inline_root_id,
+        None,
         None,
         &mut context,
     );
@@ -522,6 +524,50 @@ fn kept_end(run: &parley::GlyphRun<'_, TextBrush>, limit: f32) -> f32 {
         .map_or(run.offset(), |g| g.x + g.advance)
 }
 
+/// acrender: the text `glyph_run`'s first `count` glyphs (in visual order) show, taken from `source`, the text its
+/// layout was built from: each glyph gets its shaped cluster's range, so a ligature's glyph covers all the characters
+/// it joins and the glyphs of one cluster share them. `None` when the run's glyphs and clusters do not line up.
+fn glyph_text(
+    glyph_run: &parley::GlyphRun<'_, TextBrush>,
+    source: &str,
+    count: usize,
+) -> Option<std::sync::Arc<acde_scene::GlyphText>> {
+    let run = glyph_run.run();
+    let span = run.text_range();
+    let text: std::sync::Arc<str> = source.get(span.clone())?.into();
+    let logical: Vec<(std::ops::Range<usize>, usize)> = run
+        .clusters()
+        .map(|cluster| (cluster.text_range(), cluster.glyphs().count()))
+        .collect();
+    let mut atoms: Vec<std::ops::Range<usize>> = Vec::with_capacity(logical.len());
+    let mut atom_of = Vec::with_capacity(logical.len());
+    for (range, glyphs) in &logical {
+        match atoms.last_mut() {
+            Some(atom) if *glyphs == 0 => {
+                *atom = atom.start.min(range.start)..atom.end.max(range.end);
+            }
+            _ => atoms.push(range.clone()),
+        }
+        atom_of.push(atoms.len() - 1);
+    }
+    let mut clusters = Vec::with_capacity(count);
+    for visual in 0..logical.len() {
+        let index = match run.is_rtl() {
+            true => logical.len() - 1 - visual,
+            false => visual,
+        };
+        let atom = &atoms[atom_of[index]];
+        let relative = (atom.start.checked_sub(span.start)? as u32)
+            ..(atom.end.checked_sub(span.start)? as u32);
+        clusters.extend(std::iter::repeat_n(relative, logical[index].1));
+    }
+    if clusters.len() != glyph_run.glyphs().count() {
+        return None;
+    }
+    clusters.truncate(count);
+    acde_scene::GlyphText::new(text, clusters, count).map(std::sync::Arc::new)
+}
+
 /// acrender: draws the "…" marker run starting at `x` on the line with baseline `baseline`.
 fn draw_ellipsis_marker(
     scene: &mut impl PaintScene,
@@ -566,6 +612,7 @@ pub(crate) fn stroke_text<'a>(
     scale: f64,
     inline_root_id: NodeId,
     ellipsis: Option<Ellipsis<'a>>,
+    source: Option<&str>,
     context: &mut DrawTextContext,
 ) {
     let DrawTextContext {
@@ -577,6 +624,9 @@ pub(crate) fn stroke_text<'a>(
         mask,
     } = context;
     let mask = mask.take();
+    // acrender: a printed document's glyph runs carry their text, so its PDF gives copy and search the source text
+    // (ligatures included) as Chrome's does
+    let source = source.filter(|_| mask.is_none() && doc.printing().is_some());
     let color = match mask {
         Some(_) => Some(Color::BLACK),
         None => color.take(),
@@ -779,7 +829,24 @@ pub(crate) fn stroke_text<'a>(
                         );
                     }
                 }
-                paint_glyphs(scene, text_color, transform);
+                let shown = glyphs().count();
+                match source.and_then(|source| glyph_text(&glyph_run, source, shown)) {
+                    Some(text) => scene.draw_glyph_run(acde_scene::GlyphRunCommand {
+                        font_data: font.clone(),
+                        font_size,
+                        hint: !FONT_EMBOLDEN_ENABLED,
+                        normalized_coords: normalized_coords.to_vec(),
+                        embolden,
+                        style: Fill::NonZero.into(),
+                        brush: acde_scene::Paint::from(text_color),
+                        brush_alpha: 1.0,
+                        transform,
+                        glyph_transform: glyph_xform,
+                        glyphs: glyphs().collect(),
+                        text: Some(text),
+                    }),
+                    None => paint_glyphs(scene, text_color, transform),
+                }
                 // "…" in the box's own font and colour
                 if let (Some((_, x)), Some((_, marker))) = (cut_here, &ellipsis) {
                     let root_color = stack.first().map_or(text_color, |e| e.text_color);
