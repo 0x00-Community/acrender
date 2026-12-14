@@ -223,6 +223,31 @@ impl BaseDocument {
     }
 }
 
+/// acrender: whether an element's `name` attribute makes it a window named property (HTML:
+/// `embed`, `form`, `img` and `object` in the HTML namespace)
+pub(crate) fn names_window(node: &crate::node::Node) -> bool {
+    node.element_data().is_some_and(|e| {
+        e.name.ns == markup5ever::ns!(html)
+            && matches!(
+                e.name.local,
+                markup5ever::local_name!("embed")
+                    | markup5ever::local_name!("form")
+                    | markup5ever::local_name!("img")
+                    | markup5ever::local_name!("object")
+            )
+    })
+}
+
+/// acrender: the name an element is a window named property by, if any
+pub(crate) fn window_name(node: &crate::node::Node) -> Option<String> {
+    if !names_window(node) {
+        return None;
+    }
+    node.attr(markup5ever::local_name!("name"))
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{BaseDocument, DocumentConfig, NodeId};
@@ -308,29 +333,4 @@ mod tests {
             "not in the document"
         );
     }
-}
-
-/// acrender: whether an element's `name` attribute makes it a window named property (HTML:
-/// `embed`, `form`, `img` and `object` in the HTML namespace)
-pub(crate) fn names_window(node: &crate::node::Node) -> bool {
-    node.element_data().is_some_and(|e| {
-        e.name.ns == markup5ever::ns!(html)
-            && matches!(
-                e.name.local,
-                markup5ever::local_name!("embed")
-                    | markup5ever::local_name!("form")
-                    | markup5ever::local_name!("img")
-                    | markup5ever::local_name!("object")
-            )
-    })
-}
-
-/// acrender: the name an element is a window named property by, if any
-pub(crate) fn window_name(node: &crate::node::Node) -> Option<String> {
-    if !names_window(node) {
-        return None;
-    }
-    node.attr(markup5ever::local_name!("name"))
-        .filter(|n| !n.is_empty())
-        .map(str::to_owned)
 }

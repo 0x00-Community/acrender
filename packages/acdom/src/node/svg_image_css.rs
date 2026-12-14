@@ -675,10 +675,10 @@ enum Piece {
 
 /// acrender: `(prefers-color-scheme: light | dark)` inside the parentheses: whether it matches; `None` for any other feature
 fn scheme_feature(parser: &mut Parser, dark: bool) -> Option<bool> {
-    let name = match parser.next() {
-        Ok(Token::Ident(name)) if name.eq_ignore_ascii_case("prefers-color-scheme") => true,
-        _ => false,
-    };
+    let name = matches!(
+        parser.next(),
+        Ok(Token::Ident(name)) if name.eq_ignore_ascii_case("prefers-color-scheme")
+    );
     if !name || !matches!(parser.next(), Ok(Token::Colon)) {
         return None;
     }

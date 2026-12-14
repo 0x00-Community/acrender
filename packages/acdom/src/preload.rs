@@ -44,11 +44,8 @@ const JAVASCRIPT: [&str; 16] = [
 ];
 
 fn font_type(subtype: &str) -> bool {
-    match subtype {
-        "ttf" | "otf" | "sfnt" => true,
-        "woff" | "woff2" => cfg!(feature = "woff"),
-        _ => false,
-    }
+    matches!(subtype, "ttf" | "otf" | "sfnt")
+        || (matches!(subtype, "woff" | "woff2") && cfg!(feature = "woff"))
 }
 
 /// Whether a link's `type` names a type the resource of `destination` may have here: a type that

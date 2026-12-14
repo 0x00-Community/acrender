@@ -1203,9 +1203,12 @@ mod svgz_limit_tests {
     #[test]
     fn a_nested_svgz_image_that_inflates_past_the_limit_is_left_out() {
         let bomb = gzip(&svg_of(40 * MIB, "#ff0000"));
-        let outer =
-            crate::util::parse_svg_image(&nesting(&[bomb.clone()]), None, &Default::default())
-                .unwrap();
+        let outer = crate::util::parse_svg_image(
+            &nesting(std::slice::from_ref(&bomb)),
+            None,
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(images_in(outer.tree.root()), 0);
         let twice = gzip(&bomb);
         let outer =

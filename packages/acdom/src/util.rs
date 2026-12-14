@@ -53,9 +53,11 @@ const SVG_CACHE_LIMIT: usize = 512;
 /// had parsed the same SVG. An ImageHandler made without the document's cache parses into one of its own.
 #[cfg(feature = "svg")]
 #[derive(Clone, Default)]
-pub(crate) struct SvgCache(
-    Arc<std::sync::Mutex<std::collections::HashMap<Vec<u8>, (crate::node::SvgImageData, usize)>>>,
-);
+pub(crate) struct SvgCache(Arc<std::sync::Mutex<SvgEntries>>);
+
+/// SVG source (+ font database identity) -> parsed SVG and its estimated bytes
+#[cfg(feature = "svg")]
+type SvgEntries = std::collections::HashMap<Vec<u8>, (crate::node::SvgImageData, usize)>;
 
 #[cfg(feature = "svg")]
 impl SvgCache {

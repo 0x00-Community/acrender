@@ -1316,6 +1316,7 @@ impl BaseDocument {
 
     /// acrender: one line of text for a 2D canvas (`fillText` / `measureText`), with the document's fonts.
     /// `family` is a CSS family list; sizes, `letter_spacing` and `word_spacing` in canvas pixels
+    #[allow(clippy::too_many_arguments)] // public API that libacde's canvas calls
     pub fn layout_canvas_text(
         &mut self,
         text: &str,
@@ -1528,7 +1529,7 @@ impl BaseDocument {
                 self.acss.engine.get_mut().remove_sheet(sheet.id);
             }
         }
-        self.drop_adopted_of_dead_hosts(&alive);
+        self.drop_adopted_of_dead_hosts(alive);
         self.sheet_loads.retain(|id, _| alive(id));
         self.sheet_sources.retain(|id, _| alive(id));
         self.settled_sheets.retain(|id| alive(id));

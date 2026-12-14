@@ -318,12 +318,12 @@ impl BaseDocument {
                 continue;
             };
             for &child in &n.children {
-                let wanted = match (kind, self.acss_table_part(child)) {
-                    (TablePart::Table, Some(TablePart::RowGroup | TablePart::Row)) => true,
-                    (TablePart::RowGroup, Some(TablePart::Row)) => true,
-                    (TablePart::Row, Some(TablePart::Cell)) => true,
-                    _ => false,
-                };
+                let wanted = matches!(
+                    (kind, self.acss_table_part(child)),
+                    (TablePart::Table, Some(TablePart::RowGroup | TablePart::Row))
+                        | (TablePart::RowGroup, Some(TablePart::Row))
+                        | (TablePart::Row, Some(TablePart::Cell))
+                );
                 if wanted {
                     parts.push(child);
                 }

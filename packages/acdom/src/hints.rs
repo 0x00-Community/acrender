@@ -149,7 +149,7 @@ fn parse_legacy_color(input: &str) -> Option<String> {
         .chars()
         .map(|c| if c.is_ascii_hexdigit() { c } else { '0' })
         .collect();
-    while hex.is_empty() || hex.len() % 3 != 0 {
+    while hex.is_empty() || !hex.len().is_multiple_of(3) {
         hex.push('0');
     }
     let mut length = hex.len() / 3;

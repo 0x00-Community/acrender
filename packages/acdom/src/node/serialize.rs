@@ -333,9 +333,9 @@ impl Node {
         let has_attr = |name: &str| e.attrs().iter().any(|a| &*a.name.local == name);
         let mut css = Vec::new();
         for (name, value, same) in props {
-            let inherited = parent.as_ref().is_some_and(|p| same(p, &style));
+            let inherited = parent.as_ref().is_some_and(|p| same(p, style));
             if !inherited || (root && !has_attr(name)) {
-                css.push((name, resolve(&value(&style))));
+                css.push((name, resolve(&value(style))));
             }
         }
         Some(SvgElement {

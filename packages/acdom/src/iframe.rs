@@ -67,7 +67,7 @@ impl BaseDocument {
             shell_provider: Some(self.shell_provider.clone()),
             html_parser_provider: Some(self.html_parser_provider.clone()),
             font_ctx: Some(self.font_ctx.lock().unwrap().clone()),
-            media_type: Some(self.media_type.clone()),
+            media_type: Some(self.media_type),
             incremental: Some(self.incremental_layout),
             abort_signal: Some(abort_signal),
             subdocument_depth: self.subdocument_depth + 1,

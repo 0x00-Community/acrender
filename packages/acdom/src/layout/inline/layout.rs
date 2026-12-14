@@ -707,7 +707,7 @@ impl LayoutPassState<'_> {
         let ordinary_boxes = inline_layout.layout.lines().flat_map(|line| {
             line.items().filter_map(move |item| match item {
                 parley::layout::PositionedLayoutItem::InlineBox(ibox) => {
-                    Some((Some(line.clone()), ibox.id, ibox.x, ibox.y))
+                    Some((Some(line), ibox.id, ibox.x, ibox.y))
                 }
                 _ => None,
             })
@@ -911,7 +911,7 @@ impl LayoutPassState<'_> {
             lines.filter(|line| line.items().next().is_some())
         };
         let first_baseline = content_lines().next().map(line_baseline);
-        let last_baseline = content_lines().last().map(line_baseline);
+        let last_baseline = content_lines().next_back().map(line_baseline);
 
         if inputs.run_mode == RunMode::PerformLayout {
             inline_layout.span_cb_flags = span_cb_flags;

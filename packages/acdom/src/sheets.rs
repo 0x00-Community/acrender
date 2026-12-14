@@ -288,6 +288,7 @@ impl BaseDocument {
 
     /// An `@import` of `node_id`'s sheet `sheet` was fetched (`text`, from `final_url`; readable by
     /// the page when `origin_clean`) or failed (`None`)
+    #[allow(clippy::too_many_arguments)] // one call site, the fetch callback, passes each field
     pub(crate) fn import_loaded(
         &mut self,
         node_id: NodeId,
