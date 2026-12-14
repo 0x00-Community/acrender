@@ -114,6 +114,14 @@ fi
 cargo publish --workspace --locked ${exclude[@]+"${exclude[@]}"}
 
 packages="$(jq -r .target_directory "$metadata")/package"
+packaged() { # crate version: the .crate cargo packaged and uploaded; `cargo publish -p` leaves it in package/,
+  # `cargo publish --workspace` (cargo 1.90 and later) in package/tmp-crate/
+  local file
+  for file in "$packages/$1-$2.crate" "$packages/tmp-crate/$1-$2.crate"; do
+    [[ -s $file ]] && { echo "$file"; return; }
+  done
+  fail "no packaged $1-$2.crate under $packages"
+}
 for i in "${!pending[@]}"; do
   name=${pending[$i]} own=${at[$i]}
   for _ in {1..20}; do
@@ -122,7 +130,8 @@ for i in "${!pending[@]}"; do
     sleep 15
   done
   [[ -n $registered && $registered != yanked ]] || fail "crates.io does not list $name $own"
-  [[ $(sha256sum "$packages/$name-$own.crate" | cut -d' ' -f1) == "$registered" ]] ||
+  file=$(packaged "$name" "$own")
+  [[ $(sha256sum "$file" | cut -d' ' -f1) == "$registered" ]] ||
     fail "crates.io has $name $own as $registered, not the crate packaged here"
   echo "verified crates.io $name $own ($registered)"
 done
