@@ -34,7 +34,7 @@ env:
   STAGED: ''
   UNPATCHED_CHECK: ''
   INDEPENDENT_MEMBERS: 'acss_taffy'
-  APT_PACKAGES: ''
+  APT_PACKAGES: 'pkg-config libfontconfig-dev'
   BUN_DIR: ''
   BUN_VERSION: ''
   # the same everywhere

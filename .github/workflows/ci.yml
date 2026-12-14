@@ -32,7 +32,7 @@ env:
   ARM_RUNNER: '"macos-15"'
   ARM_RUNNER_NAME: ''
   # Linux build libraries for a GitHub-hosted runner (.248 has them)
-  APT_PACKAGES: ''
+  APT_PACKAGES: 'pkg-config libfontconfig-dev'
   CLIPPY_ARGS: --workspace --all-targets --all-features
   NEXTEST_ARGS: --workspace
   EXTRA_TESTS: ''
