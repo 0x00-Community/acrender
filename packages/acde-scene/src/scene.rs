@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, Rect, Shape, Stroke, Vec2};
@@ -13,6 +14,32 @@ pub struct Glyph {
     pub id: u32,
     pub x: f32,
     pub y: f32,
+}
+
+/// The text a glyph run shows: `text` and, per glyph, the byte range of `text` its cluster covers. Several glyphs
+/// may share a range (a cluster drawn with more than one glyph) and one range may cover several characters (a ligature),
+/// so a PDF can give each glyph its source text as Chrome's do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlyphText {
+    pub text: Arc<str>,
+    pub clusters: Vec<Range<u32>>,
+}
+
+impl GlyphText {
+    /// `text` with `clusters`, when there is one range per glyph of `glyphs` and each lies within `text` on character
+    /// boundaries
+    pub fn new(text: Arc<str>, clusters: Vec<Range<u32>>, glyphs: usize) -> Option<Self> {
+        let fits = |r: &Range<u32>| {
+            r.start <= r.end && text.is_char_boundary(r.start as usize) && text.is_char_boundary(r.end as usize) && (r.end as usize) <= text.len()
+        };
+        (clusters.len() == glyphs && clusters.iter().all(fits)).then_some(Self { text, clusters })
+    }
+
+    /// The text of the glyph at `index`
+    pub fn of(&self, index: usize) -> Option<&str> {
+        let range = self.clusters.get(index)?;
+        self.text.get(range.start as usize..range.end as usize)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +163,26 @@ pub trait PaintScene {
         glyphs: impl Iterator<Item = Glyph> + Clone,
     );
 
+    /// A glyph run with the text it shows, if known (see [`GlyphText`]): a scene that keeps it (a [`Scene`], and through
+    /// it a PDF) does, the others draw the glyphs alone
+    fn draw_glyph_run(&mut self, run: GlyphRunCommand) {
+        let GlyphRunCommand { font_data, font_size, hint, normalized_coords, embolden, style, brush, brush_alpha, transform, glyph_transform, glyphs, text: _ } =
+            run;
+        self.draw_glyphs(
+            &font_data,
+            font_size,
+            hint,
+            &normalized_coords,
+            embolden,
+            &style,
+            &brush,
+            brush_alpha,
+            transform,
+            glyph_transform,
+            glyphs.into_iter(),
+        );
+    }
+
     fn draw_box_shadow(&mut self, transform: Affine, rect: Rect, color: Color, radius: f64, std_dev: f64);
 
     fn append_scene(&mut self, scene: Scene, transform: Affine) {
@@ -211,6 +258,8 @@ pub struct GlyphRunCommand {
     pub transform: Affine,
     pub glyph_transform: Option<Affine>,
     pub glyphs: Vec<Glyph>,
+    /// What the glyphs show, when the painter knew it (a printed document's text)
+    pub text: Option<Arc<GlyphText>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -246,19 +295,10 @@ impl RenderCommand {
             Self::PopLayer => to.pop_layer(),
             Self::Stroke(c) => to.stroke(&c.style, by * c.transform, &c.brush, c.brush_transform, &c.shape),
             Self::Fill(c) => to.fill(c.fill, by * c.transform, &c.brush, c.brush_transform, &c.shape),
-            Self::GlyphRun(c) => to.draw_glyphs(
-                &c.font_data,
-                c.font_size,
-                c.hint,
-                &c.normalized_coords,
-                c.embolden,
-                &c.style,
-                &c.brush,
-                c.brush_alpha,
-                by * c.transform,
-                c.glyph_transform,
-                c.glyphs.into_iter(),
-            ),
+            Self::GlyphRun(mut c) => {
+                c.transform = by * c.transform;
+                to.draw_glyph_run(c)
+            }
             Self::BoxShadow(c) => to.draw_box_shadow(by * c.transform, c.rect, c.brush, c.radius, c.std_dev),
         }
     }
@@ -371,7 +411,12 @@ impl PaintScene for Scene {
             transform,
             glyph_transform,
             glyphs: glyphs.collect(),
+            text: None,
         }));
+    }
+
+    fn draw_glyph_run(&mut self, run: GlyphRunCommand) {
+        self.commands.push(RenderCommand::GlyphRun(run));
     }
 
     fn draw_box_shadow(&mut self, transform: Affine, rect: Rect, color: Color, radius: f64, std_dev: f64) {
@@ -380,5 +425,94 @@ impl PaintScene for Scene {
 
     fn append_scene(&mut self, scene: Scene, transform: Affine) {
         self.commands.extend(scene.commands.into_iter().map(|c| c.transformed(transform)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(text: Option<Arc<GlyphText>>) -> GlyphRunCommand {
+        GlyphRunCommand {
+            font_data: FontData::new(peniko::Blob::new(Arc::new(Vec::<u8>::new())), 0),
+            font_size: 10.0,
+            hint: false,
+            normalized_coords: Vec::new(),
+            embolden: Vec2::ZERO,
+            style: Fill::NonZero.into(),
+            brush: Paint::Solid(Color::BLACK),
+            brush_alpha: 1.0,
+            transform: Affine::IDENTITY,
+            glyph_transform: None,
+            glyphs: vec![Glyph { id: 1, x: 0.0, y: 0.0 }, Glyph { id: 2, x: 5.0, y: 0.0 }],
+            text,
+        }
+    }
+
+    fn text() -> Arc<GlyphText> {
+        Arc::new(GlyphText::new("ffi!".into(), vec![0..3, 3..4], 2).unwrap())
+    }
+
+    #[test]
+    fn a_ligature_glyph_shows_all_its_letters() {
+        let text = text();
+        assert_eq!((text.of(0), text.of(1), text.of(2)), (Some("ffi"), Some("!"), None));
+    }
+
+    #[test]
+    fn glyph_text_must_fit_the_glyphs_and_the_text() {
+        assert!(GlyphText::new("ab".into(), vec![Range { start: 0, end: 1 }], 2).is_none(), "one range per glyph");
+        assert!(GlyphText::new("ab".into(), vec![0..1, 1..3], 2).is_none(), "within the text");
+        assert!(GlyphText::new("é".into(), vec![Range { start: 0, end: 1 }], 1).is_none(), "on character boundaries");
+        assert!(GlyphText::new("ab".into(), vec![Range { start: 1, end: 0 }, 1..2], 2).is_none(), "not reversed");
+    }
+
+    #[test]
+    fn scenes_keep_the_text_through_append_and_replay() {
+        let mut scene = Scene::new();
+        scene.draw_glyph_run(run(Some(text())));
+        let mut appended = Scene::new();
+        appended.append_scene(scene.clone(), Affine::translate((3.0, 0.0)));
+        let mut replayed = Scene::new();
+        for command in scene.commands {
+            command.replay(&mut replayed, Affine::scale(2.0));
+        }
+        for (scene, transform) in [(appended, Affine::translate((3.0, 0.0))), (replayed, Affine::scale(2.0))] {
+            let [RenderCommand::GlyphRun(run)] = &scene.commands[..] else { panic!("{:?}", scene.commands) };
+            assert_eq!((run.text.as_deref(), run.transform), (Some(&*text()), transform));
+        }
+    }
+
+    #[test]
+    fn a_scene_that_keeps_no_text_still_draws_the_glyphs() {
+        struct Glyphs(Vec<u32>);
+        impl PaintScene for Glyphs {
+            fn reset(&mut self) {}
+            fn push_layer(&mut self, _: Fill, _: impl Into<BlendMode>, _: f32, _: Affine, _: &impl Shape, _: Option<Arc<Filter>>, _: Option<Arc<Filter>>) {}
+            fn push_clip_layer(&mut self, _: Fill, _: Affine, _: &impl Shape) {}
+            fn pop_layer(&mut self) {}
+            fn stroke<'a>(&mut self, _: &Stroke, _: Affine, _: impl Into<PaintRef<'a>>, _: Option<Affine>, _: &impl Shape) {}
+            fn fill<'a>(&mut self, _: Fill, _: Affine, _: impl Into<PaintRef<'a>>, _: Option<Affine>, _: &impl Shape) {}
+            fn draw_glyphs<'a, 's: 'a>(
+                &'s mut self,
+                _: &'a FontData,
+                _: f32,
+                _: bool,
+                _: &'a [NormalizedCoord],
+                _: Vec2,
+                _: impl Into<StyleRef<'a>>,
+                _: impl Into<PaintRef<'a>>,
+                _: f32,
+                _: Affine,
+                _: Option<Affine>,
+                glyphs: impl Iterator<Item = Glyph> + Clone,
+            ) {
+                self.0.extend(glyphs.map(|g| g.id));
+            }
+            fn draw_box_shadow(&mut self, _: Affine, _: Rect, _: Color, _: f64, _: f64) {}
+        }
+        let mut glyphs = Glyphs(Vec::new());
+        glyphs.draw_glyph_run(run(Some(text())));
+        assert_eq!(glyphs.0, [1, 2]);
     }
 }
