@@ -855,10 +855,11 @@ impl ElementCx<'_, '_> {
         let object_size = match self.context.dom.video_size(self.node.id) {
             Some((width, height)) if video => taffy::Size { width, height },
             _ if video => return,
-            // acrender: an <iframe>'s picture is its document, in CSS pixels, as big as the content box
+            // acrender: an <iframe>'s picture is its document, in CSS pixels, as big as the content box;
+            // the frame's boxes are in device pixels, so at scale 2 the picture is half the box's numbers
             _ if iframe => taffy::Size {
-                width: self.frame.content_box.width() as f32,
-                height: self.frame.content_box.height() as f32,
+                width: (self.frame.content_box.width() / self.scale) as f32,
+                height: (self.frame.content_box.height() / self.scale) as f32,
             },
             _ => taffy::Size {
                 width: attr(local_name!("width"), 300.0),
@@ -872,12 +873,18 @@ impl ElementCx<'_, '_> {
             width: self.frame.content_box.width() as f32,
             height: self.frame.content_box.height() as f32,
         };
-        let paint_size = compute_object_fit(
-            container_size,
-            Some(object_size),
-            *self.style.groups.object_fit(),
-        );
-        let (x_offset, y_offset) = self.object_position(container_size, paint_size);
+        // acrender: object-fit and object-position do not move an <iframe>'s document: Chrome draws it
+        // over the whole content box whatever they say
+        let (paint_size, (x_offset, y_offset)) = if iframe {
+            (container_size, (0.0, 0.0))
+        } else {
+            let paint_size = compute_object_fit(
+                container_size,
+                Some(object_size),
+                *self.style.groups.object_fit(),
+            );
+            (paint_size, self.object_position(container_size, paint_size))
+        };
         let x = self.frame.content_box.origin().x + x_offset as f64;
         let y = self.frame.content_box.origin().y + y_offset as f64;
         let transform = self
