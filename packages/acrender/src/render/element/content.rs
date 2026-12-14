@@ -823,16 +823,21 @@ impl ElementCx<'_, '_> {
 
     /// acrender: a 2D canvas: its picture (in bitmap pixels, `width` x `height` attributes) fitted into the
     /// content box like an image, in a layer of its own (clearRect / destination-* only touch the canvas);
-    /// a <video>'s and an <iframe>'s picture the same way
+    /// a <video>'s, an <iframe>'s and an <embed>'s picture the same way
     pub(in crate::render) fn draw_canvas_picture(&self, scene: &mut impl PaintScene) {
         let video = self
             .node
             .data
             .is_element_with_tag_name(&local_name!("video"));
+        // acrender: an <embed> that shows a document (the PDF viewer) has a picture as an <iframe> does
         let iframe = self
             .node
             .data
-            .is_element_with_tag_name(&local_name!("iframe"));
+            .is_element_with_tag_name(&local_name!("iframe"))
+            || self
+                .node
+                .data
+                .is_element_with_tag_name(&local_name!("embed"));
         if !video
             && !iframe
             && !self
