@@ -357,6 +357,32 @@ impl LayoutPassState<'_> {
                         resolve_calc_value,
                         |_known_size, _available_space| taffy::Size { width, height },
                     );
+                    if let Some(select) = node
+                        .element_data()
+                        .and_then(|e| e.select_data())
+                        .filter(|s| !s.list_box)
+                    {
+                        let edges = style
+                            .padding()
+                            .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+                            + style
+                                .border()
+                                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+                        let label = select
+                            .shown
+                            .or_else(|| select.options().next().map(|(i, _)| i));
+                        let scale = self.doc.viewport.scale();
+                        output.baselines.first =
+                            label.and_then(|i| select.items.get(i)).and_then(|item| {
+                                centred_baseline(
+                                    &item.layout,
+                                    scale,
+                                    output.size.height,
+                                    edges,
+                                    false,
+                                )
+                            });
+                    }
                     if let Some(rows) = rows {
                         let padding = style
                             .padding()
@@ -400,21 +426,48 @@ impl LayoutPassState<'_> {
                                 },
                             );
                         }
-                        None | Some("text" | "password" | "email" | "tel" | "url" | "search") => {
+                        t if construct::is_text_field_type(t) => {
+                            let count = element_data
+                                .attr(local_name!("size"))
+                                .and_then(select::parse_non_negative_integer)
+                                .filter(|&n| n > 0)
+                                .unwrap_or(20);
                             let node = &self.doc.nodes[dom_node_id(node_id)];
-                            return compute_leaf_layout(
+                            let input = node.element_data().and_then(|e| e.text_input_data());
+                            let char_width = input
+                                .map(|i| i.char_width)
+                                .filter(|w| *w > 0.0)
+                                .unwrap_or(font_size.unwrap_or(16.0) * 0.5);
+                            let style = self.layout_style_of(node);
+                            let mut output = compute_leaf_layout(
                                 inputs,
-                                &self.layout_style_of(node),
+                                &style,
                                 resolve_calc_value,
                                 |_known_size, _available_space| taffy::Size {
-                                    width: match inputs.available_space.width {
-                                        AvailableSpace::Definite(limit) => limit.min(300.0),
-                                        AvailableSpace::MinContent => 0.0,
-                                        AvailableSpace::MaxContent => 300.0,
-                                    },
+                                    width: (count as f32 * char_width).ceil(),
                                     height: resolved_line_height.unwrap_or(16.0),
                                 },
                             );
+                            let edges = style
+                                .padding()
+                                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+                                + style
+                                    .border()
+                                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+                            drop(style);
+                            let text = input.and_then(|i| match i.editor.raw_text().is_empty() {
+                                true => i
+                                    .placeholder
+                                    .as_ref()
+                                    .and_then(|p| p.try_layout())
+                                    .or(i.editor.try_layout()),
+                                false => i.editor.try_layout(),
+                            });
+                            let scale = self.doc.viewport.scale();
+                            output.baselines.first = text.and_then(|t| {
+                                centred_baseline(t, scale, output.size.height, edges, true)
+                            });
+                            return output;
                         }
                         _ => {}
                     }
@@ -1002,5 +1055,182 @@ impl Iterator for RefCellChildIter<'_> {
                 return Some(taffy_node_id(id));
             }
         }
+    }
+}
+
+/// acrender: the first baseline of a text field or a drop-down box: that of the first line of `text`,
+/// drawn vertically centred in the content box as paint draws it (a field never above the content
+/// box's top, `clamp`), in the box's coordinates (CSS px)
+fn centred_baseline(
+    text: &parley::Layout<crate::node::TextBrush>,
+    scale: f32,
+    height: f32,
+    edges: taffy::Rect<f32>,
+    clamp: bool,
+) -> Option<f32> {
+    let line = text.lines().next()?;
+    let content = height - edges.top - edges.bottom;
+    let offset = (content - text.height() / scale) / 2.0;
+    let offset = if clamp { offset.max(0.0) } else { offset };
+    Some(edges.top + offset + line.metrics().baseline / scale)
+}
+
+#[cfg(test)]
+mod form_control_tests {
+    use std::sync::Arc;
+
+    use markup5ever::local_name;
+    use parley::fontique::{Blob, Collection, CollectionOptions, GenericFamily, SourceCache};
+
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, NodeId, test_html};
+
+    fn load(html: &str) -> BaseDocument {
+        let mut font_ctx = parley::FontContext {
+            source_cache: SourceCache::new_shared(),
+            collection: Collection::new(CollectionOptions {
+                shared: false,
+                system_fonts: false,
+            }),
+        };
+        let mono: &'static [u8] = include_bytes!("../../assets/test-fonts/go-mono.ttf");
+        let registered = font_ctx
+            .collection
+            .register_fonts(Blob::new(Arc::new(mono) as _), None);
+        for generic in [
+            GenericFamily::SansSerif,
+            GenericFamily::SystemUi,
+            GenericFamily::Monospace,
+        ] {
+            font_ctx
+                .collection
+                .set_generic_families(generic, registered.iter().map(|(id, _)| *id));
+        }
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(font_ctx),
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(html, config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    fn by_id(doc: &BaseDocument, name: &str) -> NodeId {
+        doc.get_element_by_id(name).unwrap()
+    }
+
+    fn rect(doc: &BaseDocument, name: &str) -> (f32, f32, f32, f32) {
+        let node = &doc.nodes[by_id(doc, name)];
+        let point = node.absolute_position(0.0, 0.0);
+        let size = node.final_layout().size;
+        (point.x, point.y, size.width, size.height)
+    }
+
+    fn content_width(doc: &BaseDocument, name: &str) -> f32 {
+        doc.nodes[by_id(doc, name)]
+            .final_layout()
+            .content_box_width()
+    }
+
+    fn text_baseline(doc: &BaseDocument, name: &str) -> f32 {
+        let node = &doc.nodes[by_id(doc, name)];
+        let element = node.element_data().unwrap();
+        let layout = match element.select_data() {
+            Some(select) => {
+                &select.items[select
+                    .shown
+                    .or_else(|| select.options().next().map(|(i, _)| i))
+                    .unwrap()]
+                .layout
+            }
+            None => element
+                .text_input_data()
+                .unwrap()
+                .editor
+                .try_layout()
+                .unwrap(),
+        };
+        let l = node.final_layout();
+        let content =
+            l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom;
+        let top = node.absolute_position(0.0, 0.0).y + l.border.top + l.padding.top;
+        top + (content - layout.height()) / 2.0 + layout.lines().next().unwrap().metrics().baseline
+    }
+
+    #[test]
+    fn text_fields_and_drop_downs_sit_on_the_line_s_baseline() {
+        let doc = load(
+            "<style>body { margin: 0; font: 16px sans-serif; line-height: 20px } #m { display: inline-block; width: 0; height: 0 }</style>\
+             <div><span id=m></span>Tags <input id=i value=tag> <select id=s><option>text/plain</option></select> <button id=b>add</button></div>\
+             <div style='font-size: 30px; line-height: 60px'><span id=m2 class=m style='display: inline-block'></span>Big <input id=i2 value=v></div>",
+        );
+        let baseline = rect(&doc, "m").1;
+        for field in ["i", "s"] {
+            let (_, y, _, h) = rect(&doc, field);
+            assert!(
+                y + h > baseline + 1.0,
+                "{field} hangs below the baseline, not on it: {:?} vs {baseline}",
+                rect(&doc, field)
+            );
+            let text = text_baseline(&doc, field);
+            assert!(
+                (text - baseline).abs() < 0.5,
+                "{field}'s text sits on the line's baseline: {text} vs {baseline}"
+            );
+        }
+        let (input, select) = (rect(&doc, "i"), rect(&doc, "s"));
+        assert!(
+            (input.1 + input.3 / 2.0 - (select.1 + select.3 / 2.0)).abs() < 2.0,
+            "{input:?} {select:?}"
+        );
+        let big = rect(&doc, "m2").1;
+        assert!(
+            (text_baseline(&doc, "i2") - big).abs() < 0.5,
+            "{} vs {big}",
+            text_baseline(&doc, "i2")
+        );
+    }
+
+    #[test]
+    fn a_text_field_is_as_wide_as_its_size_in_zeros_whatever_the_room() {
+        let doc = load(
+            "<style>body { margin: 0; font: 16px sans-serif } input { font: 16px monospace; padding: 0; border: 0 }</style>\
+             <div style='width: 1000px'><input id=wide></div>\
+             <div style='width: 50px'><input id=narrow></div>\
+             <input id=five size=5> <input id=zero size=0> <input id=bad size=x>\
+             <input id=number type=number> <input id=upper type=TEXT> <input id=unknown type=bogus>",
+        );
+        let input = doc.nodes[by_id(&doc, "wide")]
+            .element_data()
+            .unwrap()
+            .text_input_data()
+            .unwrap();
+        let zero = input.char_width;
+        assert!(
+            (zero - 9.6).abs() < 0.1,
+            "Go Mono's 0 at 16px is 0.6 em: {zero}"
+        );
+        let twenty = (20.0 * zero).ceil();
+        assert_eq!(
+            content_width(&doc, "wide"),
+            twenty,
+            "not the 300px it used to take"
+        );
+        assert_eq!(
+            content_width(&doc, "narrow"),
+            twenty,
+            "a narrow parent does not squeeze it"
+        );
+        assert_eq!(content_width(&doc, "five"), (5.0 * zero).ceil());
+        for default in ["zero", "bad", "number", "upper", "unknown"] {
+            assert_eq!(content_width(&doc, default), twenty, "{default}");
+        }
+        let number = &doc.nodes[by_id(&doc, "number")];
+        assert!(
+            number.final_layout().size.height > 10.0,
+            "a number field is laid out as a text field"
+        );
+        assert_eq!(number.attr(local_name!("type")), Some("number"));
     }
 }

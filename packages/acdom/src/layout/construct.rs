@@ -484,10 +484,7 @@ fn collect_layout_children_with_wrap(
             if tag_name == "textarea" {
                 create_text_editor(doc, container_node_id, true);
                 return;
-            } else if matches!(
-                type_attr,
-                None | Some("text" | "password" | "email" | "number" | "search" | "tel" | "url")
-            ) {
+            } else if is_text_field_type(type_attr) {
                 create_text_editor(doc, container_node_id, false);
                 return;
             }
@@ -857,6 +854,30 @@ fn collect_complex_layout_children(
     out.maybe_push_anon_block(doc);
 }
 
+/// acrender: whether an `<input>` of this `type` is a one-line text field: the text types, and any
+/// value the HTML standard does not know, which falls back to the Text state
+/// (https://html.spec.whatwg.org/#attr-input-type)
+pub(crate) fn is_text_field_type(type_attr: Option<&str>) -> bool {
+    const OTHER: [&str; 15] = [
+        "hidden",
+        "checkbox",
+        "radio",
+        "file",
+        "submit",
+        "image",
+        "reset",
+        "button",
+        "color",
+        "range",
+        "date",
+        "month",
+        "week",
+        "time",
+        "datetime-local",
+    ];
+    type_attr.is_none_or(|t| !OTHER.iter().any(|other| t.eq_ignore_ascii_case(other)))
+}
+
 fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multiline: bool) {
     let node = &mut doc.nodes[input_element_id];
     let parley_style = node
@@ -946,6 +967,12 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     if let Some(placeholder) = text_input_data.placeholder.as_mut() {
         placeholder.refresh_layout(font_ctx, layout_ctx);
     }
+    // acrender: the width of "0" in the field's font sizes the field (the `size` attribute counts these)
+    let mut zero = parley::PlainEditor::new(16.0);
+    zero.set_text("0");
+    configure(&mut zero);
+    zero.refresh_layout(font_ctx, layout_ctx);
+    text_input_data.char_width = zero.try_layout().map_or(0.0, |l| l.full_width() / scale);
 }
 
 fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {

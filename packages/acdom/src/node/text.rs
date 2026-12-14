@@ -68,6 +68,9 @@ pub struct TextInputData {
     pub scroll_offset: f32,
     /// acrender: the `placeholder` attribute laid out like the value (shown while the value is empty)
     pub placeholder: Option<Box<parley::PlainEditor<TextBrush>>>,
+    /// acrender: the advance of "0" in the field's font (CSS px), the unit of the `size` attribute's
+    /// intrinsic width (0 until the field is built)
+    pub char_width: f32,
 }
 
 // FIXME: Implement Clone for PlainEditor
@@ -85,6 +88,7 @@ impl TextInputData {
             is_multiline,
             scroll_offset: 0.0,
             placeholder: None,
+            char_width: 0.0,
         }
     }
 
