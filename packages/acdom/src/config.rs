@@ -59,6 +59,15 @@ pub struct DocumentConfig {
     pub skip_iframe_content: bool,
 }
 
+/// acrender: the settings a document is printed with ([`crate::BaseDocument::set_printing`])
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Printing {
+    /// Chrome's "Background graphics": print every box's backgrounds. When off (Chrome's
+    /// default), the backgrounds of `print-color-adjust: economy` boxes print white and their
+    /// light text darker
+    pub backgrounds: bool,
+}
+
 /// acrender: the media type media queries match (`@media print`)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MediaType {

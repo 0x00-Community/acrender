@@ -2,6 +2,28 @@ use color::{AlphaColor, Srgb};
 
 pub type Color = AlphaColor<Srgb>;
 
+/// acrender: text colour printed on the white an economy box's background becomes (Blink's
+/// `TextColorForWhiteBackground`): a colour within 255 (in 8-bit RGB distance squared) of white is
+/// darkened as Blink's `Color::Dark` does, its alpha kept
+pub(crate) fn text_for_white_background(color: Color) -> Color {
+    let [r, g, b, alpha] = color.components;
+    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as i32;
+    let distance: i32 = [r, g, b].iter().map(|c| (255 - byte(*c)).pow(2)).sum();
+    if distance > 65025 {
+        return color;
+    }
+    let [r, g, b] = [r, g, b].map(|c| byte(c) as f32 / 255.0);
+    let v = r.max(g).max(b);
+    let multiplier = if v == 0.0 {
+        0.0
+    } else {
+        ((v - 0.33) / v).max(0.0)
+    };
+    let scale = 256.0_f32.next_down();
+    let dark = |c: f32| (multiplier * c * scale).trunc() / 255.0;
+    Color::new([dark(r), dark(g), dark(b), alpha])
+}
+
 /// The WCAG contrast ratio (>= 1) between two colours, matching Chrome's
 /// `color_utils::GetContrastRatio`.
 pub(crate) fn contrast_ratio(a: Color, b: Color) -> f32 {

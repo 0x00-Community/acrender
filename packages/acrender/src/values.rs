@@ -62,6 +62,15 @@ pub(crate) fn degrees(angle: &ComputedAngle) -> f64 {
     }
 }
 
+/// acrender: whether `style`'s box prints economically: the document is being printed without
+/// background graphics and the box is `print-color-adjust: economy` (Chrome's
+/// `ShouldForceWhiteBackgroundForPrintEconomy`): its backgrounds print white, its light text darker
+pub(crate) fn prints_economy(doc: &acdom::BaseDocument, style: &ComputedStyle) -> bool {
+    use acss::properties::keywords::PrintColorAdjust;
+    doc.printing().is_some_and(|printing| !printing.backgrounds)
+        && *style.groups.print_color_adjust() == PrintColorAdjust::Economy
+}
+
 /// `style`'s `color` in sRGB
 #[inline]
 pub(crate) fn current_color(style: &ComputedStyle) -> Color {

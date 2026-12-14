@@ -179,9 +179,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     if !shown(style) {
                         continue;
                     }
-                    let bg_color = values::color(style, style.groups.background_color());
+                    let mut bg_color = values::color(style, style.groups.background_color());
                     if bg_color == Color::TRANSPARENT {
                         continue;
+                    }
+                    // acrender: printing economically, an inline box's background prints white
+                    if values::prints_economy(doc, style) {
+                        bg_color = Color::WHITE;
                     }
                     let y0 = baseline - run_metrics.ascent as f64;
                     let y1 = baseline + run_metrics.descent as f64;

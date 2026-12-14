@@ -147,16 +147,33 @@ impl ElementCx<'_, '_> {
         let clips = &style.groups.background_clip().0;
         let background_clip: BoxModelBox = (*get_cyclic(clips, layer_count - 1)).into();
 
+        // acrender: printing economically, a box with a background color or image prints a white
+        // background instead (Blink's `ShouldForceWhiteBackgroundForPrintEconomy`)
+        let mut color = values::color(style, style.groups.background_color());
+        let economy = values::prints_economy(self.context.dom, style);
+        if economy {
+            let images = (0..layer_count).any(|idx| {
+                !layer_paints_nothing(&ImageLayerStyles::from_background(style, image_data, idx))
+            });
+            if color != Color::TRANSPARENT || images {
+                color = Color::WHITE;
+            }
+        }
+
         // Draw background color (if any)
         // acrender: the clip path only when there is a color to fill
         if self.clips_to_text(get_cyclic(clips, layer_count - 1)) {
-            if values::color(style, style.groups.background_color()) != Color::TRANSPARENT {
+            if color != Color::TRANSPARENT {
                 self.with_text_clip(scene, |scene| {
-                    self.draw_solid_bg(scene, || self.box_path(background_clip))
+                    self.draw_solid_bg(scene, color, || self.box_path(background_clip))
                 });
             }
         } else {
-            self.draw_solid_bg(scene, || self.box_path(background_clip));
+            self.draw_solid_bg(scene, color, || self.box_path(background_clip));
+        }
+
+        if economy {
+            return;
         }
 
         for idx in (0..layer_count).rev() {
@@ -362,7 +379,9 @@ impl ElementCx<'_, '_> {
                 return None;
             }
             let color = values::color(style, style.groups.background_color());
-            (color != Color::TRANSPARENT).then_some(color)
+            // acrender: printing economically, a track's background prints white
+            let economy = values::prints_economy(self.context.dom, style);
+            (color != Color::TRANSPARENT).then_some(if economy { Color::WHITE } else { color })
         };
 
         // Resolve the (group, track) background colors once per track rather than once per cell
@@ -452,9 +471,12 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_solid_bg(&self, scene: &mut impl PaintScene, shape: impl FnOnce() -> BezPath) {
-        let bg_color = values::color(&self.style, self.style.groups.background_color());
-
+    fn draw_solid_bg(
+        &self,
+        scene: &mut impl PaintScene,
+        bg_color: Color,
+        shape: impl FnOnce() -> BezPath,
+    ) {
         if bg_color != Color::TRANSPARENT {
             // Fill the color
             scene.fill(Fill::NonZero, self.transform, bg_color, None, &shape());

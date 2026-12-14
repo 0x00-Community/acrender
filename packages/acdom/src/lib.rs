@@ -97,7 +97,7 @@ pub use crate::traits::node_id::NodeId;
 pub use acss_sync::InlineEdit; // acrender
 pub use acss_sync::acss_audit_totals; // acrender
 pub use animation_events::{AnimationEvent, AnimationEventKind}; // acrender
-pub use config::{DocumentConfig, MediaType};
+pub use config::{DocumentConfig, MediaType, Printing};
 pub use document::{
     BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, MemoryStats, PlainDocument,
 };

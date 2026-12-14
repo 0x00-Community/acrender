@@ -96,6 +96,12 @@ pub(super) fn resolve_decoration_entry(
     let g = &style.groups;
     let fill = g._webkit_text_fill_color().resolve(style.color());
     let text_color = values::srgb(&fill);
+    // acrender: light text on what prints as a white background is darkened (print economy)
+    let text_color = if values::prints_economy(doc, style) {
+        crate::color::text_for_white_background(text_color)
+    } else {
+        text_color
+    };
 
     // spelling-error / grammar-error (and blink) draw no line
     let line = match g.text_decoration_line() {

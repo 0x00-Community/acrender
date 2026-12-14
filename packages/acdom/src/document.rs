@@ -18,7 +18,7 @@ use crate::url::DocumentUrl;
 use crate::util::ImageType;
 use crate::{
     DocumentConfig, DocumentMutator, DummyHtmlParserProvider, ElementData, HtmlParserProvider,
-    MediaType, Node, NodeData, TextNodeData,
+    MediaType, Node, NodeData, Printing, TextNodeData,
 };
 use linebender_resource_handle::Blob;
 use markup5ever::{LocalName, local_name};
@@ -194,6 +194,8 @@ pub struct BaseDocument {
     pub(crate) viewport: Viewport,
     /// CSS media type used to evaluate `@media` rules.
     pub(crate) media_type: MediaType,
+    /// acrender: how the document is being printed, while it is
+    pub(crate) printing: Option<Printing>,
     /// Changes to the device media queries see that have been requested since the
     /// last [`resolve`](Self::resolve), applied to acss (coalesced into a single
     /// device change) at the start of the next resolve.
@@ -444,6 +446,7 @@ impl BaseDocument {
             nodes_to_name: HashMap::new(),
             viewport,
             media_type,
+            printing: None, // acrender
             pending_device_changes: DeviceChanges::empty(),
             incremental_layout: config.incremental.unwrap_or(true),
             subdocument_depth: config.subdocument_depth,
@@ -2393,6 +2396,19 @@ impl BaseDocument {
     /// Returns the current CSS media type used to evaluate `@media` rules.
     pub fn media_type(&self) -> &MediaType {
         &self.media_type
+    }
+
+    /// acrender: how the document is being printed (Chrome's `Document::Printing()` and the print
+    /// settings it reads while painting), `None` when it is not
+    pub fn printing(&self) -> Option<Printing> {
+        self.printing
+    }
+
+    /// acrender: marks the document as being printed (or no longer): painting then follows
+    /// `print-color-adjust` and the print settings. Media and viewport are set apart
+    /// ([`set_media_type`](Self::set_media_type), [`set_viewport`](Self::set_viewport))
+    pub fn set_printing(&mut self, printing: Option<Printing>) {
+        self.printing = printing;
     }
 
     /// Sets the CSS media type used to evaluate `@media` rules (e.g. `screen` or `print`)
