@@ -259,8 +259,8 @@ impl Glass {
 
     pub fn from_wire(bytes: &[u8]) -> Self {
         let mut floats = Self::default().floats();
-        for (slot, chunk) in floats.iter_mut().zip(bytes.chunks_exact(4)) {
-            *slot = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (slot, chunk) in floats.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *slot = f32::from_le_bytes(*chunk);
         }
         Self::from_floats(floats).clamped()
     }
