@@ -2562,16 +2562,20 @@ impl BaseDocument {
         // acrender: the node's own scroll offset moves its contents, not its border box: only the
         // containing blocks' scroll offsets apply (a scrolled container's getBoundingClientRect
         // moved by its own scroll offset)
+        // acrender: a box positioned against the viewport (a fixed box, or inside one) does not
+        // move with the viewport's scroll: cancel it as painting does
         let start = &self.nodes[node_id];
+        let cancel = crate::layout::paint_tree::fixed_scroll_cancel(&self.nodes, node_id);
         let mut pos = crate::util::Point {
-            x: start.unrounded_layout().location.x,
-            y: start.unrounded_layout().location.y,
+            x: start.unrounded_layout().location.x + cancel.x,
+            y: start.unrounded_layout().location.y + cancel.y,
         };
         let mut current = start.containing_block();
         // acrender: a cached containing block can be a node dropped since (stale query watches hit it)
         while let Some(node) = current.and_then(|id| self.nodes.get(id)) {
-            pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
-            pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
+            let cancel = crate::layout::paint_tree::fixed_scroll_cancel(&self.nodes, node.id);
+            pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32 + cancel.x;
+            pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32 + cancel.y;
             current = node.containing_block();
         }
         (pos, *self.nodes[node_id].unrounded_layout())

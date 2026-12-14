@@ -89,13 +89,20 @@ fn chain_offset(
 /// positioned against the viewport and does not scroll with it: the scroll the
 /// chain walk applies is cancelled. A fixed box contained by a transformed
 /// ancestor scrolls with it.
-fn fixed_scroll_cancel(tree: &NodeTree, id: NodeId) -> Point<f32> {
+///
+/// acrender: the root element's own containing block is the document node, so
+/// "the root element" is a box whose containing block is the document or none
+/// (checking for none alone never matched, and fixed boxes scrolled away)
+pub(crate) fn fixed_scroll_cancel(tree: &NodeTree, id: NodeId) -> Point<f32> {
     let Some(node) = tree.get(id) else {
         return Point::ZERO;
     };
     if node.taffy_position() == taffy::Position::Fixed
         && let Some(cb) = node.containing_block().and_then(|id| tree.get(id))
-        && cb.containing_block().is_none()
+        && cb
+            .containing_block()
+            .and_then(|id| tree.get(id))
+            .is_none_or(|parent| matches!(parent.data, crate::node::NodeData::Document(_)))
     {
         let scroll_offset = *cb.scroll_offset();
         let viewport_scroll = tree.viewport_scroll();

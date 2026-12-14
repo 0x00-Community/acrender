@@ -485,3 +485,32 @@ fn a_fixed_box_in_a_scrolling_stacking_context_escapes_its_overflow_clip() {
         "an absolute box contained by the menu is still clipped (or culled) by it: {tip:?}"
     );
 }
+
+#[test]
+fn a_fixed_box_stays_in_the_viewport_when_the_viewport_scrolls() {
+    let mut doc = support::resolved(
+        "<style>body { margin: 0 } .bar { position: fixed; top: 0; left: 0; right: 0; height: 40px; \
+         background: rgb(0, 0, 255) } .tall { height: 3000px }</style><div class=bar></div><div class=tall></div>",
+    );
+    doc.set_viewport_scroll(acdom::Point { x: 0.0, y: 1000.0 });
+    doc.resolve(0.0);
+    let bar = doc.query_selector(".bar").unwrap().unwrap();
+    let rect = doc.get_client_bounding_rect(bar).unwrap();
+    assert_eq!(
+        (rect.x, rect.y, rect.height),
+        (0.0, 0.0, 40.0),
+        "getBoundingClientRect, as in Chrome"
+    );
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 600, 0, 0);
+    let bar = scene.commands.iter().find_map(|c| match c {
+        RenderCommand::Fill(f) if solid(&f.brush) == Some([0.0, 0.0, 1.0, 1.0]) => {
+            Some(f.transform.transform_rect_bbox(f.shape.bounding_box()))
+        }
+        _ => None,
+    });
+    assert!(
+        bar.is_some_and(|b| near(b, Rect::new(0.0, 0.0, 800.0, 40.0))),
+        "painted at the viewport's top: {bar:?}"
+    );
+}
