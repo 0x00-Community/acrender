@@ -75,51 +75,65 @@ impl BaseDocument {
         self.acss_before_restyle();
         timer.record_time("acss");
 
-        // acrender: acss restyles; its change list gives the boxes their styles and damage
-        self.acss_restyle(current_time_for_animations);
-        self.acss_take_damage();
-        timer.record_time("style");
+        // acrender: scroll-driven animations take this frame's scroll positions (scrolling asks for
+        // a redraw) over the last layout, as scroll-animations-1 samples them
+        self.acss_timelines_changed();
 
-        // Non-incremental mode is "every node is damaged every frame": mark the
-        // whole tree and let the same damage pipeline reconstruct and relayout
-        // everything.
-        if !self.incremental_layout {
-            self.mark_all_damaged();
-            timer.record_time("mark_all");
-        }
+        // acrender: style and layout run again once when the new layout moved a timeline (a new
+        // scroll-driven animation, a scroller or subject that changed size), so its animation is
+        // not a frame late. A timeline the second layout moves again (an animation that changes
+        // its own scroller or subject) waits for the next frame something else asks for: asking for
+        // one here would loop for as long as the animation feeds back into its timeline
+        for round in 0..2 {
+            // acrender: acss restyles; its change list gives the boxes their styles and damage
+            self.acss_restyle(current_time_for_animations);
+            self.acss_take_damage();
+            timer.record_time("style");
 
-        // Propagate damage flags (from mutation and restyles) up and down the tree
-        let damage = self.propagate_damage_flags(root_node_id);
-        root_damage |= damage;
-        timer.record_time("damage");
+            // Non-incremental mode is "every node is damaged every frame": mark the
+            // whole tree and let the same damage pipeline reconstruct and relayout
+            // everything.
+            if !self.incremental_layout {
+                self.mark_all_damaged();
+                timer.record_time("mark_all");
+            }
 
-        // Fix up tree for layout (insert anonymous blocks as necessary, etc)
-        self.resolve_layout_children();
-        #[cfg(debug_assertions)]
-        self.assert_layout_parents_consistent();
-        timer.record_time("construct");
+            // Propagate damage flags (from mutation and restyles) up and down the tree
+            let damage = self.propagate_damage_flags(root_node_id);
+            root_damage |= damage;
+            timer.record_time("damage");
 
-        let deferred_tasks = !self.deferred_construction_nodes.is_empty();
-        self.resolve_deferred_tasks();
-        // Flush background/mask images from style to dedicated storage on the
-        // nodes whose style changed (queued by the style traversal and by
-        // pseudo-element box construction), fetching any not-yet-loaded images.
-        self.flush_pending_style_images();
-        timer.record_time("pconstruct");
+            // Fix up tree for layout (insert anonymous blocks as necessary, etc)
+            self.resolve_layout_children();
+            #[cfg(debug_assertions)]
+            self.assert_layout_parents_consistent();
+            timer.record_time("construct");
 
-        // Next we resolve layout with the data resolved by stlist
-        // acrender: unless it would only replay the root's cached layout and round every node again
-        if deferred_tasks || self.needs_layout(root_node_id, damage) {
-            self.resolve_layout();
-            laid_out = true;
-            // acrender: acss re-evaluates container queries against the new sizes
-            root_damage |= self.acss_settle_containers(root_node_id);
-        }
-        timer.record_time("layout");
-        if laid_out {
-            // acrender: a box whose content shrank keeps no scroll offset beyond its new end
-            self.clamp_scroll_offsets();
-            self.nodes.bump_geometry_generation();
+            let deferred_tasks = !self.deferred_construction_nodes.is_empty();
+            self.resolve_deferred_tasks();
+            // Flush background/mask images from style to dedicated storage on the
+            // nodes whose style changed (queued by the style traversal and by
+            // pseudo-element box construction), fetching any not-yet-loaded images.
+            self.flush_pending_style_images();
+            timer.record_time("pconstruct");
+
+            // Next we resolve layout with the data resolved by stlist
+            // acrender: unless it would only replay the root's cached layout and round every node again
+            if deferred_tasks || self.needs_layout(root_node_id, damage) {
+                self.resolve_layout();
+                laid_out = true;
+                // acrender: acss re-evaluates container queries against the new sizes
+                root_damage |= self.acss_settle_containers(root_node_id);
+            }
+            timer.record_time("layout");
+            if laid_out {
+                // acrender: a box whose content shrank keeps no scroll offset beyond its new end
+                self.clamp_scroll_offsets();
+                self.nodes.bump_geometry_generation();
+            }
+            if round > 0 || !self.acss_timelines_changed() {
+                break;
+            }
         }
 
         // Resolve transforms

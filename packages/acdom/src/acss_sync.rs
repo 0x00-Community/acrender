@@ -213,6 +213,15 @@ impl BaseDocument {
         self.acss_after_restyle();
     }
 
+    /// acrender: scroll-driven animations read this frame's scroll positions and the last layout;
+    /// whether any of their elements has to be restyled
+    pub(crate) fn acss_timelines_changed(&mut self) -> bool {
+        self.acss
+            .engine
+            .borrow_mut()
+            .timelines_changed(&Facts(self))
+    }
+
     /// acrender: after any restyle (also those of the container query rounds): whether animations
     /// still need frames
     pub(crate) fn acss_after_restyle(&mut self) {
@@ -691,6 +700,74 @@ impl acss::Host for Facts<'_> {
         ))
     }
 
+    /// acrender: a scroll container's scroll position, its largest position and its scrollport
+    /// (the padding box less scrollbars; for the root element, the viewport, which it scrolls) in
+    /// the last layout pass; nothing for an element never laid out
+    fn scroll_geometry(&self, scroller: acss::NodeId) -> Option<acss::ScrollGeometry> {
+        let doc = self.0;
+        let node_id = NodeId::from_u64(scroller.as_u64());
+        let node = doc.nodes.get(node_id)?;
+        node.element_data()?.layout_data.as_deref()?;
+        let (offset, max) = doc.scroll_state(crate::scrolling::ScrollTarget::Node(node_id), true);
+        let port = match doc
+            .try_root_element()
+            .is_some_and(|root| root.id == node_id)
+        {
+            true => {
+                let scale = doc.viewport.scale();
+                [
+                    doc.viewport.window_size.0 as f32 / scale,
+                    doc.viewport.window_size.1 as f32 / scale,
+                ]
+            }
+            false => [node.client_width(), node.client_height()],
+        };
+        Some(acss::ScrollGeometry {
+            offset: [offset.x as f32, offset.y as f32],
+            max: [max.x as f32, max.y as f32],
+            port,
+        })
+    }
+
+    /// acrender: the subject's border box in the scroller's scrollable area as it is with the
+    /// scroller at its origin: the box's offsets are summed up its containing blocks to the
+    /// scroller, less the scroll positions of the scrollers in between, then made relative to the
+    /// scroller's padding box. The root element's box is placed in the initial containing block
+    /// (the viewport scrolls it)
+    fn box_in_scroller(&self, subject: acss::NodeId, scroller: acss::NodeId) -> Option<[f32; 4]> {
+        let doc = self.0;
+        let scroller_id = NodeId::from_u64(scroller.as_u64());
+        let mut current = doc.nodes.get(NodeId::from_u64(subject.as_u64()))?;
+        current.element_data()?.layout_data.as_deref()?;
+        let size = current.final_layout().size;
+        let viewport = doc
+            .try_root_element()
+            .is_some_and(|root| root.id == scroller_id);
+        let (mut x, mut y) = (0.0f32, 0.0f32);
+        for _ in 0..doc.nodes.len() {
+            let location = current.final_layout().location;
+            x += location.x;
+            y += location.y;
+            match current.containing_block() {
+                Some(parent) if parent == scroller_id && !viewport => {
+                    let border = doc.nodes.get(parent)?.final_layout().border;
+                    return Some([x - border.left, y - border.top, size.width, size.height]);
+                }
+                Some(parent) => {
+                    let parent = doc.nodes.get(parent)?;
+                    if parent.id != scroller_id {
+                        x -= parent.scroll_offset().x as f32;
+                        y -= parent.scroll_offset().y as f32;
+                    }
+                    current = parent;
+                }
+                None if viewport => return Some([x, y, size.width, size.height]),
+                None => return None,
+            }
+        }
+        None
+    }
+
     fn document_element(&self) -> Option<acss::NodeId> {
         let doc = self.0;
         doc.nodes
@@ -1082,6 +1159,62 @@ mod tests {
             "40px",
             "the used width, over acss's style"
         );
+    }
+
+    #[test]
+    fn scroll_and_view_timelines_follow_the_scroll_offset() {
+        let (mut doc, html, body) = page();
+        let (scroller, bar, subject) = {
+            let mut m = doc.mutate();
+            let head = m.create_element(qual_name!("head", html), vec![]);
+            let style = m.create_element(qual_name!("style", html), vec![]);
+            let css = m.create_text_node(
+                "@keyframes fade { from { opacity: 0 } to { opacity: 1 } } \
+                 .s { overflow-y: auto; width: 100px; height: 100px } \
+                 .bar { height: 10px; animation: fade linear both; animation-timeline: scroll() } \
+                 .gap { height: 240px } \
+                 .v { height: 50px; animation: fade linear both; animation-timeline: view() }",
+            );
+            m.append_children(style, &[css]);
+            m.append_children(head, &[style]);
+            m.append_children(html, &[head]);
+            let scroller = m.create_element(qual_name!("div", html), vec![attr("class", "s")]);
+            let bar = m.create_element(qual_name!("div", html), vec![attr("class", "bar")]);
+            let gap = m.create_element(qual_name!("div", html), vec![attr("class", "gap")]);
+            let subject = m.create_element(qual_name!("div", html), vec![attr("class", "v")]);
+            m.append_children(scroller, &[bar, gap, subject]);
+            m.append_children(body, &[scroller]);
+            (scroller, bar, subject)
+        };
+        let opacity = |doc: &BaseDocument, node: NodeId| {
+            doc.acss
+                .engine
+                .borrow()
+                .style(super::id(node))
+                .and_then(|s| s.value("opacity"))
+                .unwrap_or_default()
+        };
+        doc.resolve(0.0);
+        assert_eq!(
+            opacity(&doc, bar),
+            "0",
+            "a new animation reads the first layout"
+        );
+        assert_eq!(
+            opacity(&doc, subject),
+            "0",
+            "the subject is below the scrollport"
+        );
+        for (y, at_bar, at_subject) in [
+            (100.0, "0.5", "0"),
+            (175.0, "0.875", "0.166667"),
+            (200.0, "1", "0.333333"),
+        ] {
+            doc.scroll_to(scroller, 0.0, y, crate::ScrollBehavior::Instant);
+            doc.resolve(0.0);
+            assert_eq!(opacity(&doc, bar), at_bar, "scroll() at {y}");
+            assert_eq!(opacity(&doc, subject), at_subject, "view() at {y}");
+        }
     }
 
     #[test]
