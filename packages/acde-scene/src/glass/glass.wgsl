@@ -107,10 +107,15 @@ fn acde_glass_tone(rgb: vec3<f32>, white_point: f32, tint: vec4<f32>, shine: f32
     return acde_glass_tone_darkened(rgb, white_point, tint, shine, 0.0);
 }
 
+fn acde_glass_range(rgb: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(min(0.0, min(rgb.r, min(rgb.g, rgb.b))), max(1.0, max(rgb.r, max(rgb.g, rgb.b))));
+}
+
 fn acde_glass_tone_darkened(rgb: vec3<f32>, white_point: f32, tint: vec4<f32>, shine: f32, darken: f32) -> vec3<f32> {
     let lifted = rgb + (vec3<f32>(1.0) - rgb) * white_point;
     let tinted = lifted * (1.0 - tint.a) + tint.rgb * tint.a;
-    return clamp(tinted * (1.0 - darken) + vec3<f32>(shine), vec3<f32>(0.0), vec3<f32>(1.0));
+    let range = acde_glass_range(rgb);
+    return clamp(tinted * (1.0 - darken) + vec3<f32>(shine), vec3<f32>(range.x), vec3<f32>(range.y));
 }
 
 fn acde_glass_over(under: vec4<f32>, white_point: f32, tint: vec4<f32>, shine: f32, darken: f32) -> vec4<f32> {

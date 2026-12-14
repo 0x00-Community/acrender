@@ -39,5 +39,6 @@ fn acde_glass_film(rgb: vec3<f32>, p: vec2<f32>, d: f32, half_short: f32, film: 
     let phase = 6.2831855 * 2.0 * ACDE_GLASS_FILM_INDEX * thickness * cos_through / ACDE_GLASS_FILM_WAVES;
     let color = 0.5 - 0.5 * cos(phase);
     let weight = film.x * (ACDE_GLASS_FILM_CENTER + (1.0 - ACDE_GLASS_FILM_CENTER) * smoothstep(ACDE_GLASS_FILM_EDGE_FROM, ACDE_GLASS_FILM_EDGE_TO, sin_in));
-    return clamp(mix(rgb, rgb * (ACDE_GLASS_FILM_FLOOR + ACDE_GLASS_FILM_SPAN * color), weight), vec3<f32>(0.0), vec3<f32>(1.0));
+    let range = acde_glass_range(rgb);
+    return clamp(mix(rgb, rgb * (ACDE_GLASS_FILM_FLOOR + ACDE_GLASS_FILM_SPAN * color), weight), vec3<f32>(range.x), vec3<f32>(range.y));
 }

@@ -552,14 +552,19 @@ pub mod cpu {
 
     fn tone(rgb: [f32; 3], glass: &Glass, shine: f32) -> [f32; 3] {
         let tint = glass.tint;
+        let (low, high) = super::range(rgb);
         let mut k = 0;
         rgb.map(|v| {
             let lifted = v + (1.0 - v) * glass.white_point;
             let tinted = lifted * (1.0 - tint[3]) + tint[k] * tint[3];
             k += 1;
-            (tinted * (1.0 - glass.darken) + shine).clamp(0.0, 1.0)
+            (tinted * (1.0 - glass.darken) + shine).clamp(low, high)
         })
     }
+}
+
+pub(crate) fn range(rgb: [f32; 3]) -> (f32, f32) {
+    (rgb.iter().fold(0.0f32, |l, v| l.min(*v)), rgb.iter().fold(1.0f32, |h, v| h.max(*v)))
 }
 
 #[cfg(test)]
@@ -600,6 +605,20 @@ mod tests {
         let (half, half_alpha) = cpu::over([0.1, 0.2, 0.3, 0.5], &glass, 0.0);
         assert!((half_alpha - 0.7).abs() < 1e-6);
         assert!(half[0] > opaque[0] * 0.5, "half covered glass leans to the tint: {half:?}");
+    }
+
+    #[test]
+    fn glass_keeps_a_wide_colour_under_it_out_of_gamut_and_clamps_only_past_its_range() {
+        let mut glass = Glass::preset(Role::Clear, Level::Clear);
+        (glass.tint, glass.white_point, glass.darken) = ([1.0, 1.0, 1.0, 0.2], 0.0, 0.0);
+        let (rgb, alpha) = cpu::over([-0.5, 1.0, 0.25, 1.0], &glass, 0.0);
+        assert_eq!(alpha, 1.0);
+        assert!((rgb[0] - (-0.5 * 0.8 + 0.2)).abs() < 1e-6, "an extended channel stays below zero: {rgb:?}");
+        assert!((rgb[1] - 1.0).abs() < 1e-6 && (rgb[2] - 0.4).abs() < 1e-6, "{rgb:?}");
+        let (shone, _) = cpu::over([-0.5, 1.0, 0.25, 1.0], &glass, 2.0);
+        assert_eq!(shone, [1.0; 3], "a highlight still stops at the brightest channel of the pixel: {shone:?}");
+        let (plain, _) = cpu::over([0.0, 1.0, 0.25, 1.0], &glass, 0.5);
+        assert!(plain.iter().all(|v| (0.0..=1.0).contains(v)), "an sRGB colour stays in [0, 1]: {plain:?}");
     }
 
     #[test]

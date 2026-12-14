@@ -58,12 +58,13 @@ impl Film {
         let cell = self.cell.max(1.0);
         let thickness = Self::BASE + Self::SWING * noise(px as f32 / cell + time * Self::DRIFT[0], py as f32 / cell + time * Self::DRIFT[1]) + Self::DEPTH * h;
         let weight = self.amount * (Self::CENTER + (1.0 - Self::CENTER) * smoothstep(Self::EDGE_FROM, Self::EDGE_TO, sin_in));
+        let (low, high) = crate::glass::range(rgb);
         let mut k = 0;
         rgb.map(|v| {
             let phase = std::f32::consts::TAU * 2.0 * Self::INDEX * thickness * cos_through / Self::WAVES[k];
             k += 1;
             let colored = v * (Self::FLOOR + Self::SPAN * (0.5 - 0.5 * phase.cos()));
-            (v + (colored - v) * weight).clamp(0.0, 1.0)
+            (v + (colored - v) * weight).clamp(low, high)
         })
     }
 }
@@ -125,6 +126,15 @@ mod tests {
             assert_eq!(&constant(name), value, "{name}");
         }
         assert_eq!(WGSL.lines().filter(|l| l.starts_with("const ACDE_GLASS_FILM_")).count(), named.len());
+    }
+
+    #[test]
+    fn the_film_over_a_wide_colour_keeps_it_out_of_gamut() {
+        let film = Film { amount: 1.0, cell: Film::CELL };
+        let wide = film.shaded([-0.5, 1.0, 0.25], (10.0, 10.0), -1.0, 10.0, 0.0);
+        assert!(wide[0] < 0.0 && wide.iter().all(|v| *v >= -0.5 && *v <= 1.0), "{wide:?}");
+        let plain = film.shaded([0.0, 1.0, 0.25], (10.0, 10.0), -1.0, 10.0, 0.0);
+        assert!(plain.iter().all(|v| (0.0..=1.0).contains(v)), "{plain:?}");
     }
 
     #[test]
