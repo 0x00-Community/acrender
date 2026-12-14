@@ -73,6 +73,21 @@ impl Node {
             if let Some(inline_layout) = el.inline_layout_data.as_deref() {
                 flags |= inline_layout.span_cb_flags;
             }
+            // acrender: a cell of a collapsed-borders table leaves its borders to the table, which
+            // lays them out as the gutters between the tracks: with them in the cell too, every row
+            // was a border width taller than in Chrome (border-collapse is inherited from the table)
+            if let Some(style) = self.style()
+                && *style.groups.border_collapse()
+                    == acss::properties::keywords::BorderCollapse::Collapse
+                && matches!(
+                    *style.groups.display(),
+                    acss::values::display::Display::Internal(
+                        acss::values::display::Internal::TableCell
+                    )
+                )
+            {
+                flags |= acss_taffy::StyleFlags::COLLAPSED_BORDERS;
+            }
         }
         flags
     }

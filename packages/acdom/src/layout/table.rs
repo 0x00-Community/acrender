@@ -1584,4 +1584,33 @@ mod tests {
         assert_eq!(offset("is").0, 4.0, "a static span is offset from its cell");
         assert_eq!(offset_parent("is").as_deref(), Some("c21"));
     }
+
+    // acrender: rows of text in a collapsed-borders table, with the boxes Chrome 158 gives them
+    // (getBoundingClientRect, the same page): a cell's borders are its table's gutters, not part of
+    // the cell too, so a row is its content, padding and half the borders on each side
+    #[test]
+    fn collapsed_border_rows_are_as_tall_as_in_chrome() {
+        let doc = load(
+            "<!doctype html><style>body { margin: 0; font: 13px/1.4 Helvetica, Arial, sans-serif } \
+             table { border-collapse: collapse } td { border: 1px solid; padding: 4px 8px } \
+             #s { border-collapse: separate; border-spacing: 0 }</style>\
+             <table id=t><tr id=r1><td>1</td><td>Item</td></tr><tr id=r2><td>2</td><td>Item</td></tr></table>\
+             <table id=s><tr id=s1><td>1</td></tr></table>\
+             <table id=w><tr id=w1><td style=\"border: 3px solid; padding: 0\">1</td></tr></table>",
+        );
+        let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+        for (name, (y, height)) in [
+            ("t", (0.0, 55.390625)),
+            ("r1", (0.5, 27.1953125)),
+            ("r2", (27.6953125, 27.1953125)),
+            ("s1", (55.390625, 28.1953125)),
+            ("w1", (85.0859375, 21.1953125)),
+        ] {
+            let (_, got_y, _, got_height) = client_rect(&doc, name);
+            assert!(
+                near(got_y, y) && near(got_height, height),
+                "{name}: y {got_y} height {got_height}, Chrome {y} {height}"
+            );
+        }
+    }
 }

@@ -31,6 +31,9 @@ bitflags! {
         const IS_BUTTON_INPUT = 1 << 4;
         /// The node is a fieldset, which establishes a new block formatting context
         const IS_FIELDSET = 1 << 5;
+        /// The node is a table cell in the collapsed borders model: its table lays the borders
+        /// out (as the gutters between tracks), so the cell's box has none
+        const COLLAPSED_BORDERS = 1 << 6;
     }
 }
 
@@ -446,6 +449,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn border(&self) -> taffy::Rect<taffy::LengthPercentage> {
+        if self.flags.contains(StyleFlags::COLLAPSED_BORDERS) {
+            return taffy::Rect::zero();
+        }
         let g = &self.style.groups;
         self.rect(taffy::Rect {
             left: convert::border(g.border_left_width().0, *g.border_left_style(), self.used()),
