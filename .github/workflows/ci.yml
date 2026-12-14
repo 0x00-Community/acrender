@@ -173,6 +173,8 @@ jobs:
             --bind "$RUNNER_TEMP" "$RUNNER_TEMP"
             --ro-bind "$sandbox/passwd" /etc/passwd
             --proc /proc --dev /dev --tmpfs /tmp
+            # the runner's XDG_RUNTIME_DIR is under the read-only root; the tests use the private /tmp instead
+            --unsetenv XDG_RUNTIME_DIR
             --chdir "$GITHUB_WORKSPACE"
           )
           "$bwrap" "${isolation[@]}" -- bash -euc '
