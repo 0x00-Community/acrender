@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "acdom"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "acde-scene",
  "acss",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "acrender"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "acde-scene",
  "acdom",
