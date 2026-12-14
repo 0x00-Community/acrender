@@ -175,6 +175,96 @@ fn parse_legacy_color(input: &str) -> Option<String> {
     Some(out)
 }
 
+/// HTML's "rules for parsing a legacy font size", as the `font-size` keyword it maps to
+fn parse_legacy_font_size(input: &str) -> Option<&'static str> {
+    const KEYWORDS: [&str; 7] = [
+        "x-small",
+        "small",
+        "medium",
+        "large",
+        "x-large",
+        "xx-large",
+        "xxx-large",
+    ];
+    let rest = input.trim_start_matches(is_html_space);
+    let (sign, rest) = match rest.as_bytes().first() {
+        Some(b'+') => (1, &rest[1..]),
+        Some(b'-') => (-1, &rest[1..]),
+        _ => (0, rest),
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let value: i64 = rest[..digits].parse().unwrap_or(i64::MAX);
+    let value = match sign {
+        1 => value.saturating_add(3),
+        -1 => 3i64.saturating_sub(value),
+        _ => value,
+    };
+    let index = usize::try_from(value.clamp(1, 7) - 1).ok()?;
+    Some(KEYWORDS[index])
+}
+
+/// The generic families a `<font face>` name stands for as a keyword rather than a family name
+const GENERIC_FAMILIES: &[&str] = &[
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "math",
+    "emoji",
+    "fangsong",
+];
+
+/// `<font face>` as a `font-family` list: each comma-separated name a CSS string (a quoted name
+/// unquoted first) and the generic families keywords, so the attribute text can never close the
+/// declaration
+fn font_face_families(input: &str) -> Option<String> {
+    let mut out = String::new();
+    for name in input.split(',') {
+        let mut name = name.trim_matches(is_html_space);
+        for quote in ['"', '\''] {
+            if name.len() >= 2 && name.starts_with(quote) && name.ends_with(quote) {
+                name = &name[1..name.len() - 1];
+            }
+        }
+        if name.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        let lower = name.to_ascii_lowercase();
+        if GENERIC_FAMILIES.contains(&lower.as_str()) {
+            out.push_str(&lower);
+            continue;
+        }
+        out.push('"');
+        for c in name.chars() {
+            match c {
+                '"' | '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                '\0' => out.push('\u{fffd}'),
+                c if c.is_control() => {
+                    let _ = write!(out, "\\{:x} ", u32::from(c));
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// What acss gets for an element below every author rule: an HTML element's presentational hints
 /// as declaration text (`Engine::set_hints`), or an SVG element's presentation attributes as
 /// (property, attribute text) pairs that acss parses the SVG way (`Engine::set_presentation_attributes`)
@@ -340,6 +430,22 @@ fn html_hints(element: &ElementData, table: Option<&ElementData>) -> String {
                     }
                 }
             }
+            // https://html.spec.whatwg.org/multipage/rendering.html#phrasing-content-3
+            "color" if tag == "font" => {
+                if let Some(color) = parse_legacy_color(value) {
+                    let _ = write!(out, "color:{color};");
+                }
+            }
+            "face" if tag == "font" => {
+                if let Some(families) = font_face_families(value) {
+                    let _ = write!(out, "font-family:{families};");
+                }
+            }
+            "size" if tag == "font" => {
+                if let Some(size) = parse_legacy_font_size(value) {
+                    let _ = write!(out, "font-size:{size};");
+                }
+            }
             "bgcolor" => {
                 if let Some(color) = parse_legacy_color(value) {
                     let _ = write!(out, "background-color:{color};");
@@ -420,6 +526,42 @@ mod tests {
         assert_eq!(n("+3"), Some(3));
         assert_eq!(n("-1"), None);
         assert_eq!(n("abc"), None);
+    }
+
+    #[test]
+    fn legacy_font_sizes_follow_the_html_rules() {
+        assert_eq!(parse_legacy_font_size("5"), Some("x-large"));
+        assert_eq!(parse_legacy_font_size("  +2"), Some("x-large"));
+        assert_eq!(parse_legacy_font_size("-1"), Some("small"));
+        assert_eq!(parse_legacy_font_size("-9"), Some("x-small"));
+        assert_eq!(parse_legacy_font_size("10"), Some("xxx-large"));
+        assert_eq!(parse_legacy_font_size("0"), Some("x-small"));
+        assert_eq!(parse_legacy_font_size("2.6"), Some("small"));
+        assert_eq!(
+            parse_legacy_font_size("99999999999999999999"),
+            Some("xxx-large")
+        );
+        assert_eq!(parse_legacy_font_size("abc"), None);
+        assert_eq!(parse_legacy_font_size("+"), None);
+        assert_eq!(parse_legacy_font_size(""), None);
+    }
+
+    #[test]
+    fn font_faces_become_quoted_families() {
+        assert_eq!(font_face_families("Arial").as_deref(), Some("\"Arial\""));
+        assert_eq!(
+            font_face_families(" Times New Roman , SERIF,,").as_deref(),
+            Some("\"Times New Roman\",serif")
+        );
+        assert_eq!(
+            font_face_families("'Courier'").as_deref(),
+            Some("\"Courier\"")
+        );
+        assert_eq!(
+            font_face_families("a\";b\\").as_deref(),
+            Some("\"a\\\";b\\\\\"")
+        );
+        assert_eq!(font_face_families(" , ").as_deref(), None);
     }
 
     #[test]

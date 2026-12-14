@@ -1244,6 +1244,59 @@ mod tests {
     }
 
     #[test]
+    fn font_maps_color_face_and_size() {
+        let (mut doc, _html, body) = page();
+        let (font, quoted, sneaky, other) = {
+            let mut m = doc.mutate();
+            let font = m.create_element(
+                qual_name!("font", html),
+                vec![
+                    attr("color", "#ff0000"),
+                    attr("face", "Arial, serif"),
+                    attr("size", "+2"),
+                ],
+            );
+            let quoted = m.create_element(
+                qual_name!("font", html),
+                vec![attr("face", "'Times New Roman'"), attr("size", "1")],
+            );
+            let sneaky = m.create_element(
+                qual_name!("font", html),
+                vec![attr("face", "a\";color:red;x:\""), attr("size", "nonsense")],
+            );
+            let other = m.create_element(
+                qual_name!("span", html),
+                vec![attr("color", "red"), attr("size", "7")],
+            );
+            m.append_children(body, &[font, quoted, sneaky, other]);
+            (font, quoted, sneaky, other)
+        };
+        doc.resolve(0.0);
+        let acss = |doc: &BaseDocument, node: NodeId, p: &str| {
+            doc.acss
+                .engine
+                .borrow()
+                .style(super::id(node))
+                .and_then(|s| s.value(p))
+        };
+        assert_eq!(acss(&doc, font, "color").as_deref(), Some("rgb(255, 0, 0)"));
+        assert_eq!(
+            acss(&doc, font, "font-family").as_deref(),
+            Some("Arial, serif")
+        );
+        assert_eq!(acss(&doc, font, "font-size").as_deref(), Some("24px"));
+        assert_eq!(
+            acss(&doc, quoted, "font-family").as_deref(),
+            Some("Times New Roman")
+        );
+        assert_eq!(acss(&doc, quoted, "font-size").as_deref(), Some("10px"));
+        assert_eq!(acss(&doc, sneaky, "color").as_deref(), Some("rgb(0, 0, 0)"));
+        assert_eq!(acss(&doc, sneaky, "font-size").as_deref(), Some("16px"));
+        assert_eq!(acss(&doc, other, "color").as_deref(), Some("rgb(0, 0, 0)"));
+        assert_eq!(acss(&doc, other, "font-size").as_deref(), Some("16px"));
+    }
+
+    #[test]
     fn open_details_and_dialogs_match_open() {
         let (mut doc, html, body) = page();
         let (details, dialog) = {
