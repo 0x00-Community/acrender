@@ -33,7 +33,7 @@ env:
   STAGE: ''
   STAGED: ''
   UNPATCHED_CHECK: ''
-  INDEPENDENT_MEMBERS: 'acss_taffy'
+  INDEPENDENT_MEMBERS: 'acss_taffy acde-scene'
   APT_PACKAGES: 'pkg-config libfontconfig-dev'
   BUN_DIR: ''
   BUN_VERSION: ''
