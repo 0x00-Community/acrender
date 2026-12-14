@@ -1,0 +1,14 @@
+[package]
+name = "acde-scene"
+description = "The 2D scene that acrender paints into and the GPU backends draw: commands, filters, compose parts"
+version = "0.1.1"
+edition = "2024"
+repository = "https://github.com/0x00-Community/acrender"
+license = "AGPL-3.0-only"
+
+[dependencies]
+kurbo = "=0.13.1"
+peniko = "=0.6.1"
+
+[dev-dependencies]
+naga = { version = "=30.0.2", features = ["wgsl-in"] }

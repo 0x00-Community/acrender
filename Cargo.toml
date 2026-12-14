@@ -1,5 +1,5 @@
 [workspace]
-members = ["packages/acdom", "packages/acrender", "packages/acss_taffy"]
+members = ["packages/acde-scene", "packages/acdom", "packages/acrender", "packages/acss_taffy"]
 resolver = "2"
 
 [workspace.package]
@@ -45,7 +45,7 @@ skrifa = { version = "=0.50.0", default-features = false, features = [
     "std",
 ] } # Should match parley and vello versions
 
-acde-scene = "=0.1.0-git.69e5dd9"
+acde-scene = { version = "=0.1.1", path = "./packages/acde-scene" }
 
 # Linebender + Fontations + SVG
 color = "=0.3.3"
