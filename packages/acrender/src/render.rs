@@ -77,11 +77,6 @@ impl<'a> PhysicalTracks<'a> {
         }
     }
 
-    /// Iterate track positions in physical order
-    pub(crate) fn iter(self) -> impl ExactSizeIterator<Item = taffy::Line<f32>> + 'a {
-        (0..self.positions.len()).map(move |index| self.get(index))
-    }
-
     /// The physical start position of the first track
     pub(crate) fn origin(self) -> f32 {
         if self.positions.is_empty() {

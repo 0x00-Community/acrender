@@ -3949,6 +3949,41 @@ mod geometry_tests {
             .unwrap()
     }
 
+    /// acrender: a table with collapsed borders has half its outer borders as its own border, and
+    /// each cell's border box reaches the middle of the borders around it, as in Chrome: its rows
+    /// and cells are offset from the table's padding edge by 0, not by the half border (libacde#65)
+    #[test]
+    fn a_collapsed_tables_parts_are_offset_from_its_padding_edge() {
+        let html = "<style>body { margin: 10px } table { border-collapse: collapse } \
+             td { border: 2px solid; width: 60px; height: 20px; padding: 1px; font-size: 1px }</style>\
+             <table id=t><tr id=r><td id=a></td><td id=b></td></tr></table>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let rect = |name: &str| {
+            let r = doc.offset_rect(by_id(&doc, name)).unwrap();
+            (r.x, r.y, r.width, r.height)
+        };
+        let border = |name: &str| doc.nodes[by_id(&doc, name)].final_layout().border;
+        assert_eq!(rect("t"), (10.0, 10.0, 130.0, 26.0));
+        assert_eq!(
+            (border("t").left, border("t").top),
+            (1.0, 1.0),
+            "the table's border"
+        );
+        assert_eq!(rect("r"), (0.0, 0.0, 128.0, 24.0), "the row");
+        assert_eq!(rect("a"), (0.0, 0.0, 64.0, 24.0), "the first cell");
+        assert_eq!(rect("b"), (64.0, 0.0, 64.0, 24.0), "the second cell");
+        assert_eq!(
+            (border("a").left, border("a").top),
+            (1.0, 1.0),
+            "a cell's half borders"
+        );
+    }
+
     /// acrender: a scroller's own scroll offset moves its contents, not its border box; with the
     /// `writing-mode` feature as well, also inside a vertical writing mode
     #[test]

@@ -31,8 +31,8 @@ bitflags! {
         const IS_BUTTON_INPUT = 1 << 4;
         /// The node is a fieldset, which establishes a new block formatting context
         const IS_FIELDSET = 1 << 5;
-        /// The node is a table cell in the collapsed borders model: its table lays the borders
-        /// out (as the gutters between tracks), so the cell's box has none
+        /// The node is a table cell in the collapsed borders model: its border is not its own
+        /// `border-*` but half of the borders around it (`collapsed_border`; none without it)
         const COLLAPSED_BORDERS = 1 << 6;
     }
 }
@@ -78,6 +78,9 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     pub flags: StyleFlags,
     /// Set while the node is a fieldset laying out its content around a rendered legend
     pub legend_band: Option<LegendBand>,
+    /// The used border (physical, px) of a table with collapsed borders or one of its cells: half
+    /// of the collapsed borders around it, not its own `border-*` widths
+    pub collapsed_border: Option<taffy::Rect<f32>>,
     /// The writing mode of the algorithm laying this box out
     #[cfg(feature = "writing-mode")]
     pub layout_wm: Frame,
@@ -106,6 +109,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             calcs,
             flags,
             legend_band: None,
+            collapsed_border: None,
             #[cfg(feature = "writing-mode")]
             layout_wm,
             #[cfg(feature = "writing-mode")]
@@ -449,6 +453,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn border(&self) -> taffy::Rect<taffy::LengthPercentage> {
+        if let Some(border) = self.collapsed_border {
+            return self.rect(border.map(taffy::LengthPercentage::length));
+        }
         if self.flags.contains(StyleFlags::COLLAPSED_BORDERS) {
             return taffy::Rect::zero();
         }

@@ -1,6 +1,8 @@
 use acde_scene::PaintScene;
 use acdom::node::SpecialElementData;
-use kurbo::{BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _, Stroke, Vec2};
+use kurbo::{
+    Affine, BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _, Size, Stroke, Vec2,
+};
 use peniko::{Color, Fill};
 use smallvec::SmallVec;
 
@@ -146,6 +148,10 @@ fn sample_points_along_path(path: &BezPath, spacing: f64, count: usize) -> Vec<P
 impl ElementCx<'_, '_> {
     /// Draw all borders for a node
     pub(crate) fn draw_border(&self, scene: &mut impl PaintScene) {
+        // acrender: a cell's collapsed borders are its table's to paint (`draw_table_borders`)
+        if self.node.is_collapsed_table_cell() {
+            return;
+        }
         // acrender: a fieldset's border is not painted behind its rendered legend
         let Some(gap) = self.legend_gap else {
             return self.draw_border_unclipped(scene);
@@ -567,44 +573,85 @@ impl ElementCx<'_, '_> {
             return;
         }
 
-        // The borders are laid out as the gutters between the tracks, and as the border
-        // of the table around them. Track positions are relative to the table's border box.
-        let border_width = table.style.gap.map(|gap| gap.into_raw().value() as f64);
-        let left = cols.origin() as f64 - border_width.width;
-        let right = (cols.origin() + cols.span()) as f64 + border_width.width;
-        let top = rows.origin() as f64 - border_width.height;
-        let bottom = (rows.origin() + rows.span()) as f64 + border_width.height;
-
-        let mut fill = |x0: f64, y0: f64, x1: f64, y1: f64| {
-            let shape = Rect::new(x0, y0, x1, y1).scale_from_origin(self.scale);
-            scene.fill(Fill::NonZero, self.transform, border_color, None, &shape);
+        // acrender: each cell holds half of the borders around it and the table half of the outer
+        // ones, so a border is centred on the edge where two cells (or a cell and the table's
+        // border) meet. Each cell's edges are drawn over the spans it covers, so a spanning cell has
+        // no border through it; the edges are filled as one path, so the shared ones and the
+        // corners are painted once. Track positions are relative to the table's border box.
+        let Some(gutter) = table.collapsed_gutter else {
+            return;
         };
+        let half = Size::new(gutter.width as f64 / 2.0, gutter.height as f64 / 2.0);
+        if half.width <= 0.0 && half.height <= 0.0 {
+            return;
+        }
+        let extent = |tracks: &[taffy::Line<f32>], first: usize, count: u16| {
+            let end = (first + usize::from(count.max(1))).min(tracks.len());
+            tracks
+                .get(first..end)
+                .filter(|spanned| !spanned.is_empty())
+                .map(|spanned| {
+                    spanned
+                        .iter()
+                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), track| {
+                            let (a, b) = (track.start as f64, track.end as f64);
+                            (lo.min(a.min(b)), hi.max(a.max(b)))
+                        })
+                })
+        };
+        let (left, right) = (cols.origin() as f64, (cols.origin() + cols.span()) as f64);
+        let (top, bottom) = (rows.origin() as f64, (rows.origin() + rows.span()) as f64);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        let hidden = |side: &BorderStyle| *side == BorderStyle::Hidden;
+        let first_column = grid_info.columns.negative_implicit_tracks as usize;
+        let first_row = grid_info.rows.negative_implicit_tracks as usize;
 
-        // Horizontal borders: the outer edges, then the gutters between adjacent row tracks.
-        // The vertical borders are drawn between them so that no corner is painted twice.
-        if *outer.border_top_style() != BorderStyle::Hidden {
-            fill(left, top, right, top + border_width.height);
-        }
-        if *outer.border_bottom_style() != BorderStyle::Hidden {
-            fill(left, bottom - border_width.height, right, bottom);
-        }
-        for (prev, next) in rows.iter().zip(rows.iter().skip(1)) {
-            fill(left, prev.end as f64, right, next.start as f64);
-        }
-
-        // Vertical borders, one segment per row
-        for row in rows.iter() {
-            let (y0, y1) = (row.start as f64, row.end as f64);
-            if *outer.border_left_style() != BorderStyle::Hidden {
-                fill(left, y0, left + border_width.width, y1);
+        let mut path = BezPath::new();
+        let mut edge = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            if x1 > x0 && y1 > y0 {
+                path.extend(Rect::new(x0, y0, x1, y1).path_elements(0.1));
             }
-            if *outer.border_right_style() != BorderStyle::Hidden {
-                fill(right - border_width.width, y0, right, y1);
+        };
+        for cell in &table.cells {
+            let columns = extent(
+                &grid_info.columns.positions,
+                first_column + usize::from(cell.column),
+                cell.column_span,
+            );
+            let rows = extent(
+                &grid_info.rows.positions,
+                first_row + usize::from(cell.row),
+                cell.row_span,
+            );
+            let (Some((x0, x1)), Some((y0, y1))) = (columns, rows) else {
+                continue;
+            };
+            let (outer_x0, outer_x1) = (x0 - half.width, x1 + half.width);
+            if !(near(y0, top) && hidden(outer.border_top_style())) {
+                edge(outer_x0, y0 - half.height, outer_x1, y0 + half.height);
             }
-            for (prev, next) in cols.iter().zip(cols.iter().skip(1)) {
-                fill(prev.end as f64, y0, next.start as f64, y1);
+            if !(near(y1, bottom) && hidden(outer.border_bottom_style())) {
+                edge(outer_x0, y1 - half.height, outer_x1, y1 + half.height);
+            }
+            if !(near(x0, left) && hidden(outer.border_left_style())) {
+                edge(
+                    x0 - half.width,
+                    y0 - half.height,
+                    x0 + half.width,
+                    y1 + half.height,
+                );
+            }
+            if !(near(x1, right) && hidden(outer.border_right_style())) {
+                edge(
+                    x1 - half.width,
+                    y0 - half.height,
+                    x1 + half.width,
+                    y1 + half.height,
+                );
             }
         }
+        let shape = Affine::scale(self.scale) * path;
+        scene.fill(Fill::NonZero, self.transform, border_color, None, &shape);
     }
 
     /// ❌ dotted - Defines a dotted border

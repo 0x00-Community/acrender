@@ -40,6 +40,10 @@ pub struct TableContext {
     /// acrender: the first cell's style, whose borders size the gutters of collapsed borders
     pub border_style: Option<Arc<ComputedStyle>>,
     pub border_collapse: BorderCollapse,
+    /// acrender: with collapsed borders, the width of the borders between and around the cells
+    /// (from `border_style`); each cell has half of those around it as its border, and the table
+    /// half of the outer ones, as in Chrome
+    pub collapsed_gutter: Option<taffy::Size<f32>>,
     /// The `calc()` values the cell and table styles hand Taffy (acss's, and those the table
     /// layout code synthesises); Taffy holds raw pointers to them, so they live as long as the
     /// context (only held, never read)
@@ -73,20 +77,12 @@ impl TableContext {
     /// `getBoundingClientRect`, `offsetHeight` or click point.
     ///
     /// As in Chromium, a row spans the columns (from the start of the first to the end of the last)
-    /// over its own row track, and a row group spans its rows. With collapsed borders, which are
-    /// laid out as the gutters between tracks (and as the table's border), a row reaches the middle
-    /// of the borders around it, as the cells' backgrounds do.
+    /// over its own row track, and a row group spans its rows. With collapsed borders the tracks
+    /// hold the cells' halves of the borders, so a row reaches the middle of the borders around it.
     pub(crate) fn part_layouts(&self) -> Vec<(NodeId, taffy::Layout)> {
         let info = self.computed_grid_info.borrow();
         let Some(info) = info.as_ref() else {
             return Vec::new();
-        };
-        let (half_x, half_y) = match self.border_collapse {
-            BorderCollapse::Collapse => {
-                let gap = self.style.gap.map(|gap| gap.into_raw().value());
-                (gap.width / 2.0, gap.height / 2.0)
-            }
-            BorderCollapse::Separate => (0.0, 0.0),
         };
         // the columns' extent: tracks may be listed right to left (`direction: rtl`)
         let (left, right) = match info.columns.empty_axis_line {
@@ -101,7 +97,6 @@ impl TableContext {
                 },
             ),
         };
-        let (left, right) = (left - half_x, right + half_x);
         let first = info.rows.negative_implicit_tracks as usize;
         let layout = |top: f32, bottom: f32| taffy::Layout {
             location: taffy::Point { x: left, y: top },
@@ -118,7 +113,7 @@ impl TableContext {
             let Some(track) = info.rows.positions.get(first + index) else {
                 continue;
             };
-            let (top, bottom) = (track.start - half_y, track.end + half_y);
+            let (top, bottom) = (track.start, track.end);
             out.push((row.node_id, layout(top, bottom)));
             let Some(group) = row.group else {
                 continue;
@@ -177,6 +172,9 @@ pub struct TableCell {
     pub row: u16,
     /// Index of the column the cell originates in
     pub column: u16,
+    /// acrender: how many rows and columns the cell spans (`rowspan`, `colspan`)
+    pub row_span: u16,
+    pub column_span: u16,
     style: taffy::Style<String>,
 }
 
@@ -280,6 +278,34 @@ fn side_width(width: f32, style: BorderStyle, zoom: f32) -> f32 {
         0.0
     } else {
         width * zoom
+    }
+}
+
+/// acrender: the width of the collapsed borders between and around the cells, from the borders of
+/// `cell` (the first cell's): the wider of its left and right, and of its top and bottom
+fn collapsed_gutter(cell: &ComputedStyle) -> taffy::Size<f32> {
+    let (g, z) = (&cell.groups, cell.effective_zoom());
+    taffy::Size {
+        width: side_width(g.border_left_width().0, *g.border_left_style(), z).max(side_width(
+            g.border_right_width().0,
+            *g.border_right_style(),
+            z,
+        )),
+        height: side_width(g.border_top_width().0, *g.border_top_style(), z).max(side_width(
+            g.border_bottom_width().0,
+            *g.border_bottom_style(),
+            z,
+        )),
+    }
+}
+
+/// acrender: half of `gutter` on each side, the border of a cell (or the table) with collapsed borders
+fn collapsed_halves(gutter: taffy::Size<f32>) -> taffy::Rect<taffy::LengthPercentage> {
+    taffy::Rect {
+        left: style_helpers::length(gutter.width / 2.0),
+        right: style_helpers::length(gutter.width / 2.0),
+        top: style_helpers::length(gutter.height / 2.0),
+        bottom: style_helpers::length(gutter.height / 2.0),
     }
 }
 
@@ -488,31 +514,19 @@ pub(crate) fn build_table_context(
                 height: style_helpers::length(spacing_y),
             }
         }
-        BorderCollapse::Collapse => first_cell_border
-            .as_ref()
-            .map(|cell| {
-                let (g, z) = (&cell.groups, cell.effective_zoom());
-                let x = side_width(g.border_left_width().0, *g.border_left_style(), z).max(
-                    side_width(g.border_right_width().0, *g.border_right_style(), z),
-                );
-                let y = side_width(g.border_top_width().0, *g.border_top_style(), z).max(
-                    side_width(g.border_bottom_width().0, *g.border_bottom_style(), z),
-                );
-                taffy::Size {
-                    width: style_helpers::length(x),
-                    height: style_helpers::length(y),
-                }
-            })
-            .unwrap_or(taffy::Size::ZERO.map(style_helpers::length)),
+        BorderCollapse::Collapse => taffy::Size::ZERO.map(style_helpers::length),
     };
 
-    if border_collapse == BorderCollapse::Collapse {
-        style.border = taffy::Rect {
-            left: style.gap.width,
-            right: style.gap.width,
-            top: style.gap.height,
-            bottom: style.gap.height,
-        };
+    // acrender: with collapsed borders the cells hold half of the borders between them, and the
+    // table half of the outer ones (the other half is its outer cells')
+    let collapsed_gutter = (border_collapse == BorderCollapse::Collapse).then(|| {
+        first_cell_border
+            .as_deref()
+            .map(collapsed_gutter)
+            .unwrap_or(taffy::Size::ZERO)
+    });
+    if let Some(gutter) = collapsed_gutter {
+        style.border = collapsed_halves(gutter);
     }
 
     // acrender: a row's or row group's box is placed in the table's border box, as the cells are
@@ -540,6 +554,7 @@ pub(crate) fn build_table_context(
             computed_grid_info: AtomicRefCell::new(None),
             border_collapse,
             border_style: first_cell_border,
+            collapsed_gutter,
             calcs,
         },
         layout_children,
@@ -768,14 +783,16 @@ fn collect_table_cells(
             let mut style = table_taffy_style(&node_style, calcs, wm);
             let col = cursor.next_free();
 
-            // In the collapsed borders model the borders are laid out as gutters between
-            // the cells (see the table's `gap`) rather than as part of the cells
-            if border_collapse == BorderCollapse::Collapse {
-                style.border = taffy::Rect::ZERO.map(style_helpers::length);
-            }
-
             if first_cell_border.is_none() {
                 *first_cell_border = Some(node_style.clone());
+            }
+
+            // acrender: in the collapsed borders model a cell's border is half of the borders
+            // around it (all as wide as the first cell's: `TableContext::collapsed_gutter`)
+            if border_collapse == BorderCollapse::Collapse
+                && let Some(first) = first_cell_border.as_deref()
+            {
+                style.border = collapsed_halves(collapsed_gutter(first));
             }
 
             // In the fixed table layout algorithm the widths of columns are not
@@ -863,6 +880,8 @@ fn collect_table_cells(
                 node_id,
                 row: row.saturating_sub(1),
                 column: col,
+                row_span: rowspan,
+                column_span: colspan,
                 style,
             });
 

@@ -36,18 +36,65 @@ impl crate::BaseDocument {
         };
         let flags = node.layout_flags();
         #[cfg(feature = "writing-mode")]
-        {
-            acss_taffy::TaffyAcssStyle::new_in(style, flags, &self.acss.calcs, frame)
-        }
+        let mut layout_style =
+            acss_taffy::TaffyAcssStyle::new_in(style, flags, &self.acss.calcs, frame);
         #[cfg(not(feature = "writing-mode"))]
-        {
+        let mut layout_style = {
             let _ = frame;
             acss_taffy::TaffyAcssStyle::new(style, flags, &self.acss.calcs)
-        }
+        };
+        layout_style.collapsed_border = self.collapsed_border(node, flags);
+        layout_style
+    }
+
+    /// acrender: the border of a table with collapsed borders, or of one of its cells: half of
+    /// the collapsed borders around it (`TableContext::collapsed_gutter`)
+    fn collapsed_border(
+        &self,
+        node: &Node,
+        flags: acss_taffy::StyleFlags,
+    ) -> Option<taffy::Rect<f32>> {
+        let table = match flags.contains(acss_taffy::StyleFlags::COLLAPSED_BORDERS) {
+            true => std::iter::successors(node.parent, |&id| self.nodes[id].parent)
+                .map(|id| &self.nodes[id])
+                .find(|node| node.table_context().is_some())?,
+            false => node,
+        };
+        let gutter = table.table_context()?.collapsed_gutter?;
+        let (x, y) = (gutter.width / 2.0, gutter.height / 2.0);
+        Some(taffy::Rect {
+            left: x,
+            right: x,
+            top: y,
+            bottom: y,
+        })
     }
 }
 
 impl Node {
+    /// acrender: whether this is a table cell in the collapsed borders model (`border-collapse` is
+    /// inherited from its table): its table paints the borders, and its border box reaches the
+    /// middle of those around it
+    pub fn is_collapsed_table_cell(&self) -> bool {
+        self.style().is_some_and(|style| {
+            *style.groups.border_collapse() == acss::properties::keywords::BorderCollapse::Collapse
+                && matches!(
+                    *style.groups.display(),
+                    acss::values::display::Display::Internal(
+                        acss::values::display::Internal::TableCell
+                    )
+                )
+        })
+    }
+
+    /// acrender: the layout context of a table root (`display: table`)
+    pub fn table_context(&self) -> Option<&crate::layout::table::TableContext> {
+        match &self.element_data()?.special_data {
+            crate::node::SpecialElementData::TableRoot(context) => Some(context),
+            _ => None,
+        }
+    }
+
     /// acrender: the node-derived flags its Taffy style carries (replaced element, button, button
     /// input, fieldset, SVG foreignObject, and the containing-block claims of its inline layout's spans)
     pub fn layout_flags(&self) -> acss_taffy::StyleFlags {
@@ -73,19 +120,10 @@ impl Node {
             if let Some(inline_layout) = el.inline_layout_data.as_deref() {
                 flags |= inline_layout.span_cb_flags;
             }
-            // acrender: a cell of a collapsed-borders table leaves its borders to the table, which
-            // lays them out as the gutters between the tracks: with them in the cell too, every row
-            // was a border width taller than in Chrome (border-collapse is inherited from the table)
-            if let Some(style) = self.style()
-                && *style.groups.border_collapse()
-                    == acss::properties::keywords::BorderCollapse::Collapse
-                && matches!(
-                    *style.groups.display(),
-                    acss::values::display::Display::Internal(
-                        acss::values::display::Internal::TableCell
-                    )
-                )
-            {
+            // acrender: a cell of a collapsed-borders table has half of the borders around it as
+            // its border, not its own (`BaseDocument::collapsed_border`): with its own too, every
+            // row was a border width taller than in Chrome
+            if self.is_collapsed_table_cell() {
                 flags |= acss_taffy::StyleFlags::COLLAPSED_BORDERS;
             }
         }
