@@ -7,8 +7,8 @@
 mod support;
 
 use acde_scene::{Paint, RenderCommand, Scene};
-use acdom::local_name;
 use acdom::node::SpecialElementData;
+use acdom::{BaseDocument, local_name};
 use kurbo::{Cap, Join, Rect, Shape};
 
 /// A fill or stroke the page painted: its kind, bounding box (transform applied, stroke width not
@@ -21,6 +21,11 @@ struct Mark {
 }
 
 fn marks(html: &str, accent: Option<[u8; 3]>) -> Vec<Mark> {
+    painted(html, accent).1
+}
+
+/// The resolved document of `html` (with the host accent `accent`) and the marks painted for it
+fn painted(html: &str, accent: Option<[u8; 3]>) -> (BaseDocument, Vec<Mark>) {
     let mut config = support::config(800, 600, 1.0, None);
     config.viewport.as_mut().unwrap().accent = accent;
     let mut doc = support::load(html, config);
@@ -49,7 +54,7 @@ fn marks(html: &str, accent: Option<[u8; 3]>) -> Vec<Mark> {
         Paint::Solid(c) => c.components.map(|v| (v * 255.0).round() as u8),
         other => panic!("a control is painted in solid colours, not {other:?}"),
     };
-    scene
+    let marks = scene
         .commands
         .iter()
         .filter_map(|command| match command {
@@ -63,9 +68,15 @@ fn marks(html: &str, accent: Option<[u8; 3]>) -> Vec<Mark> {
                 bounds: s.transform.transform_rect_bbox(s.shape.bounding_box()),
                 rgba: rgba(&s.brush),
             }),
+            RenderCommand::BoxShadow(b) => Some(Mark {
+                stroke: None,
+                bounds: b.transform.transform_rect_bbox(b.rect),
+                rgba: b.brush.to_rgba8().to_u8_array(),
+            }),
             _ => None,
         })
-        .collect()
+        .collect();
+    (doc, marks)
 }
 
 /// The marks inside `area` (CSS px), in paint order
@@ -281,4 +292,101 @@ fn controls_follow_the_host_accent_with_a_tick_that_contrasts() {
         assert_eq!(drawn[0].rgba, [r, g, b, 255], "box in the host accent");
         assert_eq!(drawn[1].rgba, tick, "tick on {accent:?}");
     }
+}
+
+/// The border box of `#id` (CSS px)
+fn box_of(doc: &BaseDocument, id: &str) -> Rect {
+    let r = doc
+        .get_client_bounding_rect(support::by_id(doc, id))
+        .unwrap();
+    Rect::new(r.x, r.y, r.x + r.width, r.y + r.height)
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const YELLOW: [u8; 4] = [255, 255, 0, 255];
+const GREEN: [u8; 4] = [0, 128, 0, 255];
+
+#[test]
+fn native_checkboxes_and_radios_have_no_padding_or_border() {
+    // Chrome 159: its theme resets a native checkbox's or radio button's padding and border, and
+    // paints the widget, not the box's background or border; `appearance: none` keeps them all
+    let (doc, marks) = painted(
+        "<style>body { margin: 0 } input { position: absolute; margin: 0; top: 10px }</style>\
+         <input id=a type=checkbox style='left: 10px; padding: 10px'>\
+         <input id=b type=checkbox checked style='left: 40px; border: 5px solid red'>\
+         <input id=c type=radio checked style='left: 70px; padding: 6px; border: 4px solid green; background: yellow'>\
+         <input id=d type=checkbox checked style='left: 100px; width: 30px; height: 30px; padding: 5px; border: 3px solid red'>\
+         <input id=e type=checkbox checked style='left: 150px; appearance: none; padding: 5px; border: 3px solid red; background: yellow'>",
+        None,
+    );
+    for id in ["a", "b", "c"] {
+        let r = box_of(&doc, id);
+        assert_eq!((r.width(), r.height()), (13.0, 13.0), "#{id}");
+    }
+    assert_eq!(box_of(&doc, "d"), Rect::new(100.0, 10.0, 130.0, 40.0));
+    assert_eq!(
+        box_of(&doc, "e"),
+        Rect::new(150.0, 10.0, 166.0, 26.0),
+        "16x16: its own padding and border"
+    );
+
+    let native = within(&marks, Rect::new(0.0, 0.0, 140.0, 50.0));
+    let page_colours = [RED, YELLOW, GREEN];
+    assert!(
+        native.iter().all(|m| !page_colours.contains(&m.rgba)),
+        "no background or border: {native:?}"
+    );
+    assert_fill(
+        native[0],
+        Rect::new(11.0, 11.0, 22.0, 22.0),
+        WHITE,
+        "#a's face fills its box",
+    );
+    let d = within(&marks, box_of(&doc, "d"));
+    assert_fill(d[0], box_of(&doc, "d"), ACCENT, "#d is all widget");
+
+    let styled: Vec<_> = within(&marks, box_of(&doc, "e"))
+        .iter()
+        .map(|m| m.rgba)
+        .collect();
+    assert!(
+        styled.contains(&YELLOW) && styled.contains(&RED),
+        "#e draws its own boxes: {styled:?}"
+    );
+}
+
+#[test]
+fn a_native_control_keeps_its_shadows_and_outline_with_an_inset_shadow_over_the_widget() {
+    // Chrome 159 paints the widget in the background phase: an outer shadow and an outline still
+    // show round it, and an inset shadow is painted over it
+    let marks = marks(
+        "<style>body { margin: 0 } input { position: absolute; margin: 0; top: 10px }</style>\
+         <input type=checkbox style='left: 10px; box-shadow: 0 0 0 4px red; outline: 2px solid green; outline-offset: 2px'>\
+         <input type=checkbox style='left: 60px; width: 30px; height: 30px; box-shadow: inset 0 0 0 6px red'>",
+        None,
+    );
+    let around = within(&marks, Rect::new(0.0, 0.0, 40.0, 40.0));
+    let outside = |m: &&&Mark| !Rect::new(10.0, 10.0, 23.0, 23.0).contains_rect(m.bounds);
+    assert!(
+        around.iter().filter(outside).any(|m| m.rgba == RED),
+        "outer shadow: {around:?}"
+    );
+    assert!(
+        around.iter().filter(outside).any(|m| m.rgba == GREEN),
+        "outline: {around:?}"
+    );
+
+    let inset = within(&marks, Rect::new(60.0, 10.0, 90.0, 40.0));
+    let face = inset
+        .iter()
+        .position(|m| m.rgba == WHITE)
+        .expect("the widget's face");
+    let shadow = inset
+        .iter()
+        .rposition(|m| m.rgba == RED)
+        .expect("the inset shadow");
+    assert!(
+        face < shadow,
+        "the inset shadow is over the widget: {inset:?}"
+    );
 }

@@ -1064,6 +1064,18 @@ impl Node {
             .is_none_or(|style| *style.groups.appearance() != keywords::Appearance::None)
     }
 
+    /// acrender: a checkbox or radio button drawn as a native widget, which has no padding or border:
+    /// Chrome's theme resets them (`LayoutTheme::AdjustCheckboxStyle` / `AdjustRadioStyle`), so the
+    /// widget fills the box whatever the page sets
+    pub fn is_native_checkbox_or_radio(&self) -> bool {
+        self.element_data().is_some_and(|el| {
+            el.name.local == local_name!("input")
+                && el.attr(local_name!("type")).is_some_and(|t| {
+                    t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio")
+                })
+        }) && self.has_native_appearance()
+    }
+
     /// Whether the node has any `contain` value, which blocks `writing-mode` propagation from
     /// `<body>` to the root (css-writing-modes-3 §8).
     #[cfg(feature = "writing-mode")]

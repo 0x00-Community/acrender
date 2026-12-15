@@ -131,6 +131,9 @@ impl Node {
             if self.is_table_cell() {
                 flags |= acss_taffy::StyleFlags::IS_TABLE_CELL;
             }
+            if self.is_native_checkbox_or_radio() {
+                flags |= acss_taffy::StyleFlags::NO_PADDING_OR_BORDER;
+            }
         }
         flags
     }

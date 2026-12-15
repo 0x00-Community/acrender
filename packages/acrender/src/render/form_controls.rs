@@ -76,6 +76,16 @@ impl ElementCx<'_, '_> {
         !matches!(self.style.groups.appearance(), Appearance::None)
     }
 
+    /// Whether the theme draws this box: a checkbox, radio button or range input with its native
+    /// appearance. As in Chrome, whose theme painter then skips them, its background and border are
+    /// not drawn (its shadows and outline are)
+    pub(super) fn theme_draws_box(&self) -> bool {
+        self.element.name.local == local_name!("input")
+            && (self.element.checkbox_input_checked().is_some()
+                || self.element.range_input_fraction().is_some())
+            && self.has_native_appearance()
+    }
+
     pub(super) fn draw_input(&self, scene: &mut impl PaintScene) {
         if self.element.name.local != local_name!("input") {
             return;

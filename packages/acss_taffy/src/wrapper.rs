@@ -14,10 +14,9 @@ use taffy::ResolveOrZero;
 use acss::values::grid::{ComputedTrackSize, GridTemplateAreas, RepeatCount, TrackItem};
 
 bitflags! {
-    /// Style information Taffy needs that is not part of the acss [`ComputedStyle`] (the same bits
-    /// as `stylo_taffy::StyleFlags`)
+    /// Style information Taffy needs that is not part of the acss [`ComputedStyle`]
     #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-    pub struct StyleFlags: u8 {
+    pub struct StyleFlags: u16 {
         /// The node is a replaced element (an image or a form control)
         const IS_REPLACED = 1 << 0;
         /// The node (an SVG foreignObject) or an inline span it lays out (as an inline root) is a
@@ -37,6 +36,9 @@ bitflags! {
         /// The node is a table cell: its `height` is a minimum, `min-height` and `max-height` do
         /// not apply to it, and its `width` is its table's to use (it sizes the columns)
         const IS_TABLE_CELL = 1 << 7;
+        /// The node has no padding or border whatever its style says: a checkbox or radio button
+        /// drawn as a native widget, whose padding and border Chrome's theme resets
+        const NO_PADDING_OR_BORDER = 1 << 8;
     }
 }
 
@@ -465,6 +467,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn padding(&self) -> taffy::Rect<taffy::LengthPercentage> {
+        if self.flags.contains(StyleFlags::NO_PADDING_OR_BORDER) {
+            return taffy::Rect::zero();
+        }
         let g = &self.style.groups;
         let used = self.used();
         let side = |value| convert::length_percentage(value, used);
@@ -489,7 +494,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         if let Some(border) = self.collapsed_border {
             return self.rect(border.map(taffy::LengthPercentage::length));
         }
-        if self.flags.contains(StyleFlags::COLLAPSED_BORDERS) {
+        if self
+            .flags
+            .intersects(StyleFlags::COLLAPSED_BORDERS | StyleFlags::NO_PADDING_OR_BORDER)
+        {
             return taffy::Rect::zero();
         }
         let g = &self.style.groups;
