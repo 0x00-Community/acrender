@@ -224,11 +224,12 @@ mod cascade {
         &SCRIPTS
     }
 
-    /// The key's families (the system's font for the script, asked now if it was not yet)
-    /// followed by those of the cascade list for `locale` (the key's), without repeats. Only the
-    /// list's families that are the template's are added, so a collection made apart from the
-    /// template (with no system fonts, or its own ids) is left as it was. A key that ends in the
-    /// list's last family has been given it already.
+    /// The key's families (the system's font for the script, asked now if it was not yet, as the
+    /// template files the family now: see `members`) followed by those of the cascade list for
+    /// `locale` (the key's), without repeats. Only the list's families that are the template's
+    /// are added, so a collection made apart from the template (with no system fonts, or its own
+    /// ids) is left as it was. A key that ends in the list's last family has been given it
+    /// already.
     pub(super) fn seed_key(collection: &mut Collection, key: FallbackKey, locale: Option<&str>) {
         let list = list(locale);
         let Some((last, _)) = list.last() else {
@@ -237,14 +238,20 @@ mod cascade {
         if collection.fallback_families(key).last() == Some(*last) {
             return;
         }
-        let mut families: Vec<FamilyId> = collection.fallback_families(key).collect();
-        let before = families.len();
+        let fallbacks: Vec<FamilyId> = collection.fallback_families(key).collect();
+        let mut families: Vec<FamilyId> = Vec::with_capacity(fallbacks.len());
+        for &id in &fallbacks {
+            let id = super::super::members::installed(id);
+            if !families.contains(&id) {
+                families.push(id);
+            }
+        }
         for (id, name) in list.iter() {
             if !families.contains(id) && collection.family_name(*id) == Some(&**name) {
                 families.push(*id);
             }
         }
-        if families.len() > before {
+        if families != fallbacks {
             collection.set_fallbacks(key, families.into_iter());
         }
     }

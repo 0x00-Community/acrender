@@ -1752,6 +1752,9 @@ impl BaseDocument {
 
                 // TODO: Investigate eliminating double-box
                 let mut global_font_ctx = self.font_ctx.lock().unwrap();
+                if let Some(family) = info_override.family_name {
+                    crate::fonts::make_way_for_page_faces(&mut global_font_ctx.collection, family);
+                }
                 global_font_ctx
                     .collection
                     .register_fonts(font.clone(), Some(info_override));

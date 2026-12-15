@@ -10,16 +10,21 @@ use parley::FontContext;
 use parley::fontique::{Blob, Collection, CollectionOptions, GenericFamily, Script, SourceCache};
 
 mod fallbacks;
+#[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
+mod members;
 
 use fallbacks::seed_script;
 pub use fallbacks::{TextScripts, seed_fallbacks, seed_language, seed_text_fallbacks};
+#[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
+pub(crate) use members::make_way_for_page_faces;
 
 /// The font list markers are drawn with, registered in every context
 pub const BULLET_FONT: &[u8] = include_bytes!("../../assets/Mozilla_Bullet.ttf");
 
 /// The font context every document clones: the system fonts are scanned once (a `Collection` with
 /// system fonts scans them when it is made, ~25 ms and a few MB on macOS; its clones share the scan
-/// and the font data loaded through the shared `SourceCache`), the list bullet font is registered,
+/// and the font data loaded through the shared `SourceCache`), on Apple platforms a family's faces
+/// that tie are filed in Core Text's order (see `members`), the list bullet font is registered,
 /// and Latin's default fallback is resolved.
 static TEMPLATE: LazyLock<Mutex<FontContext>> = LazyLock::new(|| {
     let mut font_ctx = FontContext {
@@ -29,6 +34,8 @@ static TEMPLATE: LazyLock<Mutex<FontContext>> = LazyLock::new(|| {
             system_fonts: cfg!(all(feature = "system-fonts", not(target_arch = "wasm32"))),
         }),
     };
+    #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
+    members::order_tied_faces(&mut font_ctx.collection);
     font_ctx
         .collection
         .register_fonts(Blob::new(Arc::new(BULLET_FONT) as _), None);
@@ -58,6 +65,11 @@ fn prefer_browser_generics(collection: &mut Collection) {
         collection.set_generic_families(generic, std::iter::once(preferred).chain(rest));
     }
 }
+
+/// Makes way in `collection` for a page's faces of `family`: only the faces of families filed
+/// again on Apple platforms (see `members`) need it
+#[cfg(not(all(target_vendor = "apple", feature = "system-fonts")))]
+pub(crate) fn make_way_for_page_faces(_collection: &mut Collection, _family: &str) {}
 
 /// A font context with the system fonts, cheap to make: a clone of one made once per process.
 /// Fonts registered on it (`@font-face`) stay in it.

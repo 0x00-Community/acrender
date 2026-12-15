@@ -109,7 +109,7 @@ web-time = { workspace = true }
 [target.'cfg(any(target_vendor = "apple"))'.dependencies]
 objc2 = { version = "=0.6.5", features = ["disable-encoding-assertions"] }
 
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFArray", "CFString"], optional = true }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFArray", "CFDictionary", "CFString", "CFURL"], optional = true }
 objc2-core-text = { version = "0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor"], optional = true }
 
 [dev-dependencies]

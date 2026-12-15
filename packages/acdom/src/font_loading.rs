@@ -77,6 +77,7 @@ impl BaseDocument {
         let size = blob.len();
         let registered = {
             let mut ctx = self.font_ctx.lock().unwrap();
+            crate::fonts::make_way_for_page_faces(&mut ctx.collection, family);
             ctx.collection
                 .register_fonts(blob.clone(), Some(info_override))
         };
