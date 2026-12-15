@@ -5,7 +5,7 @@ use acde_scene::PaintScene;
 use acdom::acss::properties::keywords::Appearance;
 use acdom::local_name;
 use acdom::node::{Gauge, GaugeRegion};
-use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Stroke};
 use peniko::Fill;
 
 impl ElementCx<'_, '_> {
@@ -73,21 +73,31 @@ impl ElementCx<'_, '_> {
             Color::WHITE
         };
 
+        // acrender: the widget fills its border box (Chrome's 13px theme box), a 16-unit square;
+        // its edge is one CSS pixel
         let width = self.frame.border_box.width();
         let height = self.frame.border_box.height();
-        let min_dimension = width.min(height);
-        let scale = (min_dimension - 4.0).max(0.0) / 16.0;
-
-        let frame = self.frame.border_box.to_rounded_rect(scale * 2.0);
+        let unit = width.min(height) / 16.0;
+        let line = self.scale;
+        let frame = self.frame.border_box.to_rounded_rect(2.0 * self.scale);
 
         match type_attr {
-            Some("checkbox") => {
+            Some(t) if t.eq_ignore_ascii_case("checkbox") => {
                 let colors = [accent_color, mark_color, border_color];
-                draw_checkbox(scene, checked, frame, self.transform, colors, scale);
+                draw_checkbox(scene, checked, frame, self.transform, colors, unit, line);
             }
-            Some("radio") => {
+            Some(t) if t.eq_ignore_ascii_case("radio") => {
                 let center = frame.center();
-                draw_radio_button(scene, checked, center, self.transform, accent_color, scale);
+                let radius = 8.0 * unit;
+                draw_radio_button(
+                    scene,
+                    checked,
+                    center,
+                    radius,
+                    self.transform,
+                    accent_color,
+                    line,
+                );
             }
             _ => {}
         }
@@ -233,20 +243,21 @@ fn draw_checkbox(
     frame: RoundedRect,
     transform: Affine,
     [accent_color, mark_color, border_color]: [Color; 3],
-    scale: f64,
+    unit: f64,
+    line: f64,
 ) {
     if checked {
         scene.fill(Fill::NonZero, transform, accent_color, None, &frame);
-        //Tick code derived from masonry
+        // acrender: Chrome's tick, in the box's 16 units
         let mut path = BezPath::new();
-        path.move_to((2.0, 9.0));
-        path.line_to((6.0, 13.0));
-        path.line_to((14.0, 2.0));
-
-        path.apply_affine(Affine::translate(Vec2 { x: 2.0, y: 1.0 }).then_scale(scale));
+        path.move_to((3.5, 8.0));
+        path.line_to((6.5, 11.0));
+        path.line_to((12.5, 4.5));
+        let origin = frame.rect().origin().to_vec2();
+        path.apply_affine(Affine::scale(unit).then_translate(origin));
 
         let style = Stroke {
-            width: 2.0 * scale,
+            width: 2.25 * unit,
             join: Join::Round,
             miter_limit: 10.0,
             start_cap: Cap::Round,
@@ -258,7 +269,11 @@ fn draw_checkbox(
         scene.stroke(&style, transform, mark_color, None, &path);
     } else {
         scene.fill(Fill::NonZero, transform, Color::WHITE, None, &frame);
-        scene.stroke(&Stroke::default(), transform, border_color, None, &frame);
+        let edge = frame
+            .rect()
+            .inset(-line / 2.0)
+            .to_rounded_rect((frame.radii().top_left - line / 2.0).max(0.0));
+        scene.stroke(&Stroke::new(line), transform, border_color, None, &edge);
     }
 }
 
@@ -266,21 +281,23 @@ fn draw_radio_button(
     scene: &mut impl PaintScene,
     checked: bool,
     center: Point,
+    radius: f64,
     transform: Affine,
     accent_color: Color,
-    scale: f64,
+    line: f64,
 ) {
-    let outer_ring = Circle::new(center, 8.0 * scale);
-    let gap = Circle::new(center, 6.0 * scale);
-    let inner_circle = Circle::new(center, 4.0 * scale);
+    let outer_ring = Circle::new(center, radius);
     if checked {
+        let gap = Circle::new(center, radius * 0.75);
+        let inner_circle = Circle::new(center, radius * 0.5);
         scene.fill(Fill::NonZero, transform, accent_color, None, &outer_ring);
         scene.fill(Fill::NonZero, transform, Color::WHITE, None, &gap);
         scene.fill(Fill::NonZero, transform, accent_color, None, &inner_circle);
     } else {
         const GRAY: Color = color::palette::css::GRAY;
+        let face = Circle::new(center, (radius - line).max(0.0));
         scene.fill(Fill::NonZero, transform, GRAY, None, &outer_ring);
-        scene.fill(Fill::NonZero, transform, Color::WHITE, None, &gap);
+        scene.fill(Fill::NonZero, transform, Color::WHITE, None, &face);
     }
 }
 
