@@ -5,68 +5,127 @@ use acde_scene::PaintScene;
 use acdom::acss::properties::keywords::Appearance;
 use acdom::local_name;
 use acdom::node::{Gauge, GaugeRegion};
+use acdom::traits::shell::ColorScheme;
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Stroke};
 use peniko::Fill;
 
-/// acrender: Chrome 159's light colours for checkboxes, radio buttons and range inputs: its default accent, the
-/// edge and face around it, the dark tick it draws on a light accent, and the disabled states (measured over white
-/// and black backgrounds, so the translucent ones keep their alpha)
-const ACCENT: Color = Color::from_rgb8(0, 117, 255);
-const EDGE: Color = Color::from_rgb8(118, 118, 118);
+/// acrender: the colours Chrome 159 draws checkboxes, radio buttons and range inputs in, for one
+/// colour scheme: its default accent, the edge and face around it, the range's track, and the
+/// disabled states (measured over white and black backgrounds, so the translucent ones keep their
+/// alpha)
+struct Palette {
+    accent: Color,
+    edge: Color,
+    face: Color,
+    track: Color,
+    track_edge: Color,
+    disabled_accent: Color,
+    disabled_edge: Color,
+    disabled_face: Color,
+    disabled_mark: Color,
+    disabled_track: Color,
+    disabled_track_edge: Color,
+    disabled_thumb: Color,
+}
+
+const LIGHT: Palette = Palette {
+    accent: Color::from_rgb8(0, 117, 255),
+    edge: Color::from_rgb8(118, 118, 118),
+    face: Color::WHITE,
+    track: Color::from_rgb8(239, 239, 239),
+    track_edge: Color::from_rgba8(118, 118, 118, 128),
+    disabled_accent: Color::from_rgba8(196, 196, 196, 198),
+    disabled_edge: Color::from_rgba8(196, 196, 196, 198),
+    disabled_face: Color::from_rgba8(245, 245, 245, 174),
+    disabled_mark: Color::from_rgba8(235, 235, 235, 232),
+    disabled_track: Color::from_rgba8(239, 239, 239, 77),
+    disabled_track_edge: Color::from_rgba8(118, 118, 118, 77),
+    disabled_thumb: Color::from_rgb8(203, 203, 203),
+};
+
+/// acrender: `color-scheme: dark` (all opaque)
+const DARK: Palette = Palette {
+    accent: Color::from_rgb8(153, 200, 255),
+    edge: Color::from_rgb8(133, 133, 133),
+    face: Color::from_rgb8(59, 59, 59),
+    track: Color::from_rgb8(59, 59, 59),
+    track_edge: Color::from_rgb8(133, 133, 133),
+    disabled_accent: Color::from_rgb8(117, 117, 117),
+    disabled_edge: Color::from_rgb8(98, 98, 98),
+    disabled_face: Color::from_rgb8(59, 59, 59),
+    disabled_mark: Color::from_rgb8(59, 59, 59),
+    disabled_track: Color::from_rgb8(54, 54, 54),
+    disabled_track_edge: Color::from_rgb8(98, 98, 98),
+    disabled_thumb: Color::from_rgb8(117, 117, 117),
+};
+
+/// acrender: the tick Chrome draws on an accent that white has less than 3:1 contrast with
 const DARK_MARK: Color = Color::from_rgb8(59, 59, 59);
-const DISABLED_EDGE: Color = Color::from_rgba8(196, 196, 196, 198);
-const DISABLED_FACE: Color = Color::from_rgba8(245, 245, 245, 174);
-const DISABLED_MARK: Color = Color::from_rgba8(235, 235, 235, 232);
-const TRACK: Color = Color::from_rgb8(239, 239, 239);
-const TRACK_EDGE: Color = Color::from_rgba8(118, 118, 118, 128);
-const DISABLED_TRACK: Color = Color::from_rgba8(239, 239, 239, 77);
-const DISABLED_TRACK_EDGE: Color = Color::from_rgba8(118, 118, 118, 77);
-const DISABLED_THUMB: Color = Color::from_rgb8(203, 203, 203);
 
 /// acrender: the colours a checkbox, radio button or range input is drawn in
 #[derive(Clone, Copy)]
 struct ControlColors {
+    /// a checked box, a checked radio's ring and dot
     accent: Color,
+    /// an unchecked control's edge
     edge: Color,
     face: Color,
+    /// the tick
     mark: Color,
-    disabled: bool,
+    track: Color,
+    track_edge: Color,
+    /// a range's filled part and thumb
+    thumb: Color,
 }
 
 impl ControlColors {
-    /// The colours of a control with the accent `accent`, enabled or not: the tick is white unless it would have less
-    /// than 3:1 contrast with the accent (Chrome draws a dark one on a light accent)
-    fn new(accent: Color, disabled: bool) -> Self {
+    /// The colours of a control in `palette` with the accent `accent` (the palette's own when
+    /// `None`), enabled or not: the tick is white unless it would have less than 3:1 contrast with
+    /// the accent (Chrome draws a dark one on a light accent, as its dark scheme's)
+    fn new(palette: &Palette, accent: Option<Color>, disabled: bool) -> Self {
         if disabled {
             return Self {
-                accent: DISABLED_EDGE,
-                edge: DISABLED_EDGE,
-                face: DISABLED_FACE,
-                mark: DISABLED_MARK,
-                disabled,
+                accent: palette.disabled_accent,
+                edge: palette.disabled_edge,
+                face: palette.disabled_face,
+                mark: palette.disabled_mark,
+                track: palette.disabled_track,
+                track_edge: palette.disabled_track_edge,
+                thumb: palette.disabled_thumb,
             };
         }
+        let accent = accent.unwrap_or(palette.accent);
         let mark = match contrast_ratio(accent, Color::WHITE) < 3.0 {
             true => DARK_MARK,
             false => Color::WHITE,
         };
         Self {
             accent,
-            edge: EDGE,
-            face: Color::WHITE,
+            edge: palette.edge,
+            face: palette.face,
             mark,
-            disabled,
+            track: palette.track,
+            track_edge: palette.track_edge,
+            thumb: accent,
         }
     }
 }
 
 impl ElementCx<'_, '_> {
-    /// The accent the controls are drawn in: the host's accent when it sets one (the same colour `AccentColor`
-    /// takes), otherwise Chrome's default (acss has no `accent-color` yet, so an author's is not used)
-    fn accent_color(&self) -> Color {
-        match self.context.dom.viewport().accent {
-            Some([r, g, b]) => Color::from_rgb8(r, g, b),
-            None => ACCENT,
+    /// The host's accent, when it sets one (the same colour `AccentColor` takes); otherwise the
+    /// controls take their palette's (acss has no `accent-color` yet, so an author's is not used)
+    fn host_accent(&self) -> Option<Color> {
+        let [r, g, b] = self.context.dom.viewport().accent?;
+        Some(Color::from_rgb8(r, g, b))
+    }
+
+    /// Chrome's palette for the control's used colour scheme: dark when its `color-scheme` allows
+    /// dark and the page prefers it, or allows only dark
+    fn palette(&self) -> &'static Palette {
+        let prefers_dark = self.context.dom.viewport().color_scheme == ColorScheme::Dark;
+        match self.style.groups.color_scheme().is_dark(prefers_dark) {
+            true => &DARK,
+            false => &LIGHT,
         }
     }
 
@@ -105,7 +164,7 @@ impl ElementCx<'_, '_> {
             return;
         }
         let disabled = self.node.attr(local_name!("disabled")).is_some();
-        let colors = ControlColors::new(self.accent_color(), disabled);
+        let colors = ControlColors::new(self.palette(), self.host_accent(), disabled);
         // acrender: a range input is a track, its filled part and a thumb
         if let Some(fraction) = self.element.range_input_fraction() {
             let (border_box, content) = (self.frame.border_box, self.frame.content_box);
@@ -246,15 +305,7 @@ fn draw_range(
         cy + height / 2.0,
     );
     let radius = height / 2.0;
-    let (fill, edge, value, thumb) = match colors.disabled {
-        true => (
-            DISABLED_TRACK,
-            DISABLED_TRACK_EDGE,
-            DISABLED_THUMB,
-            DISABLED_THUMB,
-        ),
-        false => (TRACK, TRACK_EDGE, colors.accent, colors.accent),
-    };
+    let (fill, edge, value, thumb) = (colors.track, colors.track_edge, colors.thumb, colors.thumb);
     scene.fill(
         Fill::NonZero,
         transform,
@@ -296,9 +347,9 @@ fn draw_checkbox(
     let line = scale.min(size / 2.0);
     let radius = 2.0 * scale;
     if !checked {
-        let face = square.inset(-line).to_rounded_rect(radius);
-        scene.fill(Fill::NonZero, transform, colors.face, None, &face);
+        // acrender: the face reaches the middle of the edge, so no seam shows between them
         let edge = square.inset(-line / 2.0).to_rounded_rect(radius);
+        scene.fill(Fill::NonZero, transform, colors.face, None, &edge);
         scene.stroke(&Stroke::new(line), transform, colors.edge, None, &edge);
         return;
     }

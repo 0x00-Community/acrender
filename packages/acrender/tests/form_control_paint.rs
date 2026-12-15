@@ -8,6 +8,7 @@ mod support;
 
 use acde_scene::{Paint, RenderCommand, Scene};
 use acdom::node::SpecialElementData;
+use acdom::traits::shell::ColorScheme;
 use acdom::{BaseDocument, local_name};
 use kurbo::{Cap, Join, Rect, Shape};
 
@@ -26,8 +27,19 @@ fn marks(html: &str, accent: Option<[u8; 3]>) -> Vec<Mark> {
 
 /// The resolved document of `html` (with the host accent `accent`) and the marks painted for it
 fn painted(html: &str, accent: Option<[u8; 3]>) -> (BaseDocument, Vec<Mark>) {
+    painted_in(html, accent, ColorScheme::Light)
+}
+
+/// [`painted`] in a page that prefers `scheme`
+fn painted_in(
+    html: &str,
+    accent: Option<[u8; 3]>,
+    scheme: ColorScheme,
+) -> (BaseDocument, Vec<Mark>) {
     let mut config = support::config(800, 600, 1.0, None);
-    config.viewport.as_mut().unwrap().accent = accent;
+    let viewport = config.viewport.as_mut().unwrap();
+    viewport.accent = accent;
+    viewport.color_scheme = scheme;
     let mut doc = support::load(html, config);
     // the embedder (libacde) keeps a range input's thumb position; here it is `value` of 0..100
     let ranges: Vec<_> = doc
@@ -148,7 +160,7 @@ fn checkboxes_are_drawn_as_chrome_draws_them() {
     assert_eq!(unchecked.len(), 2, "a face and an edge: {unchecked:?}");
     assert_fill(
         unchecked[0],
-        Rect::new(11.0, 11.0, 22.0, 22.0),
+        Rect::new(10.5, 10.5, 22.5, 22.5),
         WHITE,
         "unchecked face",
     );
@@ -338,7 +350,7 @@ fn native_checkboxes_and_radios_have_no_padding_or_border() {
     );
     assert_fill(
         native[0],
-        Rect::new(11.0, 11.0, 22.0, 22.0),
+        Rect::new(10.5, 10.5, 22.5, 22.5),
         WHITE,
         "#a's face fills its box",
     );
@@ -429,4 +441,64 @@ fn a_native_control_keeps_its_shadows_and_outline_with_an_inset_shadow_over_the_
         face < shadow,
         "the inset shadow is over the widget: {inset:?}"
     );
+}
+
+#[test]
+fn controls_in_a_dark_color_scheme_take_chrome_s_dark_colours() {
+    // Chrome 159 with `color-scheme: dark` (all opaque): accent #99c8ff with the dark tick, edge
+    // #858585 on a #3b3b3b face, a #3b3b3b track; disabled: #626262 edge, #757575 fill, a #363636
+    // track
+    let page = |scheme: &str| {
+        format!(
+            "<style>body {{ margin: 0 }} input {{ position: absolute; margin: 0; top: 10px; \
+             color-scheme: {scheme} }}</style>\
+             <input type=checkbox style='left: 10px'><input type=checkbox checked style='left: 40px'>\
+             <input type=radio checked style='left: 70px'><input type=checkbox disabled style='left: 100px'>\
+             <input type=checkbox disabled checked style='left: 130px'>\
+             <input type=range style='left: 160px'><input type=range disabled style='left: 300px'>"
+        )
+    };
+    let rgb = |v: u8| [v, v, v, 255];
+    let (face, edge, accent) = (rgb(59), rgb(133), [153, 200, 255, 255]);
+    let dark = [
+        (10.0, vec![face, edge]),
+        (40.0, vec![accent, rgb(59)]),
+        (70.0, vec![face, accent, accent]),
+        (100.0, vec![face, rgb(98)]),
+        (130.0, vec![rgb(117), rgb(59)]),
+    ];
+    let track = |marks: &[Mark], x: f64| -> Vec<[u8; 4]> {
+        within(marks, Rect::new(x, 10.0, x + 129.0, 26.0))
+            .iter()
+            .map(|m| m.rgba)
+            .collect()
+    };
+    for (scheme, prefers) in [
+        ("dark", ColorScheme::Light),
+        ("light dark", ColorScheme::Dark),
+    ] {
+        let (_, marks) = painted_in(&page(scheme), None, prefers);
+        for (x, colours) in &dark {
+            let drawn: Vec<_> = within(&marks, square(*x)).iter().map(|m| m.rgba).collect();
+            assert_eq!(&drawn, colours, "{scheme} at {x}");
+        }
+        assert_eq!(
+            track(&marks, 160.0),
+            [face, accent, edge, accent],
+            "{scheme}"
+        );
+        let (off, off_edge, off_thumb) = (rgb(54), rgb(98), rgb(117));
+        assert_eq!(
+            track(&marks, 300.0),
+            [off, off_thumb, off_edge, off_thumb],
+            "{scheme}"
+        );
+    }
+    // `light dark` in a page that prefers light is light
+    let (_, marks) = painted_in(&page("light dark"), None, ColorScheme::Light);
+    let drawn: Vec<_> = within(&marks, square(40.0))
+        .iter()
+        .map(|m| m.rgba)
+        .collect();
+    assert_eq!(drawn, [ACCENT, WHITE]);
 }
