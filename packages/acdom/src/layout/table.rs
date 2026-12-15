@@ -188,35 +188,40 @@ struct ColumnCursor {
     col: u16,
     /// The total number of columns seen so far
     num_columns: u16,
-    /// For each column, the number of rows (from the current one on) a rowspan cell occupies it
-    rowspans: Vec<u16>,
+    /// acrender: how many rows have started (the current row's index plus one)
+    rows: u32,
+    /// acrender: for each column, the row count up to which a rowspan cell occupies it (it is
+    /// occupied while `rows` is below it): starting a row costs nothing however many columns
+    /// there are
+    occupied_until: Vec<u32>,
 }
 
 impl ColumnCursor {
     fn start_row(&mut self) {
         self.col = 0;
-        for remaining in self.rowspans.iter_mut() {
-            *remaining = remaining.saturating_sub(1);
-        }
+        self.rows += 1;
     }
 
     /// Advance past occupied columns, returning the column of the next cell
     fn next_free(&mut self) -> u16 {
-        while self.rowspans.get(self.col as usize).is_some_and(|r| *r > 0) {
+        while self
+            .occupied_until
+            .get(self.col as usize)
+            .is_some_and(|until| self.rows < *until)
+        {
             self.col += 1;
         }
         self.col
     }
 
     fn place(&mut self, colspan: u16, rowspan: u16) {
-        let end = self.col + colspan;
-        if self.rowspans.len() < end as usize {
-            self.rowspans.resize(end as usize, 0);
+        let end = self.col.saturating_add(colspan);
+        if self.occupied_until.len() < end as usize {
+            self.occupied_until.resize(end as usize, 0);
         }
-        // acrender: counting the current row, which `start_row` takes off when the next starts:
-        // with `rowspan - 1` the column was free again in the cell's second row
-        for remaining in &mut self.rowspans[self.col as usize..end as usize] {
-            *remaining = rowspan;
+        let until = self.rows + u32::from(rowspan);
+        for occupied in &mut self.occupied_until[self.col as usize..end as usize] {
+            *occupied = until;
         }
         self.col = end;
         self.num_columns = self.num_columns.max(end);
@@ -784,15 +789,15 @@ fn collect_table_cells(
         }
         DisplayInside::TableCell => {
             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            let colspan: u16 = node
-                .attr(local_name!("colspan"))
-                .and_then(|val| val.parse().ok())
-                .unwrap_or(1);
-            let rowspan: u16 = node
-                .attr(local_name!("rowspan"))
-                .and_then(|val| val.parse::<u16>().ok())
-                .map(|v| v.clamp(1, 65534))
-                .unwrap_or(1);
+            // acrender: parsed and clamped as HTML says (1 to 1000 columns, up to 65534 rows), so
+            // a table's grid stays as large as Chrome's at most
+            let span = |name, max: u32| {
+                node.attr(name)
+                    .and_then(super::select::parse_non_negative_integer)
+                    .map_or(1, |v| v.clamp(1, max) as u16)
+            };
+            let colspan = span(local_name!("colspan"), 1000);
+            let rowspan = span(local_name!("rowspan"), 65534);
             let mut style = table_taffy_style(&node_style, calcs, wm);
             let col = cursor.next_free();
 
@@ -1230,6 +1235,22 @@ mod tests {
             1,
             "one run between two spanning cells"
         );
+    }
+
+    /// acrender: `colspan` and `rowspan` are parsed as HTML integers and clamped as in Chrome
+    /// (`colspan` 1 to 1000, `rowspan` up to 65534; 0 or junk is 1)
+    #[test]
+    fn spans_are_parsed_and_clamped_as_in_chrome() {
+        let doc = load(
+            "<table id=t><tr><td colspan=\"5000\"></td><td rowspan=\" 2px\"></td>\
+             <td colspan=\"0\"></td><td colspan=\"70000\"></td><td colspan=x></td></tr><tr></tr></table>",
+        );
+        let spans: Vec<_> = table(&doc, by_id(&doc, "t"))
+            .cells
+            .iter()
+            .map(|cell| (cell.column_span, cell.row_span))
+            .collect();
+        assert_eq!(spans, [(1000, 1), (1, 2), (1, 1), (1000, 1), (1, 1)]);
     }
 
     /// acrender: a cell's column skips the columns rowspan cells above it still occupy, as Taffy's
