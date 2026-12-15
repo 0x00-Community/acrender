@@ -591,9 +591,9 @@ fn fields_buttons_and_gauges_in_a_dark_color_scheme_take_chrome_s_dark_colours()
 #[test]
 fn native_fields_and_buttons_are_drawn_as_chrome_s_theme_draws_them() {
     // Chrome 159's theme draws a native button, colour well, text field, drop-down box and
-    // textarea as a face inside a 1px frame round the border box, with 2px corners left unpainted
-    // (not the CSS background and 2px inset or outset border). A page's own border colour or radius
-    // gives back the CSS boxes
+    // textarea as its border box less half a pixel, with 2px corners, filled with a face and
+    // stroked with a 1px frame, nothing outside the frame's rounded corners (not the CSS background
+    // and 2px inset or outset border). A page's own border colour or radius gives back the CSS boxes
     let page = "<style>body { margin: 0 } body > * { position: absolute; margin: 0; top: 10px }\
         </style><button id=b style='left: 10px'>B</button>\
         <input id=t style='left: 60px; width: 40px'>\
@@ -614,7 +614,7 @@ fn native_fields_and_buttons_are_drawn_as_chrome_s_theme_draws_them() {
         // acrender: painted snapped to device pixels
         let area = box_of(&doc, id).round();
         let drawn = within(&marks, area);
-        assert_fill(drawn[0], area.inflate(-1.0, -1.0), face, id);
+        assert_fill(drawn[0], area.inflate(-0.5, -0.5), face, id);
         assert_stroke(drawn[1], area.inflate(-0.5, -0.5), 1.0, EDGE, id);
     }
     let red = within(&marks, box_of(&doc, "red"));
@@ -661,7 +661,7 @@ fn disabled_controls_take_chrome_s_disabled_colours() {
         // acrender: painted snapped to device pixels
         let area = box_of(&doc, id).round();
         let drawn = within(&marks, area);
-        assert_fill(drawn[0], area.inflate(-1.0, -1.0), face, id);
+        assert_fill(drawn[0], area.inflate(-0.5, -0.5), face, id);
         assert_stroke(drawn[1], area.inflate(-0.5, -0.5), 1.0, edge, id);
     }
     for id in ["s", "ds"] {

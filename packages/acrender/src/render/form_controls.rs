@@ -334,21 +334,19 @@ impl ElementCx<'_, '_> {
         (!styled).then_some(drawn)
     }
 
-    /// acrender: draw a native control's box as Chrome's theme does: its face and a 1px frame round
-    /// the border box, with 2px corners (outside them the box is not painted)
+    /// acrender: draw a native control's box as Chrome's theme does: the border box less half a 1px
+    /// line, with 2px corners, filled with its face and stroked with a 1px frame (outside the
+    /// frame's rounded corners the box is not painted)
     pub(super) fn draw_native_box(&self, scene: &mut impl PaintScene, native: NativeBox) {
         let line = self.scale;
-        let radius = 2.0 * self.scale;
-        let border_box = self.frame.border_box;
-        let face = border_box
-            .inset(-line)
-            .to_rounded_rect((radius - line).max(0.0));
-        scene.fill(Fill::NonZero, self.transform, native.face, None, &face);
-        let frame = border_box
+        let shape = self
+            .frame
+            .border_box
             .inset(-line / 2.0)
-            .to_rounded_rect(radius - line / 2.0);
+            .to_rounded_rect(2.0 * self.scale);
+        scene.fill(Fill::NonZero, self.transform, native.face, None, &shape);
         let stroke = Stroke::new(line);
-        scene.stroke(&stroke, self.transform, native.frame, None, &frame);
+        scene.stroke(&stroke, self.transform, native.frame, None, &shape);
     }
 
     pub(super) fn draw_input(&self, scene: &mut impl PaintScene) {
