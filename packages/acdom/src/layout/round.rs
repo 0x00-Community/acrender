@@ -12,6 +12,15 @@
 //! or grid item, a percentage), and a device pixel short at most where Chrome cuts a box's place
 //! and size apart before adding them (`left: 0.3px; width: 10.45px` at a scale of 2).
 //!
+//! Every length and place is first saturated at what a LayoutUnit holds, 2^25 device pixels, as
+//! Blink saturates its LayoutUnits, so a box laid out 1e9px away or wide sits and spans as in
+//! Chrome, and a length past f32 (two `calc(infinity * 1px)` borders) no longer reaches the boxes
+//! around it. Chrome reports and paints such boxes through floats, which hold 2^25 only to 4 px:
+//! its `getBoundingClientRect` there is a few pixels off its LayoutUnits, and a box whose far edge
+//! comes back to where it started (`margin-left: -1e9px; width: 3e9px` in an `overflow: hidden`
+//! box) paints a 2px sliver of its border there. Those are float artifacts and are not followed:
+//! here the far edge lands where the LayoutUnits put it, just short of the container.
+//!
 //! Known deviation: hit testing reads these snapped boxes where Blink hit-tests its unsnapped
 //! layout, so a point less than half a device pixel past an edge can hit the box beside it.
 //!
@@ -33,6 +42,12 @@ struct Placer {
     size: Size<f32>,
 }
 
+/// The most and the least a LayoutUnit holds, in 64ths of a device pixel: Blink's saturate at
+/// `kIntMaxForLayoutUnit` (33554431.98 px) and its negative, so a box laid out 1e9px away or wide
+/// (`margin-left: -1e9px`, `calc(infinity * 1px)`) is placed and sized at the limit, as in Chrome
+const MOST_UNITS: f64 = i32::MAX as f64;
+const LEAST_UNITS: f64 = i32::MIN as f64;
+
 /// How lengths in CSS px are rounded into `final_layout`: to whole device pixels at `scale`
 #[derive(Clone, Copy)]
 pub(crate) struct Snap {
@@ -52,9 +67,40 @@ impl Snap {
     }
 
     /// `v` in LayoutUnits, 64ths of a device pixel, cut toward zero as Blink makes one from a float
+    /// (NaN is none). A box's place and size are each saturated (see [`Self::saturate`]) and its
+    /// far edge is not: Blink keeps a rect as a place and a size
     fn units(self, v: f32) -> f64 {
         let units = f64::from(v) * self.scale * 64.0;
+        if units.is_nan() {
+            return 0.0;
+        }
         (units + units.signum() * 1e-3).trunc()
+    }
+
+    /// `v` in CSS px held to what a LayoutUnit holds at this scale (NaN is none); itself when it
+    /// fits, as every length short of 2^25 device pixels does
+    fn saturate(self, v: f32) -> f32 {
+        if v.is_nan() {
+            return 0.0;
+        }
+        let limit = |units: f64| units / 64.0 / self.scale;
+        f64::from(v).clamp(limit(LEAST_UNITS), limit(MOST_UNITS)) as f32
+    }
+
+    /// `layout` with every length saturated (see [`Self::saturate`])
+    fn saturated(self, mut layout: Layout) -> Layout {
+        let point = |p: Point<f32>| p.map(|v| self.saturate(v));
+        let rect = |r: taffy::Rect<f32>| r.map(|v| self.saturate(v));
+        layout.location = point(layout.location);
+        layout.size = layout.size.map(|v| self.saturate(v));
+        layout.scrollbar_size = layout.scrollbar_size.map(|v| self.saturate(v));
+        layout.border = rect(layout.border);
+        layout.padding = rect(layout.padding);
+        layout.margin = rect(layout.margin);
+        let overflow = layout.scrollable_overflow_rect;
+        layout.scrollable_overflow_rect =
+            taffy::ScrollableOverflow::new(rect(overflow.rect()), overflow.is_reversed());
+        layout
     }
 
     /// `units` rounded half up to a device pixel, as Blink rounds a LayoutUnit (`Round`), in CSS px
@@ -131,11 +177,14 @@ impl LayoutPassState<'_> {
         parent_pos: Point<f32>,
         rounded_parent_pos: Point<f32>,
     ) -> (Point<f32>, Point<f32>, Size<f32>) {
-        let unrounded = self.physical_unrounded_layout(node_id, placer);
+        // acrender: saturated as Blink's LayoutUnits are, each length and then the place in the
+        // page; a length past f32 (two `calc(infinity * 1px)` borders sum to infinity) no longer
+        // reaches the boxes around it
+        let unrounded = snap.saturated(self.physical_unrounded_layout(node_id, placer));
 
         let pos = Point {
-            x: parent_pos.x + unrounded.location.x,
-            y: parent_pos.y + unrounded.location.y,
+            x: snap.saturate(parent_pos.x + unrounded.location.x),
+            y: snap.saturate(parent_pos.y + unrounded.location.y),
         };
         let size = unrounded.size;
         // acrender: in LayoutUnits, each edge cut from its own place (see the module docs)
@@ -369,5 +418,90 @@ body{margin:0} div{position:absolute;background:#4a8}
         );
         let round = |v: f32| snap.px(snap.units(v));
         assert_eq!((round(-0.25), round(0.25)), (0.0, 0.5), "half up");
+    }
+
+    const HUGE: &str = r#"<!doctype html><html><head><style>
+body{margin:0} .c{display:inline-block;vertical-align:top;overflow:hidden;width:180px;height:120px;margin:4px} .c>div{width:60px;height:40px}
+</style></head><body>
+<div class=c><div id=m5 style="margin-left: -1e9px; width: 3e9px; border: 10px ridge"></div></div>
+<div class=c><div id=m6 style="margin-top: -1e9px; height: 2e9px; border: 10px ridge"></div></div>
+<div class=c><div id=m11 style="margin-left: -1e9px; width: 3e9px; border: 9px ridge; border-radius: 9px"></div></div>
+<div class=c><div id=m12 style="border: calc(infinity * 1px) double"></div></div>
+<div class=c><div id=r7 style="position: relative; left: -3e9px; border: 2e9px double"></div></div>
+<div class=c><div id=w1 style="width: 1e9px; height: 1e9px; border: 10px double"></div></div>
+<div class=c><div id=ab style="position: absolute; left: -2e9px; width: 4e9px; height: 20px"></div></div>
+<div class=c><div id=nest style="margin-left: -1e9px; width: 3e9px"><div id=inner style="margin-left: 1e9px; width: 50px; height: 20px"></div></div></div>
+</body></html>"#;
+
+    /// A device scale and the boxes of `HUGE` there: id and (x, y, width, height)
+    type ChromeRects = (f32, [(&'static str, [f32; 4]); 9]);
+
+    /// Chrome 159's `getBoundingClientRect()` (x, y, width, height) of each box of `HUGE` at a device
+    /// scale of 1 and 2: Blink saturates each length at 2^25 device pixels. The page coordinates
+    /// past 2^24 are Chrome's floats, a few pixels off the LayoutUnits they come from
+    const CHROME_HUGE: [ChromeRects; 2] = [
+        (
+            1.0,
+            [
+                ("m5", [-33554426.0, 4.0, 33554432.0, 60.0]),
+                ("m6", [196.0, -33554426.0, 80.0, 33554432.0]),
+                ("m11", [-33554042.0, 4.0, 33554432.0, 58.0]),
+                ("m12", [580.0, 4.0, 33554432.0, 33554432.0]),
+                ("r7", [-33554426.0, 132.0, 33554432.0, 33554432.0]),
+                ("w1", [196.0, 132.0, 33554432.0, 33554432.0]),
+                ("ab", [-33554430.0, 132.0, 33554428.0, 20.0]),
+                ("nest", [-33553850.0, 132.0, 33554428.0, 40.0]),
+                ("inner", [578.0, 132.0, 50.0, 20.0]),
+            ],
+        ),
+        (
+            2.0,
+            [
+                ("m5", [-16777211.0, 4.0, 16777216.0, 60.0]),
+                ("m6", [196.0, -16777211.0, 80.0, 16777216.0]),
+                ("m11", [-16776827.0, 4.0, 16777216.0, 58.0]),
+                ("m12", [580.0, 4.0, 16777216.0, 16777216.0]),
+                ("r7", [-16777211.0, 132.0, 16777216.0, 16777216.0]),
+                ("w1", [196.0, 132.0, 16777216.0, 16777216.0]),
+                ("ab", [-16777215.0, 132.0, 16777214.0, 20.0]),
+                ("nest", [-16776635.0, 132.0, 16777214.0, 40.0]),
+                ("inner", [579.0, 132.0, 50.0, 20.0]),
+            ],
+        ),
+    ];
+
+    #[test]
+    fn boxes_past_the_layout_unit_limit_are_placed_and_sized_at_it_as_in_chrome() {
+        for (scale, boxes) in CHROME_HUGE {
+            let size = |css: f32| (css * scale) as u32;
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(
+                    size(800.0),
+                    size(600.0),
+                    scale,
+                    ColorScheme::Light,
+                )),
+                ..DocumentConfig::default()
+            };
+            let mut doc = test_html::load(HUGE, config);
+            doc.resolve(0.0);
+            let root = doc.root_element().final_layout();
+            assert!(
+                root.size.height.is_finite() && root.scrollable_overflow_rect.bottom().is_finite(),
+                "the root at {scale}: {root:?}"
+            );
+            for (id, chrome) in boxes {
+                let node = &doc.nodes[doc.get_element_by_id(id).unwrap()];
+                let at = node.absolute_position(0.0, 0.0);
+                let size = node.final_layout().size;
+                let ours = [at.x, at.y, size.width, size.height];
+                let off = ours
+                    .iter()
+                    .zip(chrome)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f32::max);
+                assert!(off <= 8.0, "{id} at {scale}: {ours:?}, Chrome {chrome:?}");
+            }
+        }
     }
 }

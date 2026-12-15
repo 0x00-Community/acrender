@@ -2,8 +2,8 @@
 //! f32::MAX, and two borders or paddings sum to infinity) is left out of the paint, but the rest
 //! of the page still paints. Its infinite size reaches every ancestor's overflow, and the check
 //! for geometry f32 cannot hold looked at the overflow, so it left out the root with the whole
-//! page. (A box in the flow whose height is auto takes the infinity into its own size; up to the
-//! root that is layout's, as Blink saturates its LayoutUnit at 33554431 px.)
+//! page. Laid out, each place and size is saturated at 2^25 device pixels as Blink's LayoutUnit
+//! is, so a box in the flow with such borders paints at that size, as in Chrome.
 
 mod support;
 
@@ -62,4 +62,26 @@ fn a_box_too_large_for_f32_leaves_the_rest_of_the_page_painted() {
             "{style}: the square placed beside the box after it paints"
         );
     }
+}
+
+#[test]
+fn a_box_in_the_flow_with_infinite_borders_paints_them_at_the_layout_limit() {
+    let html = "<!doctype html><style>body { margin: 0 }</style>\
+        <div style='width: 20px; height: 20px; background: rgb(0, 128, 0)'></div>\
+        <div style='border: calc(infinity * 1px) double; border-color: rgb(255, 0, 0) purple blue rgb(255, 165, 0)'></div>";
+    let viewport = kurbo::Rect::new(0.0, 0.0, 800.0, 600.0);
+    let shows = |rgb| {
+        fills_in(html, rgb)
+            .iter()
+            .any(|r| !r.intersect(viewport).is_zero_area())
+    };
+    assert_eq!(
+        fills_in(html, [0, 128, 0]),
+        [kurbo::Rect::new(0.0, 0.0, 20.0, 20.0)]
+    );
+    assert!(shows([255, 0, 0]), "the top border shows below the square");
+    assert!(
+        shows([255, 165, 0]),
+        "the left border shows below the square"
+    );
 }
