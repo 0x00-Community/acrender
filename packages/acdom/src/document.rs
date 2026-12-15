@@ -2753,7 +2753,7 @@ impl BaseDocument {
             if !(node.is_element() || node.is_anonymous()) {
                 return None;
             }
-            let pos = node.offset_top_left();
+            let pos = self.offset_place(node);
             let size = node.unrounded_layout().size;
             #[cfg(feature = "writing-mode")]
             let size = match node.containing_block() {
@@ -2800,6 +2800,33 @@ impl BaseDocument {
             width: bounds.width,
             height: bounds.height,
         })
+    }
+
+    /// acrender: `node`'s offsetLeft / offsetTop unrounded, as Chrome keeps them until it rounds
+    /// them: its border box's place in the document less its offset parent's padding edge, with
+    /// no scroll offset between them (`offset_top_left` adds the rounded layout's places, which
+    /// lose the fraction Chrome snaps offsetWidth / offsetHeight with)
+    fn offset_place(&self, node: &Node) -> crate::util::Point<f32> {
+        let parent = node
+            .offset_parent()
+            .filter(|parent| !parent.is_static_body());
+        let (mut place, _) = self.physical_unrounded_geometry(node.id);
+        let mut current = node.containing_block();
+        while let Some(block) = current.and_then(|id| self.nodes.get(id)) {
+            let scroll = block.scroll_offset();
+            place.x += scroll.x as f32;
+            place.y += scroll.y as f32;
+            if parent.is_some_and(|parent| parent.id == block.id) {
+                break;
+            }
+            current = block.containing_block();
+        }
+        if let Some(parent) = parent {
+            let (at, layout) = self.physical_unrounded_geometry(parent.id);
+            place.x -= at.x + layout.border.left;
+            place.y -= at.y + layout.border.top;
+        }
+        place
     }
 
     /// Computes the sizes and positions of the `Node`'s box fragments relative to the
@@ -3934,6 +3961,32 @@ mod geometry_tests {
                 "{wm}: its content moves"
             );
         }
+    }
+
+    /// acrender: offsetLeft / offsetTop keep a box's sub-pixel place (Chrome rounds it, and snaps
+    /// offsetWidth / offsetHeight with its fraction, only when script reads them), and a scrolled
+    /// box between an element and its offset parent does not move it
+    #[test]
+    fn an_offset_keeps_its_fraction_and_ignores_scrolling() {
+        let html = "<style>body { margin: 0 } #a { position: absolute; left: 8.25px; top: 135.5px; width: 20px; height: 18px } \
+             #p { position: relative; margin: 10.5px; border: 2px solid } #s { height: 50px; overflow: scroll } \
+             #in { height: 200px; margin-top: 30.25px }</style>\
+             <div id=a></div><div id=p><div id=s><div id=in></div></div></div>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let offset = |doc: &BaseDocument, name: &str| {
+            let r = doc.offset_rect(by_id(doc, name)).unwrap();
+            (r.x, r.y)
+        };
+        assert_eq!(offset(&doc, "a"), (8.25, 135.5));
+        assert_eq!(offset(&doc, "in"), (0.0, 30.25));
+        doc.scroll_to(by_id(&doc, "s"), 0.0, 40.0, ScrollBehavior::Instant);
+        doc.resolve(0.0);
+        assert_eq!(offset(&doc, "in"), (0.0, 30.25), "scrolled");
     }
 
     /// acrender: an inline element's box is its own content area (its first available font's
