@@ -14,11 +14,10 @@
 //!   back. Percentage padding on such a box resolves against the containing block's inline size
 //!   ([`LayoutPassState::orthogonal_percent_basis`]).
 //! - Geometry: `unrounded_layout` is written by the placing algorithm in *its* writing mode.
-//!   [`physicalise_and_round_layout`] converts every layout to physical coordinates (mirroring
-//!   the block axis for `*-rl` modes) and rounds it, replacing `taffy::round_layout`.
+//!   [`physical_layout`] converts it to physical coordinates (mirroring the block axis for `*-rl`
+//!   modes), which `layout::round` does for every box before rounding it.
 //!
 //! [`compute_child_layout_in_own_wm`]: LayoutPassState::compute_child_layout_in_own_wm
-//! [`physicalise_and_round_layout`]: LayoutPassState::physicalise_and_round_layout
 
 use super::{BlockContext, LayoutPassState};
 use crate::document::BaseDocument;
@@ -27,7 +26,7 @@ use crate::node::Node;
 use acss_taffy::Frame as WritingMode;
 use taffy::{
     AvailableSpace, AxisStaticEdge, AxisStaticPosition, Layout, LayoutInput, LayoutOutput, NodeId,
-    Point, RoundTree, RunMode, Size, TraversePartialTree,
+    Point, RoundTree, RunMode, Size,
 };
 
 impl BaseDocument {
@@ -195,137 +194,6 @@ impl LayoutPassState<'_> {
         transpose_static_positions(&mut output, self.layout_wm, parent_wm);
         output.transpose()
     }
-
-    /// Convert every `unrounded_layout` (written in the writing mode of the box that placed it) to
-    /// physical coordinates and round it into `final_layout`. Mirrors `taffy::round_layout`,
-    /// which it replaces: rounding is applied to cumulative physical positions so that adjacent
-    /// boxes never gain gaps or overlaps.
-    pub(crate) fn physicalise_and_round_layout(&mut self, root: NodeId) {
-        let (width, height) = self.css_viewport_size();
-        let viewport = Size { width, height };
-        let root_wm = self.layout_wm_of(dom_node_id(root));
-        self.physicalise_and_round_inner(root, root_wm, viewport, Point::ZERO, Point::ZERO);
-    }
-
-    fn physicalise_and_round_inner(
-        &mut self,
-        node_id: NodeId,
-        placer_wm: WritingMode,
-        placer_size: Size<f32>,
-        parent_pos: Point<f32>,
-        rounded_parent_pos: Point<f32>,
-    ) {
-        let (pos, rounded_pos, size) = self.physicalise_and_round_one(
-            node_id,
-            placer_wm,
-            placer_size,
-            parent_pos,
-            rounded_parent_pos,
-        );
-
-        let wm = self.layout_wm_of(dom_node_id(node_id));
-        self.node_from_id_mut(node_id)
-            .layout_data_mut()
-            .writing_mode = wm;
-        for index in 0..self.child_count(node_id) {
-            let child = self.get_child_id(node_id, index);
-            if !self.is_out_of_flow(child) {
-                self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos);
-            }
-        }
-        for index in 0..self.hoisted_child_count(node_id) {
-            let child = self.get_hoisted_child_id(node_id, index);
-            self.physicalise_and_round_inner(child, wm, size, pos, rounded_pos);
-        }
-        // acrender: a table's rows and row groups are not among its layout children, but have a
-        // box placed in its border box as the cells are (`TableContext::part_layouts`)
-        let parts: Vec<NodeId> = match &self.nodes[dom_node_id(node_id)]
-            .element_data()
-            .map(|e| &e.special_data)
-        {
-            Some(crate::node::SpecialElementData::TableRoot(table)) => {
-                table.parts().map(crate::taffy_node_id).collect()
-            }
-            _ => Vec::new(),
-        };
-        for part in parts {
-            if self.nodes.contains_key(dom_node_id(part)) {
-                self.physicalise_and_round_one(part, wm, size, pos, rounded_pos);
-            }
-        }
-    }
-
-    /// Convert the `unrounded_layout` of `node_id` to physical coordinates and round it into its
-    /// `final_layout` (see [`Self::physicalise_and_round_layout`]); its position in the page,
-    /// unrounded and rounded, and its physical size, for its children.
-    fn physicalise_and_round_one(
-        &mut self,
-        node_id: NodeId,
-        placer_wm: WritingMode,
-        placer_size: Size<f32>,
-        parent_pos: Point<f32>,
-        rounded_parent_pos: Point<f32>,
-    ) -> (Point<f32>, Point<f32>, Size<f32>) {
-        let unrounded = physical_layout(self.get_unrounded_layout(node_id), placer_wm, placer_size);
-
-        let pos = Point {
-            x: parent_pos.x + unrounded.location.x,
-            y: parent_pos.y + unrounded.location.y,
-        };
-        let size = unrounded.size;
-        // As in `taffy::round_layout`: the box's outer edges are rounded in absolute coordinates and
-        // every inner edge is rounded relative to them, so adjacent boxes never overlap or gap.
-        let rounded_pos = Point {
-            x: pos.x.round(),
-            y: pos.y.round(),
-        };
-        let rounded_end = Point {
-            x: (pos.x + size.width).round(),
-            y: (pos.y + size.height).round(),
-        };
-        let from_left = |v: f32| (pos.x + v).round() - rounded_pos.x;
-        let from_top = |v: f32| (pos.y + v).round() - rounded_pos.y;
-        let from_right = |v: f32| rounded_end.x - (pos.x + size.width - v).round();
-        let from_bottom = |v: f32| rounded_end.y - (pos.y + size.height - v).round();
-
-        let mut layout = unrounded;
-        layout.location = Point {
-            x: rounded_pos.x - rounded_parent_pos.x,
-            y: rounded_pos.y - rounded_parent_pos.y,
-        };
-        layout.size = Size {
-            width: rounded_end.x - rounded_pos.x,
-            height: rounded_end.y - rounded_pos.y,
-        };
-        layout.scrollbar_size = unrounded.scrollbar_size.map(f32::round);
-        layout.border = taffy::Rect {
-            left: from_left(unrounded.border.left),
-            right: from_right(unrounded.border.right),
-            top: from_top(unrounded.border.top),
-            bottom: from_bottom(unrounded.border.bottom),
-        };
-        layout.padding = taffy::Rect {
-            left: from_left(unrounded.padding.left),
-            right: from_right(unrounded.padding.right),
-            top: from_top(unrounded.padding.top),
-            bottom: from_bottom(unrounded.padding.bottom),
-        };
-        let overflow = unrounded.scrollable_overflow_rect;
-        layout.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
-            taffy::Rect {
-                left: from_left(overflow.left()),
-                right: from_left(overflow.right()),
-                top: from_top(overflow.top()),
-                bottom: from_top(overflow.bottom()),
-            },
-            overflow.is_reversed(),
-        );
-
-        // `unrounded_layout` is left in the placer's writing mode: Taffy's cache may skip re-placing
-        // this node on a later layout, and only `final_layout` is read downstream.
-        self.set_final_layout(node_id, &layout);
-        (pos, rounded_pos, size)
-    }
 }
 
 /// Map the static positions of `output`'s out-of-flow candidates (relative to the border box of a
@@ -381,7 +249,11 @@ fn mirror_static_position(position: AxisStaticPosition, extent: f32) -> AxisStat
 
 /// `logical`, written by a placing algorithm running in `placer_wm` within a box of physical size
 /// `placer_size`, in physical coordinates.
-fn physical_layout(logical: Layout, placer_wm: WritingMode, placer_size: Size<f32>) -> Layout {
+pub(super) fn physical_layout(
+    logical: Layout,
+    placer_wm: WritingMode,
+    placer_size: Size<f32>,
+) -> Layout {
     if !placer_wm.is_vertical() {
         return logical;
     }
@@ -407,8 +279,8 @@ fn physical_layout(logical: Layout, placer_wm: WritingMode, placer_size: Size<f3
 impl BaseDocument {
     /// `node_id`'s document-relative position and unrounded layout in physical coordinates, for
     /// CSSOM geometry. `unrounded_layout` itself is left in the placing algorithm's writing mode (see
-    /// [`LayoutPassState::physicalise_and_round_layout`]), so the containing-block chain is
-    /// physicalised root-down in a single descent, each box in its placer's writing mode and size.
+    /// `layout::round`), so the containing-block chain is physicalised root-down in a single
+    /// descent, each box in its placer's writing mode and size.
     pub(crate) fn physical_unrounded_geometry(
         &self,
         node_id: crate::NodeId,

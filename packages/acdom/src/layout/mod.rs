@@ -27,6 +27,7 @@ pub(crate) mod inline;
 pub(crate) mod list;
 pub(crate) mod paint_tree;
 pub(crate) mod replaced;
+mod round; // acrender
 pub mod select; // acrender
 pub(crate) mod sticky; // acrender
 pub(crate) mod svg; // acrender
@@ -691,9 +692,8 @@ impl LayoutPassState<'_> {
                     let context = table_wrapper.ctx;
 
                     // acrender: the rows and row groups, which the grid does not place (see
-                    // `TableContext::part_layouts`). `physicalise_and_round_layout` rounds them in
-                    // page coordinates with the cells; without it (no writing-mode support) they
-                    // are rounded here, relative to the table
+                    // `TableContext::part_layouts`); `layout::round` rounds them in page
+                    // coordinates with the cells
                     if inputs.run_mode == RunMode::PerformLayout {
                         let mut parts = context.part_layouts();
                         self.offset_relative_table_parts(
@@ -707,10 +707,6 @@ impl LayoutPassState<'_> {
                         for (part, layout) in parts {
                             let part = &mut self.nodes[part];
                             *part.unrounded_layout_mut() = layout;
-                            #[cfg(not(feature = "writing-mode"))]
-                            {
-                                *part.final_layout_mut() = table::round_in_place(&layout);
-                            }
                         }
                     }
                     if inputs.run_mode == RunMode::PerformLayout && !context.oof_children.is_empty()

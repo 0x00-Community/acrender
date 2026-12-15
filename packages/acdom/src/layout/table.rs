@@ -431,21 +431,6 @@ impl LayoutPassState<'_> {
     }
 }
 
-/// acrender: a row's or row group's layout rounded as Taffy rounds a box, but with its table's
-/// border box as the origin (the table's position in the page is not known while it is laid out)
-#[cfg(not(feature = "writing-mode"))]
-pub(crate) fn round_in_place(layout: &taffy::Layout) -> taffy::Layout {
-    let (x, y) = (layout.location.x.round(), layout.location.y.round());
-    taffy::Layout {
-        location: taffy::Point { x, y },
-        size: taffy::Size {
-            width: (layout.location.x + layout.size.width).round() - x,
-            height: (layout.location.y + layout.size.height).round() - y,
-        },
-        ..*layout
-    }
-}
-
 impl std::fmt::Debug for TableContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TableContext")
