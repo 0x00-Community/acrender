@@ -47,16 +47,16 @@ impl BaseDocument {
             return;
         }
 
+        self.animation_clock = current_time_for_animations;
         self.resolve_scroll_animation();
 
-        // Drop scrollbar-activity entries whose fade-out has finished (also
-        // sheds entries for removed nodes).
+        // Stamp scrollbars shown since the last resolve, and drop the entries
+        // whose fade-out has finished (also sheds entries for removed nodes).
         {
             use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
-            let now = web_time::Instant::now();
-            self.scrollbar_clock = now;
+            let now = self.animation_clock;
             self.scrollbar_activity.retain(|_, last| {
-                now.saturating_duration_since(*last) < FADE_DELAY + FADE_DURATION
+                now - *last.get_or_insert(now) < (FADE_DELAY + FADE_DURATION).as_secs_f64()
             });
         }
 

@@ -36,7 +36,6 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLockReadGuard, RwLockWriteGuard};
 use std::task::{Context as TaskContext, Waker};
 use thin_vec::ThinVec;
 use url::Url;
-use web_time::Instant;
 
 pub enum DocGuard<'a> {
     Ref(&'a BaseDocument),
@@ -254,11 +253,14 @@ pub struct BaseDocument {
     /// The scrollbar thumb currently under the pointer, if any
     pub(crate) hovered_scrollbar: Option<crate::node::ScrollbarRef>,
     /// When each scroll container's overlay scrollbars were last shown
-    /// (scrolled, or the pointer left the thumb); drives their fade-out
-    pub(crate) scrollbar_activity: HashMap<NodeId, Instant>,
-    /// acrender: the time the scrollbars fade by, taken once per resolve: every paint of a frame
-    /// (the incremental one and the full page one that checks it) reads the same opacity
-    pub(crate) scrollbar_clock: Instant,
+    /// (scrolled, or the pointer left the thumb), on the animation clock;
+    /// `None` until the next resolve stamps it. Drives their fade-out.
+    pub(crate) scrollbar_activity: HashMap<NodeId, Option<f64>>,
+    /// acrender: the animation time of the last resolve, in seconds: the clock that smooth
+    /// scrolls and the scrollbar fade run on, so every paint of a frame (the incremental one and
+    /// the full page one that checks it) reads the same opacity, and an embedder's clock drives
+    /// them as it drives CSS animations
+    pub(crate) animation_clock: f64,
     /// acrender: the nodes with a scroll offset other than zero, clamped after layout
     pub(crate) scrolled_nodes: HashSet<NodeId>,
     /// acrender: the `position: sticky` boxes of the last layout, ancestors first
@@ -522,7 +524,7 @@ impl BaseDocument {
             abort_signal: config.abort_signal,
             hovered_scrollbar: None,
             scrollbar_activity: HashMap::new(),
-            scrollbar_clock: Instant::now(),
+            animation_clock: 0.0,
             scrolled_nodes: HashSet::new(),
             sticky_nodes: Vec::new(),
             sticky_shifted: HashSet::new(),
@@ -2406,8 +2408,8 @@ impl BaseDocument {
             return 1.0;
         }
         self.scrollbar_activity.get(&node_id).map_or(0.0, |last| {
-            let since = self.scrollbar_clock.saturating_duration_since(*last);
-            crate::node::scrollbar::opacity_at(since)
+            let since = last.map_or(0.0, |at| (self.animation_clock - at).max(0.0));
+            crate::node::scrollbar::opacity_at(std::time::Duration::from_secs_f64(since))
         })
     }
 
@@ -2415,7 +2417,7 @@ impl BaseDocument {
     /// fade-out delay.
     pub(crate) fn show_scrollbars(&mut self, node_id: NodeId) {
         if cfg!(feature = "scrollbars") {
-            self.scrollbar_activity.insert(node_id, Instant::now());
+            self.scrollbar_activity.insert(node_id, None);
         }
     }
 

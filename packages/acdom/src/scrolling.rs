@@ -4,7 +4,6 @@
 use crate::traits::events::{BlitzScrollEvent, DomEvent, DomEventData};
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::Overflow;
-use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::BaseDocument;
 use crate::util::Point;
@@ -88,9 +87,9 @@ pub(crate) struct ScrollToState {
     pub(crate) start: Point<f64>,
     /// The scroll offset to animate towards.
     pub(crate) end: Point<f64>,
-    /// Time (in milliseconds since the Unix epoch) at which the animation started.
-    pub(crate) start_time: f64,
-    /// Total duration of the animation in milliseconds.
+    /// The animation time (seconds) of the first frame that ran it; `None` until that frame.
+    pub(crate) start_time: Option<f64>,
+    /// Total duration of the animation in seconds.
     pub(crate) duration: f64,
 }
 
@@ -440,8 +439,8 @@ impl BaseDocument {
         )
     }
 
-    /// Duration (in milliseconds) of an animated scroll.
-    const SMOOTH_SCROLL_DURATION_MS: f64 = 300.0;
+    /// Duration (in seconds) of an animated scroll.
+    const SMOOTH_SCROLL_DURATION: f64 = 0.3;
 
     /// Returns the current scroll offset and the maximum scroll offset (the minimum is
     /// always `0`) for the given scroll target. `include_hidden` controls whether
@@ -526,17 +525,12 @@ impl BaseDocument {
     fn start_scroll_animation(&mut self, target: ScrollTarget, end: Point<f64>) {
         let start = self.scroll_state(target, true).0;
 
-        let start_time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64 as f64;
-
         self.scroll_animation = ScrollAnimationState::ScrollTo(ScrollToState {
             target,
             start,
             end,
-            start_time,
-            duration: Self::SMOOTH_SCROLL_DURATION_MS,
+            start_time: None,
+            duration: Self::SMOOTH_SCROLL_DURATION,
         });
 
         // Ensure the frame loop runs so the animation is driven to completion.
@@ -736,17 +730,15 @@ impl BaseDocument {
     pub fn resolve_scroll_animation(&mut self) {
         match &mut self.scroll_animation {
             ScrollAnimationState::ScrollTo(scroll_to) => {
+                let now = self.animation_clock;
+                let start_time = *scroll_to.start_time.get_or_insert(now);
                 let scroll_to = scroll_to.clone();
-                let time_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis() as u64 as f64;
 
                 // Normalised progress through the animation, clamped to [0, 1].
                 let progress = if scroll_to.duration <= 0.0 {
                     1.0
                 } else {
-                    ((time_ms - scroll_to.start_time) / scroll_to.duration).clamp(0.0, 1.0)
+                    ((now - start_time) / scroll_to.duration).clamp(0.0, 1.0)
                 };
                 let eased = ease_in_out_cubic(progress);
 
@@ -766,5 +758,70 @@ impl BaseDocument {
                 // Do nothing
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, NodeId, ScrollBehavior};
+
+    fn page() -> (BaseDocument, NodeId) {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(
+            "<style>#s { width: 100px; height: 100px; overflow: auto } #s div { height: 500px }</style><div id=s><div></div></div>",
+            config,
+        );
+        doc.resolve(10.0);
+        let s = doc
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.element_data()
+                    .is_some_and(|e| e.attr(markup5ever::local_name!("id")) == Some("s"))
+            })
+            .map(|(k, _)| k)
+            .unwrap();
+        (doc, s)
+    }
+
+    #[test]
+    fn a_smooth_scroll_runs_on_the_animation_clock() {
+        let (mut doc, s) = page();
+        doc.scroll_to(s, 0.0, 200.0, ScrollBehavior::Smooth);
+        let at = |doc: &mut BaseDocument, time: f64| {
+            doc.resolve(time);
+            doc.nodes[s].scroll_offset().y
+        };
+        assert_eq!(at(&mut doc, 10.0), 0.0, "it starts at the next frame");
+        assert!(
+            (at(&mut doc, 10.15) - 100.0).abs() < 1e-6,
+            "half way at 150 of 300 ms"
+        );
+        assert_eq!(at(&mut doc, 10.3), 200.0, "done at 300 ms");
+        assert_eq!(doc.scroll_animation, super::ScrollAnimationState::None);
+    }
+
+    #[cfg(feature = "scrollbars")]
+    #[test]
+    fn scrollbars_fade_on_the_animation_clock() {
+        let (mut doc, s) = page();
+        assert!(doc.scroll_node_by_has_changed(s, 0.0, -20.0, |_| {}));
+        let opacity = |doc: &mut BaseDocument, time: f64| {
+            doc.resolve(time);
+            doc.scrollbar_opacity(s)
+        };
+        assert_eq!(opacity(&mut doc, 20.0), 1.0, "shown at the next frame");
+        assert_eq!(opacity(&mut doc, 20.4), 1.0, "held for 500 ms");
+        assert!(
+            (opacity(&mut doc, 20.6) - 0.5).abs() < 1e-3,
+            "half faded at 600 ms"
+        );
+        assert!(doc.is_animating());
+        assert_eq!(opacity(&mut doc, 20.71), 0.0, "gone after 700 ms");
+        assert!(!doc.is_animating(), "nothing left to animate");
     }
 }
