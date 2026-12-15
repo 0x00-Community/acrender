@@ -28,6 +28,7 @@ pub(crate) mod list;
 pub(crate) mod paint_tree;
 pub(crate) mod replaced;
 pub mod select; // acrender
+pub(crate) mod sticky; // acrender
 pub(crate) mod svg; // acrender
 pub(crate) mod table;
 pub(crate) mod taffy_style; // acrender
@@ -1002,7 +1003,13 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        *self.node_from_id_mut(node_id).final_layout_mut() = *layout;
+        let node = self.node_from_id_mut(node_id);
+        *node.final_layout_mut() = *layout;
+        // acrender: rounding visits every box, ancestors first, so this lists the sticky ones in
+        // the order their offsets build on each other
+        if node.taffy_position() == taffy::Position::Sticky {
+            self.doc.sticky_nodes.push(dom_node_id(node_id));
+        }
     }
 
     fn is_out_of_flow(&self, node_id: NodeId) -> bool {

@@ -463,6 +463,7 @@ impl BaseDocument {
         // println!("\n\nRESOLVE LAYOUT\n===========\n");
 
         self.acss_layout_begins();
+        self.lift_sticky_offsets();
         let mut state = LayoutPassState::new(self);
         #[cfg(feature = "writing-mode")]
         let available_space = {
@@ -478,6 +479,7 @@ impl BaseDocument {
         state.physicalise_and_round_layout(root_element_id);
         #[cfg(not(feature = "writing-mode"))]
         taffy::round_layout(&mut state, root_element_id);
+        self.update_sticky_offsets();
 
         // println!("\n\n");
         // taffy::print_tree(self, root_node_id)

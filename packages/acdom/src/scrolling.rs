@@ -331,8 +331,9 @@ impl BaseDocument {
                     false => self.scrolled_nodes.insert(node_id),
                 };
 
-                let layout = *node.final_layout();
                 self.nodes.bump_geometry_generation();
+                self.update_sticky_offsets();
+                let layout = *self.nodes[node_id].final_layout();
                 let event = BlitzScrollEvent {
                     scroll_top: offset.y,
                     scroll_left: offset.x,
@@ -360,6 +361,7 @@ impl BaseDocument {
             y: current.y.clamp(0.0, max.y),
         };
         let nodes: Vec<NodeId> = self.scrolled_nodes.iter().copied().collect();
+        let mut clamped_any = false;
         for node_id in nodes {
             if self.nodes.get(node_id).is_none() {
                 self.scrolled_nodes.remove(&node_id);
@@ -369,6 +371,7 @@ impl BaseDocument {
             let clamped = clamp(current, max);
             if clamped != current {
                 *self.nodes[node_id].scroll_offset_mut() = clamped;
+                clamped_any = true;
                 if clamped == Point::ZERO {
                     self.scrolled_nodes.remove(&node_id);
                 }
@@ -378,6 +381,8 @@ impl BaseDocument {
         let clamped = clamp(current, max);
         if clamped != current {
             self.set_viewport_scroll(clamped);
+        } else if clamped_any {
+            self.update_sticky_offsets();
         }
     }
 

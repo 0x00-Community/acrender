@@ -122,6 +122,9 @@ pub struct LayoutData {
     pub final_layout: Layout,
     pub scroll_offset: crate::Point<f64>,
     pub scrollable_overflow: KurboRect,
+    /// acrender: how far `position: sticky` moves the box from its place in the flow, in physical
+    /// CSS pixels; included in `final_layout`'s location, not in `unrounded_layout`'s
+    pub sticky_offset: taffy::Point<f32>,
     /// The writing mode this node's layout algorithm ran in (the root takes it from `<body>`),
     /// recorded by the layout pass for CSSOM geometry lookups.
     #[cfg(feature = "writing-mode")]
@@ -136,6 +139,7 @@ impl LayoutData {
             final_layout: Layout::new(),
             scroll_offset: crate::Point::ZERO,
             scrollable_overflow: KurboRect::ZERO,
+            sticky_offset: taffy::Point { x: 0.0, y: 0.0 },
             #[cfg(feature = "writing-mode")]
             writing_mode: acss_taffy::Frame(acss::properties::WritingAxes {
                 vertical: false,

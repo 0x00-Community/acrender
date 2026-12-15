@@ -261,6 +261,8 @@ pub struct BaseDocument {
     pub(crate) scrollbar_clock: Instant,
     /// acrender: the nodes with a scroll offset other than zero, clamped after layout
     pub(crate) scrolled_nodes: HashSet<NodeId>,
+    /// acrender: the `position: sticky` boxes of the last layout, ancestors first
+    pub(crate) sticky_nodes: Vec<NodeId>,
     /// Whether and what kind of scroll animation is currently in progress
     pub(crate) scroll_animation: ScrollAnimationState,
 
@@ -515,6 +517,7 @@ impl BaseDocument {
             scrollbar_activity: HashMap::new(),
             scrollbar_clock: Instant::now(),
             scrolled_nodes: HashSet::new(),
+            sticky_nodes: Vec::new(),
             scroll_animation: ScrollAnimationState::None,
             text_selection: TextSelection::default(),
         };
@@ -2694,6 +2697,7 @@ impl BaseDocument {
 
     pub fn set_viewport_scroll(&mut self, scroll: crate::Point<f64>) {
         self.nodes.set_viewport_scroll(scroll);
+        self.update_sticky_offsets();
     }
 
     /// Find the node targeted by a URL fragment (the `#...` part of a URL).
@@ -2725,18 +2729,23 @@ impl BaseDocument {
         // moved by its own scroll offset)
         // acrender: a box positioned against the viewport (a fixed box, or inside one) does not
         // move with the viewport's scroll: cancel it as painting does
+        // acrender: a sticky box (or one inside it) is where its sticky offset puts it
         let start = &self.nodes[node_id];
         let cancel = crate::layout::paint_tree::fixed_scroll_cancel(&self.nodes, node_id);
+        let sticky = start.sticky_offset();
         let mut pos = crate::util::Point {
-            x: start.unrounded_layout().location.x + cancel.x,
-            y: start.unrounded_layout().location.y + cancel.y,
+            x: start.unrounded_layout().location.x + sticky.x + cancel.x,
+            y: start.unrounded_layout().location.y + sticky.y + cancel.y,
         };
         let mut current = start.containing_block();
         // acrender: a cached containing block can be a node dropped since (stale query watches hit it)
         while let Some(node) = current.and_then(|id| self.nodes.get(id)) {
             let cancel = crate::layout::paint_tree::fixed_scroll_cancel(&self.nodes, node.id);
-            pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32 + cancel.x;
-            pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32 + cancel.y;
+            let sticky = node.sticky_offset();
+            pos.x += node.unrounded_layout().location.x + sticky.x - node.scroll_offset().x as f32
+                + cancel.x;
+            pos.y += node.unrounded_layout().location.y + sticky.y - node.scroll_offset().y as f32
+                + cancel.y;
             current = node.containing_block();
         }
         (pos, *self.nodes[node_id].unrounded_layout())

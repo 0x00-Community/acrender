@@ -309,6 +309,13 @@ impl Node {
         &mut self.layout_data_mut().scroll_offset
     }
 
+    /// acrender: how far `position: sticky` moves the box from its place in the flow (see
+    /// `LayoutData::sticky_offset`)
+    #[inline]
+    pub fn sticky_offset(&self) -> taffy::Point<f32> {
+        self.layout_data().sticky_offset
+    }
+
     #[inline]
     pub fn scrollable_overflow(&self) -> &KurboRect {
         &self.layout_data().scrollable_overflow
@@ -1453,6 +1460,21 @@ impl Node {
             && self.style().is_some_and(|style| {
                 !matches!(*style.groups.overflow_x(), Overflow::Visible)
                     || !matches!(*style.groups.overflow_y(), Overflow::Visible)
+            })
+    }
+
+    /// acrender: whether this element is a scroll container (`overflow` other than `visible` or
+    /// `clip` on either axis), the box a sticky descendant sticks to; the root element's overflow
+    /// goes to the viewport instead
+    pub(crate) fn is_scroll_container(&self) -> bool {
+        use acss::properties::keywords::Overflow;
+        let is_root_element = self
+            .parent
+            .is_some_and(|p| matches!(self.with(p).data, NodeData::Document(_)));
+        let scrolls = |overflow: &Overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
+        !is_root_element
+            && self.style().is_some_and(|style| {
+                scrolls(style.groups.overflow_x()) || scrolls(style.groups.overflow_y())
             })
     }
 

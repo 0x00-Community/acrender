@@ -417,16 +417,19 @@ impl BaseDocument {
         // acrender: the node's own scroll offset moves its contents, not its border box: only the
         // containing blocks' scroll offsets apply (as in the build without this feature); a cached
         // containing block can be a node dropped since (stale query watches hit it)
+        // acrender: a sticky box (or one inside it) is where its physical sticky offset puts it
         let start = &self.nodes[node_id];
+        let sticky = start.sticky_offset();
         let mut pos = crate::util::Point {
-            x: start.unrounded_layout().location.x,
-            y: start.unrounded_layout().location.y,
+            x: start.unrounded_layout().location.x + sticky.x,
+            y: start.unrounded_layout().location.y + sticky.y,
         };
         let mut has_vertical = start.layout_data().writing_mode.is_vertical();
         let mut current = start.containing_block();
         while let Some(node) = current.and_then(|id| self.nodes.get(id)) {
-            pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
-            pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
+            let sticky = node.sticky_offset();
+            pos.x += node.unrounded_layout().location.x + sticky.x - node.scroll_offset().x as f32;
+            pos.y += node.unrounded_layout().location.y + sticky.y - node.scroll_offset().y as f32;
             has_vertical |= node.layout_data().writing_mode.is_vertical();
             current = node.containing_block();
         }
@@ -437,8 +440,8 @@ impl BaseDocument {
         let root_id = self.try_root_element().map(|root| root.id);
         let (mut pos, placer_wm, placer_size) = self.placer_geometry(start, node_id, root_id);
         let layout = physical_layout(*start.unrounded_layout(), placer_wm, placer_size);
-        pos.x += layout.location.x;
-        pos.y += layout.location.y;
+        pos.x += layout.location.x + sticky.x;
+        pos.y += layout.location.y + sticky.y;
         (pos, layout)
     }
 
@@ -470,8 +473,9 @@ impl BaseDocument {
         } else {
             (logical.location, logical.size)
         };
-        pos.x += location.x - placer.scroll_offset().x as f32;
-        pos.y += location.y - placer.scroll_offset().y as f32;
+        let sticky = placer.sticky_offset();
+        pos.x += location.x + sticky.x - placer.scroll_offset().x as f32;
+        pos.y += location.y + sticky.y - placer.scroll_offset().y as f32;
         (pos, placer.layout_data().writing_mode, size)
     }
 }
