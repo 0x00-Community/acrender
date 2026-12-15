@@ -1,5 +1,5 @@
 use crate::traits::node_id::NodeId;
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use acss::ComputedStyle;
 use acss::properties::keywords::{BorderCollapse, Position, TableLayout};
@@ -50,6 +50,8 @@ pub struct TableContext {
     /// acrender: the widths the automatic table layout sizes the columns with besides the cells'
     /// content (none with the fixed table layout, whose columns are in `style`)
     pub auto_layout: Option<AutoLayout>,
+    /// acrender: the index of the parts and cells ([`TableIndex`])
+    index: TableIndex,
     /// The `calc()` values the cell and table styles hand Taffy (acss's, and those the table
     /// layout code synthesises); Taffy holds raw pointers to them, so they live as long as the
     /// context (only held, never read)
@@ -57,22 +59,111 @@ pub struct TableContext {
     calcs: acss_taffy::CalcHandles,
 }
 
+/// acrender: where each row group's and row's rows and cells are in a [`TableContext`], so that the
+/// boxes a part holds are found in time linear in their number: a sticky or relative part moves
+/// them, and a table may have thousands of such parts
+struct TableIndex {
+    /// Each row's and row group's rows, as a range of `rows` (a group's rows are consecutive)
+    part_rows: HashMap<NodeId, Range<usize>>,
+    /// Each cell's index in `cells`
+    cells: HashMap<NodeId, usize>,
+    /// The indices in `cells` of the cells starting in each row: those of row `r` are
+    /// `row_cells[row_cell_start[r]..row_cell_start[r + 1]]`
+    row_cells: Vec<usize>,
+    row_cell_start: Vec<usize>,
+}
+
+impl TableIndex {
+    fn new(rows: &[TableRow], cells: &[TableCell]) -> Self {
+        let mut part_rows: HashMap<NodeId, Range<usize>> = HashMap::new();
+        for (index, row) in rows.iter().enumerate() {
+            part_rows.insert(row.node_id, index..index + 1);
+            if let Some(group) = row.group {
+                part_rows
+                    .entry(group)
+                    .and_modify(|range| range.end = index + 1)
+                    .or_insert(index..index + 1);
+            }
+        }
+        let mut row_cell_start = vec![0; rows.len() + 1];
+        for cell in cells
+            .iter()
+            .filter(|cell| usize::from(cell.row) < rows.len())
+        {
+            row_cell_start[usize::from(cell.row) + 1] += 1;
+        }
+        for index in 1..row_cell_start.len() {
+            row_cell_start[index] += row_cell_start[index - 1];
+        }
+        let mut next = row_cell_start.clone();
+        let mut row_cells = vec![0; row_cell_start[rows.len()]];
+        for (index, cell) in cells.iter().enumerate() {
+            let row = usize::from(cell.row);
+            if row < rows.len() {
+                row_cells[next[row]] = index;
+                next[row] += 1;
+            }
+        }
+        let cells = cells
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| (cell.node_id, index))
+            .collect();
+        Self {
+            part_rows,
+            cells,
+            row_cells,
+            row_cell_start,
+        }
+    }
+}
+
 impl TableContext {
+    /// acrender: the rows of the row group or row `part`, as a range of [`Self::rows`] (empty for a
+    /// box that is not one of the table's parts)
+    pub(crate) fn rows_of(&self, part: NodeId) -> Range<usize> {
+        self.index.part_rows.get(&part).cloned().unwrap_or(0..0)
+    }
+
+    /// acrender: the cells starting in the rows `rows` (a range of [`Self::rows`])
+    pub(crate) fn cells_in(&self, rows: Range<usize>) -> impl Iterator<Item = &TableCell> + '_ {
+        let index = &self.index;
+        let start = index.row_cell_start.get(rows.start).copied().unwrap_or(0);
+        let end = index.row_cell_start.get(rows.end).copied().unwrap_or(start);
+        index.row_cells[start..end.max(start)]
+            .iter()
+            .map(|&cell| &self.cells[cell])
+    }
+
+    /// acrender: the rows and cells that a row group or row holds but that the table places itself
+    /// (a row group's rows, and the cells starting in the part's rows), so they move with it
+    pub(crate) fn held_by(&self, part: NodeId) -> Vec<NodeId> {
+        let rows = self.rows_of(part);
+        let mut held: Vec<NodeId> = self.rows[rows.clone()]
+            .iter()
+            .map(|row| row.node_id)
+            .filter(|row| *row != part)
+            .collect();
+        held.extend(self.cells_in(rows).map(|cell| cell.node_id));
+        held
+    }
+
+    /// acrender: the cell `id` of the table, if it is one
+    pub(crate) fn cell(&self, id: NodeId) -> Option<&TableCell> {
+        self.index.cells.get(&id).map(|&index| &self.cells[index])
+    }
+
     /// acrender: the rows and row groups (each group once, after its rows), which get a box of
     /// their own from [`Self::part_layouts`] though Taffy lays out only the cells
     pub(crate) fn parts(&self) -> impl Iterator<Item = NodeId> + '_ {
-        let mut groups: Vec<NodeId> = Vec::new();
+        // acrender: a group's rows are consecutive, so a group is new where the previous row's
+        // group was another one
+        let mut last = None;
         self.rows.iter().map(|row| row.node_id).chain(
             self.rows
                 .iter()
                 .filter_map(|row| row.group)
-                .filter(move |group| {
-                    let new = !groups.contains(group);
-                    if new {
-                        groups.push(*group);
-                    }
-                    new
-                }),
+                .filter(move |group| last.replace(*group) != Some(*group)),
         )
     }
 
@@ -123,7 +214,7 @@ impl TableContext {
             let Some(group) = row.group else {
                 continue;
             };
-            match groups.iter_mut().find(|(id, ..)| *id == group) {
+            match groups.last_mut().filter(|(id, ..)| *id == group) {
                 Some((_, _, end)) => *end = bottom,
                 None => groups.push((group, top, bottom)),
             }
@@ -542,6 +633,7 @@ pub(crate) fn build_table_context(
         }
     }
 
+    let index = TableIndex::new(&rows, &cells);
     let layout_children = cells
         .iter()
         .map(|cell| cell.node_id)
@@ -559,6 +651,7 @@ pub(crate) fn build_table_context(
             border_collapse,
             collapsed,
             auto_layout,
+            index,
             calcs,
         },
         layout_children,

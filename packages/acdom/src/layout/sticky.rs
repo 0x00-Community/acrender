@@ -115,27 +115,9 @@ impl BaseDocument {
     /// and the cells of a row itself, so they are not inside the part as other boxes are
     fn moved_with(&self, id: NodeId) -> Vec<NodeId> {
         let mut moved = vec![id];
-        let Some(table) = self.placing_table(id) else {
-            return moved;
-        };
-        let rows: Vec<usize> = (0..table.rows.len())
-            .filter(|&index| {
-                let row = &table.rows[index];
-                row.node_id == id || row.group == Some(id)
-            })
-            .collect();
-        moved.extend(
-            rows.iter()
-                .map(|&index| table.rows[index].node_id)
-                .filter(|row| *row != id),
-        );
-        moved.extend(
-            table
-                .cells
-                .iter()
-                .filter(|cell| rows.contains(&usize::from(cell.row)))
-                .map(|cell| cell.node_id),
-        );
+        if let Some(table) = self.placing_table(id) {
+            moved.extend(table.held_by(id));
+        }
         moved
     }
 
@@ -144,12 +126,12 @@ impl BaseDocument {
         let Some(table) = self.placing_table(id) else {
             return ZERO;
         };
-        let part = match table.cells.iter().find(|cell| cell.node_id == id) {
+        let part = match table.cell(id) {
             Some(cell) => table.rows.get(usize::from(cell.row)).map(|row| row.node_id),
             None => table
                 .rows
-                .iter()
-                .find(|row| row.node_id == id)
+                .get(table.rows_of(id).start)
+                .filter(|row| row.node_id == id)
                 .and_then(|row| row.group),
         };
         part.and_then(|part| self.nodes.get(part))
@@ -555,5 +537,44 @@ table{border-collapse:collapse;border-spacing:0} th,td{width:10px;height:20px;pa
         );
         let g1 = by_id(&doc, "g1");
         assert_eq!(doc.hit(20.0, 25.0).map(|hit| hit.node_id), Some(g1));
+    }
+
+    /// acrender: laying out and scrolling a table of sticky rows takes time linear in the number of
+    /// rows (the rows and cells a part moves are looked up in the table's index, not searched for:
+    /// 8000 rows took 3.3s for 20 scrolls before, 44ms after); a bench, run with
+    /// `--release -- --ignored --nocapture` for the times
+    #[test]
+    #[ignore]
+    fn sticky_rows_scale_linearly() {
+        let time = |rows: usize| {
+            let row = "<tr style='position:sticky;top:0'><td></td><td></td></tr>";
+            let page = format!(
+                "<!doctype html><style>body{{margin:0}} #s{{overflow:auto;height:100px}} \
+                 td{{width:10px;height:20px;padding:0}}</style>\
+                 <div id=s><table><tbody>{}</tbody></table></div>",
+                row.repeat(rows)
+            );
+            let config = DocumentConfig {
+                viewport: Some(viewport(800)),
+                ..DocumentConfig::default()
+            };
+            let start = std::time::Instant::now();
+            let mut doc = test_html::load(&page, config);
+            doc.resolve(0.0);
+            let layout = start.elapsed();
+            let start = std::time::Instant::now();
+            for step in 1..=20 {
+                scroll(&mut doc, "s", 0.0, f64::from(step) * 40.0);
+            }
+            let scrolls = start.elapsed();
+            println!("{rows} sticky rows: layout {layout:?}, 20 scrolls {scrolls:?}");
+            (layout, scrolls)
+        };
+        time(500);
+        let (small, large) = (time(1000), time(8000));
+        assert!(
+            large.0 < small.0 * 32 && large.1 < small.1 * 32,
+            "8x the rows: layout and scrolls {large:?}, {small:?} for 1000: quadratic"
+        );
     }
 }
