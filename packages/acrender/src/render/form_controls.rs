@@ -5,17 +5,69 @@ use acde_scene::PaintScene;
 use acdom::acss::properties::keywords::Appearance;
 use acdom::local_name;
 use acdom::node::{Gauge, GaugeRegion};
-use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Stroke};
+use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Stroke};
 use peniko::Fill;
 
-impl ElementCx<'_, '_> {
-    // acrender: checkboxes, radio buttons and range inputs are drawn in the text colour (stylo's servo build has no
-    // `accent-color`)
-    fn accent_color(&self, disabled: bool) -> Color {
+/// acrender: Chrome 159's light colours for checkboxes, radio buttons and range inputs: its default accent, the
+/// edge and face around it, the dark tick it draws on a light accent, and the disabled states (measured over white
+/// and black backgrounds, so the translucent ones keep their alpha)
+const ACCENT: Color = Color::from_rgb8(0, 117, 255);
+const EDGE: Color = Color::from_rgb8(118, 118, 118);
+const DARK_MARK: Color = Color::from_rgb8(59, 59, 59);
+const DISABLED_EDGE: Color = Color::from_rgba8(196, 196, 196, 198);
+const DISABLED_FACE: Color = Color::from_rgba8(245, 245, 245, 174);
+const DISABLED_MARK: Color = Color::from_rgba8(235, 235, 235, 232);
+const TRACK: Color = Color::from_rgb8(239, 239, 239);
+const TRACK_EDGE: Color = Color::from_rgba8(118, 118, 118, 128);
+const DISABLED_TRACK: Color = Color::from_rgba8(239, 239, 239, 77);
+const DISABLED_TRACK_EDGE: Color = Color::from_rgba8(118, 118, 118, 77);
+const DISABLED_THUMB: Color = Color::from_rgb8(203, 203, 203);
+
+/// acrender: the colours a checkbox, radio button or range input is drawn in
+#[derive(Clone, Copy)]
+struct ControlColors {
+    accent: Color,
+    edge: Color,
+    face: Color,
+    mark: Color,
+    disabled: bool,
+}
+
+impl ControlColors {
+    /// The colours of a control with the accent `accent`, enabled or not: the tick is white unless it would have less
+    /// than 3:1 contrast with the accent (Chrome draws a dark one on a light accent)
+    fn new(accent: Color, disabled: bool) -> Self {
         if disabled {
-            return Color::from_rgba8(209, 209, 209, 255);
+            return Self {
+                accent: DISABLED_EDGE,
+                edge: DISABLED_EDGE,
+                face: DISABLED_FACE,
+                mark: DISABLED_MARK,
+                disabled,
+            };
         }
-        values::current_color(&self.style)
+        let mark = match contrast_ratio(accent, Color::WHITE) < 3.0 {
+            true => DARK_MARK,
+            false => Color::WHITE,
+        };
+        Self {
+            accent,
+            edge: EDGE,
+            face: Color::WHITE,
+            mark,
+            disabled,
+        }
+    }
+}
+
+impl ElementCx<'_, '_> {
+    /// The accent the controls are drawn in: the host's accent when it sets one (the same colour `AccentColor`
+    /// takes), otherwise Chrome's default (acss has no `accent-color` yet, so an author's is not used)
+    fn accent_color(&self) -> Color {
+        match self.context.dom.viewport().accent {
+            Some([r, g, b]) => Color::from_rgb8(r, g, b),
+            None => ACCENT,
+        }
     }
 
     /// Whether the control draws its native widget: not `appearance: none` (read from acss;
@@ -43,61 +95,26 @@ impl ElementCx<'_, '_> {
             return;
         }
         let disabled = self.node.attr(local_name!("disabled")).is_some();
-        let accent_color = self.accent_color(disabled);
+        let colors = ControlColors::new(self.accent_color(), disabled);
         // acrender: a range input is a track, its filled part and a thumb
         if let Some(fraction) = self.element.range_input_fraction() {
             let content = self.frame.content_box;
-            draw_range(
-                scene,
-                fraction,
-                content,
-                self.transform,
-                accent_color,
-                self.scale,
-            );
+            draw_range(scene, fraction, content, self.transform, colors, self.scale);
             return;
         }
         let Some(checked) = self.element.checkbox_input_checked() else {
             return;
         };
-
-        let type_attr = self.node.attr(local_name!("type"));
-        let border_color = if disabled {
-            accent_color
-        } else {
-            values::current_color(&self.style)
-        };
-        let mark_color = if contrast_ratio(accent_color, Color::WHITE) < 3.0 {
-            Color::from_rgb8(26, 26, 26)
-        } else {
-            Color::WHITE
-        };
-
-        // acrender: the widget fills its border box (Chrome's 13px theme box), a 16-unit square;
-        // its edge is one CSS pixel
-        let width = self.frame.border_box.width();
-        let height = self.frame.border_box.height();
-        let unit = width.min(height) / 16.0;
-        let line = self.scale;
-        let frame = self.frame.border_box.to_rounded_rect(2.0 * self.scale);
-
-        match type_attr {
+        // acrender: as Chrome, the widget is the largest square centred in the border box
+        let border_box = self.frame.border_box;
+        let size = border_box.width().min(border_box.height());
+        let square = Rect::from_center_size(border_box.center(), (size, size));
+        match self.node.attr(local_name!("type")) {
             Some(t) if t.eq_ignore_ascii_case("checkbox") => {
-                let colors = [accent_color, mark_color, border_color];
-                draw_checkbox(scene, checked, frame, self.transform, colors, unit, line);
+                draw_checkbox(scene, checked, square, self.transform, colors, self.scale);
             }
             Some(t) if t.eq_ignore_ascii_case("radio") => {
-                let center = frame.center();
-                let radius = 8.0 * unit;
-                draw_radio_button(
-                    scene,
-                    checked,
-                    center,
-                    radius,
-                    self.transform,
-                    accent_color,
-                    line,
-                );
+                draw_radio_button(scene, checked, square, self.transform, colors, self.scale);
             }
             _ => {}
         }
@@ -187,117 +204,130 @@ fn draw_color_swatch(
     );
 }
 
+// acrender: Chrome's range input: an 8px track with round ends, 1px in from each side and centred, filled up to the
+// thumb in the accent, under a half-transparent grey edge; the thumb is a 15px disc in the accent, centred in a 16px
+// square that moves from one end of the content box to the other
 fn draw_range(
     scene: &mut impl PaintScene,
     fraction: f64,
     content: kurbo::Rect,
     transform: Affine,
-    accent: Color,
+    colors: ControlColors,
     scale: f64,
 ) {
-    let radius = (8.0 * scale).min(content.height() / 2.0).max(1.0);
-    let track = (4.0 * scale).min(content.height()).max(1.0);
-    let cy = content.center().y;
-    let left = content.x0 + radius;
-    let right = (content.x1 - radius).max(left);
-    let x = left + (right - left) * fraction.clamp(0.0, 1.0);
-    let rail = RoundedRect::new(
-        content.x0,
-        cy - track / 2.0,
-        content.x1,
-        cy + track / 2.0,
-        track / 2.0,
-    );
-    scene.fill(
-        Fill::NonZero,
-        transform,
-        Color::from_rgba8(128, 128, 128, 90),
-        None,
-        &rail,
-    );
-    if x > content.x0 {
-        let filled = RoundedRect::new(
-            content.x0,
-            cy - track / 2.0,
-            x,
-            cy + track / 2.0,
-            track / 2.0,
-        );
-        scene.fill(Fill::NonZero, transform, accent, None, &filled);
+    let thumb_size = (16.0 * scale).min(content.width()).min(content.height());
+    if thumb_size <= 0.0 {
+        return;
     }
-    let thumb = Circle::new(Point::new(x, cy), radius);
-    scene.fill(Fill::NonZero, transform, accent, None, &thumb);
-    let inner = Circle::new(Point::new(x, cy), (radius - 2.0 * scale).max(0.0));
+    let cy = content.center().y;
+    // acrender: Chrome moves the thumb in whole CSS pixels, at any device scale
+    let travel = (content.width() - thumb_size) / scale;
+    let x = content.x0 + thumb_size / 2.0 + (travel * fraction.clamp(0.0, 1.0)).round() * scale;
+    let height = (8.0 * scale).min(content.height());
+    let track = Rect::new(
+        content.x0 + scale,
+        cy - height / 2.0,
+        (content.x1 - scale).max(content.x0 + scale),
+        cy + height / 2.0,
+    );
+    let radius = height / 2.0;
+    let (fill, edge, value, thumb) = match colors.disabled {
+        true => (
+            DISABLED_TRACK,
+            DISABLED_TRACK_EDGE,
+            DISABLED_THUMB,
+            DISABLED_THUMB,
+        ),
+        false => (TRACK, TRACK_EDGE, colors.accent, colors.accent),
+    };
     scene.fill(
         Fill::NonZero,
         transform,
-        Color::from_rgba8(255, 255, 255, 255),
+        fill,
         None,
-        &inner,
+        &track.to_rounded_rect(radius),
     );
+    if x > track.x0 {
+        let filled = Rect::new(track.x0, track.y0, x.min(track.x1), track.y1);
+        scene.fill(
+            Fill::NonZero,
+            transform,
+            value,
+            None,
+            &filled.to_rounded_rect(radius),
+        );
+    }
+    let line = scale.min(height / 2.0);
+    let outline = track
+        .inset(-line / 2.0)
+        .to_rounded_rect((radius - line / 2.0).max(0.0));
+    scene.stroke(&Stroke::new(line), transform, edge, None, &outline);
+    let disc = Circle::new(Point::new(x, cy), (thumb_size - scale).max(0.0) / 2.0);
+    scene.fill(Fill::NonZero, transform, thumb, None, &disc);
 }
 
+// acrender: Chrome's checkbox: a square with 2px corners and a 1px edge; checked, it is filled with the accent and
+// holds a tick from (0.2, 0.5) down by 0.2 and up to (0.8, 0.2) of its size, 0.16 of it wide, with square ends
 fn draw_checkbox(
     scene: &mut impl PaintScene,
     checked: bool,
-    frame: RoundedRect,
+    square: Rect,
     transform: Affine,
-    [accent_color, mark_color, border_color]: [Color; 3],
-    unit: f64,
-    line: f64,
+    colors: ControlColors,
+    scale: f64,
 ) {
-    if checked {
-        scene.fill(Fill::NonZero, transform, accent_color, None, &frame);
-        // acrender: Chrome's tick, in the box's 16 units
-        let mut path = BezPath::new();
-        path.move_to((3.5, 8.0));
-        path.line_to((6.5, 11.0));
-        path.line_to((12.5, 4.5));
-        let origin = frame.rect().origin().to_vec2();
-        path.apply_affine(Affine::scale(unit).then_translate(origin));
-
-        let style = Stroke {
-            width: 2.25 * unit,
-            join: Join::Round,
-            miter_limit: 10.0,
-            start_cap: Cap::Round,
-            end_cap: Cap::Round,
-            dash_pattern: Default::default(),
-            dash_offset: 0.0,
-        };
-
-        scene.stroke(&style, transform, mark_color, None, &path);
-    } else {
-        scene.fill(Fill::NonZero, transform, Color::WHITE, None, &frame);
-        let edge = frame
-            .rect()
-            .inset(-line / 2.0)
-            .to_rounded_rect((frame.radii().top_left - line / 2.0).max(0.0));
-        scene.stroke(&Stroke::new(line), transform, border_color, None, &edge);
+    let size = square.width();
+    let line = scale.min(size / 2.0);
+    let radius = 2.0 * scale;
+    if !checked {
+        let face = square.inset(-line).to_rounded_rect(radius);
+        scene.fill(Fill::NonZero, transform, colors.face, None, &face);
+        let edge = square.inset(-line / 2.0).to_rounded_rect(radius);
+        scene.stroke(&Stroke::new(line), transform, colors.edge, None, &edge);
+        return;
     }
+    let face = square.to_rounded_rect(radius);
+    scene.fill(Fill::NonZero, transform, colors.accent, None, &face);
+    let mut path = BezPath::new();
+    path.move_to((0.2, 0.5));
+    path.line_to((0.4, 0.7));
+    path.line_to((0.8, 0.2));
+    path.apply_affine(Affine::scale(size).then_translate(square.origin().to_vec2()));
+    let style = Stroke {
+        width: 0.16 * size,
+        join: Join::Miter,
+        miter_limit: 4.0,
+        start_cap: Cap::Butt,
+        end_cap: Cap::Butt,
+        dash_pattern: Default::default(),
+        dash_offset: 0.0,
+    };
+    scene.stroke(&style, transform, colors.mark, None, &path);
 }
 
+// acrender: Chrome's radio button: a disc with a 1px edge, the accent's when checked, around a dot in the accent 0.6 of
+// its size across
 fn draw_radio_button(
     scene: &mut impl PaintScene,
     checked: bool,
-    center: Point,
-    radius: f64,
+    square: Rect,
     transform: Affine,
-    accent_color: Color,
-    line: f64,
+    colors: ControlColors,
+    scale: f64,
 ) {
-    let outer_ring = Circle::new(center, radius);
+    let size = square.width();
+    let line = scale.min(size / 2.0);
+    let center = square.center();
+    let ring = Circle::new(center, (size - line) / 2.0);
+    let edge = match checked {
+        true => colors.accent,
+        false => colors.edge,
+    };
+    scene.fill(Fill::NonZero, transform, colors.face, None, &ring);
+    scene.stroke(&Stroke::new(line), transform, edge, None, &ring);
     if checked {
-        let gap = Circle::new(center, radius * 0.75);
-        let inner_circle = Circle::new(center, radius * 0.5);
-        scene.fill(Fill::NonZero, transform, accent_color, None, &outer_ring);
-        scene.fill(Fill::NonZero, transform, Color::WHITE, None, &gap);
-        scene.fill(Fill::NonZero, transform, accent_color, None, &inner_circle);
-    } else {
-        const GRAY: Color = color::palette::css::GRAY;
-        let face = Circle::new(center, (radius - line).max(0.0));
-        scene.fill(Fill::NonZero, transform, GRAY, None, &outer_ring);
-        scene.fill(Fill::NonZero, transform, Color::WHITE, None, &face);
+        let dot = Circle::new(center, 0.3 * size);
+        scene.fill(Fill::NonZero, transform, colors.accent, None, &dot);
     }
 }
 
