@@ -34,8 +34,8 @@ bitflags! {
         /// The node is a table cell in the collapsed borders model: its border is not its own
         /// `border-*` but half of the borders around it (`collapsed_border`; none without it)
         const COLLAPSED_BORDERS = 1 << 6;
-        /// The node is a table cell: its `height` is a minimum, and `min-height` and `max-height`
-        /// do not apply to it
+        /// The node is a table cell: its `height` is a minimum, `min-height` and `max-height` do
+        /// not apply to it, and its `width` is its table's to use (it sizes the columns)
         const IS_TABLE_CELL = 1 << 7;
     }
 }
@@ -206,6 +206,12 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
         }
         let height = convert::dimension(self.style.groups.height(), self.used());
         (height.tag() == taffy::CompactLength::LENGTH_TAG).then(|| height.value())
+    }
+
+    /// A table cell's `width` is not its own: the table layout sizes the columns from it, and
+    /// the cell is as wide as its columns (its content sizes are measured without it)
+    fn width_is_tables(&self) -> bool {
+        self.flags.contains(StyleFlags::IS_TABLE_CELL)
     }
 
     #[inline(always)]
@@ -397,10 +403,11 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         if let Some(band) = self.content_box_band() {
             height = band.shrink_dimension(height);
         }
-        self.size_in(taffy::Size {
-            width: convert::dimension(g.width(), self.used()),
-            height,
-        })
+        let width = match self.width_is_tables() {
+            true => taffy::Dimension::auto(),
+            false => convert::dimension(g.width(), self.used()),
+        };
+        self.size_in(taffy::Size { width, height })
     }
 
     #[inline]

@@ -9,7 +9,8 @@ use acss_taffy::Frame as WritingMode;
 use atomic_refcell::AtomicRefCell;
 use markup5ever::local_name;
 use taffy::{
-    DetailedGridInfo, LayoutPartialTree as _, ResolveOrZero, TrackSizingFunction, style_helpers,
+    DetailedGridInfo, LayoutPartialTree as _, MaybeMath as _, MaybeResolve as _, ResolveOrZero,
+    TrackSizingFunction, style_helpers,
 };
 
 use crate::BaseDocument;
@@ -26,6 +27,9 @@ use super::resolve_calc_value;
 pub struct TableTreeWrapper<'a, 'doc> {
     pub(crate) doc: &'a mut LayoutPassState<'doc>,
     pub(crate) ctx: Arc<TableContext>,
+    /// acrender: the table's style with the columns the automatic table layout gave it for this
+    /// layout (`Self::size_columns`); the context's style otherwise
+    pub(crate) style: Option<taffy::Style<String>>,
 }
 
 // Deliberately not `Clone`: `style` may hold raw pointers into `calcs`.
@@ -43,6 +47,9 @@ pub struct TableContext {
     /// those of the cells, rows, columns, their groups and the table; each cell has half of those
     /// around it as its border and the table half of the outer ones, as in Chrome
     pub collapsed: Option<CollapsedBorders>,
+    /// acrender: the widths the automatic table layout sizes the columns with besides the cells'
+    /// content (none with the fixed table layout, whose columns are in `style`)
+    pub auto_layout: Option<AutoLayout>,
     /// The `calc()` values the cell and table styles hand Taffy (acss's, and those the table
     /// layout code synthesises); Taffy holds raw pointers to them, so they live as long as the
     /// context (only held, never read)
@@ -347,7 +354,14 @@ pub(crate) fn build_table_context(
     for child_id in children.iter().copied() {
         collect_columns(doc, child_id, wm, &calcs, &mut columns, &mut column_sizes);
     }
-    // Percentage column widths only take effect in the fixed table layout algorithm
+    // acrender: the automatic table layout takes percentage column widths into its own sizing
+    let col_percents: Vec<Option<f32>> = column_sizes
+        .iter()
+        .map(|column| {
+            let max = column.max.into_raw();
+            (max.tag() == taffy::CompactLength::PERCENT_TAG).then(|| max.value())
+        })
+        .collect();
     if !is_fixed {
         for column in column_sizes.iter_mut() {
             if column.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
@@ -425,7 +439,22 @@ pub(crate) fn build_table_context(
             }
         }
     }
-    size_columns_from_first_row(&cells, is_fixed, &mut column_sizes, &mut percent_columns);
+    let auto_layout = match is_fixed {
+        true => {
+            size_columns_from_first_row(&cells, &mut column_sizes, &mut percent_columns);
+            None
+        }
+        false => {
+            let gap = match border_collapse {
+                BorderCollapse::Separate => spacing_x,
+                BorderCollapse::Collapse => 0.0,
+            };
+            let auto_layout =
+                AutoLayout::new(&cells, &column_sizes, &col_percents, num_columns, gap);
+            column_sizes.clear();
+            Some(auto_layout)
+        }
+    };
     column_sizes.resize(num_columns as usize, remaining_column);
     if is_fixed {
         // In the fixed table layout algorithm, percentage column widths resolve against
@@ -530,46 +559,35 @@ pub(crate) fn build_table_context(
             computed_grid_info: AtomicRefCell::new(None),
             border_collapse,
             collapsed,
+            auto_layout,
             calcs,
         },
         layout_children,
     )
 }
 
-/// Column widths from the cells of the first row, once their borders are known (`<col>` widths take
-/// precedence); percentage widths in the fixed table layout algorithm are recorded in
+/// Column widths in the fixed table layout algorithm: from the cells of the first row, once their
+/// borders are known (`<col>` widths take precedence); percentage widths are recorded in
 /// `percent_columns` as (column, percentage, padding + border)
 fn size_columns_from_first_row(
     cells: &[TableCell],
-    is_fixed: bool,
     columns: &mut Vec<TrackSizingFunction>,
     percent_columns: &mut Vec<(u16, f32, f32)>,
 ) {
     for cell in cells.iter().filter(|cell| cell.row == 0) {
-        let (col, style, width) = (cell.column, &cell.style, cell.width);
+        let (col, width) = (cell.column, cell.width);
         let col_needs_width =
             (col as usize) >= columns.len() || columns[col as usize].max.is_auto();
         if !col_needs_width {
             continue;
         }
-        let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
-        let border = style.border.resolve_or_zero(None, resolve_calc_value);
-        let extra = match style.box_sizing {
-            taffy::BoxSizing::ContentBox => {
-                padding.left + padding.right + border.left + border.right
-            }
-            taffy::BoxSizing::BorderBox => 0.0,
-        };
+        let extra = horizontal_extra(&cell.style);
         let column: TrackSizingFunction = match width.tag() {
             taffy::CompactLength::LENGTH_TAG => style_helpers::length(width.value() + extra),
             taffy::CompactLength::PERCENT_TAG => {
-                if is_fixed {
-                    // Resolved in `build_table_context` once the column count is known
-                    percent_columns.push((col, width.value(), extra));
-                    style_helpers::percent(width.value())
-                } else {
-                    style_helpers::auto()
-                }
+                // Resolved in `build_table_context` once the column count is known
+                percent_columns.push((col, width.value(), extra));
+                style_helpers::percent(width.value())
             }
             taffy::CompactLength::AUTO_TAG => style_helpers::auto(),
             // Dimension values are always length, percentage, auto or calc(),
@@ -577,14 +595,424 @@ fn size_columns_from_first_row(
             // Taffy resolves it against the table's inner width.
             _ => width.into(),
         };
-        if (col as usize) < columns.len() {
-            if !column.max.is_auto() {
-                columns[col as usize] = column;
-            }
-        } else {
-            columns.resize(col as usize, style_helpers::auto());
-            columns.push(column);
+        set_column(columns, col as usize, column);
+    }
+}
+
+/// acrender: what the automatic table layout (CSS 2 17.5.2.2, as Chrome does it) sizes the
+/// columns with besides the content of the cells: the widths of the `<col>`s and of the cells
+pub struct AutoLayout {
+    /// By column: its `<col>`'s width
+    columns: Vec<WidthSpec>,
+    /// By cell (as `TableContext::cells`): its width
+    cells: Vec<WidthSpec>,
+    /// The border-spacing between two columns
+    gap: f32,
+}
+
+/// A column's or cell's width in the automatic table layout: a length (as a border box) or a
+/// percentage (as Taffy's fraction) of the table's columns
+#[derive(Clone, Copy, Default)]
+struct WidthSpec {
+    length: Option<f32>,
+    percent: Option<f32>,
+}
+
+/// A column's widths in the automatic table layout
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct AutoColumn {
+    /// The widest min-content width of its cells
+    min: f32,
+    /// The widest of their lengths when it has one (it is constrained), of their max-content
+    /// widths otherwise; never less than `min`
+    max: f32,
+    /// Its percentage, if a cell or its `<col>` has one
+    percent: Option<f32>,
+    /// A cell or its `<col>` has a length width
+    constrained: bool,
+}
+
+impl AutoLayout {
+    fn new(
+        cells: &[TableCell],
+        column_sizes: &[TrackSizingFunction],
+        col_percents: &[Option<f32>],
+        num_columns: u16,
+        gap: f32,
+    ) -> Self {
+        let columns = (0..usize::from(num_columns))
+            .map(|col| WidthSpec {
+                length: column_sizes.get(col).and_then(|track| {
+                    let min = track.min.into_raw();
+                    (min.tag() == taffy::CompactLength::LENGTH_TAG).then(|| min.value())
+                }),
+                percent: col_percents.get(col).copied().flatten(),
+            })
+            .collect();
+        let cells = cells
+            .iter()
+            .map(|cell| match cell.width.tag() {
+                taffy::CompactLength::LENGTH_TAG => WidthSpec {
+                    length: Some(cell.width.value() + horizontal_extra(&cell.style)),
+                    percent: None,
+                },
+                taffy::CompactLength::PERCENT_TAG => WidthSpec {
+                    length: None,
+                    percent: Some(cell.width.value()),
+                },
+                _ => WidthSpec::default(),
+            })
+            .collect();
+        AutoLayout {
+            columns,
+            cells,
+            gap,
         }
+    }
+
+    /// The columns' widths from the min-content and max-content widths of the cells (`content`,
+    /// by cell). A column is as wide as its widest cell's min-content width at least, and at most
+    /// (while the table is not wider) as the widest length its cells and `<col>` give it, or with
+    /// no length, its cells' widest max-content width. Then the cells spanning columns widen them
+    /// if they need to, narrowest spans first, as the table shares its width out over its columns
+    /// ([`distribute`]).
+    fn columns(&self, cells: &[TableCell], content: &[(f32, f32)]) -> Vec<AutoColumn> {
+        let count = self.columns.len();
+        let mut columns: Vec<AutoColumn> = self
+            .columns
+            .iter()
+            .map(|spec| AutoColumn {
+                percent: spec.percent,
+                constrained: spec.length.is_some(),
+                ..AutoColumn::default()
+            })
+            .collect();
+        let mut lengths: Vec<f32> = self
+            .columns
+            .iter()
+            .map(|spec| spec.length.unwrap_or(0.0))
+            .collect();
+        let mut content_max: Vec<f32> = vec![0.0; count];
+        let mut spanning: Vec<usize> = Vec::new();
+        for (index, (cell, spec)) in cells.iter().zip(&self.cells).enumerate() {
+            if cell.column_span != 1 {
+                spanning.push(index);
+                continue;
+            }
+            let col = usize::from(cell.column);
+            let Some(column) = columns.get_mut(col) else {
+                continue;
+            };
+            let (min, max) = content[index];
+            column.min = column.min.max(min);
+            content_max[col] = content_max[col].max(max);
+            if let Some(length) = spec.length {
+                column.constrained = true;
+                lengths[col] = lengths[col].max(length);
+            }
+            if let Some(percent) = spec.percent {
+                column.percent = Some(column.percent.map_or(percent, |p| p.max(percent)));
+            }
+        }
+        let mut percent_left = 1.0f32;
+        for (col, column) in columns.iter_mut().enumerate() {
+            column.max = column.min.max(match column.constrained {
+                true => lengths[col],
+                false => content_max[col],
+            });
+            // acrender: percentages beyond 100% in all are cut back, the last columns' first
+            if let Some(percent) = column.percent {
+                let percent = percent.clamp(0.0, percent_left);
+                percent_left -= percent;
+                column.percent = Some(percent);
+            }
+        }
+        spanning.sort_by_key(|&index| (cells[index].column_span, cells[index].column));
+        for index in spanning {
+            let cell = &cells[index];
+            let (min, max_content) = content[index];
+            let max = min.max(self.cells[index].length.unwrap_or(max_content));
+            let start = usize::from(cell.column).min(count);
+            let end = (start + usize::from(cell.column_span)).min(count);
+            if start == end {
+                continue;
+            }
+            let gaps = self.gap * (end - start - 1) as f32;
+            let spanned = &mut columns[start..end];
+            if min - gaps > spanned.iter().map(|column| column.min).sum::<f32>() {
+                let widths = distribute(min - gaps, spanned);
+                for (column, width) in spanned.iter_mut().zip(widths) {
+                    column.min = column.min.max(width);
+                    column.max = column.max.max(column.min);
+                }
+            }
+            if max - gaps > spanned.iter().map(|column| column.max).sum::<f32>() {
+                let widths = distribute(max - gaps, spanned);
+                for (column, width) in spanned.iter_mut().zip(widths) {
+                    column.max = column.max.max(width);
+                }
+            }
+        }
+        columns
+    }
+}
+
+/// acrender: the width of the columns of a table as wide as its content (without the spacing
+/// between them): their widest widths, more if a percentage width needs it, as in Chrome (a column
+/// of 50% makes the columns twice as wide as it, or as the other columns together)
+fn max_columns_width(columns: &[AutoColumn]) -> f32 {
+    let mut width: f32 = columns.iter().map(|column| column.max).sum();
+    let mut percent_sum = 0.0;
+    let mut other_max = 0.0;
+    for column in columns {
+        match column.percent {
+            Some(percent) if percent > 0.0 => {
+                percent_sum += percent;
+                width = width.max(column.max / percent);
+            }
+            Some(_) => {}
+            None => other_max += column.max,
+        }
+    }
+    if percent_sum < 1.0 && other_max > 0.0 {
+        width = width.max(other_max / (1.0 - percent_sum));
+    }
+    width
+}
+
+/// acrender: share `target` out over `columns` as the automatic table layout shares a table's
+/// width out (css-tables-3 "distributing width to columns", as Chrome does it). Each column is
+/// at least its minimum. Up to their guesses, columns with a percentage grow first (towards the
+/// percentage of `target`), then constrained columns (towards their widest length), then the
+/// others (towards their max-content width), each in proportion to how far it has to grow. Width
+/// beyond that goes to the unconstrained columns in proportion to their widest widths, or failing
+/// those the constrained ones, or failing those the ones with a percentage, in proportion to it.
+fn distribute(target: f32, columns: &[AutoColumn]) -> Vec<f32> {
+    let mins: Vec<f32> = columns.iter().map(|column| column.min).collect();
+    let min_sum: f32 = mins.iter().sum();
+    if target <= min_sum || columns.is_empty() {
+        return mins;
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Percent,
+        Constrained,
+        Auto,
+    }
+    let kind = |column: &AutoColumn| match (column.percent, column.constrained) {
+        (Some(_), _) => Kind::Percent,
+        (None, true) => Kind::Constrained,
+        (None, false) => Kind::Auto,
+    };
+    let percent_width =
+        |column: &AutoColumn| column.min.max(column.percent.unwrap_or(0.0) * target);
+    // acrender: each column's width in a guess: `Kind`s up to `grown` at their target, the
+    // others at their minimum
+    let guess = |column: &AutoColumn, grown: Kind| -> f32 {
+        let order = |kind: Kind| match kind {
+            Kind::Percent => 0,
+            Kind::Constrained => 1,
+            Kind::Auto => 2,
+        };
+        match (kind(column), order(kind(column)) <= order(grown)) {
+            (_, false) => column.min,
+            (Kind::Percent, true) => percent_width(column),
+            (_, true) => column.max,
+        }
+    };
+    let total = |grown: Kind| -> f32 { columns.iter().map(|column| guess(column, grown)).sum() };
+    let mut previous = min_sum;
+    for grown in [Kind::Percent, Kind::Constrained, Kind::Auto] {
+        let next = total(grown);
+        if target <= next {
+            // acrender: between the guess before and this one: the columns of this kind grow in
+            // proportion to how far they grow between the two
+            let growth: Vec<f32> = columns
+                .iter()
+                .map(|column| match kind(column) == grown {
+                    true => guess(column, grown) - column.min,
+                    false => 0.0,
+                })
+                .collect();
+            let growth_sum: f32 = growth.iter().sum();
+            return columns
+                .iter()
+                .zip(growth)
+                .map(|(column, growth)| {
+                    let before = match kind(column) == grown {
+                        true => column.min,
+                        false => guess(column, grown),
+                    };
+                    match growth_sum > 0.0 {
+                        true => before + (target - previous) * growth / growth_sum,
+                        false => before,
+                    }
+                })
+                .collect();
+        }
+        previous = next;
+    }
+    let mut widths: Vec<f32> = columns
+        .iter()
+        .map(|column| guess(column, Kind::Auto))
+        .collect();
+    let excess = target - previous;
+    let Some(grown) = [Kind::Auto, Kind::Constrained, Kind::Percent]
+        .into_iter()
+        .find(|&grown| columns.iter().any(|column| kind(column) == grown))
+    else {
+        return widths;
+    };
+    let weight = |column: &AutoColumn| match grown {
+        Kind::Percent => column.percent.unwrap_or(0.0),
+        _ => column.max,
+    };
+    let members = columns.iter().filter(|column| kind(column) == grown);
+    let weight_sum: f32 = members.clone().map(weight).sum();
+    let count = members.count() as f32;
+    for (width, column) in widths.iter_mut().zip(columns) {
+        if kind(column) != grown {
+            continue;
+        }
+        *width += match weight_sum > 0.0 {
+            true => excess * weight(column) / weight_sum,
+            false => excess / count,
+        };
+    }
+    widths
+}
+
+impl TableTreeWrapper<'_, '_> {
+    /// acrender: size the columns of a table in the automatic table layout for a layout with
+    /// `inputs`, from the min-content and max-content widths of its cells (the grid then lays the
+    /// cells out in the columns as they are). The table is as wide as its `width` says, or as its
+    /// content within the space it has, but never narrower than its columns' minimums.
+    pub(crate) fn size_columns(&mut self, inputs: taffy::LayoutInput) {
+        let ctx = Arc::clone(&self.ctx);
+        let Some(auto_layout) = &ctx.auto_layout else {
+            return;
+        };
+        let content: Vec<(f32, f32)> = (0..ctx.cells.len())
+            .map(|index| {
+                let mut measure = |width: taffy::AvailableSpace| {
+                    let inputs = taffy::LayoutInput {
+                        run_mode: taffy::RunMode::ComputeSize,
+                        sizing_mode: taffy::SizingMode::InherentSize,
+                        axis: taffy::RequestedAxis::Horizontal,
+                        known_dimensions: taffy::Size::NONE,
+                        known_dimensions_are_definite: taffy::Size {
+                            width: true,
+                            height: true,
+                        },
+                        parent_size: taffy::Size::NONE,
+                        available_space: taffy::Size {
+                            width,
+                            height: taffy::AvailableSpace::MaxContent,
+                        },
+                        vertical_margins_are_collapsible: taffy::Line::FALSE,
+                    };
+                    self.compute_child_layout(taffy::NodeId::from(index), inputs)
+                        .size
+                        .width
+                };
+                (
+                    measure(taffy::AvailableSpace::MinContent),
+                    measure(taffy::AvailableSpace::MaxContent),
+                )
+            })
+            .collect();
+        let columns = auto_layout.columns(&ctx.cells, &content);
+
+        let style = &ctx.style;
+        let parent_width = inputs.parent_size.width;
+        let padding = style
+            .padding
+            .resolve_or_zero(parent_width, resolve_calc_value);
+        let border = style
+            .border
+            .resolve_or_zero(parent_width, resolve_calc_value);
+        let frame = padding.left + padding.right + border.left + border.right;
+        let gaps = auto_layout.gap * columns.len().saturating_sub(1) as f32;
+        let min: f32 = columns.iter().map(|column| column.min).sum();
+        let border_box = |columns_width: f32| columns_width + gaps + frame;
+        let border_box_of = |width: Option<f32>| {
+            width.map(|width| match style.box_sizing {
+                taffy::BoxSizing::BorderBox => width,
+                taffy::BoxSizing::ContentBox => width + frame,
+            })
+        };
+        let width = inputs.known_dimensions.width.unwrap_or_else(|| {
+            let width = border_box_of(
+                style
+                    .size
+                    .width
+                    .maybe_resolve(parent_width, resolve_calc_value),
+            )
+            .unwrap_or_else(|| match inputs.available_space.width {
+                taffy::AvailableSpace::MinContent => border_box(min),
+                taffy::AvailableSpace::MaxContent => border_box(max_columns_width(&columns)),
+                taffy::AvailableSpace::Definite(space) => {
+                    let margin = style
+                        .margin
+                        .resolve_or_zero(parent_width, resolve_calc_value);
+                    border_box(max_columns_width(&columns)).min(space - margin.left - margin.right)
+                }
+            });
+            width
+                .maybe_min(border_box_of(
+                    style
+                        .max_size
+                        .width
+                        .maybe_resolve(parent_width, resolve_calc_value),
+                ))
+                .maybe_max(border_box_of(
+                    style
+                        .min_size
+                        .width
+                        .maybe_resolve(parent_width, resolve_calc_value),
+                ))
+        });
+        let columns_width = (width - frame - gaps).max(min);
+        let widths = distribute(columns_width, &columns);
+
+        let mut style = style.clone();
+        style.grid_template_columns = widths
+            .into_iter()
+            .map(|width| style_helpers::length::<f32, TrackSizingFunction>(width).into())
+            .collect();
+        let width = border_box(columns_width);
+        style.size.width = taffy::Dimension::length(match style.box_sizing {
+            taffy::BoxSizing::BorderBox => width,
+            taffy::BoxSizing::ContentBox => width - frame,
+        });
+        style.min_size.width = taffy::LengthPercentageAuto::auto();
+        style.max_size.width = taffy::LengthPercentageAuto::auto();
+        self.style = Some(style);
+    }
+}
+
+/// A cell's horizontal padding and border when its `box-sizing` is `content-box` (what its width
+/// leaves out), else zero
+fn horizontal_extra(style: &taffy::Style<String>) -> f32 {
+    match style.box_sizing {
+        taffy::BoxSizing::ContentBox => {
+            let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
+            let border = style.border.resolve_or_zero(None, resolve_calc_value);
+            padding.left + padding.right + border.left + border.right
+        }
+        taffy::BoxSizing::BorderBox => 0.0,
+    }
+}
+
+/// Set column `col`'s track to `column` unless it already has a width (a `<col>`'s)
+fn set_column(columns: &mut Vec<TrackSizingFunction>, col: usize, column: TrackSizingFunction) {
+    if col < columns.len() {
+        if !column.max.is_auto() {
+            columns[col] = column;
+        }
+    } else {
+        columns.resize(col, style_helpers::auto());
+        columns.push(column);
     }
 }
 
@@ -1082,7 +1510,7 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
     type CustomIdent = String;
 
     fn get_core_container_style(&self, _node_id: taffy::NodeId) -> &taffy::Style<String> {
-        &self.ctx.style
+        self.style.as_ref().unwrap_or(&self.ctx.style)
     }
 
     fn resolve_calc_value(&self, calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
@@ -1235,6 +1663,216 @@ mod tests {
             1,
             "one run between two spanning cells"
         );
+    }
+
+    /// acrender: in the automatic table layout every row's cells size the columns from their
+    /// content and widths, which the `<col>`s' widths join (content wider than a width widens its
+    /// column, but a narrow table shrinks columns to their content's minimum); spare width goes to
+    /// the columns without a width in proportion to their content, a spanning cell's width is
+    /// shared out the same way, and percentages take their share first; the fixed layout takes the
+    /// widths of the `<col>`s, then of the first row's cells (all measured in Chrome, to its 1/64px)
+    #[test]
+    fn every_row_sizes_the_columns_of_an_automatic_table() {
+        let cases: [(&str, &str, &[f32]); 34] = [
+            (
+                "n10",
+                "<tr><td style=\"width:30px\"></td><td style=\"width:20px\"></td></tr>",
+                &[14.0, 4.0, 4.0],
+            ),
+            (
+                "n40",
+                "<tr><td style=\"width:30px\"></td><td style=\"width:20px\"></td></tr>",
+                &[40.0, 19.59375, 14.40625],
+            ),
+            (
+                "n40",
+                "<tr><td style=\"width:30px\"></td><td></td></tr>",
+                &[40.0, 30.0, 4.0],
+            ),
+            (
+                "n10",
+                "<col style=\"width:30px\"><col style=\"width:20px\"><tr><td></td><td></td></tr>",
+                &[14.0, 4.0, 4.0],
+            ),
+            (
+                "",
+                "<col style=\"width:30px\"><tr><td></td><td></td></tr>",
+                &[40.0, 30.0, 4.0],
+            ),
+            (
+                "n80",
+                "<tr><td><i style=\"width:10px\"></i><wbr><i style=\"width:10px\"></i></td><td><i style=\"width:40px\"></i><wbr><i style=\"width:30px\"></i></td></tr>",
+                &[80.0, 18.0, 56.0],
+            ),
+            (
+                "n100",
+                "<tr><td><i style=\"width:10px\"></i><wbr><i style=\"width:10px\"></i></td><td><i style=\"width:40px\"></i><wbr><i style=\"width:30px\"></i></td><td style=\"width:30px\"><i style=\"width:5px\"></i><wbr><i style=\"width:5px\"></i></td></tr>",
+                &[100.0, 14.0, 44.0, 34.0],
+            ),
+            (
+                "",
+                "<col style=\"width:20px\"><tr><td><i style=\"width:10px\"></i><wbr><i style=\"width:10px\"></i><wbr><i style=\"width:10px\"></i><wbr><i style=\"width:10px\"></i></td></tr>",
+                &[24.0, 20.0],
+            ),
+            (
+                "",
+                "<tr><td style=\"width:20px\"></td></tr><tr><td><i style=\"width:10px\"></i><wbr><i style=\"width:10px\"></i><wbr><i style=\"width:10px\"></i><wbr><i style=\"width:10px\"></i></td></tr>",
+                &[28.0, 24.0, 24.0],
+            ),
+            (
+                "n60",
+                "<tr><td colspan=2><i style=\"width:50px\"></i><wbr><i style=\"width:50px\"></i></td></tr><tr><td><i style=\"width:10px\"></i><wbr><i style=\"width:10px\"></i></td><td><i style=\"width:5px\"></i><wbr><i style=\"width:5px\"></i></td></tr>",
+                &[60.0, 56.0, 34.09375, 19.90625],
+            ),
+            (
+                "",
+                "<tr><td style=\"width:50%\"><i style=\"width:10px\"></i></td><td><i style=\"width:10px\"></i></td></tr>",
+                &[34.0, 14.0, 14.0],
+            ),
+            (
+                "n200",
+                "<tr><td style=\"width:50%\"><i style=\"width:10px\"></i></td><td><i style=\"width:10px\"></i></td><td><i style=\"width:30px\"></i></td></tr>",
+                &[200.0, 96.0, 28.0, 68.0],
+            ),
+            (
+                "n200",
+                "<tr><td style=\"width:20%\"><i style=\"width:10px\"></i></td><td style=\"width:20px\"><i style=\"width:10px\"></i></td><td><i style=\"width:30px\"></i></td></tr>",
+                &[200.0, 38.398_44, 24.0, 129.601_56],
+            ),
+            (
+                "mn",
+                "<tr><td style=\"width:30px\"></td><td></td></tr>",
+                &[200.0, 34.0, 160.0],
+            ),
+            (
+                "mx",
+                "<tr><td style=\"width:30px\"></td><td></td></tr>",
+                &[20.0, 10.0, 4.0],
+            ),
+            (
+                "",
+                "<tr><td style=\"min-width:50px\"></td><td style=\"max-width:5px\"><i style=\"width:20px\"></i></td></tr>",
+                &[69.0, 54.0, 9.0],
+            ),
+            (
+                "w",
+                "<tr><td style=\"width:30px\"></td><td style=\"width:20px\"></td></tr>",
+                &[300.0, 172.34375, 121.65625],
+            ),
+            (
+                "w",
+                "<tr><td><div style=\"width:10px;height:1px\"></div></td><td><div style=\"width:40px;height:1px\"></div></td></tr>",
+                &[300.0, 70.960_94, 223.039_06],
+            ),
+            (
+                "w",
+                "<tr><td><div style=\"width:10px;height:1px\"></div></td><td><div style=\"width:40px;height:1px\"></div></td><td style=\"width:20px\"></td></tr>",
+                &[300.0, 64.6875, 203.3125, 24.0],
+            ),
+            (
+                "c",
+                "<tr><td colspan=2></td></tr><tr><td style=\"width:10px\"></td><td style=\"width:auto\"></td></tr>",
+                &[34.0, 33.0, 13.0, 20.0],
+            ),
+            (
+                "",
+                "<tr><td colspan=2 style=\"width:100px\"></td></tr><tr><td style=\"width:10px\"></td><td></td></tr>",
+                &[108.0, 104.0, 14.0, 88.0],
+            ),
+            (
+                "",
+                "<tr><td colspan=2 style=\"width:100px\"></td></tr><tr><td></td><td></td></tr>",
+                &[108.0, 104.0, 51.0, 51.0],
+            ),
+            (
+                "",
+                "<tr><td colspan=2 style=\"width:100px\"></td></tr><tr><td style=\"width:10px\"></td><td style=\"width:30px\"></td></tr>",
+                &[108.0, 104.0, 29.75, 72.25],
+            ),
+            (
+                "",
+                "<tr><td colspan=2 style=\"width:100px\"></td></tr><tr><td><div style=\"width:30px;height:1px\"></div></td>\
+              <td><div style=\"width:10px;height:1px\"></div></td></tr>",
+                &[108.0, 104.0, 72.25, 29.75],
+            ),
+            (
+                "c",
+                "<tr><td style=\"width:30px\"></td><td style=\"width:20px\"></td></tr>\
+              <tr><td style=\"width:50px\"></td><td></td></tr>",
+                &[87.0, 53.0, 33.0, 53.0, 33.0],
+            ),
+            (
+                "c",
+                "<tr><td style=\"width:auto\"></td></tr><tr><td style=\"width:40px\"></td></tr>",
+                &[44.0, 43.0, 43.0],
+            ),
+            (
+                "c",
+                "<tr><td style=\"box-sizing:border-box\"></td></tr><tr><td style=\"padding:5px\"></td></tr>",
+                &[42.0, 41.0, 41.0],
+            ),
+            (
+                "c",
+                "<colgroup><col style=\"width:20px\"></colgroup><tr><td style=\"width:10px\"></td></tr>\
+              <tr><td style=\"width:50px\"></td></tr>",
+                &[54.0, 53.0, 53.0],
+            ),
+            (
+                "c",
+                "<tr><td colspan=2></td></tr><tr><td style=\"width:10px\"></td><td style=\"width:10px\"></td></tr>",
+                &[34.0, 33.0, 16.5, 16.5],
+            ),
+            (
+                "",
+                "<colgroup><col style=\"width:100px\"><col></colgroup><tr><td></td><td style=\"width:20px\"></td></tr>",
+                &[130.0, 100.0, 24.0],
+            ),
+            (
+                "",
+                "<tr><td style=\"width:30px\"><div style=\"width:80px;height:1px\"></div></td>\
+              <td style=\"width:20px\"></td></tr>",
+                &[114.0, 84.0, 24.0],
+            ),
+            (
+                "f",
+                "<tr><td style=\"width:30px\"></td><td></td></tr><tr><td style=\"width:80px\"></td>\
+              <td style=\"width:90px\"></td></tr>",
+                &[300.0, 34.0, 260.0, 34.0, 260.0],
+            ),
+            (
+                "w",
+                "<tr><td style=\"width:30px\"></td><td>x</td></tr>",
+                &[300.0, 34.0, 260.0],
+            ),
+            (
+                "g",
+                "<colgroup><col style=\"width:40px\"></colgroup><tr><td style=\"width:60px\"></td><td></td></tr>",
+                &[200.0, 40.0, 154.0],
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (class, rows, widths) in cases {
+            let doc = load(&format!(
+                "<style>body {{ margin: 0 }} td {{ padding: 1px; font-size: 1px; height: 10px; \
+                 border: 1px solid }} .c {{ border-collapse: collapse }} .c td {{ width: 30px }} \
+                 .f {{ table-layout: fixed; width: 300px }} .w {{ width: 300px }} \
+                 .g {{ table-layout: fixed; width: 200px }} .n10 {{ width: 10px }} \
+                 .n40 {{ width: 40px }} .n60 {{ width: 60px }} .n80 {{ width: 80px }} \
+                 .n100 {{ width: 100px }} .n200 {{ width: 200px }} .mn {{ min-width: 200px }} \
+                 .mx {{ max-width: 20px }} i {{ display: inline-block; height: 1px }}</style><table id=t class={class}>{rows}</table>"
+            ));
+            let t = by_id(&doc, "t");
+            let cells = table(&doc, t).cells.iter().map(|cell| cell.node_id);
+            let measured: Vec<f32> = std::iter::once(t)
+                .chain(cells)
+                .map(|node| doc.nodes[node].unrounded_layout().size.width)
+                .collect();
+            let near = |(a, b): (&f32, &f32)| (a - b).abs() <= 1.0 / 64.0;
+            if measured.len() != widths.len() || !measured.iter().zip(widths).all(near) {
+                failures.push(format!("{rows}: {measured:?} != {widths:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     /// acrender: `colspan` and `rowspan` are parsed as HTML integers and clamped as in Chrome
