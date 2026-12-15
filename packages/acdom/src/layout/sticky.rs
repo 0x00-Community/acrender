@@ -6,6 +6,8 @@
 //! ComputeStickyOffset`: right before left, bottom before top) and are kept apart from the layout
 //! so that a relayout always starts from the box's place in the flow.
 
+use std::collections::HashMap;
+
 use crate::BaseDocument;
 use crate::layout::table::TableContext;
 use crate::node::SpecialElementData;
@@ -55,7 +57,21 @@ impl BaseDocument {
         let mut nodes = std::mem::take(&mut self.sticky_nodes);
         nodes.sort_by_cached_key(|id| (depth(*id), *id));
         nodes.dedup();
+        let mut tables: Vec<NodeId> = nodes
+            .iter()
+            .filter(|&&id| self.placing_table(id).is_some())
+            .filter_map(|&id| self.nodes[id].layout_parent.get())
+            .collect();
+        tables.sort_unstable();
+        tables.dedup();
         self.sticky_nodes = nodes;
+        self.sticky_part_boxes.clear();
+        for table_id in tables {
+            if let Some(table) = self.placing_table_of(table_id) {
+                let boxes = self.boxes_by_part(table_id, &table);
+                self.sticky_part_boxes.extend(boxes);
+            }
+        }
     }
 
     /// Move every sticky box to where the current scroll offsets put it, ancestors first (a
@@ -104,7 +120,11 @@ impl BaseDocument {
 
     /// The table that places `id` and its context, when `id` is a cell, row or row group
     fn placing_table(&self, id: NodeId) -> Option<std::sync::Arc<TableContext>> {
-        let table = self.nodes.get(id)?.layout_parent.get()?;
+        self.placing_table_of(self.nodes.get(id)?.layout_parent.get()?)
+    }
+
+    /// The context of the table `table`
+    fn placing_table_of(&self, table: NodeId) -> Option<std::sync::Arc<TableContext>> {
         match &self.nodes.get(table)?.element_data()?.special_data {
             SpecialElementData::TableRoot(context) => Some(std::sync::Arc::clone(context)),
             _ => None,
@@ -112,13 +132,47 @@ impl BaseDocument {
     }
 
     /// `id` and the boxes its sticky offset moves with it: the table places a row group's rows
-    /// and the cells of a row itself, so they are not inside the part as other boxes are
+    /// and the cells of a row itself, and hoists the out-of-flow boxes laid out against the part
+    /// (`sticky_part_boxes`), so they are not inside the part as other boxes are
     fn moved_with(&self, id: NodeId) -> Vec<NodeId> {
         let mut moved = vec![id];
-        if let Some(table) = self.placing_table(id) {
-            moved.extend(table.held_by(id));
+        let Some(table) = self.placing_table(id) else {
+            return moved;
+        };
+        moved.extend(table.held_by(id));
+        let rows = table.rows_of(id);
+        for part in std::iter::once(id).chain(table.rows[rows].iter().map(|row| row.node_id)) {
+            moved.extend(
+                self.sticky_part_boxes
+                    .get(&part)
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            );
         }
         moved
+    }
+
+    /// The out-of-flow boxes the table `table_id` owns the geometry of, by the nearest row or row
+    /// group they are in (a positioned part lays them out, but the table hoists them)
+    fn boxes_by_part(
+        &self,
+        table_id: NodeId,
+        table: &TableContext,
+    ) -> HashMap<NodeId, Vec<NodeId>> {
+        let mut boxes: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+        for &boxed in self.nodes[table_id].hoisted_children.borrow().iter() {
+            let part =
+                std::iter::successors(self.nodes.get(boxed).and_then(|node| node.parent), |&up| {
+                    self.nodes.get(up).and_then(|node| node.parent)
+                })
+                .take_while(|&up| up != table_id)
+                .find(|&up| !table.rows_of(up).is_empty());
+            if let Some(part) = part {
+                boxes.entry(part).or_default().push(boxed);
+            }
+        }
+        boxes
     }
 
     /// How far the sticky row or row group that `id` (a cell or row) belongs to moves it
@@ -495,7 +549,7 @@ th,td{width:10px;height:20px;padding:0}
 html,body{margin:0} .sc{position:absolute;overflow:auto;width:200px;height:100px;border:3px solid #000;padding:5px;top:10px}
 table{border-collapse:collapse;border-spacing:0} th,td{width:10px;height:20px;padding:0}
 </style></head><body>
-<div class=sc id=s1 style="left:10px"><table><thead id=hd style="position:sticky;top:0"><tr><th id=g1></th><th></th></tr></thead><tbody>
+<div class=sc id=s1 style="left:10px"><table><thead id=hd style="position:sticky;top:0"><tr><th id=g1><div id=ab style="position:absolute;top:2px;left:2px;width:4px;height:4px"></div></th><th></th></tr></thead><tbody>
 <tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr></tbody></table></div>
 <div class=sc id=s2 style="left:250px"><table><tbody><tr id=tr style="position:sticky;top:3px"><td id=g2></td><td></td></tr>
 <tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr></tbody></table></div>
@@ -537,17 +591,33 @@ table{border-collapse:collapse;border-spacing:0} th,td{width:10px;height:20px;pa
         );
         let g1 = by_id(&doc, "g1");
         assert_eq!(doc.hit(20.0, 25.0).map(|hit| hit.node_id), Some(g1));
+
+        let ab = by_id(&doc, "ab");
+        for sy in [0.0, 30.0] {
+            scroll(&mut doc, "s1", 0.0, sy);
+            let rect = doc.get_client_bounding_rect(ab).unwrap();
+            let offset = doc.offset_rect(ab).unwrap();
+            assert_eq!(
+                (rect.x, rect.y, offset.x, offset.y),
+                (20.0, 20.0, 2.0, 2.0),
+                "an absolute box in the sticky header, its containing block, at scroll {sy} \
+                 (Chrome 159)"
+            );
+            let parent = doc.nodes[ab].offset_parent().map(|node| node.id);
+            assert_eq!(parent, Some(by_id(&doc, "hd")));
+        }
     }
 
-    /// acrender: laying out and scrolling a table of sticky rows takes time linear in the number of
-    /// rows (the rows and cells a part moves are looked up in the table's index, not searched for:
-    /// 8000 rows took 3.3s for 20 scrolls before, 44ms after); a bench, run with
-    /// `--release -- --ignored --nocapture` for the times
+    /// acrender: laying out and scrolling a table of sticky rows, each with an absolute box laid
+    /// out against it, takes time linear in the number of rows (the rows, cells and boxes a part
+    /// moves are looked up, not searched for); a bench, run with `--release -- --ignored
+    /// --nocapture` for the times
     #[test]
     #[ignore]
     fn sticky_rows_scale_linearly() {
         let time = |rows: usize| {
-            let row = "<tr style='position:sticky;top:0'><td></td><td></td></tr>";
+            let row = "<tr style='position:sticky;top:0'><td></td>\
+                       <td><div style='position:absolute;top:1px;width:2px;height:2px'></div></td></tr>";
             let page = format!(
                 "<!doctype html><style>body{{margin:0}} #s{{overflow:auto;height:100px}} \
                  td{{width:10px;height:20px;padding:0}}</style>\

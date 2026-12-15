@@ -196,7 +196,15 @@ impl LayoutPassState<'_> {
     ) -> taffy::tree::LayoutOutput {
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
         if inputs.run_mode == RunMode::PerformLayout {
+            // acrender: a table's positioned rows and row groups lay out the boxes they contain
+            let in_parts = match self.nodes[dom_node_id(node_id)].flags.is_table_root() {
+                true => self.lay_out_boxes_in_positioned_parts(node_id, &mut output),
+                false => Vec::new(),
+            };
             compute_oof_layout(self, node_id, &mut output);
+            if !in_parts.is_empty() {
+                self.add_hoisted_children(node_id, &in_parts);
+            }
         }
         output
     }
@@ -687,7 +695,16 @@ impl LayoutPassState<'_> {
                     // page coordinates with the cells; without it (no writing-mode support) they
                     // are rounded here, relative to the table
                     if inputs.run_mode == RunMode::PerformLayout {
-                        for (part, layout) in context.part_layouts() {
+                        let mut parts = context.part_layouts();
+                        self.offset_relative_table_parts(
+                            dom_node_id(node_id),
+                            &context,
+                            &mut parts,
+                            output.size,
+                            &inputs,
+                            &mut output.oof_candidates,
+                        );
+                        for (part, layout) in parts {
                             let part = &mut self.nodes[part];
                             *part.unrounded_layout_mut() = layout;
                             #[cfg(not(feature = "writing-mode"))]

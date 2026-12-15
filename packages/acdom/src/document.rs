@@ -266,6 +266,10 @@ pub struct BaseDocument {
     /// acrender: the boxes a sticky offset moved since the last layout (the sticky ones, and the
     /// rows and cells of a sticky row group or row)
     pub(crate) sticky_shifted: HashSet<NodeId>,
+    /// acrender: the out-of-flow boxes in the rows and row groups of the tables with sticky parts,
+    /// by the nearest part they are in (laid out against a positioned part but hoisted to the
+    /// table, they move with it when it sticks); listed with the sticky boxes after each layout
+    pub(crate) sticky_part_boxes: HashMap<NodeId, Vec<NodeId>>,
     /// Whether and what kind of scroll animation is currently in progress
     pub(crate) scroll_animation: ScrollAnimationState,
 
@@ -522,6 +526,7 @@ impl BaseDocument {
             scrolled_nodes: HashSet::new(),
             sticky_nodes: Vec::new(),
             sticky_shifted: HashSet::new(),
+            sticky_part_boxes: HashMap::new(),
             scroll_animation: ScrollAnimationState::None,
             text_selection: TextSelection::default(),
         };

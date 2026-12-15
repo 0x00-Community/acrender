@@ -1611,9 +1611,22 @@ impl Node {
 
     /// acrender: the box above this one on the way to its offset parent: its containing block,
     /// except that a cell's row and a row's row group come before the table that places them (a
-    /// positioned row is the offset parent of its cells, as in Chrome)
+    /// positioned row is the offset parent of its cells, as in Chrome), and so does the row or row
+    /// group around an out-of-flow box whose geometry the table owns (it is laid out against a
+    /// positioned part, `LayoutPassState::lay_out_boxes_in_positioned_parts`)
     pub(crate) fn offset_chain_parent(&self) -> Option<NodeId> {
         let block = self.containing_block()?;
+        if self.oof_containing_block.get() == Some(block) && self.with(block).flags.is_table_root()
+        {
+            let mut current = self.parent;
+            while let Some(id) = current.filter(|&id| id != block) {
+                let ancestor = self.with(id);
+                if ancestor.layout_parent.get() == Some(block) && !ancestor.is_table_cell() {
+                    return Some(id);
+                }
+                current = ancestor.parent;
+            }
+        }
         if self.oof_containing_block.get().is_none()
             && self.with(block).flags.is_table_root()
             && let Some(part) = self

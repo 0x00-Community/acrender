@@ -228,6 +228,209 @@ impl TableContext {
     }
 }
 
+impl LayoutPassState<'_> {
+    /// acrender: move each `position: relative` row and row group of the table `table`, and the
+    /// rows and cells it holds, by its relative offset (CSS Positioned Layout 3, 3.3), as Chrome
+    /// does. `parts` are the parts' layouts ([`TableContext::part_layouts`]) and `size` the
+    /// table's border box, in the table's axes; the cells' layouts are moved in place, and so are
+    /// the static positions of the out-of-flow boxes inside them (`candidates`).
+    ///
+    /// The table is the parts' containing block: a percentage of the inline axis is of its content
+    /// box, one of the block axis only when its block size is definite (an `auto` inset
+    /// otherwise). With both insets of an axis set, the start one wins (by the table's
+    /// `direction` in the inline axis). Collapsed borders stay where the grid put them.
+    pub(crate) fn offset_relative_table_parts(
+        &mut self,
+        table: NodeId,
+        context: &TableContext,
+        parts: &mut [(NodeId, taffy::Layout)],
+        size: taffy::Size<f32>,
+        inputs: &taffy::LayoutInput,
+        candidates: &mut taffy::OofCandidates,
+    ) {
+        use taffy::CoreStyle as _;
+        let table_style = self.child_layout_style(&self.nodes[table]);
+        let parent_width = inputs.parent_size.width;
+        let padding = table_style
+            .padding()
+            .resolve_or_zero(parent_width, super::resolve_calc_value);
+        let border = table_style
+            .border()
+            .resolve_or_zero(parent_width, super::resolve_calc_value);
+        let block_is_definite = table_style
+            .size()
+            .height
+            .maybe_resolve(inputs.parent_size.height, super::resolve_calc_value)
+            .is_some();
+        let rtl = table_style.direction() == taffy::Direction::Rtl;
+        drop(table_style);
+        let basis = taffy::Size {
+            width: Some(size.width - padding.left - padding.right - border.left - border.right),
+            height: block_is_definite
+                .then_some(size.height - padding.top - padding.bottom - border.top - border.bottom),
+        };
+
+        let mut offsets: Vec<(NodeId, taffy::Point<f32>)> = Vec::new();
+        for (part, _) in parts.iter() {
+            let style = self.child_layout_style(&self.nodes[*part]);
+            if style.position() != taffy::Position::Relative {
+                continue;
+            }
+            let inset = style.inset();
+            let resolve = |side: taffy::LengthPercentageAuto, basis: Option<f32>| {
+                side.maybe_resolve(basis, super::resolve_calc_value)
+            };
+            let (left, right) = (
+                resolve(inset.left, basis.width),
+                resolve(inset.right, basis.width),
+            );
+            let (top, bottom) = (
+                resolve(inset.top, basis.height),
+                resolve(inset.bottom, basis.height),
+            );
+            let x = match rtl {
+                true => right.map(|right| -right).or(left),
+                false => left.or(right.map(|right| -right)),
+            };
+            let y = top.or(bottom.map(|bottom| -bottom));
+            let offset = taffy::Point {
+                x: x.unwrap_or(0.0),
+                y: y.unwrap_or(0.0),
+            };
+            if offset != taffy::Point::ZERO {
+                offsets.push((*part, offset));
+            }
+        }
+
+        if offsets.is_empty() {
+            return;
+        }
+        let part_index: HashMap<NodeId, usize> = parts
+            .iter()
+            .enumerate()
+            .map(|(index, (id, _))| (*id, index))
+            .collect();
+        let mut cell_offsets: HashMap<NodeId, taffy::Point<f32>> = HashMap::new();
+        for (part, offset) in offsets {
+            let rows = context.rows_of(part);
+            let rows_moved = context.rows[rows.clone()].iter().map(|row| row.node_id);
+            let group = rows_moved.clone().all(|row| row != part).then_some(part);
+            for id in rows_moved.chain(group) {
+                if let Some(&index) = part_index.get(&id) {
+                    let location = &mut parts[index].1.location;
+                    location.x += offset.x;
+                    location.y += offset.y;
+                }
+            }
+            for cell in context.cells_in(rows) {
+                let location = &mut self.nodes[cell.node_id].unrounded_layout_mut().location;
+                location.x += offset.x;
+                location.y += offset.y;
+                let total = cell_offsets
+                    .entry(cell.node_id)
+                    .or_insert(taffy::Point::ZERO);
+                total.x += offset.x;
+                total.y += offset.y;
+            }
+        }
+        for candidate in candidates.as_mut_slice() {
+            let offset = std::iter::successors(
+                self.nodes[crate::dom_node_id(candidate.node)].parent,
+                |&up| self.nodes[up].parent,
+            )
+            .take_while(|&up| up != table)
+            .find_map(|up| cell_offsets.get(&up).copied());
+            if let Some(offset) = offset {
+                for (area, by) in [
+                    (&mut candidate.static_position.x.area, offset.x),
+                    (&mut candidate.static_position.y.area, offset.y),
+                ] {
+                    area.start += by;
+                    area.end += by;
+                }
+            }
+        }
+    }
+
+    /// acrender: lay out the out-of-flow boxes inside the table `table` whose containing block is
+    /// one of its positioned rows or row groups (a `position: absolute` box in a cell of a
+    /// relative row is placed against that row's box, as in Chrome). The parts are not Taffy
+    /// nodes, so the table owns the boxes' geometry: they are returned for it to list as its
+    /// hoisted children, and the rest of `output`'s candidates are left to bubble on.
+    pub(crate) fn lay_out_boxes_in_positioned_parts(
+        &mut self,
+        table: taffy::NodeId,
+        output: &mut taffy::LayoutOutput,
+    ) -> Vec<taffy::NodeId> {
+        use taffy::CoreStyle as _;
+        let table_id = crate::dom_node_id(table);
+        if output.oof_candidates.is_empty() {
+            return Vec::new();
+        }
+        let context = match self.nodes[table_id].element_data().map(|e| &e.special_data) {
+            Some(crate::node::SpecialElementData::TableRoot(context)) => Arc::clone(context),
+            _ => return Vec::new(),
+        };
+        let claimed_by = |state: &Self, candidate: &taffy::OofCandidate| {
+            let mut current = state.nodes[crate::dom_node_id(candidate.node)].parent;
+            while let Some(id) = current.filter(|&id| id != table_id) {
+                if !context.rows_of(id).is_empty() {
+                    let claims = state
+                        .child_layout_style(&state.nodes[id])
+                        .is_containing_block();
+                    let claimed = match candidate.position {
+                        taffy::Position::Fixed => claims.fixed,
+                        _ => claims.absolute,
+                    };
+                    if claimed {
+                        return Some(id);
+                    }
+                }
+                current = state.nodes[id].parent;
+            }
+            None
+        };
+        let mut by_part: Vec<(NodeId, Vec<taffy::OofCandidate>)> = Vec::new();
+        let mut part_slot: HashMap<NodeId, usize> = HashMap::new();
+        let mut rest = taffy::OofCandidates::new();
+        for candidate in output.oof_candidates.take().as_slice() {
+            let Some(part) = claimed_by(self, candidate) else {
+                rest.push(*candidate);
+                continue;
+            };
+            let slot = *part_slot.entry(part).or_insert_with(|| {
+                by_part.push((part, Vec::new()));
+                by_part.len() - 1
+            });
+            by_part[slot].1.push(*candidate);
+        }
+
+        let mut hoisted = Vec::new();
+        for (part, candidates) in by_part {
+            let layout = *self.nodes[part].unrounded_layout();
+            let style = self.child_layout_style(&self.nodes[part]);
+            let (direction, claims) = (style.direction(), style.is_containing_block());
+            drop(style);
+            let area = taffy::OofPositioningArea {
+                size: layout.size,
+                offset: layout.location,
+            };
+            let mut result = taffy::compute_oof_layout_for_area(
+                self,
+                table,
+                &candidates,
+                area,
+                direction,
+                claims,
+            );
+            hoisted.append(&mut result.hoisted);
+            rest.append(&mut result.unclaimed);
+        }
+        output.oof_candidates = rest;
+        hoisted
+    }
+}
+
 /// acrender: a row's or row group's layout rounded as Taffy rounds a box, but with its table's
 /// border box as the origin (the table's position in the page is not known while it is laid out)
 #[cfg(not(feature = "writing-mode"))]
@@ -2449,5 +2652,143 @@ mod tests {
         assert_eq!(offset("c1"), (0.0, 0.0));
         assert_eq!(offset("c2"), (0.0, 0.0));
         assert_eq!(offset("c3"), (12.0, 0.0));
+    }
+
+    /// acrender: a relative row group or row moves with the rows and cells it holds, and is the
+    /// containing block and offset parent of the absolutely positioned boxes in them; a relative
+    /// column or column group does not move (Chrome 159)
+    #[test]
+    fn relative_rows_and_row_groups_move_their_cells_as_in_chrome() {
+        let doc = load(
+            r#"<!doctype html><style>html,body{margin:0} table{border-collapse:separate;border-spacing:0;position:absolute}
+td,th{width:20px;height:20px;padding:0} .a{position:absolute}</style>
+<table style="left:10px;top:10px"><tbody id=b1 style="position:relative;top:10px;left:5px"><tr><td id=c1></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>
+<table style="left:100px;top:10px"><tbody><tr id=r2 style="position:relative;top:7px;left:3px"><td id=c2></td><td></td></tr><tr><td id=c2b></td><td></td></tr></tbody></table>
+<table style="left:200px;top:10px"><thead id=h3 style="position:relative;top:-4px"><tr><th id=c3></th></tr></thead><tbody><tr><td></td></tr></tbody><tfoot id=f3 style="position:relative;top:6px;left:2px"><tr><td id=c3f></td></tr></tfoot></table>
+<table style="left:300px;top:10px"><colgroup style="position:relative;top:5px;left:5px"><col style="position:relative;left:9px"><col></colgroup><tr><td id=c4></td><td id=c4b></td></tr></table>
+<table style="left:400px;top:10px"><tbody id=b5 style="position:relative;top:10%;left:10%"><tr id=r5 style="position:relative;top:4px"><td id=c5></td><td></td></tr></tbody></table>
+<table style="left:500px;top:10px;border-collapse:collapse"><tbody><tr id=r6 style="position:relative;top:8px"><td id=c6 style="border:2px solid red"></td><td style="border:2px solid red"></td></tr><tr><td style="border:2px solid green"></td><td></td></tr></tbody></table>
+<table style="left:600px;top:10px"><tbody><tr id=r7 style="position:relative;top:5px"><td id=c7><div id=a7 class=a style="top:2px;left:2px;width:4px;height:4px"></div></td></tr></tbody></table>
+<table style="left:10px;top:100px;height:100px;width:100px;border:5px solid;padding:3px"><tbody id=b8 style="position:relative;top:10%;left:10%"><tr><td id=c8></td></tr></tbody></table>
+<table style="left:200px;top:100px;direction:rtl"><tbody id=b9 style="position:relative;left:5px;right:7px"><tr><td id=c9></td><td></td></tr></tbody></table>
+<table style="left:300px;top:100px;border-spacing:4px"><tbody id=b10 style="position:relative;top:3px"><tr id=r10 style="position:relative;left:2px"><td id=c10 style="position:relative;top:1px"></td></tr></tbody></table>
+<table style="left:400px;top:100px;border-spacing:3px"><tbody id=b11 style="position:relative;top:4px"><tr><td></td><td><div id=a11 class=a style="left:0;top:0;width:50%;height:3px"></div></td></tr><tr><td></td><td></td></tr></tbody></table>
+<table style="left:500px;top:100px;border-spacing:3px"><tr id=r12 style="position:relative;top:6px"><td></td><td><div id=a12 class=a style="right:1px;bottom:2px;width:4px;height:4px"></div></td></tr><tr><td></td><td></td></tr></table>
+<div style="position:absolute;left:600px;top:100px"><table style="position:static;border-spacing:3px"><tr id=r13 style="position:relative;top:6px"><td><div id=a13 class=a style="left:1px;top:1px;width:4px;height:4px"></div></td></tr></table></div>"#,
+        );
+        // acrender: Chrome 159's getBoundingClientRect, offsetLeft / offsetTop and offsetParent
+        let chrome: [(&str, [f64; 4], [f64; 2], &str); 32] = [
+            ("b1", [15.0, 20.0, 40.0, 40.0], [5.0, 10.0], "TABLE"),
+            ("c1", [15.0, 20.0, 20.0, 20.0], [0.0, 0.0], "b1"),
+            ("r2", [103.0, 17.0, 40.0, 20.0], [3.0, 7.0], "TABLE"),
+            ("c2", [103.0, 17.0, 20.0, 20.0], [0.0, 0.0], "r2"),
+            ("c2b", [100.0, 30.0, 20.0, 20.0], [0.0, 20.0], "TABLE"),
+            ("h3", [200.0, 6.0, 20.0, 20.0], [0.0, -4.0], "TABLE"),
+            ("c3", [200.0, 6.0, 20.0, 20.0], [0.0, 0.0], "h3"),
+            ("f3", [202.0, 56.0, 20.0, 20.0], [2.0, 46.0], "TABLE"),
+            ("c3f", [202.0, 56.0, 20.0, 20.0], [0.0, 0.0], "f3"),
+            ("c4", [300.0, 10.0, 20.0, 20.0], [0.0, 0.0], "TABLE"),
+            ("c4b", [320.0, 10.0, 20.0, 20.0], [20.0, 0.0], "TABLE"),
+            ("b5", [404.0, 10.0, 40.0, 20.0], [4.0, 0.0], "TABLE"),
+            ("r5", [404.0, 14.0, 40.0, 20.0], [0.0, 4.0], "b5"),
+            ("c5", [404.0, 14.0, 20.0, 20.0], [0.0, 0.0], "r5"),
+            ("r6", [501.0, 19.0, 44.0, 22.0], [0.0, 8.0], "TABLE"),
+            ("c6", [501.0, 19.0, 22.0, 22.0], [0.0, 0.0], "r6"),
+            ("r7", [600.0, 15.0, 20.0, 20.0], [0.0, 5.0], "TABLE"),
+            ("c7", [600.0, 15.0, 20.0, 20.0], [0.0, 0.0], "r7"),
+            ("a7", [602.0, 17.0, 4.0, 4.0], [2.0, 2.0], "r7"),
+            ("b8", [26.39, 116.39, 84.0, 84.0], [11.0, 11.0], "TABLE"),
+            ("c8", [26.39, 116.39, 84.0, 84.0], [0.0, 0.0], "b8"),
+            ("b9", [193.0, 100.0, 40.0, 20.0], [-7.0, 0.0], "TABLE"),
+            ("c9", [213.0, 100.0, 20.0, 20.0], [20.0, 0.0], "b9"),
+            ("b10", [304.0, 107.0, 20.0, 20.0], [4.0, 7.0], "TABLE"),
+            ("r10", [306.0, 107.0, 20.0, 20.0], [2.0, 0.0], "b10"),
+            ("c10", [306.0, 108.0, 20.0, 20.0], [0.0, 1.0], "r10"),
+            ("b11", [403.0, 107.0, 43.0, 43.0], [3.0, 7.0], "TABLE"),
+            ("a11", [403.0, 107.0, 21.5, 3.0], [0.0, 0.0], "b11"),
+            ("r12", [503.0, 109.0, 43.0, 20.0], [3.0, 9.0], "TABLE"),
+            ("a12", [541.0, 123.0, 4.0, 4.0], [38.0, 14.0], "r12"),
+            ("r13", [603.0, 109.0, 20.0, 20.0], [3.0, 9.0], "DIV"),
+            ("a13", [604.0, 110.0, 4.0, 4.0], [1.0, 1.0], "r13"),
+        ];
+        for (name, rect, offset, parent) in chrome {
+            let id = by_id(&doc, name);
+            let r = doc.get_client_bounding_rect(id).unwrap();
+            let o = doc.offset_rect(id).unwrap();
+            let actual = [r.x, r.y, r.width, r.height, o.x.round(), o.y.round()];
+            let expected = [rect[0], rect[1], rect[2], rect[3], offset[0], offset[1]];
+            let close = actual
+                .iter()
+                .zip(expected)
+                .all(|(a, e)| (a - e).abs() < 0.05);
+            assert!(
+                close,
+                "#{name}: [x, y, width, height, offsetLeft, offsetTop] {actual:?}, Chrome {expected:?}"
+            );
+            let offset_parent = doc.nodes[id]
+                .offset_parent()
+                .and_then(|node| node.element_data());
+            let offset_parent = offset_parent.map(|el| {
+                el.attr(local_name!("id")).map_or_else(
+                    || el.name.local.to_string().to_ascii_uppercase(),
+                    str::to_owned,
+                )
+            });
+            assert_eq!(
+                offset_parent.as_deref(),
+                Some(parent),
+                "#{name}'s offsetParent"
+            );
+        }
+        let hit = |x: f32, y: f32| doc.hit(x, y).map(|hit| hit.node_id);
+        assert_eq!(
+            hit(17.0, 38.0),
+            Some(by_id(&doc, "c1")),
+            "where the cell moved to"
+        );
+        assert_ne!(hit(12.0, 12.0), Some(by_id(&doc, "c1")), "where it was");
+
+        let mut doc = doc;
+        let r2 = by_id(&doc, "r2");
+        let mut mutator = doc.mutate();
+        let style = QualName::new(None, ns!(), local_name!("style"));
+        mutator.set_attribute(r2, style, "position:relative;top:2px");
+        drop(mutator);
+        doc.resolve(0.0);
+        let y = |name: &str| doc.get_client_bounding_rect(by_id(&doc, name)).unwrap().y;
+        assert_eq!(
+            (y("r2"), y("c2"), y("c2b")),
+            (12.0, 12.0, 30.0),
+            "a new offset, once"
+        );
+        assert_eq!(y("c1"), 20.0, "the other tables keep theirs");
+    }
+
+    /// acrender: laying out a table of relative rows, each with an absolute box laid out against
+    /// it, takes time linear in the number of rows; a bench, run with
+    /// `--release -- --ignored --nocapture` for the times
+    #[test]
+    #[ignore]
+    fn relative_rows_scale_linearly() {
+        let time = |rows: usize| {
+            let row = "<tr style='position:relative;top:1px'><td></td>\
+                       <td><div style='position:absolute;top:1px;width:2px;height:2px'></div></td></tr>";
+            let page = format!(
+                "<!doctype html><style>body{{margin:0}} td{{width:10px;height:20px;padding:0}}</style>\
+                 <table><tbody>{}</tbody></table>",
+                row.repeat(rows)
+            );
+            let start = std::time::Instant::now();
+            load(&page);
+            let elapsed = start.elapsed();
+            println!("{rows} relative rows: layout {elapsed:?}");
+            elapsed
+        };
+        time(500);
+        let (small, large) = (time(1000), time(8000));
+        assert!(
+            large < small * 32,
+            "8x the rows: {large:?}, {small:?} for 1000: quadratic"
+        );
     }
 }
