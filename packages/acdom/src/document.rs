@@ -630,6 +630,33 @@ impl BaseDocument {
         self.acss_xml_document_changed(node_id);
     }
 
+    /// acrender: whether `node_id`'s node document has a browsing context: it is not in a document
+    /// the embedder marked inert ([`NodeFlags::IN_INERT_DOCUMENT`]) nor in a `<template>`'s contents
+    pub fn has_browsing_context(&self, node_id: NodeId) -> bool {
+        let mut at = Some(node_id);
+        while let Some(id) = at {
+            let Some(node) = self.nodes.get(id) else {
+                return false;
+            };
+            if node.flags.in_inert_document()
+                || node.flags.contains(NodeFlags::IS_TEMPLATE_CONTENTS)
+            {
+                return false;
+            }
+            at = node.parent;
+        }
+        true
+    }
+
+    /// acrender: whether an `<img>` has already started loading its current `src` (loaded, failed
+    /// or still pending), so inserting or adopting it does not load it again
+    pub(crate) fn image_known(&self, node_id: NodeId) -> bool {
+        self.is_image_pending(node_id)
+            || self.nodes[node_id].element_data().is_some_and(|e| {
+                e.image_tried.is_some() && e.image_tried.as_deref() == e.attr(local_name!("src"))
+            })
+    }
+
     pub fn get_focussed_node_id(&self) -> Option<NodeId> {
         self.focus_node_id
             .or(self.try_root_element().map(|el| el.id))

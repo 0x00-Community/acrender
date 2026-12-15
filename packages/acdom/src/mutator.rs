@@ -189,6 +189,9 @@ impl DocumentMutator<'_> {
             markup5ever::LocalName::from("#document-fragment"),
         );
         let contents_id = self.create_element(name, Vec::new());
+        self.doc.nodes[contents_id]
+            .flags
+            .insert(NodeFlags::IS_TEMPLATE_CONTENTS);
         if let Some(element) = self
             .doc
             .get_node_mut(template_id)
@@ -999,11 +1002,7 @@ impl<'doc> DocumentMutator<'doc> {
             // acrender: an <img> that has already started loading its current src (it was
             // set while the element was out of the document; loaded, failed or still
             // pending) is not loaded again on insertion
-            let image_known = doc.is_image_pending(node_id)
-                || doc.nodes[node_id].element_data().is_some_and(|e| {
-                    e.image_tried.is_some()
-                        && e.image_tried.as_deref() == e.attr(local_name!("src"))
-                });
+            let image_known = doc.image_known(node_id);
 
             let node = &mut doc.nodes[node_id];
             let NodeData::Element(ref mut element) = node.data else {
@@ -1142,7 +1141,33 @@ impl<'doc> DocumentMutator<'doc> {
         self.doc.unload_linked_stylesheet(node_id);
     }
 
+    /// acrender: records whether `node_id`'s node document has no browsing context (see
+    /// [`NodeFlags::IN_INERT_DOCUMENT`]); the embedder calls it for each node it adopts. An `<img>`
+    /// that comes into a document with one starts the load its `src` asked for while it was inert
+    /// (HTML "update the image data" waits for a fully active node document, and adoption runs
+    /// it again), unless that load already started
+    pub fn set_in_inert_document(&mut self, node_id: NodeId, inert: bool) {
+        let Some(node) = self.doc.nodes.get_mut(node_id) else {
+            return;
+        };
+        if node.flags.in_inert_document() == inert {
+            return;
+        }
+        node.flags.set(NodeFlags::IN_INERT_DOCUMENT, inert);
+        let is_img = node
+            .element_data()
+            .is_some_and(|e| e.name.local == local_name!("img"));
+        if !inert && is_img && !self.doc.image_known(node_id) {
+            self.load_image(node_id);
+        }
+    }
+
     fn load_image(&mut self, target_id: NodeId) {
+        // acrender: an image in a document without a browsing context is not fetched (HTML
+        // "update the image data" step 1); it loads once the element is adopted into one
+        if !self.doc.has_browsing_context(target_id) {
+            return;
+        }
         let node = &self.doc.nodes[target_id];
         if let Some(raw_src) = node.attr(local_name!("src")) {
             if !raw_src.is_empty() {
@@ -1402,7 +1427,7 @@ mod test {
     use crate::{ElementState, MediaType};
 
     use std::sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     };
 
@@ -2111,6 +2136,86 @@ mod test {
             drop(mutator);
             assert_eq!(net.0.load(Ordering::Relaxed), fetches);
         }
+    }
+
+    struct CountedFetches(Mutex<Vec<String>>);
+    impl crate::traits::net::NetProvider for CountedFetches {
+        fn fetch(
+            &self,
+            _: usize,
+            request: crate::traits::net::Request,
+            _: Box<dyn crate::traits::net::NetHandler>,
+        ) {
+            self.0.lock().unwrap().push(request.url.path().to_owned());
+        }
+    }
+
+    fn counted_document() -> (BaseDocument, Arc<CountedFetches>) {
+        let net = Arc::new(CountedFetches(Mutex::new(Vec::new())));
+        let document = BaseDocument::new(DocumentConfig {
+            net_provider: Some(net.clone()),
+            base_url: Some("http://test.local/".into()),
+            ..Default::default()
+        });
+        (document, net)
+    }
+
+    fn fetched(net: &CountedFetches) -> Vec<String> {
+        net.0.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn image_in_inert_document_loads_once_adopted() {
+        let (mut document, net) = counted_document();
+        let root_id = document.root_node().id;
+        let mut mutator = document.mutate();
+        let own = mutator.create_element(qual_name!("img", html), vec![]);
+        mutator.set_attribute(own, qual_name!("src"), "/own.png");
+        let [inert, appended] = [(); 2].map(|_| {
+            let img = mutator.create_element(qual_name!("img", html), vec![]);
+            mutator.set_in_inert_document(img, true);
+            img
+        });
+        mutator.set_attribute(inert, qual_name!("src"), "/inert.png");
+        mutator.set_attribute(appended, qual_name!("src"), "/appended.png");
+        drop(mutator);
+        assert_eq!(
+            fetched(&net),
+            ["/own.png"],
+            "an image out of the page's document loads, one in an inert one does not"
+        );
+
+        let mut mutator = document.mutate();
+        mutator.set_in_inert_document(inert, false);
+        mutator.append_children(root_id, &[appended]);
+        mutator.set_in_inert_document(appended, false);
+        mutator.set_in_inert_document(own, false);
+        drop(mutator);
+        assert_eq!(
+            fetched(&net),
+            ["/own.png", "/inert.png", "/appended.png"],
+            "adopted into the page's document, each loads once"
+        );
+    }
+
+    #[test]
+    fn image_in_template_contents_loads_once_inserted() {
+        let (mut document, net) = counted_document();
+        let root_id = document.root_node().id;
+        let mut mutator = document.mutate();
+        let template = mutator.create_element(qual_name!("template", html), vec![]);
+        mutator.append_children(root_id, &[template]);
+        let contents = mutator.template_contents(template);
+        let img = mutator.create_element(qual_name!("img", html), vec![]);
+        mutator.append_children(contents, &[img]);
+        mutator.set_attribute(img, qual_name!("src"), "/template.png");
+        drop(mutator);
+        assert!(fetched(&net).is_empty());
+
+        let mut mutator = document.mutate();
+        mutator.append_children(root_id, &[img]);
+        drop(mutator);
+        assert_eq!(fetched(&net), ["/template.png"]);
     }
 
     #[test]

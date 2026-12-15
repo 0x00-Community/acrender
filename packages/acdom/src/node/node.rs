@@ -56,6 +56,13 @@ bitflags! {
         /// acrender: whether the node is an anonymous table-cell box wrapping children of a table row
         /// that are not cells (CSS Tables 3 §3.3 table fixup)
         const IS_ANONYMOUS_TABLE_CELL = 0b10000000;
+        /// acrender: whether the node's node document has no browsing context (one made by
+        /// `createHTMLDocument`, `createDocument` or `DOMParser`); the embedder keeps it, through
+        /// `DocumentMutator::set_in_inert_document`
+        const IN_INERT_DOCUMENT = 0b1_00000000;
+        /// acrender: whether the node is a `<template>`'s contents fragment, whose node document
+        /// is the template's inert template contents owner document
+        const IS_TEMPLATE_CONTENTS = 0b10_00000000;
     }
 }
 
@@ -78,6 +85,12 @@ impl NodeFlags {
     #[inline(always)]
     pub fn in_xml_document(&self) -> bool {
         self.contains(Self::IN_XML_DOCUMENT)
+    }
+
+    /// acrender: see [`NodeFlags::IN_INERT_DOCUMENT`]
+    #[inline(always)]
+    pub fn in_inert_document(&self) -> bool {
+        self.contains(Self::IN_INERT_DOCUMENT)
     }
 
     #[inline(always)]
