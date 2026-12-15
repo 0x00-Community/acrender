@@ -1390,6 +1390,19 @@ mod form_control_tests {
         }
     }
 
+    /// acrender: an input's `type` is matched without case: an upper-case check box or radio
+    /// button is checked by `checked` and draws its state
+    #[test]
+    fn check_box_types_match_without_case() {
+        let doc = load("<input type=CHECKBOX checked id=c><input type=Radio checked id=r>");
+        for name in ["c", "r"] {
+            let element = doc.nodes[by_id(&doc, name)].element_data().unwrap();
+            assert_eq!(element.checkbox_input_checked(), Some(true), "{name}");
+            let (_, _, width, height) = rect(&doc, name);
+            assert_eq!((width, height), (13.0, 13.0), "{name}");
+        }
+    }
+
     /// acrender: a submit or reset button without a `value` shows Chrome's default label, which
     /// follows the `value` and `type` attributes; an empty label still keeps the button a line
     /// tall (Chrome's `-internal-empty-line-height: fabricated`), its baseline on that line. An

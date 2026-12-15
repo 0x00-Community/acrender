@@ -453,7 +453,9 @@ fn collect_layout_children_with_wrap(
         .downcast_element()
         .is_some_and(|el| {
             el.name.local == local_name!("input")
-                && matches!(el.attr(local_name!("type")), Some("checkbox" | "radio"))
+                && el.attr(local_name!("type")).is_some_and(|t| {
+                    t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio")
+                })
         });
     if checkbox {
         create_checkbox_input(doc, container_node_id);
