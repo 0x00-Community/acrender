@@ -598,8 +598,14 @@ fn collect_layout_children_with_wrap(
         _ => {
             let mut classification = FlowClassification::default();
             classify_flow_children(doc, container_node_id, &mut classification);
+            // acrender: a button input keeps a line for its label even when the label is empty
+            // (Chrome's `-internal-empty-line-height: fabricated`): it stays an inline root
+            let fabricated_line = classification.all_out_of_flow
+                && doc.nodes[container_node_id]
+                    .element_data()
+                    .is_some_and(|e| e.is_button_input());
 
-            if classification.all_out_of_flow {
+            if classification.all_out_of_flow && !fabricated_line {
                 // Contents-transparent: a display:contents child may be
                 // holding the out-of-flow elements (otherwise the contents
                 // node itself would be pushed as a layout box).
@@ -611,7 +617,7 @@ fn collect_layout_children_with_wrap(
             }
 
             // TODO: fix display:contents
-            if classification.all_inline {
+            if classification.all_inline || fabricated_line {
                 let existing_layout = doc.nodes[container_node_id]
                     .element_data_mut()
                     .and_then(|el| el.inline_layout_data.take());

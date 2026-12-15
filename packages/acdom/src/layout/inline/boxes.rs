@@ -169,6 +169,22 @@ impl LayoutPassState<'_> {
                 let exports_baseline = !(baseline_source == BaselineSource::Auto
                     && is_block_axis_scroll_container)
                     && !contain_layout;
+                // acrender: Chrome lays a button's content out as one anonymous flex item, whose
+                // block-end edge stands in for a baseline the content does not have: an empty
+                // button or one holding only blocks sits on the baseline by its content box's
+                // bottom, its padding and border below
+                let synthesized_baseline_inset = style
+                    .flags
+                    .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT)
+                    .then(|| {
+                        let padding = style
+                            .padding()
+                            .resolve_or_zero(parent_size, resolve_calc_value);
+                        let border = style
+                            .border()
+                            .resolve_or_zero(parent_size, resolve_calc_value);
+                        padding.bottom + border.bottom
+                    });
                 let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
                 drop(style);
 
@@ -185,7 +201,10 @@ impl LayoutPassState<'_> {
                             output.baselines.last.or(output.baselines.first)
                         } else {
                             output.baselines.first.or(output.baselines.last)
-                        };
+                        }
+                        .or_else(|| {
+                            synthesized_baseline_inset.map(|inset| output.size.height - inset)
+                        });
                         baseline.map(|baseline| {
                             let baseline = if is_scroll_container {
                                 baseline.clamp(0.0, output.size.height)

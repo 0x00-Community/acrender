@@ -665,8 +665,14 @@ impl LayoutPassState<'_> {
         // Parley lays out empty text as a single strut-height line (text-editor semantics),
         // but a line box containing no text, inline boxes or other in-flow content is a
         // zero-height line box in CSS (CSS2 §9.4.2).
-        let has_inline_content =
-            !inline_layout.text.is_empty() || inline_layout.layout.inline_boxes().len() > 0;
+        // acrender: a button input keeps that line for an empty label (Chrome's html.css gives it
+        // `-internal-empty-line-height: fabricated`)
+        let fabricated_line = self.nodes[node_id]
+            .element_data()
+            .is_some_and(|e| e.is_button_input());
+        let has_inline_content = !inline_layout.text.is_empty()
+            || inline_layout.layout.inline_boxes().len() > 0
+            || fabricated_line;
 
         let mut height = if has_inline_content {
             inline_layout.layout.height()
@@ -958,11 +964,12 @@ impl LayoutPassState<'_> {
         let line_baseline =
             |line: parley::Line<'_, _>| (line.metrics().baseline / scale) + line_box_top;
         let exports_baseline = has_inline_content && !suppresses_baseline;
-        // acrender: from lines with content (an empty line box does not exist, CSS2 §9.4.2)
+        // acrender: from lines with content (an empty line box does not exist, CSS2 §9.4.2), or a
+        // button input's line for its empty label
         let content_lines = || {
             let lines = inline_layout.layout.lines();
             let lines = exports_baseline.then_some(lines).into_iter().flatten();
-            lines.filter(|line| line.items().next().is_some())
+            lines.filter(|line| fabricated_line || line.items().next().is_some())
         };
         let first_baseline = content_lines().next().map(line_baseline);
         let last_baseline = content_lines().next_back().map(line_baseline);

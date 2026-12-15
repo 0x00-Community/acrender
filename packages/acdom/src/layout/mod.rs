@@ -1390,6 +1390,69 @@ mod form_control_tests {
         }
     }
 
+    /// acrender: a submit or reset button without a `value` shows Chrome's default label, which
+    /// follows the `value` and `type` attributes; an empty label still keeps the button a line
+    /// tall (Chrome's `-internal-empty-line-height: fabricated`), its baseline on that line. An
+    /// empty `<button>` has no line and sits on its content box's bottom
+    #[test]
+    fn button_inputs_show_default_labels_and_keep_a_line() {
+        use markup5ever::{QualName, ns};
+        let mut doc = load(
+            "<style>body { margin: 0; font: 16px sans-serif } input { font: 16px monospace }\
+             .m { display: inline-block; width: 0; height: 0 }</style>\
+             <div><input type=submit id=s> <input type=RESET id=r> <input type=button id=b></div>\
+             <div><span class=m id=m></span><input type=submit value='' id=e> <input type=submit value=Go id=g></div>\
+             <div><span class=m id=m2></span><button id=eb></button></div>",
+        );
+        let label = |doc: &BaseDocument, name: &str| {
+            let node = &doc.nodes[by_id(doc, name)];
+            (node.children.len(), node.text_content())
+        };
+        assert_eq!(label(&doc, "s"), (1, "Submit".to_string()));
+        assert_eq!(label(&doc, "r"), (1, "Reset".to_string()));
+        assert_eq!(label(&doc, "b"), (1, String::new()));
+        assert_eq!(label(&doc, "e"), (1, String::new()));
+        let line = content_height(&doc, "g");
+        assert!(line > 10.0, "{line}");
+        for empty in ["b", "e"] {
+            assert_eq!(content_height(&doc, empty), line, "{empty} keeps a line");
+        }
+        let (_, ey, _, _) = rect(&doc, "e");
+        let (_, gy, _, _) = rect(&doc, "g");
+        assert_eq!(
+            ey, gy,
+            "the empty button sits on the baseline as a labelled one does"
+        );
+        assert!(
+            rect(&doc, "m").1 < ey + rect(&doc, "e").3,
+            "its baseline is inside it"
+        );
+        assert_eq!(
+            rect(&doc, "m2").1 - rect(&doc, "eb").1,
+            3.0,
+            "an empty <button> sits on its content box's bottom (2px border, 1px padding)"
+        );
+
+        let s = by_id(&doc, "s");
+        let attr = |name| QualName::new(None, ns!(), name);
+        let mut mutator = doc.mutate();
+        mutator.set_attribute(s, attr(local_name!("value")), "Save");
+        drop(mutator);
+        assert_eq!(label(&doc, "s"), (1, "Save".to_string()));
+        let mut mutator = doc.mutate();
+        mutator.clear_attribute(s, attr(local_name!("value")));
+        drop(mutator);
+        assert_eq!(label(&doc, "s"), (1, "Submit".to_string()));
+        let mut mutator = doc.mutate();
+        mutator.set_attribute(s, attr(local_name!("type")), "text");
+        drop(mutator);
+        assert_eq!(
+            label(&doc, "s"),
+            (0, String::new()),
+            "a text field has no label"
+        );
+    }
+
     /// acrender: a textarea is `cols` average characters wide plus the scrollbar Chrome keeps
     /// room for while it may scroll (`overflow: visible` counts as `auto`), and `rows` lines of
     /// its font tall (Go Mono at 16px: a 10px average, an 18px line)
