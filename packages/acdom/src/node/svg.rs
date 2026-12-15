@@ -1127,6 +1127,68 @@ mod inline_svg_tests {
         assert_eq!(at(120.0, 180.0), None, "past the text");
     }
 
+    // acrender: 0x00-Community/libacde#88, `pointer-events` as a presentation attribute (as WBO-style
+    // whiteboards write it), with the elements Chrome 158's elementFromPoint gives for the same page
+    #[test]
+    fn the_pointer_events_attribute_decides_hits_as_in_chrome() {
+        let html = "<style>body { margin: 0 } .back { pointer-events: auto }</style>\
+            <svg id=s width=400 height=200 style=\"display: block\">\
+            <rect id=under x=0 y=0 width=400 height=100 fill=\"#ccc\" />\
+            <rect id=pen x=0 y=0 width=100 height=100 fill=\"#f00\" pointer-events=none />\
+            <g pointer-events=none><rect id=gin x=100 y=0 width=100 height=100 fill=\"#0f0\" /></g>\
+            <rect id=st x=200 y=0 width=100 height=100 fill=\"#00f\" stroke=\"#000\" stroke-width=10 pointer-events=stroke />\
+            <rect id=back x=300 y=0 width=100 height=100 fill=\"#ff0\" pointer-events=none class=back />\
+            <rect id=bogus x=0 y=100 width=100 height=100 fill=\"#0ff\" pointer-events=bogus />\
+            <rect id=vf x=100 y=100 width=100 height=100 fill=none stroke=\"#000\" pointer-events=visibleFill />\
+            </svg>";
+        let viewport = Some(Viewport::new(400, 200, 1.0, ColorScheme::Light));
+        let config = DocumentConfig {
+            viewport,
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let svg = by_id(&doc, "s");
+        let hits = doc.svg_hits(svg).unwrap();
+        let at = |x: f32, y: f32| hits.hit(&doc, x / 400.0, y / 200.0);
+        let under = Some(by_id(&doc, "under"));
+        assert_eq!(
+            at(50.0, 50.0),
+            under,
+            "pointer-events=none lets the point through"
+        );
+        assert_eq!(
+            at(150.0, 50.0),
+            under,
+            "pointer-events=none on a <g> is inherited"
+        );
+        assert_eq!(
+            at(250.0, 50.0),
+            under,
+            "pointer-events=stroke: not the painted interior"
+        );
+        assert_eq!(
+            at(202.0, 50.0),
+            Some(by_id(&doc, "st")),
+            "pointer-events=stroke: the stroke"
+        );
+        assert_eq!(
+            at(350.0, 50.0),
+            Some(by_id(&doc, "back")),
+            "an author rule wins over the attribute"
+        );
+        assert_eq!(
+            at(50.0, 150.0),
+            Some(by_id(&doc, "bogus")),
+            "an invalid value is dropped (auto)"
+        );
+        assert_eq!(
+            at(150.0, 150.0),
+            Some(by_id(&doc, "vf")),
+            "pointer-events=visibleFill: the unpainted interior"
+        );
+    }
+
     #[test]
     fn boxes_are_in_the_element_user_space_whatever_the_svg_size() {
         let html = "<style>body { margin: 0 }</style>\

@@ -35,6 +35,7 @@ pub(crate) const SVG_PRESENTATION: &[&str] = &[
     "font-weight",
     "font-style",
     "mask-type",
+    "pointer-events",
 ];
 
 /// A length or percentage from an HTML attribute, as CSS
