@@ -208,43 +208,42 @@ impl CssBox {
     /// [`CssBox::border_edge_shape`] can then be used to render it. This is used
     /// to draw the two lines of a `double` border.
     pub fn border_slice(&self, start_frac: f64, end_frac: f64) -> CssBox {
-        use Corner::*;
-
         let scale_insets = |frac: f64| Insets {
             x0: self.border_width.x0 * frac,
             y0: self.border_width.y0 * frac,
             x1: self.border_width.x1 * frac,
             y1: self.border_width.y1 * frac,
         };
+        let mut slice = self.inset(scale_insets(start_frac));
+        slice.border_width = scale_insets(end_frac - start_frac);
+        slice.padding_box = slice.border_box - slice.border_width;
+        slice.content_box = slice.padding_box;
+        slice
+    }
 
-        let start_insets = scale_insets(start_frac);
-        let slice_border = scale_insets(end_frac - start_frac);
-
-        // Move the outer edge of the box inwards to the start of the slice.
-        let slice_border_box = self.border_box - start_insets;
-
-        // Border radii shrink as we move inwards through the border, matching the
-        // model used when computing inner (padding/content) box radii.
+    /// acrender: the border box moved inwards by `insets`, with no border of its own: its corner
+    /// radii shrink by the insets as the inner (padding) radii do
+    pub fn inset(&self, insets: Insets) -> CssBox {
+        use Corner::*;
         let reduce = |radius: Vec2, corner: Corner| {
-            let inset = get_corner_insets(start_insets, corner);
+            let inset = get_corner_insets(insets, corner);
             Vec2 {
                 x: (radius.x - inset.x).max(0.0),
                 y: (radius.y - inset.y).max(0.0),
             }
         };
-        let slice_radii = NonUniformRoundedRectRadii {
+        let radii = NonUniformRoundedRectRadii {
             top_left: reduce(self.border_radii.top_left, TopLeft),
             top_right: reduce(self.border_radii.top_right, TopRight),
             bottom_right: reduce(self.border_radii.bottom_right, BottomRight),
             bottom_left: reduce(self.border_radii.bottom_left, BottomLeft),
         };
-
         CssBox::new(
-            slice_border_box,
-            slice_border,
+            self.border_box - insets,
+            Insets::ZERO,
             Insets::ZERO,
             0.0,
-            slice_radii,
+            radii,
         )
         .with_corner_shapes(self.corner_shapes)
     }
