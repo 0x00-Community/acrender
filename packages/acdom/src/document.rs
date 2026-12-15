@@ -3935,4 +3935,44 @@ mod geometry_tests {
             );
         }
     }
+
+    /// acrender: an inline element's box is its own content area (its first available font's
+    /// ascent and descent around its baseline) grown by its vertical padding and border, on each
+    /// line, as in Chrome: not the line box, and not what it contains (libacde#92)
+    #[test]
+    fn an_inline_box_is_its_content_area_not_its_line() {
+        let html = "<style>body { margin: 0; font-size: 16px } p { margin: 0 0 4px } \
+             .tall { display: inline-block; width: 10px; height: 150px }</style>\
+             <p><span id=alone>alone</span></p>\
+             <p><span id=beside>beside</span> <span class=tall></span></p>\
+             <p style=\"line-height: 3\"><span id=spaced>spaced</span></p>\
+             <p><span id=padded style=\"padding: 5px; border: 2px solid\">padded</span> <span class=tall></span></p>\
+             <p><span id=holds>holds <span class=tall></span> a box</span></p>\
+             <p><span id=bigger>small <span style=\"font-size: 40px\">BIG</span></span></p>\
+             <p><span id=nested><b>only a child</b></span> <span class=tall></span></p>\
+             <p><span id=image><img width=10 height=50></span></p>\
+             <p>x<span id=empty style=\"padding: 3px; border: 1px solid\"></span> <span class=tall></span></p>\
+             <p><span id=raised style=\"vertical-align: 20px\">raised</span> <span id=level>level</span> <span class=tall></span></p>\
+             <p style=\"width: 60px\"><span id=wraps>wraps over lines</span> <span class=tall></span></p>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 900, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let rect = |name: &str| doc.get_client_bounding_rect(by_id(&doc, name)).unwrap();
+        let alone = rect("alone").height;
+        assert!(alone > 0.0 && alone < 30.0, "a line's own span: {alone}");
+        for name in [
+            "beside", "spaced", "holds", "bigger", "nested", "image", "raised",
+        ] {
+            assert_eq!(rect(name).height, alone, "{name}");
+        }
+        assert_eq!(rect("padded").height, alone + 14.0, "padding and border");
+        assert_eq!(rect("empty").height, alone + 8.0, "an empty span");
+        assert_eq!(rect("raised").y, rect("level").y - 20.0, "vertical-align");
+        let lines = doc.node_client_rects(by_id(&doc, "wraps"));
+        assert!(lines.len() > 1, "{lines:?}");
+        assert!(lines.iter().all(|l| l.height == alone), "{lines:?}");
+    }
 }

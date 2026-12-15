@@ -1638,72 +1638,177 @@ impl Node {
         let origin_x = content_box_inset.left;
         let origin_y = content_box_inset.top + inline_layout.block_offset;
 
-        fn union(acc: &mut Option<taffy::Rect<f32>>, left: f32, top: f32, right: f32, bottom: f32) {
-            *acc = Some(match *acc {
-                Some(rect) => taffy::Rect {
-                    left: rect.left.min(left),
-                    top: rect.top.min(top),
-                    right: rect.right.max(right),
-                    bottom: rect.bottom.max(bottom),
-                },
-                None => taffy::Rect {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                },
-            });
-        }
+        // acrender: a line's fragment is as tall as the element's own content area (its first
+        // available font's ascent and descent around its baseline) and its vertical padding and
+        // border, as in Chrome: not the line box, and not what it holds (libacde#92)
+        let content = self.inline_content_metrics(layout, inline_root);
+        let basis = root_layout.size.width - content_box_inset.left - content_box_inset.right;
+        let (above, below) = self.inline_block_edges(basis);
+        let (above, below) = (above * scale, below * scale);
 
-        // One rect per line box: the union of all of the target's fragments on that line
+        // One rect per line box: the target's fragments on that line
         Some(layout.lines().filter_map(move |line| {
-            let line_metrics = line.metrics();
-            let mut line_rect: Option<taffy::Rect<f32>> = None;
+            let mut span: Option<(f32, f32)> = None;
+            let mut widen = |x0: f32, x1: f32| {
+                span = Some(span.map_or((x0, x1), |(l, r)| (l.min(x0), r.max(x1))));
+            };
+            // the element's baseline on this line, from the best witness of it (lowest rank)
+            let mut baseline: Option<(u8, f32)> = None;
+            let mut witness = |rank: u8, at: f32| {
+                if baseline.is_none_or(|(best, _)| rank < best) {
+                    baseline = Some((rank, at));
+                }
+            };
 
             for item in line.items() {
                 match item {
                     PositionedLayoutItem::GlyphRun(glyph_run) => {
-                        if !is_in_target(glyph_run.style().brush.id) {
-                            continue;
-                        }
-                        let x0 = glyph_run.offset();
-                        let x1 = x0 + glyph_run.advance();
-                        // Use the line box's block extent rather than the
-                        // run's font ascent/descent: fonts with small
-                        // typographic metrics would otherwise produce rects
-                        // that clip the rendered glyphs. This matches the
-                        // geometry used for text selection highlights.
-                        let y0 = line_metrics.block_min_coord;
-                        let y1 = line_metrics.block_max_coord;
-                        union(&mut line_rect, x0, y0, x1, y1);
-                    }
-                    PositionedLayoutItem::InlineBox(inline_box) => {
-                        // acrender: a span's edges count for the span (its padding / border)
-                        let id = crate::node::InlineEdge::of(inline_box.id)
-                            .map_or(NodeId::from_u64(inline_box.id), |e| e.node);
+                        let id = glyph_run.style().brush.id;
                         if !is_in_target(id) {
                             continue;
                         }
-                        let x0 = inline_box.x;
-                        let y0 = inline_box.y;
-                        union(
-                            &mut line_rect,
-                            x0,
-                            y0,
-                            x0 + inline_box.width,
-                            y0 + inline_box.height,
-                        );
+                        let x0 = glyph_run.offset();
+                        widen(x0, x0 + glyph_run.advance());
+                        if id == self.id {
+                            witness(0, glyph_run.baseline());
+                        } else if self.on_its_baseline(id) {
+                            witness(2, glyph_run.baseline());
+                        }
+                    }
+                    PositionedLayoutItem::InlineBox(inline_box) => {
+                        // acrender: a span's edges count for the span (its padding / border)
+                        let edge = crate::node::InlineEdge::of(inline_box.id);
+                        let id = edge.map_or(NodeId::from_u64(inline_box.id), |e| e.node);
+                        if !is_in_target(id) {
+                            continue;
+                        }
+                        widen(inline_box.x, inline_box.x + inline_box.width);
+                        // an edge has no height and sits on the element's baseline; an atomic
+                        // child on its baseline puts its own baseline (or its bottom) there
+                        if edge.is_some() && id == self.id {
+                            witness(1, inline_box.y);
+                        } else if edge.is_none()
+                            && self.with(id).parent == Some(self.id)
+                            && self.on_its_baseline(id)
+                        {
+                            let rise = inline_box.baseline.unwrap_or(inline_box.height);
+                            witness(3, inline_box.y + rise);
+                        }
                     }
                 }
             }
 
-            line_rect.map(|rect| taffy::Rect {
-                left: origin_x + rect.left / scale,
-                top: origin_y + rect.top / scale,
-                right: origin_x + rect.right / scale,
-                bottom: origin_y + rect.bottom / scale,
+            let (x0, x1) = span?;
+            let (y0, y1) = match (baseline, content) {
+                (Some((_, at)), Some((ascent, descent))) => {
+                    (at - ascent - above, at + descent + below)
+                }
+                _ => (
+                    line.metrics().block_min_coord,
+                    line.metrics().block_max_coord,
+                ),
+            };
+            Some(taffy::Rect {
+                left: origin_x + x0 / scale,
+                top: origin_y + y0 / scale,
+                right: origin_x + x1 / scale,
+                bottom: origin_y + y1 / scale,
             })
         }))
+    }
+
+    /// acrender: the ascent and descent (layout units) of this inline element's content area: its
+    /// first available font's, as Parley gives a span of its own; from a descendant's or the inline
+    /// root's span when the element has no text of its own and that span has the same font
+    fn inline_content_metrics(
+        &self,
+        layout: &parley::Layout<crate::node::TextBrush>,
+        inline_root: &Node,
+    ) -> Option<(f32, f32)> {
+        use parley::PositionedLayoutItem;
+        let style = self.style()?;
+        let of = |m: parley::SpanMetrics| (m.ascent, m.descent);
+        let mut alike = None;
+        for line in layout.lines() {
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                    continue;
+                };
+                let id = glyph_run.style().brush.id;
+                if id == self.id {
+                    return Some(of(glyph_run.span_metrics()));
+                }
+                if alike.is_none()
+                    && self.holds(id)
+                    && self
+                        .with(id)
+                        .style()
+                        .is_some_and(|s| same_first_font(style, s))
+                {
+                    alike = Some(of(glyph_run.span_metrics()));
+                }
+            }
+        }
+        alike.or_else(|| {
+            let root = inline_root.style()?;
+            same_first_font(style, root).then(|| layout.root_span_metrics().map(of))?
+        })
+    }
+
+    /// acrender: the top and bottom padding + border of this inline element (CSS px); percentages
+    /// of `basis`, its containing block's width
+    fn inline_block_edges(&self, basis: f32) -> (f32, f32) {
+        use acss::properties::keywords::BorderStyle;
+        use acss::values::calc::ComputedLp;
+        let Some(style) = self.style() else {
+            return (0.0, 0.0);
+        };
+        let g = &style.groups;
+        let zoom = style.effective_zoom();
+        let padding = |lp: &ComputedLp| match lp {
+            ComputedLp::Px(px) => px * zoom,
+            ComputedLp::Percent(percent) => basis * percent / 100.0,
+            _ if zoom == 1.0 => lp.resolve(basis),
+            _ => lp.zoomed(zoom).resolve(basis),
+        };
+        let border = |width: f32, line: &BorderStyle| match line {
+            BorderStyle::None | BorderStyle::Hidden => 0.0,
+            _ => width * zoom,
+        };
+        (
+            padding(g.padding_top()) + border(g.border_top_width().0, g.border_top_style()),
+            padding(g.padding_bottom())
+                + border(g.border_bottom_width().0, g.border_bottom_style()),
+        )
+    }
+
+    /// acrender: whether `id` is inside this element
+    fn holds(&self, mut id: NodeId) -> bool {
+        while let Some(parent) = self.with(id).parent {
+            if parent == self.id {
+                return true;
+            }
+            id = parent;
+        }
+        false
+    }
+
+    /// acrender: whether `id`, inside this element, has this element's baseline: neither it nor an
+    /// element between them is aligned otherwise
+    fn on_its_baseline(&self, mut id: NodeId) -> bool {
+        while id != self.id {
+            let node = self.with(id);
+            if node.style().is_some_and(|s| {
+                crate::acss_to_parley::vertical_align(s) != parley::VerticalAlign::BASELINE
+            }) {
+                return false;
+            }
+            match node.parent {
+                Some(parent) => id = parent,
+                None => return false,
+            }
+        }
+        true
     }
 
     /// CSSOM View's `offsetLeft`/`offsetTop`: the offset of this node's border box from the
@@ -1853,6 +1958,18 @@ impl std::fmt::Debug for Node {
             // .field("final_layout", &self.final_layout)
             .finish()
     }
+}
+
+/// acrender: whether text in styles `a` and `b` finds the same first available font: the same
+/// families, size, weight, slant and width
+fn same_first_font(a: &acss::ComputedStyle, b: &acss::ComputedStyle) -> bool {
+    use crate::acss_to_parley as to;
+    let (x, y) = (&a.groups, &b.groups);
+    x.font_family() == y.font_family()
+        && to::font_size(a) == to::font_size(b)
+        && x.font_weight() == y.font_weight()
+        && x.font_style() == y.font_style()
+        && x.font_width() == y.font_width()
 }
 
 /// Whether a box with `style` is out of flow: Taffy positions it from its containing
