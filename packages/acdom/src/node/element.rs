@@ -66,6 +66,11 @@ pub struct ElementData {
     /// picture) rather than its fallback content: it is then a replaced box whose children are not
     /// laid out or drawn. Set with [`BaseDocument::set_object_shows_document`](crate::BaseDocument::set_object_shows_document)
     pub shows_document: bool,
+
+    /// acrender: byte offsets into this inline root's text at which a line must start, as when the
+    /// text before one was laid out at another width (a page of another size in print). Set with
+    /// [`BaseDocument::set_line_starts`](crate::BaseDocument::set_line_starts)
+    pub line_starts: Vec<usize>,
     // /// Whether the node is a [HTML integration point] (https://html.spec.whatwg.org/multipage/#html-integration-point)
     // pub mathml_annotation_xml_integration_point: bool,
 
@@ -293,6 +298,7 @@ impl Clone for ElementData {
             image_tried: None,
             image_loads: 0,
             shows_document: false,
+            line_starts: Vec::new(),
 
             // Runtime state: reset to defaults.
             style: None,
@@ -397,6 +403,7 @@ impl ElementData {
             image_tried: None,
             image_loads: 0,
             shows_document: false,
+            line_starts: Vec::new(),
             background_images: ThinVec::new(),
             mask_images: ThinVec::new(),
 

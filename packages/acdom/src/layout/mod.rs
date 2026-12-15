@@ -1265,4 +1265,116 @@ mod form_control_tests {
             );
         }
     }
+
+    fn line_starts(doc: &BaseDocument, name: &str) -> Vec<usize> {
+        let node = &doc.nodes[by_id(doc, name)];
+        let text = node
+            .element_data()
+            .unwrap()
+            .inline_layout_data
+            .as_deref()
+            .unwrap();
+        text.layout
+            .lines()
+            .map(|line| line.text_range().start)
+            .collect()
+    }
+
+    /// acrender: a paragraph can be made to start a line at an offset into its text (where print
+    /// resumes it on a page of another width), the lines after it wrapping from there; a start
+    /// that already begins a line changes nothing, and lifting the starts gives the lines back
+    #[test]
+    fn a_line_can_be_made_to_start_at_an_offset() {
+        let html = "<style>body { margin: 0; font: 16px monospace } p { width: 100px; margin: 0 }</style>\
+             <p id=p>aaaa bbbb cccc dddd eeee ffff gggg</p>\
+             <p id=f><span style='float: left; width: 10px; height: 10px'></span>aaaa bbbb cccc dddd eeee ffff gggg</p>\
+             <p id=g>aaaa bbbb cccc dddd eeee<span style='float: left; width: 10px; height: 10px'></span> ffff gggg</p>\
+             <div id=a style='width: 100px'>aaaa bbbb cccc dddd eeee ffff gggg<div>block</div></div>";
+        let mut doc = load(html);
+        let natural = line_starts(&doc, "p");
+        assert_eq!(
+            natural,
+            [0, 10, 20, 30],
+            "ten 0.6em characters to a 100px line"
+        );
+        let height = |doc: &BaseDocument| doc.nodes[by_id(doc, "p")].final_layout().size.height;
+        let lines = height(&doc) / 4.0;
+
+        let p = by_id(&doc, "p");
+        doc.set_line_starts(p, vec![15]);
+        doc.resolve(0.0);
+        assert_eq!(
+            line_starts(&doc, "p"),
+            [0, 10, 15, 25],
+            "the line holding 15 ends there"
+        );
+        assert_eq!(height(&doc), lines * 4.0);
+
+        doc.set_line_starts(p, vec![30, 15]);
+        doc.resolve(0.0);
+        assert_eq!(
+            line_starts(&doc, "p"),
+            [0, 10, 15, 25, 30],
+            "one start after another"
+        );
+        assert_eq!(
+            height(&doc),
+            lines * 5.0,
+            "the paragraph grows by its lines"
+        );
+
+        doc.set_line_starts(p, vec![12]);
+        doc.resolve(0.0);
+        assert_eq!(line_starts(&doc, "p"), [0, 10, 12, 20, 30], "inside a word");
+
+        doc.set_line_starts(p, vec![10, 0, 34, 999]);
+        doc.resolve(0.0);
+        assert_eq!(
+            line_starts(&doc, "p"),
+            natural,
+            "starts of lines, ends and offsets past the text"
+        );
+
+        doc.set_line_starts(p, Vec::new());
+        doc.resolve(0.0);
+        assert_eq!(line_starts(&doc, "p"), natural);
+
+        let f = by_id(&doc, "f");
+        let natural = line_starts(&doc, "f");
+        let start = natural[1] + 5;
+        doc.set_line_starts(f, vec![start]);
+        doc.resolve(0.0);
+        assert!(
+            line_starts(&doc, "f").contains(&start),
+            "a float before the start: {:?}",
+            line_starts(&doc, "f")
+        );
+
+        let g = by_id(&doc, "g");
+        let natural = line_starts(&doc, "g");
+        doc.set_line_starts(g, vec![natural[1] + 5]);
+        doc.resolve(0.0);
+        assert_eq!(line_starts(&doc, "g"), natural, "a float after the start");
+
+        let anonymous = doc.nodes[by_id(&doc, "a")]
+            .layout_children
+            .borrow()
+            .as_ref()
+            .unwrap()[0];
+        assert!(doc.nodes[anonymous].is_anonymous());
+        doc.set_line_starts(anonymous, vec![15]);
+        doc.resolve(0.0);
+        let text = doc.nodes[anonymous]
+            .element_data()
+            .unwrap()
+            .inline_layout_data
+            .as_deref();
+        let starts: Vec<usize> = text
+            .unwrap()
+            .layout
+            .lines()
+            .map(|l| l.text_range().start)
+            .collect();
+        assert_eq!(starts, [0, 10, 15, 25], "an anonymous block's lines");
+    }
 }

@@ -459,12 +459,37 @@ impl LayoutPassState<'_> {
             },
         );
 
+        // acrender: lines that must start at given offsets (`BaseDocument::set_line_starts`) end
+        // early, at as many characters (see `next_forced_line`); the lines are broken again after
+        // each one found, as it moves the lines after it
+        let line_starts =
+            std::mem::take(&mut self.nodes[node_id].element_data_mut().unwrap().line_starts);
+        let mut forced_lines: Vec<(usize, u32)> = Vec::new();
+
         #[cfg(not(feature = "floats"))]
-        {
+        loop {
             // acrender: a shrink-to-fit box measured its max-content width, but the known width it is laid out at
             // comes back through percentages / padding sums in f32 (82.2 - 60.2 = 21.999998 for 22px of text):
             // the last word then wraps. Breaking only needs to tolerate that rounding, not any real overflow.
-            inline_layout.layout.break_all_lines(Some(width + 0.01));
+            let mut breaker = inline_layout.layout.break_lines();
+            let state = breaker.state_mut();
+            state.set_layout_max_advance(width + 0.01);
+            state.set_line_max_advance(width + 0.01);
+            let mut lines_done = 0;
+            loop {
+                let broke = match forced_lines.iter().find(|(line, _)| *line == lines_done) {
+                    Some(&(_, chars)) => breaker.break_next_with_length(chars).is_some(),
+                    None => breaker.break_next().is_some(),
+                };
+                if !broke {
+                    break;
+                }
+                lines_done += 1;
+            }
+            breaker.finish();
+            if !next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
+                break;
+            }
         }
 
         // Out-of-flow candidates bubbled up from this container and its in-flow subtree.
@@ -473,7 +498,10 @@ impl LayoutPassState<'_> {
 
         // Perform inline layout
         #[cfg(feature = "floats")]
-        {
+        loop {
+            // acrender: a float is placed once, the first time the lines are broken; later times
+            // (with forced lines, which come before any float) take the room it left
+            let floats_placed = !forced_lines.is_empty();
             let mut breaker = inline_layout.layout.break_lines();
             let initial_slot = block_ctx.find_content_slot(0.0, 0.0, Clear::None, None);
             let mut has_active_floats = initial_slot.segment_id.is_some();
@@ -494,9 +522,21 @@ impl LayoutPassState<'_> {
             //
             // let mut saved_state = breaker.state().clone();
 
-            while let Some(yield_data) = breaker.break_next() {
+            let mut lines_done = 0;
+            loop {
+                let yield_data = match forced_lines.iter().find(|(line, _)| *line == lines_done) {
+                    Some(&(_, chars)) => match breaker.break_next_with_length(chars) {
+                        Some(()) => None,
+                        None => break,
+                    },
+                    None => match breaker.break_next() {
+                        Some(yield_data) => Some(yield_data),
+                        None => break,
+                    },
+                };
                 match yield_data {
-                    YieldData::LineBreak(_line_break_data) => {
+                    None | Some(YieldData::LineBreak(_)) => {
+                        lines_done += 1;
                         let state = breaker.state_mut();
 
                         if has_active_floats {
@@ -518,11 +558,11 @@ impl LayoutPassState<'_> {
 
                         continue;
                     }
-                    YieldData::MaxHeightExceeded(_data) => {
+                    Some(YieldData::MaxHeightExceeded(_data)) => {
                         // TODO
                         continue;
                     }
-                    YieldData::FloatedBox(box_break_data) => {
+                    Some(YieldData::FloatedBox(box_break_data)) => {
                         let state = breaker.state_mut();
                         let node_id = NodeId::from_u64(box_break_data.id);
 
@@ -546,8 +586,18 @@ impl LayoutPassState<'_> {
                             )
                         };
 
-                        let margin_sum = margin.sum_axes();
+                        if floats_placed {
+                            let min_y = state.line_y() / scale as f64;
+                            let next_slot =
+                                block_ctx.find_content_slot(min_y as f32, 0.0, Clear::None, None);
+                            has_active_floats = next_slot.segment_id.is_some();
+                            state.set_line_max_advance(next_slot.width * scale);
+                            state.set_line_x(next_slot.x * scale);
+                            state.set_line_y((next_slot.y * scale) as f64);
+                            continue;
+                        }
 
+                        let margin_sum = margin.sum_axes();
                         let mut output = self.compute_child_layout(
                             crate::taffy_node_id(node_id),
                             float_child_inputs,
@@ -595,7 +645,11 @@ impl LayoutPassState<'_> {
                 }
             }
             breaker.finish();
+            if !next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
+                break;
+            }
         }
+        self.nodes[node_id].element_data_mut().unwrap().line_starts = line_starts;
 
         // Propagate the height consumed by floats placed within this container to the
         // enclosing block context (so that the BFC root can contain them)
@@ -979,4 +1033,44 @@ fn f32_max(a: f32, b: f32) -> f32 {
 /// The thousandth of a unit absorbs the f32 noise of summed advances.
 fn ceil_to_layout_unit(width: f32, scale: f32) -> f32 {
     ((width / scale * 64.0 - 0.001).ceil() / 64.0) * scale
+}
+
+/// acrender: adds to `forced` the first line of `inline` that one of `starts` falls inside, with the
+/// characters it keeps (from its start to that offset), so that broken again the next line starts
+/// there; false when no start falls inside a line not forced already.
+///
+/// A start at either end of the text or inside a character is left out. So is every start once a
+/// float is at or after it: floats are placed the first time the lines are broken, and one after a
+/// forced line would have been placed against the lines before they moved.
+fn next_forced_line(
+    inline: &crate::node::TextLayout,
+    starts: &[usize],
+    forced: &mut Vec<(usize, u32)>,
+) -> bool {
+    let last_float = inline.layout.floated_boxes().map(|float| float.index).max();
+    for &start in starts {
+        if start == 0 || start >= inline.text.len() || !inline.text.is_char_boundary(start) {
+            continue;
+        }
+        if last_float.is_some_and(|float| float >= start) {
+            log::debug!("a line start at {start} is left out: a float follows it");
+            return false;
+        }
+        let line = inline
+            .layout
+            .lines()
+            .map(|line| line.text_range())
+            .enumerate()
+            .find(|(_, range)| range.start < start && start < range.end);
+        let Some((index, range)) = line else {
+            continue;
+        };
+        if forced.iter().any(|(line, _)| *line == index) {
+            continue;
+        }
+        let chars = inline.text[range.start..start].chars().count();
+        forced.push((index, u32::try_from(chars).unwrap_or(u32::MAX)));
+        return true;
+    }
+    false
 }

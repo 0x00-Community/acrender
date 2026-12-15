@@ -1345,6 +1345,33 @@ impl BaseDocument {
         }
     }
 
+    /// acrender: makes lines of the inline root `node_id` (an element or anonymous block with an
+    /// inline layout) start at `starts`, byte offsets into its text as in its lines' text ranges,
+    /// and lays it out again; an empty list lifts them. Print sets them where a page of another
+    /// width resumes a paragraph in the middle of a line, as Chrome lays the rest of a paragraph
+    /// out again from where the page before left it.
+    ///
+    /// A start inside a character or at either end of the text, and every start in a paragraph
+    /// that has a float at or after it (its place depends on the lines before it), is left out.
+    pub fn set_line_starts(&mut self, node_id: NodeId, mut starts: Vec<usize>) {
+        starts.sort_unstable();
+        starts.dedup();
+        let Some(node) = self.get_node_mut(node_id) else {
+            return;
+        };
+        let parent = node.layout_parent.get();
+        let anonymous = node.is_anonymous();
+        let Some(element) = node.element_data_mut().filter(|e| e.line_starts != starts) else {
+            return;
+        };
+        element.line_starts = starts;
+        node.invalidate_layout_cache();
+        node.insert_damage(crate::layout::damage::ONLY_RELAYOUT);
+        if anonymous && let Some(parent) = parent.and_then(|id| self.get_node_mut(id)) {
+            parent.insert_damage(crate::layout::damage::ONLY_RELAYOUT);
+        }
+    }
+
     pub fn video_size(&self, node_id: NodeId) -> Option<(f32, f32)> {
         self.video_sizes.get(&node_id).copied()
     }
