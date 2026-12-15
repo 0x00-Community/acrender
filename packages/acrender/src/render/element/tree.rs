@@ -186,16 +186,15 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // Cull elements whose transformed geometry is not representable in f32 (e.g.
         // `transform: scale(99e99)`): the renderer works in f32 and flattening such paths
         // can attempt to allocate an unbounded number of line segments.
+        // acrender: the element's own box, not `screen_bbox`: that holds the overflow, which a
+        // descendant too large for f32 (`border: calc(infinity * 1px)` sums to infinity) makes
+        // infinite in every ancestor, so the root and with it the whole page was left out
+        let own_bbox = screen_transform.transform_rect_bbox(border_box);
         let f32_max = f64::from(f32::MAX);
-        if !screen_bbox.is_finite()
-            || [
-                screen_bbox.x0,
-                screen_bbox.y0,
-                screen_bbox.x1,
-                screen_bbox.y1,
-            ]
-            .iter()
-            .any(|c| c.abs() > f32_max)
+        if !own_bbox.is_finite()
+            || [own_bbox.x0, own_bbox.y0, own_bbox.x1, own_bbox.y1]
+                .iter()
+                .any(|c| c.abs() > f32_max)
         {
             return;
         }
