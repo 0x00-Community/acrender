@@ -56,6 +56,7 @@ mod hints; // acrender
 mod html;
 /// Loading of `<iframe>` elements into sub-documents.
 mod iframe;
+mod image_color; // acrender
 /// Integration of taffy and the DOM.
 mod layout;
 mod mutator;
@@ -81,6 +82,7 @@ pub use query_selector::InvalidSelector; // acrender
 pub use resolved_style::{css_property_is_supported, resolved_style_property_names};
 
 pub mod net;
+pub use image_color::{WideRaster, take_wide_rasters}; // acrender
 pub mod util;
 
 pub use crate::layout::display::{Display as BoxDisplay, DisplayInside, DisplayOutside}; // acrender

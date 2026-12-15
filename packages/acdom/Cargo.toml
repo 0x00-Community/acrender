@@ -81,6 +81,7 @@ log = { workspace = true }
 # Media & Decoding
 # acrender: ico (with bmp) decodes favicons, PNG-in-ICO and BMP-in-ICO
 image = { workspace = true, features = ["ico"] }
+moxcms = { workspace = true } # acrender: colour management of decoded images
 usvg = { workspace = true, optional = true }
 svgtypes = { workspace = true, optional = true }
 # acrender: SVGZ is inflated through a bounded reader (util.rs SvgzBudget); the same flate2 usvg uses

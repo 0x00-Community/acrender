@@ -66,6 +66,7 @@ http = "=1.6.0"
 
 # Media & Decoding
 image = { version = "=0.25.10", default-features = false }
+moxcms = "=0.8.2"
 wuff = "=0.2.10"
 html-escape = "=0.3.1"
 percent-encoding = "=2.3.2"

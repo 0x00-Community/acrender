@@ -687,6 +687,9 @@ pub struct RasterImageData {
     /// acrender: the page may read these pixels (HTML "origin-clean"): false when they came from an opaque
     /// response (see NetHandler::opaque)
     pub origin_clean: bool,
+    /// acrender: the same pixels in Display P3 when the image's colour profile holds colours outside
+    /// sRGB (`data` has them clipped into sRGB), for hosts with a wide-gamut output
+    pub display_p3: Option<Blob<u8>>,
 }
 impl RasterImageData {
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
@@ -695,7 +698,14 @@ impl RasterImageData {
             height,
             data: Blob::new(data),
             origin_clean: true,
+            display_p3: None,
         }
+    }
+
+    /// acrender: see `display_p3`
+    pub fn with_display_p3(mut self, display_p3: Option<Arc<Vec<u8>>>) -> Self {
+        self.display_p3 = display_p3.map(|pixels| Blob::new(pixels));
+        self
     }
 }
 

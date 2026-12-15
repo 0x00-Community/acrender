@@ -707,20 +707,28 @@ impl ImageHandler {
     fn parse(&self, bytes: Bytes) -> Result<ImageData, String> {
         // acrender: an icon is decoded from its best entry alone (see `best_icon_entry`)
         let bytes = best_icon_entry(&bytes).map_or(bytes, Bytes::from);
-        let image_err = match image::ImageReader::new(Cursor::new(&bytes))
-            .with_guessed_format()
-            .expect("IO errors impossible with Cursor")
-            .decode()
-        {
-            Ok(image) => {
+        let image_err = match decode_with_profile(&bytes) {
+            Ok((image, icc)) => {
                 let width = image.width();
                 let height = image.height();
+                let rgb = image.color().has_color();
                 let raw_rgba8_data = image.into_rgba8().into_raw();
-                return Ok(ImageData::Raster(RasterImageData::new(
-                    width,
-                    height,
-                    Arc::new(raw_rgba8_data),
-                )));
+                // acrender: draw the pixels by their embedded colour profile (see image_color)
+                let managed = icc
+                    .filter(|_| rgb)
+                    .and_then(|icc| crate::image_color::managed(&raw_rgba8_data, &icc));
+                let raster = match managed {
+                    None => RasterImageData::new(width, height, Arc::new(raw_rgba8_data)),
+                    Some(managed) => {
+                        let raster = RasterImageData::new(width, height, Arc::new(managed.srgb))
+                            .with_display_p3(managed.display_p3.map(Arc::new));
+                        if let Some(p3) = &raster.display_p3 {
+                            crate::image_color::note_wide_raster(&raster.data, p3, width, height);
+                        }
+                        raster
+                    }
+                };
+                return Ok(ImageData::Raster(raster));
             }
             Err(e) => e.to_string(),
         };
@@ -746,6 +754,19 @@ impl ImageHandler {
             bytes.len()
         ))
     }
+}
+
+/// acrender: decodes a raster image and reads its embedded ICC profile, which the decoder only
+/// gives before the pixels are taken; the allocation check is `ImageReader::decode`'s.
+fn decode_with_profile(bytes: &[u8]) -> image::ImageResult<(image::DynamicImage, Option<Vec<u8>>)> {
+    use image::ImageDecoder as _;
+    let mut decoder = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .expect("IO errors impossible with Cursor")
+        .into_decoder()?;
+    image::Limits::default().reserve(decoder.total_bytes())?;
+    let icc = decoder.icc_profile().ok().flatten();
+    Ok((image::DynamicImage::from_decoder(decoder)?, icc))
 }
 
 /// acrender: an ICO or CUR file holds several images; browsers show the largest one, the deepest
@@ -1306,5 +1327,66 @@ mod svg_cache_scope_tests {
             &["https://a.example/one.svg", "https://a.example/two.svg"],
         );
         assert!(Arc::ptr_eq(&trees[0], &trees[1]));
+    }
+}
+
+#[cfg(test)]
+mod colour_profile_tests {
+    use super::ImageHandler;
+    use crate::node::ImageData;
+    use crate::traits::net::Bytes;
+    use image::ImageEncoder as _;
+
+    fn png(icc: Option<Vec<u8>>) -> Bytes {
+        let mut out = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut out);
+        if let Some(icc) = icc {
+            encoder.set_icc_profile(icc).unwrap();
+        }
+        let pixels = [0, 255, 0, 255, 200, 120, 80, 255];
+        encoder
+            .write_image(&pixels, 2, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        Bytes::from(out)
+    }
+
+    fn decoded(bytes: Bytes) -> crate::node::RasterImageData {
+        let handler = ImageHandler::new(
+            &url::Url::parse("https://page.example/p3.png").unwrap(),
+            "",
+            false,
+        );
+        match handler.parse(bytes).unwrap() {
+            ImageData::Raster(raster) => raster,
+            _ => panic!("a PNG decodes to a raster"),
+        }
+    }
+
+    #[test]
+    fn a_display_p3_png_is_drawn_by_its_profile_and_keeps_its_p3_pixels() {
+        let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        let raster = decoded(png(Some(p3)));
+        let data = raster.data.data();
+        assert!(
+            data[4].abs_diff(213) <= 1 && data[5].abs_diff(115) <= 1 && data[6].abs_diff(70) <= 1,
+            "{data:?}"
+        );
+        let wide = raster.display_p3.expect("P3 green is outside sRGB");
+        let want = [0, 255, 0, 255, 200, 120, 80, 255];
+        assert!(
+            wide.data()
+                .iter()
+                .zip(want)
+                .all(|(g, w)| g.abs_diff(w) <= 1),
+            "{:?}",
+            wide.data()
+        );
+    }
+
+    #[test]
+    fn a_png_without_a_profile_keeps_its_bytes() {
+        let raster = decoded(png(None));
+        assert_eq!(raster.data.data(), &[0, 255, 0, 255, 200, 120, 80, 255]);
+        assert!(raster.display_p3.is_none());
     }
 }
