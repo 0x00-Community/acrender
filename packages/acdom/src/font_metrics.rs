@@ -153,3 +153,28 @@ pub(crate) fn acss_font_metrics(
         ic_width: measured.ic_advance,
     })
 }
+
+/// acrender: the height of the primary font of `layout` (the font of its first glyph run) and its
+/// `normal` line spacing, as Blink's `FontMetrics` rounds them: ascent, descent and line gap each
+/// to whole device pixels (CSS px)
+pub(crate) fn rounded_font_lines<B: parley::Brush>(
+    layout: &parley::Layout<B>,
+    font_size: f32,
+    scale: f32,
+) -> Option<(f32, f32)> {
+    let font = layout.lines().next().and_then(|line| {
+        line.items().find_map(|item| match item {
+            parley::PositionedLayoutItem::GlyphRun(run) => Some(run.run().font().clone()),
+            parley::PositionedLayoutItem::InlineBox(_) => None,
+        })
+    })?;
+    let font_ref = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
+    let metrics = Metrics::new(
+        &font_ref,
+        Size::new(font_size * scale),
+        LocationRef::default(),
+    );
+    let height = metrics.ascent.round() + (-metrics.descent).round();
+    let spacing = height + metrics.leading.max(0.0).round();
+    (height > 0.0).then(|| (height / scale, spacing / scale))
+}

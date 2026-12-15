@@ -111,26 +111,39 @@ input[type="hidden" i] {
 }
 
 /* acrender: native widgets until the page sets `appearance: none` (https://drafts.csswg.org/css-ui-4/#appearance-switching);
-   like Chrome they take no input border, padding or background, so a page's own box starts clean (the widgets keep
-   their former 20px / 18px border boxes) */
-input[type="checkbox"] {
+   like Chrome they take no input border, padding or background, so a page's own box starts clean (Chrome's 13px
+   theme boxes and html.css margins) */
+input[type="checkbox" i] {
     appearance: auto;
-    width: 20px;
-    height: 20px;
+    box-sizing: border-box;
+    width: 13px;
+    height: 13px;
     padding: initial;
     border: initial;
     background-color: initial;
     margin: 3px 3px 3px 4px;
 }
 
-input[type="radio"] {
+input[type="radio" i] {
     appearance: auto;
-    width: 18px;
-    height: 18px;
+    box-sizing: border-box;
+    width: 13px;
+    height: 13px;
     padding: initial;
     border: initial;
     background-color: initial;
-    margin: 3px 3px 3px 4px;
+    margin: 3px 3px 0 5px;
+}
+
+/* acrender: Chrome's slider: its theme's 129x16 track box and html.css's margin */
+input[type="range" i] {
+    appearance: auto;
+    width: 129px;
+    height: 16px;
+    padding: initial;
+    border: initial;
+    background-color: initial;
+    margin: 2px;
 }
 
 /* acrender: https://html.spec.whatwg.org/#the-progress-element-2 and #the-meter-element-2, with Chrome's sizes; the
@@ -153,17 +166,36 @@ meter {
     vertical-align: -0.2em;
 }
 
+/* acrender: Chrome's html.css: a control takes `font: -webkit-small-control`, which Chrome resolves
+   to Arial at 13.333px on every platform (Liberation Sans and Arimo have Arial's metrics), and none
+   of the page's text spacing */
 input,
-textarea {
-    border: 1px solid #999;
-    padding: 2px;
+textarea,
+select,
+button {
+    appearance: auto;
+    margin: 0;
+    font: 13.333333px Arial, "Liberation Sans", Arimo, sans-serif;
+    letter-spacing: normal;
+    word-spacing: normal;
+    text-transform: none;
+    text-indent: 0;
+    text-shadow: none;
+    text-align: start;
+}
+
+/* acrender: Chrome's borders and padding (its text field theme pads the content 2px on each side);
+   a native field paints its 2px inset border as Chrome draws it, one #767676 pixel (render::border) */
+input {
+    border: 2px inset #767676;
+    padding: 1px 2px;
     background-color: white;
 }
 
-input,
-select,
-button {
-    font-family: system-ui, sans-serif;
+textarea {
+    border: 1px solid #767676;
+    padding: 2px;
+    background-color: white;
 }
 
 /* acrender: form controls draw in FieldText / ButtonText, not the page's colour (Firefox and Chrome) */
@@ -196,9 +228,9 @@ textarea[wrap=off i] {
    optgroup label (blitz-dom layout::select, blitz-paint render/form_controls.rs) */
 select {
     display: inline-block;
-    border: 1px solid #999;
-    border-radius: 3px;
-    padding: 1px 4px;
+    box-sizing: border-box;
+    border: 1px solid #767676;
+    padding: 0;
     background-color: white;
     white-space: nowrap;
 }
@@ -208,14 +240,14 @@ select[size] {
     overflow-x: hidden;
     overflow-y: auto;
     vertical-align: text-bottom;
-    padding: 0 4px;
+    border-radius: 2px;
 }
 
 select[size="0"]:not([multiple]),
 select[size="1"]:not([multiple]) {
     overflow: visible;
     vertical-align: baseline;
-    padding: 1px 4px;
+    border-radius: 0;
 }
 
 select:focus {
@@ -244,11 +276,11 @@ textarea:focus {
 }
 
 button,
-input[type="submit"],
-input[type="reset"],
-input[type="button"] {
-    border: 1px solid #999;
-    border-radius: 1px;
+input[type="submit" i],
+input[type="reset" i],
+input[type="button" i] {
+    box-sizing: border-box;
+    border: 2px outset #767676;
     padding: 1px 6px;
     color: black;
     background-color: #EFEFEF;
@@ -269,6 +301,13 @@ input[type="file"] {
     border: none;
     padding: 0;
     background-color: transparent;
+}
+
+/* acrender: like Chrome, an image button is its image (or alt text) alone */
+input[type="image" i] {
+    border: initial;
+    padding: initial;
+    background-color: initial;
 }
 
 /* https://html.spec.whatwg.org/#the-fieldset-and-legend-elements */

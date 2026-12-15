@@ -237,11 +237,20 @@ impl LayoutPassState<'_> {
                 ComputedLineHeight::Number(num) => font_size * num,
                 ComputedLineHeight::Length(px) => px * style.effective_zoom(),
             };
+            let normal = matches!(*style.groups.line_height(), ComputedLineHeight::Normal);
 
-            (font_size, line_height)
+            (font_size, line_height, normal)
         });
         let font_size = font_styles.map(|s| s.0);
         let resolved_line_height = font_styles.map(|s| s.1);
+        // acrender: a text control's `normal` line is its font's, as in Chrome (not 1.2em)
+        let control_line_height = |input: Option<&crate::node::TextInputData>| {
+            input
+                .map(|i| i.line_height)
+                .filter(|h| *h > 0.0 && font_styles.is_some_and(|s| s.2))
+                .or(resolved_line_height)
+                .unwrap_or(16.0)
+        };
 
         match &mut node.data {
             NodeData::Text(data) => {
@@ -282,24 +291,32 @@ impl LayoutPassState<'_> {
                 if *element_data.name.local == *"textarea" {
                     let rows = element_data
                         .attr(local_name!("rows"))
-                        .and_then(|val| val.parse::<f32>().ok())
-                        .unwrap_or(2.0);
+                        .and_then(select::parse_non_negative_integer)
+                        .filter(|&n| n > 0)
+                        .unwrap_or(2) as f32;
 
                     let cols = element_data
                         .attr(local_name!("cols"))
-                        .and_then(|val| val.parse::<f32>().ok());
+                        .and_then(select::parse_non_negative_integer)
+                        .filter(|&n| n > 0)
+                        .unwrap_or(20);
 
-                    let line_height = resolved_line_height.unwrap_or(16.0);
                     let node = &self.doc.nodes[dom_node_id(node_id)];
+                    let input = node.element_data().and_then(|e| e.text_input_data());
+                    let line_height = control_line_height(input);
+                    // acrender: `cols` average characters wide, as in Chrome (`TextAreaIntrinsicInlineSize`)
+                    let char_width = input
+                        .map(|i| i.char_width)
+                        .filter(|w| *w > 0.0)
+                        .unwrap_or(font_size.unwrap_or(16.0) * 0.6);
+                    let gutter = textarea_scrollbar_gutter(node);
                     let style = self.layout_style_of(node);
                     let mut output = compute_leaf_layout(
                         inputs,
                         &style,
                         resolve_calc_value,
                         |_known_size, _available_space| taffy::Size {
-                            width: cols
-                                .map(|cols| cols * font_size.unwrap_or(16.0) * 0.6)
-                                .unwrap_or(300.0),
+                            width: (cols as f32 * char_width).ceil() + gutter,
                             height: line_height * rows,
                         },
                     );
@@ -404,13 +421,24 @@ impl LayoutPassState<'_> {
                         Some("hidden") => {
                             return taffy::LayoutOutput::HIDDEN;
                         }
-                        Some("checkbox") if native_appearance => {
+                        Some(t)
+                            if native_appearance
+                                && ["checkbox", "radio", "range", "color"]
+                                    .iter()
+                                    .any(|kind| t.eq_ignore_ascii_case(kind)) =>
+                        {
+                            let checkbox = t.eq_ignore_ascii_case("checkbox");
+                            let color = t.eq_ignore_ascii_case("color");
                             let node = &self.doc.nodes[dom_node_id(node_id)];
-                            return compute_leaf_layout(
+                            let style = self.layout_style_of(node);
+                            let mut output = compute_leaf_layout(
                                 inputs,
-                                &self.layout_style_of(node),
+                                &style,
                                 resolve_calc_value,
                                 |_known_size, _available_space| {
+                                    if !checkbox {
+                                        return taffy::Size::ZERO;
+                                    }
                                     let size = self.layout_style_of(node).size();
                                     let width = size.width.resolve_or_zero(
                                         inputs.parent_size.width,
@@ -427,6 +455,25 @@ impl LayoutPassState<'_> {
                                     }
                                 },
                             );
+                            // acrender: a native check box, radio button or slider sits on the
+                            // baseline by its border box's bottom, its bottom margin below
+                            // (Chrome's `LayoutTheme::BaselinePosition`); a colour well by the
+                            // bottom of its swatch, which Chrome's swatch wrapper pads 4px above
+                            // the content box's bottom
+                            let mut baseline = output.size.height;
+                            if color {
+                                let zoom = node.style().map_or(1.0, |s| s.effective_zoom());
+                                let edges = style
+                                    .padding()
+                                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+                                    + style.border().resolve_or_zero(
+                                        inputs.parent_size.width,
+                                        resolve_calc_value,
+                                    );
+                                baseline -= edges.bottom + 4.0 * zoom;
+                            }
+                            output.baselines.first = Some(baseline);
+                            return output;
                         }
                         t if construct::is_text_field_type(t) => {
                             let count = element_data
@@ -436,18 +483,18 @@ impl LayoutPassState<'_> {
                                 .unwrap_or(20);
                             let node = &self.doc.nodes[dom_node_id(node_id)];
                             let input = node.element_data().and_then(|e| e.text_input_data());
-                            let char_width = input
-                                .map(|i| i.char_width)
-                                .filter(|w| *w > 0.0)
-                                .unwrap_or(font_size.unwrap_or(16.0) * 0.5);
+                            let (char_width, extra_width) = input
+                                .map(|i| (i.char_width, i.extra_width))
+                                .filter(|(w, _)| *w > 0.0)
+                                .unwrap_or((font_size.unwrap_or(16.0) * 0.5, 0.0));
                             let style = self.layout_style_of(node);
                             let mut output = compute_leaf_layout(
                                 inputs,
                                 &style,
                                 resolve_calc_value,
                                 |_known_size, _available_space| taffy::Size {
-                                    width: (count as f32 * char_width).ceil(),
-                                    height: resolved_line_height.unwrap_or(16.0),
+                                    width: (count as f32 * char_width + extra_width).ceil(),
+                                    height: control_line_height(input),
                                 },
                             );
                             let edges = style
@@ -1081,6 +1128,41 @@ impl Iterator for RefCellChildIter<'_> {
     }
 }
 
+/// acrender: the room a `<textarea>` keeps beside its text for a scrollbar when it may scroll in
+/// its block direction (Chrome's `TextAreaIntrinsicInlineSize`, which counts its theme's
+/// scrollbar thickness even where scrollbars overlay the content) (CSS px)
+fn textarea_scrollbar_gutter(node: &Node) -> f32 {
+    use acss::properties::keywords::{Overflow, ScrollbarWidth};
+    // acrender: Chrome's macOS scrollbar theme is 16px thick (thin 14px); Aura's is 15px (thin
+    // 2/3 of it)
+    const THICKNESS: [f32; 2] = if cfg!(target_os = "macos") {
+        [16.0, 14.0]
+    } else {
+        [15.0, 10.0]
+    };
+    let Some(style) = node.style() else {
+        return 0.0;
+    };
+    let g = &style.groups;
+    let block_overflow = match node.writing_mode().is_vertical() {
+        true => *g.overflow_x(),
+        false => *g.overflow_y(),
+    };
+    // acrender: Chrome computes a textarea's `visible` overflow as `auto`
+    if !matches!(
+        block_overflow,
+        Overflow::Visible | Overflow::Auto | Overflow::Scroll
+    ) {
+        return 0.0;
+    }
+    let thickness = match *g.scrollbar_width() {
+        ScrollbarWidth::None => return 0.0,
+        ScrollbarWidth::Thin => THICKNESS[1],
+        _ => THICKNESS[0],
+    };
+    thickness * style.effective_zoom()
+}
+
 /// acrender: the first baseline of a text field or a drop-down box: that of the first line of `text`,
 /// drawn vertically centred in the content box as paint draws it (a field never above the content
 /// box's top, `clamp`), in the box's coordinates (CSS px)
@@ -1219,26 +1301,37 @@ mod form_control_tests {
         );
     }
 
+    /// acrender: a text field is `size` average characters wide plus what its font's widest
+    /// character adds, as in Chrome (`TextFieldIntrinsicInlineSize`), whatever room its parent
+    /// leaves. Go Mono at 16px: every advance is 9.60px, which Blink rounds up to a 10px average;
+    /// on macOS (the width of "x") the field widens by the rounded ascent (15px) less that,
+    /// elsewhere (the OS/2 average) by the rounded bounding box (10px) less it, nothing
     #[test]
-    fn a_text_field_is_as_wide_as_its_size_in_zeros_whatever_the_room() {
+    fn a_text_field_is_as_wide_as_its_size_in_average_characters_whatever_the_room() {
+        let average = 10.0;
+        let (twenty, five) = if cfg!(target_os = "macos") {
+            (205.0, 55.0)
+        } else {
+            (200.0, 50.0)
+        };
         let doc = load(
             "<style>body { margin: 0; font: 16px sans-serif } input { font: 16px monospace; padding: 0; border: 0 }</style>\
              <div style='width: 1000px'><input id=wide></div>\
              <div style='width: 50px'><input id=narrow></div>\
              <input id=five size=5> <input id=zero size=0> <input id=bad size=x>\
-             <input id=number type=number> <input id=upper type=TEXT> <input id=unknown type=bogus>",
+             <input id=number type=number> <input id=upper type=TEXT> <input id=unknown type=bogus>\
+             <input id=courier style='font-family: Courier, monospace'>",
         );
         let input = doc.nodes[by_id(&doc, "wide")]
             .element_data()
             .unwrap()
             .text_input_data()
             .unwrap();
-        let zero = input.char_width;
         assert!(
-            (zero - 9.6).abs() < 0.1,
-            "Go Mono's 0 at 16px is 0.6 em: {zero}"
+            (input.char_width - average).abs() < 1e-3,
+            "{}",
+            input.char_width
         );
-        let twenty = (20.0 * zero).ceil();
         assert_eq!(
             content_width(&doc, "wide"),
             twenty,
@@ -1249,10 +1342,15 @@ mod form_control_tests {
             twenty,
             "a narrow parent does not squeeze it"
         );
-        assert_eq!(content_width(&doc, "five"), (5.0 * zero).ceil());
+        assert_eq!(content_width(&doc, "five"), five);
         for default in ["zero", "bad", "number", "upper", "unknown"] {
             assert_eq!(content_width(&doc, default), twenty, "{default}");
         }
+        assert_eq!(
+            content_width(&doc, "courier"),
+            (20.0_f32 * 16.0 * 1229.0 / 2048.0).ceil(),
+            "Blink distrusts Courier's average: twenty zeros, 1229/2048em each"
+        );
         let number = &doc.nodes[by_id(&doc, "number")];
         assert!(
             number.final_layout().size.height > 10.0,
@@ -1261,20 +1359,68 @@ mod form_control_tests {
         assert_eq!(number.attr(local_name!("type")), Some("number"));
     }
 
+    fn content_height(doc: &BaseDocument, name: &str) -> f32 {
+        doc.nodes[by_id(doc, name)]
+            .final_layout()
+            .content_box_height()
+    }
+
+    /// acrender: Chrome's native check box, radio button, slider and colour well: their theme
+    /// boxes (13x13, 13x13, 129x16, 50x27), the first three on the baseline by their border box's
+    /// bottom with their bottom margin below it, the colour well by its swatch's bottom (4px
+    /// above its content box's), as Chrome 159 lays them out
+    #[test]
+    fn native_widgets_take_chrome_s_boxes_and_baselines() {
+        let doc = load(
+            "<style>body { margin: 0; font: 16px sans-serif } .m { display: inline-block; width: 0; height: 0 }</style>\
+             <div><span class=m id=mc></span><input type=checkbox id=c></div>\
+             <div><span class=m id=mr></span><input type=RADIO id=r></div>\
+             <div><span class=m id=mg></span><input type=range id=g></div>\
+             <div><span class=m id=mk></span><input type=color id=k></div>",
+        );
+        for (marker, widget, size, baseline) in [
+            ("mc", "c", (13.0, 13.0), 13.0),
+            ("mr", "r", (13.0, 13.0), 13.0),
+            ("mg", "g", (129.0, 16.0), 16.0),
+            ("mk", "k", (50.0, 27.0), 21.0),
+        ] {
+            let (_, y, w, h) = rect(&doc, widget);
+            assert_eq!((w, h), size, "{widget}'s box");
+            assert_eq!(rect(&doc, marker).1 - y, baseline, "{widget}'s baseline");
+        }
+    }
+
+    /// acrender: a textarea is `cols` average characters wide plus the scrollbar Chrome keeps
+    /// room for while it may scroll (`overflow: visible` counts as `auto`), and `rows` lines of
+    /// its font tall (Go Mono at 16px: a 10px average, an 18px line)
+    #[test]
+    fn a_textarea_is_cols_wide_plus_a_scrollbar_and_rows_tall() {
+        let doc = load(
+            "<style>body { margin: 0 } textarea { font: 16px monospace; padding: 0; border: 0 }</style>\
+             <textarea id=a cols=10 rows=3></textarea><textarea id=h cols=10 style='overflow: hidden'></textarea>\
+             <textarea id=n cols=10 style='scrollbar-width: none'></textarea>",
+        );
+        let gutter = if cfg!(target_os = "macos") {
+            16.0
+        } else {
+            15.0
+        };
+        assert_eq!(content_width(&doc, "a"), 100.0 + gutter);
+        assert_eq!(content_width(&doc, "h"), 100.0);
+        assert_eq!(content_width(&doc, "n"), 100.0);
+        assert_eq!(content_height(&doc, "a"), 54.0);
+        assert_eq!(content_height(&doc, "h"), 36.0, "two rows by default");
+    }
+
     /// acrender: a shrink-to-fit box is as wide as its text rounded up to Blink's `LayoutUnit`
     /// (1/64px), not to a whole device pixel: a 65.41px button is not 65.5px wide at 2x
     #[test]
     fn a_shrink_to_fit_width_rounds_up_to_a_layout_unit_not_a_device_pixel() {
         let html = "<style>body { margin: 0; font: 15.1px monospace } span { display: inline-block }</style>\
-             <span id=s>000</span><input id=i style='font: 15.1px monospace'>";
+             <span id=s>000</span>";
         for scale in [1.0, 2.0] {
             let doc = load_at(html, scale);
-            let zero = doc.nodes[by_id(&doc, "i")]
-                .element_data()
-                .unwrap()
-                .text_input_data()
-                .unwrap()
-                .char_width;
+            let zero: f32 = 15.1 * 1229.0 / 2048.0;
             let text = 3.0 * zero;
             let expected = (text * 64.0).ceil() / 64.0;
             assert!(

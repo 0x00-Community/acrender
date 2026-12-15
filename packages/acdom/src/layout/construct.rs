@@ -967,12 +967,130 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     if let Some(placeholder) = text_input_data.placeholder.as_mut() {
         placeholder.refresh_layout(font_ctx, layout_ctx);
     }
-    // acrender: the width of "0" in the field's font sizes the field (the `size` attribute counts these)
+    // acrender: the field's average and widest character widths size it by its `size` / `cols`
     let mut zero = parley::PlainEditor::new(16.0);
     zero.set_text("0");
     configure(&mut zero);
     zero.refresh_layout(font_ctx, layout_ctx);
-    text_input_data.char_width = zero.try_layout().map_or(0.0, |l| l.full_width() / scale);
+    // acrender: Blink checks the first family the page names; a generic family is never one it
+    // distrusts
+    let family = match &parley_style.font_family {
+        parley::FontFamily::List(families) => families.first().and_then(|family| match family {
+            parley::FontFamilyName::Named(name) => Some(name.to_string()),
+            parley::FontFamilyName::Generic(_) => None,
+        }),
+        _ => None,
+    };
+    (text_input_data.char_width, text_input_data.extra_width) =
+        zero.try_layout().map_or((0.0, 0.0), |layout| {
+            control_char_widths(layout, family.as_deref(), parley_style.font_size, scale)
+        });
+    text_input_data.line_height = zero
+        .try_layout()
+        .and_then(|layout| {
+            crate::font_metrics::rounded_font_lines(layout, parley_style.font_size, scale)
+        })
+        .map_or(0.0, |(_, spacing)| spacing);
+}
+
+/// acrender: Blink's families whose OS/2 average character width it does not trust
+/// (`kFontFamiliesWithInvalidCharWidth`): a control in one of them is sized by the width of "0"
+const INVALID_CHAR_WIDTH_FAMILIES: [&str; 34] = [
+    "American Typewriter",
+    "Arial Hebrew",
+    "Chalkboard",
+    "Cochin",
+    "Corsiva Hebrew",
+    "Courier",
+    "Euphemia UCAS",
+    "Geneva",
+    "Gill Sans",
+    "Hei",
+    "Helvetica",
+    "Hoefler Text",
+    "InaiMathi",
+    "Kai",
+    "Lucida Grande",
+    "Marker Felt",
+    "Monaco",
+    "Mshtakan",
+    "New Peninim MT",
+    "Osaka",
+    "Raanana",
+    "STHeiti",
+    "Symbol",
+    "Times",
+    "Apple Braille",
+    "Apple LiGothic",
+    "Apple LiSung",
+    "Apple Symbols",
+    "AppleGothic",
+    "AppleMyungjo",
+    "#GungSeo",
+    "#HeadLineA",
+    "#PCMyungjo",
+    "#PilGi",
+];
+
+/// acrender: the average character width a text control of `layout`'s font (whose text is "0") is
+/// sized by and how much its widest character adds to a one-line field, in CSS px, as Blink computes
+/// them on this platform (`SimpleFontData::PlatformInit`, `layout_text_control::GetAvgCharWidth`,
+/// `TextFieldIntrinsicInlineSize`): on macOS the width of "x" and the ascent, elsewhere the OS/2
+/// average width and the font's bounding box; the width of "0" alone for a family whose average
+/// Blink does not trust, or one wider than 1.7 zeros (a CJK font's full-width average)
+fn control_char_widths(
+    layout: &parley::Layout<TextBrush>,
+    family: Option<&str>,
+    font_size: f32,
+    scale: f32,
+) -> (f32, f32) {
+    use skrifa::MetadataProvider as _;
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::metrics::{GlyphMetrics, Metrics};
+
+    let zero = layout.full_width() / scale;
+    let font = layout.lines().next().and_then(|line| {
+        line.items().find_map(|item| match item {
+            parley::PositionedLayoutItem::GlyphRun(run) => Some(run.run().font().clone()),
+            parley::PositionedLayoutItem::InlineBox(_) => None,
+        })
+    });
+    let Some(font_ref) = font
+        .as_ref()
+        .and_then(|font| skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok())
+    else {
+        return (zero, 0.0);
+    };
+    let size = Size::new(font_size);
+    let metrics = Metrics::new(&font_ref, size, LocationRef::default());
+    let x_width = font_ref
+        .charmap()
+        .map('x')
+        .and_then(|glyph| {
+            GlyphMetrics::new(&font_ref, size, LocationRef::default()).advance_width(glyph)
+        })
+        .or(metrics.x_height)
+        .unwrap_or(0.0);
+    let (average, widest) = if cfg!(target_os = "macos") {
+        (x_width, metrics.ascent.round())
+    } else {
+        (
+            metrics
+                .average_width
+                .filter(|width| *width > 0.0)
+                .unwrap_or(x_width),
+            metrics
+                .bounds
+                .map_or(0.0, |bounds| (bounds.x_max - bounds.x_min).round()),
+        )
+    };
+    let trusted = family.is_none_or(|family| !INVALID_CHAR_WIDTH_FAMILIES.contains(&family))
+        && !(zero > 0.0 && average > zero * 1.7);
+    if !trusted || average <= 0.0 {
+        return (zero, 0.0);
+    }
+    let average = average.max(average.round());
+    (average, (widest - average).max(0.0))
 }
 
 fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {
