@@ -6,22 +6,55 @@ pub type Color = AlphaColor<Srgb>;
 /// `TextColorForWhiteBackground`): a colour within 255 (in 8-bit RGB distance squared) of white is
 /// darkened as Blink's `Color::Dark` does, its alpha kept
 pub(crate) fn text_for_white_background(color: Color) -> Color {
-    let [r, g, b, alpha] = color.components;
-    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as i32;
-    let distance: i32 = [r, g, b].iter().map(|c| (255 - byte(*c)).pow(2)).sum();
+    let distance: i32 = rgb8(color)
+        .iter()
+        .map(|c| (255 - i32::from(*c)).pow(2))
+        .sum();
     if distance > 65025 {
         return color;
     }
-    let [r, g, b] = [r, g, b].map(|c| byte(c) as f32 / 255.0);
+    blink_dark(color)
+}
+
+/// acrender: the 8-bit sRGB channels of `color`, as Blink holds a colour
+fn rgb8(color: Color) -> [u8; 3] {
+    let [r, g, b, _] = color.components;
+    [r, g, b].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// acrender: `color` with each 8-bit channel scaled by `multiplier` of its brightest (`v`, 0..1)
+/// as Blink's `Color::Dark` and `Color::Light` scale it: by just under 256 and truncated
+fn blink_scaled(color: Color, multiplier: impl Fn(f32) -> f32) -> Color {
+    let [r, g, b] = rgb8(color).map(|c| f32::from(c) / 255.0);
     let v = r.max(g).max(b);
-    let multiplier = if v == 0.0 {
-        0.0
-    } else {
-        ((v - 0.33) / v).max(0.0)
-    };
+    let m = multiplier(v);
     let scale = 256.0_f32.next_down();
-    let dark = |c: f32| (multiplier * c * scale).trunc() / 255.0;
-    Color::new([dark(r), dark(g), dark(b), alpha])
+    let channel = |c: f32| (m * c * scale).trunc() / 255.0;
+    Color::new([channel(r), channel(g), channel(b), color.components[3]])
+}
+
+/// acrender: Blink's `Color::Dark`: the brightest channel less 0.33, the others in proportion
+pub(crate) fn blink_dark(color: Color) -> Color {
+    blink_scaled(color, |v| match v == 0.0 {
+        true => 0.0,
+        false => ((v - 0.33) / v).max(0.0),
+    })
+}
+
+/// acrender: Blink's `Color::Light`: the brightest channel plus 0.33 (at most 1), the others in
+/// proportion; black becomes #545454
+pub(crate) fn blink_light(color: Color) -> Color {
+    if rgb8(color) == [0, 0, 0] {
+        let grey = f32::from(0x54_u8) / 255.0;
+        return Color::new([grey, grey, grey, color.components[3]]);
+    }
+    blink_scaled(color, |v| (v + 0.33).min(1.0) / v)
+}
+
+/// acrender: the relative luminance of `color`'s 8-bit sRGB channels (its alpha ignored)
+pub(crate) fn luminance(color: Color) -> f32 {
+    let [r, g, b] = rgb8(color);
+    Color::from_rgb8(r, g, b).split().0.relative_luminance()
 }
 
 /// The WCAG contrast ratio (>= 1) between two colours, matching Chrome's

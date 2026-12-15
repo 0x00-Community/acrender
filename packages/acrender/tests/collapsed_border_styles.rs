@@ -131,3 +131,56 @@ fn a_thin_double_collapsed_border_is_solid() {
         .collect();
     assert_eq!(top, [(0.0, 1.0); 3], "one solid line along each cell's top");
 }
+
+/// `v` of 255, as a colour channel
+fn channel(v: u8) -> f32 {
+    f32::from(v) / 255.0
+}
+
+fn grey(v: u8) -> [f32; 4] {
+    [channel(v), channel(v), channel(v), 1.0]
+}
+
+#[test]
+fn an_inset_collapsed_border_is_a_ridge_shaded_as_top_and_left_sides() {
+    // Chrome 159 draws a collapsed `inset` border as a `ridge` (CSS 2.1 17.6.2.1) and shades every
+    // piece as the top or left side of a box: across each line its outer (top or left) half is
+    // the light shade of #888 (221) and its inner half the dark one (52), the table's bottom and
+    // right edges included; nothing is drawn in #888 itself
+    let light = pieces("6px inset rgb(136, 136, 136)", grey(221), 1.0);
+    let dark = pieces("6px inset rgb(136, 136, 136)", grey(52), 1.0);
+    assert!(pieces("6px inset rgb(136, 136, 136)", grey(136), 1.0).is_empty());
+    let next_to = |piece: &Rect| {
+        let vertical = piece.height() > piece.width();
+        dark.iter().any(|d| match vertical {
+            true => (d.x0 - piece.x1).abs() < 0.01 && d.width() == piece.width(),
+            false => (d.y0 - piece.y1).abs() < 0.01 && d.height() == piece.height(),
+        })
+    };
+    assert!(!light.is_empty());
+    for piece in &light {
+        assert_eq!(piece.width().min(piece.height()), 3.0, "{piece:?}");
+        assert!(
+            next_to(piece),
+            "{piece:?} has its dark half after it: {dark:?}"
+        );
+    }
+}
+
+#[test]
+fn an_outset_collapsed_border_is_a_groove_its_odd_pixel_outside() {
+    // Chrome 159: a 5px collapsed `outset` black border is a `groove`, its outer half 3px of the
+    // dark shade (black is too dark to darken: #545454) and its inner half 2px of the light one
+    // (#a8a8a8)
+    let dark = pieces("5px outset black", grey(84), 1.0);
+    let light = pieces("5px outset black", grey(168), 1.0);
+    assert!(!dark.is_empty() && !light.is_empty());
+    assert!(
+        dark.iter().all(|p| p.width().min(p.height()) == 3.0),
+        "{dark:?}"
+    );
+    assert!(
+        light.iter().all(|p| p.width().min(p.height()) == 2.0),
+        "{light:?}"
+    );
+}

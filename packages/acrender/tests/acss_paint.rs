@@ -571,3 +571,96 @@ fn an_unblurred_box_shadow_is_filled_as_its_spread_shape() {
         "still rounded"
     );
 }
+
+/// The bounding box of each solid fill in `commands`, by 8-bit colour, in paint order
+fn fills_by_colour(commands: &[RenderCommand]) -> Vec<([u8; 3], Rect)> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::Fill(f) => {
+                let [r, g, b, _] = solid(&f.brush)?.map(|c| (c * 255.0).round() as u8);
+                Some((
+                    [r, g, b],
+                    f.transform.transform_rect_bbox(f.shape.bounding_box()),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn bevelled_borders_take_chrome_s_dark_and_light_shades() {
+    // Chrome 159: an inset, outset, groove or ridge border is shaded in Blink's `Color::Dark` and
+    // `Color::Light` of its colour (#888: 52 and 221), or, for a colour no brighter than
+    // rgb(32, 32, 32), in its light shade and that one's (black: 84 and 168)
+    let shades = |border: &str| -> Vec<[u8; 3]> {
+        let html = format!(
+            "<style>body {{ margin: 0 }} div {{ width: 30px; height: 20px; border: {border} }}\
+             </style><div></div>"
+        );
+        let mut colours: Vec<_> = fills_by_colour(&paint(&html))
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        colours.sort();
+        colours.dedup();
+        colours
+    };
+    let grey = |v: u8| [v, v, v];
+    assert_eq!(shades("6px inset #888"), [grey(52), grey(221)]);
+    assert_eq!(shades("6px outset black"), [grey(84), grey(168)]);
+    assert_eq!(shades("6px groove rgb(32, 32, 32)"), [grey(116), grey(200)]);
+    assert_eq!(shades("6px ridge rgb(36, 36, 36)"), [grey(0), grey(120)]);
+    assert_eq!(
+        shades("6px inset rgb(0, 0, 200)"),
+        [[0, 0, 116], [0, 0, 255]]
+    );
+    assert_eq!(
+        shades("6px outset rgb(40, 160, 40)"),
+        [[19, 76, 19], [61, 245, 61]]
+    );
+}
+
+#[test]
+fn a_ridge_splits_its_edges_on_a_whole_device_pixel() {
+    // Chrome 159 splits a 7px ridge's top and left edges 4px out, 3px in, and its bottom and right
+    // ones 3px out, 4px in (a 44 x 34 box): the light shade (red) covers the top-left outer halves
+    // and the bottom-right inner ones, the dark one (rgb(171, 0, 0)) the rest
+    let html = "<style>body { margin: 0 } div { width: 30px; height: 20px; \
+        border: 7px ridge red }</style><div></div>";
+    let commands = paint(html);
+    // acrender: the colour of the last fill one of whose pieces (subpaths: the edges' trapezoids)
+    // has (x, y) in its bounds; the points are mid-edge, clear of the mitred corners
+    let colour_at = |x: f64, y: f64| -> Option<[u8; 3]> {
+        commands.iter().rev().find_map(|command| {
+            let RenderCommand::Fill(f) = command else {
+                return None;
+            };
+            let mut pieces = vec![kurbo::BezPath::new()];
+            for element in f.shape.elements() {
+                if matches!(element, kurbo::PathEl::MoveTo(_)) {
+                    pieces.push(kurbo::BezPath::new());
+                }
+                pieces.last_mut().unwrap().push(*element);
+            }
+            let point = kurbo::Point::new(x, y);
+            let hit = pieces
+                .iter()
+                .any(|piece| (f.transform * piece.clone()).bounding_box().contains(point));
+            let [r, g, b, _] = solid(&f.brush)?.map(|c| (c * 255.0).round() as u8);
+            hit.then_some([r, g, b])
+        })
+    };
+    let (light, dark) = (Some([255, 0, 0]), Some([171, 0, 0]));
+    // across the top and left edges: 4 light, then 3 dark
+    assert_eq!(colour_at(20.0, 3.5), light);
+    assert_eq!(colour_at(20.0, 4.5), dark);
+    assert_eq!(colour_at(3.5, 17.0), light);
+    assert_eq!(colour_at(4.5, 17.0), dark);
+    // across the bottom and right edges, from inside: 4 light, then 3 dark
+    assert_eq!(colour_at(20.0, 30.5), light);
+    assert_eq!(colour_at(20.0, 31.5), dark);
+    assert_eq!(colour_at(40.5, 17.0), light);
+    assert_eq!(colour_at(41.5, 17.0), dark);
+}

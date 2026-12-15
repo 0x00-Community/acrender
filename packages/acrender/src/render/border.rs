@@ -5,72 +5,38 @@ use kurbo::{BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _,
 use peniko::{Color, Fill};
 use smallvec::SmallVec;
 
-use crate::{color::contrast_ratio, kurbo_css::Edge, render::ElementCx, values};
+use crate::{
+    color::{blink_dark, blink_light},
+    kurbo_css::Edge,
+    render::ElementCx,
+    values,
+};
 use acdom::acss::properties::PhysicalSide;
 use acdom::acss::properties::keywords::{BorderStyle, OutlineStyle};
 use acdom::acss::values::outline::{AutoOr, ComputedOutlineOffset};
 
-/// A darker version of a colour (mirrors WebKit/Blink's `Color::Dark`): the
-/// brightest channel is reduced by a fixed amount and the others scaled to match,
-/// preserving hue.
-fn darken(color: Color) -> Color {
-    let [r, g, b, a] = color.components;
-    let v = r.max(g).max(b);
-    if v == 0.0 {
-        return color;
+/// acrender: the dark and light shades of an `inset`, `outset`, `groove` or `ridge` border in
+/// `color`, as Chrome 159 picks them: Blink's `Color::Dark` and `Color::Light` of it, or, for a
+/// colour no brighter than rgb(32, 32, 32) (whose dark shade would hardly show), its light shade
+/// and that one's light shade
+fn bevel_shades(color: Color) -> (Color, Color) {
+    let darkest = crate::color::luminance(Color::from_rgb8(32, 32, 32));
+    if crate::color::luminance(color) <= darkest {
+        let light = blink_light(color);
+        return (light, blink_light(light));
     }
-    let multiplier = ((v - 0.33) / v).max(0.0);
-    Color::new([r * multiplier, g * multiplier, b * multiplier, a])
+    (blink_dark(color), blink_light(color))
 }
 
-/// A lighter version of a colour (mirrors WebKit/Blink's `Color::Light`): the
-/// brightest channel is increased by a fixed amount and the others scaled to
-/// match, preserving hue.
-fn lighten(color: Color) -> Color {
-    let [r, g, b, a] = color.components;
-    let v = r.max(g).max(b);
-    if v == 0.0 {
-        // Pure black: WebKit uses a fixed dark grey (0x545454).
-        return Color::new([0.33, 0.33, 0.33, a]);
-    }
-    let multiplier = (v + 0.33).min(1.0) / v;
-    Color::new([r * multiplier, g * multiplier, b * multiplier, a])
-}
-
-/// The colour of a single edge of an `inset`/`outset` border.
-///
-/// An `outset` border is raised: the top/left edges use the "lighter" shade and
-/// the bottom/right edges the "darker" shade (`inset` is the reverse). The exact
-/// shading matches Chrome's `CalculateInsetOutsetColor`:
-///
-/// * The darker edge is always darkened.
-/// * The lighter edge keeps the base colour unchanged, *except* for colours dark
-///   enough that the darkened edge wouldn't have enough contrast against the base
-///   colour, which are lightened instead so the bevel stays visible.
+/// The colour of a single edge of an `inset`/`outset` border: an `outset` border is raised, its
+/// top and left edges in the light shade and its bottom and right ones in the dark shade
+/// (`inset` is the reverse), as Chrome's `CalculateBorderStyleColor`
 fn beveled_edge_color(color: Color, edge: Edge, inset: bool) -> Color {
     let top_or_left = matches!(edge, Edge::Top | Edge::Left);
-    let should_darken = top_or_left == inset;
-
-    let dark_color = darken(color);
-    if should_darken {
-        return dark_color;
-    }
-
-    // Lighter edge. Chrome uses the base colour as-is unless the colour is dark
-    // enough that the darkened edge lacks contrast against it. The red/green
-    // shortcut mirrors Chrome: for those colours the contrast is always
-    // sufficient, so the base colour is used without a contrast check.
-    let [r, g, _, _] = color.components;
-    if r >= 150.0 / 255.0 || g >= 92.0 / 255.0 {
-        return color;
-    }
-
-    // Lighten only when the darkened edge would be too low-contrast to read.
-    const MIN_CONTRAST_RATIO: f32 = 1.75;
-    if contrast_ratio(color, dark_color) < MIN_CONTRAST_RATIO {
-        lighten(color)
-    } else {
-        color
+    let (dark, light) = bevel_shades(color);
+    match top_or_left == inset {
+        true => dark,
+        false => light,
     }
 }
 
@@ -83,6 +49,21 @@ fn grooved_edge_colors(color: Color, edge: Edge, ridge: bool) -> (Color, Color) 
     let outer = beveled_edge_color(color, edge, !ridge);
     let inner = beveled_edge_color(color, edge, ridge);
     (outer, inner)
+}
+
+/// acrender: the share of a `groove`/`ridge` edge `width` device pixels wide taken by its outer
+/// half: Chrome splits the edge on a whole device pixel, the middle rounded towards the bottom
+/// right (`(y1 + y2 + 1) / 2`), so a top or left edge's outer half is the larger
+fn groove_split(width: f64, edge: Edge) -> f64 {
+    let pixels = width.round();
+    if pixels <= 0.0 {
+        return 0.5;
+    }
+    let outer = match edge {
+        Edge::Top | Edge::Left => (pixels / 2.0).ceil(),
+        Edge::Bottom | Edge::Right => (pixels / 2.0).floor(),
+    };
+    outer / pixels
 }
 
 /// The `(dash, gap)` lengths of a dashed border, as multiples of the border
@@ -283,6 +264,31 @@ impl BorderPiece {
     }
 }
 
+impl BorderPiece {
+    /// The outer and inner halves of the piece `width` (CSS px) thick drawn as a `groove` or
+    /// `ridge`, in device px: the outer one on its top or left, split on a whole device pixel as
+    /// Chrome draws a top or left box side (`groove_split`)
+    fn halves(&self, width: f64, scale: f64) -> (BezPath, BezPath) {
+        let (start, end, at, thickness) = (
+            self.start * scale,
+            self.end * scale,
+            self.at * scale,
+            width * scale,
+        );
+        let near = at - thickness / 2.0;
+        let split = near + thickness * groove_split(thickness, Edge::Top);
+        let rect = |c0: f64, c1: f64| match self.horizontal {
+            true => Rect::new(start, c0, end, c1),
+            false => Rect::new(c0, start, c1, end),
+        };
+        let mut outer = BezPath::new();
+        outer.extend(rect(near, split).path_elements(0.1));
+        let mut inner = BezPath::new();
+        inner.extend(rect(split, near + thickness).path_elements(0.1));
+        (outer, inner)
+    }
+}
+
 impl ElementCx<'_, '_> {
     /// Draw all borders for a node
     pub(crate) fn draw_border(&self, scene: &mut impl PaintScene) {
@@ -458,13 +464,14 @@ impl ElementCx<'_, '_> {
                 BorderStyle::Groove | BorderStyle::Ridge => {
                     let ridge = edge_style == BorderStyle::Ridge;
                     let (outer, inner) = grooved_edge_colors(color, edge, ridge);
+                    let split = groove_split(self.edge_width(edge), edge);
                     borders.push((
                         outer,
-                        self.frame.border_slice(0.0, 0.5).border_edge_shape(edge),
+                        self.frame.border_slice(0.0, split).border_edge_shape(edge),
                     ));
                     borders.push((
                         inner,
-                        self.frame.border_slice(0.5, 1.0).border_edge_shape(edge),
+                        self.frame.border_slice(split, 1.0).border_edge_shape(edge),
                     ));
                 }
 
@@ -698,8 +705,9 @@ impl ElementCx<'_, '_> {
         };
 
         let scale = self.scale;
-        let mut segments: Vec<((f32, u8), Color, BezPath)> = Vec::new();
-        let mut add = |edge: CollapsedEdge, piece: BorderPiece| {
+        // acrender: (strength, paint order among equally strong edges, colour, shape)
+        let mut segments: Vec<((f32, u8), usize, Color, BezPath)> = Vec::new();
+        let mut add = |edge: CollapsedEdge, piece: BorderPiece, order: usize| {
             let Some((node, side)) = edge.source.filter(|_| edge.is_visible()) else {
                 return;
             };
@@ -717,16 +725,48 @@ impl ElementCx<'_, '_> {
                 _ => g.border_left_color(),
             };
             let color = values::color(style, color);
-            if color != Color::TRANSPARENT {
-                let path = piece.path(edge.style, f64::from(edge.width), scale);
-                segments.push((edge.strength(), color, path));
+            if color == Color::TRANSPARENT {
+                return;
             }
+            let width = f64::from(edge.width);
+            // acrender: in the collapsing model `inset` is drawn as `ridge` and `outset` as
+            // `groove` (CSS 2.1 17.6.2.1), each piece shaded as the top or left side of a box
+            let ridge = match edge.style {
+                BorderStyle::Ridge | BorderStyle::Inset => true,
+                BorderStyle::Groove | BorderStyle::Outset => false,
+                _ => {
+                    let path = piece.path(edge.style, width, scale);
+                    segments.push((edge.strength(), order, color, path));
+                    return;
+                }
+            };
+            let side = match piece.horizontal {
+                true => Edge::Top,
+                false => Edge::Left,
+            };
+            let (outer_color, inner_color) = grooved_edge_colors(color, side, ridge);
+            let (outer, inner) = piece.halves(width, scale);
+            segments.push((edge.strength(), order, outer_color, outer));
+            segments.push((edge.strength(), order, inner_color, inner));
         };
+        // acrender: Chrome paints the edges of a collapsed table row by row, each cell's left edge
+        // and then its top one, the table's right edge last in the row and its bottom edges after
+        // the last row; where equally strong `inset`, `outset`, `groove` or `ridge` edges both
+        // cover a corner (`owns_corners`), the later one shows there
+        let bevelled = |edge: &CollapsedEdge| {
+            matches!(
+                edge.style,
+                BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Groove | BorderStyle::Ridge
+            )
+        };
+        let per_row = 2 * (column_count + 1);
+        let vertical_order = |row: usize, line: usize| 1 + row * per_row + 2 * line;
+        let horizontal_order = |line: usize, column: usize| 2 + line * per_row + 2 * column;
         let styled = |edge: &CollapsedEdge| {
             matches!(
                 edge.style,
                 BorderStyle::Dashed | BorderStyle::Dotted | BorderStyle::Double
-            )
+            ) || bevelled(edge)
         };
 
         let across_rows = |row_line: usize, column_line: usize| -> f64 {
@@ -757,7 +797,7 @@ impl ElementCx<'_, '_> {
                     end: y0.max(y1),
                     at: x,
                 };
-                add(run.edge, piece);
+                add(run.edge, piece, 0);
                 continue;
             }
             for row in run.start as usize..run.end as usize {
@@ -776,7 +816,11 @@ impl ElementCx<'_, '_> {
                     end: if own1 { y1 + reach1 } else { y1 - reach1 },
                     at: x,
                 };
-                add(run.edge, piece);
+                let order = match bevelled(&run.edge) {
+                    true => vertical_order(row, line),
+                    false => 0,
+                };
+                add(run.edge, piece, order);
             }
         }
         let corner = |row_line: usize, column_line: usize| -> f64 {
@@ -807,7 +851,7 @@ impl ElementCx<'_, '_> {
                     end: x1 + reach1,
                     at: y,
                 };
-                add(run.edge, piece);
+                add(run.edge, piece, 0);
                 continue;
             }
             for column in run.start as usize..run.end as usize {
@@ -838,15 +882,23 @@ impl ElementCx<'_, '_> {
                     end: start.max(end),
                     at: y,
                 };
-                add(run.edge, piece);
+                let order = match bevelled(&run.edge) {
+                    true => horizontal_order(line, column),
+                    false => 0,
+                };
+                add(run.edge, piece, order);
             }
         }
-        segments.sort_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.cmp(&b.0.1)));
+        segments.sort_by(|a, b| {
+            (a.0.0.total_cmp(&b.0.0))
+                .then(a.0.1.cmp(&b.0.1))
+                .then(a.1.cmp(&b.1))
+        });
         let mut fill = |color: Color, path: BezPath| {
             scene.fill(Fill::NonZero, self.transform, color, None, &path);
         };
         let mut current: Option<(Color, BezPath)> = None;
-        for (_, color, piece) in segments {
+        for (_, _, color, piece) in segments {
             match &mut current {
                 Some((c, path)) if *c == color => path.extend(piece),
                 _ => {
