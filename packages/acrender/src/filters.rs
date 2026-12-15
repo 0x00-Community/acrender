@@ -53,8 +53,8 @@ pub(crate) fn convert_single_filter(
         ComputedFilterFunction::DropShadow(shadow) => DropShadow {
             dx: values::zoomed(style, shadow.x),
             dy: values::zoomed(style, shadow.y),
-            // acrender: drop-shadow() is feDropShadow with stdDeviation = radius / 2 (Filter Effects 1), as for box-shadow
-            std_deviation: values::zoomed(style, shadow.blur) / 2.0,
+            // acrender: drop-shadow()'s third length is the standard deviation, not box-shadow's blur radius (Filter Effects 1)
+            std_deviation: values::zoomed(style, shadow.blur),
             // TODO: pass in correct currentColor
             color: values::color_against(
                 &shadow.color,
