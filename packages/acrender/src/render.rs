@@ -485,6 +485,13 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
     }
 }
 
+/// acrender: how many dots or dashes a dotted or dashed line makes where it shows (or a curved
+/// one, all round) before Chrome gives up on them: Skia stops dashing past a million
+/// (`kMaxDashCount`). Chrome 159 then draws a straight dotted line solid and a straight dashed
+/// one not at all, and a curved one (a rounded border) solid, in GPU and CPU raster alike; a
+/// line under a transform that squeezes it (`scale(1e-5, 1)`) shows that many where it shows
+pub(crate) const MOST_DASHES: f64 = 1e6;
+
 /// acrender: where the scene being painted shows: the viewport, and the transform from the scene
 /// to the screen (with the placement of the fragment being recorded). Patterns along a line (the
 /// dots and dashes of a border, a text decoration's dots, dashes and waves) are made only where

@@ -11,6 +11,7 @@ use peniko::Fill;
 
 use super::{WinAscentCache, win_ascent};
 use crate::color::Color;
+use crate::render::MOST_DASHES;
 use crate::values;
 
 /// Mirrors Blink's `SelectBestDashGap`: choose the gap length (as close as possible to
@@ -272,6 +273,12 @@ fn draw_decoration_line(
             let step = 2.0 * size;
             let first = ((lo - x - 2.0 * radius) / step).ceil().max(0.0);
             let mut cx = x + radius + first * step;
+            // acrender: too many dots show, and Chrome draws a dotted line solid
+            if ((x + w - radius).min(hi + radius) - cx) / step > MOST_DASHES {
+                let line = kurbo::Line::new((x, y), (x + w, y));
+                scene.stroke(&butt_stroke, transform, brush, None, &line);
+                return;
+            }
             while cx <= x + w - radius && cx <= hi + radius {
                 let dot = Circle::new((cx, y), radius);
                 scene.fill(Fill::NonZero, transform, brush, None, &dot);
@@ -293,6 +300,10 @@ fn draw_decoration_line(
             };
             let first = ((lo - x - dash) / (dash + gap)).floor().max(0.0);
             let mut dx = x + first * (dash + gap);
+            // acrender: too many dashes show, and Chrome draws a dashed line not at all
+            if ((x + w).min(hi) - dx) / (dash + gap) > MOST_DASHES {
+                return;
+            }
             while dx < x + w && dx <= hi {
                 let end = (dx + dash).min(x + w);
                 let rect = Rect::new(dx, y - size / 2.0, end, y + size / 2.0);
@@ -307,6 +318,18 @@ fn draw_decoration_line(
             // acrender: from the first whole wave that reaches `lo`, so it keeps its phase
             let first = ((lo - x) / (2.0 * half_wave)).floor().max(0.0) * 2.0;
             let mut px = x + first * half_wave;
+            // acrender: too many waves show to make: the band they fill, as squeezed waves do
+            // (Chrome tiles one wave instead, so never gives up on them)
+            if ((x + w).min(hi + half_wave) - px) / half_wave > MOST_DASHES {
+                let band = Rect::new(
+                    px.max(x),
+                    y - amplitude - size / 2.0,
+                    x + w,
+                    y + amplitude + size / 2.0,
+                );
+                scene.fill(Fill::NonZero, transform, brush, None, &band);
+                return;
+            }
             let mut path = BezPath::new();
             path.move_to((px, y));
             let mut up = true;

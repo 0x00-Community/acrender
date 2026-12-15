@@ -9,7 +9,7 @@ use super::box_border::{BorderEdge, BoxBorder};
 use crate::{
     color::{blink_dark, blink_light},
     kurbo_css::Edge,
-    render::ElementCx,
+    render::{ElementCx, MOST_DASHES},
     values,
 };
 use acdom::acss::properties::PhysicalSide;
@@ -114,34 +114,40 @@ fn chrome_dash_gap(length: f64, dash: f64, gap: f64) -> Option<f64> {
 /// acrender: where the centres of the dots of a dotted straight edge `length` long fall along
 /// it (dots as wide as the edge is thick): one in each corner and the rest spread evenly
 /// between them, about two dots apart, or a single dot in the middle of a short edge. Only
-/// those from `lo` to `hi` along it, so that what shows of a very long edge is all that costs
-fn dot_offsets(length: f64, thickness: f64, (lo, hi): (f64, f64)) -> Vec<f64> {
+/// those from `lo` to `hi` along it, so that what shows of a very long edge is all that costs;
+/// none when more than [`MOST_DASHES`] show, the edge being drawn solid as in Chrome
+fn dot_offsets(length: f64, thickness: f64, (lo, hi): (f64, f64)) -> Option<Vec<f64>> {
     let radius = thickness / 2.0;
     let span = length - thickness;
     if span <= 0.0 {
         let middle = length / 2.0;
-        return if (lo..=hi).contains(&middle) {
-            vec![middle]
-        } else {
-            Vec::new()
-        };
+        return Some(match (lo..=hi).contains(&middle) {
+            true => vec![middle],
+            false => Vec::new(),
+        });
     }
     let gaps = (span / (2.0 * thickness)).round().max(1.0);
     let spacing = span / gaps;
     let first = ((lo - radius) / spacing).ceil().max(0.0);
     let last = ((hi - radius) / spacing).floor().min(gaps);
     if first.is_nan() || last.is_nan() || first > last {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    (first as usize..=last as usize)
-        .map(|i| radius + i as f64 * spacing)
-        .collect()
+    if last - first >= MOST_DASHES {
+        return None;
+    }
+    Some(
+        (first as usize..=last as usize)
+            .map(|i| radius + i as f64 * spacing)
+            .collect(),
+    )
 }
 
 /// Return `count` points spaced `spacing` apart (by arc length) along `path`,
 /// starting at its beginning. Used to place dots along a rounded border.
 /// acrender: only those in `visible`, so that what shows of a very long border is all that
-/// costs (the stretches of the path outside it are skipped whole)
+/// costs (the stretches of the path outside it are skipped whole). Callers draw the path solid
+/// instead when `count` is over [`MOST_DASHES`], as Chrome does
 fn sample_points_along_path(
     path: &BezPath,
     spacing: f64,
@@ -290,21 +296,28 @@ impl BorderPiece {
                 };
                 let first = ((lo - start - dash) / (dash + gap)).floor().max(0.0);
                 let mut along = start + first * (dash + gap);
+                // acrender: too many dashes show to make, and Chrome draws none
+                if (hi.min(end) - along) / (dash + gap) > MOST_DASHES {
+                    return path;
+                }
                 while along < end - 0.01 && along <= hi {
                     let to = (along + dash).min(end);
                     path.extend(rect(along, to, near, far).path_elements(0.1));
                     along = to + gap;
                 }
             }
-            BorderStyle::Dotted => {
-                for offset in dot_offsets(length, thickness, (lo - start, hi - start)) {
-                    let center = match self.horizontal {
-                        true => Point::new(start + offset, at),
-                        false => Point::new(at, start + offset),
-                    };
-                    path.extend(Circle::new(center, thickness / 2.0).path_elements(0.1));
+            BorderStyle::Dotted => match dot_offsets(length, thickness, (lo - start, hi - start)) {
+                Some(offsets) => {
+                    for offset in offsets {
+                        let center = match self.horizontal {
+                            true => Point::new(start + offset, at),
+                            false => Point::new(at, start + offset),
+                        };
+                        path.extend(Circle::new(center, thickness / 2.0).path_elements(0.1));
+                    }
                 }
-            }
+                None => path.extend(rect(start, end, near, far).path_elements(0.1)),
+            },
             BorderStyle::Double if (width / 3.0).round() > 0.0 => {
                 let band = (width - (width / 3.0).round()) / 2.0 * scale;
                 path.extend(rect(start, end, near, near + band).path_elements(0.1));
@@ -669,6 +682,16 @@ impl ElementCx<'_, '_> {
                 return;
             }
             let (dash, gap) = fitted_dashes(length, thickness, self.scale);
+            // acrender: too many dashes show where the edge does, and Chrome draws none (a
+            // squeezing transform; libacde would draw the edge solid, as a canvas line)
+            let visible = self.visible_part(bb, thickness);
+            let (lo, hi) = match edge {
+                Edge::Top | Edge::Bottom => (start.x.max(visible.x0), end.x.min(visible.x1)),
+                Edge::Left | Edge::Right => (start.y.max(visible.y0), end.y.min(visible.y1)),
+            };
+            if (hi - lo) / (dash + gap) > MOST_DASHES {
+                return;
+            }
 
             let mut line = BezPath::new();
             line.move_to(start);
@@ -729,8 +752,16 @@ impl ElementCx<'_, '_> {
             }
             let count = (perimeter / (2.0 * thickness)).round().max(1.0);
             let spacing = perimeter / count;
-            for center in sample_points_along_path(&centerline, spacing, count as usize, visible) {
-                path.extend(Circle::new(center, radius).path_elements(0.1));
+            if count > MOST_DASHES {
+                // acrender: too many dots all round, and Chrome draws the ring solid
+                let solid = Stroke::new(thickness);
+                path = kurbo::stroke(centerline.iter(), &solid, &Default::default(), 0.1);
+            } else {
+                for center in
+                    sample_points_along_path(&centerline, spacing, count as usize, visible)
+                {
+                    path.extend(Circle::new(center, radius).path_elements(0.1));
+                }
             }
         } else {
             // Square corners: a dot is anchored in each corner (both ends of the
@@ -763,8 +794,22 @@ impl ElementCx<'_, '_> {
                 Edge::Left | Edge::Right => (visible.x0..=visible.x1).contains(&across.x),
             };
             if shows {
-                for along in dot_offsets(length, thickness, (lo, hi)) {
-                    path.extend(Circle::new(dot_center(along), radius).path_elements(0.1));
+                match dot_offsets(length, thickness, (lo, hi)) {
+                    Some(offsets) => {
+                        for along in offsets {
+                            path.extend(Circle::new(dot_center(along), radius).path_elements(0.1));
+                        }
+                    }
+                    // acrender: too many dots show, and Chrome draws the edge solid
+                    None => {
+                        let side = match edge {
+                            Edge::Top => Rect::new(bb.x0, bb.y0, bb.x1, bb.y0 + thickness),
+                            Edge::Bottom => Rect::new(bb.x0, bb.y1 - thickness, bb.x1, bb.y1),
+                            Edge::Left => Rect::new(bb.x0, bb.y0, bb.x0 + thickness, bb.y1),
+                            Edge::Right => Rect::new(bb.x1 - thickness, bb.y0, bb.x1, bb.y1),
+                        };
+                        path.extend(side.path_elements(0.1));
+                    }
                 }
             }
         }
