@@ -874,6 +874,15 @@ fn collect_table_cells(
                     row.is_constrained = true;
                 }
             }
+            // acrender: a cell fills the rows it spans and its `height` is only a minimum (CSS 2
+            // 17.5.3), as a definite height would keep the grid from stretching it; `min-height`
+            // and `max-height` do not apply to cells, as in Chrome
+            style.max_size.height = style_helpers::auto();
+            style.min_size.height = style_helpers::auto();
+            if style.size.height.tag() == taffy::CompactLength::LENGTH_TAG {
+                style.min_size.height = style_helpers::length(style.size.height.value());
+                style.size.height = style_helpers::auto();
+            }
 
             style.size.width = style_helpers::auto();
             cells.push(TableCell {

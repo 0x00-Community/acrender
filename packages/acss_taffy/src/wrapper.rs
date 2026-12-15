@@ -34,6 +34,9 @@ bitflags! {
         /// The node is a table cell in the collapsed borders model: its border is not its own
         /// `border-*` but half of the borders around it (`collapsed_border`; none without it)
         const COLLAPSED_BORDERS = 1 << 6;
+        /// The node is a table cell: its `height` is a minimum, and `min-height` and `max-height`
+        /// do not apply to it
+        const IS_TABLE_CELL = 1 << 7;
     }
 }
 
@@ -193,6 +196,16 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
         } else {
             display
         }
+    }
+
+    /// A table cell's `height` when it is a length: a cell fills the rows it spans, so its height
+    /// is only a minimum (CSS 2 17.5.3)
+    fn cell_min_height(&self) -> Option<f32> {
+        if !self.flags.contains(StyleFlags::IS_TABLE_CELL) {
+            return None;
+        }
+        let height = convert::dimension(self.style.groups.height(), self.used());
+        (height.tag() == taffy::CompactLength::LENGTH_TAG).then(|| height.value())
     }
 
     #[inline(always)]
@@ -377,7 +390,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
     #[inline]
     fn size(&self) -> taffy::Size<taffy::Dimension> {
         let g = &self.style.groups;
-        let mut height = convert::dimension(g.height(), self.used());
+        let mut height = match self.cell_min_height() {
+            Some(_) => taffy::Dimension::auto(),
+            None => convert::dimension(g.height(), self.used()),
+        };
         if let Some(band) = self.content_box_band() {
             height = band.shrink_dimension(height);
         }
@@ -390,7 +406,14 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
     #[inline]
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let g = &self.style.groups;
-        let mut height = convert::min_size(g.min_height(), self.used());
+        let mut height = match (
+            self.flags.contains(StyleFlags::IS_TABLE_CELL),
+            self.cell_min_height(),
+        ) {
+            (_, Some(height)) => taffy::LengthPercentageAuto::length(height),
+            (true, None) => taffy::LengthPercentageAuto::auto(),
+            (false, None) => convert::min_size(g.min_height(), self.used()),
+        };
         if let Some(band) = self.content_box_band() {
             height = band.shrink_limit(height);
         }
@@ -403,7 +426,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
     #[inline]
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let g = &self.style.groups;
-        let mut height = convert::max_size(g.max_height(), self.used());
+        let mut height = match self.flags.contains(StyleFlags::IS_TABLE_CELL) {
+            true => taffy::LengthPercentageAuto::auto(),
+            false => convert::max_size(g.max_height(), self.used()),
+        };
         if let Some(band) = self.content_box_band() {
             height = band.shrink_limit(height);
         }

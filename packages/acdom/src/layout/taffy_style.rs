@@ -76,14 +76,22 @@ impl Node {
     /// inherited from its table): its table paints the borders, and its border box reaches the
     /// middle of those around it
     pub fn is_collapsed_table_cell(&self) -> bool {
+        self.is_table_cell()
+            && self.style().is_some_and(|style| {
+                *style.groups.border_collapse()
+                    == acss::properties::keywords::BorderCollapse::Collapse
+            })
+    }
+
+    /// acrender: whether the node is a table cell (`display: table-cell`)
+    pub fn is_table_cell(&self) -> bool {
         self.style().is_some_and(|style| {
-            *style.groups.border_collapse() == acss::properties::keywords::BorderCollapse::Collapse
-                && matches!(
-                    *style.groups.display(),
-                    acss::values::display::Display::Internal(
-                        acss::values::display::Internal::TableCell
-                    )
+            matches!(
+                *style.groups.display(),
+                acss::values::display::Display::Internal(
+                    acss::values::display::Internal::TableCell
                 )
+            )
         })
     }
 
@@ -125,6 +133,9 @@ impl Node {
             // row was a border width taller than in Chrome
             if self.is_collapsed_table_cell() {
                 flags |= acss_taffy::StyleFlags::COLLAPSED_BORDERS;
+            }
+            if self.is_table_cell() {
+                flags |= acss_taffy::StyleFlags::IS_TABLE_CELL;
             }
         }
         flags

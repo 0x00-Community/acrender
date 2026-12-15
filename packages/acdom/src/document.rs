@@ -3984,6 +3984,40 @@ mod geometry_tests {
         );
     }
 
+    /// acrender: a cell fills the rows it spans, its `height` is only a minimum, and `min-height`
+    /// does not apply to it (offsets measured in Chrome)
+    #[test]
+    fn a_cell_fills_its_rows_whatever_its_height() {
+        let html = "<style>body { margin: 10px } td { padding: 1px; font-size: 1px; width: 30px } \
+             #a { height: 16px } #b, #c { height: 30px } #d { min-height: 50px } #e { height: 10px } \
+             #f { max-height: 5px; height: 20px } #g { height: 20px; box-sizing: border-box; padding: 3px }</style>\
+             <table><tr><td id=a rowspan=2></td><td id=b></td></tr><tr><td id=c></td></tr></table>\
+             <table><tr><td id=d></td><td id=e></td></tr></table>\
+             <table><tr><td id=f></td></tr></table><table><tr><td id=g></td></tr></table>\
+             <table><tr><td id=h style=\"height: 20px\"><div style=\"height: 30px\"></div></td></tr></table>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let height = |name: &str| doc.offset_rect(by_id(&doc, name)).unwrap().height;
+        assert_eq!(height("a"), 66.0, "a cell spanning two rows");
+        assert_eq!(
+            (height("b"), height("c")),
+            (32.0, 32.0),
+            "the rows it spans"
+        );
+        assert_eq!(
+            (height("d"), height("e")),
+            (12.0, 12.0),
+            "min-height on a cell"
+        );
+        assert_eq!(height("f"), 22.0, "max-height on a cell");
+        assert_eq!(height("g"), 20.0, "a border-box height");
+        assert_eq!(height("h"), 32.0, "content taller than the height");
+    }
+
     /// acrender: a scroller's own scroll offset moves its contents, not its border box; with the
     /// `writing-mode` feature as well, also inside a vertical writing mode
     #[test]
