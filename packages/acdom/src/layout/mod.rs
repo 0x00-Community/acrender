@@ -1086,6 +1086,10 @@ mod form_control_tests {
     use crate::{BaseDocument, DocumentConfig, NodeId, test_html};
 
     fn load(html: &str) -> BaseDocument {
+        load_at(html, 1.0)
+    }
+
+    fn load_at(html: &str, scale: f32) -> BaseDocument {
         let mut font_ctx = parley::FontContext {
             source_cache: SourceCache::new_shared(),
             collection: Collection::new(CollectionOptions {
@@ -1107,7 +1111,7 @@ mod form_control_tests {
                 .set_generic_families(generic, registered.iter().map(|(id, _)| *id));
         }
         let config = DocumentConfig {
-            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            viewport: Some(Viewport::new(800, 600, scale, ColorScheme::Light)),
             font_ctx: Some(font_ctx),
             ..DocumentConfig::default()
         };
@@ -1232,5 +1236,33 @@ mod form_control_tests {
             "a number field is laid out as a text field"
         );
         assert_eq!(number.attr(local_name!("type")), Some("number"));
+    }
+
+    /// acrender: a shrink-to-fit box is as wide as its text rounded up to Blink's `LayoutUnit`
+    /// (1/64px), not to a whole device pixel: a 65.41px button is not 65.5px wide at 2x
+    #[test]
+    fn a_shrink_to_fit_width_rounds_up_to_a_layout_unit_not_a_device_pixel() {
+        let html = "<style>body { margin: 0; font: 15.1px monospace } span { display: inline-block }</style>\
+             <span id=s>000</span><input id=i style='font: 15.1px monospace'>";
+        for scale in [1.0, 2.0] {
+            let doc = load_at(html, scale);
+            let zero = doc.nodes[by_id(&doc, "i")]
+                .element_data()
+                .unwrap()
+                .text_input_data()
+                .unwrap()
+                .char_width;
+            let text = 3.0 * zero;
+            let expected = (text * 64.0).ceil() / 64.0;
+            assert!(
+                expected.fract() * scale % 1.0 != 0.0,
+                "{text} must not sit on a device pixel"
+            );
+            let width = doc.nodes[by_id(&doc, "s")].unrounded_layout().size.width;
+            assert!(
+                (width - expected).abs() < 1e-3,
+                "at {scale}x: {width} vs {expected} (text {text})"
+            );
+        }
     }
 }

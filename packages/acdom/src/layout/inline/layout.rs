@@ -374,8 +374,8 @@ impl LayoutPassState<'_> {
                     AvailableSpace::Definite(limit) => (limit * scale)
                         .min(max_content_width + float_width)
                         .max(min_content_width),
-                }
-                .ceil();
+                };
+                let computed_width = ceil_to_layout_unit(computed_width, scale);
 
                 let style_width = node_size.width.map(|w| w * scale);
                 let min_width = node_min_size.width.map(|w| w * scale);
@@ -420,7 +420,7 @@ impl LayoutPassState<'_> {
                 .inline_layout_data = Some(inline_layout);
 
             let measured_size = inputs.known_dimensions.unwrap_or(taffy::Size {
-                width: width.ceil() / scale,
+                width: ceil_to_layout_unit(width, scale) / scale,
                 // Height is ignored if RequestedAxis if Horizontal
                 height: 0.0,
             });
@@ -972,4 +972,11 @@ impl LayoutPassState<'_> {
 #[inline(always)]
 fn f32_max(a: f32, b: f32) -> f32 {
     a.max(b)
+}
+
+/// acrender: `width` (in device pixels at `scale`) rounded up to Blink's `LayoutUnit`, 1/64 of a CSS pixel, as
+/// Chrome sizes a shrink-to-fit box: up to a whole device pixel it was half a pixel too wide at 2x (libacde#80).
+/// The thousandth of a unit absorbs the f32 noise of summed advances.
+fn ceil_to_layout_unit(width: f32, scale: f32) -> f32 {
+    ((width / scale * 64.0 - 0.001).ceil() / 64.0) * scale
 }
