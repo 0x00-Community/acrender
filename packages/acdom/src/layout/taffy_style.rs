@@ -48,26 +48,20 @@ impl crate::BaseDocument {
     }
 
     /// acrender: the border of a table with collapsed borders, or of one of its cells: half of
-    /// the collapsed borders around it (`TableContext::collapsed_gutter`)
+    /// the collapsed borders around it (`TableContext::collapsed`)
     fn collapsed_border(
         &self,
         node: &Node,
         flags: acss_taffy::StyleFlags,
     ) -> Option<taffy::Rect<f32>> {
-        let table = match flags.contains(acss_taffy::StyleFlags::COLLAPSED_BORDERS) {
-            true => std::iter::successors(node.parent, |&id| self.nodes[id].parent)
-                .map(|id| &self.nodes[id])
-                .find(|node| node.table_context().is_some())?,
-            false => node,
-        };
-        let gutter = table.table_context()?.collapsed_gutter?;
-        let (x, y) = (gutter.width / 2.0, gutter.height / 2.0);
-        Some(taffy::Rect {
-            left: x,
-            right: x,
-            top: y,
-            bottom: y,
-        })
+        if !flags.contains(acss_taffy::StyleFlags::COLLAPSED_BORDERS) {
+            return Some(node.table_context()?.collapsed.as_ref()?.table);
+        }
+        std::iter::successors(node.parent, |&id| self.nodes[id].parent)
+            .find_map(|id| self.nodes[id].table_context())?
+            .collapsed
+            .as_ref()?
+            .cell(node.id)
     }
 }
 

@@ -18,6 +18,7 @@ use taffy::{
     compute_oof_layout, prelude::*,
 };
 
+pub(crate) mod collapsed_borders; // acrender
 pub(crate) mod construct;
 pub(crate) mod damage;
 pub mod display; // acrender

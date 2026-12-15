@@ -85,6 +85,7 @@ pub mod net;
 pub use image_color::{WideRaster, decode_raster, take_wide_rasters}; // acrender
 pub mod util;
 
+pub use crate::layout::collapsed_borders::{CollapsedBorders, CollapsedEdge}; // acrender
 pub use crate::layout::display::{Display as BoxDisplay, DisplayInside, DisplayOutside}; // acrender
 pub use crate::layout::paint_tree::{
     HoistedPaintChild, LayerClip, StackingContext, hoisted_child_position,

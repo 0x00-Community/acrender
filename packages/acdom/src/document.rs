@@ -3984,6 +3984,77 @@ mod geometry_tests {
         );
     }
 
+    /// acrender: the collapsed borders on each edge are resolved from those of the cells, rows,
+    /// columns and the table (hidden wins, then the wider), each cell's border is half of the
+    /// borders around it (the widest where it spans several), and the table's half of the widest
+    /// outer ones; borders and widths measured in Chrome
+    #[test]
+    fn collapsed_borders_are_resolved_on_each_edge() {
+        let html = "<style>body { margin: 0 } table { border-collapse: collapse } \
+             td { padding: 1px; font-size: 1px; width: 30px; height: 10px; border: 1px solid }</style>\
+             <table id=m2 style=\"border: 2px solid\"><tr><td id=a2></td><td></td></tr></table>\
+             <table id=m4><tr><td id=a4></td><td></td></tr>\
+             <tr><td id=c4 style=\"border-left-width: 6px\"></td><td></td></tr></table>\
+             <table id=m6 style=\"border: 1px solid\"><tr style=\"border: 4px solid\"><td id=a6></td>\
+             <td id=b6></td></tr><tr><td></td><td></td></tr></table>\
+             <table id=m7><colgroup><col style=\"border: 4px solid\"><col></colgroup>\
+             <tr><td id=a7></td><td id=b7></td></tr></table>\
+             <table id=m8 style=\"border: 3px hidden\"><tr><td id=a8></td>\
+             <td id=b8 style=\"border: 5px solid\"></td></tr></table>\
+             <table id=m9><tr><td id=a9></td><td id=b9 style=\"border-left: 4px hidden\"></td><td></td></tr></table>\
+             <table id=r dir=rtl><tr><td></td><td></td></tr>\
+             <tr><td id=rc style=\"border-left-width: 6px\"></td><td id=rd></td></tr></table>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let layout = |name: &str| doc.nodes[by_id(&doc, name)].unrounded_layout();
+        let border = |name: &str| {
+            let b = layout(name).border;
+            (b.left, b.right, b.top, b.bottom)
+        };
+        let size = |name: &str| (layout(name).size.width, layout(name).size.height);
+
+        assert_eq!(border("m2"), (1.0, 1.0, 1.0, 1.0), "a wider table border");
+        assert_eq!(border("a2"), (1.0, 0.5, 1.0, 1.0));
+        assert_eq!(size("m2"), (69.0, 16.0));
+
+        assert_eq!(
+            border("m4"),
+            (3.0, 0.5, 0.5, 0.5),
+            "the widest outer border"
+        );
+        assert_eq!((border("a4").0, border("c4").0), (0.5, 3.0));
+
+        assert_eq!(border("a6"), (2.0, 0.5, 2.0, 2.0), "a row's border");
+        assert_eq!(border("b6"), (0.5, 2.0, 2.0, 2.0));
+        assert_eq!(border("m6"), (2.0, 2.0, 2.0, 0.5));
+        assert_eq!(size("m6"), (73.0, 33.0));
+
+        assert_eq!(border("a7"), (2.0, 2.0, 2.0, 2.0), "a column's border");
+        assert_eq!(border("b7"), (2.0, 0.5, 0.5, 0.5));
+        assert_eq!(size("m7"), (73.0, 20.0));
+
+        assert_eq!(border("m8"), (0.0, 0.0, 0.0, 0.0), "a hidden table border");
+        assert_eq!(
+            (border("a8"), border("b8")),
+            ((0.0, 2.5, 0.0, 0.0), (2.5, 0.0, 0.0, 0.0))
+        );
+        assert_eq!(size("m8"), (69.0, 12.0));
+
+        assert_eq!(
+            (border("a9").1, border("b9").0),
+            (0.0, 0.0),
+            "a hidden cell border"
+        );
+        assert_eq!(size("m9"), (99.0, 14.0));
+
+        assert_eq!(border("r"), (0.5, 0.5, 0.5, 0.5), "right to left");
+        assert_eq!((border("rc").0, border("rd").1), (3.0, 3.0));
+    }
+
     /// acrender: a cell fills the rows it spans, its `height` is only a minimum, and `min-height`
     /// does not apply to it (offsets measured in Chrome)
     #[test]

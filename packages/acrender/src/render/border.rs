@@ -1,18 +1,15 @@
 use acde_scene::PaintScene;
+use acdom::CollapsedEdge;
 use acdom::node::SpecialElementData;
 use kurbo::{
-    Affine, BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _, Size, Stroke, Vec2,
+    Affine, BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _, Stroke, Vec2,
 };
 use peniko::{Color, Fill};
 use smallvec::SmallVec;
 
-use crate::{
-    color::contrast_ratio,
-    kurbo_css::Edge,
-    render::{ElementCx, PhysicalTracks},
-    values,
-};
-use acdom::acss::properties::keywords::{BorderCollapse, BorderStyle, OutlineStyle};
+use crate::{color::contrast_ratio, kurbo_css::Edge, render::ElementCx, values};
+use acdom::acss::properties::PhysicalSide;
+use acdom::acss::properties::keywords::{BorderStyle, OutlineStyle};
 use acdom::acss::values::outline::{AutoOr, ComputedOutlineOffset};
 
 /// A darker version of a colour (mirrors WebKit/Blink's `Color::Dark`): the
@@ -145,11 +142,37 @@ fn sample_points_along_path(path: &BezPath, spacing: f64, count: usize) -> Vec<P
     points
 }
 
+/// acrender: the position of grid line `line` (0 to `count`) of a table's tracks, `first` being the
+/// index of its first explicit track: the start of track `line`, or the end of the last track. With
+/// `reversed` the tracks run from right to left, so a track starts at its larger position.
+fn grid_line(
+    tracks: &[taffy::Line<f32>],
+    first: usize,
+    count: usize,
+    reversed: bool,
+    line: usize,
+) -> Option<f64> {
+    let (track, at_end) = match line < count {
+        true => (tracks.get(first + line)?, false),
+        false => (tracks.get(first + count.checked_sub(1)?)?, true),
+    };
+    let (start, end) = match reversed {
+        true => (track.end, track.start),
+        false => (track.start, track.end),
+    };
+    Some(f64::from(if at_end { end } else { start }))
+}
+
 impl ElementCx<'_, '_> {
     /// Draw all borders for a node
     pub(crate) fn draw_border(&self, scene: &mut impl PaintScene) {
-        // acrender: a cell's collapsed borders are its table's to paint (`draw_table_borders`)
-        if self.node.is_collapsed_table_cell() {
+        // acrender: with collapsed borders the table paints the borders resolved on each edge
+        // (`draw_table_borders`), its own and its cells' included
+        let collapsed_table = matches!(
+            &self.element.special_data,
+            SpecialElementData::TableRoot(table) if table.collapsed.is_some()
+        );
+        if collapsed_table || self.node.is_collapsed_table_cell() {
             return;
         }
         // acrender: a fieldset's border is not painted behind its rendered legend
@@ -531,127 +554,128 @@ impl ElementCx<'_, '_> {
         let SpecialElementData::TableRoot(table) = &self.element.special_data else {
             return;
         };
-        // Borders are only handled at the table level when BorderCollapse::Collapse
-        let outer = &self.style.groups;
-        if *outer.border_collapse() != BorderCollapse::Collapse {
-            return;
-        }
-
-        let Some(grid_info) = &mut *table.computed_grid_info.borrow_mut() else {
+        let Some(collapsed) = &table.collapsed else {
             return;
         };
-        // acrender: the collapsed borders are the first cell's (the one blitz-dom's table layout
-        // took them from: `TableContext::border_style`, which is Stylo's)
-        let Some(cell_style) = table
-            .cells
-            .first()
-            .and_then(|cell| self.context.dom.get_node(cell.node_id))
-            .and_then(|cell| cell.style())
-        else {
+        let Some(grid_info) = &*table.computed_grid_info.borrow() else {
             return;
         };
-        let cell = &cell_style.groups;
 
-        let cols = PhysicalTracks::from_tracks(&grid_info.columns);
-        let rows = PhysicalTracks::from_tracks(&grid_info.rows);
-
-        // TODO: support different colors for different borders
-        // (currentcolor is the table's colour, as before)
-        let border_color = values::color(&self.style, cell.border_top_color());
-
-        // No need to draw transparent borders (as they won't be visible anyway)
-        if border_color == Color::TRANSPARENT {
+        // acrender: the collapsed borders (`TableContext::collapsed`), each centred on its grid
+        // line: a cell and the table hold half of those around them. A border across a row spans
+        // the row's track; one along a column spans the column's track and reaches over the
+        // corners to the middle of the widest borders across it there. Borders are drawn solid,
+        // one fill per colour.
+        let (row_count, column_count) = collapsed.size();
+        if row_count == 0 || column_count == 0 {
             return;
         }
-
-        // Border widths are not adjusted for border-style in computed styles,
-        // so a border with `none`/`hidden` style must be treated as zero-width.
-        if matches!(
-            cell.border_top_style(),
-            BorderStyle::None | BorderStyle::Hidden
-        ) {
-            return;
-        }
-
-        // acrender: each cell holds half of the borders around it and the table half of the outer
-        // ones, so a border is centred on the edge where two cells (or a cell and the table's
-        // border) meet. Each cell's edges are drawn over the spans it covers, so a spanning cell has
-        // no border through it; the edges are filled as one path, so the shared ones and the
-        // corners are painted once. Track positions are relative to the table's border box.
-        let Some(gutter) = table.collapsed_gutter else {
-            return;
+        let columns = &grid_info.columns;
+        let column_line = |line: usize| {
+            grid_line(
+                &columns.positions,
+                columns.negative_implicit_tracks as usize,
+                column_count,
+                collapsed.rtl,
+                line,
+            )
         };
-        let half = Size::new(gutter.width as f64 / 2.0, gutter.height as f64 / 2.0);
-        if half.width <= 0.0 && half.height <= 0.0 {
-            return;
-        }
-        let extent = |tracks: &[taffy::Line<f32>], first: usize, count: u16| {
-            let end = (first + usize::from(count.max(1))).min(tracks.len());
-            tracks
-                .get(first..end)
-                .filter(|spanned| !spanned.is_empty())
-                .map(|spanned| {
-                    spanned
-                        .iter()
-                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), track| {
-                            let (a, b) = (track.start as f64, track.end as f64);
-                            (lo.min(a.min(b)), hi.max(a.max(b)))
-                        })
-                })
+        let rows = &grid_info.rows;
+        let row_line = |line: usize| {
+            grid_line(
+                &rows.positions,
+                rows.negative_implicit_tracks as usize,
+                row_count,
+                false,
+                line,
+            )
         };
-        let (left, right) = (cols.origin() as f64, (cols.origin() + cols.span()) as f64);
-        let (top, bottom) = (rows.origin() as f64, (rows.origin() + rows.span()) as f64);
-        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
-        let hidden = |side: &BorderStyle| *side == BorderStyle::Hidden;
-        let first_column = grid_info.columns.negative_implicit_tracks as usize;
-        let first_row = grid_info.rows.negative_implicit_tracks as usize;
 
-        let mut path = BezPath::new();
-        let mut edge = |x0: f64, y0: f64, x1: f64, y1: f64| {
-            if x1 > x0 && y1 > y0 {
-                path.extend(Rect::new(x0, y0, x1, y1).path_elements(0.1));
+        let mut segments: Vec<((f32, u8), Color, Rect)> = Vec::new();
+        let mut add = |edge: CollapsedEdge, rect: Rect| {
+            let Some((node, side)) = edge.source.filter(|_| edge.is_visible()) else {
+                return;
+            };
+            if rect.is_zero_area() {
+                return;
+            }
+            let Some(style) = self.context.dom.get_node(node).and_then(|n| n.style()) else {
+                return;
+            };
+            let g = &style.groups;
+            let color = match side {
+                PhysicalSide::Top => g.border_top_color(),
+                PhysicalSide::Right => g.border_right_color(),
+                PhysicalSide::Bottom => g.border_bottom_color(),
+                _ => g.border_left_color(),
+            };
+            let color = values::color(style, color);
+            if color != Color::TRANSPARENT {
+                segments.push((edge.strength(), color, rect));
             }
         };
-        for cell in &table.cells {
-            let columns = extent(
-                &grid_info.columns.positions,
-                first_column + usize::from(cell.column),
-                cell.column_span,
-            );
-            let rows = extent(
-                &grid_info.rows.positions,
-                first_row + usize::from(cell.row),
-                cell.row_span,
-            );
-            let (Some((x0, x1)), Some((y0, y1))) = (columns, rows) else {
+
+        for run in collapsed.vertical_runs() {
+            let (Some(x), Some(y0), Some(y1)) = (
+                column_line(run.line as usize),
+                row_line(run.start as usize),
+                row_line(run.end as usize),
+            ) else {
                 continue;
             };
-            let (outer_x0, outer_x1) = (x0 - half.width, x1 + half.width);
-            if !(near(y0, top) && hidden(outer.border_top_style())) {
-                edge(outer_x0, y0 - half.height, outer_x1, y0 + half.height);
-            }
-            if !(near(y1, bottom) && hidden(outer.border_bottom_style())) {
-                edge(outer_x0, y1 - half.height, outer_x1, y1 + half.height);
-            }
-            if !(near(x0, left) && hidden(outer.border_left_style())) {
-                edge(
-                    x0 - half.width,
-                    y0 - half.height,
-                    x0 + half.width,
-                    y1 + half.height,
-                );
-            }
-            if !(near(x1, right) && hidden(outer.border_right_style())) {
-                edge(
-                    x1 - half.width,
-                    y0 - half.height,
-                    x1 + half.width,
-                    y1 + half.height,
-                );
+            let half = f64::from(run.edge.width) / 2.0;
+            add(
+                run.edge,
+                Rect::new(x - half, y0.min(y1), x + half, y0.max(y1)),
+            );
+        }
+        let corner = |row_line: usize, column_line: usize| -> f64 {
+            [
+                row_line.checked_sub(1),
+                Some(row_line).filter(|r| *r < row_count),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|row| f64::from(collapsed.vertical_width(column_line, row)) / 2.0)
+            .fold(0.0, f64::max)
+        };
+        for run in collapsed.horizontal_runs() {
+            let (line, start, end) = (run.line as usize, run.start as usize, run.end as usize);
+            let (Some(y), Some(a), Some(b)) =
+                (row_line(line), column_line(start), column_line(end))
+            else {
+                continue;
+            };
+            let (a, b) = ((a, corner(line, start)), (b, corner(line, end)));
+            let ((x0, reach0), (x1, reach1)) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+            let half = f64::from(run.edge.width) / 2.0;
+            add(
+                run.edge,
+                Rect::new(x0 - reach0, y - half, x1 + reach1, y + half),
+            );
+        }
+        segments.sort_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.cmp(&b.0.1)));
+        let mut fill = |color: Color, path: BezPath| {
+            let shape = Affine::scale(self.scale) * path;
+            scene.fill(Fill::NonZero, self.transform, color, None, &shape);
+        };
+        let mut current: Option<(Color, BezPath)> = None;
+        for (_, color, rect) in segments {
+            match &mut current {
+                Some((c, path)) if *c == color => path.extend(rect.path_elements(0.1)),
+                _ => {
+                    if let Some((c, path)) = current.take() {
+                        fill(c, path);
+                    }
+                    let mut path = BezPath::new();
+                    path.extend(rect.path_elements(0.1));
+                    current = Some((color, path));
+                }
             }
         }
-        let shape = Affine::scale(self.scale) * path;
-        scene.fill(Fill::NonZero, self.transform, border_color, None, &shape);
+        if let Some((color, path)) = current {
+            fill(color, path);
+        }
     }
 
     /// ❌ dotted - Defines a dotted border
