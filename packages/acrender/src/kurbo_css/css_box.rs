@@ -23,6 +23,19 @@ use super::{Corner, CssBoxKind, Direction, Edge, add_insets, get_corner_insets};
 ///    *----------------------------------------------*
 /// ```
 ///
+/// acrender: the largest length Blink's `LayoutUnit` holds (`kIntMaxForLayoutUnit`), in pixels.
+/// Chrome lays out in device pixels (zoom for the device scale), so a box's device lengths
+/// saturate here as they do in Blink
+pub const MAX_LENGTH: f64 = 33_554_431.0;
+
+/// acrender: `v` saturated to the `LayoutUnit` range, as Blink holds a length; NaN as 0
+pub fn saturate(v: f64) -> f64 {
+    if v.is_nan() {
+        return 0.0;
+    }
+    v.clamp(-MAX_LENGTH, MAX_LENGTH)
+}
+
 #[derive(Debug, Clone)]
 pub struct CssBox {
     pub border_box: Rect,
@@ -40,6 +53,18 @@ pub struct CssBox {
     pub corner_shapes: [f64; 4],
 }
 
+/// acrender: `rect` moved inwards by `insets`, empty where they meet, as Blink's `gfx::RectF`
+/// insets a rect (so that a box's padding box never turns inside out)
+fn shrink(rect: Rect, insets: Insets) -> Rect {
+    let inner = rect - insets;
+    Rect::new(
+        inner.x0,
+        inner.y0,
+        inner.x1.max(inner.x0),
+        inner.y1.max(inner.y0),
+    )
+}
+
 impl CssBox {
     pub fn new(
         border_box: Rect,
@@ -48,19 +73,49 @@ impl CssBox {
         outline_width: f64,
         mut border_radii: NonUniformRoundedRectRadii,
     ) -> Self {
-        let padding_box = border_box - border;
-        let content_box = padding_box - padding;
+        // acrender: lengths from the page saturate as in Blink, so that no painter meets a box
+        // whose lengths overflow its arithmetic or are not numbers
+        let rect = |r: Rect| {
+            Rect::new(
+                saturate(r.x0),
+                saturate(r.y0),
+                saturate(r.x1),
+                saturate(r.y1),
+            )
+        };
+        let insets = |i: Insets| {
+            Insets::new(
+                saturate(i.x0),
+                saturate(i.y0),
+                saturate(i.x1),
+                saturate(i.y1),
+            )
+        };
+        let radius = |r: Vec2| Vec2::new(saturate(r.x), saturate(r.y));
+        let border_box = rect(border_box);
+        let border = insets(border);
+        let padding = insets(padding);
+        let outline_width = saturate(outline_width);
+        border_radii.top_left = radius(border_radii.top_left);
+        border_radii.top_right = radius(border_radii.top_right);
+        border_radii.bottom_right = radius(border_radii.bottom_right);
+        border_radii.bottom_left = radius(border_radii.bottom_left);
+
+        let padding_box = shrink(border_box, border);
+        let content_box = shrink(padding_box, padding);
 
         // Correct the border radii if they are too big if two border radii would intersect, then we need to shrink
         // ALL border radii by the same factor such that they do not
-        let top_overlap_factor =
-            border_box.width() / (border_radii.top_left.x + border_radii.top_right.x);
-        let bottom_overlap_factor =
-            border_box.width() / (border_radii.bottom_left.x + border_radii.bottom_right.x);
-        let left_overlap_factor =
-            border_box.height() / (border_radii.top_left.y + border_radii.bottom_left.y);
-        let right_overlap_factor =
-            border_box.height() / (border_radii.top_right.y + border_radii.bottom_right.y);
+        // acrender: (no factor where the radii are 0, and an empty box takes them all away)
+        let fit = |length: f64, a: f64, b: f64| match a + b > 0.0 {
+            true => length.max(0.0) / (a + b),
+            false => f64::INFINITY,
+        };
+        let r = &border_radii;
+        let top_overlap_factor = fit(border_box.width(), r.top_left.x, r.top_right.x);
+        let bottom_overlap_factor = fit(border_box.width(), r.bottom_left.x, r.bottom_right.x);
+        let left_overlap_factor = fit(border_box.height(), r.top_left.y, r.bottom_left.y);
+        let right_overlap_factor = fit(border_box.height(), r.top_right.y, r.bottom_right.y);
 
         let min_factor = top_overlap_factor
             .min(bottom_overlap_factor)
@@ -216,7 +271,7 @@ impl CssBox {
         };
         let mut slice = self.inset(scale_insets(start_frac));
         slice.border_width = scale_insets(end_frac - start_frac);
-        slice.padding_box = slice.border_box - slice.border_width;
+        slice.padding_box = shrink(slice.border_box, slice.border_width);
         slice.content_box = slice.padding_box;
         slice
     }
@@ -239,7 +294,7 @@ impl CssBox {
             bottom_left: reduce(self.border_radii.bottom_left, BottomLeft),
         };
         CssBox::new(
-            self.border_box - insets,
+            shrink(self.border_box, insets),
             Insets::ZERO,
             Insets::ZERO,
             0.0,
@@ -818,6 +873,37 @@ mod tests {
                 "{edge:?}: no point reached the outer edge {expected}"
             );
         }
+    }
+
+    /// acrender: a box's lengths saturate at `LayoutUnit`'s limit as in Blink, and a border or an
+    /// inset wider than the box leaves an empty box where they meet, not one turned inside out
+    /// whose radii (scaled by a negative or infinite factor) are not numbers
+    #[test]
+    fn lengths_saturate_and_an_inset_past_the_box_leaves_it_empty() {
+        let b = CssBox::new(
+            Rect::new(0.0, 0.0, 3e9, f64::NAN),
+            Insets::uniform(2e9),
+            Insets::uniform(5.0),
+            0.0,
+            NonUniformRoundedRectRadii {
+                top_left: Vec2::new(9.0, 9.0),
+                top_right: Vec2::new(9.0, 9.0),
+                bottom_right: Vec2::new(9.0, 9.0),
+                bottom_left: Vec2::new(9.0, 9.0),
+            },
+        );
+        assert_eq!(b.border_box, Rect::new(0.0, 0.0, MAX_LENGTH, 0.0));
+        assert_eq!(b.border_width, Insets::uniform(MAX_LENGTH));
+        assert_eq!(b.padding_box.width(), 0.0);
+        assert_eq!(b.content_box.width(), 0.0);
+        let inner = b.inset(Insets::uniform(2.0 * MAX_LENGTH / 3.0));
+        assert_eq!(inner.border_box.size(), kurbo::Size::ZERO);
+        let path = inner.border_box_path();
+        assert!(path.elements().iter().all(|element| {
+            element
+                .end_point()
+                .is_none_or(|p| p.x.is_finite() && p.y.is_finite())
+        }));
     }
 
     #[test]
