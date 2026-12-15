@@ -181,8 +181,8 @@ impl BaseDocument {
 
                 let viewport_scale = self.viewport.scale();
                 sub_viewport.window_size = (
-                    (size.width * viewport_scale) as u32,
-                    (size.height * viewport_scale) as u32,
+                    (size.width * viewport_scale).round() as u32,
+                    (size.height * viewport_scale).round() as u32,
                 );
                 drop(sub_viewport);
 

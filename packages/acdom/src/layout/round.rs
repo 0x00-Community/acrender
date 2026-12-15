@@ -1,10 +1,20 @@
 //! acrender: rounding every laid-out box into its `final_layout`, the box as painted and hit.
 //!
-//! The box's outer edges are rounded in page coordinates and every inner edge is rounded relative to
-//! them, so adjacent boxes never gain gaps or overlaps (as `taffy::round_layout` does, which this
-//! replaces in every build). With the `writing-mode` feature each `unrounded_layout`, written by the
-//! placing algorithm in its own writing mode, is first converted to physical coordinates
-//! (see `layout::writing_mode`).
+//! Blink lays out in LayoutUnits (1/64 of a device pixel) and snaps each box to whole device
+//! pixels where it paints it (`ToPixelSnappedRect`): its edges are rounded half up in page
+//! coordinates and its size is the distance between them, at least a pixel when it is wider than
+//! 4/64 of one. This does the same at the viewport's scale, so at a scale of 2 a box can sit on a
+//! half CSS pixel as in Chrome. Every inner edge is rounded relative to the outer ones, so adjacent
+//! boxes never gain gaps or overlaps.
+//!
+//! acdom lays out in floats, not LayoutUnits, so each edge is cut to a LayoutUnit from its own
+//! place in the page. That is Chrome's edge where its LayoutUnits add up to the same place (a flex
+//! or grid item, a percentage), and a device pixel short at most where Chrome cuts a box's place
+//! and size apart before adding them (`left: 0.3px; width: 10.45px` at a scale of 2).
+//!
+//! With the `writing-mode` feature each `unrounded_layout`,
+//! written by the placing algorithm in its own writing mode, is first converted to physical
+//! coordinates (see `layout::writing_mode`).
 
 use super::LayoutPassState;
 use crate::dom_node_id;
@@ -20,14 +30,43 @@ struct Placer {
     size: Size<f32>,
 }
 
-/// How lengths in CSS px are rounded into `final_layout`
+/// How lengths in CSS px are rounded into `final_layout`: to whole device pixels at `scale`
 #[derive(Clone, Copy)]
-pub(crate) struct Snap;
+pub(crate) struct Snap {
+    scale: f64,
+}
 
 impl Snap {
-    /// `v` rounded to a whole pixel
-    pub(crate) fn round(self, v: f32) -> f32 {
-        v.round()
+    pub(crate) fn new(scale: f32) -> Self {
+        let scale = f64::from(scale);
+        Self {
+            scale: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
+        }
+    }
+
+    /// `v` in LayoutUnits, 64ths of a device pixel, cut toward zero as Blink makes one from a float
+    fn units(self, v: f32) -> f64 {
+        let units = f64::from(v) * self.scale * 64.0;
+        (units + units.signum() * 1e-3).trunc()
+    }
+
+    /// `units` rounded half up to a device pixel, as Blink rounds a LayoutUnit (`Round`), in CSS px
+    fn px(self, units: f64) -> f32 {
+        (((units + 32.0) / 64.0).floor() / self.scale) as f32
+    }
+
+    /// The rounded end of an extent from `start` of `size`, both in LayoutUnits: at least a device
+    /// pixel from the rounded start when `size` is more than 4/64 of one (`SnapSizeToPixel`)
+    fn end(self, start: f64, size: f64) -> f32 {
+        let (rounded_start, end) = (self.px(start), self.px(start + size));
+        if end == rounded_start && size.abs() > 4.0 {
+            return (f64::from(rounded_start) + size.signum() / self.scale) as f32;
+        }
+        end
     }
 }
 
@@ -35,7 +74,7 @@ impl LayoutPassState<'_> {
     /// Round the `unrounded_layout` of `root` and every box below it into `final_layout` (see the
     /// module docs)
     pub(crate) fn round_layout(&mut self, root: NodeId) {
-        let snap = Snap;
+        let snap = Snap::new(self.viewport.scale());
         let placer = self.root_placer(root);
         self.round_inner(root, placer, snap, Point::ZERO, Point::ZERO);
     }
@@ -96,18 +135,22 @@ impl LayoutPassState<'_> {
             y: parent_pos.y + unrounded.location.y,
         };
         let size = unrounded.size;
+        // acrender: in LayoutUnits, each edge cut from its own place (see the module docs)
+        let (x, y) = (snap.units(pos.x), snap.units(pos.y));
         let rounded_pos = Point {
-            x: snap.round(pos.x),
-            y: snap.round(pos.y),
+            x: snap.px(x),
+            y: snap.px(y),
         };
+        let width = snap.units(pos.x + size.width) - x;
+        let height = snap.units(pos.y + size.height) - y;
         let rounded_end = Point {
-            x: snap.round(pos.x + size.width),
-            y: snap.round(pos.y + size.height),
+            x: snap.end(x, width),
+            y: snap.end(y, height),
         };
-        let from_left = |v: f32| snap.round(pos.x + v) - rounded_pos.x;
-        let from_top = |v: f32| snap.round(pos.y + v) - rounded_pos.y;
-        let from_right = |v: f32| rounded_end.x - snap.round(pos.x + size.width - v);
-        let from_bottom = |v: f32| rounded_end.y - snap.round(pos.y + size.height - v);
+        let from_left = |v: f32| snap.px(snap.units(pos.x + v)) - rounded_pos.x;
+        let from_top = |v: f32| snap.px(snap.units(pos.y + v)) - rounded_pos.y;
+        let from_right = |v: f32| rounded_end.x - snap.px(snap.units(pos.x + size.width - v));
+        let from_bottom = |v: f32| rounded_end.y - snap.px(snap.units(pos.y + size.height - v));
 
         let mut layout = unrounded;
         layout.location = Point {
@@ -118,7 +161,7 @@ impl LayoutPassState<'_> {
             width: rounded_end.x - rounded_pos.x,
             height: rounded_end.y - rounded_pos.y,
         };
-        layout.scrollbar_size = unrounded.scrollbar_size.map(|v| snap.round(v));
+        layout.scrollbar_size = unrounded.scrollbar_size.map(|v| snap.px(snap.units(v)));
         layout.border = taffy::Rect {
             left: from_left(unrounded.border.left),
             right: from_right(unrounded.border.right),
@@ -191,5 +234,137 @@ impl LayoutPassState<'_> {
         #[cfg(not(feature = "writing-mode"))]
         let _ = placer;
         layout
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, test_html};
+
+    const PAGE: &str = r#"<!doctype html><html><head><style>
+body{margin:0} div{position:absolute;background:#4a8}
+</style></head><body>
+<div id=b0 style="left:8.25px;top:135.5px;width:20.45px;height:18px"></div>
+<div id=b1 style="left:10.5px;top:200.5px;width:33.5px;height:26.5px"></div>
+<div id=b2 style="left:20.75px;top:250.4px;width:10.3px;height:10.6px"></div>
+<div id=b3 style="left:120.66px;top:300.33px;width:25.25px;height:25.25px"></div>
+<div id=b4 style="left:3.3px;top:350.25px;width:50.5px;height:20.75px"></div>
+<div id=b5 style="left:70.6px;top:400.5px;width:33.4px;height:13.3px"></div>
+<div id=b6 style="left:0.4px;top:450.4px;width:10.4px;height:10.4px"></div>
+<div style="left:0;top:500px;display:flex;width:100px;margin:3.5px;border:1px solid">
+<div id=f0 style="position:static;flex:1 1 0;height:15.5px"></div>
+<div id=f1 style="position:static;flex:1 1 0;height:15.5px"></div>
+<div id=f2 style="position:static;flex:1 1 0;height:15.5px"></div></div>
+</body></html>"#;
+
+    /// A device scale, and the box edges and flex item edges painted at it
+    type Painted = (f32, [[f32; 4]; 7], [[f32; 2]; 3]);
+
+    /// The device pixels Chrome 159 paints each box `b0` to `b6` of `PAGE` on (left, top, right,
+    /// bottom) and the left and right of each flex item `f0` to `f2`, read from its screenshots at
+    /// a device scale (`--force-device-scale-factor`) of 1, 2 and 3
+    const CHROME: [Painted; 3] = [
+        (
+            1.0,
+            [
+                [8.0, 136.0, 29.0, 154.0],
+                [11.0, 201.0, 44.0, 227.0],
+                [21.0, 250.0, 31.0, 261.0],
+                [121.0, 300.0, 146.0, 326.0],
+                [3.0, 350.0, 54.0, 371.0],
+                [71.0, 401.0, 104.0, 414.0],
+                [0.0, 450.0, 11.0, 461.0],
+            ],
+            [[5.0, 38.0], [38.0, 71.0], [71.0, 105.0]],
+        ),
+        (
+            2.0,
+            [
+                [17.0, 271.0, 57.0, 307.0],
+                [21.0, 401.0, 88.0, 454.0],
+                [42.0, 501.0, 62.0, 522.0],
+                [241.0, 601.0, 292.0, 651.0],
+                [7.0, 701.0, 108.0, 742.0],
+                [141.0, 801.0, 208.0, 828.0],
+                [1.0, 901.0, 22.0, 922.0],
+            ],
+            [[9.0, 76.0], [76.0, 142.0], [142.0, 209.0]],
+        ),
+        (
+            3.0,
+            [
+                [25.0, 407.0, 86.0, 461.0],
+                [32.0, 602.0, 132.0, 681.0],
+                [62.0, 751.0, 93.0, 783.0],
+                [362.0, 901.0, 438.0, 977.0],
+                [10.0, 1051.0, 161.0, 1113.0],
+                [212.0, 1202.0, 312.0, 1241.0],
+                [1.0, 1351.0, 32.0, 1382.0],
+            ],
+            [[14.0, 114.0], [114.0, 214.0], [214.0, 314.0]],
+        ),
+    ];
+
+    fn load(scale: f32) -> BaseDocument {
+        let size = |css: f32| (css * scale) as u32;
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(
+                size(800.0),
+                size(600.0),
+                scale,
+                ColorScheme::Light,
+            )),
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(PAGE, config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    #[test]
+    fn boxes_sit_on_the_device_pixels_chrome_paints_them_on() {
+        for (scale, boxes, items) in CHROME {
+            let doc = load(scale);
+            let painted = |id: &str| {
+                let node = &doc.nodes[doc.get_element_by_id(id).unwrap()];
+                let at = node.absolute_position(0.0, 0.0);
+                let size = node.final_layout().size;
+                [at.x, at.y, at.x + size.width, at.y + size.height].map(|v| v * scale)
+            };
+            let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3);
+            for (i, chrome) in boxes.iter().enumerate() {
+                let ours = painted(&format!("b{i}"));
+                assert!(
+                    close(&ours, chrome),
+                    "b{i} at {scale}: {ours:?}, Chrome {chrome:?}"
+                );
+            }
+            for (i, chrome) in items.iter().enumerate() {
+                let ours = painted(&format!("f{i}"));
+                let ours = [ours[0], ours[2]];
+                assert!(
+                    close(&ours, chrome),
+                    "f{i} at {scale}: {ours:?}, Chrome {chrome:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_box_keeps_a_device_pixel() {
+        let snap = super::Snap::new(2.0);
+        let start = snap.units(10.1);
+        assert_eq!(
+            (snap.px(start), snap.end(start, snap.units(0.1))),
+            (10.0, 10.5)
+        );
+        assert_eq!(
+            snap.end(start, snap.units(0.02)),
+            10.0,
+            "4/64 of a device pixel or less is nothing"
+        );
+        let round = |v: f32| snap.px(snap.units(v));
+        assert_eq!((round(-0.25), round(0.25)), (0.0, 0.5), "half up");
     }
 }
