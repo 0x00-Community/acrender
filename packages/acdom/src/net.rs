@@ -103,6 +103,10 @@ pub enum Resource {
     /// fetch failed or its response is opaque, see SvgSpriteHandler)
     #[cfg(feature = "svg")]
     SvgSprite(String, Option<String>),
+    /// acrender: a picture an inline `<svg>`'s `<image>` links to (the requested URL, the CORS mode it was asked
+    /// in, the picture as a `data:` URL; `None`: the fetch failed, see SvgPictureHandler)
+    #[cfg(feature = "svg")]
+    SvgPicture(String, &'static str, Option<String>),
     None,
 }
 
@@ -613,6 +617,65 @@ impl NetHandler for ResourceHandler<SvgSpriteHandler> {
         let text = (!self.data.opaque).then(|| String::from_utf8_lossy(&bytes).into_owned());
         let url = self.data.url.clone();
         self.respond(resolved_url, Ok(Resource::SvgSprite(url, text)));
+    }
+}
+
+/// acrender: a picture an inline `<svg>`'s `<image>` links to. It is fetched as an `<img>` is: destination
+/// "image", a CORS request only when the element's `crossorigin` asks for one, and an opaque response is drawn
+/// all the same (the page cannot read an inline SVG's pixels). The bytes come back as a `data:` URL that
+/// takes the link's place in the SVG source, so usvg decodes them as an embedded image (within
+/// util::SVG_DATA_IMAGE_LIMIT, colour-managed by its profile like any SVG raster); a larger response is
+/// refused.
+#[cfg(feature = "svg")]
+pub(crate) struct SvgPictureHandler {
+    url: String,
+    cors: &'static str,
+}
+
+#[cfg(feature = "svg")]
+impl SvgPictureHandler {
+    pub(crate) fn new(url: String, cors: &'static str) -> Self {
+        Self { url, cors }
+    }
+}
+
+/// acrender: what a document has of a picture inline `<image>`s link to (see SvgPictureHandler)
+#[cfg(feature = "svg")]
+#[derive(Clone, Debug)]
+pub(crate) enum SvgPicture {
+    Loading,
+    /// the picture as a `data:` URL
+    Loaded(Arc<str>),
+    /// the fetch failed or the picture is too large: nothing is drawn, and it is not fetched again
+    Unusable,
+}
+
+#[cfg(feature = "svg")]
+impl NetHandler for ResourceHandler<SvgPictureHandler> {
+    fn destination(&self) -> &'static str {
+        "image"
+    }
+
+    fn cors(&self) -> &'static str {
+        self.data.cors
+    }
+
+    fn failed(self: Box<Self>, resolved_url: String) {
+        let (url, cors) = (self.data.url.clone(), self.data.cors);
+        self.respond(resolved_url, Ok(Resource::SvgPicture(url, cors, None)));
+    }
+
+    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
+        use base64::Engine as _;
+        let usable = !bytes.is_empty() && bytes.len() <= crate::util::SVG_DATA_IMAGE_LIMIT;
+        let data = usable.then(|| {
+            format!(
+                "data:text/plain;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&bytes)
+            )
+        });
+        let (url, cors) = (self.data.url.clone(), self.data.cors);
+        self.respond(resolved_url, Ok(Resource::SvgPicture(url, cors, data)));
     }
 }
 
@@ -1388,5 +1451,210 @@ mod colour_profile_tests {
         let raster = decoded(png(None));
         assert_eq!(raster.data.data(), &[0, 255, 0, 255, 200, 120, 80, 255]);
         assert!(raster.display_p3.is_none());
+    }
+}
+
+#[cfg(all(test, feature = "svg"))]
+mod svg_picture_tests {
+    use crate::traits::net::{Bytes, NetHandler, NetProvider, Request};
+    use crate::{BaseDocument, DocumentConfig, qual_name};
+    use std::sync::{Arc, Mutex};
+
+    type Asked = (String, &'static str, Box<dyn NetHandler>);
+
+    #[derive(Default)]
+    struct Held(Mutex<Vec<Asked>>);
+    impl NetProvider for Held {
+        fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+            let cors = handler.cors();
+            self.0
+                .lock()
+                .unwrap()
+                .push((request.url.to_string(), cors, handler));
+        }
+    }
+
+    impl Held {
+        fn asked(&self) -> Vec<(String, &'static str)> {
+            let asked = self.0.lock().unwrap();
+            asked.iter().map(|(u, c, _)| (u.clone(), *c)).collect()
+        }
+
+        fn answer(&self, bytes: Option<Vec<u8>>, opaque: bool) {
+            let (url, _, mut handler) = self.0.lock().unwrap().remove(0);
+            if opaque {
+                handler.opaque();
+            }
+            match bytes {
+                Some(bytes) => handler.bytes(url, Bytes::from(bytes)),
+                None => handler.failed(url),
+            }
+        }
+    }
+
+    fn png() -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2, 1, image::Rgba([0, 255, 0, 255]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    fn page(
+        image: &str,
+    ) -> (
+        BaseDocument,
+        Arc<Held>,
+        crate::traits::node_id::NodeId,
+        String,
+    ) {
+        let net = Arc::new(Held::default());
+        let mut document = BaseDocument::new(DocumentConfig {
+            net_provider: Some(net.clone()),
+            base_url: Some("https://page.example/dir/".into()),
+            ..Default::default()
+        });
+        let root = document.root_node().id;
+        let mut mutator = document.mutate();
+        let svg = mutator.create_element(qual_name!("svg", svg), vec![]);
+        mutator.append_children(root, &[svg]);
+        drop(mutator);
+        let source = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 2 1">{image}</svg>"#
+        );
+        (document, net, svg, source)
+    }
+
+    fn pictures(source: &str) -> Vec<Vec<u8>> {
+        fn walk(group: &usvg::Group, out: &mut Vec<Vec<u8>>) {
+            for node in group.children() {
+                match node {
+                    usvg::Node::Group(g) => walk(g, out),
+                    usvg::Node::Image(image) => match image.kind() {
+                        usvg::ImageKind::PNG(bytes) => out.push(bytes.to_vec()),
+                        _ => out.push(Vec::new()),
+                    },
+                    _ => {}
+                }
+            }
+        }
+        let svg =
+            crate::util::parse_svg_image(source.as_bytes(), None, &Default::default()).unwrap();
+        let mut out = Vec::new();
+        walk(svg.tree.root(), &mut out);
+        out
+    }
+
+    #[test]
+    fn a_linked_picture_is_fetched_as_an_img_is_and_drawn_once_it_arrives() {
+        let (mut document, net, svg, source) =
+            page(r#"<image href="p3.png" width="2" height="1"/>"#);
+        let first = document.svg_with_sprites(svg, source.clone());
+        assert!(
+            pictures(&first).is_empty(),
+            "nothing is drawn before it loads"
+        );
+        assert_eq!(
+            net.asked(),
+            [("https://page.example/dir/p3.png".to_owned(), "")]
+        );
+        net.answer(Some(png()), false);
+        document.handle_messages();
+        let built = document.svg_with_sprites(svg, source);
+        assert_eq!(
+            pictures(&built),
+            [png()],
+            "the picture's own bytes are drawn"
+        );
+        assert!(
+            net.asked().is_empty(),
+            "a loaded picture is not fetched again"
+        );
+    }
+
+    #[test]
+    fn another_origins_picture_is_drawn_without_cors_unless_crossorigin_asks_for_it() {
+        let (mut document, net, svg, source) = page(
+            r#"<image xlink:href="https://cdn.example/a.png" width="2" height="1"/><image crossorigin="anonymous" href="https://cdn.example/b.png" width="2" height="1"/>"#,
+        );
+        document.svg_with_sprites(svg, source.clone());
+        assert_eq!(
+            net.asked(),
+            [
+                ("https://cdn.example/a.png".to_owned(), ""),
+                ("https://cdn.example/b.png".to_owned(), "anonymous"),
+            ]
+        );
+        net.answer(Some(png()), true);
+        net.answer(Some(png()), false);
+        document.handle_messages();
+        let built = document.svg_with_sprites(svg, source);
+        assert_eq!(
+            pictures(&built).len(),
+            2,
+            "an opaque picture is drawn, as an <img> draws it: {built}"
+        );
+    }
+
+    #[test]
+    fn a_picture_that_fails_draws_nothing_and_is_not_fetched_again() {
+        let (mut document, net, svg, source) =
+            page(r#"<image href="/gone.png" width="2" height="1"/>"#);
+        document.svg_with_sprites(svg, source.clone());
+        net.answer(None, false);
+        document.handle_messages();
+        let built = document.svg_with_sprites(svg, source);
+        assert!(pictures(&built).is_empty(), "{built}");
+        assert!(net.asked().is_empty());
+    }
+
+    fn kinds(source: &str) -> Vec<&'static str> {
+        fn walk(group: &usvg::Group, out: &mut Vec<&'static str>) {
+            for node in group.children() {
+                match node {
+                    usvg::Node::Group(g) => walk(g, out),
+                    usvg::Node::Image(image) => out.push(match image.kind() {
+                        usvg::ImageKind::JPEG(_) => "jpeg",
+                        usvg::ImageKind::PNG(_) => "png",
+                        usvg::ImageKind::GIF(_) => "gif",
+                        usvg::ImageKind::WEBP(_) => "webp",
+                        usvg::ImageKind::SVG(_) => "svg",
+                    }),
+                    _ => {}
+                }
+            }
+        }
+        let svg =
+            crate::util::parse_svg_image(source.as_bytes(), None, &Default::default()).unwrap();
+        let mut out = Vec::new();
+        walk(svg.tree.root(), &mut out);
+        out
+    }
+
+    #[test]
+    fn a_linked_jpeg_or_svg_picture_is_drawn_as_what_its_bytes_are() {
+        let (mut document, net, svg, source) = page(
+            r#"<image href="photo.jpg" width="2" height="1"/><image href="logo.svg" width="2" height="1"/>"#,
+        );
+        document.svg_with_sprites(svg, source.clone());
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x01, 0x00, 0x02, 0x03, 0x01, 0x22,
+            0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xD9,
+        ];
+        let logo = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="2" height="1" fill="lime"/></svg>"#;
+        net.answer(Some(jpeg.to_vec()), false);
+        net.answer(Some(logo.to_vec()), false);
+        document.handle_messages();
+        let built = document.svg_with_sprites(svg, source);
+        assert_eq!(kinds(&built), ["jpeg", "svg"], "{built}");
+    }
+
+    #[test]
+    fn data_and_fragment_links_are_not_fetched() {
+        let (mut document, net, svg, source) = page(
+            r##"<image href="#nothing" width="2" height="1"/><image href="data:image/png;base64,AAAA" width="2" height="1"/>"##,
+        );
+        document.svg_with_sprites(svg, source);
+        assert!(net.asked().is_empty(), "{:?}", net.asked());
     }
 }

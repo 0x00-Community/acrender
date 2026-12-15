@@ -70,6 +70,7 @@ moxcms = "=0.8.2"
 wuff = "=0.2.10"
 html-escape = "=0.3.1"
 percent-encoding = "=2.3.2"
+base64 = "=0.23.1"
 serde = "=1.0.230"
 
 # WASM

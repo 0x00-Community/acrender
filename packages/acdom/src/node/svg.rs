@@ -559,6 +559,7 @@ fn view_box_transform(
 }
 
 const XLINK: &str = "http://www.w3.org/1999/xlink";
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
 fn parse_xml(text: &str) -> Option<roxmltree::Document<'_>> {
     let options = roxmltree::ParsingOptions {
@@ -589,6 +590,68 @@ pub(crate) fn external_uses(source: &str) -> Vec<String> {
         }
     }
     hrefs
+}
+
+/// acrender: the links of `source`'s SVG `<image>` elements to pictures outside it (not `data:` URLs, not
+/// fragments), each once with the CORS mode its `crossorigin` attribute asks for (see net::cors_setting)
+pub(crate) fn external_images(source: &str) -> Vec<(String, &'static str)> {
+    let Some(doc) = parse_xml(source) else {
+        return Vec::new();
+    };
+    let mut links: Vec<(String, &'static str)> = Vec::new();
+    for (href, cors, _) in image_links(&doc) {
+        if !links.iter().any(|(h, c)| *h == href && *c == cors) {
+            links.push((href, cors));
+        }
+    }
+    links
+}
+
+/// acrender: each external link of an SVG `<image>` in `doc` (see external_images), its CORS mode and where its
+/// attribute's value is in the source
+fn image_links(doc: &roxmltree::Document) -> Vec<(String, &'static str, std::ops::Range<usize>)> {
+    let mut links = Vec::new();
+    for node in doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "image" && n.tag_name().namespace() == Some(SVG_NS))
+    {
+        let Some(attribute) = node
+            .attribute_node("href")
+            .or_else(|| node.attribute_node((XLINK, "href")))
+        else {
+            continue;
+        };
+        let href = attribute.value().trim();
+        let data = href
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+        if href.is_empty() || href.starts_with('#') || data {
+            continue;
+        }
+        let cors = crate::net::cors_setting(node.attribute("crossorigin"));
+        links.push((href.to_owned(), cors, attribute.range_value()));
+    }
+    links
+}
+
+/// acrender: `source` with the link of each SVG `<image>` that `picture` has a `data:` URL for (by href and CORS
+/// mode) replaced by that URL
+pub(crate) fn inline_external_images(
+    source: &str,
+    picture: impl Fn(&str, &'static str) -> Option<Arc<str>>,
+) -> String {
+    let Some(doc) = parse_xml(source) else {
+        return source.to_owned();
+    };
+    let mut out = source.to_owned();
+    let mut links = image_links(&doc);
+    links.sort_by_key(|(.., range)| std::cmp::Reverse(range.start));
+    for (href, cors, range) in links {
+        if let Some(data) = picture(&href, cors) {
+            out.replace_range(range, &data);
+        }
+    }
+    out
 }
 
 /// acrender: the ids `source` refers to (`href="#id"`, `xlink:href="#id"`, `url(#id)`) that it does not define

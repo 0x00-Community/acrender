@@ -302,6 +302,12 @@ pub struct BaseDocument {
     pub(crate) svg_sprites: HashMap<String, crate::net::SvgSprite>,
     #[cfg(feature = "svg")]
     pub(crate) svg_sprite_waiters: HashMap<String, Vec<NodeId>>,
+    /// acrender: pictures inline `<image>` elements link to, by URL and CORS mode, and the inline `<svg>` roots
+    /// waiting for each
+    #[cfg(feature = "svg")]
+    pub(crate) svg_pictures: HashMap<(String, &'static str), crate::net::SvgPicture>,
+    #[cfg(feature = "svg")]
+    pub(crate) svg_picture_waiters: HashMap<(String, &'static str), Vec<NodeId>>,
     /// acrender: `DocumentConfig::skip_iframe_content`
     pub(crate) skip_iframe_content: bool,
     /// Load state (abort controller and in-flight request id) for each
@@ -474,6 +480,10 @@ impl BaseDocument {
             svg_sprites: HashMap::new(),
             #[cfg(feature = "svg")]
             svg_sprite_waiters: HashMap::new(),
+            #[cfg(feature = "svg")]
+            svg_pictures: HashMap::new(),
+            #[cfg(feature = "svg")]
+            svg_picture_waiters: HashMap::new(),
             skip_iframe_content: config.skip_iframe_content,
             iframe_loads: HashMap::new(),
 
@@ -1763,6 +1773,19 @@ impl BaseDocument {
                     }
                 }
             }
+            #[cfg(feature = "svg")]
+            Resource::SvgPicture(url, cors, data) => {
+                let picture = data.map_or(crate::net::SvgPicture::Unusable, |data| {
+                    crate::net::SvgPicture::Loaded(Arc::from(data))
+                });
+                let key = (url, cors);
+                for node_id in self.svg_picture_waiters.remove(&key).unwrap_or_default() {
+                    if let Some(node) = self.nodes.get_mut(node_id) {
+                        node.insert_damage(crate::layout::damage::CONSTRUCT_BOX);
+                    }
+                }
+                self.svg_pictures.insert(key, picture);
+            }
             Resource::None => {
                 // Do nothing
             }
@@ -1770,10 +1793,80 @@ impl BaseDocument {
     }
 
     /// acrender: `source` (an inline `<svg>` written out) with the elements its external `<use>`s point at
-    /// copied in; files not loaded yet are fetched, and `node_id` is built again when they arrive
+    /// copied in and the pictures its `<image>`s link to put in (see svg_with_pictures); files not loaded yet
+    /// are fetched, and `node_id` is built again when they arrive
     #[cfg(feature = "svg")]
     pub(crate) fn svg_with_sprites(&mut self, node_id: NodeId, source: String) -> String {
         let source = self.svg_with_document_refs(source);
+        let source = self.svg_with_external_uses(node_id, source);
+        self.svg_with_pictures(node_id, source)
+    }
+
+    /// acrender: `source` with each `<image>` link to a picture outside it (resolved against the document's URL,
+    /// as an `<img>`'s `src` is) replaced by the loaded picture as a `data:` URL, so usvg, which loads nothing
+    /// itself (util::image_svg_options), draws it; one not loaded yet is fetched (see SvgPictureHandler) and
+    /// draws nothing until it arrives
+    #[cfg(feature = "svg")]
+    fn svg_with_pictures(&mut self, node_id: NodeId, source: String) -> String {
+        let links = crate::node::external_images(&source);
+        if links.is_empty() {
+            return source;
+        }
+        let mut keys: HashMap<(String, &'static str), (String, &'static str)> = HashMap::new();
+        let mut wanted: Vec<(String, &'static str)> = Vec::new();
+        for (href, cors) in links {
+            let Some(mut url) = self.url.resolve_relative(&href) else {
+                continue;
+            };
+            url.set_fragment(None);
+            let key = (url.to_string(), cors);
+            if !wanted.contains(&key) {
+                wanted.push(key.clone());
+            }
+            keys.insert((href, cors), key);
+        }
+        for key in &wanted {
+            match self.svg_pictures.get(key) {
+                Some(crate::net::SvgPicture::Loaded(_) | crate::net::SvgPicture::Unusable) => {
+                    continue;
+                }
+                Some(crate::net::SvgPicture::Loading) => {
+                    let waiting = self.svg_picture_waiters.entry(key.clone()).or_default();
+                    if !waiting.contains(&node_id) {
+                        waiting.push(node_id);
+                    }
+                    continue;
+                }
+                None => {}
+            }
+            let Ok(parsed) = url::Url::parse(&key.0) else {
+                continue;
+            };
+            self.svg_pictures
+                .insert(key.clone(), crate::net::SvgPicture::Loading);
+            self.svg_picture_waiters.insert(key.clone(), vec![node_id]);
+            let handler = crate::net::SvgPictureHandler::new(key.0.clone(), key.1);
+            let boxed = crate::net::ResourceHandler::boxed(
+                self.tx.clone(),
+                Some(node_id),
+                self.shell_provider.clone(),
+                handler,
+            );
+            self.net_provider
+                .fetch(self.id(), self.build_request(parsed), boxed);
+        }
+        let pictures = &self.svg_pictures;
+        crate::node::inline_external_images(&source, |href, cors| {
+            match pictures.get(keys.get(&(href.to_owned(), cors))?)? {
+                crate::net::SvgPicture::Loaded(data) => Some(data.clone()),
+                crate::net::SvgPicture::Loading | crate::net::SvgPicture::Unusable => None,
+            }
+        })
+    }
+
+    /// acrender: `source` with the elements its external `<use>`s point at copied in (see svg_with_sprites)
+    #[cfg(feature = "svg")]
+    fn svg_with_external_uses(&mut self, node_id: NodeId, source: String) -> String {
         let hrefs = crate::node::external_uses(&source);
         if hrefs.is_empty() {
             return source;

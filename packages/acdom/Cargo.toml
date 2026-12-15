@@ -20,7 +20,7 @@ default = [
     "complex-scripts",
 ]
 tracing = ["dep:tracing"]
-svg = ["dep:usvg", "dep:svgtypes", "dep:simplecss", "dep:cssparser", "dep:flate2"]
+svg = ["dep:usvg", "dep:svgtypes", "dep:simplecss", "dep:cssparser", "dep:flate2", "dep:base64"]
 # WOFF decoding (using the "wuff" crate which is pure Rust)
 woff = ["dep:wuff"]
 system-fonts = ["parley/system", "dep:objc2-core-foundation", "dep:objc2-core-text"]
@@ -84,6 +84,8 @@ image = { workspace = true, features = ["ico"] }
 moxcms = { workspace = true } # acrender: colour management of decoded images
 usvg = { workspace = true, optional = true }
 svgtypes = { workspace = true, optional = true }
+# acrender: a picture an inline SVG's <image> links to is put in its source as a data: URL (BaseDocument::svg_with_pictures)
+base64 = { workspace = true, optional = true }
 # acrender: SVGZ is inflated through a bounded reader (util.rs SvgzBudget); the same flate2 usvg uses
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"], optional = true }
 # acrender: an SVG image's :target and light-dark() are resolved before usvg parses it (node/svg_image_css.rs)

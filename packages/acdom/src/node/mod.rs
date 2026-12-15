@@ -38,5 +38,8 @@ pub(crate) use svg::content_size; // acrender
 #[cfg(feature = "svg")]
 pub use svg::{ForeignObject, SvgFit, SvgHits, SvgImageData, SvgIntrinsicDimensions};
 #[cfg(feature = "svg")]
-pub(crate) use svg::{external_uses, inline_external_uses, missing_local_refs};
+pub(crate) use svg::{
+    external_images, external_uses, inline_external_images, inline_external_uses,
+    missing_local_refs,
+};
 pub use text::{TextBrush, TextInputData, TextLayout};

@@ -19,6 +19,7 @@ dependencies = [
  "acss",
  "acss_taffy",
  "atomic_refcell",
+ "base64",
  "bitflags",
  "bytes",
  "color",
