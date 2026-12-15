@@ -11,7 +11,7 @@ use kurbo::{Insets, Vec2};
 mod css_box;
 mod non_uniform_radii;
 
-pub use css_box::CssBox;
+pub use css_box::{CssBox, saturate};
 pub use non_uniform_radii::NonUniformRoundedRectRadii;
 
 #[derive(Debug, Clone, Copy)]

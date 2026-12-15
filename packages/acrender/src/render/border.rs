@@ -5,6 +5,7 @@ use kurbo::{BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _,
 use peniko::{Color, Fill};
 use smallvec::SmallVec;
 
+use super::box_border::{BorderEdge, BoxBorder};
 use crate::{
     color::{blink_dark, blink_light},
     kurbo_css::Edge,
@@ -31,7 +32,7 @@ fn bevel_shades(color: Color) -> (Color, Color) {
 /// The colour of a single edge of an `inset`/`outset` border: an `outset` border is raised, its
 /// top and left edges in the light shade and its bottom and right ones in the dark shade
 /// (`inset` is the reverse), as Chrome's `CalculateBorderStyleColor`
-fn beveled_edge_color(color: Color, edge: Edge, inset: bool) -> Color {
+pub(super) fn beveled_edge_color(color: Color, edge: Edge, inset: bool) -> Color {
     let top_or_left = matches!(edge, Edge::Top | Edge::Left);
     let (dark, light) = bevel_shades(color);
     match top_or_left == inset {
@@ -45,7 +46,7 @@ fn beveled_edge_color(color: Color, edge: Edge, inset: bool) -> Color {
 ///
 /// A `groove` looks carved into the page: its outer half is shaded like `inset`
 /// and its inner half like `outset`. `ridge` is the reverse (raised).
-fn grooved_edge_colors(color: Color, edge: Edge, ridge: bool) -> (Color, Color) {
+pub(super) fn grooved_edge_colors(color: Color, edge: Edge, ridge: bool) -> (Color, Color) {
     let outer = beveled_edge_color(color, edge, !ridge);
     let inner = beveled_edge_color(color, edge, ridge);
     (outer, inner)
@@ -54,7 +55,7 @@ fn grooved_edge_colors(color: Color, edge: Edge, ridge: bool) -> (Color, Color) 
 /// acrender: the share of a `groove`/`ridge` edge `width` device pixels wide taken by its outer
 /// half: Chrome splits the edge on a whole device pixel, the middle rounded towards the bottom
 /// right (`(y1 + y2 + 1) / 2`), so a top or left edge's outer half is the larger
-fn groove_split(width: f64, edge: Edge) -> f64 {
+pub(super) fn groove_split(width: f64, edge: Edge) -> f64 {
     let pixels = width.round();
     if pixels <= 0.0 {
         return 0.5;
@@ -313,6 +314,10 @@ impl ElementCx<'_, '_> {
     }
 
     fn draw_border_unclipped(&self, scene: &mut impl PaintScene) {
+        // acrender: sides that differ are painted side by side as Blink does (box_border.rs)
+        if self.frame.has_round_corners() && self.paint_box_border(scene, &self.box_border()) {
+            return;
+        }
         let style = &*self.style;
         let g = &style.groups;
 
@@ -421,8 +426,14 @@ impl ElementCx<'_, '_> {
 
                 // Dashed and dotted edges are drawn immediately as their own
                 // (clipped) shapes rather than being batched with the solid edges.
-                BorderStyle::Dotted => self.draw_dotted_border_edge(scene, edge, color),
-                BorderStyle::Dashed => self.draw_dashed_border_edge(scene, edge, color),
+                BorderStyle::Dotted => {
+                    let clip = self.frame.border_edge_shape(edge);
+                    self.draw_dotted_border_edge(scene, edge, color, Some(&clip))
+                }
+                BorderStyle::Dashed => {
+                    let clip = self.frame.border_edge_shape(edge);
+                    self.draw_dashed_border_edge(scene, edge, color, Some(&clip))
+                }
 
                 // A double border is two solid lines separated by a gap, splitting
                 // the border width into three equal parts (outer line / gap / inner
@@ -508,6 +519,25 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// acrender: the four sides of the box's border, as Blink's `BoxBorderPainter` takes them
+    fn box_border(&self) -> BoxBorder {
+        let style = &*self.style;
+        let g = &style.groups;
+        let side = |edge: Edge, style_of: BorderStyle, color| {
+            BorderEdge::new(style_of, values::color(style, color), self.edge_width(edge))
+        };
+        BoxBorder::new([
+            side(Edge::Top, *g.border_top_style(), g.border_top_color()),
+            side(Edge::Right, *g.border_right_style(), g.border_right_color()),
+            side(
+                Edge::Bottom,
+                *g.border_bottom_style(),
+                g.border_bottom_color(),
+            ),
+            side(Edge::Left, *g.border_left_style(), g.border_left_color()),
+        ])
+    }
+
     /// The border width (in device pixels) of a single edge.
     fn edge_width(&self, edge: Edge) -> f64 {
         match edge {
@@ -521,11 +551,16 @@ impl ElementCx<'_, '_> {
     /// Draw a single `dashed` border edge.
     ///
     /// The dashes are produced by stroking the centre line of the border with a
-    /// dash pattern (butt caps give them flat, square ends). Everything is clipped
-    /// to the edge's region (the same trapezoid used by the solid path) so corners
-    /// are mitred, adjacent edges of different colors don't overlap, and any
-    /// border-radius is respected.
-    fn draw_dashed_border_edge(&self, scene: &mut impl PaintScene, edge: Edge, color: Color) {
+    /// dash pattern (butt caps give them flat, square ends). acrender: they are
+    /// clipped to `clip` when there is one: the edge's region (mitred corners, any
+    /// border-radius), or where Blink cuts the side (render/box_border.rs).
+    pub(super) fn draw_dashed_border_edge(
+        &self,
+        scene: &mut impl PaintScene,
+        edge: Edge,
+        color: Color,
+        clip: Option<&BezPath>,
+    ) {
         let thickness = self.edge_width(edge);
         if thickness <= 0.0 {
             return;
@@ -593,10 +628,14 @@ impl ElementCx<'_, '_> {
         let stroke = Stroke::new(thickness)
             .with_caps(Cap::Butt)
             .with_dashes(0.0, [dash, gap]);
-        let clip = self.frame.border_edge_shape(edge);
-        scene.push_clip_layer(Fill::NonZero, self.transform, &clip);
+        // acrender: the caller clips the dashes where Blink does
+        if let Some(clip) = clip {
+            scene.push_clip_layer(Fill::NonZero, self.transform, clip);
+        }
         scene.stroke(&stroke, self.transform, color, None, &centerline);
-        scene.pop_layer();
+        if clip.is_some() {
+            scene.pop_layer();
+        }
     }
 
     /// Draw a single `dotted` border edge.
@@ -604,9 +643,15 @@ impl ElementCx<'_, '_> {
     /// Dots are filled circles (diameter == border thickness). Unlike dashes they
     /// can't be produced by stroking, because kurbo doesn't emit zero-length dashes
     /// (so a round-capped dash pattern would render nothing); drawing them
-    /// explicitly also lets us anchor a dot in each square corner. Everything is
-    /// clipped to the edge's region, as for the other styles.
-    fn draw_dotted_border_edge(&self, scene: &mut impl PaintScene, edge: Edge, color: Color) {
+    /// explicitly also lets us anchor a dot in each square corner. acrender: they
+    /// are clipped to `clip` when there is one, as dashes are.
+    pub(super) fn draw_dotted_border_edge(
+        &self,
+        scene: &mut impl PaintScene,
+        edge: Edge,
+        color: Color,
+        clip: Option<&BezPath>,
+    ) {
         let thickness = self.edge_width(edge);
         if thickness <= 0.0 {
             return;
@@ -654,10 +699,14 @@ impl ElementCx<'_, '_> {
             }
         }
 
-        let clip = self.frame.border_edge_shape(edge);
-        scene.push_clip_layer(Fill::NonZero, self.transform, &clip);
+        // acrender: the caller clips the dots where Blink does
+        if let Some(clip) = clip {
+            scene.push_clip_layer(Fill::NonZero, self.transform, clip);
+        }
         scene.fill(Fill::NonZero, self.transform, color, None, &path);
-        scene.pop_layer();
+        if clip.is_some() {
+            scene.pop_layer();
+        }
     }
 
     pub(crate) fn draw_table_borders(&self, scene: &mut impl PaintScene) {
