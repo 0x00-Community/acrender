@@ -2787,6 +2787,15 @@ impl BaseDocument {
         (pos, *self.nodes[node_id].unrounded_layout())
     }
 
+    /// `node_id`'s layout before rounding (its size, edges, scrollbars and overflow as laid out,
+    /// not as `final_layout` paints them) in physical coordinates, for CSSOM geometry such as
+    /// clientWidth or scrollHeight: `unrounded_layout` is written in the writing mode of the box
+    /// that placed it, so it is transposed under a vertical one
+    pub fn physical_unrounded_layout(&self, node_id: NodeId) -> Option<taffy::Layout> {
+        self.get_node(node_id)?;
+        Some(self.physical_unrounded_geometry(node_id).1)
+    }
+
     /// Computes the size and position of the `Node` relative to the viewport
     pub fn get_client_bounding_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
         // Non-atomic inline elements have no layout box of their own: return
@@ -3992,6 +4001,26 @@ mod geometry_tests {
             })
             .map(|(key, _)| key)
             .unwrap()
+    }
+
+    /// acrender: a box's layout before rounding, in physical coordinates: in a vertical-rl parent its
+    /// width and left border stay horizontal (Chrome 159: clientLeft 3, clientWidth 55)
+    #[cfg(feature = "writing-mode")]
+    #[test]
+    fn a_physical_unrounded_layout_is_not_transposed_by_a_vertical_parent() {
+        let html = "<style>body { margin: 0 } #v { writing-mode: vertical-rl; width: 300px; height: 200px }
+             #c { width: 50.5px; height: 20px; border-left: 3px solid; padding-right: 5px }</style>
+             <div id=v><div id=c></div></div>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let layout = doc.physical_unrounded_layout(by_id(&doc, "c")).unwrap();
+        assert_eq!((layout.size.width, layout.size.height), (58.5, 20.0));
+        assert_eq!((layout.border.left, layout.border.top), (3.0, 0.0));
+        assert_eq!((layout.padding.right, layout.padding.bottom), (5.0, 0.0));
     }
 
     /// acrender: a table with collapsed borders has half its outer borders as its own border, and
