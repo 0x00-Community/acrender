@@ -374,7 +374,13 @@ pub(crate) struct TextClip<'a> {
 
 impl TextClip<'_> {
     /// The mask: the element's runs on the line and their decorations, opaque
-    pub(crate) fn draw(&self, scene: &mut impl PaintScene, doc: &BaseDocument, scale: f64) {
+    pub(crate) fn draw(
+        &self,
+        scene: &mut impl PaintScene,
+        doc: &BaseDocument,
+        scale: f64,
+        screen: &crate::render::Screen<'_>,
+    ) {
         let mut context = DrawTextContext {
             mask: Some(TextMask {
                 only: Some(self.node),
@@ -392,6 +398,7 @@ impl TextClip<'_> {
             None,
             None,
             &mut context,
+            screen,
         );
     }
 }
@@ -405,6 +412,7 @@ pub(crate) fn draw_text_mask<'a>(
     transform: Affine,
     scale: f64,
     inline_root_id: NodeId,
+    screen: &crate::render::Screen<'_>,
 ) {
     let mut context = DrawTextContext {
         mask: Some(TextMask::default()),
@@ -420,6 +428,7 @@ pub(crate) fn draw_text_mask<'a>(
         None,
         None,
         &mut context,
+        screen,
     );
 }
 
@@ -616,6 +625,7 @@ pub(crate) fn stroke_text<'a>(
     ellipsis: Option<Ellipsis<'a>>,
     source: Option<&str>,
     context: &mut DrawTextContext,
+    screen: &crate::render::Screen<'_>,
 ) {
     let DrawTextContext {
         stack,
@@ -939,6 +949,7 @@ pub(crate) fn stroke_text<'a>(
             inline_root_id,
             line.metrics().baseline,
             mask.is_some(),
+            screen,
         );
     }
 }

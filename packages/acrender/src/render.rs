@@ -226,6 +226,20 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         Rect::new(0.0, 0.0, self.width as f64, self.height as f64)
     }
 
+    /// acrender: where the scene being painted shows (see [`Screen`])
+    pub(crate) fn screen(&self) -> Screen<'_> {
+        let placement = self
+            .recording
+            .borrow()
+            .last()
+            .map_or(Affine::IDENTITY, |b| b.placement);
+        Screen {
+            from_scene: Affine::translate((-self.initial_x, -self.initial_y)) * placement,
+            viewport: self.viewport(),
+            recording: Some(&self.recording),
+        }
+    }
+
     #[cfg(feature = "scrollbars")]
     fn hovered_scrollbar_key(&self) -> Option<acdom::node::ScrollbarRef> {
         self.hovered_scrollbar
@@ -468,6 +482,56 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
             quality,
             alpha: 1.0,
         },
+    }
+}
+
+/// acrender: where the scene being painted shows: the viewport, and the transform from the scene
+/// to the screen (with the placement of the fragment being recorded). Patterns along a line (the
+/// dots and dashes of a border, a text decoration's dots, dashes and waves) are made only where
+/// they show, so that one millions of pixels long (lengths saturate at Blink's `LayoutUnit`
+/// limit, 33554431 px) costs only what shows of it
+#[derive(Clone, Copy)]
+pub(crate) struct Screen<'p> {
+    from_scene: Affine,
+    viewport: Rect,
+    recording: Option<&'p RefCell<Vec<Builder>>>,
+}
+
+impl Screen<'_> {
+    /// Painting into the scene's own space, shown within `rect` (a drop-down's list, drawn on
+    /// top of the page and not recorded)
+    pub(crate) fn within(rect: Rect) -> Screen<'static> {
+        Screen {
+            from_scene: Affine::IDENTITY,
+            viewport: rect,
+            recording: None,
+        }
+    }
+
+    /// The part of the space `transform` maps into the scene that shows: the viewport mapped
+    /// back (its bounding box), grown by `margin`. Where that leaves part of `bounds` (in that
+    /// space) out, the fragment being recorded is right only where it was placed, as when an
+    /// element is culled
+    pub(crate) fn part(&self, transform: Affine, bounds: Rect, margin: f64) -> Rect {
+        let to_screen = self.from_scene * transform;
+        let visible = match to_screen.determinant().abs() > 1e-12 {
+            true => to_screen
+                .inverse()
+                .transform_rect_bbox(self.viewport)
+                .inflate(margin, margin),
+            false => Rect::ZERO,
+        };
+        let inside = visible.x0 <= bounds.x0
+            && visible.y0 <= bounds.y0
+            && bounds.x1 <= visible.x1
+            && bounds.y1 <= visible.y1;
+        if !inside
+            && let Some(recording) = self.recording
+            && let Some(builder) = recording.borrow_mut().last_mut()
+        {
+            builder.cut_short();
+        }
+        visible
     }
 }
 

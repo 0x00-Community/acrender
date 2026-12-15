@@ -711,6 +711,7 @@ impl ElementCx<'_, '_> {
                     None,
                     None,
                     &mut text,
+                    &self.screen(),
                 );
             }
             text.color = None;
@@ -738,6 +739,7 @@ impl ElementCx<'_, '_> {
                 None,
                 None,
                 &mut text,
+                &self.screen(),
             );
             text.color = None;
             scene.pop_layer();
@@ -792,6 +794,8 @@ pub(crate) fn draw_picker(
     );
     let radius = 6.0 * scale;
     let shape = rect.to_rounded_rect(radius);
+    // acrender: the options' text shows within the list
+    let screen = crate::render::Screen::within(rect);
     scene.draw_box_shadow(
         Affine::translate((0.0, 3.0 * scale)),
         rect,
@@ -842,6 +846,7 @@ pub(crate) fn draw_picker(
             None,
             None,
             &mut text,
+            &screen,
         );
     }
     scene.pop_layer();

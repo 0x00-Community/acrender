@@ -113,21 +113,41 @@ fn chrome_dash_gap(length: f64, dash: f64, gap: f64) -> Option<f64> {
 
 /// acrender: where the centres of the dots of a dotted straight edge `length` long fall along
 /// it (dots as wide as the edge is thick): one in each corner and the rest spread evenly
-/// between them, about two dots apart, or a single dot in the middle of a short edge
-fn dot_offsets(length: f64, thickness: f64) -> Vec<f64> {
+/// between them, about two dots apart, or a single dot in the middle of a short edge. Only
+/// those from `lo` to `hi` along it, so that what shows of a very long edge is all that costs
+fn dot_offsets(length: f64, thickness: f64, (lo, hi): (f64, f64)) -> Vec<f64> {
     let radius = thickness / 2.0;
     let span = length - thickness;
     if span <= 0.0 {
-        return vec![length / 2.0];
+        let middle = length / 2.0;
+        return if (lo..=hi).contains(&middle) {
+            vec![middle]
+        } else {
+            Vec::new()
+        };
     }
-    let gaps = (span / (2.0 * thickness)).round().max(1.0) as usize;
-    let spacing = span / gaps as f64;
-    (0..=gaps).map(|i| radius + i as f64 * spacing).collect()
+    let gaps = (span / (2.0 * thickness)).round().max(1.0);
+    let spacing = span / gaps;
+    let first = ((lo - radius) / spacing).ceil().max(0.0);
+    let last = ((hi - radius) / spacing).floor().min(gaps);
+    if first.is_nan() || last.is_nan() || first > last {
+        return Vec::new();
+    }
+    (first as usize..=last as usize)
+        .map(|i| radius + i as f64 * spacing)
+        .collect()
 }
 
 /// Return `count` points spaced `spacing` apart (by arc length) along `path`,
 /// starting at its beginning. Used to place dots along a rounded border.
-fn sample_points_along_path(path: &BezPath, spacing: f64, count: usize) -> Vec<Point> {
+/// acrender: only those in `visible`, so that what shows of a very long border is all that
+/// costs (the stretches of the path outside it are skipped whole)
+fn sample_points_along_path(
+    path: &BezPath,
+    spacing: f64,
+    count: usize,
+    visible: Rect,
+) -> Vec<Point> {
     // Flatten to a polyline so we can walk it by arc length.
     let mut poly: Vec<Point> = Vec::new();
     kurbo::flatten(path.iter(), 0.1, |el| match el {
@@ -140,27 +160,48 @@ fn sample_points_along_path(path: &BezPath, spacing: f64, count: usize) -> Vec<P
         _ => {}
     });
 
-    let mut points = Vec::with_capacity(count);
+    let mut points = Vec::new();
     if poly.len() < 2 {
         return points;
     }
 
-    let mut seg = 0;
+    // acrender: the dots of each stretch of the polyline: those whose distance along the path
+    // falls in it (beyond its end, in the last one); a stretch outside `visible` is skipped
+    let mut next = 0;
     let mut seg_start = 0.0;
-    let mut seg_len = (poly[1] - poly[0]).hypot();
-    for i in 0..count {
-        let target = i as f64 * spacing;
-        while seg + 2 < poly.len() && target > seg_start + seg_len {
-            seg_start += seg_len;
-            seg += 1;
-            seg_len = (poly[seg + 1] - poly[seg]).hypot();
-        }
-        let t = if seg_len > 0.0 {
-            ((target - seg_start) / seg_len).clamp(0.0, 1.0)
-        } else {
-            0.0
+    let last = poly.len() - 2;
+    for seg in 0..=last {
+        let (a, b) = (poly[seg], poly[seg + 1]);
+        let seg_len = (b - a).hypot();
+        let seg_end = seg_start + seg_len;
+        let end = match seg == last {
+            true => count,
+            false => ((seg_end / spacing).floor() as usize + 1).min(count),
         };
-        points.push(poly[seg].lerp(poly[seg + 1], t));
+        let end = end.max(next);
+        let stretch = Rect::from_points(a, b);
+        let overlaps = stretch.x1 >= visible.x0
+            && stretch.x0 <= visible.x1
+            && stretch.y1 >= visible.y0
+            && stretch.y0 <= visible.y1;
+        if !overlaps {
+            next = end;
+        } else {
+            for i in next..end {
+                let target = i as f64 * spacing;
+                let t = if seg_len > 0.0 {
+                    ((target - seg_start) / seg_len).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let point = a.lerp(b, t);
+                if visible.contains(point) {
+                    points.push(point);
+                }
+            }
+            next = end;
+        }
+        seg_start = seg_end;
     }
     points
 }
@@ -215,8 +256,9 @@ impl BorderPiece {
     /// The shape of the piece `width` (CSS px) thick drawn in `style`, in device px: dashes
     /// (`chrome_dash_gap`) or dots fitted from end to end, or for `double` two lines with a gap
     /// between them, the gap a third of the border rounded to whole CSS px and the lines sharing
-    /// the rest, as in Chrome (solid when that leaves no gap); any other style is solid
-    fn path(&self, style: BorderStyle, width: f64, scale: f64) -> BezPath {
+    /// the rest, as in Chrome (solid when that leaves no gap); any other style is solid. Dashes
+    /// and dots are made only where they reach into `visible` (`ElementCx::visible_part`)
+    fn path(&self, style: BorderStyle, width: f64, scale: f64, visible: Rect) -> BezPath {
         let (start, end, at, thickness) = (
             self.start * scale,
             self.end * scale,
@@ -229,8 +271,16 @@ impl BorderPiece {
             false => Rect::new(c0, a0, c1, a1),
         };
         let (near, far) = (at - thickness / 2.0, at + thickness / 2.0);
+        // acrender: the stretch along the piece that can show, and whether it shows across
+        let visible = visible.inflate(thickness, thickness);
+        let (lo, hi, across) = match self.horizontal {
+            true => (visible.x0, visible.x1, (visible.y0, visible.y1)),
+            false => (visible.y0, visible.y1, (visible.x0, visible.x1)),
+        };
+        let shows = far >= across.0 && near <= across.1;
         let mut path = BezPath::new();
         match style {
+            BorderStyle::Dashed | BorderStyle::Dotted if !shows => {}
             BorderStyle::Dashed => {
                 let (dash_ratio, gap_ratio) = dashed_ratios(thickness, scale);
                 let dash = dash_ratio * thickness;
@@ -238,15 +288,16 @@ impl BorderPiece {
                     path.extend(rect(start, end, near, far).path_elements(0.1));
                     return path;
                 };
-                let mut along = start;
-                while along < end - 0.01 {
+                let first = ((lo - start - dash) / (dash + gap)).floor().max(0.0);
+                let mut along = start + first * (dash + gap);
+                while along < end - 0.01 && along <= hi {
                     let to = (along + dash).min(end);
                     path.extend(rect(along, to, near, far).path_elements(0.1));
                     along = to + gap;
                 }
             }
             BorderStyle::Dotted => {
-                for offset in dot_offsets(length, thickness) {
+                for offset in dot_offsets(length, thickness, (lo - start, hi - start)) {
                     let center = match self.horizontal {
                         true => Point::new(start + offset, at),
                         false => Point::new(at, start + offset),
@@ -645,6 +696,12 @@ impl ElementCx<'_, '_> {
     /// (so a round-capped dash pattern would render nothing); drawing them
     /// explicitly also lets us anchor a dot in each square corner. acrender: they
     /// are clipped to `clip` when there is one, as dashes are.
+    /// acrender: the part of the element's space (device px) that shows, grown by `margin`
+    /// (see [`super::Screen::part`])
+    pub(super) fn visible_part(&self, bounds: Rect, margin: f64) -> Rect {
+        self.screen().part(self.transform, bounds, margin)
+    }
+
     pub(super) fn draw_dotted_border_edge(
         &self,
         scene: &mut impl PaintScene,
@@ -657,6 +714,8 @@ impl ElementCx<'_, '_> {
             return;
         }
         let radius = thickness / 2.0;
+        // acrender: the dots whose centres fall here (a dot's width beyond the viewport)
+        let visible = self.visible_part(self.frame.border_box, thickness + 1.0);
 
         let mut path = BezPath::new();
         if self.frame.has_border_radius() {
@@ -670,7 +729,7 @@ impl ElementCx<'_, '_> {
             }
             let count = (perimeter / (2.0 * thickness)).round().max(1.0);
             let spacing = perimeter / count;
-            for center in sample_points_along_path(&centerline, spacing, count as usize) {
+            for center in sample_points_along_path(&centerline, spacing, count as usize, visible) {
                 path.extend(Circle::new(center, radius).path_elements(0.1));
             }
         } else {
@@ -694,8 +753,19 @@ impl ElementCx<'_, '_> {
                 }
             };
 
-            for along in dot_offsets(length, thickness) {
-                path.extend(Circle::new(dot_center(along), radius).path_elements(0.1));
+            let (lo, hi) = match edge {
+                Edge::Top | Edge::Bottom => (visible.x0 - bb.x0, visible.x1 - bb.x0),
+                Edge::Left | Edge::Right => (visible.y0 - bb.y0, visible.y1 - bb.y0),
+            };
+            let across = dot_center(0.0);
+            let shows = match edge {
+                Edge::Top | Edge::Bottom => (visible.y0..=visible.y1).contains(&across.y),
+                Edge::Left | Edge::Right => (visible.x0..=visible.x1).contains(&across.x),
+            };
+            if shows {
+                for along in dot_offsets(length, thickness, (lo, hi)) {
+                    path.extend(Circle::new(dot_center(along), radius).path_elements(0.1));
+                }
             }
         }
 
@@ -754,6 +824,7 @@ impl ElementCx<'_, '_> {
         };
 
         let scale = self.scale;
+        let visible = self.visible_part(self.frame.border_box, 0.0);
         // acrender: (strength, paint order among equally strong edges, colour, shape)
         let mut segments: Vec<((f32, u8), usize, Color, BezPath)> = Vec::new();
         let mut add = |edge: CollapsedEdge, piece: BorderPiece, order: usize| {
@@ -784,7 +855,7 @@ impl ElementCx<'_, '_> {
                 BorderStyle::Ridge | BorderStyle::Inset => true,
                 BorderStyle::Groove | BorderStyle::Outset => false,
                 _ => {
-                    let path = piece.path(edge.style, width, scale);
+                    let path = piece.path(edge.style, width, scale, visible);
                     segments.push((edge.strength(), order, color, path));
                     return;
                 }

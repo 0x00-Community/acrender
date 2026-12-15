@@ -250,7 +250,7 @@ impl ElementCx<'_, '_> {
             None,
         );
         match &self.text_clip {
-            Some(clip) => clip.draw(scene, self.context.dom, self.scale),
+            Some(clip) => clip.draw(scene, self.context.dom, self.scale, &self.screen()),
             None => self.draw_box_text_mask(scene, self.node, self.transform),
         }
         scene.pop_layer(); // DestIn layer
@@ -287,7 +287,15 @@ impl ElementCx<'_, '_> {
                 let y = (layout.padding.top + layout.border.top) as f64 - scroll.y
                     + text.block_offset as f64;
                 let at = transform * Affine::translate((x * scale, y * scale));
-                crate::text::draw_text_mask(scene, text.layout.lines(), doc, at, scale, node.id);
+                crate::text::draw_text_mask(
+                    scene,
+                    text.layout.lines(),
+                    doc,
+                    at,
+                    scale,
+                    node.id,
+                    &self.screen(),
+                );
             }
         }
         let inner = transform.pre_translate(Vec2::new(-scroll.x * scale, -scroll.y * scale));

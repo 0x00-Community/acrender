@@ -213,6 +213,13 @@ impl Builder {
         }
     }
 
+    /// acrender: painting left part of an element out where this placement does not show it
+    /// (dots and dashes of a border far longer than the viewport): as when culling an element,
+    /// the fragment is only right where it was recorded
+    pub(crate) fn cut_short(&mut self) {
+        self.culled = true;
+    }
+
     /// Notes an element the painter is about to paint into this fragment.
     pub(crate) fn visit(
         &mut self,

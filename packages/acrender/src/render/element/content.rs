@@ -237,6 +237,7 @@ impl ElementCx<'_, '_> {
                 self.ellipsis(text_layout),
                 Some(&text_layout.text),
                 &mut draw_text_context,
+                &self.screen(),
             );
         }
     }
@@ -315,6 +316,7 @@ impl ElementCx<'_, '_> {
                     None,
                     Some(placeholder_text),
                     &mut draw_text_context,
+                    &self.screen(),
                 );
                 return;
             }
@@ -328,6 +330,7 @@ impl ElementCx<'_, '_> {
                 None,
                 Some(input_data.editor.raw_text()),
                 &mut draw_text_context,
+                &self.screen(),
             );
         }
     }
@@ -389,6 +392,7 @@ impl ElementCx<'_, '_> {
                 None,
                 Some(&marker_text),
                 &mut draw_text_context,
+                &self.screen(),
             );
         }
     }

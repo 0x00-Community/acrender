@@ -224,6 +224,7 @@ fn draw_decoration_line(
     deco_style: TextDecorationStyle,
     inset_start: f64,
     inset_end: f64,
+    screen: &crate::render::Screen<'_>,
 ) {
     // Inset the line from the box's start/end edges (assumes LTR: start is the left edge).
     // Negative insets extend the line past the text.
@@ -235,6 +236,18 @@ fn draw_decoration_line(
     let y = (baseline - offset + size / 2.0) as f64;
     let size = size as f64;
     let butt_stroke = Stroke::new(size).with_caps(Cap::Butt);
+    // acrender: dots, dashes and waves are made only from `lo` to `hi`, where they show
+    let (lo, hi) = match deco_style {
+        TextDecorationStyle::Dotted | TextDecorationStyle::Dashed | TextDecorationStyle::Wavy => {
+            let line = Rect::new(x, y - 3.0 * size, x + w, y + 3.0 * size);
+            let visible = screen.part(transform, line, 4.0 * size + 1.0);
+            match (visible.y0..=visible.y1).contains(&y) {
+                true => (visible.x0, visible.x1),
+                false => return,
+            }
+        }
+        _ => (x, x + w),
+    };
 
     match deco_style {
         // `solid`
@@ -257,8 +270,9 @@ fn draw_decoration_line(
         TextDecorationStyle::Dotted => {
             let radius = size / 2.0;
             let step = 2.0 * size;
-            let mut cx = x + radius;
-            while cx <= x + w - radius {
+            let first = ((lo - x - 2.0 * radius) / step).ceil().max(0.0);
+            let mut cx = x + radius + first * step;
+            while cx <= x + w - radius && cx <= hi + radius {
                 let dot = Circle::new((cx, y), radius);
                 scene.fill(Fill::NonZero, transform, brush, None, &dot);
                 cx += step;
@@ -277,8 +291,9 @@ fn draw_decoration_line(
             } else {
                 nominal_gap
             };
-            let mut dx = x;
-            while dx < x + w {
+            let first = ((lo - x - dash) / (dash + gap)).floor().max(0.0);
+            let mut dx = x + first * (dash + gap);
+            while dx < x + w && dx <= hi {
                 let end = (dx + dash).min(x + w);
                 let rect = Rect::new(dx, y - size / 2.0, end, y + size / 2.0);
                 scene.fill(Fill::NonZero, transform, brush, None, &rect);
@@ -289,11 +304,13 @@ fn draw_decoration_line(
         TextDecorationStyle::Wavy => {
             let amplitude = size;
             let half_wave = (2.0 * size).max(1.0);
+            // acrender: from the first whole wave that reaches `lo`, so it keeps its phase
+            let first = ((lo - x) / (2.0 * half_wave)).floor().max(0.0) * 2.0;
+            let mut px = x + first * half_wave;
             let mut path = BezPath::new();
-            path.move_to((x, y));
-            let mut px = x;
+            path.move_to((px, y));
             let mut up = true;
-            while px < x + w {
+            while px < x + w && px <= hi + half_wave {
                 let nx = (px + half_wave).min(x + w);
                 // A quad Bézier reaches half the control-point offset at its
                 // midpoint, so use `2 * amplitude` to hit the target peak.
@@ -323,6 +340,7 @@ pub(super) fn flush_line_decorations(
     inline_root_id: NodeId,
     line_baseline: f32,
     masked: bool,
+    screen: &crate::render::Screen<'_>,
 ) {
     // Draw innermost boxes first so ancestors' decorations paint on top, matching the
     // per-run drawing order this replaced (`stack.iter().rev()`).
@@ -414,6 +432,7 @@ pub(super) fn flush_line_decorations(
                 deco.style,
                 inset_start,
                 inset_end,
+                screen,
             );
         }
         if deco.line & OVERLINE != 0 {
@@ -451,6 +470,7 @@ pub(super) fn flush_line_decorations(
                 deco.style,
                 inset_start,
                 inset_end,
+                screen,
             );
         }
         if deco.line & LINE_THROUGH != 0 {
@@ -484,6 +504,7 @@ pub(super) fn flush_line_decorations(
                 deco.style,
                 inset_start,
                 inset_end,
+                screen,
             );
         }
     }
