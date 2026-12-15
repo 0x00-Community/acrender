@@ -233,3 +233,56 @@ fn a_huge_border_or_box_paints_without_overflowing() {
         }
     }
 }
+
+/// The fills of `color` (8-bit RGB) painting `html` on an 800 x 600 page at device `scale`,
+/// as their points (device px, unrounded)
+fn fills_of(html: &str, scale: f32, color: [u8; 3]) -> Vec<Vec<Point>> {
+    let mut doc = support::load(html, support::config(800, 600, scale, None));
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, f64::from(scale), 800, 600, 0, 0);
+    scene
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::Fill(fill) => {
+                let Paint::Solid(c) = &fill.brush else {
+                    return None;
+                };
+                let rgba = c.to_rgba8();
+                ([rgba.r, rgba.g, rgba.b] == color).then(|| {
+                    (fill.transform * fill.shape.clone())
+                        .elements()
+                        .iter()
+                        .filter_map(|element| match element {
+                            PathEl::MoveTo(p) | PathEl::LineTo(p) => Some(*p),
+                            _ => None,
+                        })
+                        .collect()
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_inline_box_at_a_fractional_place_paints_its_sides_on_whole_pixels() {
+    // acrender: Blink paints an inline box's border on its pixel-snapped rect; a 4px double
+    // side 10.4px in is two 1px stripes at x 10 and 13 (Chrome), not smeared from 10.4 to 14.4
+    let html = "<style>body { margin: 0; font: 16px/20px sans-serif }</style>\
+        <span style='margin-left: 10.4px; border-left: 4px double red; \
+        border-right: 4px solid blue'>x</span>";
+    let stripes = fills_of(html, 1.0, [255, 0, 0]);
+    let columns: Vec<(f64, f64)> = stripes
+        .iter()
+        .map(|points| {
+            let xs = points.iter().map(|p| p.x);
+            (
+                xs.clone().fold(f64::MAX, f64::min),
+                xs.fold(f64::MIN, f64::max),
+            )
+        })
+        .collect();
+    assert_eq!(columns, [(10.0, 11.0), (13.0, 14.0)], "{stripes:?}");
+}

@@ -323,6 +323,8 @@ impl InlineFragment {
             .map_or(self.right, |x| x - margin(g.margin_right()));
         let y0 = self.top - padding.y0 - border.y0;
         let y1 = self.bottom + padding.y1 + border.y1;
+        // acrender: Blink paints the piece on whole device pixels (`ToPixelSnappedRect`)
+        let [x0, y0, x1, y1] = snap_to_device(transform, [x0, y0, x1, y1]);
         if x1 <= x0 {
             return;
         }
@@ -963,4 +965,16 @@ pub(crate) fn draw_text_selection(
 /// acrender: whether a box's own painting shows (`visibility: visible`)
 fn shown(style: &values::ComputedStyle) -> bool {
     *style.groups.visibility() == Visibility::Visible
+}
+
+/// acrender: the rectangle `[x0, y0, x1, y1]` with its edges moved to the nearest device pixel
+/// (halves up) where `transform` only translates; unchanged under any other transform
+fn snap_to_device(transform: Affine, rect: [f64; 4]) -> [f64; 4] {
+    let [a, b, c, d, tx, ty] = transform.as_coeffs();
+    if (a, b, c, d) != (1.0, 0.0, 0.0, 1.0) {
+        return rect;
+    }
+    let snap = |v: f64, t: f64| (v + t + 0.5).floor() - t;
+    let [x0, y0, x1, y1] = rect;
+    [snap(x0, tx), snap(y0, ty), snap(x1, tx), snap(y1, ty)]
 }
