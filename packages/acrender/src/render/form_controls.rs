@@ -26,6 +26,12 @@ struct Palette {
     disabled_track: Color,
     disabled_track_edge: Color,
     disabled_thumb: Color,
+    /// a progress bar's or meter's track, the edges round them
+    gauge_track: Color,
+    progress_edge: Color,
+    meter_edge: Color,
+    /// a meter's value in its optimum, suboptimal and even less good regions
+    meter_values: [Color; 3],
 }
 
 const LIGHT: Palette = Palette {
@@ -41,6 +47,14 @@ const LIGHT: Palette = Palette {
     disabled_track: Color::from_rgba8(239, 239, 239, 77),
     disabled_track_edge: Color::from_rgba8(118, 118, 118, 77),
     disabled_thumb: Color::from_rgb8(203, 203, 203),
+    gauge_track: Color::from_rgb8(239, 239, 239),
+    progress_edge: Color::from_rgba8(118, 118, 118, 128),
+    meter_edge: Color::from_rgb8(203, 203, 203),
+    meter_values: [
+        Color::from_rgb8(16, 124, 16),
+        Color::from_rgb8(255, 185, 0),
+        Color::from_rgb8(216, 59, 1),
+    ],
 };
 
 /// acrender: `color-scheme: dark` (all opaque)
@@ -57,6 +71,14 @@ const DARK: Palette = Palette {
     disabled_track: Color::from_rgb8(54, 54, 54),
     disabled_track_edge: Color::from_rgb8(98, 98, 98),
     disabled_thumb: Color::from_rgb8(117, 117, 117),
+    gauge_track: Color::from_rgb8(59, 59, 59),
+    progress_edge: Color::from_rgb8(133, 133, 133),
+    meter_edge: Color::from_rgb8(133, 133, 133),
+    meter_values: [
+        Color::from_rgb8(116, 179, 116),
+        Color::from_rgb8(242, 200, 18),
+        Color::from_rgb8(233, 143, 109),
+    ],
 };
 
 /// acrender: the tick Chrome draws on an accent that white has less than 3:1 contrast with
@@ -119,11 +141,16 @@ impl ElementCx<'_, '_> {
         Some(Color::from_rgb8(r, g, b))
     }
 
-    /// Chrome's palette for the control's used colour scheme: dark when its `color-scheme` allows
-    /// dark and the page prefers it, or allows only dark
-    fn palette(&self) -> &'static Palette {
+    /// Whether the control's used colour scheme is dark: its `color-scheme` allows dark and the
+    /// page prefers it, or allows only dark
+    pub(super) fn dark_scheme(&self) -> bool {
         let prefers_dark = self.context.dom.viewport().color_scheme == ColorScheme::Dark;
-        match self.style.groups.color_scheme().is_dark(prefers_dark) {
+        self.style.groups.color_scheme().is_dark(prefers_dark)
+    }
+
+    /// Chrome's palette for the control's used colour scheme
+    fn palette(&self) -> &'static Palette {
+        match self.dark_scheme() {
             true => &DARK,
             false => &LIGHT,
         }
@@ -204,19 +231,21 @@ impl ElementCx<'_, '_> {
         if !self.has_native_appearance() {
             return;
         }
+        let palette = self.palette();
         let (fraction, value, edge) = match gauge {
             Gauge::Progress(fraction) => (
                 fraction,
-                Color::from_rgb8(0, 117, 255),
-                Color::from_rgba8(118, 118, 118, 128),
+                self.host_accent().unwrap_or(palette.accent),
+                palette.progress_edge,
             ),
             Gauge::Meter(fraction, region) => {
+                let [optimum, suboptimal, even_less_good] = palette.meter_values;
                 let value = match region {
-                    GaugeRegion::Optimum => Color::from_rgb8(16, 124, 16),
-                    GaugeRegion::Suboptimal => Color::from_rgb8(255, 185, 0),
-                    GaugeRegion::EvenLessGood => Color::from_rgb8(216, 59, 1),
+                    GaugeRegion::Optimum => optimum,
+                    GaugeRegion::Suboptimal => suboptimal,
+                    GaugeRegion::EvenLessGood => even_less_good,
                 };
-                (Some(fraction), value, Color::from_rgb8(203, 203, 203))
+                (Some(fraction), value, palette.meter_edge)
             }
         };
         let content = self.frame.content_box;
@@ -231,7 +260,7 @@ impl ElementCx<'_, '_> {
         scene.fill(
             Fill::NonZero,
             self.transform,
-            Color::from_rgb8(239, 239, 239),
+            palette.gauge_track,
             None,
             &track,
         );

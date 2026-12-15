@@ -502,3 +502,60 @@ fn controls_in_a_dark_color_scheme_take_chrome_s_dark_colours() {
         .collect();
     assert_eq!(drawn, [ACCENT, WHITE]);
 }
+
+#[test]
+fn fields_buttons_and_gauges_in_a_dark_color_scheme_take_chrome_s_dark_colours() {
+    // Chrome 159 with `color-scheme: dark`: a button is ButtonFace #6b6b6b with a frame of the same
+    // colour; a text field, select and textarea are Field #3b3b3b in a #858585
+    // frame; a progress bar is the dark accent on a #3b3b3b track in a #858585 edge, a meter's
+    // optimum value #74b374
+    let page = "<style>body { margin: 0 } div { color-scheme: dark } \
+        div > * { position: absolute; margin: 0; top: 10px }</style><div>\
+        <button id=b style='left: 10px'>B</button><input id=t style='left: 60px; width: 40px'>\
+        <select id=s style='left: 130px'><option>S</option></select>\
+        <textarea id=a rows=1 cols=2 style='left: 190px'></textarea>\
+        <progress value=0.5 style='left: 260px; width: 60px'></progress>\
+        <meter value=0.5 style='left: 340px; width: 60px'></meter></div>";
+    let (doc, marks) = painted(page, None);
+    let rgb = |v: u8| [v, v, v, 255];
+    let colours = |id: &str| -> Vec<[u8; 4]> {
+        within(&marks, box_of(&doc, id))
+            .iter()
+            .map(|m| m.rgba)
+            .collect()
+    };
+    let has = |id: &str, wanted: &[[u8; 4]]| {
+        let got = colours(id);
+        assert!(
+            wanted.iter().all(|c| got.contains(c)),
+            "#{id}: {got:?} lacks {wanted:?}"
+        );
+        let faces = within(&marks, box_of(&doc, id));
+        let light = faces.iter().any(|m| m.stroke.is_none() && m.rgba == WHITE);
+        assert!(
+            !light,
+            "#{id} keeps no light face (a select's arrow is white): {got:?}"
+        );
+    };
+    has("b", &[rgb(107)]);
+    has("t", &[rgb(59), rgb(133)]);
+    has("s", &[rgb(59), rgb(133)]);
+    has("a", &[rgb(59), rgb(133)]);
+    let gauge = |x: f64| -> Vec<[u8; 4]> {
+        within(&marks, Rect::new(x, 0.0, x + 60.0, 40.0))
+            .iter()
+            .map(|m| m.rgba)
+            .collect()
+    };
+    assert_eq!(gauge(260.0), [rgb(59), [153, 200, 255, 255], rgb(133)]);
+    assert_eq!(gauge(340.0), [rgb(59), [116, 179, 116, 255], rgb(133)]);
+    // the dark frames are still the native ones: one 1px stroke round each field's border box
+    let t = box_of(&doc, "t");
+    let frame = marks.iter().find(|m| {
+        m.stroke.is_some() && m.rgba == rgb(133) && near(m.bounds, t.inflate(-0.5, -0.5))
+    });
+    assert!(
+        frame.is_some_and(|m| m.stroke.as_ref().unwrap().width == 1.0),
+        "{marks:?}"
+    );
+}

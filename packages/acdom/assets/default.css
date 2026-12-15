@@ -185,17 +185,18 @@ button {
 }
 
 /* acrender: Chrome's borders and padding (its text field theme pads the content 2px on each side);
-   a native field paints its 2px inset border as Chrome draws it, one #767676 pixel (render::border) */
+   a native field paints its 2px inset border as Chrome draws it, one pixel of its colour
+   (render::border). Colours follow the control's colour scheme, as in Chrome's html.css */
 input {
-    border: 2px inset #767676;
+    border: 2px inset light-dark(#767676, #858585);
     padding: 1px 2px;
-    background-color: white;
+    background-color: Field;
 }
 
 textarea {
-    border: 1px solid #767676;
+    border: 1px solid light-dark(#767676, #858585);
     padding: 2px;
-    background-color: white;
+    background-color: Field;
 }
 
 /* acrender: form controls draw in FieldText / ButtonText, not the page's colour (Firefox and Chrome) */
@@ -203,7 +204,7 @@ input,
 textarea,
 select,
 button {
-    color: black;
+    color: FieldText;
 }
 
 textarea {
@@ -229,9 +230,9 @@ textarea[wrap=off i] {
 select {
     display: inline-block;
     box-sizing: border-box;
-    border: 1px solid #767676;
+    border: 1px solid light-dark(#767676, #858585);
     padding: 0;
-    background-color: white;
+    background-color: Field;
     white-space: nowrap;
 }
 
@@ -266,8 +267,8 @@ input[type="color" i] {
     width: 50px;
     height: 27px;
     padding: 1px 2px;
-    border: 1px solid #767676;
-    background-color: #EFEFEF;
+    border: 1px solid ButtonBorder;
+    background-color: ButtonFace;
 }
 
 input:focus,
@@ -280,10 +281,10 @@ input[type="submit" i],
 input[type="reset" i],
 input[type="button" i] {
     box-sizing: border-box;
-    border: 2px outset #767676;
+    border: 2px outset ButtonBorder;
     padding: 1px 6px;
-    color: black;
-    background-color: #EFEFEF;
+    color: ButtonText;
+    background-color: ButtonFace;
     text-align: center;
     display: inline-block;
 }

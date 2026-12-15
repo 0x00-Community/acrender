@@ -307,7 +307,7 @@ impl ElementCx<'_, '_> {
     }
 
     /// acrender: a button or text field with its native appearance and the UA sheet's 2px
-    /// outset / inset #767676 border is drawn as Chrome's theme draws it: one #767676 pixel
+    /// outset / inset border is drawn as Chrome's theme draws it: one pixel of that colour
     /// round the border box, 2px corners. Like Chrome (`LayoutTheme::IsControlStyled`, and its
     /// theme painter's fallback for rounded or image backgrounds), a page's own border colour or
     /// style, background colour or image, rounded corners, or a text field's box shadow leave the
@@ -316,8 +316,26 @@ impl ElementCx<'_, '_> {
     fn draw_native_control_border(&self, scene: &mut impl PaintScene) -> bool {
         use acdom::acss::properties::keywords::Appearance;
         use acdom::acss::values::image::ImageOf;
-        const FRAME: Color = Color::from_rgb8(118, 118, 118);
-        const BUTTON_FACE: Color = Color::from_rgb8(239, 239, 239);
+        // acrender: the UA sheet's frame and face per scheme (light, dark): ButtonBorder and
+        // ButtonFace for a button, light-dark(#767676, #858585) and Field for a text field, which
+        // Chrome's theme draws its frame in
+        const BUTTON: [(Color, Color); 2] = [
+            (
+                Color::from_rgb8(118, 118, 118),
+                Color::from_rgb8(239, 239, 239),
+            ),
+            (
+                Color::from_rgb8(107, 107, 107),
+                Color::from_rgb8(107, 107, 107),
+            ),
+        ];
+        const FIELD: [(Color, Color); 2] = [
+            (Color::from_rgb8(118, 118, 118), Color::WHITE),
+            (
+                Color::from_rgb8(133, 133, 133),
+                Color::from_rgb8(59, 59, 59),
+            ),
+        ];
         let g = &self.style.groups;
         if matches!(g.appearance(), Appearance::None) {
             return false;
@@ -327,16 +345,17 @@ impl ElementCx<'_, '_> {
         let is_type = |kinds: &[&str]| {
             input_type.is_some_and(|t| kinds.iter().any(|k| t.eq_ignore_ascii_case(k)))
         };
-        let (wanted, face) = if *name == acdom::local_name!("button")
+        let scheme = usize::from(self.dark_scheme());
+        let (wanted, (frame_color, face)) = if *name == acdom::local_name!("button")
             || (*name == acdom::local_name!("input") && is_type(&["button", "submit", "reset"]))
         {
-            (BorderStyle::Outset, BUTTON_FACE)
+            (BorderStyle::Outset, BUTTON[scheme])
         } else if *name == acdom::local_name!("input")
             && !is_type(&[
                 "checkbox", "radio", "range", "color", "file", "image", "hidden",
             ])
         {
-            (BorderStyle::Inset, Color::WHITE)
+            (BorderStyle::Inset, FIELD[scheme])
         } else {
             return false;
         };
@@ -352,7 +371,7 @@ impl ElementCx<'_, '_> {
         };
         let styled = !sides
             .iter()
-            .all(|(style, color)| *style == wanted && is(color, FRAME))
+            .all(|(style, color)| *style == wanted && is(color, frame_color))
             || !is(g.background_color(), face)
             || g.background_image()
                 .0
@@ -367,7 +386,13 @@ impl ElementCx<'_, '_> {
         let radius = 2.0 * self.scale;
         let frame = self.frame.border_box - Insets::uniform(width / 2.0);
         let frame = kurbo::RoundedRect::from_rect(frame, radius - width / 2.0);
-        scene.stroke(&Stroke::new(width), self.transform, FRAME, None, &frame);
+        scene.stroke(
+            &Stroke::new(width),
+            self.transform,
+            frame_color,
+            None,
+            &frame,
+        );
         true
     }
 
