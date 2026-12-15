@@ -2847,7 +2847,7 @@ impl BaseDocument {
             .offset_parent()
             .filter(|parent| !parent.is_static_body());
         let (mut place, _) = self.physical_unrounded_geometry(node.id);
-        let mut current = node.containing_block();
+        let mut current = node.offset_chain_parent();
         while let Some(block) = current.and_then(|id| self.nodes.get(id)) {
             let scroll = block.scroll_offset();
             place.x += scroll.x as f32;
@@ -2855,7 +2855,7 @@ impl BaseDocument {
             if parent.is_some_and(|parent| parent.id == block.id) {
                 break;
             }
-            current = block.containing_block();
+            current = block.offset_chain_parent();
         }
         if let Some(parent) = parent {
             let (at, layout) = self.physical_unrounded_geometry(parent.id);

@@ -1609,12 +1609,28 @@ impl Node {
         self.offset_parent_above(self.is_static_position())
     }
 
+    /// acrender: the box above this one on the way to its offset parent: its containing block,
+    /// except that a cell's row and a row's row group come before the table that places them (a
+    /// positioned row is the offset parent of its cells, as in Chrome)
+    pub(crate) fn offset_chain_parent(&self) -> Option<NodeId> {
+        let block = self.containing_block()?;
+        if self.oof_containing_block.get().is_none()
+            && self.with(block).flags.is_table_root()
+            && let Some(part) = self
+                .parent
+                .filter(|&part| part != block && self.with(part).layout_parent.get() == Some(block))
+        {
+            return Some(part);
+        }
+        Some(block)
+    }
+
     /// acrender: the nearest layout ancestor that is an offset parent of an element that is
     /// positioned or not (`element_is_static`): of an inline element, above its inline root
     pub(crate) fn offset_parent_above(&self, element_is_static: bool) -> Option<&Node> {
         let mut node = self;
         loop {
-            node = self.with(node.containing_block()?);
+            node = self.with(node.offset_chain_parent()?);
             if node.is_offset_parent(element_is_static) {
                 return Some(node);
             }

@@ -2336,4 +2336,26 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_positioned_row_or_row_group_is_the_offset_parent_of_its_cells() {
+        let doc = load(
+            "<!doctype html><style>body{margin:0} table{margin:7px;border-spacing:2px} \
+             td{width:10px;height:20px;padding:0}</style>\
+             <table id=t><tbody id=tb style='position:relative'><tr><td id=c1></td></tr>\
+             <tr id=tr style='position:relative'><td id=c2></td><td id=c3></td></tr>\
+             </tbody></table>",
+        );
+        let offset = |name: &str| {
+            let rect = doc.offset_rect(by_id(&doc, name)).unwrap();
+            (rect.x, rect.y)
+        };
+        // acrender: Chrome 159's offsetLeft / offsetTop: a cell's offset parent is its positioned
+        // row, or else its positioned row group, before the table
+        assert_eq!(offset("tb"), (9.0, 9.0));
+        assert_eq!(offset("tr"), (0.0, 22.0));
+        assert_eq!(offset("c1"), (0.0, 0.0));
+        assert_eq!(offset("c2"), (0.0, 0.0));
+        assert_eq!(offset("c3"), (12.0, 0.0));
+    }
 }
