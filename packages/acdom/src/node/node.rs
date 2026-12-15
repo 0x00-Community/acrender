@@ -1516,9 +1516,7 @@ impl Node {
         let Some(element) = self.element_data() else {
             return false;
         };
-        if self.flags.is_inline_root()
-            || crate::layout::replaced::is_inline_box_element(&element.name.local)
-        {
+        if self.flags.is_inline_root() || crate::layout::replaced::is_inline_box_element(element) {
             return false;
         }
         self.style()

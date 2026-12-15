@@ -159,7 +159,7 @@ pub(crate) fn build_inline_layout_into(
                     let descends = match (display.outside(), display.inside()) {
                         (DisplayOutside::None, DisplayInside::Contents) => true,
                         (DisplayOutside::Inline, DisplayInside::Flow) => {
-                            !is_inline_box_element(&element.name.local)
+                            !is_inline_box_element(element)
                         }
                         _ => false,
                     };
@@ -253,7 +253,7 @@ pub(crate) fn build_inline_layout_into(
                     (DisplayOutside::Inline, DisplayInside::Flow) => {
                         let tag_name = &element_data.name.local;
 
-                        if is_inline_box_element(tag_name) {
+                        if is_inline_box_element(element_data) {
                             if is_out_of_flow {
                                 builder.push_floated_box(FloatedBox {
                                     id: node_id.as_u64(),

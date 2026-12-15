@@ -61,6 +61,11 @@ pub struct ElementData {
     /// acrender: how many load attempts of this \<img\> have ended (loaded, failed or taken
     /// from the cache), so each one can fire its own load / error event
     pub image_loads: u32,
+
+    /// acrender: an \<object\> that shows a document (a nested frame the host draws as its canvas
+    /// picture) rather than its fallback content: it is then a replaced box whose children are not
+    /// laid out or drawn. Set with [`BaseDocument::set_object_shows_document`](crate::BaseDocument::set_object_shows_document)
+    pub shows_document: bool,
     // /// Whether the node is a [HTML integration point] (https://html.spec.whatwg.org/multipage/#html-integration-point)
     // pub mathml_annotation_xml_integration_point: bool,
 
@@ -287,6 +292,7 @@ impl Clone for ElementData {
             template_contents: self.template_contents,
             image_tried: None,
             image_loads: 0,
+            shows_document: false,
 
             // Runtime state: reset to defaults.
             style: None,
@@ -390,6 +396,7 @@ impl ElementData {
             template_contents: None,
             image_tried: None,
             image_loads: 0,
+            shows_document: false,
             background_images: ThinVec::new(),
             mask_images: ThinVec::new(),
 

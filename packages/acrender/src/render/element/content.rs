@@ -837,15 +837,13 @@ impl ElementCx<'_, '_> {
             .node
             .data
             .is_element_with_tag_name(&local_name!("video"));
-        // acrender: an <embed> that shows a document (the PDF viewer) has a picture as an <iframe> does
-        let iframe = self
-            .node
-            .data
-            .is_element_with_tag_name(&local_name!("iframe"))
-            || self
-                .node
-                .data
-                .is_element_with_tag_name(&local_name!("embed"));
+        // acrender: an <embed> that shows a document (the PDF viewer), and an <object> while it shows one, have a
+        // picture as an <iframe> does
+        let iframe = self.node.element_data().is_some_and(|e| {
+            e.name.local == local_name!("iframe")
+                || e.name.local == local_name!("embed")
+                || (e.name.local == local_name!("object") && e.shows_document)
+        });
         if !video
             && !iframe
             && !self

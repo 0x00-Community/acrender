@@ -1323,6 +1323,28 @@ impl BaseDocument {
         }
     }
 
+    /// acrender: whether an `<object>` shows a document (its nested frame, drawn as its canvas picture) or its
+    /// fallback content. The change lays out the object and its parent again: the object goes from a span of its
+    /// fallback in the parent's inline layout to a replaced box of its own, or back
+    pub fn set_object_shows_document(&mut self, node_id: NodeId, shows: bool) {
+        let Some(node) = self.get_node_mut(node_id) else {
+            return;
+        };
+        let parent = node.parent;
+        let Some(element) = node
+            .element_data_mut()
+            .filter(|e| e.name.local == local_name!("object") && e.shows_document != shows)
+        else {
+            return;
+        };
+        element.shows_document = shows;
+        node.clear_layout_cache();
+        node.insert_damage(ALL_DAMAGE);
+        if let Some(parent) = parent.and_then(|id| self.get_node_mut(id)) {
+            parent.insert_damage(ALL_DAMAGE);
+        }
+    }
+
     pub fn video_size(&self, node_id: NodeId) -> Option<(f32, f32)> {
         self.video_sizes.get(&node_id).copied()
     }

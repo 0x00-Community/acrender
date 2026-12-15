@@ -249,7 +249,7 @@ impl BaseDocument {
     fn repaint_inline_root(&mut self, node_id: NodeId) {
         let inline_content = |node: &Node| {
             node.element_data()
-                .is_some_and(|e| !crate::layout::replaced::is_inline_box_element(&e.name.local))
+                .is_some_and(|e| !crate::layout::replaced::is_inline_box_element(e))
                 && node.display_style().is_some_and(|d| {
                     d.outside() == DisplayOutside::Inline && d.inside() == DisplayInside::Flow
                 })
