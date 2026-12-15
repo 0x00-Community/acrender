@@ -30,6 +30,8 @@ pub use cache::{CacheStats, Change, PaintCache, Piece, Run};
 pub use render::placed;
 #[cfg(feature = "svg")]
 pub use render::svg_picture; // acrender
+#[cfg(feature = "svg")]
+pub use svg::svg_is_wide; // acrender
 
 const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
     feature = "font-embolden",

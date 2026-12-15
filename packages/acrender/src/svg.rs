@@ -4,11 +4,13 @@
 //! Missing, as before: masks, filter effects, group backgrounds; clip paths with more than one path. An unsupported node
 //! is drawn as a half-transparent red box.
 
+use std::sync::{Arc, Mutex, Weak};
+
 use acde_scene::{Paint, PaintScene};
 use kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Shape, Stroke};
 use peniko::color::{DynamicColor, palette};
 use peniko::{
-    BlendMode, Blob, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush,
+    BlendMode, Color, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush,
     ImageData, ImageFormat, ImageQuality, Mix,
 };
 
@@ -195,17 +197,9 @@ impl Usvg {
     }
 
     /// A raster image embedded in the SVG, decoded to RGBA8.
+    /// acrender: drawn by its colour profile, through the decode `<img>` uses (see [`decoded`]).
     fn image(kind: &usvg::ImageKind, rendering: usvg::ImageRendering) -> Option<ImageBrush> {
-        let (data, format) = match kind {
-            usvg::ImageKind::JPEG(d) => (d, image::ImageFormat::Jpeg),
-            usvg::ImageKind::PNG(d) => (d, image::ImageFormat::Png),
-            usvg::ImageKind::GIF(d) => (d, image::ImageFormat::Gif),
-            usvg::ImageKind::WEBP(d) => (d, image::ImageFormat::WebP),
-            usvg::ImageKind::SVG(_) => return None,
-        };
-        let decoded = image::load_from_memory_with_format(data, format)
-            .ok()?
-            .into_rgba8();
+        let raster = decoded(kind)?;
         let quality = match rendering {
             usvg::ImageRendering::HighQuality => ImageQuality::High,
             usvg::ImageRendering::OptimizeQuality | usvg::ImageRendering::Smooth => {
@@ -215,19 +209,58 @@ impl Usvg {
             | usvg::ImageRendering::CrispEdges
             | usvg::ImageRendering::Pixelated => ImageQuality::Low,
         };
-        let (width, height) = decoded.dimensions();
-        let data = Blob::new(std::sync::Arc::new(decoded.into_vec()));
         Some(
             ImageBrush::new(ImageData {
-                data,
+                data: raster.data,
                 format: ImageFormat::Rgba8,
                 alpha_type: ImageAlphaType::Alpha,
-                width,
-                height,
+                width: raster.width,
+                height: raster.height,
             })
             .with_quality(quality),
         )
     }
+}
+
+/// acrender: the raster an SVG `<image>` holds, decoded by [`acdom::decode_raster`] (its colour profile: sRGB pixels, and
+/// Display P3 ones noted for a wide host when some lie outside sRGB). Decoded once while the tree holding its bytes
+/// lives, so every paint draws the same pixels.
+fn decoded(kind: &usvg::ImageKind) -> Option<acdom::node::RasterImageData> {
+    type Kept = Vec<(Weak<Vec<u8>>, acdom::node::RasterImageData)>;
+    static DECODED: Mutex<Kept> = Mutex::new(Vec::new());
+    let bytes = match kind {
+        usvg::ImageKind::JPEG(d)
+        | usvg::ImageKind::PNG(d)
+        | usvg::ImageKind::GIF(d)
+        | usvg::ImageKind::WEBP(d) => d,
+        usvg::ImageKind::SVG(_) => return None,
+    };
+    let mut kept = DECODED.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|(held, _)| held.strong_count() > 0);
+    if let Some((_, raster)) = kept
+        .iter()
+        .find(|(held, _)| std::ptr::eq(held.as_ptr(), Arc::as_ptr(bytes)))
+    {
+        return Some(raster.clone());
+    }
+    let raster = acdom::decode_raster(bytes).ok()?;
+    kept.push((Arc::downgrade(bytes), raster.clone()));
+    Some(raster)
+}
+
+/// acrender: whether some raster `<image>` in `tree` (nested SVG images included) holds colours outside sRGB.
+pub fn svg_is_wide(tree: &usvg::Tree) -> bool {
+    fn group(g: &usvg::Group) -> bool {
+        g.children().iter().any(|node| match node {
+            usvg::Node::Group(g) => group(g),
+            usvg::Node::Image(image) => match image.kind() {
+                usvg::ImageKind::SVG(tree) => group(tree.root()),
+                kind => decoded(kind).is_some_and(|raster| raster.display_p3.is_some()),
+            },
+            _ => false,
+        })
+    }
+    group(tree.root())
 }
 
 impl<'s, S: PaintScene> SvgPainter<'s, S> {

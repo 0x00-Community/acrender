@@ -1,9 +1,6 @@
 use crate::traits::node_id::NodeId;
 use std::sync::atomic::Ordering as Ao;
-use std::{
-    io::Cursor,
-    sync::{Arc, atomic::AtomicUsize, mpsc::Sender},
-};
+use std::sync::{Arc, atomic::AtomicUsize, mpsc::Sender};
 
 use crate::traits::net::{AbortSignal, Bytes, NetHandler, NetProvider, Request};
 use crate::traits::shell::ShellProvider;
@@ -11,7 +8,7 @@ use crate::traits::shell::ShellProvider;
 use url::Url;
 
 use crate::document::DocumentEvent;
-use crate::node::{ImageData, ImageKey, RasterImageData};
+use crate::node::{ImageData, ImageKey};
 
 /// acrender: the `@font-face` sources (url + descriptors, hashed) a document has loaded a font from,
 /// and the ones being fetched. A stylesheet brought again (a web app opened again) does not fetch and
@@ -770,29 +767,8 @@ impl ImageHandler {
     fn parse(&self, bytes: Bytes) -> Result<ImageData, String> {
         // acrender: an icon is decoded from its best entry alone (see `best_icon_entry`)
         let bytes = best_icon_entry(&bytes).map_or(bytes, Bytes::from);
-        let image_err = match decode_with_profile(&bytes) {
-            Ok((image, icc)) => {
-                let width = image.width();
-                let height = image.height();
-                let rgb = image.color().has_color();
-                let raw_rgba8_data = image.into_rgba8().into_raw();
-                // acrender: draw the pixels by their embedded colour profile (see image_color)
-                let managed = icc
-                    .filter(|_| rgb)
-                    .and_then(|icc| crate::image_color::managed(&raw_rgba8_data, &icc));
-                let raster = match managed {
-                    None => RasterImageData::new(width, height, Arc::new(raw_rgba8_data)),
-                    Some(managed) => {
-                        let raster = RasterImageData::new(width, height, Arc::new(managed.srgb))
-                            .with_display_p3(managed.display_p3.map(Arc::new));
-                        if let Some(p3) = &raster.display_p3 {
-                            crate::image_color::note_wide_raster(&raster.data, p3, width, height);
-                        }
-                        raster
-                    }
-                };
-                return Ok(ImageData::Raster(raster));
-            }
+        let image_err = match crate::image_color::decode_raster(&bytes) {
+            Ok(raster) => return Ok(ImageData::Raster(raster)),
             Err(e) => e.to_string(),
         };
 
@@ -817,19 +793,6 @@ impl ImageHandler {
             bytes.len()
         ))
     }
-}
-
-/// acrender: decodes a raster image and reads its embedded ICC profile, which the decoder only
-/// gives before the pixels are taken; the allocation check is `ImageReader::decode`'s.
-fn decode_with_profile(bytes: &[u8]) -> image::ImageResult<(image::DynamicImage, Option<Vec<u8>>)> {
-    use image::ImageDecoder as _;
-    let mut decoder = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .expect("IO errors impossible with Cursor")
-        .into_decoder()?;
-    image::Limits::default().reserve(decoder.total_bytes())?;
-    let icc = decoder.icc_profile().ok().flatten();
-    Ok((image::DynamicImage::from_decoder(decoder)?, icc))
 }
 
 /// acrender: an ICO or CUR file holds several images; browsers show the largest one, the deepest

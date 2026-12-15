@@ -74,6 +74,7 @@ dependencies = [
  "image",
  "kurbo",
  "log",
+ "moxcms",
  "parley",
  "peniko",
  "skrifa 0.50.0",

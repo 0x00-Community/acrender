@@ -6,10 +6,44 @@
 //! lies outside sRGB, also into Display P3, so a host with a wide-gamut output can show those
 //! colours (see `RasterImageData::display_p3` and [`take_wide_rasters`]).
 
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use crate::node::RasterImageData;
 
 use linebender_resource_handle::{Blob, WeakBlob};
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
+
+/// Decodes a raster image (any format the image crate was built with) into RGBA8 drawn by its embedded colour profile:
+/// `data` in sRGB and, when some pixel lies outside sRGB, `display_p3` (noted for [`take_wide_rasters`]). This is what
+/// `<img>`, CSS images and the rasters inside SVG images go through.
+pub fn decode_raster(bytes: &[u8]) -> image::ImageResult<RasterImageData> {
+    let (image, icc) = decode_with_profile(bytes)?;
+    let (width, height) = (image.width(), image.height());
+    let rgb = image.color().has_color();
+    let rgba = image.into_rgba8().into_raw();
+    let raster = match icc.filter(|_| rgb).and_then(|icc| managed(&rgba, &icc)) {
+        None => RasterImageData::new(width, height, Arc::new(rgba)),
+        Some(managed) => RasterImageData::new(width, height, Arc::new(managed.srgb))
+            .with_display_p3(managed.display_p3.map(Arc::new)),
+    };
+    if let Some(p3) = &raster.display_p3 {
+        note_wide_raster(&raster.data, p3, width, height);
+    }
+    Ok(raster)
+}
+
+/// Decodes a raster image and reads its embedded ICC profile, which the decoder only gives before the pixels are
+/// taken; the allocation check is `ImageReader::decode`'s.
+fn decode_with_profile(bytes: &[u8]) -> image::ImageResult<(image::DynamicImage, Option<Vec<u8>>)> {
+    use image::ImageDecoder as _;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .expect("IO errors impossible with Cursor")
+        .into_decoder()?;
+    image::Limits::default().reserve(decoder.total_bytes())?;
+    let icc = decoder.icc_profile().ok().flatten();
+    Ok((image::DynamicImage::from_decoder(decoder)?, icc))
+}
 
 /// RGBA8 pixels after colour management: `srgb` always, `display_p3` only when the image holds
 /// colours outside sRGB.
@@ -139,7 +173,7 @@ static NOTED: LazyLock<Mutex<Vec<Noted>>> = LazyLock::new(Mutex::default);
 
 /// Notes a wide raster for the host (see [`take_wide_rasters`]). Only weak references are kept, so
 /// a host that never takes them holds no pixels alive.
-pub(crate) fn note_wide_raster(data: &Blob<u8>, display_p3: &Blob<u8>, width: u32, height: u32) {
+fn note_wide_raster(data: &Blob<u8>, display_p3: &Blob<u8>, width: u32, height: u32) {
     let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
     noted.retain(|n| n.data.upgrade().is_some());
     noted.push(Noted {
