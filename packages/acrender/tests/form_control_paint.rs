@@ -36,32 +36,7 @@ fn painted_in(
     accent: Option<[u8; 3]>,
     scheme: ColorScheme,
 ) -> (BaseDocument, Vec<Mark>) {
-    let mut config = support::config(800, 600, 1.0, None);
-    let viewport = config.viewport.as_mut().unwrap();
-    viewport.accent = accent;
-    viewport.color_scheme = scheme;
-    let mut doc = support::load(html, config);
-    // the embedder (libacde) keeps a range input's thumb position; here it is `value` of 0..100
-    let ranges: Vec<_> = doc
-        .tree()
-        .iter()
-        .filter_map(|(id, n)| {
-            let e = n.element_data()?;
-            (e.attr(local_name!("type")) == Some("range")).then(|| {
-                let value = e
-                    .attr(local_name!("value"))
-                    .map_or(50.0, |v| v.parse().unwrap());
-                (id, value / 100.0)
-            })
-        })
-        .collect();
-    for (id, fraction) in ranges {
-        let element = doc.get_node_mut(id).unwrap().element_data_mut().unwrap();
-        element.special_data = SpecialElementData::RangeInput(fraction);
-    }
-    doc.resolve(0.0);
-    let mut scene = Scene::new();
-    acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 600, 0, 0);
+    let (doc, scene) = scene_of(html, accent, scheme);
     let rgba = |paint: &Paint| match paint {
         Paint::Solid(c) => c.components.map(|v| (v * 255.0).round() as u8),
         other => panic!("a control is painted in solid colours, not {other:?}"),
@@ -89,6 +64,37 @@ fn painted_in(
         })
         .collect();
     (doc, marks)
+}
+
+/// The resolved document of `html` and the scene painted for it
+fn scene_of(html: &str, accent: Option<[u8; 3]>, scheme: ColorScheme) -> (BaseDocument, Scene) {
+    let mut config = support::config(800, 600, 1.0, None);
+    let viewport = config.viewport.as_mut().unwrap();
+    viewport.accent = accent;
+    viewport.color_scheme = scheme;
+    let mut doc = support::load(html, config);
+    // the embedder (libacde) keeps a range input's thumb position; here it is `value` of 0..100
+    let ranges: Vec<_> = doc
+        .tree()
+        .iter()
+        .filter_map(|(id, n)| {
+            let e = n.element_data()?;
+            (e.attr(local_name!("type")) == Some("range")).then(|| {
+                let value = e
+                    .attr(local_name!("value"))
+                    .map_or(50.0, |v| v.parse().unwrap());
+                (id, value / 100.0)
+            })
+        })
+        .collect();
+    for (id, fraction) in ranges {
+        let element = doc.get_node_mut(id).unwrap().element_data_mut().unwrap();
+        element.special_data = SpecialElementData::RangeInput(fraction);
+    }
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 600, 0, 0);
+    (doc, scene)
 }
 
 /// The marks inside `area` (CSS px), in paint order
@@ -558,4 +564,91 @@ fn fields_buttons_and_gauges_in_a_dark_color_scheme_take_chrome_s_dark_colours()
         frame.is_some_and(|m| m.stroke.as_ref().unwrap().width == 1.0),
         "{marks:?}"
     );
+}
+
+#[test]
+fn native_fields_and_buttons_are_drawn_as_chrome_s_theme_draws_them() {
+    // Chrome 159's theme draws a native button, colour well, text field, drop-down box and
+    // textarea as a face inside a 1px frame round the border box, with 2px corners left unpainted
+    // (not the CSS background and 2px inset or outset border). A page's own border colour or radius
+    // gives back the CSS boxes
+    let page = "<style>body { margin: 0 } body > * { position: absolute; margin: 0; top: 10px }\
+        </style><button id=b style='left: 10px'>B</button>\
+        <input id=t style='left: 60px; width: 40px'>\
+        <select id=s style='left: 130px'><option>S</option></select>\
+        <textarea id=a rows=1 cols=2 style='left: 190px'></textarea>\
+        <input id=c type=color style='left: 260px'>\
+        <input id=red style='left: 330px; width: 40px; border-color: red'>\
+        <button id=round style='left: 400px; border-radius: 4px'>B</button>";
+    let (doc, marks) = painted(page, None);
+    let rgb = |v: u8| [v, v, v, 255];
+    for (id, face) in [
+        ("b", rgb(239)),
+        ("t", WHITE),
+        ("s", WHITE),
+        ("a", WHITE),
+        ("c", rgb(239)),
+    ] {
+        // acrender: painted snapped to device pixels
+        let area = box_of(&doc, id).round();
+        let drawn = within(&marks, area);
+        assert_fill(drawn[0], area.inflate(-1.0, -1.0), face, id);
+        assert_stroke(drawn[1], area.inflate(-0.5, -0.5), 1.0, EDGE, id);
+    }
+    let red = within(&marks, box_of(&doc, "red"));
+    assert!(
+        red.iter().any(|m| m.rgba == [255, 0, 0, 255]) && !red.iter().any(|m| m.rgba == EDGE),
+        "a page's border colour draws the CSS border: {red:?}"
+    );
+    let round = box_of(&doc, "round").round();
+    assert_fill(
+        within(&marks, round)[0],
+        round,
+        rgb(239),
+        "a rounded button's CSS background",
+    );
+}
+
+#[test]
+fn disabled_controls_take_chrome_s_disabled_colours() {
+    // Chrome 159's disabled controls, measured over white and black: a button's face is
+    // rgba(217,217,217,113) in a rgba(118,118,118,77) frame, a text field's or textarea's
+    // rgba(245,245,245,174); in the dark scheme #363636 in #363636 and #3b3b3b in #626262. A
+    // drop-down box draws a disabled field's face at 70% opacity
+    let page = "<style>body { margin: 0 } div > * { position: absolute; margin: 0 }</style>\
+        <div><button id=b disabled style='left: 10px; top: 10px'>B</button>\
+        <input id=t disabled style='left: 60px; top: 10px; width: 40px'>\
+        <textarea id=a disabled rows=1 cols=2 style='left: 130px; top: 10px'></textarea>\
+        <select id=s disabled style='left: 200px; top: 10px'><option>S</option></select></div>\
+        <div style='color-scheme: dark'>\
+        <button id=db disabled style='left: 10px; top: 50px'>B</button>\
+        <input id=dt disabled style='left: 60px; top: 50px; width: 40px'>\
+        <select id=ds disabled style='left: 200px; top: 50px'><option>S</option></select></div>";
+    let (doc, scene) = scene_of(page, None, ColorScheme::Light);
+    let (_, marks) = painted(page, None);
+    let frame = [118, 118, 118, 77];
+    for (id, face, edge) in [
+        ("b", [217, 217, 217, 113], frame),
+        ("t", [245, 245, 245, 174], frame),
+        ("a", [245, 245, 245, 174], frame),
+        ("s", [245, 245, 245, 174], frame),
+        ("db", [54, 54, 54, 255], [54, 54, 54, 255]),
+        ("dt", [59, 59, 59, 255], [98, 98, 98, 255]),
+        ("ds", [59, 59, 59, 255], [98, 98, 98, 255]),
+    ] {
+        // acrender: painted snapped to device pixels
+        let area = box_of(&doc, id).round();
+        let drawn = within(&marks, area);
+        assert_fill(drawn[0], area.inflate(-1.0, -1.0), face, id);
+        assert_stroke(drawn[1], area.inflate(-0.5, -0.5), 1.0, edge, id);
+    }
+    for id in ["s", "ds"] {
+        let area = box_of(&doc, id).round();
+        let faded = scene.commands.iter().any(|command| {
+            matches!(command, RenderCommand::PushLayer(l)
+                if (l.alpha - 0.7).abs() < 1e-6
+                    && area.inflate(0.01, 0.01).contains_rect(l.transform.transform_rect_bbox(l.clip.bounding_box())))
+        });
+        assert!(faded, "#{id} is drawn at 70% opacity");
+    }
 }

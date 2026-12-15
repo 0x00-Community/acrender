@@ -133,6 +133,94 @@ impl ControlColors {
     }
 }
 
+/// acrender: a control whose box Chrome's theme draws (`ElementCx::native_box`)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeKind {
+    Button,
+    ColorWell,
+    TextField,
+    TextArea,
+    MenuList,
+}
+
+/// acrender: a native control's face and frame colours
+#[derive(Clone, Copy)]
+pub(super) struct NativeBox {
+    face: Color,
+    frame: Color,
+}
+
+/// acrender: for one kind of native control in one colour scheme: the background and border
+/// colours the UA sheet gives it (enabled and disabled), and the face and frame Chrome's theme
+/// draws instead
+#[derive(Clone, Copy)]
+struct ThemeBox {
+    ua: NativeBox,
+    drawn: NativeBox,
+    disabled_ua: NativeBox,
+    disabled: NativeBox,
+}
+
+const fn native(face: Color, frame: Color) -> NativeBox {
+    NativeBox { face, frame }
+}
+
+const fn grey(v: u8) -> Color {
+    Color::from_rgb8(v, v, v)
+}
+
+const fn grey_a(v: u8, a: u8) -> Color {
+    Color::from_rgba8(v, v, v, a)
+}
+
+/// acrender: Chrome 159's html.css colours and its theme's drawn ones (measured over white and
+/// black backgrounds), by scheme (light, dark) and `NativeKind`. A disabled drop-down box keeps
+/// its enabled background and draws a disabled field's face (the UA sheet's 70% opacity fades it)
+const THEME_BOXES: [[ThemeBox; 5]; 2] = {
+    let light_button = ThemeBox {
+        ua: native(grey(239), grey(118)),
+        drawn: native(grey(239), grey(118)),
+        disabled_ua: native(grey_a(239, 77), grey_a(118, 77)),
+        disabled: native(grey_a(217, 113), grey_a(118, 77)),
+    };
+    let light_field = ThemeBox {
+        ua: native(Color::WHITE, grey(118)),
+        drawn: native(Color::WHITE, grey(118)),
+        disabled_ua: native(grey_a(239, 77), grey_a(118, 77)),
+        disabled: native(grey_a(245, 174), grey_a(118, 77)),
+    };
+    let light_menu = ThemeBox {
+        disabled_ua: native(Color::WHITE, grey_a(118, 77)),
+        ..light_field
+    };
+    let dark_button = ThemeBox {
+        ua: native(grey(107), grey(107)),
+        drawn: native(grey(107), grey(107)),
+        disabled_ua: native(Color::from_rgba8(19, 1, 1, 77), grey_a(195, 77)),
+        disabled: native(grey(54), grey(54)),
+    };
+    let dark_field = ThemeBox {
+        ua: native(grey(59), grey(133)),
+        drawn: native(grey(59), grey(133)),
+        disabled_ua: native(grey_a(59, 77), grey_a(118, 77)),
+        disabled: native(grey(59), grey(98)),
+    };
+    let dark_menu = ThemeBox {
+        disabled_ua: native(grey(59), grey_a(118, 77)),
+        ..dark_field
+    };
+    [
+        [
+            light_button,
+            light_button,
+            light_field,
+            light_field,
+            light_menu,
+        ],
+        [dark_button, dark_button, dark_field, dark_field, dark_menu],
+    ]
+};
+
 impl ElementCx<'_, '_> {
     /// The host's accent, when it sets one (the same colour `AccentColor` takes); otherwise the
     /// controls take their palette's (acss has no `accent-color` yet, so an author's is not used)
@@ -172,6 +260,97 @@ impl ElementCx<'_, '_> {
             && self.has_native_appearance()
     }
 
+    /// acrender: the face and frame Chrome's theme draws a native button, colour well, text field
+    /// or drop-down box in, when the box keeps the UA sheet's border and background; `None` when it
+    /// is no such control or the page styled it. Like Chrome (`LayoutTheme::IsControlStyled`, and
+    /// its theme painter's fallback for rounded or image backgrounds), a page's own border colour or
+    /// style, background colour or image, rounded corners, or a text field's box shadow leave the
+    /// CSS boxes. The page's values are told from the UA sheet's by value (a page repeating a UA
+    /// value keeps the native look, where Chrome draws the CSS boxes)
+    pub(super) fn native_box(&self) -> Option<NativeBox> {
+        use acdom::acss::properties::keywords::BorderStyle;
+        use acdom::acss::values::image::ImageOf;
+        if !self.has_native_appearance() {
+            return None;
+        }
+        let name = &self.element.name.local;
+        let input_type = self.element.attr(local_name!("type"));
+        let is_type = |kinds: &[&str]| {
+            input_type.is_some_and(|t| kinds.iter().any(|k| t.eq_ignore_ascii_case(k)))
+        };
+        let kind = if *name == local_name!("button")
+            || (*name == local_name!("input") && is_type(&["button", "submit", "reset"]))
+        {
+            NativeKind::Button
+        } else if *name == local_name!("input") && is_type(&["color"]) {
+            NativeKind::ColorWell
+        } else if *name == local_name!("input")
+            && !is_type(&["checkbox", "radio", "range", "file", "image", "hidden"])
+        {
+            NativeKind::TextField
+        } else if *name == local_name!("textarea") {
+            NativeKind::TextArea
+        } else if self.element.select_data().is_some_and(|s| !s.list_box) {
+            NativeKind::MenuList
+        } else {
+            return None;
+        };
+        // acrender: as `:disabled` matches, so the theme's colours follow the UA sheet's
+        let disabled = self
+            .node
+            .element_state()
+            .contains(acdom::ElementState::DISABLED);
+        let theme = THEME_BOXES[usize::from(self.dark_scheme())][kind as usize];
+        let (ua, drawn) = match disabled {
+            true => (theme.disabled_ua, theme.disabled),
+            false => (theme.ua, theme.drawn),
+        };
+        let wanted = match kind {
+            NativeKind::Button => BorderStyle::Outset,
+            NativeKind::TextField => BorderStyle::Inset,
+            _ => BorderStyle::Solid,
+        };
+        let g = &self.style.groups;
+        let sides = [
+            (*g.border_top_style(), g.border_top_color()),
+            (*g.border_right_style(), g.border_right_color()),
+            (*g.border_bottom_style(), g.border_bottom_color()),
+            (*g.border_left_style(), g.border_left_color()),
+        ];
+        // acrender: compared as 8-bit sRGB, computed colours carry float noise from conversion
+        let is = |color: &_, expected: Color| {
+            values::color(&self.style, color).to_rgba8() == expected.to_rgba8()
+        };
+        let styled = !sides
+            .iter()
+            .all(|(style, color)| *style == wanted && is(color, ua.frame))
+            || !is(g.background_color(), ua.face)
+            || g.background_image()
+                .0
+                .iter()
+                .any(|image| !matches!(image, ImageOf::None))
+            || self.frame.border_radii.average() > 0.0
+            || (kind == NativeKind::TextField && !g.box_shadow().0.is_empty());
+        (!styled).then_some(drawn)
+    }
+
+    /// acrender: draw a native control's box as Chrome's theme does: its face and a 1px frame round
+    /// the border box, with 2px corners (outside them the box is not painted)
+    pub(super) fn draw_native_box(&self, scene: &mut impl PaintScene, native: NativeBox) {
+        let line = self.scale;
+        let radius = 2.0 * self.scale;
+        let border_box = self.frame.border_box;
+        let face = border_box
+            .inset(-line)
+            .to_rounded_rect((radius - line).max(0.0));
+        scene.fill(Fill::NonZero, self.transform, native.face, None, &face);
+        let frame = border_box
+            .inset(-line / 2.0)
+            .to_rounded_rect(radius - line / 2.0);
+        let stroke = Stroke::new(line);
+        scene.stroke(&stroke, self.transform, native.frame, None, &frame);
+    }
+
     pub(super) fn draw_input(&self, scene: &mut impl PaintScene) {
         if self.element.name.local != local_name!("input") {
             return;
@@ -190,7 +369,11 @@ impl ElementCx<'_, '_> {
         if !self.has_native_appearance() {
             return;
         }
-        let disabled = self.node.attr(local_name!("disabled")).is_some();
+        // acrender: as `:disabled` matches, so the theme's colours follow the UA sheet's
+        let disabled = self
+            .node
+            .element_state()
+            .contains(acdom::ElementState::DISABLED);
         let colors = ControlColors::new(self.palette(), self.host_accent(), disabled);
         // acrender: a range input is a track, its filled part and a thumb
         if let Some(fraction) = self.element.range_input_fraction() {

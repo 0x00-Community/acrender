@@ -307,15 +307,21 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                     shape,
                     |scene| {
                         // acrender: the canvas already has this element's background
-                        // acrender: the theme draws a native checkbox, radio or range box, not
-                        // its background and border
-                        let themed = cx.theme_draws_box();
+                        // acrender: the theme draws a native checkbox, radio or range box, and a
+                        // native button's, field's or drop-down box's face and frame, not their
+                        // background and border
+                        let widget = cx.theme_draws_box();
+                        let native_box = cx.native_box();
+                        let themed = widget || native_box.is_some();
                         if shown && Some(node_id) != self.canvas_background && !themed {
                             cx.draw_background(scene);
                         }
+                        if let Some(native_box) = native_box.filter(|_| shown) {
+                            cx.draw_native_box(scene, native_box);
+                        }
                         // acrender: as Chrome's theme painter, in the background phase (so under an
                         // inset shadow)
-                        if shown && themed {
+                        if shown && widget {
                             cx.draw_input(scene);
                         }
                         if shown {
@@ -379,7 +385,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     #[cfg(feature = "svg")]
                                     cx.draw_svg(scene);
                                     cx.draw_sub_document(scene);
-                                    if !themed {
+                                    if !widget {
                                         cx.draw_input(scene);
                                     }
                                     cx.draw_gauge(scene);
