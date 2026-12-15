@@ -1,0 +1,133 @@
+//! acrender: collapsed table borders keep their style (libacde#65): dashed, dotted and double
+//! borders are drawn cell edge by cell edge as Chrome draws them, not solid. The expected spans
+//! (device px from the table's corner) are Chrome 158's, read off its screenshots of the same
+//! tables.
+
+mod support;
+
+use acde_scene::{Paint, RenderCommand, Scene};
+use kurbo::{BezPath, PathEl, Rect, Shape as _};
+
+/// The pieces (each subpath's bounding box, device px) of the fills in `color` painting a table of
+/// two rows of three 40 x 20 cells whose borders are `border`, at device `scale`
+fn pieces(border: &str, color: [f32; 4], scale: f32) -> Vec<Rect> {
+    let html = format!(
+        "<style>body {{ margin: 0 }} table {{ border-collapse: collapse }} \
+         td {{ width: 40px; height: 20px; padding: 0; border: {border} }}</style>\
+         <table><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr></table>"
+    );
+    let mut doc = support::load(&html, support::config(800, 600, scale, None));
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, f64::from(scale), 800, 600, 0, 0);
+    let mut out = Vec::new();
+    for command in &scene.commands {
+        let RenderCommand::Fill(fill) = command else {
+            continue;
+        };
+        if !matches!(&fill.brush, Paint::Solid(c) if c.components == color) {
+            continue;
+        }
+        let mut subpath = BezPath::new();
+        for element in fill.shape.elements().iter().chain([&PathEl::ClosePath]) {
+            if matches!(element, PathEl::MoveTo(_)) && !subpath.elements().is_empty() {
+                out.push((fill.transform * std::mem::take(&mut subpath)).bounding_box());
+            }
+            subpath.push(*element);
+        }
+        if subpath.elements().len() > 1 {
+            out.push((fill.transform * subpath).bounding_box());
+        }
+    }
+    out
+}
+
+/// The spans along x of the pieces across device row `y` that are at least as wide as they are
+/// tall (those of the horizontal borders)
+fn along_x(pieces: &[Rect], y: f64) -> Vec<(f64, f64)> {
+    let mut spans: Vec<(f64, f64)> = pieces
+        .iter()
+        .filter(|r| r.y0 <= y && y < r.y1 && r.width() >= r.height() - 0.01)
+        .map(|r| (round(r.x0), round(r.x1)))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    spans.dedup();
+    spans
+}
+
+fn round(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+#[test]
+fn a_dashed_collapsed_border_keeps_its_dash_length_and_fits_its_gaps_per_cell_edge() {
+    let pieces = pieces("3px dashed rgb(255, 0, 0)", RED, 2.0);
+    let top = along_x(&pieces, 1.0);
+    // acrender: Chrome has 12px dashes; the first edge covers both corners (92px: 6 dashes,
+    // 4px gaps), the next ones only the corner at their end (86px: 5 dashes, 6.5px gaps)
+    let expected = [
+        (0.0, 12.0),
+        (16.0, 28.0),
+        (32.0, 44.0),
+        (48.0, 60.0),
+        (64.0, 76.0),
+        (80.0, 92.0),
+        (92.0, 104.0),
+        (110.5, 122.5),
+        (129.0, 141.0),
+        (147.5, 159.5),
+        (166.0, 178.0),
+        (178.0, 190.0),
+        (196.5, 208.5),
+        (215.0, 227.0),
+        (233.5, 245.5),
+        (252.0, 264.0),
+    ];
+    assert_eq!(top, expected);
+}
+
+#[test]
+fn a_dotted_collapsed_border_puts_a_dot_in_each_corner_it_covers() {
+    let pieces = pieces("5px dotted rgb(255, 0, 0)", RED, 2.0);
+    let centres: Vec<f64> = along_x(&pieces, 5.0)
+        .into_iter()
+        .map(|(x0, x1)| round((x0 + x1) / 2.0))
+        .collect();
+    // acrender: Chrome has 10px dots, 18px apart over the first edge, 20px over the next ones
+    let mut expected = vec![5.0, 23.0, 41.0, 59.0, 77.0, 95.0];
+    expected.extend([105.0, 125.0, 145.0, 165.0, 185.0]);
+    expected.extend([195.0, 215.0, 235.0, 255.0, 275.0]);
+    assert_eq!(centres, expected);
+}
+
+#[test]
+fn a_double_collapsed_border_is_two_lines_with_a_third_between_them() {
+    let bands = |scale: f32| {
+        let pieces = pieces("7px double rgb(255, 0, 0)", RED, scale);
+        let mut bands: Vec<(f64, f64)> = pieces
+            .iter()
+            .filter(|r| r.width() > r.height())
+            .map(|r| (round(r.y0), round(r.y1)))
+            .filter(|band| band.1 <= f64::from(scale) * 7.0)
+            .collect();
+        bands.sort_by(|a, b| a.0.total_cmp(&b.0));
+        bands.dedup();
+        bands
+    };
+    // acrender: Chrome has a 2px gap (a third, rounded) and 2.5px lines, in CSS px at either scale
+    assert_eq!(bands(1.0), [(0.0, 2.5), (4.5, 7.0)]);
+    assert_eq!(bands(2.0), [(0.0, 5.0), (9.0, 14.0)]);
+}
+
+#[test]
+fn a_thin_double_collapsed_border_is_solid() {
+    let pieces = pieces("1px double rgb(255, 0, 0)", RED, 1.0);
+    let top: Vec<_> = pieces
+        .iter()
+        .filter(|r| r.width() > r.height() && r.y0 < 1.0)
+        .map(|r| (round(r.y0), round(r.y1)))
+        .collect();
+    assert_eq!(top, [(0.0, 1.0); 3], "one solid line along each cell's top");
+}

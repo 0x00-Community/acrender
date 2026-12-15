@@ -164,6 +164,16 @@ pub struct CollapsedBorders {
     pub rtl: bool,
 }
 
+/// The visible edge of the run of `runs` (sorted by line, then by start) on `line` covering track
+/// `track`
+fn run_edge(runs: &[CollapsedRun], line: usize, track: usize) -> Option<CollapsedEdge> {
+    let index = runs.partition_point(|run| (run.line as usize, run.end as usize) <= (line, track));
+    runs.get(index)
+        .filter(|run| run.line as usize == line && run.start as usize <= track)
+        .map(|run| run.edge)
+        .filter(CollapsedEdge::is_visible)
+}
+
 /// A cell's area in the grid, clamped to it: rows `r0..r1`, columns `c0..c1`
 #[derive(Clone, Copy, Debug)]
 struct Placed {
@@ -201,14 +211,17 @@ impl CollapsedBorders {
 
     /// The width of the drawn border across `row` on column line `line` (zero for none)
     pub fn vertical_width(&self, line: usize, row: usize) -> f32 {
-        let index = self
-            .vertical
-            .partition_point(|run| (run.line as usize, run.end as usize) <= (line, row));
-        self.vertical
-            .get(index)
-            .filter(|run| run.line as usize == line && run.start as usize <= row)
-            .filter(|run| run.edge.is_visible())
-            .map_or(0.0, |run| run.edge.width)
+        self.vertical_edge(line, row).map_or(0.0, |edge| edge.width)
+    }
+
+    /// The drawn border across `row` on column line `line`, if there is one
+    pub fn vertical_edge(&self, line: usize, row: usize) -> Option<CollapsedEdge> {
+        run_edge(&self.vertical, line, row)
+    }
+
+    /// The drawn border along `column` on row line `line`, if there is one
+    pub fn horizontal_edge(&self, line: usize, column: usize) -> Option<CollapsedEdge> {
+        run_edge(&self.horizontal, line, column)
     }
 
     /// A cell's border, in Taffy's axes

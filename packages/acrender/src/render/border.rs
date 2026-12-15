@@ -1,9 +1,7 @@
 use acde_scene::PaintScene;
 use acdom::CollapsedEdge;
 use acdom::node::SpecialElementData;
-use kurbo::{
-    Affine, BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _, Stroke, Vec2,
-};
+use kurbo::{BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _, Stroke, Vec2};
 use peniko::{Color, Fill};
 use smallvec::SmallVec;
 
@@ -102,6 +100,49 @@ fn dashed_ratios(thickness: f64, scale: f64) -> (f64, f64) {
     }
 }
 
+/// acrender: the dash and gap lengths of a dashed straight edge `length` long (device px), the
+/// dash-to-gap ratio kept but scaled so that the edge starts and ends with a dash (covering its
+/// corners), as in Chrome
+fn fitted_dashes(length: f64, thickness: f64, scale: f64) -> (f64, f64) {
+    let (dash_ratio, gap_ratio) = dashed_ratios(thickness, scale);
+    let dash0 = dash_ratio * thickness;
+    let gap0 = gap_ratio * thickness;
+    // acrender: `count` dashes with `count - 1` gaps between them
+    let count = ((length + gap0) / (dash0 + gap0)).round().max(1.0);
+    let r = dash_ratio / gap_ratio;
+    let gap = length / (count * r + count - 1.0);
+    (r * gap, gap)
+}
+
+/// acrender: the gap between the dashes of a dashed straight piece of a table border `length`
+/// long, as Chrome picks it: dashes keep their length, a dash at each end, and of the two counts of
+/// dashes around the natural one the gap closest to `gap` wins (the larger count on a tie); `None`
+/// when not even one gap fits, the piece being drawn solid
+fn chrome_dash_gap(length: f64, dash: f64, gap: f64) -> Option<f64> {
+    let fewer = ((length + gap) / (dash + gap)).floor();
+    let more = fewer + 1.0;
+    let gap_for = |count: f64| (count > 1.0).then(|| (length - count * dash) / (count - 1.0));
+    match (gap_for(fewer), gap_for(more).filter(|gap| *gap > 0.0)) {
+        (Some(a), Some(b)) if (a - gap).abs() < (b - gap).abs() => Some(a),
+        (_, Some(b)) => Some(b),
+        (a, None) => a,
+    }
+}
+
+/// acrender: where the centres of the dots of a dotted straight edge `length` long fall along
+/// it (dots as wide as the edge is thick): one in each corner and the rest spread evenly
+/// between them, about two dots apart, or a single dot in the middle of a short edge
+fn dot_offsets(length: f64, thickness: f64) -> Vec<f64> {
+    let radius = thickness / 2.0;
+    let span = length - thickness;
+    if span <= 0.0 {
+        return vec![length / 2.0];
+    }
+    let gaps = (span / (2.0 * thickness)).round().max(1.0) as usize;
+    let spacing = span / gaps as f64;
+    (0..=gaps).map(|i| radius + i as f64 * spacing).collect()
+}
+
 /// Return `count` points spaced `spacing` apart (by arc length) along `path`,
 /// starting at its beginning. Used to place dots along a rounded border.
 fn sample_points_along_path(path: &BezPath, spacing: f64, count: usize) -> Vec<Point> {
@@ -161,6 +202,85 @@ fn grid_line(
         false => (track.start, track.end),
     };
     Some(f64::from(if at_end { end } else { start }))
+}
+
+/// acrender: whether a cell edge of a collapsed border covers the corners at its start and at its
+/// end, given the edges `before` and `after` it on the same line: a corner goes to the stronger
+/// edge, to the one before it on a tie (as Chrome paints them)
+fn owns_corners(
+    edge: &CollapsedEdge,
+    before: Option<CollapsedEdge>,
+    after: Option<CollapsedEdge>,
+) -> (bool, bool) {
+    let strength = edge.strength();
+    let strength_of = |other: Option<CollapsedEdge>| other.map(|other| other.strength());
+    (
+        strength_of(before).is_none_or(|before| strength > before),
+        strength_of(after).is_none_or(|after| strength >= after),
+    )
+}
+
+/// acrender: a straight piece of a collapsed table border (CSS px, relative to the table): along
+/// the x axis (`horizontal`) or the y axis from `start` to `end`, centred across it on `at`
+struct BorderPiece {
+    horizontal: bool,
+    start: f64,
+    end: f64,
+    at: f64,
+}
+
+impl BorderPiece {
+    /// The shape of the piece `width` (CSS px) thick drawn in `style`, in device px: dashes
+    /// (`chrome_dash_gap`) or dots fitted from end to end, or for `double` two lines with a gap
+    /// between them, the gap a third of the border rounded to whole CSS px and the lines sharing
+    /// the rest, as in Chrome (solid when that leaves no gap); any other style is solid
+    fn path(&self, style: BorderStyle, width: f64, scale: f64) -> BezPath {
+        let (start, end, at, thickness) = (
+            self.start * scale,
+            self.end * scale,
+            self.at * scale,
+            width * scale,
+        );
+        let length = end - start;
+        let rect = |a0: f64, a1: f64, c0: f64, c1: f64| match self.horizontal {
+            true => Rect::new(a0, c0, a1, c1),
+            false => Rect::new(c0, a0, c1, a1),
+        };
+        let (near, far) = (at - thickness / 2.0, at + thickness / 2.0);
+        let mut path = BezPath::new();
+        match style {
+            BorderStyle::Dashed => {
+                let (dash_ratio, gap_ratio) = dashed_ratios(thickness, scale);
+                let dash = dash_ratio * thickness;
+                let Some(gap) = chrome_dash_gap(length, dash, gap_ratio * thickness) else {
+                    path.extend(rect(start, end, near, far).path_elements(0.1));
+                    return path;
+                };
+                let mut along = start;
+                while along < end - 0.01 {
+                    let to = (along + dash).min(end);
+                    path.extend(rect(along, to, near, far).path_elements(0.1));
+                    along = to + gap;
+                }
+            }
+            BorderStyle::Dotted => {
+                for offset in dot_offsets(length, thickness) {
+                    let center = match self.horizontal {
+                        true => Point::new(start + offset, at),
+                        false => Point::new(at, start + offset),
+                    };
+                    path.extend(Circle::new(center, thickness / 2.0).path_elements(0.1));
+                }
+            }
+            BorderStyle::Double if (width / 3.0).round() > 0.0 => {
+                let band = (width - (width / 3.0).round()) / 2.0 * scale;
+                path.extend(rect(start, end, near, near + band).path_elements(0.1));
+                path.extend(rect(start, end, far - band, far).path_elements(0.1));
+            }
+            _ => path.extend(rect(start, end, near, far).path_elements(0.1)),
+        }
+        path
+    }
 }
 
 impl ElementCx<'_, '_> {
@@ -455,17 +575,12 @@ impl ElementCx<'_, '_> {
             if length <= 0.0 {
                 return;
             }
-            let dash0 = dash_ratio * thickness;
-            let gap0 = gap_ratio * thickness;
-            // `count` dashes with `count - 1` gaps between them.
-            let count = ((length + gap0) / (dash0 + gap0)).round().max(1.0);
-            let r = dash_ratio / gap_ratio;
-            let gap = length / (count * r + count - 1.0);
+            let (dash, gap) = fitted_dashes(length, thickness, self.scale);
 
             let mut line = BezPath::new();
             line.move_to(start);
             line.line_to(end);
-            (line, r * gap, gap)
+            (line, dash, gap)
         };
 
         let stroke = Stroke::new(thickness)
@@ -527,20 +642,8 @@ impl ElementCx<'_, '_> {
                 }
             };
 
-            let span = length - thickness;
-            if span <= 0.0 {
-                // Edge too short to fit two dots; place a single centred dot.
-                let center = dot_center(length / 2.0);
-                path.extend(Circle::new(center, radius).path_elements(0.1));
-            } else {
-                // Aim for a centre-to-centre spacing of about two dot diameters,
-                // then adjust it so the first and last dots land in the corners.
-                let gaps = (span / (2.0 * thickness)).round().max(1.0) as usize;
-                let spacing = span / gaps as f64;
-                for i in 0..=gaps {
-                    let center = dot_center(radius + i as f64 * spacing);
-                    path.extend(Circle::new(center, radius).path_elements(0.1));
-                }
+            for along in dot_offsets(length, thickness) {
+                path.extend(Circle::new(dot_center(along), radius).path_elements(0.1));
             }
         }
 
@@ -564,8 +667,11 @@ impl ElementCx<'_, '_> {
         // acrender: the collapsed borders (`TableContext::collapsed`), each centred on its grid
         // line: a cell and the table hold half of those around them. A border across a row spans
         // the row's track; one along a column spans the column's track and reaches over the
-        // corners to the middle of the widest borders across it there. Borders are drawn solid,
-        // one fill per colour.
+        // corners to the middle of the widest borders across it there. Solid borders are drawn
+        // run by run. Dashed, dotted and double ones are drawn cell edge by cell edge, as in
+        // Chrome: each covers the corner at either end unless the edge beyond it on the line is
+        // stronger (or as strong, at its start), and fits its pattern from end to end. Stronger
+        // borders are drawn over weaker ones, one fill per colour in turn.
         let (row_count, column_count) = collapsed.size();
         if row_count == 0 || column_count == 0 {
             return;
@@ -591,12 +697,13 @@ impl ElementCx<'_, '_> {
             )
         };
 
-        let mut segments: Vec<((f32, u8), Color, Rect)> = Vec::new();
-        let mut add = |edge: CollapsedEdge, rect: Rect| {
+        let scale = self.scale;
+        let mut segments: Vec<((f32, u8), Color, BezPath)> = Vec::new();
+        let mut add = |edge: CollapsedEdge, piece: BorderPiece| {
             let Some((node, side)) = edge.source.filter(|_| edge.is_visible()) else {
                 return;
             };
-            if rect.is_zero_area() {
+            if piece.end <= piece.start {
                 return;
             }
             let Some(style) = self.context.dom.get_node(node).and_then(|n| n.style()) else {
@@ -611,23 +718,66 @@ impl ElementCx<'_, '_> {
             };
             let color = values::color(style, color);
             if color != Color::TRANSPARENT {
-                segments.push((edge.strength(), color, rect));
+                let path = piece.path(edge.style, f64::from(edge.width), scale);
+                segments.push((edge.strength(), color, path));
             }
         };
+        let styled = |edge: &CollapsedEdge| {
+            matches!(
+                edge.style,
+                BorderStyle::Dashed | BorderStyle::Dotted | BorderStyle::Double
+            )
+        };
 
+        let across_rows = |row_line: usize, column_line: usize| -> f64 {
+            [
+                column_line.checked_sub(1),
+                Some(column_line).filter(|c| *c < column_count),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|column| collapsed.horizontal_edge(row_line, column))
+            .map(|edge| f64::from(edge.width) / 2.0)
+            .fold(0.0, f64::max)
+        };
         for run in collapsed.vertical_runs() {
-            let (Some(x), Some(y0), Some(y1)) = (
-                column_line(run.line as usize),
-                row_line(run.start as usize),
-                row_line(run.end as usize),
-            ) else {
+            let line = run.line as usize;
+            let Some(x) = column_line(line) else {
                 continue;
             };
-            let half = f64::from(run.edge.width) / 2.0;
-            add(
-                run.edge,
-                Rect::new(x - half, y0.min(y1), x + half, y0.max(y1)),
-            );
+            if !styled(&run.edge) {
+                let (Some(y0), Some(y1)) =
+                    (row_line(run.start as usize), row_line(run.end as usize))
+                else {
+                    continue;
+                };
+                let piece = BorderPiece {
+                    horizontal: false,
+                    start: y0.min(y1),
+                    end: y0.max(y1),
+                    at: x,
+                };
+                add(run.edge, piece);
+                continue;
+            }
+            for row in run.start as usize..run.end as usize {
+                let (Some(y0), Some(y1)) = (row_line(row), row_line(row + 1)) else {
+                    continue;
+                };
+                let before = row
+                    .checked_sub(1)
+                    .and_then(|r| collapsed.vertical_edge(line, r));
+                let after = collapsed.vertical_edge(line, row + 1);
+                let (own0, own1) = owns_corners(&run.edge, before, after);
+                let (reach0, reach1) = (across_rows(row, line), across_rows(row + 1, line));
+                let piece = BorderPiece {
+                    horizontal: false,
+                    start: if own0 { y0 - reach0 } else { y0 + reach0 },
+                    end: if own1 { y1 + reach1 } else { y1 - reach1 },
+                    at: x,
+                };
+                add(run.edge, piece);
+            }
         }
         let corner = |row_line: usize, column_line: usize| -> f64 {
             [
@@ -640,36 +790,70 @@ impl ElementCx<'_, '_> {
             .fold(0.0, f64::max)
         };
         for run in collapsed.horizontal_runs() {
-            let (line, start, end) = (run.line as usize, run.start as usize, run.end as usize);
-            let (Some(y), Some(a), Some(b)) =
-                (row_line(line), column_line(start), column_line(end))
-            else {
+            let Some(y) = row_line(run.line as usize) else {
                 continue;
             };
-            let (a, b) = ((a, corner(line, start)), (b, corner(line, end)));
-            let ((x0, reach0), (x1, reach1)) = if a.0 <= b.0 { (a, b) } else { (b, a) };
-            let half = f64::from(run.edge.width) / 2.0;
-            add(
-                run.edge,
-                Rect::new(x0 - reach0, y - half, x1 + reach1, y + half),
-            );
+            let line = run.line as usize;
+            if !styled(&run.edge) {
+                let (start, end) = (run.start as usize, run.end as usize);
+                let (Some(a), Some(b)) = (column_line(start), column_line(end)) else {
+                    continue;
+                };
+                let (a, b) = ((a, corner(line, start)), (b, corner(line, end)));
+                let ((x0, reach0), (x1, reach1)) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+                let piece = BorderPiece {
+                    horizontal: true,
+                    start: x0 - reach0,
+                    end: x1 + reach1,
+                    at: y,
+                };
+                add(run.edge, piece);
+                continue;
+            }
+            for column in run.start as usize..run.end as usize {
+                let (Some(a), Some(b)) = (column_line(column), column_line(column + 1)) else {
+                    continue;
+                };
+                let before = column
+                    .checked_sub(1)
+                    .and_then(|c| collapsed.horizontal_edge(line, c));
+                let after = collapsed.horizontal_edge(line, column + 1);
+                let (own0, own1) = owns_corners(&run.edge, before, after);
+                let (reach0, reach1) = (corner(line, column), corner(line, column + 1));
+                // acrender: in the direction the columns run (right to left with `rtl`)
+                let sign = if b >= a { 1.0 } else { -1.0 };
+                let start = if own0 {
+                    a - sign * reach0
+                } else {
+                    a + sign * reach0
+                };
+                let end = if own1 {
+                    b + sign * reach1
+                } else {
+                    b - sign * reach1
+                };
+                let piece = BorderPiece {
+                    horizontal: true,
+                    start: start.min(end),
+                    end: start.max(end),
+                    at: y,
+                };
+                add(run.edge, piece);
+            }
         }
         segments.sort_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.cmp(&b.0.1)));
         let mut fill = |color: Color, path: BezPath| {
-            let shape = Affine::scale(self.scale) * path;
-            scene.fill(Fill::NonZero, self.transform, color, None, &shape);
+            scene.fill(Fill::NonZero, self.transform, color, None, &path);
         };
         let mut current: Option<(Color, BezPath)> = None;
-        for (_, color, rect) in segments {
+        for (_, color, piece) in segments {
             match &mut current {
-                Some((c, path)) if *c == color => path.extend(rect.path_elements(0.1)),
+                Some((c, path)) if *c == color => path.extend(piece),
                 _ => {
                     if let Some((c, path)) = current.take() {
                         fill(c, path);
                     }
-                    let mut path = BezPath::new();
-                    path.extend(rect.path_elements(0.1));
-                    current = Some((color, path));
+                    current = Some((color, piece));
                 }
             }
         }
