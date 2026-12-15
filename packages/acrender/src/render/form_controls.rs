@@ -443,10 +443,10 @@ impl ElementCx<'_, '_> {
         let mut bar = Rect::new(content.x0, top, content.x1, top + height);
         if meter {
             bar = Rect::new(
-                self.snap_to_device_px(bar.x0, 0),
-                self.snap_to_device_px(bar.y0, 1),
-                self.snap_to_device_px(bar.x1, 0),
-                self.snap_to_device_px(bar.y1, 1),
+                snap_to_device_px(self.transform, bar.x0, 0),
+                snap_to_device_px(self.transform, bar.y0, 1),
+                snap_to_device_px(self.transform, bar.x1, 0),
+                snap_to_device_px(self.transform, bar.y1, 1),
             );
             if bar.width() <= 0.0 || bar.height() <= 0.0 {
                 return;
@@ -466,7 +466,11 @@ impl ElementCx<'_, '_> {
             let end = match meter {
                 true => {
                     let inner = (bar.width() - 2.0 * self.scale).max(0.0);
-                    self.snap_to_device_px(bar.x0 + self.scale + inner * fraction.min(1.0), 0)
+                    snap_to_device_px(
+                        self.transform,
+                        bar.x0 + self.scale + inner * fraction.min(1.0),
+                        0,
+                    )
                 }
                 false => bar.x0 + bar.width() * fraction.min(1.0),
             };
@@ -483,18 +487,17 @@ impl ElementCx<'_, '_> {
     }
 }
 
-impl ElementCx<'_, '_> {
-    /// acrender: the local device-pixel coordinate `v` on `axis` (0 for x, 1 for y) moved to the
-    /// nearest whole device pixel of the page, rounding half up as Chrome's snapping does; under a
-    /// transform that rotates, scales or skews, the nearest of the element's own
-    fn snap_to_device_px(&self, v: f64, axis: usize) -> f64 {
-        let [a, b, c, d, e, f] = self.transform.as_coeffs();
-        let offset = match [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] {
-            true => [e, f][axis],
-            false => 0.0,
-        };
-        (v + offset + 0.5).floor() - offset
-    }
+/// acrender: the local device-pixel coordinate `v` on `axis` (0 for x, 1 for y) of a box drawn
+/// under `transform`, moved to the nearest whole device pixel of the page, rounding half up as
+/// Chrome's snapping does; under a transform that rotates, scales or skews, the nearest of the
+/// box's own
+fn snap_to_device_px(transform: Affine, v: f64, axis: usize) -> f64 {
+    let [a, b, c, d, e, f] = transform.as_coeffs();
+    let offset = match [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] {
+        true => [e, f][axis],
+        false => 0.0,
+    };
+    (v + offset + 0.5).floor() - offset
 }
 
 fn draw_color_swatch(
@@ -519,11 +522,11 @@ fn draw_color_swatch(
     );
 }
 
-// acrender: Chrome's range input: an 8px track with round ends across the border box, 1px in from
-// each side and centred, filled up to the thumb in the accent, under a half-transparent grey edge;
-// the thumb is a 15px disc in the accent, centred in a 16px square that moves from one end of the
-// content box to the other in whole CSS pixels (Chrome's slider container is the content box, its
-// track is painted on the whole box)
+// acrender: Chrome's range input: an 8px track with round ends across the border box, one device pixel
+// in from each side and centred, filled up to the thumb in the accent, under a half-transparent grey
+// edge; the thumb is a disc in the accent one device pixel narrower than the 16px square it is centred
+// in, which moves from one end of the content box to the other in whole device pixels (Chrome's slider
+// container is the content box, its track is painted on the whole box)
 fn draw_range(
     scene: &mut impl PaintScene,
     fraction: f64,
@@ -537,14 +540,15 @@ fn draw_range(
     if thumb_size <= 0.0 {
         return;
     }
-    let travel = (content.width() - thumb_size) / scale;
-    let x = content.x0 + thumb_size / 2.0 + (travel * fraction.clamp(0.0, 1.0)).round() * scale;
+    let travel = content.width() - thumb_size;
+    let left = snap_to_device_px(transform, content.x0 + travel * fraction.clamp(0.0, 1.0), 0);
+    let x = left + thumb_size / 2.0;
     let cy = border_box.center().y;
     let height = (8.0 * scale).min(border_box.height());
     let track = Rect::new(
-        border_box.x0 + scale,
+        border_box.x0 + 1.0,
         cy - height / 2.0,
-        (border_box.x1 - scale).max(border_box.x0 + scale),
+        (border_box.x1 - 1.0).max(border_box.x0 + 1.0),
         cy + height / 2.0,
     );
     let radius = height / 2.0;
@@ -572,7 +576,7 @@ fn draw_range(
         .to_rounded_rect((radius - line / 2.0).max(0.0));
     scene.stroke(&Stroke::new(line), transform, edge, None, &outline);
     let thumb_center = Point::new(x, content.center().y);
-    let disc = Circle::new(thumb_center, (thumb_size - scale).max(0.0) / 2.0);
+    let disc = Circle::new(thumb_center, (thumb_size - 1.0).max(0.0) / 2.0);
     scene.fill(Fill::NonZero, transform, thumb, None, &disc);
 }
 

@@ -1,7 +1,7 @@
 //! acrender: checkboxes, radio buttons and range inputs are drawn in Chrome 159's colours and
 //! shapes (acdev#122). The expected values are the ones measured from Chrome's pixels: its default
 //! accent #0075ff, the #767676 edge, the disabled greys, a 2px corner, a tick 0.16 of the box wide,
-//! a dot 0.6 of the radio across, an 8px track and a 15px thumb that moves in whole CSS pixels.
+//! a dot 0.6 of the radio across, an 8px track and a 15px thumb that moves in whole device pixels.
 //! Pages are 800 x 600 at device scale 1.
 
 mod support;
@@ -36,7 +36,18 @@ fn painted_in(
     accent: Option<[u8; 3]>,
     scheme: ColorScheme,
 ) -> (BaseDocument, Vec<Mark>) {
-    let (doc, scene) = scene_of(html, accent, scheme);
+    painted_at(html, accent, scheme, 1.0)
+}
+
+/// [`painted_in`] at device scale `scale`, the marks' bounds in CSS px
+fn painted_at(
+    html: &str,
+    accent: Option<[u8; 3]>,
+    scheme: ColorScheme,
+    scale: f64,
+) -> (BaseDocument, Vec<Mark>) {
+    let (doc, scene) = scene_at(html, accent, scheme, scale);
+    let css = kurbo::Affine::scale(1.0 / scale);
     let rgba = |paint: &Paint| match paint {
         Paint::Solid(c) => c.components.map(|v| (v * 255.0).round() as u8),
         other => panic!("a control is painted in solid colours, not {other:?}"),
@@ -47,17 +58,17 @@ fn painted_in(
         .filter_map(|command| match command {
             RenderCommand::Fill(f) => Some(Mark {
                 stroke: None,
-                bounds: f.transform.transform_rect_bbox(f.shape.bounding_box()),
+                bounds: (css * f.transform).transform_rect_bbox(f.shape.bounding_box()),
                 rgba: rgba(&f.brush),
             }),
             RenderCommand::Stroke(s) => Some(Mark {
                 stroke: Some(s.style.clone()),
-                bounds: s.transform.transform_rect_bbox(s.shape.bounding_box()),
+                bounds: (css * s.transform).transform_rect_bbox(s.shape.bounding_box()),
                 rgba: rgba(&s.brush),
             }),
             RenderCommand::BoxShadow(b) => Some(Mark {
                 stroke: None,
-                bounds: b.transform.transform_rect_bbox(b.rect),
+                bounds: (css * b.transform).transform_rect_bbox(b.rect),
                 rgba: b.brush.to_rgba8().to_u8_array(),
             }),
             _ => None,
@@ -68,7 +79,17 @@ fn painted_in(
 
 /// The resolved document of `html` and the scene painted for it
 fn scene_of(html: &str, accent: Option<[u8; 3]>, scheme: ColorScheme) -> (BaseDocument, Scene) {
-    let mut config = support::config(800, 600, 1.0, None);
+    scene_at(html, accent, scheme, 1.0)
+}
+
+/// [`scene_of`] at device scale `scale`
+fn scene_at(
+    html: &str,
+    accent: Option<[u8; 3]>,
+    scheme: ColorScheme,
+    scale: f64,
+) -> (BaseDocument, Scene) {
+    let mut config = support::config(800, 600, scale as f32, None);
     let viewport = config.viewport.as_mut().unwrap();
     viewport.accent = accent;
     viewport.color_scheme = scheme;
@@ -93,7 +114,8 @@ fn scene_of(html: &str, accent: Option<[u8; 3]>, scheme: ColorScheme) -> (BaseDo
     }
     doc.resolve(0.0);
     let mut scene = Scene::new();
-    acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 600, 0, 0);
+    let (width, height) = ((800.0 * scale) as u32, (600.0 * scale) as u32);
+    acrender::paint_scene(&mut scene, &mut doc, scale, width, height, 0, 0);
     (doc, scene)
 }
 
@@ -234,7 +256,7 @@ fn range_inputs_are_drawn_as_chrome_draws_them() {
     let marks = marks(PAGE, None);
     // a 129 x 16 range at (10, top): an 8px track 1px in from each side, filled in the accent up to
     // the thumb's centre, a half-transparent edge over it, and a 15px thumb whose 16px box moves
-    // over 113px in whole CSS pixels (value 50 puts it at 56.5, drawn at 57)
+    // over 113px in whole device pixels (value 50 puts it at 56.5, drawn at 57)
     let range = |top: f64| Rect::new(10.0, top, 139.0, top + 16.0);
     let track = |top: f64| Rect::new(11.0, top + 4.0, 138.0, top + 12.0);
     let outline = |top: f64| track(top).inflate(-0.5, -0.5);
@@ -689,5 +711,33 @@ fn a_meter_s_bar_and_value_end_fall_on_whole_device_pixels() {
         Rect::new(100.0, 13.25, 161.0, 19.75),
         [239, 239, 239, 255],
         "progress track",
+    );
+}
+
+#[test]
+fn a_range_thumb_and_a_meter_snap_to_device_pixels_at_scale_2() {
+    // Chrome 159 at device scale 2: a quarter-way thumb box is 28.25px in, drawn 28.5px in (not 28),
+    // its disc one device pixel (0.5px) narrower than the box, and the track one device pixel in from
+    // each side; a 13px meter's bar, 3.25px in and 6.5px high, is drawn 3.5px in and 6.5px high
+    let page = "<style>body { margin: 0 } body > * { position: absolute; margin: 0 }</style>\
+        <input type=range value=25 style='left: 10px; top: 10px'>\
+        <meter value=0.5 style='left: 10px; top: 40px; width: 61px; height: 13px'></meter>";
+    let (_, marks) = painted_at(page, None, ColorScheme::Light, 2.0);
+    let range = within(&marks, Rect::new(10.0, 10.0, 139.0, 26.0));
+    let x = 10.0 + 28.5 + 8.0;
+    let track = Rect::new(10.5, 14.0, 138.5, 22.0);
+    assert_fill(range[0], track, [239, 239, 239, 255], "track");
+    assert_fill(
+        range[3],
+        Rect::new(x - 7.75, 10.25, x + 7.75, 25.75),
+        ACCENT,
+        "thumb",
+    );
+    let meter = within(&marks, Rect::new(10.0, 40.0, 71.0, 53.0));
+    assert_fill(
+        meter[0],
+        Rect::new(10.0, 43.5, 71.0, 50.0),
+        [239, 239, 239, 255],
+        "track",
     );
 }
