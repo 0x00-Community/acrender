@@ -194,7 +194,11 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
                 end: 2.0 * zoom,
                 block: 0.0,
             };
-            (inset, line_spacing.max(font_size * 1.2) + zoom)
+            // acrender: Blink holds the options' `min-block-size: 1.2em` as a `LayoutUnit` of
+            // device pixels, cut down to 1/64 (16px options are 19.1875px at 1x, not 19.2px)
+            let units = scale * 64.0;
+            let min_row = (font_size * 1.2 * units + 1e-3).floor() / units;
+            (inset, line_spacing.max(min_row) + zoom)
         }
         (false, true) => {
             let inset = SelectInset {

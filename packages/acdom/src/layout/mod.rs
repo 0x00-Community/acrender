@@ -1536,7 +1536,7 @@ mod form_control_tests {
             "a fractional {width} (unrounded, borderless) vs {label} + 4"
         );
         assert!(
-            (height - 3.0 * (16.0 * 1.2 + 1.0)).abs() < 1e-3,
+            (height - 3.0 * (1228.0 / 64.0 + 1.0)).abs() < 1e-3,
             "{height}: three rows"
         );
         let size = doc.nodes[by_id(&doc, "e")].unrounded_layout().size;
@@ -1558,6 +1558,24 @@ mod form_control_tests {
         let border_box = |name: &str| doc.nodes[by_id(&doc, name)].final_layout().size.width;
         assert_eq!(border_box("s"), 40.0);
         assert_eq!(border_box("t"), 40.0 + 2.0 * (2.0 + 2.0));
+    }
+
+    /// acrender: a list box's row is its options' `min-block-size: 1.2em` cut down to Blink's
+    /// `LayoutUnit` of device pixels, plus 1px: Chrome 159 at a real device scale of 1 and 2 lays
+    /// out 16px options 20.1875px and 20.1953125px tall, not 20.2px
+    #[test]
+    fn list_box_rows_are_whole_layout_units_of_device_pixels() {
+        let html = "<style>body { margin: 0 } select { font: 16px/20px monospace; margin: 0 }</style>\
+             <select id=l size=2><option>a</option><option>b</option><option>c</option></select>";
+        for (scale, row) in [(1.0, 1228.0 / 64.0 + 1.0), (2.0, 2457.0 / 128.0 + 1.0)] {
+            let doc = load_at(html, scale);
+            let height = doc.nodes[by_id(&doc, "l")].unrounded_layout().size.height;
+            let content = height - 2.0;
+            assert!(
+                (content - 2.0 * row).abs() < 1e-4,
+                "at {scale}x: {content} vs two rows of {row}"
+            );
+        }
     }
 
     /// acrender: a shrink-to-fit box is as wide as its text rounded up to Blink's `LayoutUnit`
