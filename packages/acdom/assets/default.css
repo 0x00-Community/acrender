@@ -199,6 +199,11 @@ textarea {
     background-color: Field;
 }
 
+/* acrender: Chrome's and Firefox's UA sheets size a search field by its border box */
+input[type="search" i] {
+    box-sizing: border-box;
+}
+
 /* acrender: form controls draw in FieldText / ButtonText, not the page's colour (Firefox and Chrome) */
 input,
 textarea,

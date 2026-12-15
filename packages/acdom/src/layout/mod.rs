@@ -1547,6 +1547,19 @@ mod form_control_tests {
         );
     }
 
+    /// acrender: as in Chrome and Firefox, a search field's width is its border box's, a text
+    /// field's its content box's
+    #[test]
+    fn a_search_field_is_sized_by_its_border_box() {
+        let doc = load(
+            "<style>body { margin: 0 } input { width: 40px }</style>\
+             <input id=s type=search><input id=t>",
+        );
+        let border_box = |name: &str| doc.nodes[by_id(&doc, name)].final_layout().size.width;
+        assert_eq!(border_box("s"), 40.0);
+        assert_eq!(border_box("t"), 40.0 + 2.0 * (2.0 + 2.0));
+    }
+
     /// acrender: a shrink-to-fit box is as wide as its text rounded up to Blink's `LayoutUnit`
     /// (1/64px), not to a whole device pixel: a 65.41px button is not 65.5px wide at 2x
     #[test]
