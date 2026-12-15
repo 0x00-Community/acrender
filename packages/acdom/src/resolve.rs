@@ -479,6 +479,7 @@ impl BaseDocument {
         state.physicalise_and_round_layout(root_element_id);
         #[cfg(not(feature = "writing-mode"))]
         taffy::round_layout(&mut state, root_element_id);
+        self.order_sticky_nodes();
         self.update_sticky_offsets();
 
         // println!("\n\n");

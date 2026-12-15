@@ -263,6 +263,9 @@ pub struct BaseDocument {
     pub(crate) scrolled_nodes: HashSet<NodeId>,
     /// acrender: the `position: sticky` boxes of the last layout, ancestors first
     pub(crate) sticky_nodes: Vec<NodeId>,
+    /// acrender: the boxes a sticky offset moved since the last layout (the sticky ones, and the
+    /// rows and cells of a sticky row group or row)
+    pub(crate) sticky_shifted: HashSet<NodeId>,
     /// Whether and what kind of scroll animation is currently in progress
     pub(crate) scroll_animation: ScrollAnimationState,
 
@@ -518,6 +521,7 @@ impl BaseDocument {
             scrollbar_clock: Instant::now(),
             scrolled_nodes: HashSet::new(),
             sticky_nodes: Vec::new(),
+            sticky_shifted: HashSet::new(),
             scroll_animation: ScrollAnimationState::None,
             text_selection: TextSelection::default(),
         };

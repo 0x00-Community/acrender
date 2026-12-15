@@ -60,7 +60,6 @@ pub struct TableContext {
 impl TableContext {
     /// acrender: the rows and row groups (each group once, after its rows), which get a box of
     /// their own from [`Self::part_layouts`] though Taffy lays out only the cells
-    #[cfg(feature = "writing-mode")]
     pub(crate) fn parts(&self) -> impl Iterator<Item = NodeId> + '_ {
         let mut groups: Vec<NodeId> = Vec::new();
         self.rows.iter().map(|row| row.node_id).chain(

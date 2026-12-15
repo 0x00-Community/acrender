@@ -1003,13 +1003,26 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        let node = self.node_from_id_mut(node_id);
-        *node.final_layout_mut() = *layout;
-        // acrender: rounding visits every box, ancestors first, so this lists the sticky ones in
-        // the order their offsets build on each other
-        if node.taffy_position() == taffy::Position::Sticky {
-            self.doc.sticky_nodes.push(dom_node_id(node_id));
+        *self.node_from_id_mut(node_id).final_layout_mut() = *layout;
+        // acrender: rounding visits every box, so this lists the sticky ones; a table's rows and
+        // row groups are not among the boxes it visits in every build, so the table lists them
+        let id = dom_node_id(node_id);
+        let is_sticky = |node: &Node| node.taffy_position() == taffy::Position::Sticky;
+        let node = &self.nodes[id];
+        let mut sticky: Vec<crate::NodeId> = Vec::new();
+        if is_sticky(node) {
+            sticky.push(id);
         }
+        if let Some(SpecialElementData::TableRoot(table)) =
+            node.element_data().map(|element| &element.special_data)
+        {
+            sticky.extend(
+                table
+                    .parts()
+                    .filter(|part| self.nodes.get(*part).is_some_and(is_sticky)),
+            );
+        }
+        self.doc.sticky_nodes.extend(sticky);
     }
 
     fn is_out_of_flow(&self, node_id: NodeId) -> bool {

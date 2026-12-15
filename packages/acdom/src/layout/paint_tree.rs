@@ -387,6 +387,27 @@ impl BaseDocument {
         self.build_paint_tree_impl(root_id, None);
     }
 
+    /// acrender: the layer a cell of the table `table_id` paints in when its row or row group is
+    /// positioned (a sticky header, a relative row): the table places the cell, so it is not inside
+    /// that part's box; the part's z-index and whether it is a stacking-context root, which the
+    /// cell then is in its place
+    fn cell_part_layer(&self, table_id: NodeId, cell_id: NodeId) -> Option<(i32, bool)> {
+        let mut current = self.nodes[cell_id].parent;
+        while let Some(id) = current.filter(|&id| id != table_id) {
+            let part = self.nodes.get(id)?;
+            let is_sc_root = part.is_stacking_context_root(false);
+            if part.paints_as_layer(is_sc_root) {
+                let z_index = match is_sc_root {
+                    true => part.used_z_index(false),
+                    false => 0,
+                };
+                return Some((z_index, is_sc_root));
+            }
+            current = part.parent;
+        }
+        None
+    }
+
     /// `stacking_context` is the entry list of the nearest ancestor stacking
     /// context, or `None` when `node_id` is itself a stacking-context root.
     fn build_paint_tree_impl(
@@ -460,13 +481,20 @@ impl BaseDocument {
             // acrender: layout children are in (order-modified) tree order. An entry is
             // pushed before its subtree is visited: a layer that is not a
             // stacking-context root shares the list with its descendants'.
+            let is_table = self.nodes[node_id].flags.is_table_root();
             for &child_id in children.iter() {
                 let child = &self.nodes[child_id];
-                let is_sc_root = child.is_stacking_context_root(is_flex_or_grid);
-                if child.paints_as_layer(is_sc_root) {
-                    let z_index = match is_sc_root {
-                        true => child.used_z_index(is_flex_or_grid),
-                        false => 0,
+                let own_sc_root = child.is_stacking_context_root(is_flex_or_grid);
+                let part = match is_table && !own_sc_root {
+                    true => self.cell_part_layer(node_id, child_id),
+                    false => None,
+                };
+                let is_sc_root = own_sc_root || part.is_some_and(|(_, sc_root)| sc_root);
+                if child.paints_as_layer(is_sc_root) || part.is_some() {
+                    let z_index = match (own_sc_root, part) {
+                        (true, _) => child.used_z_index(is_flex_or_grid),
+                        (false, Some((z_index, _))) => z_index,
+                        (false, None) => 0,
                     };
                     entries.push(HoistedPaintChild::new(child_id, z_index));
                 } else {

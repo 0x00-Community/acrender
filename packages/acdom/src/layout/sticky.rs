@@ -7,8 +7,12 @@
 //! so that a relayout always starts from the box's place in the flow.
 
 use crate::BaseDocument;
+use crate::layout::table::TableContext;
+use crate::node::SpecialElementData;
 use crate::resolved_style::{InsetSide, UsedPosition};
 use crate::traits::node_id::NodeId;
+
+const ZERO: taffy::Point<f32> = taffy::Point { x: 0.0, y: 0.0 };
 
 /// Physical edges, in document coordinates at the current scroll offsets
 #[derive(Clone, Copy, Debug)]
@@ -20,21 +24,38 @@ struct Edges {
 }
 
 impl BaseDocument {
-    /// Take every sticky box of the last layout back to its place in the flow, before a layout
-    /// that may or may not place it again (a cached subtree keeps its boxes where they were).
+    /// Take every box a sticky offset moved back to its place in the flow, before a layout that
+    /// may or may not place it again (a cached subtree keeps its boxes where they were).
     pub(crate) fn lift_sticky_offsets(&mut self) {
-        for id in std::mem::take(&mut self.sticky_nodes) {
+        self.sticky_nodes.clear();
+        for id in std::mem::take(&mut self.sticky_shifted) {
             let Some(node) = self.nodes.get_mut(id) else {
                 continue;
             };
-            let offset = std::mem::replace(
-                &mut node.layout_data_mut().sticky_offset,
-                taffy::Point { x: 0.0, y: 0.0 },
-            );
+            let offset = std::mem::replace(&mut node.layout_data_mut().sticky_offset, ZERO);
             let location = &mut node.final_layout_mut().location;
             location.x -= offset.x;
             location.y -= offset.y;
         }
+    }
+
+    /// Order the sticky boxes the layout listed so that each comes after every box whose offset
+    /// moves it: its ancestors (a sticky row or row group moves the cells in it, which the table
+    /// places, and the layout lists those parts after them).
+    pub(crate) fn order_sticky_nodes(&mut self) {
+        let depth = |id: NodeId| {
+            let mut depth = 0usize;
+            let mut current = self.nodes.get(id).and_then(|node| node.parent);
+            while let Some(parent) = current.and_then(|id| self.nodes.get(id)) {
+                depth += 1;
+                current = parent.parent;
+            }
+            depth
+        };
+        let mut nodes = std::mem::take(&mut self.sticky_nodes);
+        nodes.sort_by_cached_key(|id| (depth(*id), *id));
+        nodes.dedup();
+        self.sticky_nodes = nodes;
     }
 
     /// Move every sticky box to where the current scroll offsets put it, ancestors first (a
@@ -43,20 +64,21 @@ impl BaseDocument {
         let mut moved = false;
         for index in 0..self.sticky_nodes.len() {
             let id = self.sticky_nodes[index];
-            let Some(offset) = self.sticky_offset_of(id) else {
+            let Some(own) = self.sticky_offset_of(id) else {
                 continue;
             };
-            let node = &mut self.nodes[id];
-            let previous = node.sticky_offset();
-            if previous == offset {
+            let carried = self.carried_sticky_offset(id);
+            let previous = self.nodes[id].sticky_offset();
+            let delta = taffy::Point {
+                x: carried.x + own.x - previous.x,
+                y: carried.y + own.y - previous.y,
+            };
+            if delta == ZERO {
                 continue;
             }
-            node.layout_data_mut().sticky_offset = offset;
-            // acrender: not rounded, so a stuck box keeps its place on screen however the
-            // scroll offset's fraction rounds
-            let location = &mut node.final_layout_mut().location;
-            location.x += offset.x - previous.x;
-            location.y += offset.y - previous.y;
+            for moved_id in self.moved_with(id) {
+                self.shift_sticky(moved_id, delta);
+            }
             moved = true;
         }
         if moved {
@@ -64,10 +86,80 @@ impl BaseDocument {
         }
     }
 
+    /// Move `id` by `delta` more than its sticky offset moves it now
+    fn shift_sticky(&mut self, id: NodeId, delta: taffy::Point<f32>) {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        let offset = &mut node.layout_data_mut().sticky_offset;
+        offset.x += delta.x;
+        offset.y += delta.y;
+        // acrender: not rounded, so a stuck box keeps its place on screen however the scroll
+        // offset's fraction rounds
+        let location = &mut node.final_layout_mut().location;
+        location.x += delta.x;
+        location.y += delta.y;
+        self.sticky_shifted.insert(id);
+    }
+
+    /// The table that places `id` and its context, when `id` is a cell, row or row group
+    fn placing_table(&self, id: NodeId) -> Option<std::sync::Arc<TableContext>> {
+        let table = self.nodes.get(id)?.layout_parent.get()?;
+        match &self.nodes.get(table)?.element_data()?.special_data {
+            SpecialElementData::TableRoot(context) => Some(std::sync::Arc::clone(context)),
+            _ => None,
+        }
+    }
+
+    /// `id` and the boxes its sticky offset moves with it: the table places a row group's rows
+    /// and the cells of a row itself, so they are not inside the part as other boxes are
+    fn moved_with(&self, id: NodeId) -> Vec<NodeId> {
+        let mut moved = vec![id];
+        let Some(table) = self.placing_table(id) else {
+            return moved;
+        };
+        let rows: Vec<usize> = (0..table.rows.len())
+            .filter(|&index| {
+                let row = &table.rows[index];
+                row.node_id == id || row.group == Some(id)
+            })
+            .collect();
+        moved.extend(
+            rows.iter()
+                .map(|&index| table.rows[index].node_id)
+                .filter(|row| *row != id),
+        );
+        moved.extend(
+            table
+                .cells
+                .iter()
+                .filter(|cell| rows.contains(&usize::from(cell.row)))
+                .map(|cell| cell.node_id),
+        );
+        moved
+    }
+
+    /// How far the sticky row or row group that `id` (a cell or row) belongs to moves it
+    fn carried_sticky_offset(&self, id: NodeId) -> taffy::Point<f32> {
+        let Some(table) = self.placing_table(id) else {
+            return ZERO;
+        };
+        let part = match table.cells.iter().find(|cell| cell.node_id == id) {
+            Some(cell) => table.rows.get(usize::from(cell.row)).map(|row| row.node_id),
+            None => table
+                .rows
+                .iter()
+                .find(|row| row.node_id == id)
+                .and_then(|row| row.group),
+        };
+        part.and_then(|part| self.nodes.get(part))
+            .map_or(ZERO, |part| part.sticky_offset())
+    }
+
     /// The sticky offset `id` takes at the current scroll offsets (zero for a box that is no
     /// longer sticky); `None` for a node dropped since the layout.
     fn sticky_offset_of(&self, id: NodeId) -> Option<taffy::Point<f32>> {
-        const NONE: taffy::Point<f32> = taffy::Point { x: 0.0, y: 0.0 };
+        const NONE: taffy::Point<f32> = ZERO;
         let node = self.nodes.get(id)?;
         let Some((inputs, _)) = self.acss_answer_inputs(node) else {
             return Some(NONE);
@@ -80,7 +172,12 @@ impl BaseDocument {
         };
 
         let (at, layout) = self.physical_unrounded_geometry(id);
+        let carried = self.carried_sticky_offset(id);
         let own = node.sticky_offset();
+        let own = taffy::Point {
+            x: own.x - carried.x,
+            y: own.y - carried.y,
+        };
         let sticky = Edges {
             left: at.x - own.x,
             top: at.y - own.y,
@@ -408,5 +505,55 @@ th,td{width:10px;height:20px;padding:0}
             "a painted at {whole:?} at scroll 80 and at {fraction:?} at scroll 80.4"
         );
         assert!((whole.y - 22.0).abs() < 1e-3, "a painted at {whole:?}");
+    }
+
+    #[test]
+    fn a_sticky_row_group_or_row_moves_its_cells_as_in_chrome() {
+        let page = r#"<!doctype html><html><head><style>
+html,body{margin:0} .sc{position:absolute;overflow:auto;width:200px;height:100px;border:3px solid #000;padding:5px;top:10px}
+table{border-collapse:collapse;border-spacing:0} th,td{width:10px;height:20px;padding:0}
+</style></head><body>
+<div class=sc id=s1 style="left:10px"><table><thead id=hd style="position:sticky;top:0"><tr><th id=g1></th><th></th></tr></thead><tbody>
+<tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr></tbody></table></div>
+<div class=sc id=s2 style="left:250px"><table><tbody><tr id=tr style="position:sticky;top:3px"><td id=g2></td><td></td></tr>
+<tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr><tr><td></td></tr></tbody></table></div>
+</body></html>"#;
+        let config = DocumentConfig {
+            viewport: Some(viewport(800)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(page, config);
+        doc.resolve(0.0);
+        let measure = |doc: &BaseDocument| -> Vec<(f64, f64)> {
+            ["hd", "g1", "tr", "g2"]
+                .iter()
+                .map(|name| {
+                    let id = by_id(doc, name);
+                    let offset = doc.offset_rect(id).unwrap().y.round();
+                    (offset, doc.get_client_bounding_rect(id).unwrap().y)
+                })
+                .collect()
+        };
+        // acrender: Chrome 159's offsetTop and getBoundingClientRect().y of the thead, its cell,
+        // the row and its cell at three scroll offsets
+        let chrome = [
+            (0.0, [(5.0, 18.0), (0.0, 18.0), (8.0, 21.0), (0.0, 21.0)]),
+            (30.0, [(35.0, 18.0), (0.0, 18.0), (38.0, 21.0), (0.0, 21.0)]),
+            (60.0, [(65.0, 18.0), (0.0, 18.0), (68.0, 21.0), (0.0, 21.0)]),
+        ];
+        for (sy, expected) in chrome {
+            scroll(&mut doc, "s1", 0.0, sy);
+            scroll(&mut doc, "s2", 0.0, sy);
+            assert_eq!(measure(&doc), expected, "at scroll {sy}");
+        }
+        doc.set_viewport(viewport(820));
+        doc.resolve(0.0);
+        assert_eq!(
+            measure(&doc),
+            chrome[2].1,
+            "after laying out the whole page"
+        );
+        let g1 = by_id(&doc, "g1");
+        assert_eq!(doc.hit(20.0, 25.0).map(|hit| hit.node_id), Some(g1));
     }
 }
