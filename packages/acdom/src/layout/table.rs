@@ -189,7 +189,7 @@ struct ColumnCursor {
     col: u16,
     /// The total number of columns seen so far
     num_columns: u16,
-    /// For each column, the number of further rows it is occupied by a rowspan cell
+    /// For each column, the number of rows (from the current one on) a rowspan cell occupies it
     rowspans: Vec<u16>,
 }
 
@@ -214,8 +214,10 @@ impl ColumnCursor {
         if self.rowspans.len() < end as usize {
             self.rowspans.resize(end as usize, 0);
         }
+        // acrender: counting the current row, which `start_row` takes off when the next starts:
+        // with `rowspan - 1` the column was free again in the cell's second row
         for remaining in &mut self.rowspans[self.col as usize..end as usize] {
-            *remaining = rowspan - 1;
+            *remaining = rowspan;
         }
         self.col = end;
         self.num_columns = self.num_columns.max(end);
@@ -1185,6 +1187,25 @@ mod tests {
             SpecialElementData::TableRoot(context) => context,
             _ => panic!("not a table root"),
         }
+    }
+
+    /// acrender: a cell's column skips the columns rowspan cells above it still occupy, as Taffy's
+    /// placement does (the column backgrounds and collapsed borders are drawn by it)
+    #[test]
+    fn a_cell_after_a_rowspan_cell_is_in_the_next_free_column() {
+        let doc = load(
+            "<table id=t><tr><td rowspan=2>a</td><td colspan=2>b</td></tr>\
+             <tr><td>c</td><td>d</td></tr><tr><td>e</td><td>f</td><td>g</td></tr></table>",
+        );
+        let places: Vec<(u16, u16)> = table(&doc, by_id(&doc, "t"))
+            .cells
+            .iter()
+            .map(|cell| (cell.row, cell.column))
+            .collect();
+        assert_eq!(
+            places,
+            [(0, 0), (0, 1), (1, 1), (1, 2), (2, 0), (2, 1), (2, 2)]
+        );
     }
 
     #[test]
