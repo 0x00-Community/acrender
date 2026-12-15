@@ -40,10 +40,25 @@ pub struct SelectData {
     pub shown: Option<usize>,
     /// The widest label, indent included (CSS px)
     pub label_width: f32,
-    /// One row of a list box (CSS px)
+    /// One row of a list box, or of a drop-down box's picker (CSS px)
     pub row_height: f32,
     /// The select's font size (CSS px)
     pub font_size: f32,
+    /// acrender: the height of the select's font, its ascent and descent each rounded to whole
+    /// pixels as Chrome does: a drop-down box's label line (CSS px)
+    pub font_height: f32,
+    /// acrender: the room the content box keeps before the labels, after them (a drop-down box's
+    /// arrow) and above and below a drop-down box's label: Chrome's internal padding of the
+    /// select, or its options' (CSS px)
+    pub inset: SelectInset,
+}
+
+/// acrender: see [`SelectData::inset`] (CSS px)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SelectInset {
+    pub start: f32,
+    pub end: f32,
+    pub block: f32,
 }
 
 impl SelectData {
@@ -54,14 +69,24 @@ impl SelectData {
 
     /// The width a drop-down box keeps for its arrow (CSS px)
     pub fn arrow_width(&self) -> f32 {
-        self.font_size * 1.25
+        self.inset.end
     }
 
-    /// The content box a drop-down box or a list box asks for (CSS px)
+    /// The content box a drop-down box or a list box asks for (CSS px): a list box its widest
+    /// option and `size` rows (Chrome's options are boxes), a drop-down box its widest label
+    /// rounded up and one line of its font (Chrome's `MenuListIntrinsicInlineSize` /
+    /// `MenuListIntrinsicBlockSize`)
     pub fn content_size(&self) -> (f32, f32) {
+        let inline = self.inset.start + self.inset.end;
         match self.list_box {
-            true => (self.label_width, self.row_height * self.size as f32),
-            false => (self.label_width + self.arrow_width(), self.row_height),
+            true => (
+                self.label_width + inline,
+                self.row_height * self.size as f32,
+            ),
+            false => (
+                self.label_width.ceil() + inline,
+                self.font_height + 2.0 * self.inset.block,
+            ),
         }
     }
 

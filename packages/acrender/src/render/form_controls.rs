@@ -337,7 +337,9 @@ impl ElementCx<'_, '_> {
                         fg = Color::WHITE;
                     }
                 }
-                let x = content.x0 + if item.grouped { indent } else { 0.0 };
+                let x = content.x0
+                    + select.inset.start as f64 * self.scale
+                    + if item.grouped { indent } else { 0.0 };
                 let y = y + (row - item.layout.height() as f64) / 2.0;
                 text.color = Some(fg);
                 crate::text::stroke_text(
@@ -356,11 +358,12 @@ impl ElementCx<'_, '_> {
             return;
         }
         let arrow = select.arrow_width() as f64 * self.scale;
+        let start = content.x0 + select.inset.start as f64 * self.scale;
         if let Some(item) = select.shown.and_then(|i| select.items.get(i)) {
             let label = kurbo::Rect::new(
-                content.x0,
+                start.min(content.x1),
                 content.y0,
-                (content.x1 - arrow).max(content.x0),
+                (content.x1 - arrow).max(start.min(content.x1)),
                 content.y1,
             );
             scene.push_clip_layer(Fill::NonZero, self.transform, &label);
@@ -370,7 +373,7 @@ impl ElementCx<'_, '_> {
                 scene,
                 item.layout.lines(),
                 doc,
-                self.transform * Affine::translate((content.x0, y)),
+                self.transform * Affine::translate((start, y)),
                 self.scale,
                 self.node.id,
                 None,
@@ -379,6 +382,10 @@ impl ElementCx<'_, '_> {
             );
             text.color = None;
             scene.pop_layer();
+        }
+        // acrender: without a native appearance there is no arrow (nor room for one), as in Chrome
+        if arrow <= 0.0 {
+            return;
         }
         let size = select.font_size as f64 * 0.28 * self.scale;
         let center = Point::new(

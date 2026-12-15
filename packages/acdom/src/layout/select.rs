@@ -7,7 +7,7 @@ use crate::node::ElementState;
 use crate::traits::node_id::NodeId;
 use markup5ever::local_name;
 
-use crate::node::{SelectData, SelectItem, SelectItemKind, SpecialElementData};
+use crate::node::{SelectData, SelectInset, SelectItem, SelectItemKind, SpecialElementData};
 use crate::{BaseDocument, acss_to_parley};
 
 /// The rules for parsing non-negative integers (https://html.spec.whatwg.org/#rules-for-parsing-non-negative-integers)
@@ -132,6 +132,7 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
     let mut text_transformer = TextTransformer::default();
 
     let mut items = Vec::with_capacity(rows.len());
+    let font_lines;
     {
         let mut font_ctx = doc.font_ctx.lock().unwrap();
         // acrender: the options' scripts' fallbacks, before they are shaped
@@ -161,7 +162,50 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
                 layout,
             });
         }
+        // acrender: the font's own line, whatever the select's `line-height` (Chrome sizes a
+        // drop-down box by its font's height and forces `line-height: normal` on its options)
+        let style = parley_style.clone();
+        let mut builder = doc
+            .layout_ctx
+            .tree_builder(&mut font_ctx, scale, true, &style);
+        builder.push_text(" ");
+        let mut layout = builder.build().0;
+        layout.break_all_lines(None);
+        font_lines = crate::font_metrics::rounded_font_lines(&layout, font_size, scale);
     }
+    let (font_height, line_spacing) = font_lines.unwrap_or((row_height, row_height));
+    let zoom = styles.effective_zoom();
+    let native = *styles.groups.appearance() != acss::properties::keywords::Appearance::None;
+    // acrender: Chrome's internal padding of a drop-down box (4px before the label; 1px and its
+    // theme's arrow, 11px on macOS and the 15px scrollbar arrow elsewhere, after it; 1px above and
+    // below), none without a native appearance; a list box's options pad their labels 2px and
+    // are at least 1.2em tall plus 1px below (an empty one keeps Chrome's default row, the
+    // font's height plus 1px)
+    const ARROW: f32 = if cfg!(target_os = "macos") {
+        11.0
+    } else {
+        15.0
+    };
+    let (inset, row_height) = match (list_box, native) {
+        (true, _) if items.is_empty() => (SelectInset::default(), font_height + zoom),
+        (true, _) => {
+            let inset = SelectInset {
+                start: 2.0 * zoom,
+                end: 2.0 * zoom,
+                block: 0.0,
+            };
+            (inset, line_spacing.max(font_size * 1.2) + zoom)
+        }
+        (false, true) => {
+            let inset = SelectInset {
+                start: 4.0 * zoom,
+                end: (1.0 + ARROW) * zoom,
+                block: zoom,
+            };
+            (inset, row_height)
+        }
+        (false, false) => (SelectInset::default(), row_height),
+    };
     let mut data = SelectData {
         list_box,
         size,
@@ -170,6 +214,8 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
         label_width: 0.0,
         row_height,
         font_size,
+        font_height,
+        inset,
     };
     let indent = data.indent();
     data.label_width = data

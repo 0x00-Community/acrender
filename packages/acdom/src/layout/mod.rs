@@ -1412,6 +1412,48 @@ mod form_control_tests {
         assert_eq!(content_height(&doc, "h"), 36.0, "two rows by default");
     }
 
+    /// acrender: a drop-down box is its widest label rounded up plus Chrome's internal padding
+    /// (4px before, its arrow after: 12px on macOS, 16px elsewhere; 1px above and below its
+    /// font's height), none without a native appearance; a list box's options pad their labels
+    /// 2px a side and are each at least 1.2em plus 1px tall; an empty list box has no padding and
+    /// rows of its font's height plus 1px
+    #[test]
+    fn selects_keep_chrome_s_internal_padding() {
+        let doc = load(
+            "<style>body { margin: 0 } select { font: 16px monospace; padding: 0; border: 0 }</style>\
+             <select id=d><option>abc</option></select>\
+             <select id=n style='appearance: none'><option>abc</option></select>\
+             <select id=l size=3><option>abc</option></select>\
+             <select id=e size=3></select>",
+        );
+        let label = 3.0_f32 * 16.0 * 1229.0 / 2048.0;
+        let arrow = if cfg!(target_os = "macos") {
+            12.0
+        } else {
+            16.0
+        };
+        assert_eq!(content_width(&doc, "d"), label.ceil() + 4.0 + arrow);
+        assert_eq!(content_height(&doc, "d"), 18.0 + 2.0);
+        assert_eq!(content_width(&doc, "n"), label.ceil());
+        assert_eq!(content_height(&doc, "n"), 18.0);
+        let size = doc.nodes[by_id(&doc, "l")].unrounded_layout().size;
+        let (width, height) = (size.width, size.height);
+        assert!(
+            (width - (label + 4.0)).abs() < 1e-3,
+            "a fractional {width} (unrounded, borderless) vs {label} + 4"
+        );
+        assert!(
+            (height - 3.0 * (16.0 * 1.2 + 1.0)).abs() < 1e-3,
+            "{height}: three rows"
+        );
+        let size = doc.nodes[by_id(&doc, "e")].unrounded_layout().size;
+        assert_eq!(
+            (size.width, size.height),
+            (0.0, 3.0 * (18.0 + 1.0)),
+            "an empty list box: no padding, three default rows"
+        );
+    }
+
     /// acrender: a shrink-to-fit box is as wide as its text rounded up to Blink's `LayoutUnit`
     /// (1/64px), not to a whole device pixel: a 65.41px button is not 65.5px wide at 2x
     #[test]

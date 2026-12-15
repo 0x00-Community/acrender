@@ -27,7 +27,7 @@ pub use gauge::{Gauge, GaugeRegion}; // acrender
 pub use inline_edge::InlineEdge;
 pub use node::*;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
-pub use select::{SelectData, SelectItem, SelectItemKind, SelectPicker};
+pub use select::{SelectData, SelectInset, SelectItem, SelectItemKind, SelectPicker};
 #[cfg(feature = "svg")]
 pub(crate) use serialize::{SVG_BOX_ID, SVG_FOREIGN_ID, SVG_HIT_ID, SvgMark}; // acrender
 #[cfg(feature = "svg")]
