@@ -406,7 +406,9 @@ impl ElementCx<'_, '_> {
     // to its position is filled (https://html.spec.whatwg.org/#the-progress-element-2,
     // https://html.spec.whatwg.org/#the-meter-element-2). Chrome's light colours: the progress value in its default
     // accent with a half-transparent grey edge over the whole bar, the meter value in its region's colour inside an
-    // opaque grey edge. An indeterminate progress bar is its empty track (Chrome animates a moving segment)
+    // opaque grey edge. An indeterminate progress bar is its empty track (Chrome animates a moving segment). Chrome
+    // places a meter's bar, and its value's end inside the 1px edge, on whole device pixels of the page (each edge
+    // rounded half up); a progress bar stays where it falls
     pub(super) fn draw_gauge(&self, scene: &mut impl PaintScene) {
         let Some(gauge) = self.element.gauge() else {
             return;
@@ -431,13 +433,26 @@ impl ElementCx<'_, '_> {
                 (Some(fraction), value, palette.meter_edge)
             }
         };
+        let meter = matches!(gauge, Gauge::Meter(..));
         let content = self.frame.content_box;
         let height = content.height() / 2.0;
         if content.width() <= 0.0 || height <= 0.0 {
             return;
         }
         let top = content.center().y - height / 2.0;
-        let bar = Rect::new(content.x0, top, content.x1, top + height);
+        let mut bar = Rect::new(content.x0, top, content.x1, top + height);
+        if meter {
+            bar = Rect::new(
+                self.snap_to_device_px(bar.x0, 0),
+                self.snap_to_device_px(bar.y0, 1),
+                self.snap_to_device_px(bar.x1, 0),
+                self.snap_to_device_px(bar.y1, 1),
+            );
+            if bar.width() <= 0.0 || bar.height() <= 0.0 {
+                return;
+            }
+        }
+        let height = bar.height();
         let radius = (height / 2.0).min(bar.width() / 2.0);
         let track = bar.to_rounded_rect(radius);
         scene.fill(
@@ -448,12 +463,14 @@ impl ElementCx<'_, '_> {
             &track,
         );
         if let Some(fraction) = fraction.filter(|fraction| *fraction > 0.0) {
-            let done = Rect::new(
-                bar.x0,
-                bar.y0,
-                bar.x0 + bar.width() * fraction.min(1.0),
-                bar.y1,
-            );
+            let end = match meter {
+                true => {
+                    let inner = (bar.width() - 2.0 * self.scale).max(0.0);
+                    self.snap_to_device_px(bar.x0 + self.scale + inner * fraction.min(1.0), 0)
+                }
+                false => bar.x0 + bar.width() * fraction.min(1.0),
+            };
+            let done = Rect::new(bar.x0, bar.y0, end, bar.y1);
             scene.push_clip_layer(Fill::NonZero, self.transform, &track);
             scene.fill(Fill::NonZero, self.transform, value, None, &done);
             scene.pop_layer();
@@ -463,6 +480,20 @@ impl ElementCx<'_, '_> {
             .inset(-line / 2.0)
             .to_rounded_rect((radius - line / 2.0).max(0.0));
         scene.stroke(&Stroke::new(line), self.transform, edge, None, &outline);
+    }
+}
+
+impl ElementCx<'_, '_> {
+    /// acrender: the local device-pixel coordinate `v` on `axis` (0 for x, 1 for y) moved to the
+    /// nearest whole device pixel of the page, rounding half up as Chrome's snapping does; under a
+    /// transform that rotates, scales or skews, the nearest of the element's own
+    fn snap_to_device_px(&self, v: f64, axis: usize) -> f64 {
+        let [a, b, c, d, e, f] = self.transform.as_coeffs();
+        let offset = match [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] {
+            true => [e, f][axis],
+            false => 0.0,
+        };
+        (v + offset + 0.5).floor() - offset
     }
 }
 

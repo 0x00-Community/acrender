@@ -652,3 +652,42 @@ fn disabled_controls_take_chrome_s_disabled_colours() {
         assert!(faded, "#{id} is drawn at 70% opacity");
     }
 }
+
+#[test]
+fn a_meter_s_bar_and_value_end_fall_on_whole_device_pixels() {
+    // Chrome 159 rounds a meter's bar, half its content box high and centred, to whole device
+    // pixels, half up (at scale 1 a 13px box's bar, 3.25px in and 6.5px high, is drawn 3px in and
+    // 7px high; an 11px one's 5px high) and ends its value on one too: 1px in, plus 90% of the 59px
+    // inside the edge, is 54px in, not 54.1 or the 54.9 of 90% of the whole bar. A progress bar
+    // stays where it falls
+    let page = "<style>body { margin: 0 } body > * { position: absolute; margin: 0; width: 61px }\
+        </style><meter value=0.9 style='left: 10px; top: 10px; height: 13px'></meter>\
+        <meter value=0.5 style='left: 10px; top: 40px; height: 11px'></meter>\
+        <progress value=0.5 style='left: 100px; top: 10px; height: 13px'></progress>";
+    let marks = marks(page, None);
+    let at = |area: Rect| within(&marks, area);
+    let meter = at(Rect::new(10.0, 10.0, 71.0, 23.0));
+    let value = [16, 124, 16, 255];
+    assert_fill(
+        meter[0],
+        Rect::new(10.0, 13.0, 71.0, 20.0),
+        [239, 239, 239, 255],
+        "track",
+    );
+    assert_fill(meter[1], Rect::new(10.0, 13.0, 64.0, 20.0), value, "value");
+    let small = at(Rect::new(10.0, 40.0, 71.0, 51.0));
+    assert_fill(
+        small[0],
+        Rect::new(10.0, 43.0, 71.0, 48.0),
+        [239, 239, 239, 255],
+        "track",
+    );
+    assert_fill(small[1], Rect::new(10.0, 43.0, 41.0, 48.0), value, "value");
+    let progress = at(Rect::new(100.0, 10.0, 161.0, 23.0));
+    assert_fill(
+        progress[0],
+        Rect::new(100.0, 13.25, 161.0, 19.75),
+        [239, 239, 239, 255],
+        "progress track",
+    );
+}
