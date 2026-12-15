@@ -108,8 +108,11 @@ impl ElementCx<'_, '_> {
         let colors = ControlColors::new(self.accent_color(), disabled);
         // acrender: a range input is a track, its filled part and a thumb
         if let Some(fraction) = self.element.range_input_fraction() {
-            let content = self.frame.content_box;
-            draw_range(scene, fraction, content, self.transform, colors, self.scale);
+            let (border_box, content) = (self.frame.border_box, self.frame.content_box);
+            let transform = self.transform;
+            draw_range(
+                scene, fraction, border_box, content, transform, colors, self.scale,
+            );
             return;
         }
         let Some(checked) = self.element.checkbox_input_checked() else {
@@ -214,12 +217,15 @@ fn draw_color_swatch(
     );
 }
 
-// acrender: Chrome's range input: an 8px track with round ends, 1px in from each side and centred, filled up to the
-// thumb in the accent, under a half-transparent grey edge; the thumb is a 15px disc in the accent, centred in a 16px
-// square that moves from one end of the content box to the other
+// acrender: Chrome's range input: an 8px track with round ends across the border box, 1px in from
+// each side and centred, filled up to the thumb in the accent, under a half-transparent grey edge;
+// the thumb is a 15px disc in the accent, centred in a 16px square that moves from one end of the
+// content box to the other in whole CSS pixels (Chrome's slider container is the content box, its
+// track is painted on the whole box)
 fn draw_range(
     scene: &mut impl PaintScene,
     fraction: f64,
+    border_box: kurbo::Rect,
     content: kurbo::Rect,
     transform: Affine,
     colors: ControlColors,
@@ -229,15 +235,14 @@ fn draw_range(
     if thumb_size <= 0.0 {
         return;
     }
-    let cy = content.center().y;
-    // acrender: Chrome moves the thumb in whole CSS pixels, at any device scale
     let travel = (content.width() - thumb_size) / scale;
     let x = content.x0 + thumb_size / 2.0 + (travel * fraction.clamp(0.0, 1.0)).round() * scale;
-    let height = (8.0 * scale).min(content.height());
+    let cy = border_box.center().y;
+    let height = (8.0 * scale).min(border_box.height());
     let track = Rect::new(
-        content.x0 + scale,
+        border_box.x0 + scale,
         cy - height / 2.0,
-        (content.x1 - scale).max(content.x0 + scale),
+        (border_box.x1 - scale).max(border_box.x0 + scale),
         cy + height / 2.0,
     );
     let radius = height / 2.0;
@@ -272,7 +277,8 @@ fn draw_range(
         .inset(-line / 2.0)
         .to_rounded_rect((radius - line / 2.0).max(0.0));
     scene.stroke(&Stroke::new(line), transform, edge, None, &outline);
-    let disc = Circle::new(Point::new(x, cy), (thumb_size - scale).max(0.0) / 2.0);
+    let thumb_center = Point::new(x, content.center().y);
+    let disc = Circle::new(thumb_center, (thumb_size - scale).max(0.0) / 2.0);
     scene.fill(Fill::NonZero, transform, thumb, None, &disc);
 }
 

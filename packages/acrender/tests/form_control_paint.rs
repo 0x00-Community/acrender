@@ -356,6 +356,46 @@ fn native_checkboxes_and_radios_have_no_padding_or_border() {
 }
 
 #[test]
+fn a_range_track_spans_its_border_box_and_its_thumb_its_content_box() {
+    // Chrome 159: a 165x32 box (padding 5px 20px 5px 10px, border 3px); the track is painted on the
+    // whole box, 1px in from each side, the thumb moves in the content box (23..152 across), and
+    // neither the background nor the border is painted
+    let (doc, marks) = painted(
+        "<style>body { margin: 0 } input { position: absolute; margin: 0; left: 10px; \
+         padding: 5px 20px 5px 10px; border: 3px solid red; background: yellow }</style>\
+         <input id=a type=range value=0 style='top: 10px'><input id=b type=range value=100 style='top: 50px'>",
+        None,
+    );
+    let a = box_of(&doc, "a");
+    assert_eq!(a, Rect::new(10.0, 10.0, 175.0, 42.0));
+    let drawn = within(&marks, a);
+    assert!(
+        drawn.iter().all(|m| m.rgba != RED && m.rgba != YELLOW),
+        "{drawn:?}"
+    );
+    assert_fill(
+        drawn[0],
+        Rect::new(11.0, 22.0, 174.0, 30.0),
+        [239, 239, 239, 255],
+        "track",
+    );
+    let thumb = |x: f64, y: f64| Rect::new(x - 7.5, y - 7.5, x + 7.5, y + 7.5);
+    assert_fill(
+        drawn[3],
+        thumb(31.0, 26.0),
+        ACCENT,
+        "at 0: the content box's start + 8",
+    );
+    let b = within(&marks, box_of(&doc, "b"));
+    assert_fill(
+        b[3],
+        thumb(144.0, 66.0),
+        ACCENT,
+        "at 100: the content box's end - 8",
+    );
+}
+
+#[test]
 fn a_native_control_keeps_its_shadows_and_outline_with_an_inset_shadow_over_the_widget() {
     // Chrome 159 paints the widget in the background phase: an outer shadow and an outline still
     // show round it, and an inset shadow is painted over it
