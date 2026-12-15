@@ -1889,6 +1889,10 @@ impl Node {
 
     /// CSSOM View's `offsetLeft`/`offsetTop`: the offset of this node's border box from the
     /// padding edge of its [`offset_parent`](Self::offset_parent).
+    ///
+    /// It reads the rounded `final_layout`, so its offsets are snapped to device pixels;
+    /// [`BaseDocument::offset_rect`](crate::BaseDocument::offset_rect) reads the unrounded
+    /// layout and is the path that matches Chrome.
     pub fn offset_top_left(&self) -> crate::util::Point<f32> {
         let mut x = 0.0;
         let mut y = 0.0;

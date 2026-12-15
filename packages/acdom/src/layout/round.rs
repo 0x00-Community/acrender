@@ -12,6 +12,9 @@
 //! or grid item, a percentage), and a device pixel short at most where Chrome cuts a box's place
 //! and size apart before adding them (`left: 0.3px; width: 10.45px` at a scale of 2).
 //!
+//! Known deviation: hit testing reads these snapped boxes where Blink hit-tests its unsnapped
+//! layout, so a point less than half a device pixel past an edge can hit the box beside it.
+//!
 //! With the `writing-mode` feature each `unrounded_layout`,
 //! written by the placing algorithm in its own writing mode, is first converted to physical
 //! coordinates (see `layout::writing_mode`).
