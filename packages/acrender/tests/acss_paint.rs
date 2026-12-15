@@ -514,3 +514,60 @@ fn a_fixed_box_stays_in_the_viewport_when_the_viewport_scrolls() {
         "painted at the viewport's top: {bar:?}"
     );
 }
+
+/// The fills in `color`, with their shapes in page coordinates
+fn fills_in(commands: &[RenderCommand], rgba: [f32; 4]) -> Vec<kurbo::BezPath> {
+    commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Fill(f) if solid(&f.brush) == Some(rgba) => {
+                let mut shape = f.shape.clone();
+                shape.apply_affine(f.transform);
+                Some(shape)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_unblurred_box_shadow_is_filled_as_its_spread_shape() {
+    // Chrome draws a shadow without blur with hard edges; the blurred rounded rect it was drawn as
+    // softened its edge pixels (141 of 255 at a whole pixel edge) and averaged the corners
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let commands = paint(
+        "<div style='position: absolute; left: 10px; top: 10px; width: 60px; height: 30px; \
+         box-shadow: 0 0 0 3px red'></div>",
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|c| matches!(c, RenderCommand::BoxShadow(_)))
+    );
+    let fills = fills_in(&commands, red);
+    assert_eq!(fills.len(), 1, "{commands:?}");
+    assert!(near(
+        fills[0].bounding_box(),
+        Rect::new(7.0, 7.0, 73.0, 43.0)
+    ));
+
+    // CSS Backgrounds 3: a 2px radius spread by 10px grows to 2 + 10 (1 + (0.2 - 1)^3) = 6.88px,
+    // not 12px, as Chrome draws it: 2.5px in from the corner is inside a 6.88px arc, outside 12px
+    let commands = paint(
+        "<div style='position: absolute; left: 20px; top: 20px; width: 40px; height: 20px; \
+         border-radius: 2px; box-shadow: 0 0 0 10px red'></div>",
+    );
+    let shape = &fills_in(&commands, red)[0];
+    assert!(near(
+        shape.bounding_box(),
+        Rect::new(10.0, 10.0, 70.0, 50.0)
+    ));
+    assert!(
+        shape.contains(kurbo::Point::new(12.5, 12.5)),
+        "corner radius 6.88"
+    );
+    assert!(
+        !shape.contains(kurbo::Point::new(10.5, 10.5)),
+        "still rounded"
+    );
+}

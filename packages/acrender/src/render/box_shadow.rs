@@ -61,16 +61,12 @@ impl ElementCx<'_, '_> {
                         // acrender: scaled like the offset and spread (upstream used CSS px)
                         let blur = px(shadow.blur);
 
-                        // Without blur or spread the shadow is exactly the element's shape,
-                        // so fill the border box path directly (preserving individual radii)
-                        if blur == 0.0 && spread == 0.0 {
-                            scene.fill(
-                                Fill::NonZero,
-                                transform,
-                                shadow_color,
-                                None,
-                                &self.frame.border_box_path(),
-                            );
+                        // acrender: an unblurred shadow is its spread shape with hard edges, as in
+                        // Chrome (the blurred rounded rect softened its edge pixels even with no
+                        // blur, and averaged the corners)
+                        if blur == 0.0 {
+                            let shape = self.frame.spread_path(spread);
+                            scene.fill(Fill::NonZero, transform, shadow_color, None, &shape);
                             continue;
                         }
 

@@ -256,6 +256,36 @@ impl CssBox {
         path
     }
 
+    /// acrender: the shape of an unblurred box shadow: the border box grown by `spread` (shrunk when
+    /// negative), each corner radius growing with it as CSS Backgrounds 3 says
+    /// (https://drafts.csswg.org/css-backgrounds-3/#shadow-shape): by the spread, but by less when
+    /// the radius is smaller than the spread, so a sharp corner stays sharp
+    pub fn spread_path(&self, spread: f64) -> BezPath {
+        let grow = |r: f64| {
+            if r <= 0.0 {
+                0.0
+            } else if spread < 0.0 {
+                (r + spread).max(0.0)
+            } else if r < spread {
+                r + spread * (1.0 + (r / spread - 1.0).powi(3))
+            } else {
+                r + spread
+            }
+        };
+        let grow = |v: Vec2| Vec2::new(grow(v.x), grow(v.y));
+        let r = &self.border_radii;
+        let radii = NonUniformRoundedRectRadii {
+            top_left: grow(r.top_left),
+            top_right: grow(r.top_right),
+            bottom_right: grow(r.bottom_right),
+            bottom_left: grow(r.bottom_left),
+        };
+        let rect = self.border_box.inflate(spread, spread);
+        CssBox::new(rect, Insets::ZERO, Insets::ZERO, 0.0, radii)
+            .with_corner_shapes(self.corner_shapes)
+            .border_box_path()
+    }
+
     /// Construct a bezpath drawing the frame padding
     pub fn padding_box_path(&self) -> BezPath {
         let mut path = BezPath::new();
