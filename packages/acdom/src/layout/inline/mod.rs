@@ -531,6 +531,57 @@ mod tests {
         }
     }
 
+    /// Chrome 159: a relatively positioned span with a z-index is a stacking context, so the
+    /// positioned spans in it stack inside it by their own z-index, as one layer at its z-index: a
+    /// box after it at the same z-index is hit above the span in it with `z-index: 2` and a box with
+    /// `z-index: 5` in an inline-block in it, and the span
+    /// in it with `z-index: -1` is hit above the block the lines are in, below the span's own
+    /// text. Chrome's answers for the same points in the same font (Go Mono); acdom
+    /// stacked the inner spans by their own z-index next to the outer one
+    #[test]
+    fn a_z_indexed_span_stacks_the_spans_in_it() {
+        let html = "<style>body { margin: 0; font: 16px/20px sans-serif } \
+             #d { padding: 10px; width: 300px } \
+             #o { position: relative; z-index: 1 } #i { position: relative; z-index: 2 } \
+             #n { position: relative; z-index: -1; top: 10px; left: -15px } \
+             #c { position: absolute; z-index: 1; left: 125px; top: 5px; width: 200px; height: 10px }</style>\
+             <div id=d>lead <span id=o>outer <span id=i>in</span> <span id=n>neg</span> end\
+             <b id=ib style='display: inline-block; width: 10px; height: 10px'><i id=z5 style='display: block; \
+             position: relative; z-index: 5; top: -8px; height: 10px'></i></b></span> tail</div>\
+             <div id=c></div>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let id = |name: &str| -> NodeId {
+            doc.nodes
+                .iter()
+                .find(|(_, n)| n.attr(markup5ever::local_name!("id")) == Some(name))
+                .map(|(k, _)| k)
+                .unwrap()
+        };
+        for (x, y, hit) in [
+            (120.0, 25.0, "i"),
+            (130.0, 12.0, "c"),
+            (120.0, 12.0, "i"),
+            (150.0, 35.0, "n"),
+            (140.0, 25.0, "o"),
+            (132.0, 35.0, "n"),
+            (215.0, 12.0, "c"),
+            (215.0, 17.0, "z5"),
+            (215.0, 22.0, "ib"),
+            (60.0, 25.0, "o"),
+            (200.0, 35.0, "d"),
+            (180.0, 12.0, "c"),
+            (100.0, 12.0, "o"),
+        ] {
+            assert_eq!(doc.element_from_point(x, y), Some(id(hit)), "{x},{y}");
+        }
+    }
+
     /// acrender: the work that moving the text of relatively positioned spans nested `n` deep takes
     /// (laying them out, then client rects of and a hit test on the innermost span, each span moved
     /// by an offset of its own, so `n` different shifts) grows linearly with `n`: counted, not timed,

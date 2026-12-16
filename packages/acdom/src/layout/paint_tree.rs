@@ -530,8 +530,16 @@ impl BaseDocument {
             let is_table = self.nodes[node_id].flags.is_table_root();
             // acrender: the positioned inline spans of an inline root are layers (see
             // `TextLayout::span_layers`), put among its boxes in tree order, and the boxes in them
-            // are layers too, after them (with their z-index), not painted with the lines
+            // are layers too, after them, not painted with the lines
             let layered = self.span_layer_entries(node_id, &children);
+            // acrender: where each child's entries start and the span it is in, when a span is a
+            // stacking context (`stack_span_contexts`)
+            let mut child_starts: Vec<(usize, Option<NodeId>)> = Vec::new();
+            let span_contexts = layered.as_ref().is_some_and(|(spans, _)| {
+                spans
+                    .iter()
+                    .any(|&(span, _, _)| self.nodes[span].is_stacking_context_root(false))
+            });
             let mut next_span = 0;
             let mut flush = |entries: &mut ThinVec<HoistedPaintChild>, before: Option<u32>| {
                 if let Some((spans, _)) = &layered {
@@ -546,10 +554,13 @@ impl BaseDocument {
             for (index, &child_id) in children.iter().enumerate() {
                 let (place, in_span) = match &layered {
                     Some((_, boxes)) => boxes[index],
-                    None => (None, None),
+                    None => (None, false),
                 };
                 if place.is_some() {
                     flush(&mut entries, place);
+                }
+                if span_contexts {
+                    child_starts.push((entries.len(), self.span_of(node_id, child_id)));
                 }
                 let child = &self.nodes[child_id];
                 let own_sc_root = child.is_stacking_context_root(is_flex_or_grid);
@@ -565,8 +576,8 @@ impl BaseDocument {
                         (false, None) => 0,
                     };
                     entries.push(HoistedPaintChild::new(child_id, z_index));
-                } else if let Some(z_index) = in_span {
-                    entries.push(HoistedPaintChild::new(child_id, z_index));
+                } else if in_span {
+                    entries.push(HoistedPaintChild::new(child_id, 0));
                 } else {
                     paint_children.push(child_id);
                 }
@@ -603,6 +614,9 @@ impl BaseDocument {
             }
 
             flush(&mut entries, None);
+            if span_contexts && let Some((spans, _)) = &layered {
+                self.stack_span_contexts(node_id, spans, &child_starts, &mut entries);
+            }
 
             paint_children.sort_by_cached_key(|id| node_to_paint_order(&self.nodes[*id]));
 
@@ -610,9 +624,10 @@ impl BaseDocument {
             *node.paint_children.borrow_mut() = Some(paint_children);
             *node.layout_children.borrow_mut() = Some(children);
         } else if let Some((spans, _)) = self.span_layer_entries(node_id, &[]) {
-            for (span, _, z_index) in spans {
+            for &(span, _, z_index) in &spans {
                 entries.push(HoistedPaintChild::span(span, z_index, node_id));
             }
+            self.stack_span_contexts(node_id, &spans, &[], &mut entries);
         }
 
         let node = &mut self.nodes[node_id];
@@ -631,15 +646,15 @@ impl BaseDocument {
     /// acrender: for the inline root `root_id`, when it has positioned spans (see
     /// `TextLayout::span_layers`): the spans in tree order, each with its place in the walk of the
     /// root's inline content and the z-index it stacks by (its own when it is a stacking context,
-    /// else that of the positioned span it is in, else 0), and for each of `children` (the root's
-    /// layout children) its place in that walk and, when it is in a positioned span, the z-index
-    /// it paints by as a layer after that span
+    /// else 0, as a positioned box with `z-index: auto`), and for each of `children` (the root's
+    /// layout children) its place in that walk and whether it is in a positioned span (it then
+    /// paints as a layer after that span, with z-index 0, as part of what the span paints)
     #[allow(clippy::type_complexity)]
     fn span_layer_entries(
         &self,
         root_id: NodeId,
         children: &[NodeId],
-    ) -> Option<(Vec<(NodeId, u32, i32)>, Vec<(Option<u32>, Option<i32>)>)> {
+    ) -> Option<(Vec<(NodeId, u32, i32)>, Vec<(Option<u32>, bool)>)> {
         let text = self.nodes[root_id]
             .element_data()?
             .inline_layout_data
@@ -648,32 +663,112 @@ impl BaseDocument {
         if layers.spans.is_empty() {
             return None;
         }
-        let mut z_of: std::collections::HashMap<NodeId, i32> =
-            std::collections::HashMap::with_capacity(layers.spans.len());
-        let mut spans = Vec::with_capacity(layers.spans.len());
-        for &(span, place) in &layers.spans {
-            let node = &self.nodes[span];
-            let z_index = match node.is_stacking_context_root(false) {
-                true => node.used_z_index(false),
-                false => node
-                    .parent
-                    .and_then(|parent| text.layer_of(parent))
-                    .and_then(|outer| z_of.get(&outer).copied())
-                    .unwrap_or(0),
-            };
-            z_of.insert(span, z_index);
-            spans.push((span, place, z_index));
-        }
+        let spans = layers
+            .spans
+            .iter()
+            .map(|&(span, place)| {
+                let node = &self.nodes[span];
+                let z_index = match node.is_stacking_context_root(false) {
+                    true => node.used_z_index(false),
+                    false => 0,
+                };
+                (span, place, z_index)
+            })
+            .collect();
         let boxes = children
             .iter()
             .map(|child| {
-                let in_span = text
-                    .layer_of(*child)
-                    .and_then(|span| z_of.get(&span).copied());
-                (layers.boxes.get(child).copied(), in_span)
+                (
+                    layers.boxes.get(child).copied(),
+                    text.layer_of(*child).is_some(),
+                )
             })
             .collect();
         Some((spans, boxes))
+    }
+
+    /// acrender: the innermost positioned span of the inline root `root_id`'s lines that `id`
+    /// is in (`id` itself when it is one)
+    fn span_of(&self, root_id: NodeId, id: NodeId) -> Option<NodeId> {
+        self.nodes[root_id]
+            .element_data()?
+            .inline_layout_data
+            .as_deref()?
+            .layer_of(id)
+    }
+
+    /// acrender: a positioned span that is a stacking context (CSS 2.1 Appendix E, a z-index)
+    /// paints the layers in it inside it, as Chrome does: the entries after its own in `entries`
+    /// that are in it (the positioned spans in it and the entries of the boxes in it, which
+    /// follow it in tree order) are put in order by their own z-index, those below 0 before the
+    /// span's own entry (its background paints after them, Appendix E step 6), and all take its
+    /// z-index, so that they stack as one layer of the enclosing stacking context. Innermost
+    /// spans first, so that one in another is a single layer of the outer one by then.
+    /// `child_starts` holds where the entries of each of the root's layout children start and
+    /// the span the child is in; `spans` is `span_layer_entries`'s.
+    fn stack_span_contexts(
+        &self,
+        root_id: NodeId,
+        spans: &[(NodeId, u32, i32)],
+        child_starts: &[(usize, Option<NodeId>)],
+        entries: &mut [HoistedPaintChild],
+    ) {
+        let contexts: std::collections::HashMap<NodeId, i32> = spans
+            .iter()
+            .filter(|&&(span, _, _)| self.nodes[span].is_stacking_context_root(false))
+            .map(|&(span, _, z_index)| (span, z_index))
+            .collect();
+        if contexts.is_empty() {
+            return;
+        }
+        // The spans open at each entry, outermost first, with where their entries start; a
+        // span closes at the first entry that is not in it
+        let mut open: Vec<(NodeId, usize)> = Vec::new();
+        let mut groups: Vec<(usize, usize, i32)> = Vec::new();
+        let mut child = 0;
+        for index in 0..=entries.len() {
+            let (owner, span) = match entries.get(index) {
+                None => (None, None),
+                Some(entry) if entry.inline_root == Some(root_id) => {
+                    let parent = self.nodes[entry.node_id].parent;
+                    let owner = parent.and_then(|parent| self.span_of(root_id, parent));
+                    (owner, Some(entry.node_id))
+                }
+                Some(_) => {
+                    while child_starts
+                        .get(child + 1)
+                        .is_some_and(|&(start, _)| start <= index)
+                    {
+                        child += 1;
+                    }
+                    let owner = child_starts
+                        .get(child)
+                        .filter(|&&(start, _)| start <= index)
+                        .and_then(|&(_, owner)| owner);
+                    (owner, None)
+                }
+            };
+            while let Some(&(top, start)) = open.last()
+                && Some(top) != owner
+            {
+                open.pop();
+                if let Some(&z_index) = contexts.get(&top) {
+                    groups.push((start, index, z_index));
+                }
+            }
+            if let Some(span) = span {
+                open.push((span, index));
+            }
+        }
+        for (start, end, z_index) in groups {
+            let inner = &mut entries[start + 1..end];
+            inner.sort_by_key(|entry| entry.z_index);
+            let below = inner.iter().take_while(|entry| entry.z_index < 0).count();
+            entries[start..start + 1 + below].rotate_left(1);
+            for entry in &mut entries[start..end] {
+                entry.z_index = z_index;
+            }
+        }
     }
 
     /// acrender: whether `id`'s containing-block chain passes through `container`

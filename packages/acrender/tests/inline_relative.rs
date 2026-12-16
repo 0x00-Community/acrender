@@ -184,3 +184,57 @@ fn a_relatively_positioned_span_paints_above_later_blocks() {
         "the span in it after it: {at:?}"
     );
 }
+
+/// A z-indexed span with spans in it at z-index 2 and -1 and, in an inline-block in it, a box at
+/// z-index 5; a box after it at its z-index
+const SC_PAGE: &str = "<style>body { margin: 0; font: 16px/20px sans-serif } \
+     #d { padding: 10px; width: 300px; background: rgb(230, 230, 230) } \
+     #o { position: relative; z-index: 1; background: rgb(255, 0, 0) } \
+     #i { position: relative; z-index: 2; background: rgb(0, 0, 255) } \
+     #n { position: relative; z-index: -1; top: 10px; left: -15px; background: rgb(255, 255, 0) } \
+     #c { position: absolute; z-index: 1; left: 125px; top: 5px; width: 200px; height: 10px; \
+     background: rgb(0, 128, 0) }</style>\
+     <div id=d>lead <span id=o>outer <span id=i>in</span> <span id=n>neg</span> end\
+     <b style='display: inline-block; width: 10px; height: 10px'><i style='display: block; position: relative; \
+     z-index: 5; top: -8px; height: 10px; background: rgb(200, 0, 200)'></i></b></span> tail</div>\
+     <div id=c></div>";
+
+/// Chrome 159 paints a relatively positioned span with a z-index as a stacking context: the
+/// positioned spans in it paint inside it, by their own z-index, as one layer at its z-index.
+/// The one with `z-index: -1` paints above the block the lines are in but below the span's
+/// background, the one with `z-index: 2` above the span, the box with `z-index: 5` in an
+/// inline-block in it above that, and a box after the span at its z-index above all of them. Chrome's pixels show the green box over the inner blue, and the
+/// yellow over the grey block, under the red; acrender stacked the inner spans next to the outer
+#[test]
+fn a_z_indexed_span_paints_the_spans_in_it_inside_it() {
+    const GREY: [u8; 3] = [230, 230, 230];
+    const RED: [u8; 3] = [255, 0, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const YELLOW: [u8; 3] = [255, 255, 0];
+    const GREEN: [u8; 3] = [0, 128, 0];
+    const MAGENTA: [u8; 3] = [200, 0, 200];
+    let wanted = [
+        (false, GREY),
+        (false, YELLOW),
+        (false, RED),
+        (false, BLUE),
+        (false, MAGENTA),
+        (false, GREEN),
+    ];
+    let at = order(SC_PAGE, &wanted);
+    let [
+        Some(grey),
+        Some(yellow),
+        Some(red),
+        Some(blue),
+        Some(magenta),
+        Some(green),
+    ] = at[..]
+    else {
+        panic!("painted: {at:?}");
+    };
+    assert!(
+        grey < yellow && yellow < red && red < blue && blue < magenta && magenta < green,
+        "block, z -1 span, span, z 2 span, z 5 box, box after: {at:?}"
+    );
+}
