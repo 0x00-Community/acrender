@@ -1033,7 +1033,7 @@ fn f32_max(a: f32, b: f32) -> f32 {
 /// acrender: `width` (in device pixels at `scale`) rounded up to Blink's `LayoutUnit`, 1/64 of a CSS pixel, as
 /// Chrome sizes a shrink-to-fit box: up to a whole device pixel it was half a pixel too wide at 2x (libacde#80).
 /// The thousandth of a unit absorbs the f32 noise of summed advances.
-fn ceil_to_layout_unit(width: f32, scale: f32) -> f32 {
+pub(crate) fn ceil_to_layout_unit(width: f32, scale: f32) -> f32 {
     ((width / scale * 64.0 - 0.001).ceil() / 64.0) * scale
 }
 

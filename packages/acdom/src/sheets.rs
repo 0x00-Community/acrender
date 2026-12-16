@@ -837,18 +837,19 @@ mod tests {
         let html = [span("ui", "system-ui"), span("missing", "NoSuchFamily")].join("<br>");
         let (mut doc, _) = page(&html, &[]);
         let element = |id: &str| {
-            let text = value(&doc, id, "width");
-            text.trim_end_matches("px").parse::<f32>().unwrap()
+            let node = &doc.nodes[doc.get_element_by_id(id).unwrap()];
+            node.unrounded_layout().size.width
         };
         let (ui, missing) = (element("ui"), element("missing"));
         let mut canvas = |family: &str| {
             doc.layout_canvas_text(text, family, 15.0, 400.0, false, 0.0, 0.0)
                 .width()
         };
-        // an inline-block's width is its text's width rounded up to a whole pixel
+        // an inline-block is as wide as its text, rounded up to Blink's LayoutUnit (1/64px)
+        let layout_unit = |width: f32| crate::layout::inline::ceil_to_layout_unit(width, 1.0);
         let system = canvas("system-ui");
-        assert_eq!(system.ceil(), ui, "{system} vs {ui}");
-        assert_eq!(canvas("NoSuchFamily").ceil(), missing);
+        assert_eq!(layout_unit(system), ui, "{system} vs {ui}");
+        assert_eq!(layout_unit(canvas("NoSuchFamily")), missing);
         assert_eq!(canvas("NoSuchFamily"), canvas("serif"));
         assert_eq!(canvas("\"NoSuchFamily\", NotThisOne"), canvas("serif"));
     }

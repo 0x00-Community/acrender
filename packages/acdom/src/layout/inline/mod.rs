@@ -3,6 +3,8 @@ mod build;
 mod layout;
 
 pub(crate) use build::build_inline_layout_into;
+#[cfg(test)]
+pub(crate) use layout::ceil_to_layout_unit;
 
 /// acrender: the line count after which the inline content of `id` is clamped (css-overflow-4
 /// `max-lines` with `continue: collapse` / `discard` / `-webkit-legacy`, which `line-clamp` and
