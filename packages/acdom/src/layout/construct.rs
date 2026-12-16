@@ -1323,8 +1323,8 @@ mod tests {
     /// block child, stays on the line it sits on, and the inline content after it goes on in that
     /// line. Chrome 159 puts each group here on one line at these x (the same page headless,
     /// `getBoundingClientRect`); the lines' heights follow the test fonts, so only the x and the
-    /// shared line are compared. The float's own place is left out: the positions read back for boxes on a line
-    /// with a float leave out its width (a float in a block of inline content only does the same)
+    /// shared line are compared. The float's line is compared at Chrome's x with the `floats`
+    /// feature (as libacde builds): without it a float is laid out as an inline box
     #[test]
     fn floats_and_out_of_flow_boxes_among_inline_content_stay_in_its_line() {
         let doc = load(
@@ -1334,7 +1334,7 @@ mod tests {
              <div class=w><span class=ib id=a1></span><span class=abs id=aa></span>\
              <span class=ib id=a2></span><div>block</div></div>\
              <div class=w><span class=ib id=b1></span>\
-             <span style=\"float: left; width: 20px; height: 10px\"></span>\
+             <span id=bf style=\"float: left; width: 20px; height: 10px\"></span>\
              <span class=ib id=b2></span><div>block</div></div>\
              <div class=w><span class=ib id=c1></span>\
              <span style=\"display: contents\"><span class=abs id=ca></span></span>\
@@ -1345,9 +1345,14 @@ mod tests {
              <span class=ib id=e2></span><div>block</div></div>",
         );
         let at = |id: &str| doc.nodes[by_id(&doc, id)].absolute_position(0.0, 0.0);
+        let float = |x: f32| cfg!(feature = "floats").then_some(x);
         let lines: [&[(&str, Option<f32>)]; 5] = [
             &[("a1", Some(0.0)), ("aa", Some(90.0)), ("a2", Some(90.0))],
-            &[("b1", None), ("b2", None)],
+            &[
+                ("b1", float(20.0)),
+                ("bf", float(0.0)),
+                ("b2", float(110.0)),
+            ],
             &[("c1", Some(0.0)), ("ca", Some(90.0)), ("c2", Some(90.0))],
             &[("da", Some(0.0)), ("d1", Some(0.0))],
             &[("e1", Some(0.0)), ("ef", Some(90.0)), ("e2", Some(90.0))],
