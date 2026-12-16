@@ -216,9 +216,9 @@ mod tests {
     /// its fragments, the boxes in it (an inline-block, an out-of-flow box at its static
     /// position), its offsets, and where it is hit. `left` wins over `right` (`right` in an RTL
     /// block), `top` over `bottom`; a percentage `top` is of the block's height when that is
-    /// definite, `auto` when it is not; spans in spans move by both. The places follow the fonts,
-    /// so each page is compared with itself without the offsets (acdom drew every span where it
-    /// would be without them)
+    /// definite, `auto` when it is not; spans in spans move by both. Set in the bundled Go Mono,
+    /// so the places are the same on any machine, and each page is compared with itself without
+    /// the offsets (acdom drew every span where it would be without them)
     #[test]
     fn a_relatively_positioned_span_moves_with_all_in_it() {
         let page = |offsets: bool| {
@@ -239,14 +239,15 @@ mod tests {
                  <div>aa <span id=s2>bbbb</span> cc</div>\
                  <div style='height: 60px'>aa <span id=s3>bbbb</span> cc</div>\
                  <div>aa <span id=s4>bbbb</span> cc</div>\
-                 <div>aa <span id=s5>xx <span id=s6>yy</span></span> cc</div>\
+                 <div>aa <span id=s5>xx <span id=s6>tt</span></span> cc</div>\
                  <div>aa <span id=s7>bbbb</span> cc</div>\
                  <div dir=rtl>aa <span id=s8>bbbb</span> cc</div>\
-                 <div style='width: 150px'>lead text <span id=s9>wraps over two lines</span> tail</div>\
-                 <div>aa <span id=s10>x<b id=ib style='display: inline-block; width: 20px; height: 12px'></b><i id=q style='position: absolute; width: 6px; height: 6px'></i>y</span> cc</div>"
+                 <div style='width: 150px'>lead text <span id=s9>rocks on the six lines</span> tail</div>\
+                 <div>aa <span id=s10>x<b id=ib style='display: inline-block; width: 20px; height: 12px'></b><i id=q style='position: absolute; width: 6px; height: 6px'></i>t</span> cc</div>"
             );
             let config = DocumentConfig {
                 viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                font_ctx: Some(crate::test_html::go_mono_font_ctx()),
                 ..DocumentConfig::default()
             };
             let mut doc: BaseDocument = crate::test_html::load(&html, config);
@@ -283,23 +284,23 @@ mod tests {
                 assert_eq!((b.width, b.height), (a.width, a.height), "{name}");
             }
         }
+        // an offset subtracts an origin worked out in f64 (a fragment's) from a box's place in
+        // f32 (or another fragment's), so the two pages may differ by less than a layout unit
         let offsets = |doc: &BaseDocument, name: &str| {
             let r = doc.offset_rect(id(doc, name)).unwrap();
             (r.x, r.y)
         };
-        let (a, b) = (offsets(&still, "s1"), offsets(&moved, "s1"));
-        assert_eq!((b.0 - a.0, b.1 - a.1), (7.0, 5.0), "offsetLeft / offsetTop");
-        let (a, b) = (offsets(&still, "s6"), offsets(&moved, "s6"));
-        assert_eq!(
-            (b.0 - a.0, b.1 - a.1),
-            (6.0, 4.0),
-            "s6 from s5: its own offsets"
-        );
-        assert_eq!(
-            offsets(&still, "ib"),
-            offsets(&moved, "ib"),
-            "ib from s10, both moved"
-        );
+        let moved_by = |name: &str, (dx, dy): (f64, f64), what: &str| {
+            let (a, b) = (offsets(&still, name), offsets(&moved, name));
+            let (mx, my) = (b.0 - a.0, b.1 - a.1);
+            assert!(
+                (mx - dx).abs() < 1.0 / 128.0 && (my - dy).abs() < 1.0 / 128.0,
+                "{what}: {a:?} -> {b:?}"
+            );
+        };
+        moved_by("s1", (7.0, 5.0), "offsetLeft / offsetTop");
+        moved_by("s6", (6.0, 4.0), "s6 from s5: its own offsets");
+        moved_by("ib", (0.0, 0.0), "ib from s10, both moved");
 
         let first = rects(&moved, "s1")[0];
         let (x, y) = ((first.x + first.width / 2.0) as f32, (first.y + 9.0) as f32);
