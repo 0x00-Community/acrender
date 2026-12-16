@@ -198,10 +198,16 @@ impl LayoutPassState<'_> {
         let inputs = self.size_contained_inputs(node_id, inputs);
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
         if inputs.run_mode == RunMode::PerformLayout {
-            // acrender: a table's positioned rows and row groups lay out the boxes they contain
-            let in_parts = match self.nodes[dom_node_id(node_id)].flags.is_table_root() {
-                true => self.lay_out_boxes_in_positioned_parts(node_id, &mut output),
-                false => Vec::new(),
+            // acrender: a table's positioned rows and row groups, and an inline root's positioned
+            // spans, lay out the boxes they contain
+            let node = &self.nodes[dom_node_id(node_id)];
+            let has_lines = node
+                .element_data()
+                .is_some_and(|element| element.inline_layout_data.is_some());
+            let in_parts = match (node.flags.is_table_root(), has_lines) {
+                (true, _) => self.lay_out_boxes_in_positioned_parts(node_id, &mut output),
+                (false, true) => self.lay_out_boxes_in_positioned_spans(node_id, &mut output),
+                (false, false) => Vec::new(),
             };
             compute_oof_layout(self, node_id, &mut output);
             if !in_parts.is_empty() {

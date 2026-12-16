@@ -22,10 +22,13 @@ pub struct TextLayout {
     /// Block-axis offset (in CSS px) of the line boxes from the top of the container's content
     /// box, as applied by `align-content`.
     pub block_offset: f32,
-    /// The out-of-flow positions for which some inline span with an inline box below it is a
-    /// containing block (as `SPAN_*_CB` flags). The inline root claims those boxes in its place.
-    /// Set by each `RunMode::PerformLayout` run of inline layout.
-    pub span_cb_flags: acss_taffy::StyleFlags,
+    /// acrender: the padding and border of the box (CSS px) in the last `RunMode::PerformLayout`
+    /// run of inline layout, where the lines start; set before the box's own layout is, so that the
+    /// containing block an inline span is for out-of-flow boxes can be taken from its lines then
+    pub padding_border: taffy::Rect<f32>,
+    /// acrender: the size of the box's content box in that run, which percentages of a span's
+    /// padding and offsets resolve against
+    pub content_size: taffy::Size<f32>,
     /// acrender: "…" shaped in the root's own style, when the root has `text-overflow: ellipsis` (the
     /// marker uses the box's first available font, not that of the text it replaces).
     pub ellipsis: Option<parley::layout::Layout<TextBrush>>,

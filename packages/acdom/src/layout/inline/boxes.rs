@@ -2,7 +2,7 @@ use crate::traits::node_id::NodeId;
 use acss::properties::keywords::BaselineSource;
 use taffy::{
     AvailableSpace, CompactLength, CoreStyle as _, LayoutInput, LayoutPartialTree as _,
-    MaybeMath as _, Overflow, ResolveOrZero as _, Size,
+    MaybeMath as _, MaybeResolve as _, Overflow, ResolveOrZero as _, Size,
 };
 
 #[cfg(feature = "floats")]
@@ -73,34 +73,268 @@ pub(super) fn inline_box_inputs(
 }
 
 impl LayoutPassState<'_> {
-    /// The out-of-flow positions for which an inline span between the inline box `box_id` and its
-    /// inline root `root_id` is a containing block (as `SPAN_*_CB` flags)
-    pub(super) fn inline_span_cb_flags(&self, root_id: NodeId, box_id: NodeId) -> StyleFlags {
+    /// acrender: lay out the out-of-flow boxes of the inline root `node_id` whose containing block
+    /// is one of its inline spans (CSS2 §10.1: the span is positioned, or for `fixed` boxes
+    /// filtered), out of `output.oof_candidates`, and give the ids of those laid out. Their
+    /// containing block is the rectangle from the padding box of the span's first fragment to that
+    /// of its last (their start and end edges as the span's `direction` has them, and no narrower
+    /// than nothing), moved by the span's relative offsets; the inline root holds them, as it has
+    /// no box of its own. The root claimed them all before, as its own padding box: Chrome 159 puts
+    /// a 14px `left: 0; top: 0` box in a relatively positioned label 22px into a cell with 3px
+    /// borders and 14px / 9px padding at the label, 19,130 on the page, and acdom put it at 5,117
+    pub(crate) fn lay_out_boxes_in_positioned_spans(
+        &mut self,
+        node_id: taffy::NodeId,
+        output: &mut taffy::LayoutOutput,
+    ) -> Vec<taffy::NodeId> {
+        let root_id = crate::dom_node_id(node_id);
+        let mut hoisted = Vec::new();
+        let mut pending = output.oof_candidates.take();
+        // acrender: a box laid out in a span can surface boxes that a span further out holds
+        while !pending.is_empty() {
+            let mut by_span: Vec<(NodeId, Vec<taffy::OofCandidate>)> = Vec::new();
+            let mut rest = taffy::OofCandidates::new();
+            for candidate in pending.as_slice() {
+                match self.span_holding(root_id, candidate) {
+                    Some(span) => match by_span.iter_mut().find(|(id, _)| *id == span) {
+                        Some((_, list)) => list.push(*candidate),
+                        None => by_span.push((span, vec![*candidate])),
+                    },
+                    None => rest.push(*candidate),
+                }
+            }
+            if by_span.is_empty() {
+                output.oof_candidates.append(&mut rest);
+                break;
+            }
+            pending = rest;
+            for (span, candidates) in by_span {
+                let area = self.span_containing_block(root_id, span, &candidates[0]);
+                let style = self.child_layout_style(&self.nodes[span]);
+                let direction = style.direction();
+                drop(style);
+                let claims = self.nodes[span]
+                    .style()
+                    .map_or(taffy::ContainingBlockClaims::NONE, |style| {
+                        acss_taffy::convert::inline_containing_block_claims(style)
+                    });
+                let mut result = taffy::compute_oof_layout_for_area(
+                    self,
+                    node_id,
+                    &candidates,
+                    area,
+                    direction,
+                    claims,
+                );
+                hoisted.append(&mut result.hoisted);
+                pending.append(&mut result.unclaimed);
+            }
+        }
+        if !hoisted.is_empty() {
+            self.add_overflow_of_boxes_in_spans(node_id, &hoisted, output);
+        }
+        hoisted
+    }
+
+    /// The inline span between `candidate` and the inline root `root_id` that is its containing
+    /// block: the nearest one that claims boxes of its position. `None` when it has none, or a box
+    /// below the root would hold it
+    fn span_holding(&self, root_id: NodeId, candidate: &taffy::OofCandidate) -> Option<NodeId> {
         let root = &self.nodes[root_id];
         // The spans of an anonymous inline root are descendants of its parent
         let root_parent = root.is_anonymous().then_some(root.parent).flatten();
-
-        let mut flags = StyleFlags::empty();
-        let mut current = self.nodes[box_id].parent;
+        let mut current = self.nodes[crate::dom_node_id(candidate.node)].parent;
         while let Some(id) = current {
             if id == root_id || Some(id) == root_parent {
-                return flags;
+                return None;
             }
             let ancestor = &self.nodes[id];
             if let Some(style) = ancestor.style() {
-                if Display::from_acss(*style.groups.display()).is_inline_flow() {
-                    let claims = acss_taffy::convert::inline_containing_block_claims(style);
-                    if claims.absolute {
-                        flags |= StyleFlags::SPAN_ABSOLUTE_CB;
-                    }
-                    if claims.fixed {
-                        flags |= StyleFlags::SPAN_FIXED_CB;
-                    }
+                let is_span = Display::from_acss(*style.groups.display()).is_inline_flow();
+                let claims = match is_span {
+                    true => acss_taffy::convert::inline_containing_block_claims(style),
+                    false => acss_taffy::convert::containing_block_claims(style),
+                };
+                if claims.for_position(candidate.position) {
+                    return is_span.then_some(id);
                 }
             }
             current = ancestor.parent;
         }
-        StyleFlags::empty()
+        None
+    }
+
+    /// The containing block (relative to the border box of the inline root `root_id`) that the
+    /// inline span `span` is for out-of-flow boxes, from its fragments on the root's lines; a span
+    /// with none is an empty rectangle at the first box's static position
+    fn span_containing_block(
+        &self,
+        root_id: NodeId,
+        span: NodeId,
+        first: &taffy::OofCandidate,
+    ) -> taffy::OofPositioningArea {
+        let root = &self.nodes[root_id];
+        let Some(text) = root
+            .element_data()
+            .and_then(|element| element.inline_layout_data.as_deref())
+        else {
+            return taffy::OofPositioningArea {
+                size: Size::ZERO,
+                offset: taffy::Point::ZERO,
+            };
+        };
+        let origin = taffy::Point {
+            x: text.padding_border.left,
+            y: text.padding_border.top + text.block_offset,
+        };
+        let basis = text.content_size.width;
+        let fragments: Vec<taffy::Rect<f32>> = self.nodes[span]
+            .inline_fragment_boxes_in(root, &text.layout, origin, basis)
+            .collect();
+        let (Some(start), Some(end)) = (fragments.first(), fragments.last()) else {
+            let at = taffy::Point {
+                x: first.static_position.x.area.start,
+                y: first.static_position.y.area.start,
+            };
+            return taffy::OofPositioningArea {
+                size: Size::ZERO,
+                offset: at,
+            };
+        };
+        let style = self.child_layout_style(&self.nodes[span]);
+        let border = style
+            .border()
+            .resolve_or_zero(Some(basis), resolve_calc_value);
+        let (mut left, mut right) = match style.direction() {
+            taffy::Direction::Rtl => (end.left + border.left, start.right - border.right),
+            _ => (start.left + border.left, end.right - border.right),
+        };
+        match style.direction() {
+            taffy::Direction::Rtl => left = left.min(right),
+            _ => right = right.max(left),
+        }
+        let top = start.top + border.top;
+        let bottom = (end.bottom - border.bottom).max(top);
+        drop(style);
+        let shift = self.span_relative_offset(root_id, span, text.content_size);
+        taffy::OofPositioningArea {
+            size: Size {
+                width: right - left,
+                height: bottom - top,
+            },
+            offset: taffy::Point {
+                x: left + shift.x,
+                y: top + shift.y,
+            },
+        }
+    }
+
+    /// How far the relative positioning of `span` and of the spans it is in moves it within the
+    /// inline root `root_id`, whose content box (their containing block) is `content` large
+    fn span_relative_offset(
+        &self,
+        root_id: NodeId,
+        span: NodeId,
+        content: Size<f32>,
+    ) -> taffy::Point<f32> {
+        let root = &self.nodes[root_id];
+        let root_parent = root.is_anonymous().then_some(root.parent).flatten();
+        let rtl = self.child_layout_style(root).direction() == taffy::Direction::Rtl;
+        let mut shift = taffy::Point::ZERO;
+        let mut current = Some(span);
+        while let Some(id) = current.filter(|&id| id != root_id && Some(id) != root_parent) {
+            let style = self.child_layout_style(&self.nodes[id]);
+            if style.position() == taffy::Position::Relative {
+                let inset = style.inset();
+                let resolve = |value: taffy::LengthPercentageAuto, basis: f32| {
+                    value.maybe_resolve(basis, resolve_calc_value)
+                };
+                let (left, right) = (
+                    resolve(inset.left, content.width),
+                    resolve(inset.right, content.width),
+                );
+                let (top, bottom) = (
+                    resolve(inset.top, content.height),
+                    resolve(inset.bottom, content.height),
+                );
+                shift.x += match rtl {
+                    true => right.map(|x| -x).or(left).unwrap_or(0.0),
+                    false => left.or(right.map(|x| -x)).unwrap_or(0.0),
+                };
+                shift.y += top.or(bottom.map(|y| -y)).unwrap_or(0.0);
+            }
+            current = self.nodes[id].parent;
+        }
+        shift
+    }
+
+    /// Add what the boxes laid out in the spans of the inline root `node_id` (`hoisted`) reach to
+    /// its scrollable overflow, as Taffy adds the boxes a box holds to its own
+    /// (`compute_scrollable_overflow_contribution`): measured from the root's padding box, not the
+    /// span's, which Taffy would clip them to were the root a scroll container
+    fn add_overflow_of_boxes_in_spans(
+        &self,
+        node_id: taffy::NodeId,
+        hoisted: &[taffy::NodeId],
+        output: &mut taffy::LayoutOutput,
+    ) {
+        let Some(frame) = output.oof_positioning_area else {
+            return;
+        };
+        let root = self.child_layout_style(self.node_from_id(node_id));
+        let root_overflow = root.overflow();
+        drop(root);
+        let is_scroll_container =
+            root_overflow.x.is_scroll_container() || root_overflow.y.is_scroll_container();
+        let mut rect = output.scrollable_overflow_rect.rect();
+        for &id in hoisted {
+            let node = self.node_from_id(id);
+            let layout = node.unrounded_layout();
+            let style = self.child_layout_style(node);
+            let (overflow, contain) = (style.overflow(), style.contain());
+            drop(style);
+            let own = layout.scrollable_overflow_rect.rect();
+            let own = taffy::Rect {
+                left: own.left + layout.border.left,
+                right: own.right + layout.border.left,
+                top: own.top + layout.border.top,
+                bottom: own.bottom + layout.border.top,
+            };
+            let clips = overflow.x.is_scroll_container()
+                || overflow.y.is_scroll_container()
+                || contain.contains_scrollable_overflow();
+            let propagates_x = !clips && overflow.x == Overflow::Visible;
+            let propagates_y = !clips && overflow.y == Overflow::Visible;
+            let width = match propagates_x {
+                true => layout.size.width.max(own.right),
+                false => layout.size.width,
+            };
+            let height = match propagates_y {
+                true => layout.size.height.max(own.bottom),
+                false => layout.size.height,
+            };
+            if width <= 0.0 || height <= 0.0 {
+                continue;
+            }
+            let x = layout.location.x - frame.offset.x;
+            let y = layout.location.y - frame.offset.y;
+            let reach = taffy::Rect {
+                left: x + if propagates_x { own.left.min(0.0) } else { 0.0 },
+                right: x + width,
+                top: y + if propagates_y { own.top.min(0.0) } else { 0.0 },
+                bottom: y + height,
+            };
+            // acrender: a box wholly before the scroll origin cannot be scrolled to
+            if is_scroll_container && (reach.right <= 0.0 || reach.bottom <= 0.0) {
+                continue;
+            }
+            rect = rect.union(reach);
+        }
+        if is_scroll_container {
+            (rect.left, rect.top) = (0.0, 0.0);
+        }
+        let reversed = output.scrollable_overflow_rect.is_reversed();
+        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, reversed);
     }
 
     pub(super) fn size_inline_boxes(

@@ -91,4 +91,120 @@ mod tests {
         assert_eq!(size("outer").height, 24.0);
         assert_eq!(size("nested").height, size("direct").height);
     }
+
+    /// Chrome 159 lays an out-of-flow box in a positioned inline span out in the rectangle from
+    /// the padding box of the span's first fragment to that of its last (the end no earlier than
+    /// the start, the sides as the span's `direction` has them), moved by the span's relative
+    /// offsets; the span is its offset parent, its offsets from the span's first fragment, and the
+    /// box reaches into its scroll container's overflow. The sides follow the fonts, so they are
+    /// taken from the span's fragments; the cell's label starts at its content edge, 19px in
+    /// (acdom put its box at the cell's padding edge, 5px in, before)
+    #[test]
+    fn a_positioned_span_is_the_containing_block_of_the_boxes_in_it() {
+        let html = "<style>body { margin: 0; font: 16px/20px sans-serif } \
+                    .box { padding: 10px 12px; border: 3px solid; width: 160px } \
+                    .rel { position: relative; border: 2px solid; padding: 1px 4px } \
+                    .all { position: absolute; left: 0; right: 0; top: 0; bottom: 0 } \
+                    .sq { position: absolute; width: 8px; height: 8px } \
+                    td { padding: 9px 14px; border: 3px solid }</style>\
+                    <div class=box>lead text <span class=rel id=wrap>over two lines<i class=all id=a1></i></span> tail</div>\
+                    <div class=box>lead <span class=rel id=back>one two three four<i class=all id=a2></i></span></div>\
+                    <div class=box dir=rtl>lead text <span class=rel id=rtl>over two lines<i class=all id=a3></i></span> tail</div>\
+                    <div class=box>xx <span class=rel id=out>out <span class=rel id=in>in<i class=all id=a4></i></span><i class=sq id=q4 style='right: 0; bottom: 0'></i></span></div>\
+                    <div class=box>xx <span class=rel id=ib><b style='display: inline-block; width: 30px; height: 30px'><i class=all id=a5></i></b></span></div>\
+                    <div class=box>aa <span class=rel id=moved style='left: 7px; top: 5px'>bb<i class=sq id=q6 style='left: 0; top: 0'></i></span></div>\
+                    <div class=box id=scroller style='height: 40px; overflow: auto'>aa <span class=rel id=low>bb<i class=sq id=q7 style='top: 80px; left: 0'></i></span></div>\
+                    <table><tr><td><span class=rel id=label style='border: 0; padding: 0 0 0 22px'><i class=sq id=q8 style='left: 0; top: 0'></i>label</span></td></tr></table>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let id = |name: &str| -> NodeId {
+            doc.nodes
+                .iter()
+                .find(|(_, n)| n.attr(markup5ever::local_name!("id")) == Some(name))
+                .map(|(k, _)| k)
+                .unwrap()
+        };
+        let rect = |name: &str| doc.get_client_bounding_rect(id(name)).unwrap();
+        let fragments = |name: &str| doc.node_client_rects(id(name));
+        let near = |got: f64, want: f64, what: &str| {
+            assert!((got - want).abs() < 0.02, "{what}: {got} != {want}");
+        };
+        let area = |span: &str, border: f64, rtl: bool| {
+            let f = fragments(span);
+            let (first, last) = (f[0], f[f.len() - 1]);
+            let (left, right) = match rtl {
+                false => (first.x + border, last.x + last.width - border),
+                true => (last.x + border, first.x + first.width - border),
+            };
+            let (left, right) = match rtl {
+                false => (left, right.max(left)),
+                true => (left.min(right), right),
+            };
+            [left, first.y + border, right, last.y + last.height - border]
+        };
+        let fills = |boxed: &str, span: &str, rtl: bool| {
+            let [left, top, right, bottom] = area(span, 2.0, rtl);
+            let r = rect(boxed);
+            near(r.x, left, boxed);
+            near(r.y, top, boxed);
+            near(r.x + r.width, right, boxed);
+            near(r.y + r.height, bottom, boxed);
+        };
+        assert_eq!(fragments("wrap").len(), 2);
+        fills("a1", "wrap", false);
+        let back = fragments("back");
+        assert!(
+            back[1].x + back[1].width < back[0].x,
+            "the last line ends before the first starts"
+        );
+        fills("a2", "back", false);
+        assert_eq!(rect("a2").width, 0.0);
+        assert_eq!(fragments("rtl").len(), 2);
+        fills("a3", "rtl", true);
+        fills("a4", "in", false);
+        let [_, _, right, bottom] = area("out", 2.0, false);
+        let q4 = rect("q4");
+        near(q4.x + q4.width, right, "q4 right");
+        near(q4.y + q4.height, bottom, "q4 bottom");
+        fills("a5", "ib", false);
+        let [left, top, ..] = area("moved", 2.0, false);
+        near(rect("q6").x, left + 7.0, "q6 left");
+        near(rect("q6").y, top + 5.0, "q6 top");
+        let [_, top, ..] = area("low", 2.0, false);
+        let scroller = &doc.nodes[id("scroller")];
+        let padding_edge = rect("scroller").y + 3.0;
+        near(
+            f64::from(scroller.scroll_height()),
+            top + 80.0 + 8.0 - padding_edge,
+            "scrollHeight",
+        );
+        let q8 = rect("q8");
+        assert_eq!(
+            (q8.x, q8.y),
+            (19.0, rect("label").y),
+            "in the label, not the cell"
+        );
+
+        let offsets = |name: &str| {
+            let node = &doc.nodes[id(name)];
+            let parent = node
+                .offset_parent()
+                .and_then(|p| p.attr(markup5ever::local_name!("id")).map(str::to_owned));
+            let r = doc.offset_rect(node.id).unwrap();
+            (parent, r.x.round(), r.y.round())
+        };
+        let first = |span: &str| fragments(span)[0];
+        let (parent, left, top) = offsets("a1");
+        assert_eq!(parent.as_deref(), Some("wrap"));
+        assert_eq!((left, top), (2.0, 2.0));
+        let (parent, left, _) = offsets("q4");
+        assert_eq!(parent.as_deref(), Some("out"));
+        assert_eq!(left, (rect("q4").x - first("out").x).round());
+        let (parent, ..) = offsets("a4");
+        assert_eq!(parent.as_deref(), Some("in"));
+    }
 }

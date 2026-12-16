@@ -13,8 +13,6 @@ use parley::YieldData;
 #[cfg(feature = "floats")]
 use taffy::{BlockItemStyle as _, Clear, Float, prelude::TaffyMaxContent};
 
-use acss_taffy::StyleFlags;
-
 use crate::acss_to_parley;
 use crate::layout::LayoutPassState;
 use crate::layout::display::{Display, DisplayOutside};
@@ -763,7 +761,6 @@ impl LayoutPassState<'_> {
 
         // Store sizes and positions of inline boxes
         let mut ibox_order: u32 = 0;
-        let mut span_cb_flags = StyleFlags::empty();
         let ordinary_boxes = inline_layout.layout.lines().flat_map(|line| {
             line.items().filter_map(move |item| match item {
                 parley::layout::PositionedLayoutItem::InlineBox(ibox) => {
@@ -785,9 +782,6 @@ impl LayoutPassState<'_> {
             }
             let order = ibox_order;
             ibox_order += 1;
-            if inputs.run_mode == RunMode::PerformLayout {
-                span_cb_flags |= self.inline_span_cb_flags(node_id, NodeId::from_u64(box_id));
-            }
             let node = &self.nodes[NodeId::from_u64(box_id)];
             let style = self.child_layout_style(node);
             let padding = style
@@ -975,7 +969,8 @@ impl LayoutPassState<'_> {
         let last_baseline = content_lines().next_back().map(line_baseline);
 
         if inputs.run_mode == RunMode::PerformLayout {
-            inline_layout.span_cb_flags = span_cb_flags;
+            inline_layout.padding_border = container_pb;
+            inline_layout.content_size = final_size - content_box_inset.sum_axes();
         }
 
         // Put layout back

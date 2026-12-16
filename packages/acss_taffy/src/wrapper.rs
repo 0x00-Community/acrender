@@ -19,10 +19,10 @@ bitflags! {
     pub struct StyleFlags: u16 {
         /// The node is a replaced element (an image or a form control)
         const IS_REPLACED = 1 << 0;
-        /// The node (an SVG foreignObject) or an inline span it lays out (as an inline root) is a
-        /// containing block for `position: absolute` boxes
+        /// The node (an SVG foreignObject) is a containing block for `position: absolute` boxes
+        /// (an inline span lays out the boxes it holds itself, in its inline root)
         const SPAN_ABSOLUTE_CB = 1 << 1;
-        /// The node or an inline span it lays out is a containing block for `position: fixed` boxes
+        /// The node (an SVG foreignObject) is a containing block for `position: fixed` boxes
         const SPAN_FIXED_CB = 1 << 2;
         /// The node is a button element
         const IS_BUTTON = 1 << 3;

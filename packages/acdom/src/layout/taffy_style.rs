@@ -98,7 +98,7 @@ impl Node {
     }
 
     /// acrender: the node-derived flags its Taffy style carries (replaced element, button, button
-    /// input, fieldset, SVG foreignObject, and the containing-block claims of its inline layout's spans)
+    /// input, fieldset, SVG foreignObject)
     pub fn layout_flags(&self) -> acss_taffy::StyleFlags {
         let mut flags = acss_taffy::StyleFlags::empty();
         if let Some(el) = self.data.downcast_element() {
@@ -118,9 +118,6 @@ impl Node {
             if self.is_svg_foreign_object() {
                 flags |= acss_taffy::StyleFlags::SPAN_ABSOLUTE_CB
                     | acss_taffy::StyleFlags::SPAN_FIXED_CB;
-            }
-            if let Some(inline_layout) = el.inline_layout_data.as_deref() {
-                flags |= inline_layout.span_cb_flags;
             }
             // acrender: a cell of a collapsed-borders table has half of the borders around it as
             // its border, not its own (`BaseDocument::collapsed_border`): with its own too, every

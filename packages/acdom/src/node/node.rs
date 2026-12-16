@@ -1705,6 +1705,9 @@ impl Node {
             return Some(inline);
         }
         let block = self.containing_block()?;
+        if let Some(span) = self.positioned_span_holding(block) {
+            return Some(span);
+        }
         if self.oof_containing_block.get() == Some(block) && self.with(block).flags.is_table_root()
         {
             let mut current = self.parent;
@@ -1725,6 +1728,41 @@ impl Node {
             return Some(part);
         }
         Some(block)
+    }
+
+    /// acrender: the inline span below the inline root `block` that this out-of-flow box is laid
+    /// out in (`LayoutPassState::lay_out_boxes_in_positioned_spans`): the nearest one that claims
+    /// boxes of its position, as the layout picks it. Chrome 159 gives a box in a relatively
+    /// positioned span that span as its offset parent, its offsets from the span's first fragment
+    fn positioned_span_holding(&self, block: NodeId) -> Option<NodeId> {
+        if self.oof_containing_block.get() != Some(block)
+            || self
+                .with(block)
+                .element_data()?
+                .inline_layout_data
+                .is_none()
+        {
+            return None;
+        }
+        let position = match *self.style()?.groups.position() {
+            Position::Fixed => taffy::Position::Fixed,
+            _ => taffy::Position::Absolute,
+        };
+        let mut current = self.parent;
+        while let Some(id) = current.filter(|&id| id != block) {
+            let ancestor = self.with(id);
+            if let Some(styles) = ancestor.style() {
+                let claims = match ancestor.is_non_atomic_inline() {
+                    true => acss_taffy::convert::inline_containing_block_claims(styles),
+                    false => acss_taffy::convert::containing_block_claims(styles),
+                };
+                if claims.for_position(position) {
+                    return ancestor.is_non_atomic_inline().then_some(id);
+                }
+            }
+            current = ancestor.parent;
+        }
+        None
     }
 
     /// acrender: the nearest layout ancestor that is an offset parent of an element that is
@@ -1802,15 +1840,35 @@ impl Node {
     ///
     /// Returns `None` for nodes that have their own layout box.
     pub fn inline_fragment_boxes(&self) -> Option<impl Iterator<Item = taffy::Rect<f32>> + '_> {
-        use parley::PositionedLayoutItem;
-
         if !self.is_non_atomic_inline() {
             return None;
         }
 
         let inline_root = self.inline_root_ancestor()?;
         let inline_layout = inline_root.element_data()?.inline_layout_data.as_ref()?;
-        let layout = &inline_layout.layout;
+        let root_layout = inline_root.unrounded_layout();
+        let content_box_inset = root_layout.padding + root_layout.border;
+        let origin = taffy::Point {
+            x: content_box_inset.left,
+            y: content_box_inset.top + inline_layout.block_offset,
+        };
+        let basis = root_layout.size.width - content_box_inset.left - content_box_inset.right;
+        Some(self.inline_fragment_boxes_in(inline_root, &inline_layout.layout, origin, basis))
+    }
+
+    /// acrender: [`inline_fragment_boxes`](Self::inline_fragment_boxes) from the lines of `layout`,
+    /// the text layout of `inline_root`, whose content box (above its first line) starts at
+    /// `origin` in its border box; `basis` (its content width) resolves percentage padding. The
+    /// layout of the inline root passes the geometry of the run it is in, before the box has it
+    pub(crate) fn inline_fragment_boxes_in<'a>(
+        &'a self,
+        inline_root: &'a Node,
+        layout: &'a parley::Layout<crate::node::TextBrush>,
+        origin: taffy::Point<f32>,
+        basis: f32,
+    ) -> impl Iterator<Item = taffy::Rect<f32>> + 'a {
+        use parley::PositionedLayoutItem;
+
         let scale = layout.scale();
 
         // Walk up the DOM parent chain from `id` to check whether it is (or is
@@ -1831,21 +1889,17 @@ impl Node {
             }
         };
 
-        let root_layout = inline_root.unrounded_layout();
-        let content_box_inset = root_layout.padding + root_layout.border;
-        let origin_x = content_box_inset.left;
-        let origin_y = content_box_inset.top + inline_layout.block_offset;
+        let (origin_x, origin_y) = (origin.x, origin.y);
 
         // acrender: a line's fragment is as tall as the element's own content area (its first
         // available font's ascent and descent around its baseline) and its vertical padding and
         // border, as in Chrome: not the line box, and not what it holds (libacde#92)
         let content = self.inline_content_metrics(layout, inline_root);
-        let basis = root_layout.size.width - content_box_inset.left - content_box_inset.right;
         let (above, below) = self.inline_block_edges(basis);
         let (above, below) = (above * scale, below * scale);
 
         // One rect per line box: the target's fragments on that line
-        Some(layout.lines().filter_map(move |line| {
+        layout.lines().filter_map(move |line| {
             let mut span: Option<(f32, f32)> = None;
             let mut widen = |x0: f32, x1: f32| {
                 span = Some(span.map_or((x0, x1), |(l, r)| (l.min(x0), r.max(x1))));
@@ -1912,7 +1966,7 @@ impl Node {
                 right: origin_x + x1 / scale,
                 bottom: origin_y + y1 / scale,
             })
-        }))
+        })
     }
 
     /// acrender: the ascent and descent (layout units) of this inline element's content area: its
