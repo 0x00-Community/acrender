@@ -360,14 +360,11 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                             None,
                             None,
                             |scene| {
-                                // Now that background has been drawn, offset pos and cx in order to draw our contents
-                                // scrolled
-                                let content_position = Point {
-                                    x: content_position.x - node.scroll_offset().x,
-                                    y: content_position.y - node.scroll_offset().y,
-                                };
-
-                                // acrender: scroll in the element's space (an ancestor's scale applies)
+                                // Now that background has been drawn, scroll cx in order to draw our
+                                // contents scrolled.
+                                // acrender: scroll in the element's space (an ancestor's scale applies);
+                                // `content_position` stays unscrolled, as the content drawn at it is
+                                // placed by `cx.transform` (its lines moved by twice the scroll)
                                 cx.transform = cx.transform.pre_translate(Vec2 {
                                     x: -node.scroll_offset().x * self.scale,
                                     y: -node.scroll_offset().y * self.scale,
