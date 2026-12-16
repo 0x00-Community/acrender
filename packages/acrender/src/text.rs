@@ -97,10 +97,11 @@ impl<'a> Moves<'a> {
 
 /// Draw the backgrounds of inline elements (e.g. `<span style="background: ...">`).
 ///
-/// Each glyph run carries the node id of the innermost inline element it belongs to
-/// (via its brush). We look up that node's `background-color` and, if non-transparent,
-/// fill a rectangle covering the run's advance and its font's ascent/descent so that the
-/// background sits behind the text.
+/// Each glyph run carries the node id of the innermost inline element it belongs to (via its
+/// brush). acrender: each inline element with a background (colour or images) between that node
+/// and the inline root covers the run: its piece of the line is the extent of its runs there,
+/// its descendants' included, as Chrome paints an inline box's background under the elements in
+/// it too (the run's advance and its font's ascent / descent, grown by the vertical padding).
 ///
 /// acrender: an element with inline edges (padding / border / margin, or a rounded background; see
 /// blitz-dom `InlineEdge`) is drawn per line between its edge boxes instead: the padding box (the
@@ -128,9 +129,12 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     let mut carried: Vec<(NodeId, u64)> = Vec::new();
     let mut fragments: Vec<InlineFragment> = Vec::new();
     let mut opened = 0u64;
-    // acrender: edge-less elements with background images (gradient text spans...): `InlineEdge`
-    // gives them no edge boxes, so their piece of each line is the extent of their runs there
-    let mut imaged: HashMap<NodeId, bool> = HashMap::new();
+    // acrender: edge-less elements with a background (a colour, images: gradient text spans...):
+    // `InlineEdge` gives them no edge boxes, so their piece of each line is the extent of their
+    // runs there, their descendants' included
+    let mut painted: HashMap<NodeId, bool> = HashMap::new();
+    // the edge-less elements with a background that a run is in, innermost first
+    let mut path: Vec<NodeId> = Vec::new();
     let rtl = layout.is_rtl();
     for (line_index, line) in layout.lines().enumerate() {
         if part.skips_line(line_index) {
@@ -153,6 +157,8 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
             })
             .collect();
         let mut runs_of: Vec<InlineFragment> = Vec::new();
+        // where each element's piece is in `runs_of`
+        let mut runs_at: HashMap<NodeId, usize> = HashMap::new();
         for item in line.items() {
             match item {
                 PositionedLayoutItem::InlineBox(ibox) => {
@@ -208,13 +214,14 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                         );
                     }
                     let node_id = glyph_run.style().brush.id;
-                    // the run's edge-less ancestors (up to the inline root) with background images
+                    // the run's edge-less ancestors (up to the inline root) with a background
                     let (y0, y1) = (
                         baseline - run_metrics.ascent as f64,
                         baseline + run_metrics.descent as f64,
                     );
                     // (inline boxes only: the walk stops at the first box that is not one, as
                     // the inline root may be an anonymous block that is not a DOM ancestor)
+                    path.clear();
                     let mut walk = Some(node_id);
                     while let Some(id) = walk.filter(|&id| id != inline_root_id) {
                         let node = doc.get_node(id);
@@ -236,68 +243,34 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                         if !inline_box {
                             break;
                         }
-                        let has_images = *imaged.entry(id).or_insert_with(|| {
+                        let has_background = *painted.entry(id).or_insert_with(|| {
                             style.is_some_and(|s| {
-                                s.groups
-                                    .background_image()
-                                    .0
-                                    .iter()
-                                    .any(|i| !matches!(i, ImageOf::None))
+                                values::color(s, s.groups.background_color()) != Color::TRANSPARENT
+                                    || s.groups
+                                        .background_image()
+                                        .0
+                                        .iter()
+                                        .any(|i| !matches!(i, ImageOf::None))
                             })
                         });
-                        // an element with edges is open here: its edge fragment paints its images
-                        if has_images && !open.iter().any(|f| f.node == id) {
-                            let at = match runs_of.iter().position(|f| f.node == id) {
-                                Some(at) => at,
-                                None => {
-                                    opened += 1;
-                                    runs_of.push(InlineFragment::new(
-                                        id,
-                                        Some(x0),
-                                        x0,
-                                        opened,
-                                        line_index,
-                                    ));
-                                    runs_of.len() - 1
-                                }
-                            };
-                            let fragment = &mut runs_of[at];
-                            fragment.cover(x0, x1, y0, y1);
-                            fragment.start = fragment.start.map(|s| s.min(x0));
-                            fragment.end = Some(fragment.right);
+                        // an element with edges is open here: its edge fragment paints it
+                        if has_background && !open.iter().any(|f| f.node == id) {
+                            path.push(id);
                         }
                         walk = node.and_then(|n| n.parent);
                     }
-                    if node_id == inline_root_id
-                        || !part.draws(node_id)
-                        || open.iter().any(|f| f.node == node_id)
-                        || runs_of.iter().any(|f| f.node == node_id)
-                    {
-                        continue;
+                    // outermost first, so that an element opens (and paints) before those in it
+                    for &id in path.iter().rev() {
+                        let at = *runs_at.entry(id).or_insert_with(|| {
+                            opened += 1;
+                            runs_of.push(InlineFragment::new(id, Some(x0), x0, opened, line_index));
+                            runs_of.len() - 1
+                        });
+                        let fragment = &mut runs_of[at];
+                        fragment.cover(x0, x1, y0, y1);
+                        fragment.start = fragment.start.map(|s| s.min(x0));
+                        fragment.end = Some(fragment.right);
                     }
-                    let Some(style) = doc.get_node(node_id).and_then(|node| node.style()) else {
-                        continue;
-                    };
-                    if !shown(style) {
-                        continue;
-                    }
-                    let mut bg_color = values::color(style, style.groups.background_color());
-                    if bg_color == Color::TRANSPARENT {
-                        continue;
-                    }
-                    // acrender: printing economically, an inline box's background prints white
-                    if values::prints_economy(doc, style) {
-                        bg_color = Color::WHITE;
-                    }
-                    let y0 = baseline - run_metrics.ascent as f64;
-                    let y1 = baseline + run_metrics.descent as f64;
-                    scene.fill(
-                        Fill::NonZero,
-                        transform * Affine::translate(moves.of(node_id)),
-                        bg_color,
-                        None,
-                        &Rect::new(x0, y0, x1, y1),
-                    );
                 }
             }
         }
@@ -308,8 +281,24 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
             fragments.push(fragment);
         }
     }
-    // outer elements first (they opened first), so nested backgrounds sit on top
-    fragments.sort_by_key(|f| f.order);
+    // line by line, outer elements first, so nested backgrounds sit on top: by how deep they are
+    // in the inline root (an edge-less element is first seen at a run, maybe after an edge of an
+    // element in it), then by when they opened
+    let mut depths: HashMap<NodeId, usize> = HashMap::new();
+    let mut depth = |id: NodeId| -> usize {
+        if let Some(&depth) = depths.get(&id) {
+            return depth;
+        }
+        let mut depth = 0;
+        let mut walk = doc.get_node(id).and_then(|n| n.parent);
+        while let Some(parent) = walk.filter(|&parent| parent != inline_root_id) {
+            depth += 1;
+            walk = doc.get_node(parent).and_then(|n| n.parent);
+        }
+        depths.insert(id, depth);
+        depth
+    };
+    fragments.sort_by_cached_key(|f| (f.line, depth(f.node), f.order));
     // percentages of an inline element's padding / margin are of its containing block's width (the
     // inline root's content box)
     let basis = doc.get_node(inline_root_id).map_or(0.0, |root| {
