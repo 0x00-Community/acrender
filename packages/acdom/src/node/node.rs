@@ -1065,6 +1065,16 @@ impl Node {
         }
     }
 
+    /// acrender: whether this element's white space is preserved (`white-space-collapse:
+    /// preserve` or `preserve-spaces`, as in `pre-wrap`), so that hanging at the end of a line
+    /// (see [`hanging_white_space`](crate::node::hanging_white_space)) it stays there
+    pub fn preserves_white_space(&self) -> bool {
+        self.style().is_some_and(|style| {
+            crate::acss_to_parley::white_space_collapse(style)
+                == parley::WhiteSpaceCollapse::Preserve
+        })
+    }
+
     /// acrender: the language text in this box is in, for shaping, line breaking and case
     /// mapping: the nearest `xml:lang` / `lang` on the box's element or an ancestor; without one the
     /// document's default language ([`DocumentConfig::default_lang`](crate::DocumentConfig), the
@@ -1962,12 +1972,22 @@ impl Node {
         let (above, below) = self.inline_block_edges(basis);
         let (above, below) = (above * scale, below * scale);
 
-        // One rect per line box: the target's fragments on that line
-        layout.lines().filter_map(move |line| {
+        let rtl = layout.is_rtl();
+
+        // A rect per line box (the target's fragments on that line), and one more for preserved
+        // white space it has hanging at the line's end
+        layout.lines().flat_map(move |line| {
+            // acrender: the white space hanging at the line's end: collapsible white space there
+            // is in no fragment (an element with nothing else there gets an empty one where it
+            // starts), preserved white space is a fragment of its own
+            let strip = crate::node::hanging_white_space(&line, rtl);
+
             let mut span: Option<(f32, f32)> = None;
             let mut widen = |x0: f32, x1: f32| {
                 span = Some(span.map_or((x0, x1), |(l, r)| (l.min(x0), r.max(x1))));
             };
+            let mut hung: Option<(f32, f32)> = None;
+            let mut taken_out = false;
             // the element's baseline on this line, from the best witness of it (lowest rank)
             let mut baseline: Option<(u8, f32)> = None;
             let mut witness = |rank: u8, at: f32| {
@@ -1984,7 +2004,18 @@ impl Node {
                             continue;
                         }
                         let x0 = glyph_run.offset();
-                        widen(x0, x0 + glyph_run.advance());
+                        let x1 = x0 + glyph_run.advance();
+                        if let Some((a, b)) = crate::node::outside_hanging(x0, x1, strip) {
+                            widen(a, b);
+                        }
+                        if let Some((s0, s1)) = strip.filter(|(s0, s1)| x1 > *s0 && x0 < *s1) {
+                            let (h0, h1) = (x0.max(s0), x1.min(s1));
+                            if self.with(id).preserves_white_space() {
+                                hung = Some(hung.map_or((h0, h1), |(l, r)| (l.min(h0), r.max(h1))));
+                            } else {
+                                taken_out = true;
+                            }
+                        }
                         if id == self.id {
                             witness(0, glyph_run.baseline());
                         } else if inside.get(&id) == Some(&true) {
@@ -2014,7 +2045,14 @@ impl Node {
                 }
             }
 
-            let (x0, x1) = span?;
+            if span.is_none() && taken_out {
+                let (s0, s1) = strip.unwrap_or_default();
+                let at = if rtl { s1 } else { s0 };
+                span = Some((at, at));
+            }
+            if span.is_none() && hung.is_none() {
+                return [None, None].into_iter().flatten();
+            }
             let (y0, y1) = match (baseline, content) {
                 (Some((_, at)), Some((ascent, descent))) => {
                     (at - ascent - above, at + descent + below)
@@ -2024,12 +2062,18 @@ impl Node {
                     line.metrics().block_max_coord,
                 ),
             };
-            Some(taffy::Rect {
+            let rect = |(x0, x1): (f32, f32)| taffy::Rect {
                 left: origin_x + x0 / scale,
                 top: origin_y + y0 / scale,
                 right: origin_x + x1 / scale,
                 bottom: origin_y + y1 / scale,
-            })
+            };
+            // in the order they are on the line, from the left
+            let (mut first, mut second) = (span.map(rect), hung.map(rect));
+            if first.is_none_or(|f| second.is_some_and(|s| s.left < f.left)) {
+                std::mem::swap(&mut first, &mut second);
+            }
+            [first, second].into_iter().flatten()
         })
     }
 

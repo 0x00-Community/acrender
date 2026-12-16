@@ -316,6 +316,90 @@ mod tests {
         );
     }
 
+    /// Chrome 159 leaves the collapsible white space a line ends with out of the line: no fragment
+    /// of a wrapped span holds it (in an RTL block, where it hangs on the left, the first fragment
+    /// is not stretched over it), a span with nothing else there gets an empty fragment where it
+    /// was, and preserved white space hanging at a line's end (pre-wrap) is a fragment of its own.
+    /// Chrome's rects, in the
+    /// same font (Go Mono), within two layout units (Chrome rounds each text item's width up to a
+    /// layout unit, so it starts an RTL line's content up to a unit an item further left); acdom
+    /// put the white space in the fragments
+    #[test]
+    fn white_space_a_line_ends_with_is_in_no_fragment() {
+        let html = "<style>body { margin: 0; font: 16px/20px sans-serif } \
+             div { padding: 10px 12px; margin-bottom: 6px; width: 150px }</style>\
+             <div>lead text <span id=a>rocks on the six lines</span> tail</div>\
+             <div dir=rtl>lead text <span id=b>rocks on the six lines</span> tail</div>\
+             <div style='white-space: pre-wrap'>lead text <span id=c>rocks on   the six lines</span> tail</div>\
+             <div>lead text rocks<span id=d> </span>on the six</div>\
+             <div dir=rtl style='white-space: pre-wrap'>lead text <span id=e>rocks </span>on the six</div>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let id = |name: &str| -> NodeId {
+            doc.nodes
+                .iter()
+                .find(|(_, n)| n.attr(markup5ever::local_name!("id")) == Some(name))
+                .map(|(k, _)| k)
+                .unwrap()
+        };
+        let near = |got: f64, want: f64| (got - want).abs() <= 1.0 / 32.0;
+        let fragments = |name: &str, want: &[[f64; 3]]| {
+            let got = doc.node_client_rects(id(name));
+            let line = |r: &crate::BoundingRect| [r.x, r.y, r.width];
+            assert!(
+                got.len() == want.len()
+                    && got
+                        .iter()
+                        .zip(want)
+                        .all(|(g, w)| line(g).iter().zip(w).all(|(g, w)| near(*g, *w))),
+                "{name}: {:?}",
+                got.iter().map(line).collect::<Vec<_>>()
+            );
+        };
+        // a line's fragments start 11px below its block's top (its padding and half leading)
+        let top = |name: &str| {
+            let block = doc.nodes[id(name)].parent.unwrap();
+            doc.get_client_bounding_rect(block).unwrap().y + 11.0
+        };
+        let y = top("a");
+        fragments(
+            "a",
+            &[
+                [108.015625, y, 48.015625],
+                [12.0, y + 20.0, 96.015625],
+                [12.0, y + 40.0, 48.015625],
+            ],
+        );
+        let y = top("b");
+        fragments(
+            "b",
+            &[
+                [113.984375, y, 48.015625],
+                [65.984375, y + 20.0, 96.015625],
+                [65.96875, y + 40.0, 48.015625],
+            ],
+        );
+        let y = top("c");
+        fragments(
+            "c",
+            &[
+                [108.015625, y, 48.015625],
+                [156.03125, y, 9.609375],
+                [12.0, y + 20.0, 115.21875],
+                [127.21875, y + 20.0, 9.609375],
+                [12.0, y + 40.0, 48.015625],
+            ],
+        );
+        fragments("d", &[[156.03125, top("d"), 0.0]]);
+        let y = top("e");
+        fragments("e", &[[8.359375, y, 9.609375], [113.984375, y, 48.015625]]);
+    }
+
     /// acrender: the work that moving the text of relatively positioned spans nested `n` deep takes
     /// (laying them out, then client rects of and a hit test on the innermost span, each span moved
     /// by an offset of its own, so `n` different shifts) grows linearly with `n`: counted, not timed,
