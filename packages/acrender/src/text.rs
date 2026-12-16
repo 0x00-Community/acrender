@@ -30,6 +30,52 @@ pub(crate) struct Moves<'a> {
     scale: f64,
 }
 
+/// acrender: which part of an inline root's lines a pass draws: positioned spans paint as layers
+/// of their stacking context (see `TextLayout::span_layers`), so the lines' own pass leaves them
+/// out and each span's layer draws only what it draws itself
+#[derive(Clone, Copy)]
+pub(crate) struct LinePart<'a> {
+    text: Option<&'a acdom::node::TextLayout>,
+    /// the positioned span whose layer is drawn; `None` for the lines' own pass
+    layer: Option<NodeId>,
+}
+
+impl<'a> LinePart<'a> {
+    pub(crate) fn of_root(
+        doc: &'a BaseDocument,
+        inline_root_id: NodeId,
+        layer: Option<NodeId>,
+    ) -> Self {
+        let text = doc
+            .get_node(inline_root_id)
+            .and_then(|root| root.element_data())
+            .and_then(|element| element.inline_layout_data.as_deref())
+            .filter(|text| !text.span_layers.spans.is_empty());
+        Self { text, layer }
+    }
+
+    /// Whether what the node `id` draws itself (its runs, its edges, its own background) is in it
+    fn draws(&self, id: NodeId) -> bool {
+        self.text.and_then(|text| text.layer_of(id)) == self.layer
+    }
+
+    /// Whether this is the lines' own pass
+    fn is_lines(&self) -> bool {
+        self.layer.is_none()
+    }
+
+    /// Whether the line `index` holds nothing of it: a span's layer goes through the lines the
+    /// span draws on only
+    fn skips_line(&self, index: usize) -> bool {
+        let Some(layer) = self.layer else {
+            return false;
+        };
+        self.text
+            .and_then(|text| text.span_layers.lines.get(&layer))
+            .is_none_or(|&(first, last)| index < first || index > last)
+    }
+}
+
 impl<'a> Moves<'a> {
     pub(crate) fn of_root(doc: &'a BaseDocument, inline_root_id: NodeId, scale: f64) -> Self {
         let text = doc
@@ -69,10 +115,15 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     painter: &'dom crate::render::DocumentPainter<'dom, '_>,
     transform: Affine,
     inline_root_id: NodeId,
+    layer: Option<NodeId>,
 ) {
     let doc = painter.dom;
     use acdom::node::InlineEdge;
     let moves = Moves::of_root(doc, inline_root_id, doc.viewport().scale_f64());
+    // acrender: a positioned span's edges and own background are drawn in its layer; its runs
+    // still stretch the pieces of the elements around it (in the lines' pass, or in the layer of
+    // the span it is in)
+    let part = LinePart::of_root(doc, inline_root_id, layer);
     // elements open at the end of the previous line (they continue on this one), in opening order
     let mut carried: Vec<(NodeId, u64)> = Vec::new();
     let mut fragments: Vec<InlineFragment> = Vec::new();
@@ -82,6 +133,9 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     let mut imaged: HashMap<NodeId, bool> = HashMap::new();
     let rtl = layout.is_rtl();
     for (line_index, line) in layout.lines().enumerate() {
+        if part.skips_line(line_index) {
+            continue;
+        }
         let metrics = line.metrics();
         // acrender: Chrome takes the collapsible white space a line ends with out of the line, so
         // no background covers it (preserved white space hanging there keeps its background)
@@ -105,6 +159,9 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     let Some(edge) = InlineEdge::of(ibox.id) else {
                         continue;
                     };
+                    if !part.draws(edge.node) {
+                        continue;
+                    }
                     let (x0, x1) = (ibox.x as f64, (ibox.x + ibox.width) as f64);
                     match edge.end {
                         false => {
@@ -161,6 +218,10 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     let mut walk = Some(node_id);
                     while let Some(id) = walk.filter(|&id| id != inline_root_id) {
                         let node = doc.get_node(id);
+                        if !part.draws(id) {
+                            walk = node.and_then(|n| n.parent);
+                            continue;
+                        }
                         let style = node.and_then(|n| n.style());
                         let inline_box = style.is_some_and(|s| {
                             matches!(
@@ -208,6 +269,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                         walk = node.and_then(|n| n.parent);
                     }
                     if node_id == inline_root_id
+                        || !part.draws(node_id)
                         || open.iter().any(|f| f.node == node_id)
                         || runs_of.iter().any(|f| f.node == node_id)
                     {
@@ -523,6 +585,9 @@ pub(crate) struct DrawTextContext {
     /// acrender: the next stroke_text draws a mask (`background-clip: text`): glyphs and
     /// decorations opaque
     pub(crate) mask: Option<TextMask>,
+    /// acrender: the next stroke_text draws the layer of this positioned span (see [`LinePart`]),
+    /// not the lines' own pass
+    pub(crate) layer: Option<NodeId>,
 }
 
 /// acrender: what a text mask takes (see [`DrawTextContext::mask`])
@@ -685,8 +750,11 @@ pub(crate) fn stroke_text<'a>(
         win_ascent_ratios,
         color,
         mask,
+        layer,
     } = context;
     let mask = mask.take();
+    // acrender: the lines' own pass, or the layer of a positioned span (a mask takes all the text)
+    let part = LinePart::of_root(doc, inline_root_id, layer.take());
     // acrender: a printed document's glyph runs carry their text, so its PDF gives copy and search the source text
     // (ligatures included) as Chrome's does
     let source = source.filter(|_| mask.is_none() && doc.printing().is_some());
@@ -735,6 +803,9 @@ pub(crate) fn stroke_text<'a>(
         // clipping alone leaves the tops of tall glyphs, e.g. CJK fallback fonts, showing)
         if last_line.is_some_and(|last| index > last) {
             break;
+        }
+        if part.skips_line(index) {
+            continue;
         }
         let strip = acdom::node::hanging_white_space(&line, rtl);
         // Decorations accumulated for this line, keyed by decorating box, so each box is
@@ -791,6 +862,9 @@ pub(crate) fn stroke_text<'a>(
                     if !inside(doc, style.brush.id, only) {
                         continue;
                     }
+                }
+                if mask.is_none() && !part.draws(style.brush.id) {
+                    continue;
                 }
                 let synthesis = run.synthesis();
                 let glyph_xform = synthesis
@@ -1016,6 +1090,7 @@ pub(crate) fn stroke_text<'a>(
         // acrender: a line `-webkit-line-clamp` ends on that fits whole: "…" goes after it
         if let (true, Some(limit), Some((_, marker))) = (clamped, cut, &ellipsis)
             && !limit.is_nan()
+            && part.is_lines()
         {
             let color = stack.first().map_or(Color::BLACK, |e| e.text_color);
             let at = (line_end, line.metrics().baseline);

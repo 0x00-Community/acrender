@@ -212,6 +212,7 @@ impl ElementCx<'_, '_> {
                 self.context,
                 transform,
                 self.node.id,
+                None,
             );
 
             // Render text selection highlight (if any) using cached selection ranges
@@ -241,6 +242,45 @@ impl ElementCx<'_, '_> {
                 &self.screen(),
             );
         }
+    }
+
+    /// acrender: the layer of the positioned inline span `span` in this inline root's lines (see
+    /// `TextLayout::span_layers`): its edges and backgrounds, then its text and decorations, as
+    /// [`draw_inline_layout`](Self::draw_inline_layout) draws the lines' own; the transform is at
+    /// this box's border box, its scroll applied
+    pub(in crate::render) fn draw_span_layer(&self, scene: &mut impl PaintScene, span: NodeId) {
+        let Some(text_layout) = self.element.inline_layout_data.as_deref() else {
+            return;
+        };
+        let layout = self.node.final_layout();
+        let pos = Point {
+            x: (layout.padding.left + layout.border.left) as f64,
+            y: (layout.padding.top + layout.border.top + text_layout.block_offset) as f64,
+        };
+        let transform =
+            self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
+        crate::text::draw_inline_backgrounds(
+            scene,
+            &text_layout.layout,
+            self.context,
+            transform,
+            self.node.id,
+            Some(span),
+        );
+        let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+        draw_text_context.layer = Some(span);
+        crate::text::stroke_text(
+            scene,
+            text_layout.layout.lines(),
+            self.context.dom,
+            transform,
+            self.scale,
+            self.node.id,
+            self.ellipsis(text_layout),
+            Some(&text_layout.text),
+            &mut draw_text_context,
+            &self.screen(),
+        );
     }
 
     pub(in crate::render) fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
@@ -551,6 +591,21 @@ impl ElementCx<'_, '_> {
         at: Affine,
         cull: Rect,
     ) {
+        // acrender: a positioned inline span draws its part of its inline root's lines, which the
+        // fragment being recorded depends on as well as on the span
+        if let Some(root) = child
+            .inline_root
+            .and_then(|id| self.context.dom.get_node(id))
+        {
+            if let Some(builder) = self.context.recording.borrow_mut().last_mut() {
+                builder.visit(self.context.dom, root, None);
+                builder.visit(self.context.dom, node, None);
+            }
+            if let Some(cx) = self.context.element_cx(root, *root.final_layout(), at) {
+                cx.draw_span_layer(scene, child.node_id);
+            }
+            return;
+        }
         if !child.scrollbars {
             self.render_node(scene, child.node_id, at, cull);
             return;
@@ -613,6 +668,10 @@ impl ElementCx<'_, '_> {
     /// location), lies entirely outside `visible` (screen space); a fragment being recorded notes
     /// it as culled with its scrollable overflow, as `render_element` notes a culled element
     fn layer_culled(&self, node: &Node, transform: Affine, visible: Rect) -> bool {
+        // acrender: a positioned inline span has no box to cull by (it draws in its root's lines)
+        if node.is_layered_inline() {
+            return false;
+        }
         let layout = node.final_layout();
         let scale = self.scale;
         let border_box = Rect::new(

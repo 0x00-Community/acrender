@@ -111,3 +111,76 @@ fn a_relatively_positioned_span_is_drawn_moved() {
         );
     }
 }
+
+/// The order (in the scene) of the first command of each colour of `rgb`: fills and strokes
+/// (`text` false) or glyph runs (`text` true)
+fn order(html: &str, wanted: &[(bool, [u8; 3])]) -> Vec<Option<usize>> {
+    let list = painted(html, 1.0);
+    wanted
+        .iter()
+        .map(|&(text, rgb)| list.iter().position(|(t, c, _)| *t == text && *c == rgb))
+        .collect()
+}
+
+/// Chrome 159 paints a relatively positioned span as a positioned box (CSS 2.1 Appendix E
+/// step 8): above the in-flow blocks after it, which it is moved over, with its background, its
+/// text and an inline-block in it; a positioned span in it after it; with `z-index: -1` below
+/// those blocks (step 3). Chrome's pixels show the span's red and green over the next block's
+/// blue, and the blue over them with `z-index: -1`; acrender painted the span with its lines,
+/// under the next block
+#[test]
+fn a_relatively_positioned_span_paints_above_later_blocks() {
+    const BLUE: [u8; 3] = [0, 0, 200];
+    const RED: [u8; 3] = [220, 0, 0];
+    const GREEN: [u8; 3] = [0, 160, 0];
+    const YELLOW: [u8; 3] = [250, 200, 0];
+    const MAGENTA: [u8; 3] = [200, 0, 200];
+    let page = |span: &str| {
+        format!(
+            "<style>body {{ margin: 0; font: 16px/20px sans-serif }} div {{ width: 200px }} \
+             .b {{ background: rgb(0, 0, 200); height: 20px }} \
+             .s {{ position: relative; top: 14px; background: rgb(220, 0, 0); color: rgb(0, 160, 0) }}</style>\
+             <div>aa {span} cc</div><div class=b></div>"
+        )
+    };
+    let wanted = [(false, BLUE), (false, RED), (true, GREEN)];
+    let at = order(&page("<span class=s>xxxx</span>"), &wanted);
+    let [Some(blue), Some(red), Some(green)] = at[..] else {
+        panic!("painted: {at:?}");
+    };
+    assert!(blue < red && blue < green, "above the next block: {at:?}");
+
+    let at = order(
+        &page("<span class=s style='z-index: -1'>xxxx</span>"),
+        &wanted,
+    );
+    let [Some(blue), Some(red), Some(green)] = at[..] else {
+        panic!("painted: {at:?}");
+    };
+    assert!(red < blue && green < blue, "z-index: -1, below it: {at:?}");
+
+    let ib = "<span class=s>x<b style='display: inline-block; width: 20px; height: 10px; \
+              background: rgb(250, 200, 0)'></b>x</span>";
+    let at = order(&page(ib), &[(false, BLUE), (false, RED), (false, YELLOW)]);
+    let [Some(blue), Some(red), Some(yellow)] = at[..] else {
+        panic!("painted: {at:?}");
+    };
+    assert!(
+        blue < red && red < yellow,
+        "the inline-block with it, over it: {at:?}"
+    );
+
+    let nested = "<span class=s>xx<span style='position: relative; left: 4px; \
+                  background: rgb(200, 0, 200)'>xx</span></span>";
+    let at = order(
+        &page(nested),
+        &[(false, BLUE), (false, RED), (false, MAGENTA)],
+    );
+    let [Some(blue), Some(red), Some(magenta)] = at[..] else {
+        panic!("painted: {at:?}");
+    };
+    assert!(
+        blue < red && red < magenta,
+        "the span in it after it: {at:?}"
+    );
+}
