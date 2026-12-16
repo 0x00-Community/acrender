@@ -130,6 +130,9 @@ impl LayoutPassState<'_> {
             let layer = match span && node.is_layered_inline() {
                 true => {
                     layers.spans.push((id, place));
+                    if let Some(outer) = layer {
+                        layers.outer.insert(id, outer);
+                    }
                     Some(id)
                 }
                 false => layer,
@@ -685,6 +688,40 @@ pub(crate) fn span_layer_bounds(
                 })
                 .or_insert(rect);
         }
+    }
+    // A span's background is under the positioned spans in it, where they would be without their
+    // own offsets: their bounds and lines join the span's, innermost first (each span comes after
+    // the one it is in in tree order), moved by the offsets between them
+    for &(span, _) in text.span_layers.spans.iter().rev() {
+        let Some(&outer) = text.span_layers.outer.get(&span) else {
+            continue;
+        };
+        if let Some(&(first, last)) = lines.get(&span) {
+            lines
+                .entry(outer)
+                .and_modify(|(f, l)| (*f, *l) = ((*f).min(first), (*l).max(last)))
+                .or_insert((first, last));
+        }
+        let Some(&inner) = bounds.get(&span) else {
+            continue;
+        };
+        let (from, to) = (text.shift_of(span), text.shift_of(outer));
+        let (dx, dy) = (to.x - from.x, to.y - from.y);
+        let rect = taffy::Rect {
+            left: inner.left + dx,
+            right: inner.right + dx,
+            top: inner.top + dy,
+            bottom: inner.bottom + dy,
+        };
+        bounds
+            .entry(outer)
+            .and_modify(|b| {
+                b.left = b.left.min(rect.left);
+                b.right = b.right.max(rect.right);
+                b.top = b.top.min(rect.top);
+                b.bottom = b.bottom.max(rect.bottom);
+            })
+            .or_insert(rect);
     }
     (bounds, lines)
 }

@@ -87,3 +87,19 @@ fn a_positioned_span_background_covers_the_positioned_spans_in_it() {
         "no gap under the moved span: {red:?}"
     );
 }
+
+/// Chrome 159 paints a positioned span's background under a positioned span in it on a line the
+/// outer span has nothing else on; acrender's layer of the outer span skipped that line
+#[test]
+fn a_positioned_span_background_follows_a_positioned_span_in_it_to_its_line() {
+    let html = "<style>body { margin: 0; font: 16px/20px sans-serif } div { width: 60px } \
+         #o { position: relative; background: rgb(255, 0, 0) } \
+         #n { position: relative; top: 10px }</style>\
+         <div><span id=o>aaaa <span id=n>bbbb</span></span></div>";
+    let red = fills(html, RED);
+    let first = red.iter().map(|r| r.y0).fold(f64::INFINITY, f64::min);
+    assert!(
+        red.iter().any(|r| r.y0 >= first + 19.0),
+        "red on the second line too: {red:?}"
+    );
+}

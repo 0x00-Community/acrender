@@ -88,15 +88,18 @@ pub struct SpanLayers {
     pub of: std::collections::HashMap<NodeId, NodeId>,
     /// The positioned spans in tree order, each with its place in that walk (in tree order)
     pub spans: Vec<(NodeId, u32)>,
+    /// The positioned span each positioned span in one is in
+    pub outer: std::collections::HashMap<NodeId, NodeId>,
     /// The place in that walk of each box in the lines (an atomic inline, an out-of-flow box, a
     /// block in an inline), so that the spans can be put among them in tree order
     pub boxes: std::collections::HashMap<NodeId, u32>,
-    /// What each span draws of the lines itself (not its boxes, nor the spans in it that are
-    /// positioned too): the bounds of its runs and edges there, moved by its offsets, from the
-    /// top left of the box's content box above its first line (CSS px, as hit testing measures)
+    /// What each span draws of the lines (not its boxes): the bounds of its runs and edges there,
+    /// and of where the positioned spans in it would be without their own offsets (its background
+    /// is under them), moved by its offsets, from the top left of the box's content box above its
+    /// first line (CSS px, as hit testing measures)
     pub bounds: std::collections::HashMap<NodeId, taffy::Rect<f32>>,
-    /// The first and last line each span draws on itself, so that its layer goes through those
-    /// lines only
+    /// The first and last line each span draws on, the lines of the positioned spans in it
+    /// included, so that its layer goes through those lines only
     pub lines: std::collections::HashMap<NodeId, (usize, usize)>,
 }
 

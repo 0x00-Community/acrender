@@ -536,7 +536,7 @@ mod tests {
     /// box after it at the same z-index is hit above the span in it with `z-index: 2` and a box with
     /// `z-index: 5` in an inline-block in it, and the span
     /// in it with `z-index: -1` is hit above the block the lines are in, below the span's own
-    /// text. Chrome's answers for the same points in the same font (Go Mono); acdom
+    /// text and its box, which is where that span would be without its offsets too. Chrome's answers for the same points in the same font (Go Mono); acdom
     /// stacked the inner spans by their own z-index next to the outer one
     #[test]
     fn a_z_indexed_span_stacks_the_spans_in_it() {
@@ -569,6 +569,7 @@ mod tests {
             (120.0, 12.0, "i"),
             (150.0, 35.0, "n"),
             (140.0, 25.0, "o"),
+            (150.0, 25.0, "o"),
             (132.0, 35.0, "n"),
             (215.0, 12.0, "c"),
             (215.0, 17.0, "z5"),

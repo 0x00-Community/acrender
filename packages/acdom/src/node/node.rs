@@ -1588,6 +1588,28 @@ impl Node {
         }
         let scale = text.layout.scale();
         let rtl = text.layout.is_rtl();
+        let own_shift = text.shift_of(self.id);
+        // Whether each layer met is this span's or one in it (memoised up the spans they are in)
+        let mut inside: std::collections::HashMap<NodeId, bool> = std::collections::HashMap::new();
+        inside.insert(self.id, true);
+        let mut is_inside = |layer: NodeId| -> bool {
+            let mut chain = Vec::new();
+            let mut at = Some(layer);
+            let found = loop {
+                let Some(layer) = at else {
+                    break false;
+                };
+                if let Some(&known) = inside.get(&layer) {
+                    break known;
+                }
+                chain.push(layer);
+                at = text.span_layers.outer.get(&layer).copied();
+            };
+            for layer in chain {
+                inside.insert(layer, found);
+            }
+            found
+        };
         let mut found = None;
         for line in text.layout.lines() {
             let metrics = line.metrics();
@@ -1601,10 +1623,16 @@ impl Node {
                     let advance = cluster.advance();
                     edge += advance;
                     let id = cluster.style().brush.id;
-                    if text.layer_of(id) != Some(self.id) {
+                    let Some(layer) = text.layer_of(id) else {
                         continue;
-                    }
-                    let shift = text.shift_of(id);
+                    };
+                    // acrender: where a positioned span in this one would be without its own
+                    // offsets is this span's (its background is under it), as Chrome hits it
+                    let (id, shift) = match layer == self.id {
+                        true => (id, text.shift_of(id)),
+                        false if is_inside(layer) => (self.id, own_shift),
+                        false => continue,
+                    };
                     let (px, py) = ((x - shift.x) * scale, (line_y - shift.y) * scale);
                     let across = (start..=start + advance).contains(&px);
                     let down = (metrics.block_min_coord..metrics.block_max_coord).contains(&py);
