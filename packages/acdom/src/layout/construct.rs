@@ -80,17 +80,6 @@ impl LayoutChildren {
     }
 
     fn maybe_push_anon_block(&mut self, doc: &mut BaseDocument) {
-        fn block_is_only_whitespace(doc: &BaseDocument, node_id: NodeId) -> bool {
-            for child_id in doc.nodes[node_id].children.iter().copied() {
-                let child = &doc.nodes[child_id];
-                if !child.is_collapsible_whitespace_node() {
-                    return false;
-                }
-            }
-
-            true
-        }
-
         // If anonymous block node only contains whitespace then delete it
         if let Some(anon_id) = self.anonymous_block_id {
             if block_is_only_whitespace(doc, anon_id) {
@@ -106,6 +95,13 @@ impl LayoutChildren {
 
         self.anonymous_block_id = None;
         self.anonymous_table_id = None;
+    }
+
+    /// acrender: whether the open anonymous block holds inline content, which a float or an
+    /// out-of-flow box that follows joins
+    fn inline_run_open(&self, doc: &BaseDocument) -> bool {
+        self.anonymous_block_id
+            .is_some_and(|anon_id| !block_is_only_whitespace(doc, anon_id))
     }
 
     fn push_wrapped(
@@ -154,6 +150,35 @@ impl LayoutChildren {
         self.anonymous_blocks.push(node_id);
         node_id
     }
+}
+
+fn block_is_only_whitespace(doc: &BaseDocument, node_id: NodeId) -> bool {
+    doc.nodes[node_id]
+        .children
+        .iter()
+        .all(|child_id| doc.nodes[*child_id].is_collapsible_whitespace_node())
+}
+
+/// acrender: whether `node` is a float or an absolutely or fixed positioned box. Among the
+/// children of a block container whose other children mix inline and block-level boxes, such a
+/// box goes into the anonymous block holding the inline content before it, if there is one, as
+/// Blink's `LayoutBlockFlow::AddChild` puts it: it stays a placeholder on that line, and the
+/// inline content after it goes on in the same line instead of starting another anonymous block
+/// (an absolutely positioned inline-block, blockified, would otherwise end the line it sits on)
+fn joins_inline_run(node: &Node) -> bool {
+    node.style().is_some_and(|style| {
+        *style.groups.float() != Float::None
+            || matches!(
+                *style.groups.position(),
+                PositionProperty::Absolute | PositionProperty::Fixed
+            )
+    })
+}
+
+/// acrender: whether a wrapping policy puts inline-level boxes in anonymous blocks, as a block
+/// container's does (a flex or grid container's wraps text only)
+fn wraps_inline_boxes(needs_wrap: fn(NodeKind, DisplayOutside) -> bool) -> bool {
+    needs_wrap(NodeKind::Element, DisplayOutside::Inline)
 }
 
 /// Create an anonymous box of `kind` (no flag: a block) whose style inherits from `parent_id`'s,
@@ -244,7 +269,11 @@ fn push_hoisted_child(
         } else {
             child_display.outside()
         };
-        if (wrap_ctx.needs_wrap)(child_node_kind, display_outside) {
+        // acrender: a float or out-of-flow box joins the open anonymous block holding inline content
+        let joins = wraps_inline_boxes(wrap_ctx.needs_wrap)
+            && joins_inline_run(child)
+            && out.inline_run_open(doc);
+        if joins || (wrap_ctx.needs_wrap)(child_node_kind, display_outside) {
             out.push_wrapped(wrap_ctx.container_node_id, child_id, doc);
             return;
         }
@@ -849,7 +878,12 @@ fn collect_complex_layout_children(
         }
         // Push nodes that need wrapping into the current "anonymous block container".
         // If there is not an open one then we create one.
-        else if needs_wrap(child_node_kind, display_outside) {
+        // acrender: a float or out-of-flow box joins the open one holding inline content
+        else if needs_wrap(child_node_kind, display_outside)
+            || (wraps_inline_boxes(needs_wrap)
+                && joins_inline_run(&doc.nodes[child_id])
+                && out.inline_run_open(doc))
+        {
             out.push_wrapped(container_node_id, child_id, doc);
         }
         // Else push the child directly (and close any open "anonymous block container")
@@ -1283,5 +1317,50 @@ mod tests {
             doc.nodes[b].final_layout().location,
         );
         assert!(b.x > a.x && a.y == b.y);
+    }
+
+    /// acrender: a float or an out-of-flow box among inline content, in a block that also has a
+    /// block child, stays on the line it sits on, and the inline content after it goes on in that
+    /// line. Chrome 159 puts each group here on one line at these x (the same page headless,
+    /// `getBoundingClientRect`); the lines' heights follow the test fonts, so only the x and the
+    /// shared line are compared. The float's own place is left out: the positions read back for boxes on a line
+    /// with a float leave out its width (a float in a block of inline content only does the same)
+    #[test]
+    fn floats_and_out_of_flow_boxes_among_inline_content_stay_in_its_line() {
+        let doc = load(
+            "<style>body { margin: 0; font: 10px sans-serif } .w { width: 200px } \
+             .ib { display: inline-block; width: 90px; height: 10px } \
+             .abs { position: absolute; width: 5px; height: 5px }</style>\
+             <div class=w><span class=ib id=a1></span><span class=abs id=aa></span>\
+             <span class=ib id=a2></span><div>block</div></div>\
+             <div class=w><span class=ib id=b1></span>\
+             <span style=\"float: left; width: 20px; height: 10px\"></span>\
+             <span class=ib id=b2></span><div>block</div></div>\
+             <div class=w><span class=ib id=c1></span>\
+             <span style=\"display: contents\"><span class=abs id=ca></span></span>\
+             <span class=ib id=c2></span><div>block</div></div>\
+             <div class=w><div>block</div><span class=abs id=da></span><span class=ib id=d1></span></div>\
+             <div class=w><span class=ib id=e1></span>\
+             <span style=\"position: fixed; width: 5px; height: 5px\" id=ef></span>\
+             <span class=ib id=e2></span><div>block</div></div>",
+        );
+        let at = |id: &str| doc.nodes[by_id(&doc, id)].absolute_position(0.0, 0.0);
+        let lines: [&[(&str, Option<f32>)]; 5] = [
+            &[("a1", Some(0.0)), ("aa", Some(90.0)), ("a2", Some(90.0))],
+            &[("b1", None), ("b2", None)],
+            &[("c1", Some(0.0)), ("ca", Some(90.0)), ("c2", Some(90.0))],
+            &[("da", Some(0.0)), ("d1", Some(0.0))],
+            &[("e1", Some(0.0)), ("ef", Some(90.0)), ("e2", Some(90.0))],
+        ];
+        for line in lines {
+            let y = at(line[0].0).y;
+            for (id, x) in line {
+                let ours = at(id);
+                assert_eq!(ours.y, y, "{id} is on the line of {}", line[0].0);
+                if let Some(x) = x {
+                    assert_eq!(ours.x, *x, "{id} at Chrome's x");
+                }
+            }
+        }
     }
 }
