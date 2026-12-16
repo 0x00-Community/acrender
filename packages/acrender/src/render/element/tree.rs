@@ -41,6 +41,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         phase: Phase,
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
+        let flow_parent = self.flow_parent.take();
         let split = phase == Phase::All && node.style().is_some_and(|s| paints_in_phases(node, s));
 
         // acrender: while recording a fragment, a boundary child becomes a reference (it gets its own
@@ -72,6 +73,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                     transform: parent_style_transform,
                     phase,
                     slice: builder.slice,
+                    flow: flow_parent.and_then(|parent| {
+                        let parent = self.dom.get_node(parent)?;
+                        Some((parent.id, node.painted_whole_in(parent)))
+                    }),
                 };
                 builder.refs.push(r);
             }
@@ -722,13 +727,14 @@ impl ElementCx<'_, '_> {
                     FlowPhase::InlineContent => Phase::Foreground,
                 }),
             };
-            match whole {
-                Some(own) if own == phase => {
-                    self.render_node(scene, *child_id, self.transform, clip_rect, Phase::All)
-                }
-                Some(_) => {}
-                None => self.render_node(scene, *child_id, self.transform, clip_rect, phase),
-            }
+            let paint = match whole {
+                Some(own) if own == phase => Phase::All,
+                Some(_) => continue,
+                None => phase,
+            };
+            self.context.flow_parent.set(Some(self.node.id));
+            self.render_node(scene, *child_id, self.transform, clip_rect, paint);
+            self.context.flow_parent.set(None);
         }
     }
 }

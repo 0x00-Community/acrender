@@ -150,7 +150,10 @@ impl Dep {
 /// A boundary child painted inside a fragment: at command index `at`, with the transform the parent
 /// passed it (the child's own location is applied on top when flattening).
 /// acrender: and what the parent painted of it (`phase`: the child's slice of that phase, or all
-/// of it), in the parent's slice `slice` (see [`Builder::begin_slice`])
+/// of it), in the parent's slice `slice` (see [`Builder::begin_slice`]); for an in-flow child,
+/// its parent in the paint order and where it was painted whole then
+/// ([`acdom::Node::painted_whole_in`]), which a reuse checks (the child's own changes don't
+/// reach its parent's fragment)
 #[derive(Clone, Copy)]
 pub(crate) struct Ref {
     pub(crate) at: usize,
@@ -158,6 +161,7 @@ pub(crate) struct Ref {
     pub(crate) transform: Affine,
     pub(crate) phase: crate::render::Phase,
     pub(crate) slice: u8,
+    pub(crate) flow: Option<(NodeId, Option<acdom::node::FlowPhase>)>,
 }
 
 pub(crate) struct Fragment {
@@ -498,7 +502,15 @@ impl PaintCache {
             && (same_place || (!fragment.culled && !fragment.fixed && in_view()))
             && fragment.deps.iter().all(|d| d.holds(doc, selection))
             && fragment.refs.iter().all(|r| {
-                pinned.contains(&r.node) || doc.get_node(r.node).is_some_and(Self::is_boundary)
+                (pinned.contains(&r.node) || doc.get_node(r.node).is_some_and(Self::is_boundary))
+                    && r.flow.is_none_or(|(parent, whole)| {
+                        let (Some(parent), Some(child)) =
+                            (doc.get_node(parent), doc.get_node(r.node))
+                        else {
+                            return false;
+                        };
+                        child.painted_whole_in(parent) == whole
+                    })
             });
         if valid {
             fragment.last_used = frame;

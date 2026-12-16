@@ -125,6 +125,9 @@ pub struct DocumentPainter<'dom, 'a> {
     pub(crate) entered: std::cell::Cell<u64>,
     /// acrender: how many clips `with_used_clip` has open
     pub(crate) open_clips: std::cell::Cell<u32>,
+    /// acrender: the box whose in-flow child is painted next (set by `draw_flow`, taken by
+    /// `render_phase`), for a reference to it (`Ref::flow`)
+    pub(crate) flow_parent: std::cell::Cell<Option<NodeId>>,
 }
 
 impl<'dom, 'a> DocumentPainter<'dom, 'a> {
@@ -169,6 +172,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             pinned_pieces: RefCell::new(Vec::new()),
             entered: std::cell::Cell::new(0),
             open_clips: std::cell::Cell::new(0),
+            flow_parent: std::cell::Cell::new(None),
         }
     }
 
