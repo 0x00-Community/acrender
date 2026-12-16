@@ -2800,6 +2800,16 @@ impl BaseDocument {
         &self,
         node_id: NodeId,
     ) -> (crate::util::Point<f32>, taffy::Layout) {
+        (
+            self.unrounded_chain_position(node_id),
+            *self.nodes[node_id].unrounded_layout(),
+        )
+    }
+
+    /// `node_id`'s document-relative position before rounding, its location summed up the
+    /// containing-block chain as laid out (in each box's own frame, so physical only without a
+    /// vertical writing mode on the chain).
+    pub(crate) fn unrounded_chain_position(&self, node_id: NodeId) -> crate::util::Point<f32> {
         // acrender: the node's own scroll offset moves its contents, not its border box: only the
         // containing blocks' scroll offsets apply (a scrolled container's getBoundingClientRect
         // moved by its own scroll offset)
@@ -2824,7 +2834,7 @@ impl BaseDocument {
                 + cancel.y;
             current = node.containing_block();
         }
-        (pos, *self.nodes[node_id].unrounded_layout())
+        pos
     }
 
     /// `node_id`'s layout before rounding (its size, edges, scrollbars and overflow as laid out,
@@ -4076,6 +4086,33 @@ mod geometry_tests {
         assert_eq!((layout.size.width, layout.size.height), (58.5, 20.0));
         assert_eq!((layout.border.left, layout.border.top), (3.0, 0.0));
         assert_eq!((layout.padding.right, layout.padding.bottom), (5.0, 0.0));
+    }
+
+    /// acrender: fixed boxes stay in the viewport when it scrolls under the writing-mode build too,
+    /// horizontal or vertical (Chrome 159 after scrollTo(0, 1000): the bar at 0,0 800x40, the
+    /// vertical-rl box at 10,50 and its child at its right edge, 30,55 10x20)
+    #[cfg(feature = "writing-mode")]
+    #[test]
+    fn fixed_boxes_keep_their_viewport_place_in_any_writing_mode() {
+        let html = "<style>body { margin: 0 } .bar { position: fixed; top: 0; left: 0; right: 0; height: 40px } \
+             .v { position: fixed; top: 50px; left: 10px; width: 30px; height: 60px; writing-mode: vertical-rl } \
+             .v div { width: 10px; height: 20px; margin-top: 5px } .tall { height: 3000px }</style>\
+             <div class=bar id=bar></div><div class=v id=v><div id=vk></div></div><div class=tall></div>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        doc.set_viewport_scroll(crate::Point { x: 0.0, y: 1000.0 });
+        doc.resolve(0.0);
+        let rect = |name: &str| {
+            let r = doc.get_client_bounding_rect(by_id(&doc, name)).unwrap();
+            (r.x, r.y, r.width, r.height)
+        };
+        assert_eq!(rect("bar"), (0.0, 0.0, 800.0, 40.0));
+        assert_eq!(rect("v"), (10.0, 50.0, 30.0, 60.0));
+        assert_eq!(rect("vk"), (30.0, 55.0, 10.0, 20.0));
     }
 
     /// acrender: a table with collapsed borders has half its outer borders as its own border, and

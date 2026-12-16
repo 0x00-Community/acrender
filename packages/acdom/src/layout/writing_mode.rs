@@ -285,35 +285,32 @@ impl BaseDocument {
         &self,
         node_id: crate::NodeId,
     ) -> (crate::util::Point<f32>, Layout) {
-        // Without a vertical box on the containing-block chain there is nothing to physicalise.
-        // acrender: the node's own scroll offset moves its contents, not its border box: only the
-        // containing blocks' scroll offsets apply (as in the build without this feature); a cached
-        // containing block can be a node dropped since (stale query watches hit it)
-        // acrender: a sticky box (or one inside it) is where its physical sticky offset puts it
+        // Without a vertical box on the containing-block chain there is nothing to physicalise: the
+        // chain sums as in the build without this feature.
+        // acrender: a cached containing block can be a node dropped since (stale query watches hit it)
+        // acrender: a sticky box (or one inside it) is where its physical sticky offset puts it, and a
+        // box positioned against the viewport cancels the viewport's scroll, as painting does
         let start = &self.nodes[node_id];
-        let sticky = start.sticky_offset();
-        let mut pos = crate::util::Point {
-            x: start.unrounded_layout().location.x + sticky.x,
-            y: start.unrounded_layout().location.y + sticky.y,
-        };
         let mut has_vertical = start.layout_data().writing_mode.is_vertical();
         let mut current = start.containing_block();
         while let Some(node) = current.and_then(|id| self.nodes.get(id)) {
-            let sticky = node.sticky_offset();
-            pos.x += node.unrounded_layout().location.x + sticky.x - node.scroll_offset().x as f32;
-            pos.y += node.unrounded_layout().location.y + sticky.y - node.scroll_offset().y as f32;
             has_vertical |= node.layout_data().writing_mode.is_vertical();
             current = node.containing_block();
         }
         if !has_vertical {
-            return (pos, *start.unrounded_layout());
+            return (
+                self.unrounded_chain_position(node_id),
+                *start.unrounded_layout(),
+            );
         }
 
         let root_id = self.try_root_element().map(|root| root.id);
         let (mut pos, placer_wm, placer_size) = self.placer_geometry(start, node_id, root_id);
         let layout = physical_layout(*start.unrounded_layout(), placer_wm, placer_size);
-        pos.x += layout.location.x + sticky.x;
-        pos.y += layout.location.y + sticky.y;
+        let sticky = start.sticky_offset();
+        let cancel = crate::layout::paint_tree::fixed_scroll_cancel(&self.nodes, node_id);
+        pos.x += layout.location.x + sticky.x + cancel.x;
+        pos.y += layout.location.y + sticky.y + cancel.y;
         (pos, layout)
     }
 
@@ -346,8 +343,9 @@ impl BaseDocument {
             (logical.location, logical.size)
         };
         let sticky = placer.sticky_offset();
-        pos.x += location.x + sticky.x - placer.scroll_offset().x as f32;
-        pos.y += location.y + sticky.y - placer.scroll_offset().y as f32;
+        let cancel = crate::layout::paint_tree::fixed_scroll_cancel(&self.nodes, placer_id);
+        pos.x += location.x + sticky.x - placer.scroll_offset().x as f32 + cancel.x;
+        pos.y += location.y + sticky.y - placer.scroll_offset().y as f32 + cancel.y;
         (pos, placer.layout_data().writing_mode, size)
     }
 }
