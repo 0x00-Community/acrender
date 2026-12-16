@@ -1603,12 +1603,21 @@ impl Node {
     ///
     /// acrender: `table` was missing, so the offsets of a table's cells, rows and row groups were
     /// measured from the page instead of their table (0x00-Community/libacde#65), and `td` / `th`
-    /// also counted for a positioned element
+    /// also counted for a positioned element. A box that contains absolutely positioned
+    /// descendants without being positioned (transformed, filtered, contained for layout or
+    /// paint, `will-change` on such a property or `position`) is one too, as Blink's
+    /// `LayoutObject::OffsetParent` stops at `CanContainAbsolutePositionObjects`: the same claim
+    /// the layout gives the box (for a non-atomic inline, only a filter or `will-change` counts)
     pub(crate) fn is_offset_parent(&self, element_is_static: bool) -> bool {
         let Some(styles) = self.style() else {
             return false;
         };
-        if *styles.groups.position() != Position::Static {
+        let claims = if self.is_non_atomic_inline() {
+            acss_taffy::convert::inline_containing_block_claims(styles)
+        } else {
+            acss_taffy::convert::containing_block_claims(styles)
+        };
+        if claims.absolute {
             return true;
         }
         self.data.is_element_with_tag_name(&local_name!("body"))
@@ -2401,5 +2410,58 @@ mod test {
             node.element_state().contains(ElementState::ENABLED),
             "Button should be enabled by default"
         );
+    }
+
+    /// acrender: the `offsetParent`, `offsetLeft` and `offsetTop` Chrome 159 gives an element
+    /// inside a box that contains absolutely positioned descendants without being positioned
+    /// (the same page headless): contained for paint or layout, transformed, filtered, with
+    /// `will-change` on such a property or on `position`; not for size or style containment,
+    /// `will-change: opacity` or a zoom (Blink no longer stops there). Offsets from `body` are
+    /// left out: they add up the boxes above, and `contain: size` does not zero a box's height
+    /// here yet, nor does a zoom divide offsets. A `container-type` box is left out too: acss
+    /// has it contain positioned descendants, Chrome does not
+    #[test]
+    fn boxes_that_contain_positioned_descendants_are_offset_parents_as_in_chrome() {
+        let doc = laid_out(
+            "<style>body { margin: 0; font: 10px sans-serif } .c { margin: 6px 10px; padding: 5px; border: 3px solid #888 } .k { margin-left: 7px; height: 4px; background: #48c } .ib { display: inline-block; width: 10px; height: 6px }</style><div class=c id=cp style=\"contain: paint\"><div class=k id=cpk></div></div><div class=c id=cl style=\"contain: layout\"><div class=k id=clk></div></div><div class=c id=cs style=\"contain: strict\"><div class=k id=csk></div></div><div class=c id=cc style=\"contain: content\"><div class=k id=cck></div></div><div class=c id=cz style=\"contain: size\"><div class=k id=czk></div></div><div class=c id=cy style=\"contain: style\"><div class=k id=cyk></div></div><div class=c id=tr style=\"transform: translateX(0)\"><div class=k id=trk></div></div><div class=c id=tl style=\"translate: 0px\"><div class=k id=tlk></div></div><div class=c id=fi style=\"filter: blur(0)\"><div class=k id=fik></div></div><div class=c id=bf style=\"backdrop-filter: blur(0)\"><div class=k id=bfk></div></div><div class=c id=wt style=\"will-change: transform\"><div class=k id=wtk></div></div><div class=c id=wf style=\"will-change: filter\"><div class=k id=wfk></div></div><div class=c id=wp style=\"will-change: position\"><div class=k id=wpk></div></div><div class=c id=wo style=\"will-change: opacity\"><div class=k id=wok></div></div><div class=c id=pe style=\"perspective: 100px\"><div class=k id=pek></div></div><div class=c id=ct style=\"container-type: size; height: 30px\"><div class=k id=ctk></div></div><div class=c id=ci style=\"container-type: inline-size\"><div class=k id=cik></div></div><div class=c id=zm style=\"zoom: 2\"><div class=k id=zmk></div></div><div class=c>x <span id=is style=\"filter: blur(0)\">a <span class=ib id=isk></span></span></div><div class=c>x <span id=it style=\"transform: scale(1)\">a <span class=ib id=itk></span></span></div><div class=c id=fx style=\"transform: scale(1); height: 20px\"><div id=fxk style=\"position: fixed; left: 3px; top: 4px; width: 5px; height: 5px\"></div></div><div class=c id=ab style=\"contain: paint; height: 20px\"><div id=abk style=\"position: absolute; left: 3px; top: 4px; width: 5px; height: 5px\"></div></div><div class=c id=pr style=\"position: relative\"><div class=c id=pc style=\"contain: paint\"><div class=k id=prk></div></div></div>",
+        );
+        for (id, parent, left, top) in [
+            ("cpk", "cp", 12.0, 5.0),
+            ("clk", "cl", 12.0, 5.0),
+            ("csk", "cs", 12.0, 5.0),
+            ("cck", "cc", 12.0, 5.0),
+            ("czk", "BODY", 25.0, 114.0),
+            ("cyk", "BODY", 25.0, 136.0),
+            ("trk", "tr", 12.0, 5.0),
+            ("tlk", "tl", 12.0, 5.0),
+            ("fik", "fi", 12.0, 5.0),
+            ("bfk", "bf", 12.0, 5.0),
+            ("wtk", "wt", 12.0, 5.0),
+            ("wfk", "wf", 12.0, 5.0),
+            ("wpk", "wp", 12.0, 5.0),
+            ("wok", "BODY", 25.0, 344.0),
+            ("pek", "pe", 12.0, 5.0),
+            ("zmk", "BODY", 25.0, 244.0),
+            ("fxk", "fx", 3.0, 4.0),
+            ("abk", "ab", 3.0, 4.0),
+            ("prk", "pc", 12.0, 5.0),
+        ] {
+            let node = &doc.nodes[by_id(&doc, id)];
+            let ours = node.offset_parent().map(|parent| {
+                parent
+                    .attr(markup5ever::local_name!("id"))
+                    .unwrap_or("BODY")
+                    .to_owned()
+            });
+            assert_eq!(ours.as_deref(), Some(parent), "{id}: offsetParent");
+            if parent != "BODY" {
+                let rect = doc.offset_rect(node.id).unwrap();
+                assert_eq!(
+                    (rect.x.round(), rect.y.round()),
+                    (left, top),
+                    "{id}: offsetLeft and offsetTop"
+                );
+            }
+        }
     }
 }
