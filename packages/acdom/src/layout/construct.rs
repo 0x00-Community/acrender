@@ -1322,14 +1322,18 @@ mod tests {
     /// acrender: a float or an out-of-flow box among inline content, in a block that also has a
     /// block child, stays on the line it sits on, and the inline content after it goes on in that
     /// line. Chrome 159 puts each group here on one line at these x (the same page headless,
-    /// `getBoundingClientRect`); the lines' heights follow the test fonts, so only the x and the
-    /// shared line are compared. The float's line is compared at Chrome's x with the `floats`
-    /// feature (as libacde builds): without it a float is laid out as an inline box
+    /// `getBoundingClientRect`); the lines' heights follow the machine's fonts, so only the x and
+    /// the shared line are compared. The inline blocks sit at the top of their line, where an
+    /// out-of-flow box's static position is, so that the line is shared in any font: on the
+    /// baseline they sit lower when the font's ascent is taller than they are (Chrome 159 puts
+    /// `aa` at 0 and `a1` at 5 in a font with `ascent-override: 150%`). The float's line is
+    /// compared at Chrome's x with the `floats` feature (as libacde builds): without it a float is
+    /// laid out as an inline box
     #[test]
     fn floats_and_out_of_flow_boxes_among_inline_content_stay_in_its_line() {
         let doc = load(
             "<style>body { margin: 0; font: 10px sans-serif } .w { width: 200px } \
-             .ib { display: inline-block; width: 90px; height: 10px } \
+             .ib { display: inline-block; width: 90px; height: 10px; vertical-align: top } \
              .abs { position: absolute; width: 5px; height: 5px }</style>\
              <div class=w><span class=ib id=a1></span><span class=abs id=aa></span>\
              <span class=ib id=a2></span><div>block</div></div>\
