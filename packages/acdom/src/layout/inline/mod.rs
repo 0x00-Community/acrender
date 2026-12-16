@@ -585,12 +585,14 @@ mod tests {
 
     /// Chrome 159 hits an inline span with `opacity: 0.5` (a stacking context, painted as if it
     /// were positioned with `z-index: 0`) above the block after it that overlaps it; acdom hit the
-    /// block. Chrome's answers for the same points in the same font (Go Mono)
+    /// block. The text after the span is hit above that block too, as the inline content of the
+    /// blocks is above their boxes, and past the text the block is. Chrome's answers for the same
+    /// points in the same font (Go Mono)
     #[test]
     fn an_inline_span_with_opacity_is_hit_above_later_blocks() {
         let html = "<style>body { margin: 0; font: 16px/20px sans-serif } div { width: 200px } \
              .b { height: 20px; margin-top: -10px }</style>\
-             <div>aa <span id=s style='opacity: 0.5'>xxxx</span> cc</div><div id=b class=b></div>";
+             <div id=a>aa <span id=s style='opacity: 0.5'>xxxx</span> cc</div><div id=b class=b></div>";
         let config = DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
             font_ctx: Some(crate::test_html::go_mono_font_ctx()),
@@ -609,7 +611,8 @@ mod tests {
             (40.0, 15.0, "s"),
             (40.0, 5.0, "s"),
             (40.0, 25.0, "b"),
-            (90.0, 15.0, "b"),
+            (90.0, 15.0, "a"),
+            (100.0, 15.0, "b"),
         ] {
             assert_eq!(doc.element_from_point(x, y), Some(id(hit)), "{x},{y}");
         }

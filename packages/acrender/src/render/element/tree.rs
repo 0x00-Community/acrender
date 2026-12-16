@@ -1,5 +1,6 @@
 use crate::render::*;
 use acdom::acss::properties::keywords::OutlineStyle;
+use acdom::node::FlowPhase;
 
 impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     /// Renders a node, but is guaranteed that the node is an element
@@ -644,35 +645,6 @@ fn paints_in_phases(node: &Node, style: &ComputedStyle) -> bool {
             && matches!(style.groups.clip(), ClipOf::Rect(_)))
 }
 
-/// acrender: where a child of `parent` in its paint order is painted whole (see [`Phase`]): a
-/// float in the floats' phase; an inline-level box (an inline block, an inline replaced element)
-/// and a flex or grid item in the inline content's phase, as Chrome paints them atomically there.
-/// `None` for a box that paints in each phase.
-fn painted_whole_in(child: &Node, parent: &Node) -> Option<Phase> {
-    use acdom::acss::properties::keywords::Float;
-    let style = child.style()?;
-    if *style.groups.float() != Float::None {
-        return Some(Phase::Float);
-    }
-    let inline = matches!(
-        style.groups.display(),
-        Display::Pair {
-            outside: Outside::Inline,
-            ..
-        }
-    );
-    let item = parent.style().is_some_and(|s| {
-        matches!(
-            s.groups.display(),
-            Display::Pair {
-                inside: Inside::Flex | Inside::Grid,
-                ..
-            }
-        )
-    });
-    (inline || item).then_some(Phase::Foreground)
-}
-
 impl ElementCx<'_, '_> {
     /// acrender: the box's own background and borders (and those of a table's rows and columns
     /// behind its cells): CSS 2.1 Appendix E steps 1 and 4
@@ -732,7 +704,7 @@ impl ElementCx<'_, '_> {
 
     /// acrender: the in-flow children in `phase` of the walk over this box's stacking context, in
     /// paint order (blocks, then floats), at this box's scrolled transform: each that paints in
-    /// phases paints that phase, each painted whole paints in its own phase only
+    /// phases paints that phase, each painted whole (`Node::painted_whole_in`) in its own phase only
     fn draw_flow(&self, scene: &mut Scene, clip_rect: Rect, phase: Phase) {
         let Some(children) = &*self.node.paint_children.borrow() else {
             return;
@@ -744,7 +716,11 @@ impl ElementCx<'_, '_> {
             };
             let whole = match self.context.pinned.contains(child_id) {
                 true => Some(Phase::Foreground),
-                false => painted_whole_in(child, self.node),
+                false => child.painted_whole_in(self.node).map(|phase| match phase {
+                    FlowPhase::Backgrounds => Phase::Background,
+                    FlowPhase::Floats => Phase::Float,
+                    FlowPhase::InlineContent => Phase::Foreground,
+                }),
             };
             match whole {
                 Some(own) if own == phase => {

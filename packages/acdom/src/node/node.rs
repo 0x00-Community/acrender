@@ -1416,52 +1416,20 @@ impl Node {
             return own_hit(x, y);
         }
 
-        // acrender: in-flow children: floats over blocks, later over earlier (steps 4 to 7)
-        for child_id in self.paint_children.borrow().iter().flatten().rev() {
-            // acrender: a list the next resolve has not rebuilt yet may still name a removed node
-            let Some(child) = self.tree().get(*child_id) else {
-                continue;
-            };
-            if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
-                return Some(hit);
-            }
+        // acrender: in reverse paint order (CSS 2.1 Appendix E steps 7 to 4): the inline content of
+        // the in-flow boxes painted in phases, later over earlier, then this box's own; their
+        // floats; their backgrounds and borders
+        if let Some(hit) = self.hit_flow(x, y, scale, scrollbar, FlowPhase::InlineContent) {
+            return Some(hit);
         }
-
-        // acrender: the text is relative to the content box
-        let (x, y) = match self.flags.is_inline_root() {
-            true => {
-                let layout = self.final_layout();
-                (
-                    x - layout.padding.left - layout.border.left,
-                    y - layout.padding.top - layout.border.top,
-                )
-            }
-            false => (x, y),
-        };
-
-        // Inline children
-        if self.flags.is_inline_root() {
-            let element_data = &self.element_data().unwrap();
-            if let Some(ild) = element_data.inline_layout_data.as_ref() {
-                let y = y - ild.block_offset;
-
-                if let Some(cluster) = self.cluster_at(ild, x, y) {
-                    let node_id = cluster.style().brush.id;
-                    let text_pointer_events_none =
-                        self.with(node_id).style().is_some_and(|style| {
-                            *style.groups.pointer_events() == PointerEvents::None
-                                || *style.groups.visibility() != Visibility::Visible
-                        });
-                    if !text_pointer_events_none {
-                        return Some(HitResult {
-                            node_id,
-                            x,
-                            y,
-                            is_text: true,
-                        });
-                    }
-                }
-            }
+        if let Some(hit) = self.hit_text(x, y) {
+            return Some(hit);
+        }
+        if let Some(hit) = self.hit_flow(x, y, scale, scrollbar, FlowPhase::Floats) {
+            return Some(hit);
+        }
+        if let Some(hit) = self.hit_flow(x, y, scale, scrollbar, FlowPhase::Backgrounds) {
+            return Some(hit);
         }
 
         // acrender: negative z-index layers paint above this box's background and borders, below
@@ -1471,7 +1439,182 @@ impl Node {
         }
 
         // Self (this node)
+        let (x, y) = self.own_hit_point(x, y);
         own_hit(x, y)
+    }
+
+    /// acrender: where a hit on this box's own box reports the point: an inline root's in its
+    /// content box (as its text's hits, which caret placement reads), any other's in its border box
+    /// (`(x, y)`, with its scroll applied)
+    fn own_hit_point(&self, x: f32, y: f32) -> (f32, f32) {
+        match self.flags.is_inline_root() {
+            true => {
+                let layout = self.final_layout();
+                (
+                    x - layout.padding.left - layout.border.left,
+                    y - layout.padding.top - layout.border.top,
+                )
+            }
+            false => (x, y),
+        }
+    }
+
+    /// acrender: hit-test this box's own inline content at `(x, y)` (its border-box space with its
+    /// scroll applied): the text under the point, by the element whose text it is
+    fn hit_text(&self, x: f32, y: f32) -> Option<HitResult> {
+        use acss::properties::keywords::PointerEvents;
+        use acss::properties::keywords::Visibility;
+        if !self.flags.is_inline_root() {
+            return None;
+        }
+        // acrender: the text is relative to the content box
+        let layout = self.final_layout();
+        let x = x - layout.padding.left - layout.border.left;
+        let y = y - layout.padding.top - layout.border.top;
+        let ild = self.element_data()?.inline_layout_data.as_ref()?;
+        let y = y - ild.block_offset;
+        let cluster = self.cluster_at(ild, x, y)?;
+        let node_id = cluster.style().brush.id;
+        let text_pointer_events_none = self.with(node_id).style().is_some_and(|style| {
+            *style.groups.pointer_events() == PointerEvents::None
+                || *style.groups.visibility() != Visibility::Visible
+        });
+        (!text_pointer_events_none).then_some(HitResult {
+            node_id,
+            x,
+            y,
+            is_text: true,
+        })
+    }
+
+    /// acrender: hit-test in `phase` the in-flow children of this box (its paint children), in
+    /// reverse paint order, at `(x, y)` (this box's border-box space with its scroll applied): each
+    /// painted in phases in that phase, each painted whole ([`Node::painted_whole_in`]) in its
+    /// own phase only
+    fn hit_flow(
+        &self,
+        x: f32,
+        y: f32,
+        scale: f64,
+        scrollbar: &mut Option<crate::node::ScrollbarRef>,
+        phase: FlowPhase,
+    ) -> Option<HitResult> {
+        let tree = self.tree();
+        for child_id in self.paint_children.borrow().iter().flatten().rev() {
+            // acrender: a list the next resolve has not rebuilt yet may still name a removed node
+            let Some(child) = tree.get(*child_id) else {
+                continue;
+            };
+            let hit = match child.painted_whole_in(self) {
+                Some(whole) if whole == phase => child.hit_inner(x, y, scale, scrollbar),
+                Some(_) => None,
+                None => child.hit_phase(x, y, scale, scrollbar, phase),
+            };
+            if hit.is_some() {
+                return hit;
+            }
+        }
+        None
+    }
+
+    /// acrender: hit-test what this in-flow box, painted in phases, paints in `phase`, at `(x, y)`
+    /// (its parent's space, as [`hit_inner`](Self::hit_inner)): in the inline content's phase its
+    /// in-flow descendants' and its own inline content and replaced content, in the floats' phase
+    /// its descendants' floats, in the backgrounds' phase its descendants' boxes and its own. Its
+    /// overflow clip keeps its descendants from being hit outside it.
+    fn hit_phase(
+        &self,
+        x: f32,
+        y: f32,
+        scale: f64,
+        scrollbar: &mut Option<crate::node::ScrollbarRef>,
+        phase: FlowPhase,
+    ) -> Option<HitResult> {
+        use acss::properties::keywords::PointerEvents;
+        use acss::properties::keywords::Visibility;
+        let layout = self.final_layout();
+        let (local_x, local_y) = (x - layout.location.x, y - layout.location.y);
+        let size = layout.size;
+        let matches_self =
+            (0.0..=size.width).contains(&local_x) && (0.0..=size.height).contains(&local_y);
+        let clipped_out = self.clips_overflow()
+            && !((layout.border.left..=size.width - layout.border.right).contains(&local_x)
+                && (layout.border.top..=size.height - layout.border.bottom).contains(&local_y));
+        let x = local_x + self.scroll_offset().x as f32;
+        let y = local_y + self.scroll_offset().y as f32;
+        let overflow = *self.scrollable_overflow();
+        let matches_overflow = x >= (overflow.x0 / scale) as f32
+            && x <= (overflow.x1 / scale) as f32
+            && y >= (overflow.y0 / scale) as f32
+            && y <= (overflow.y1 / scale) as f32;
+        if !matches_self && !matches_overflow {
+            return None;
+        }
+        let own_hit = || {
+            let pointer_events_none = self.style().is_some_and(|style| {
+                *style.groups.pointer_events() == PointerEvents::None
+                    || *style.groups.visibility() != Visibility::Visible
+            });
+            let (x, y) = self.own_hit_point(x, y);
+            (matches_self && !pointer_events_none).then_some(HitResult {
+                node_id: self.id,
+                x,
+                y,
+                is_text: false,
+            })
+        };
+        match phase {
+            FlowPhase::InlineContent => {
+                // Descendants overwrite, so the innermost scroll container's thumb wins (see
+                // `hit_inner`)
+                if matches_self
+                    && let Some(sb) = self.scrollbar_at_local(local_x as f64, local_y as f64)
+                {
+                    *scrollbar = Some(sb);
+                }
+                if clipped_out {
+                    return None;
+                }
+                if let Some(hit) = self.hit_flow(x, y, scale, scrollbar, phase) {
+                    return Some(hit);
+                }
+                if let Some(hit) = self.hit_text(x, y) {
+                    return Some(hit);
+                }
+                let replaced = self
+                    .element_data()
+                    .is_some_and(crate::layout::replaced::is_replaced_element);
+                if replaced { own_hit() } else { None }
+            }
+            FlowPhase::Floats if clipped_out => None,
+            FlowPhase::Floats => self.hit_flow(x, y, scale, scrollbar, phase),
+            FlowPhase::Backgrounds => {
+                if !clipped_out && let Some(hit) = self.hit_flow(x, y, scale, scrollbar, phase) {
+                    return Some(hit);
+                }
+                own_hit()
+            }
+        }
+    }
+
+    /// acrender: where this in-flow child of `parent` (one of its paint children) is painted and
+    /// hit whole in its stacking context's paint order (CSS 2.1 Appendix E), as Chrome does: a
+    /// float with the floats (step 5), an inline-level box (an inline block, an inline replaced
+    /// element) and a flex or grid item with the inline content (step 7, atomically). `None` for
+    /// a box painted in each phase: its background with the backgrounds (step 4), its inline
+    /// content with the inline content, its outline with the outlines.
+    pub fn painted_whole_in(&self, parent: &Node) -> Option<FlowPhase> {
+        use acss::properties::keywords::Float;
+        let style = self.style()?;
+        if *style.groups.float() != Float::None {
+            return Some(FlowPhase::Floats);
+        }
+        let inline =
+            Display::from_acss(*style.groups.display()).outside() == DisplayOutside::Inline;
+        let item = parent.display_style().is_some_and(|display| {
+            matches!(display.inside(), DisplayInside::Flex | DisplayInside::Grid)
+        });
+        (inline || item).then_some(FlowPhase::InlineContent)
     }
 
     /// acrender: hit-test the layer `child` of this stacking-context root at `(x, y)` (see
@@ -1558,6 +1701,21 @@ impl Node {
         y: f32,
     ) -> Option<Cluster<'a, TextBrush>> {
         let scale = text.layout.scale();
+        // acrender: only within the lines (Parley takes a point above or below them to the first
+        // or last line); Chrome hits the box under the lines' text there
+        let mut lines = text.layout.lines().map(|line| {
+            (
+                line.metrics().block_min_coord,
+                line.metrics().block_max_coord,
+            )
+        });
+        let (top, mut bottom) = lines.next()?;
+        if let Some((_, last)) = lines.next_back() {
+            bottom = last;
+        }
+        if !(top..bottom).contains(&(y * scale)) {
+            return None;
+        }
         let (cluster, _) = Cluster::from_point_exact(&text.layout, x * scale, y * scale)?;
         // acrender: the text of a positioned span (all text relative positioning moves is in one)
         // is hit with its layer (`hit_span_layer`), not with the lines
@@ -2494,6 +2652,19 @@ pub(crate) fn style_is_out_of_flow(style: &acss::ComputedStyle) -> bool {
     ) && !style.is_display_none()
 }
 
+/// acrender: a step of a stacking context's paint order over its in-flow boxes (CSS 2.1 Appendix
+/// E) in which a box painted whole is painted (see [`Node::painted_whole_in`]), and in which hit
+/// testing goes through them
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FlowPhase {
+    /// Backgrounds and borders of in-flow blocks (step 4)
+    Backgrounds,
+    /// Floats (step 5)
+    Floats,
+    /// Inline content, replaced content, inline blocks and flex and grid items (step 7)
+    InlineContent,
+}
+
 /// acrender: whether a box's own style (other than `position` and `z-index`) makes it a stacking
 /// context: opacity below 1, a transform, perspective or 3D context, a filter or backdrop filter,
 /// clip-path, mask, `isolation: isolate`, a blend mode, layout or paint containment, or
@@ -2991,6 +3162,95 @@ mod test {
                 "{id}: offsetParent of a fixed box"
             );
             assert_eq!((left, top), (4.0, 5.0), "{id}: offsetLeft and offsetTop");
+        }
+    }
+
+    /// acrender: hit testing goes through a stacking context's in-flow boxes in the reverse of
+    /// their paint order (CSS 2.1 Appendix E): the text of a block over the background of a later
+    /// block that overlaps it, then floats, then the blocks' boxes. Chrome 159's
+    /// `elementFromPoint` on each row (a box, then `.o` pulled up over it by 40px), on the first
+    /// glyph (x 8) and past the text (x 150): the block's text, an overflow-clipped block's text,
+    /// a table cell's text, a float, an inline block, a flex item and a block image are hit over
+    /// `.o`; a border and a block input are not
+    #[test]
+    fn a_blocks_text_is_hit_above_a_later_blocks_background() {
+        let rows = [
+            ("<p id=t>MMMM</p>", "t", "o"),
+            (
+                "<div id=t style='overflow: hidden; height: 40px'>MMMM</div>",
+                "t",
+                "o",
+            ),
+            (
+                "<div style='display: flex'><div id=t>MMMM</div></div>",
+                "t",
+                "o",
+            ),
+            (
+                "<div id=t style='border-left: 30px solid; height: 40px'></div>",
+                "o",
+                "o",
+            ),
+            (
+                "<img id=t style='display: block; width: 200px; height: 40px'>",
+                "t",
+                "t",
+            ),
+            (
+                "<input id=t style='display: block; width: 200px; height: 40px; border: 0'>",
+                "o",
+                "o",
+            ),
+            (
+                "<table style='border-spacing: 0'><tr><td id=t style='padding: 0'>MMMM</td></tr></table>",
+                "t",
+                "o",
+            ),
+            (
+                "<span id=t style='display: inline-block'>MMMM</span>",
+                "t",
+                "o",
+            ),
+        ];
+        // (a float is as wide as its line without float layout)
+        #[cfg(feature = "floats")]
+        let rows = [
+            &rows[..],
+            &[(
+                "<div style='height: 40px'><div id=t style='float: left'>MM</div></div>",
+                "t",
+                "o",
+            )],
+        ]
+        .concat();
+        for (first, at_text, past_text) in rows {
+            let html = format!(
+                "<style>body {{ margin: 0; font: 32px/40px monospace }} p {{ margin: 0 }} \
+                 section {{ height: 50px }} \
+                 #o {{ margin-top: -40px; height: 40px; width: 200px; background: blue }}</style>\
+                 <section>{first}<div id=o></div></section>"
+            );
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+                ..DocumentConfig::default()
+            };
+            let mut doc: BaseDocument = crate::test_html::load(&html, config);
+            doc.resolve(0.0);
+            let id = |name: &str| -> NodeId {
+                doc.nodes
+                    .iter()
+                    .find(|(_, n)| n.attr(markup5ever::local_name!("id")) == Some(name))
+                    .map(|(k, _)| k)
+                    .unwrap()
+            };
+            for (x, want) in [(8.0, at_text), (150.0, past_text)] {
+                assert_eq!(
+                    doc.element_from_point(x, 20.0),
+                    Some(id(want)),
+                    "{first} at {x},20"
+                );
+            }
         }
     }
 }
