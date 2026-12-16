@@ -127,6 +127,10 @@ pub struct HoistedPaintChild {
     /// (`z_index` is the highest of theirs, at least 0): they show above its positioned content,
     /// as in Chromium (`Node::hoisted_scrollbars`)
     pub scrollbars: bool,
+    /// acrender: for a positioned inline span (which has no box of its own), the inline root in
+    /// whose lines it draws: it is placed there, and painted and hit as its part of them (see
+    /// `TextLayout::span_layers`)
+    pub inline_root: Option<NodeId>,
     /// `(geometry generation, offset from the stacking-context root)`, see
     /// [`Self::position`]. Generation `0` is never current.
     position: Cell<(u64, Point<f32>)>,
@@ -144,11 +148,30 @@ pub struct LayerClip {
 }
 
 impl HoistedPaintChild {
+    /// acrender: the entry of the positioned inline span `node_id`, drawn in the lines of
+    /// `inline_root`
+    fn span(node_id: NodeId, z_index: i32, inline_root: NodeId) -> Self {
+        Self {
+            inline_root: Some(inline_root),
+            ..Self::new(node_id, z_index)
+        }
+    }
+
+    /// acrender: the box the child is placed in, whose offset from the stacking-context root is
+    /// worked out up from there: its containing block, or a span's inline root
+    fn placed_in(&self, tree: &NodeTree) -> Option<NodeId> {
+        self.inline_root.or_else(|| {
+            tree.get(self.node_id)
+                .and_then(|node| node.containing_block())
+        })
+    }
+
     fn new(node_id: NodeId, z_index: i32) -> Self {
         Self {
             node_id,
             z_index,
             scrollbars: false,
+            inline_root: None,
             position: Cell::new((0, Point::ZERO)),
             clips: RefCell::new((0, ThinVec::new())),
         }
@@ -163,9 +186,7 @@ impl HoistedPaintChild {
         let generation = tree.geometry_generation();
         if self.clips.borrow().0 != generation {
             let mut clips = ThinVec::new();
-            let mut current = tree
-                .get(self.node_id)
-                .and_then(|node| node.containing_block());
+            let mut current = self.placed_in(tree);
             let mut reached = false;
             while let Some(id) = current {
                 if id == sc_root_id {
@@ -219,7 +240,16 @@ impl HoistedPaintChild {
         if stamp == generation {
             return cached;
         }
-        let position = hoisted_child_position(tree, sc_root_id, self.node_id);
+        let position = match self.inline_root {
+            Some(root) => {
+                let (position, reached) = chain_offset(tree, Some(root), Some(sc_root_id));
+                match reached {
+                    true => position,
+                    false => hoisted_child_position(tree, sc_root_id, root),
+                }
+            }
+            None => hoisted_child_position(tree, sc_root_id, self.node_id),
+        };
         self.position.set((generation, position));
         position
     }
@@ -229,10 +259,7 @@ impl HoistedPaintChild {
     /// a scrolling fixed menu). It paints in that stacking context, but the root's overflow clip
     /// and scroll belong to the root's own containing-block chain, not the child's.
     pub fn escapes_overflow_of(&self, tree: &NodeTree, sc_root_id: NodeId) -> bool {
-        let start = tree
-            .get(self.node_id)
-            .and_then(|node| node.containing_block());
-        !chain_offset(tree, start, Some(sc_root_id)).1
+        !chain_offset(tree, self.placed_in(tree), Some(sc_root_id)).1
     }
 
     /// Whether [`Self::position`] is memoised for the current geometry generation.
@@ -284,6 +311,25 @@ impl StackingContext {
         let child_rect = |child: &HoistedPaintChild| -> Option<Rect<f32>> {
             let node = tree.get(child.node_id)?;
             let position = child.position(tree, sc_root_id);
+            // acrender: a positioned inline span draws its part of its inline root's lines
+            if let Some(root) = child.inline_root {
+                let text = tree
+                    .get(root)?
+                    .element_data()?
+                    .inline_layout_data
+                    .as_deref()?;
+                let bounds = text.span_layers.bounds.get(&child.node_id)?;
+                let (x, y) = (
+                    position.x + text.padding_border.left,
+                    position.y + text.padding_border.top + text.block_offset,
+                );
+                return Some(Rect {
+                    left: x + bounds.left,
+                    top: y + bounds.top,
+                    right: x + bounds.right,
+                    bottom: y + bounds.bottom,
+                });
+            }
             let location = node.final_layout().location;
             let mut overflow = *node.scrollable_overflow();
             if let Some(transform) = node.transform().as_deref() {
@@ -482,7 +528,29 @@ impl BaseDocument {
             // pushed before its subtree is visited: a layer that is not a
             // stacking-context root shares the list with its descendants'.
             let is_table = self.nodes[node_id].flags.is_table_root();
-            for &child_id in children.iter() {
+            // acrender: the positioned inline spans of an inline root are layers (see
+            // `TextLayout::span_layers`), put among its boxes in tree order, and the boxes in them
+            // are layers too, after them (with their z-index), not painted with the lines
+            let layered = self.span_layer_entries(node_id, &children);
+            let mut next_span = 0;
+            let mut flush = |entries: &mut ThinVec<HoistedPaintChild>, before: Option<u32>| {
+                if let Some((spans, _)) = &layered {
+                    while let Some(&(span, place, z_index)) = spans.get(next_span)
+                        && before.is_none_or(|before| place < before)
+                    {
+                        entries.push(HoistedPaintChild::span(span, z_index, node_id));
+                        next_span += 1;
+                    }
+                }
+            };
+            for (index, &child_id) in children.iter().enumerate() {
+                let (place, in_span) = match &layered {
+                    Some((_, boxes)) => boxes[index],
+                    None => (None, None),
+                };
+                if place.is_some() {
+                    flush(&mut entries, place);
+                }
                 let child = &self.nodes[child_id];
                 let own_sc_root = child.is_stacking_context_root(is_flex_or_grid);
                 let part = match is_table && !own_sc_root {
@@ -496,6 +564,8 @@ impl BaseDocument {
                         (false, Some((z_index, _))) => z_index,
                         (false, None) => 0,
                     };
+                    entries.push(HoistedPaintChild::new(child_id, z_index));
+                } else if let Some(z_index) = in_span {
                     entries.push(HoistedPaintChild::new(child_id, z_index));
                 } else {
                     paint_children.push(child_id);
@@ -532,11 +602,17 @@ impl BaseDocument {
                 }
             }
 
+            flush(&mut entries, None);
+
             paint_children.sort_by_cached_key(|id| node_to_paint_order(&self.nodes[*id]));
 
             let node = &self.nodes[node_id];
             *node.paint_children.borrow_mut() = Some(paint_children);
             *node.layout_children.borrow_mut() = Some(children);
+        } else if let Some((spans, _)) = self.span_layer_entries(node_id, &[]) {
+            for (span, _, z_index) in spans {
+                entries.push(HoistedPaintChild::span(span, z_index, node_id));
+            }
         }
 
         let node = &mut self.nodes[node_id];
@@ -552,6 +628,54 @@ impl BaseDocument {
 }
 
 impl BaseDocument {
+    /// acrender: for the inline root `root_id`, when it has positioned spans (see
+    /// `TextLayout::span_layers`): the spans in tree order, each with its place in the walk of the
+    /// root's inline content and the z-index it stacks by (its own when it is a stacking context,
+    /// else that of the positioned span it is in, else 0), and for each of `children` (the root's
+    /// layout children) its place in that walk and, when it is in a positioned span, the z-index
+    /// it paints by as a layer after that span
+    #[allow(clippy::type_complexity)]
+    fn span_layer_entries(
+        &self,
+        root_id: NodeId,
+        children: &[NodeId],
+    ) -> Option<(Vec<(NodeId, u32, i32)>, Vec<(Option<u32>, Option<i32>)>)> {
+        let text = self.nodes[root_id]
+            .element_data()?
+            .inline_layout_data
+            .as_deref()?;
+        let layers = &text.span_layers;
+        if layers.spans.is_empty() {
+            return None;
+        }
+        let mut z_of: std::collections::HashMap<NodeId, i32> =
+            std::collections::HashMap::with_capacity(layers.spans.len());
+        let mut spans = Vec::with_capacity(layers.spans.len());
+        for &(span, place) in &layers.spans {
+            let node = &self.nodes[span];
+            let z_index = match node.is_stacking_context_root(false) {
+                true => node.used_z_index(false),
+                false => node
+                    .parent
+                    .and_then(|parent| text.layer_of(parent))
+                    .and_then(|outer| z_of.get(&outer).copied())
+                    .unwrap_or(0),
+            };
+            z_of.insert(span, z_index);
+            spans.push((span, place, z_index));
+        }
+        let boxes = children
+            .iter()
+            .map(|child| {
+                let in_span = text
+                    .layer_of(*child)
+                    .and_then(|span| z_of.get(&span).copied());
+                (layers.boxes.get(child).copied(), in_span)
+            })
+            .collect();
+        Some((spans, boxes))
+    }
+
     /// acrender: whether `id`'s containing-block chain passes through `container`
     fn contains_box(&self, container: NodeId, id: NodeId) -> bool {
         let mut current = self.nodes.get(id).and_then(|n| n.containing_block());

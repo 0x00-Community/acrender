@@ -1300,6 +1300,12 @@ impl Node {
         use acss::properties::keywords::PointerEvents;
         use acss::properties::keywords::Visibility;
 
+        // acrender: a positioned inline span, a layer of its stacking context, is hit where it draws
+        // its part of its inline root's lines (`hit_layer` gives the root it has noted)
+        if self.is_layered_inline() {
+            return self.hit_span_layer(self.inline_root_ancestor()?, x, y);
+        }
+
         // pointer-events:none makes this element transparent to hits, but its
         // descendants are still tested (one may restore pointer-events:auto).
         // acrender: so does `visibility: hidden` / `collapse` (CSS 2.1 §11.2: a visible descendant
@@ -1494,6 +1500,9 @@ impl Node {
             }
             return None;
         }
+        if let Some(root) = child.inline_root {
+            return node.hit_span_layer(tree.get(root)?, x - pos.x, y - pos.y);
+        }
         node.hit_inner(x - pos.x, y - pos.y, scale, scrollbar)
     }
 
@@ -1548,16 +1557,76 @@ impl Node {
         x: f32,
         y: f32,
     ) -> Option<Cluster<'a, TextBrush>> {
-        if let Some((cluster, ..)) = self.moved_cluster_at(text, x, y) {
-            return Some(cluster);
-        }
         let scale = text.layout.scale();
         let (cluster, _) = Cluster::from_point_exact(&text.layout, x * scale, y * scale)?;
-        let unmoved = text.shift_of(cluster.style().brush.id) == taffy::Point::ZERO;
+        // acrender: the text of a positioned span (all text relative positioning moves is in one)
+        // is hit with its layer (`hit_span_layer`), not with the lines
+        let layered = text.layer_of(cluster.style().brush.id).is_some();
         // acrender: collapsible white space a line ends with is out of the line (Chrome): no text
         // is hit over it
         let taken_out = self.is_taken_out(text, &cluster);
-        (unmoved && !taken_out).then_some(cluster)
+        (!layered && !taken_out).then_some(cluster)
+    }
+
+    /// acrender: the hit on this positioned inline span (see
+    /// [`is_layered_inline`](Self::is_layered_inline)) at `(x, y)` in the border-box space of
+    /// `root`, its inline root: the text it draws itself (not that of the positioned spans in it, nor its boxes,
+    /// which are layers of their own), moved by its offsets, the last drawn of it there. Its
+    /// bounds are checked first, so that a point away from it costs no walk of the lines
+    fn hit_span_layer(&self, root: &Node, x: f32, y: f32) -> Option<HitResult> {
+        use acss::properties::keywords::{PointerEvents, Visibility};
+        let text = root.element_data()?.inline_layout_data.as_deref()?;
+        let layout = root.final_layout();
+        let x = x - layout.padding.left - layout.border.left;
+        let y = y - layout.padding.top - layout.border.top;
+        let line_y = y - text.block_offset;
+        let bounds = text.span_layers.bounds.get(&self.id)?;
+        let inside = (bounds.left..=bounds.right).contains(&x)
+            && (bounds.top..bounds.bottom).contains(&line_y);
+        if !inside {
+            return None;
+        }
+        let scale = text.layout.scale();
+        let rtl = text.layout.is_rtl();
+        let mut found = None;
+        for line in text.layout.lines() {
+            let metrics = line.metrics();
+            let strip = crate::node::hanging_white_space(&line, rtl);
+            let mut edge = metrics.offset + metrics.inline_min_coord;
+            for run in line.runs() {
+                for cluster in run.visual_clusters() {
+                    #[cfg(test)]
+                    crate::node::shift_work::step();
+                    let start = edge;
+                    let advance = cluster.advance();
+                    edge += advance;
+                    let id = cluster.style().brush.id;
+                    if text.layer_of(id) != Some(self.id) {
+                        continue;
+                    }
+                    let shift = text.shift_of(id);
+                    let (px, py) = ((x - shift.x) * scale, (line_y - shift.y) * scale);
+                    let across = (start..=start + advance).contains(&px);
+                    let down = (metrics.block_min_coord..metrics.block_max_coord).contains(&py);
+                    let taken_out = crate::node::outside_hanging(start, edge, strip).is_none()
+                        && !self.with(id).preserves_white_space();
+                    if across && down && !taken_out {
+                        found = Some(id);
+                    }
+                }
+            }
+        }
+        let id = found?;
+        let hidden = self.with(id).style().is_some_and(|style| {
+            *style.groups.pointer_events() == PointerEvents::None
+                || *style.groups.visibility() != Visibility::Visible
+        });
+        (!hidden).then_some(HitResult {
+            node_id: id,
+            x,
+            y,
+            is_text: true,
+        })
     }
 
     /// acrender: whether `cluster` of `text` is collapsible white space its line ends with, which
@@ -1667,6 +1736,19 @@ impl Node {
         };
 
         Some(offset)
+    }
+
+    /// acrender: whether this is a positioned (relative or sticky) non-atomic inline element,
+    /// which paints and is hit as a layer of its stacking context, with what is in it, rather than
+    /// with its inline root's lines (CSS 2.1 Appendix E step 8; see
+    /// [`TextLayout::span_layers`](crate::node::TextLayout::span_layers))
+    pub fn is_layered_inline(&self) -> bool {
+        self.style().is_some_and(|style| {
+            matches!(
+                *style.groups.position(),
+                Position::Relative | Position::Sticky
+            )
+        }) && self.is_non_atomic_inline()
     }
 
     /// Whether this node is a non-atomic inline element: one that has no layout box of its

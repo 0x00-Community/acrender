@@ -75,31 +75,39 @@ pub(super) fn inline_box_inputs(
 
 impl LayoutPassState<'_> {
     /// acrender: how far relative positioning moves each node in the lines of the inline root
-    /// `root_id` (see [`TextLayout::span_shifts`](crate::node::TextLayout::span_shifts)), worked
-    /// out top-down in one walk of its inline content: a span moves by what moves its parent and
-    /// by its own offset, `left` / `right` of the root's `content` width (`left` wins, `right` in
-    /// an RTL root), `top` / `bottom` of its height when that is `definite_height` (`top` wins;
-    /// otherwise a percentage counts as `auto`), as in Chrome 159; text and boxes move with their
-    /// parent
+    /// `root_id` (see [`TextLayout::span_shifts`](crate::node::TextLayout::span_shifts)), and the
+    /// positioned spans in them, which paint as layers (see
+    /// [`TextLayout::span_layers`](crate::node::TextLayout::span_layers), but for their bounds,
+    /// [`span_layer_bounds`]), worked out top-down in one walk of its inline content in tree order:
+    /// a span moves by what moves its parent and by its own offset, `left` / `right` of the root's
+    /// `content` width (`left` wins, `right` in an RTL root), `top` / `bottom` of its height when
+    /// that is `definite_height` (`top` wins; otherwise a percentage counts as `auto`), as in
+    /// Chrome 159; text and boxes move with their parent, and are in the layer of the innermost
+    /// positioned span they are in
     pub(crate) fn inline_span_shifts(
         &self,
         root_id: NodeId,
         content: Size<f32>,
         definite_height: bool,
-    ) -> HashMap<NodeId, taffy::Point<f32>> {
+    ) -> (HashMap<NodeId, taffy::Point<f32>>, crate::node::SpanLayers) {
         let root = &self.nodes[root_id];
         let rtl = self.child_layout_style(root).direction() == taffy::Direction::Rtl;
         let mut shifts = HashMap::new();
-        let mut pending: Vec<(NodeId, taffy::Point<f32>)> = Vec::new();
-        fn in_flow(node: &crate::Node) -> impl Iterator<Item = NodeId> + '_ {
+        let mut layers = crate::node::SpanLayers::default();
+        let mut boxes: Vec<(NodeId, u32)> = Vec::new();
+        let mut place = 0u32;
+        // (node, the shift of its parent, the layer it is in); the children of a node are pushed
+        // in reverse, so that they are taken in tree order
+        let mut pending: Vec<(NodeId, taffy::Point<f32>, Option<NodeId>)> = Vec::new();
+        fn in_flow(node: &crate::Node) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
             let children = node.children.iter().copied();
             node.before()
                 .into_iter()
                 .chain(children)
                 .chain(node.after())
         }
-        pending.extend(in_flow(root).map(|id| (id, taffy::Point::ZERO)));
-        while let Some((id, shift)) = pending.pop() {
+        pending.extend(in_flow(root).rev().map(|id| (id, taffy::Point::ZERO, None)));
+        while let Some((id, shift, layer)) = pending.pop() {
             #[cfg(test)]
             crate::node::shift_work::step();
             let node = &self.nodes[id];
@@ -119,11 +127,28 @@ impl LayoutPassState<'_> {
             if shift != taffy::Point::ZERO {
                 shifts.insert(id, shift);
             }
+            let layer = match span && node.is_layered_inline() {
+                true => {
+                    layers.spans.push((id, place));
+                    Some(id)
+                }
+                false => layer,
+            };
+            if let Some(layer) = layer {
+                layers.of.insert(id, layer);
+            }
+            if !span && !contents && node.is_element() {
+                boxes.push((id, place));
+            }
+            place += 1;
             if span || contents {
-                pending.extend(in_flow(node).map(|id| (id, shift)));
+                pending.extend(in_flow(node).rev().map(|id| (id, shift, layer)));
             }
         }
-        shifts
+        if !layers.spans.is_empty() {
+            layers.boxes = boxes.into_iter().collect();
+        }
+        (shifts, layers)
     }
 
     /// acrender: the offset of the relatively positioned inline span `id` (see
@@ -601,4 +626,65 @@ impl LayoutPassState<'_> {
             }
         }
     }
+}
+
+/// acrender: what each positioned span of `text` draws of its lines itself, and on which lines
+/// (see [`SpanLayers::bounds`](crate::node::SpanLayers::bounds) and
+/// [`SpanLayers::lines`](crate::node::SpanLayers::lines)), in one pass over the lines once its
+/// layers and shifts are known; empty when it has no positioned spans
+#[allow(clippy::type_complexity)]
+pub(crate) fn span_layer_bounds(
+    text: &crate::node::TextLayout,
+) -> (
+    HashMap<NodeId, taffy::Rect<f32>>,
+    HashMap<NodeId, (usize, usize)>,
+) {
+    use parley::PositionedLayoutItem;
+    let mut bounds: HashMap<NodeId, taffy::Rect<f32>> = HashMap::new();
+    let mut lines: HashMap<NodeId, (usize, usize)> = HashMap::new();
+    if text.span_layers.spans.is_empty() {
+        return (bounds, lines);
+    }
+    let scale = text.layout.scale();
+    for (index, line) in text.layout.lines().enumerate() {
+        let metrics = line.metrics();
+        let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
+        for item in line.items() {
+            let (id, x0, x1) = match item {
+                PositionedLayoutItem::GlyphRun(run) => (
+                    run.style().brush.id,
+                    run.offset(),
+                    run.offset() + run.advance(),
+                ),
+                PositionedLayoutItem::InlineBox(b) => match crate::node::InlineEdge::of(b.id) {
+                    Some(edge) => (edge.node, b.x, b.x + b.width),
+                    None => continue,
+                },
+            };
+            let Some(layer) = text.layer_of(id) else {
+                continue;
+            };
+            lines
+                .entry(layer)
+                .and_modify(|(_, last)| *last = index)
+                .or_insert((index, index));
+            let shift = text.shift_of(id);
+            let rect = taffy::Rect {
+                left: x0 / scale + shift.x,
+                right: x1 / scale + shift.x,
+                top: top / scale + shift.y,
+                bottom: bottom / scale + shift.y,
+            };
+            bounds
+                .entry(layer)
+                .and_modify(|b| {
+                    b.left = b.left.min(rect.left);
+                    b.right = b.right.max(rect.right);
+                    b.top = b.top.min(rect.top);
+                    b.bottom = b.bottom.max(rect.bottom);
+                })
+                .or_insert(rect);
+        }
+    }
+    (bounds, lines)
 }

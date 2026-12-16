@@ -34,6 +34,10 @@ pub struct TextLayout {
     /// its own if it is one; a node not here does not move (see [`shift_of`](Self::shift_of)).
     /// Set by each `RunMode::PerformLayout` run of inline layout, top-down in one walk
     pub span_shifts: std::collections::HashMap<NodeId, taffy::Point<f32>>,
+    /// acrender: the positioned (relative / sticky) inline spans in this box's lines, which paint
+    /// and are hit as layers of their stacking context (CSS 2.1 Appendix E step 8, as in Chrome),
+    /// not with the lines (see [`SpanLayers`]). Set with [`span_shifts`](Self::span_shifts)
+    pub span_layers: SpanLayers,
     /// acrender: "…" shaped in the root's own style, when the root has `text-overflow: ellipsis` (the
     /// marker uses the box's first available font, not that of the text it replaces).
     pub ellipsis: Option<parley::layout::Layout<TextBrush>>,
@@ -61,11 +65,39 @@ impl TextLayout {
             .unwrap_or(taffy::Point::ZERO)
     }
 
+    /// acrender: the innermost positioned inline span the inline element, text or box `id` (in
+    /// this box's lines) is in, a positioned span being in itself (see
+    /// [`span_layers`](Self::span_layers)); `None` when it paints with the lines
+    pub fn layer_of(&self, id: NodeId) -> Option<NodeId> {
+        self.span_layers.of.get(&id).copied()
+    }
+
     pub fn content_widths(&mut self) -> ContentWidths {
         *self
             .content_widths
             .get_or_insert_with(|| self.layout.calculate_content_widths())
     }
+}
+
+/// acrender: the positioned inline spans of an inline root's lines (see
+/// [`TextLayout::span_layers`]), found in the walk of its inline content that works out
+/// [`TextLayout::span_shifts`]; empty when it has none
+#[derive(Clone, Default, Debug)]
+pub struct SpanLayers {
+    /// The innermost positioned span each node of the lines is in (a positioned span: itself)
+    pub of: std::collections::HashMap<NodeId, NodeId>,
+    /// The positioned spans in tree order, each with its place in that walk (in tree order)
+    pub spans: Vec<(NodeId, u32)>,
+    /// The place in that walk of each box in the lines (an atomic inline, an out-of-flow box, a
+    /// block in an inline), so that the spans can be put among them in tree order
+    pub boxes: std::collections::HashMap<NodeId, u32>,
+    /// What each span draws of the lines itself (not its boxes, nor the spans in it that are
+    /// positioned too): the bounds of its runs and edges there, moved by its offsets, from the
+    /// top left of the box's content box above its first line (CSS px, as hit testing measures)
+    pub bounds: std::collections::HashMap<NodeId, taffy::Rect<f32>>,
+    /// The first and last line each span draws on itself, so that its layer goes through those
+    /// lines only
+    pub lines: std::collections::HashMap<NodeId, (usize, usize)>,
 }
 
 impl std::fmt::Debug for TextLayout {

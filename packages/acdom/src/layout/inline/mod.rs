@@ -480,6 +480,57 @@ mod tests {
         }
     }
 
+    /// Chrome 159 hits a relatively positioned span (a positioned box) above the in-flow blocks
+    /// after it, which it is moved over: its text, an inline-block in it, a positioned span in
+    /// it above it; with `z-index: -1` it is below them. Chrome's answers for the same points in
+    /// the same font (Go Mono); acdom hit the block, as the span's text was hit with its lines
+    #[test]
+    fn a_relatively_positioned_span_is_hit_above_later_blocks() {
+        let html = "<style>body { margin: 0; font: 16px/20px sans-serif } div { width: 200px } \
+             .b { height: 20px } .s { position: relative; top: 14px }</style>\
+             <div>aa <span id=s1 class=s>xxxx</span> cc</div><div id=b1 class=b></div>\
+             <div>aa <span id=s2 class=s style='z-index: -1'>xxxx</span> cc</div><div id=b2 class=b></div>\
+             <div>aa <span id=s3 class=s>x<b id=ib3 style='display: inline-block; width: 20px; height: 10px'></b>x</span> cc</div><div id=b3 class=b></div>\
+             <div>aa <span id=s4 class=s>xx<span id=n4 style='position: relative; left: 4px'>xx</span></span> cc</div><div id=b4 class=b></div>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let id = |name: &str| -> NodeId {
+            doc.nodes
+                .iter()
+                .find(|(_, n)| n.attr(markup5ever::local_name!("id")) == Some(name))
+                .map(|(k, _)| k)
+                .unwrap()
+        };
+        for (block, x, hit) in [
+            ("b1", 34.0, "s1"),
+            ("b1", 40.0, "s1"),
+            ("b1", 52.0, "s1"),
+            ("b1", 70.0, "b1"),
+            ("b2", 34.0, "b2"),
+            ("b2", 52.0, "b2"),
+            ("b3", 34.0, "s3"),
+            ("b3", 40.0, "ib3"),
+            ("b3", 52.0, "ib3"),
+            ("b3", 70.0, "b3"),
+            ("b4", 34.0, "s4"),
+            ("b4", 40.0, "s4"),
+            ("b4", 56.0, "n4"),
+            ("b4", 70.0, "n4"),
+        ] {
+            let y = doc.get_client_bounding_rect(id(block)).unwrap().y as f32 + 6.0;
+            assert_eq!(
+                doc.element_from_point(x, y),
+                Some(id(hit)),
+                "{block} at {x}"
+            );
+        }
+    }
+
     /// acrender: the work that moving the text of relatively positioned spans nested `n` deep takes
     /// (laying them out, then client rects of and a hit test on the innermost span, each span moved
     /// by an offset of its own, so `n` different shifts) grows linearly with `n`: counted, not timed,

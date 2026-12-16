@@ -46,4 +46,4 @@ pub(crate) use svg::{
 };
 #[cfg(test)]
 pub(crate) use text::shift_work;
-pub use text::{TextBrush, TextInputData, TextLayout};
+pub use text::{SpanLayers, TextBrush, TextInputData, TextLayout};

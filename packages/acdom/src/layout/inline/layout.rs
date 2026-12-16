@@ -759,11 +759,17 @@ impl LayoutPassState<'_> {
         inline_layout.block_offset = block_offset;
         let line_box_top = container_pb.top + block_offset;
 
-        // acrender: the offsets of the relatively positioned spans, which move what is in them
+        // acrender: the offsets of the relatively positioned spans, which move what is in them, and
+        // the positioned spans, which paint as layers
         if inputs.run_mode == RunMode::PerformLayout {
             let content = final_size - content_box_inset.sum_axes();
             let definite_height = node_size.height.is_some();
-            inline_layout.span_shifts = self.inline_span_shifts(node_id, content, definite_height);
+            let (shifts, layers) = self.inline_span_shifts(node_id, content, definite_height);
+            inline_layout.span_shifts = shifts;
+            inline_layout.span_layers = layers;
+            let (bounds, lines) = super::boxes::span_layer_bounds(&inline_layout);
+            inline_layout.span_layers.bounds = bounds;
+            inline_layout.span_layers.lines = lines;
         }
 
         // Store sizes and positions of inline boxes
