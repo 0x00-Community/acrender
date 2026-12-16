@@ -2535,7 +2535,7 @@ mod tests {
                     if root.is_offset_parent(node.is_static_position()) {
                         Some(root)
                     } else {
-                        root.offset_parent_above(node.is_static_position())
+                        root.offset_parent_above(node.is_static_position(), node.effective_zoom())
                     }
                 }
                 _ => node.offset_parent(),

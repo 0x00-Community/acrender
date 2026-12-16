@@ -2932,26 +2932,69 @@ impl BaseDocument {
     /// acrender: `node`'s offsetLeft / offsetTop unrounded, as Chrome keeps them until it rounds
     /// them: its border box's place in the document less its offset parent's padding edge, with
     /// no scroll offset between them (`offset_top_left` adds the rounded layout's places, which
-    /// lose the fraction Chrome snaps offsetWidth / offsetHeight with)
+    /// lose the fraction Chrome snaps offsetWidth / offsetHeight with). An out-of-flow box whose
+    /// offset parent is not on its way up (an element at another zoom between it and its
+    /// containing block) is placed as Blink's `AdjustedPositionRelativeTo` places it: where it is
+    /// in its containing block, less the offset parent's border
     fn offset_place(&self, node: &Node) -> crate::util::Point<f32> {
         let parent = node
             .offset_parent()
             .filter(|parent| !parent.is_static_body());
         let (mut place, _) = self.physical_unrounded_geometry(node.id);
+        let mut reached = false;
         let mut current = node.offset_chain_parent();
         while let Some(block) = current.and_then(|id| self.nodes.get(id)) {
             let scroll = block.scroll_offset();
             place.x += scroll.x as f32;
             place.y += scroll.y as f32;
             if parent.is_some_and(|parent| parent.id == block.id) {
+                reached = true;
                 break;
             }
             current = block.offset_chain_parent();
+        }
+        if let Some(parent) = parent
+            && !reached
+            && node.oof_containing_block.get().is_some()
+        {
+            return self.out_of_flow_offset_place(node, parent);
         }
         if let Some(parent) = parent {
             let (left, top) = self.offset_origin(parent);
             place.x -= left as f32;
             place.y -= top as f32;
+        }
+        place
+    }
+
+    /// acrender: an out-of-flow `node`'s place in its containing block (in the page where that is
+    /// the viewport or the root, a fixed box without the viewport's scroll) less the border of
+    /// `parent`, its offset parent off the way up
+    fn out_of_flow_offset_place(&self, node: &Node, parent: &Node) -> crate::util::Point<f32> {
+        let (at, _) = self.physical_unrounded_geometry(node.id);
+        let cancel = crate::layout::paint_tree::fixed_scroll_cancel(&self.nodes, node.id);
+        let mut place = crate::util::Point {
+            x: at.x - cancel.x,
+            y: at.y - cancel.y,
+        };
+        if let Some(block) = node.containing_block().and_then(|id| self.nodes.get(id))
+            && block.is_element()
+            && block
+                .containing_block()
+                .is_some_and(|above| self.nodes[above].is_element())
+        {
+            let (origin, _) = self.physical_unrounded_geometry(block.id);
+            let scroll = block.scroll_offset();
+            place.x -= origin.x - scroll.x as f32;
+            place.y -= origin.y - scroll.y as f32;
+        }
+        // acrender: Blink takes no border off `body` nor off an inline, which has no box of its own
+        if !parent.data.is_element_with_tag_name(&local_name!("body"))
+            && !parent.is_non_atomic_inline()
+        {
+            let (_, layout) = self.physical_unrounded_geometry(parent.id);
+            place.x -= layout.border.left;
+            place.y -= layout.border.top;
         }
         place
     }

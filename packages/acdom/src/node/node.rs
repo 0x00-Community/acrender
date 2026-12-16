@@ -1646,8 +1646,17 @@ impl Node {
 
     /// The nearest layout ancestor that [is an offset parent](Self::is_offset_parent), as in
     /// CSSOM View's `offsetParent`.
+    ///
+    /// acrender: as Blink's `LayoutObject::OffsetParent`, a box whose effective zoom differs from
+    /// this element's is one (WebKit's extension: Chrome 159 stops at a plain `div` around a
+    /// `zoom: 2` box)
     pub fn offset_parent(&self) -> Option<&Node> {
-        self.offset_parent_above(self.is_static_position())
+        self.offset_parent_above(self.is_static_position(), self.effective_zoom())
+    }
+
+    /// acrender: the zoom this element's lengths are multiplied by, its own and its ancestors'
+    pub(crate) fn effective_zoom(&self) -> f32 {
+        self.style().map_or(1.0, |styles| styles.effective_zoom())
     }
 
     /// acrender: the box above this one on the way to its offset parent: its containing block,
@@ -1689,15 +1698,73 @@ impl Node {
     }
 
     /// acrender: the nearest layout ancestor that is an offset parent of an element that is
-    /// positioned or not (`element_is_static`): of an inline element, above its inline root
-    pub(crate) fn offset_parent_above(&self, element_is_static: bool) -> Option<&Node> {
+    /// positioned or not (`element_is_static`) at `element_zoom`: of an inline element, above its
+    /// inline root. A box at another zoom is one, as in Blink
+    pub(crate) fn offset_parent_above(
+        &self,
+        element_is_static: bool,
+        element_zoom: f32,
+    ) -> Option<&Node> {
         let mut node = self;
         loop {
-            node = self.with(node.offset_chain_parent()?);
-            if node.is_offset_parent(element_is_static) {
+            let above = node.offset_chain_parent();
+            if node.oof_containing_block.get().is_some() {
+                let fixed = node
+                    .style()
+                    .is_some_and(|styles| *styles.groups.position() == Position::Fixed);
+                if let Some(stop) = node.offset_parent_before(above, element_zoom, fixed) {
+                    return Some(stop);
+                }
+                // acrender: a fixed box placed against the viewport has none, as in Chrome
+                if fixed && above.is_none_or(|block| self.with(block).is_page_box()) {
+                    return None;
+                }
+            }
+            node = self.with(above?);
+            if node.is_offset_parent(element_is_static)
+                || (node.is_element() && node.effective_zoom() != element_zoom)
+            {
                 return Some(node);
             }
         }
+    }
+
+    /// acrender: an out-of-flow box goes up to `above`, its containing block, past the elements
+    /// between, which Blink's walk up the layout tree visits: an element at another zoom than
+    /// `element_zoom` among them is the offset parent, and so is `body` unless the box is `fixed`
+    /// (Chrome 159 gives a fixed box inside a positioned `div` none). None of them contains the box,
+    /// or it would be the containing block, and `table` and cells stop only static elements. Where
+    /// the containing block is the page, the walk goes on to `body`
+    fn offset_parent_before(
+        &self,
+        above: Option<NodeId>,
+        element_zoom: f32,
+        fixed: bool,
+    ) -> Option<&Node> {
+        let mut current = self.parent;
+        while let Some(id) = current.filter(|&id| Some(id) != above) {
+            let ancestor = self.with(id);
+            if ancestor.is_element()
+                && ancestor
+                    .display_style()
+                    .is_some_and(|display| !display.is_contents())
+                && ((!fixed && ancestor.data.is_element_with_tag_name(&local_name!("body")))
+                    || ancestor.effective_zoom() != element_zoom)
+            {
+                return Some(ancestor);
+            }
+            current = ancestor.parent;
+        }
+        None
+    }
+
+    /// acrender: whether this is the box of the page: the root element, whose containing block is
+    /// the document, or the document
+    fn is_page_box(&self) -> bool {
+        !self.is_element()
+            || self
+                .containing_block()
+                .is_none_or(|block| !self.with(block).is_element())
     }
 
     /// The per-line-box fragment boxes of a non-atomic inline element, in CSS pixels relative
@@ -2512,5 +2579,66 @@ mod test {
         }
         let text = doc.offset_rect(by_id(&doc, "sxk")).unwrap();
         assert_eq!(text.y, 0.0, "text in the inline's line box is at its top");
+    }
+
+    /// acrender: an element at another zoom is the `offsetParent` of the boxes below it, even past
+    /// a positioned box's containing block, and offsets are divided by the element's zoom, as Chrome
+    /// 159 gives them on the same pages headless. A fixed box gets none unless such an element or a
+    /// box that contains it is above it; an out-of-flow box whose offset parent is off its way up
+    /// is placed in its containing block. The tops that follow the fonts are not compared
+    #[test]
+    fn elements_at_another_zoom_are_offset_parents_as_in_chrome() {
+        let offsets = |doc: &crate::BaseDocument, id: &str| {
+            let node = &doc.nodes[by_id(doc, id)];
+            let parent = node.offset_parent().map(|parent| {
+                parent
+                    .attr(markup5ever::local_name!("id"))
+                    .unwrap_or("BODY")
+                    .to_owned()
+            });
+            let rect = doc.offset_rect(node.id).unwrap();
+            let zoom = f64::from(node.style().map_or(1.0, |styles| styles.effective_zoom()));
+            (parent, (rect.x / zoom).round(), (rect.y / zoom).round())
+        };
+        let doc = laid_out(
+            "<style>body { margin: 0; font: 10px sans-serif } div { padding-left: 3px }</style><div id=a1><div id=a2 style=\"zoom: 2\"><div id=a3><div id=k1 style=\"width: 5px; height: 5px\"></div></div></div></div><div id=b1 style=\"zoom: 2\"><div id=b2><div id=k2 style=\"zoom: 0.5; width: 5px; height: 5px\"></div></div></div><div id=c1 style=\"zoom: 2\"><div id=k3 style=\"position: absolute; zoom: 0.5; width: 5px; height: 5px\"></div></div><div id=d1 style=\"zoom: 2\"><span id=k4 style=\"zoom: 0.5\">x</span></div><div id=e1><div id=e2 style=\"zoom: 1\"><div id=k5 style=\"width: 5px; height: 5px\"></div></div></div><div id=f1 style=\"zoom: 2\"><div id=k6 style=\"position: fixed; zoom: 0.5; left: 4px; top: 5px; width: 5px; height: 5px\"></div></div><div id=g1 style=\"padding-left: 4px\"><div id=k7 style=\"position: absolute; left: 9px; top: 300px; width: 5px; height: 5px\"></div></div><div id=h1 style=\"padding-left: 7px\"><div id=z4 style=\"zoom: 2; margin-left: 3px; width: 11px; height: 5px\"></div></div>",
+        );
+        for (id, parent, left, top) in [
+            ("k1", "a1", 8.0, Some(0.0)),
+            ("k2", "b2", 6.0, Some(0.0)),
+            ("k3", "c1", 6.0, Some(15.0)),
+            ("k4", "d1", 6.0, None),
+            ("k5", "BODY", 6.0, None),
+            ("k6", "f1", 4.0, Some(5.0)),
+            ("k7", "BODY", 9.0, Some(300.0)),
+            ("z4", "h1", 7.0, Some(0.0)),
+        ] {
+            let (got_parent, got_left, got_top) = offsets(&doc, id);
+            assert_eq!(got_parent.as_deref(), Some(parent), "{id}: offsetParent");
+            assert_eq!(got_left, left, "{id}: offsetLeft");
+            if let Some(top) = top {
+                assert_eq!(got_top, top, "{id}: offsetTop");
+            }
+        }
+        let doc = laid_out(
+            "<style>body { margin: 0 } .f { position: fixed; left: 4px; top: 5px; width: 5px; height: 5px }</style><div id=r1 style=\"position: relative; padding: 3px\"><div id=q1 class=f></div></div><div id=r2 style=\"position: absolute; padding: 3px\"><div id=q2 class=f></div></div><div id=r3 style=\"filter: blur(0); padding: 3px\"><div id=q3 class=f></div></div><div id=r4 style=\"contain: paint; padding: 3px\"><div id=q4 class=f></div></div><table id=r5><tr><td id=r5c><div id=q5 class=f></div></td></tr></table><div id=q6 class=f></div><div id=r7 style=\"zoom: 2\"><div id=r7b style=\"position: relative\"><div id=q7 class=f style=\"zoom: 0.5\"></div></div></div>",
+        );
+        for (id, parent) in [
+            ("q1", None),
+            ("q2", None),
+            ("q3", Some("r3")),
+            ("q4", Some("r4")),
+            ("q5", None),
+            ("q6", None),
+            ("q7", Some("r7b")),
+        ] {
+            let (got_parent, left, top) = offsets(&doc, id);
+            assert_eq!(
+                got_parent.as_deref(),
+                parent,
+                "{id}: offsetParent of a fixed box"
+            );
+            assert_eq!((left, top), (4.0, 5.0), "{id}: offsetLeft and offsetTop");
+        }
     }
 }
