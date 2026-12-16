@@ -2628,10 +2628,22 @@ mod test {
     /// acrender: a positioned or filtered non-atomic inline is the `offsetParent` of what is
     /// inside it, and offsets are measured from the top left of its first fragment, as Chrome 159
     /// gives them (the same page headless). A transform does not apply to such an inline, so it
-    /// is not one. The tops follow the test fonts, so only the left offsets are compared, and the
-    /// top of a box sharing the inline's line box
+    /// is not one. The page is set in Go Mono, the test font, so that the lefts after its text are
+    /// alike on every machine (Chrome 159 gives them with Go Mono as a web font); its tops follow
+    /// the font's metrics, so only the left offsets are compared, and the top of a box sharing the
+    /// inline's line box
     #[test]
     fn positioned_and_filtered_inlines_are_offset_parents_as_in_chrome() {
+        let laid_out = |html: &str| {
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+                ..DocumentConfig::default()
+            };
+            let mut doc: BaseDocument = crate::test_html::load(html, config);
+            doc.resolve(0.0);
+            doc
+        };
         let doc = laid_out(
             "<style>body { margin: 0; font: 10px sans-serif } .c { margin: 6px 10px; padding: 5px; border: 3px solid #888 } .s { border-left: 2px solid; padding-left: 3px } .ib { display: inline-block; width: 10px; height: 6px; background: #48c }</style><div class=c>x <span class=s id=is style=\"filter: blur(0)\"><span class=ib id=isk></span></span></div><div class=c>x <span class=s id=it style=\"transform: scale(1)\"><span class=ib id=itk></span></span></div><div class=c>x <span class=s id=sr style=\"position: relative\"><span class=ib id=srk></span></span></div><div class=c>x <span class=s id=so style=\"position: relative\"><span class=s id=sp><span class=ib id=sok></span></span></span></div><div class=c>x <span class=s id=wf style=\"will-change: filter\"><span class=ib id=wfk></span></span></div><div class=c>x <span class=s id=sx style=\"position: relative\"><b id=sxk>t</b></span></div>",
         );
@@ -2647,13 +2659,13 @@ mod test {
         };
         for (id, parent, left) in [
             ("isk", "is", 5.0),
-            ("itk", "BODY", 31.0),
+            ("itk", "BODY", 35.0),
             ("srk", "sr", 5.0),
             ("sok", "so", 10.0),
             ("wfk", "wf", 5.0),
             ("sxk", "sx", 5.0),
-            ("is", "BODY", 26.0),
-            ("sr", "BODY", 26.0),
+            ("is", "BODY", 30.0),
+            ("sr", "BODY", 30.0),
         ] {
             assert_eq!(
                 parent_and_left(id),
