@@ -2345,6 +2345,21 @@ mod test {
         }
 
         #[test]
+        fn a_deep_detached_subtree_is_cloned() {
+            let mut document = BaseDocument::new(DocumentConfig::default());
+            let (top, _) = detached(&mut document);
+            let copy = document.mutate().deep_clone_node(top);
+            assert_eq!(height(&document, copy), DEPTH);
+            let mut at = copy;
+            while let Some(&child) = document.get_node(at).unwrap().children.first() {
+                assert_eq!(document.get_node(child).unwrap().parent, Some(at));
+                at = child;
+            }
+            assert_eq!(document.get_node(copy).unwrap().text_content(), "x");
+            assert_ne!(at, top);
+        }
+
+        #[test]
         fn a_deep_detached_subtree_is_dropped() {
             let mut document = BaseDocument::new(DocumentConfig::default());
             let (top, below) = detached(&mut document);

@@ -1114,29 +1114,48 @@ impl BaseDocument {
     }
 
     pub fn deep_clone_node(&mut self, node_id: NodeId) -> NodeId {
-        // Load existing node
+        // acrender: an explicit stack rather than a call per level, so a subtree tens of thousands
+        // deep is cloned without running the thread out of stack. As before, nodes are made in
+        // preorder, and a copy's children are attached (and given to acss last first) once their
+        // own subtrees are complete.
+        let mut open = vec![self.clone_one(node_id)];
+        loop {
+            let top = open.last_mut().unwrap();
+            if let Some(&child_id) = top.from.get(top.next) {
+                top.next += 1;
+                let child = self.clone_one(child_id);
+                open.push(child);
+                continue;
+            }
+            let done = open.pop().unwrap();
+            for &child_id in &done.copies {
+                self.nodes[child_id].parent = Some(done.copy);
+            }
+            let count = done.copies.len();
+            self.nodes[done.copy].children = done.copies;
+            for at in (0..count).rev() {
+                let child_id = self.nodes[done.copy].children[at];
+                self.acss_attached(child_id);
+            }
+            match open.last_mut() {
+                Some(parent) => parent.copies.push(done.copy),
+                None => return done.copy,
+            }
+        }
+    }
+
+    /// acrender: a copy of a node without its children, for `deep_clone_node`.
+    fn clone_one(&mut self, node_id: NodeId) -> CloneStep {
         let node = &self.nodes[node_id];
         let data = node.data.clone();
-        let children = node.children.clone();
-
-        // Create new node
-        let new_node_id = self.create_node(data);
-
-        // Recursively clone children
-        let new_children: ThinVec<NodeId> = children
-            .into_iter()
-            .map(|child_id| self.deep_clone_node(child_id))
-            .collect();
-        for &child_id in &new_children {
-            self.nodes[child_id].parent = Some(new_node_id);
+        let from = node.children.clone();
+        let copy = self.create_node(data);
+        CloneStep {
+            copies: ThinVec::with_capacity(from.len()),
+            from,
+            next: 0,
+            copy,
         }
-        self.nodes[new_node_id].children = new_children.clone();
-        // acrender: last first, so each child's next element sibling is already in acss's table
-        for &child_id in new_children.iter().rev() {
-            self.acss_attached(child_id);
-        }
-
-        new_node_id
     }
 
     pub(crate) fn remove_and_drop_pe(&mut self, node_id: NodeId) -> Option<Node> {
@@ -4290,6 +4309,15 @@ mod geometry_tests {
         assert!(lines.len() > 1, "{lines:?}");
         assert!(lines.iter().all(|l| l.height == alone), "{lines:?}");
     }
+}
+
+/// acrender: a node being copied by `deep_clone_node`: the children of the original, how many of
+/// them are copied, and their copies.
+struct CloneStep {
+    from: ThinVec<NodeId>,
+    next: usize,
+    copy: NodeId,
+    copies: ThinVec<NodeId>,
 }
 
 /// acrender: a step of dropping a subtree without a call per level.
