@@ -261,21 +261,47 @@ mod tests {
         Some(file_of(&family.fonts()[index]))
     }
 
+    /// The file of the first member Core Text lists of `family` that has a face of its regular
+    /// attributes, as the fonts are installed (`fresh`: before any is filed again)
+    fn first_regular_member(fresh: &mut Collection, family: &str) -> Option<String> {
+        let regular: Vec<Arc<Path>> = fresh
+            .family_by_name(family)?
+            .fonts()
+            .iter()
+            .filter(|font| {
+                (font.width(), font.style(), font.weight())
+                    == (FontWidth::NORMAL, FontStyle::Normal, FontWeight::NORMAL)
+            })
+            .filter_map(|font| match font.source().kind() {
+                SourceKind::Path(path) => Some(path.clone()),
+                SourceKind::Memory(_) => None,
+            })
+            .collect();
+        let first = member_files(family)
+            .into_iter()
+            .find(|member| regular.iter().any(|file| **file == **member))?;
+        Some(first.file_name()?.to_string_lossy().into_owned())
+    }
+
+    /// The order Core Text lists a family's members in differs between Macs (on one, Apple Braille
+    /// lists its Outline 6 Dot file first; on the CI's, `Apple Braille.ttf`), so the face drawn
+    /// is compared with the member listed first on the Mac the test runs on
     #[test]
     fn a_tie_between_files_draws_the_member_core_text_lists_first() {
+        let mut fresh = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: true,
+        });
         let mut ctx = system_font_ctx();
         let collection = &mut ctx.collection;
-        for (family, file) in [
-            ("Hoefler Text", "Hoefler Text.ttc"),
-            ("Apple Braille", "Apple Braille Outline 6 Dot.ttf"),
-            ("Osaka", "Osaka.ttf"),
-        ] {
+        for family in ["Hoefler Text", "Apple Braille", "Osaka"] {
             if collection.family_id(family).is_some() {
-                assert_eq!(
-                    regular_face(collection, family).as_deref(),
-                    Some(file),
-                    "{family}"
+                let first = first_regular_member(&mut fresh, family);
+                assert!(
+                    first.is_some(),
+                    "Core Text lists a regular face of {family}"
                 );
+                assert_eq!(regular_face(collection, family), first, "{family}");
             }
         }
     }
