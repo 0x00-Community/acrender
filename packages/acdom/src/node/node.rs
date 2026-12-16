@@ -1881,23 +1881,10 @@ impl Node {
 
         let scale = layout.scale();
 
-        // Walk up the DOM parent chain from `id` to check whether it is (or is
-        // inside) the target node, stopping at the inline root.
-        let inline_root_id = inline_root.id;
-        let is_in_target = move |mut id: NodeId| -> bool {
-            loop {
-                if id == self.id {
-                    return true;
-                }
-                if id == inline_root_id {
-                    return false;
-                }
-                match self.with(id).parent {
-                    Some(parent) => id = parent,
-                    None => return false,
-                }
-            }
-        };
+        // acrender: what is in this element (and the element), each with whether it sits on the
+        // element's baseline, found once rather than by a walk up from each item of the lines,
+        // which went quadratic in the depth of nested spans
+        let inside = self.inline_content_on_baseline();
 
         let (origin_x, origin_y) = (origin.x, origin.y);
 
@@ -1926,14 +1913,14 @@ impl Node {
                 match item {
                     PositionedLayoutItem::GlyphRun(glyph_run) => {
                         let id = glyph_run.style().brush.id;
-                        if !is_in_target(id) {
+                        if !inside.contains_key(&id) {
                             continue;
                         }
                         let x0 = glyph_run.offset();
                         widen(x0, x0 + glyph_run.advance());
                         if id == self.id {
                             witness(0, glyph_run.baseline());
-                        } else if self.on_its_baseline(id) {
+                        } else if inside.get(&id) == Some(&true) {
                             witness(2, glyph_run.baseline());
                         }
                     }
@@ -1941,7 +1928,7 @@ impl Node {
                         // acrender: a span's edges count for the span (its padding / border)
                         let edge = crate::node::InlineEdge::of(inline_box.id);
                         let id = edge.map_or(NodeId::from_u64(inline_box.id), |e| e.node);
-                        if !is_in_target(id) {
+                        if !inside.contains_key(&id) {
                             continue;
                         }
                         widen(inline_box.x, inline_box.x + inline_box.width);
@@ -1951,7 +1938,7 @@ impl Node {
                             witness(1, inline_box.y);
                         } else if edge.is_none()
                             && self.with(id).parent == Some(self.id)
-                            && self.on_its_baseline(id)
+                            && inside.get(&id) == Some(&true)
                         {
                             let rise = inline_box.baseline.unwrap_or(inline_box.height);
                             witness(3, inline_box.y + rise);
@@ -2055,22 +2042,36 @@ impl Node {
         false
     }
 
-    /// acrender: whether `id`, inside this element, has this element's baseline: neither it nor an
-    /// element between them is aligned otherwise
-    fn on_its_baseline(&self, mut id: NodeId) -> bool {
-        while id != self.id {
+    /// acrender: this inline element and the nodes in its part of its inline root's lines (through
+    /// inline elements and `display: contents`, not into atomic boxes, whose content has lines of
+    /// its own), each with whether it and the elements between it and this one sit on the
+    /// baseline (`vertical-align: baseline`). One walk down, with a stack of its own
+    fn inline_content_on_baseline(&self) -> std::collections::HashMap<NodeId, bool> {
+        let mut found = std::collections::HashMap::from([(self.id, true)]);
+        let mut pending = vec![(self.id, true)];
+        while let Some((id, on_baseline)) = pending.pop() {
             let node = self.with(id);
-            if node.style().is_some_and(|s| {
-                crate::acss_to_parley::vertical_align(s) != parley::VerticalAlign::BASELINE
-            }) {
-                return false;
+            let contents = node
+                .display_style()
+                .is_some_and(|display| display.inside() == DisplayInside::Contents);
+            if id != self.id && !contents && !node.is_non_atomic_inline() {
+                continue;
             }
-            match node.parent {
-                Some(parent) => id = parent,
-                None => return false,
+            let pseudo = |id: Option<NodeId>| id.into_iter();
+            let children = node.children.iter().copied();
+            for child in pseudo(node.before())
+                .chain(children)
+                .chain(pseudo(node.after()))
+            {
+                let baseline = on_baseline
+                    && self.with(child).style().is_none_or(|s| {
+                        crate::acss_to_parley::vertical_align(s) == parley::VerticalAlign::BASELINE
+                    });
+                found.insert(child, baseline);
+                pending.push((child, baseline));
             }
         }
-        true
+        found
     }
 
     /// CSSOM View's `offsetLeft`/`offsetTop`: the offset of this node's border box from the
