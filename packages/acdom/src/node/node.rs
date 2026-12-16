@@ -1554,7 +1554,18 @@ impl Node {
         let scale = text.layout.scale();
         let (cluster, _) = Cluster::from_point_exact(&text.layout, x * scale, y * scale)?;
         let unmoved = text.shift_of(cluster.style().brush.id) == taffy::Point::ZERO;
-        unmoved.then_some(cluster)
+        // acrender: collapsible white space a line ends with is out of the line (Chrome): no text
+        // is hit over it
+        let taken_out = self.is_taken_out(text, &cluster);
+        (unmoved && !taken_out).then_some(cluster)
+    }
+
+    /// acrender: whether `cluster` of `text` is collapsible white space its line ends with, which
+    /// Chrome takes out of the line (see [`is_taken_out`](crate::node::is_taken_out))
+    fn is_taken_out(&self, text: &TextLayout, cluster: &Cluster<'_, TextBrush>) -> bool {
+        crate::node::is_taken_out(cluster, text.layout.is_rtl(), |brush| {
+            self.with(brush.id).preserves_white_space()
+        })
     }
 
     /// acrender: the cluster at `(x, y)` that a relatively positioned span moves there, with the
@@ -1571,9 +1582,12 @@ impl Node {
             return None;
         }
         let scale = text.layout.scale();
+        let rtl = text.layout.is_rtl();
         let mut found = None;
         for line in text.layout.lines() {
             let metrics = line.metrics();
+            // acrender: collapsible white space the line ends with is out of the line (Chrome)
+            let strip = crate::node::hanging_white_space(&line, rtl);
             let mut edge = metrics.offset + metrics.inline_min_coord;
             for run in line.runs() {
                 for cluster in run.visual_clusters() {
@@ -1584,6 +1598,11 @@ impl Node {
                     edge += advance;
                     let shift = text.shift_of(cluster.style().brush.id);
                     if shift == taffy::Point::ZERO {
+                        continue;
+                    }
+                    if crate::node::outside_hanging(start, edge, strip).is_none()
+                        && !self.with(cluster.style().brush.id).preserves_white_space()
+                    {
                         continue;
                     }
                     let (x, y) = ((x - shift.x) * scale, (y - shift.y) * scale);
@@ -1628,7 +1647,11 @@ impl Node {
         // For RTL text: left side = end of cluster, right side = start of cluster
         // Also, explicit line breaks should always use start to avoid cursor appearing on next line
         let is_leading = side == ClusterSide::Left;
-        let offset = if cluster.is_rtl() {
+        // acrender: collapsible white space a line ends with is out of the line (Chrome): a caret
+        // over it, or past the line's end, goes before it
+        let offset = if self.is_taken_out(inline_layout, &cluster) {
+            cluster.text_range().start
+        } else if cluster.is_rtl() {
             if is_leading {
                 cluster.text_range().end
             } else {

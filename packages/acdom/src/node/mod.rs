@@ -25,7 +25,7 @@ pub use element::{
     Status,
 };
 pub use gauge::{Gauge, GaugeRegion}; // acrender
-pub use hanging::{hanging_white_space, outside_hanging}; // acrender
+pub use hanging::{hanging_white_space, is_taken_out, outside_hanging}; // acrender
 pub use inline_edge::InlineEdge;
 pub use node::*;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};

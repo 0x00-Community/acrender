@@ -426,6 +426,60 @@ mod tests {
         );
     }
 
+    /// Chrome 159 hits no text over the collapsible white space a line ends with, as it takes it
+    /// out of the line (also in an RTL block, where Parley hangs it on the left, and in a
+    /// relatively positioned span), and a caret put over it or past the line's end goes before
+    /// it; preserved white space hanging there (pre-wrap) is hit. Chrome's answers for the same
+    /// points in the same font (Go Mono); acdom hit the span there, and put the caret after the
+    /// space (at the start of the next line) on its right half
+    #[test]
+    fn a_point_over_white_space_a_line_ends_with_hits_no_text() {
+        let html = "<style>body { margin: 0; font: 16px/20px sans-serif } \
+             div { padding: 10px 12px; margin-bottom: 6px; width: 150px }</style>\
+             <div id=da>lead text <span id=a>rocks on the six lines</span> tail</div>\
+             <div id=db dir=rtl>lead text <span id=b>rocks on the six lines</span> tail</div>\
+             <div id=dc style='white-space: pre-wrap'>lead text <span id=c>rocks on the six lines</span> tail</div>\
+             <div id=dm>lead text <span id=m style='position: relative; left: 1px'>rocks on the six lines</span> tail</div>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let id = |name: &str| -> NodeId {
+            doc.nodes
+                .iter()
+                .find(|(_, n)| n.attr(markup5ever::local_name!("id")) == Some(name))
+                .map(|(k, _)| k)
+                .unwrap()
+        };
+        // (block, x, what is hit, where the caret goes in the span's text) on the first line;
+        // "rocks" starts 10 bytes into the block's text
+        for (block, x, hit, caret) in [
+            ("da", 150.0, "a", 4),
+            ("da", 160.0, "da", 5),
+            ("da", 166.0, "da", 5),
+            ("db", 10.0, "db", 5),
+            ("db", 16.0, "db", 5),
+            ("dc", 160.0, "c", 5),
+            ("dc", 165.0, "c", 6),
+            ("dm", 151.0, "m", 4),
+            ("dm", 158.0, "dm", 5),
+            ("dm", 161.0, "dm", 5),
+            ("dm", 167.0, "dm", 5),
+        ] {
+            let y = doc.get_client_bounding_rect(id(block)).unwrap().y as f32 + 20.0;
+            let what = format!("{block} at {x}");
+            assert_eq!(doc.element_from_point(x, y), Some(id(hit)), "{what}: hit");
+            assert_eq!(
+                doc.find_text_position(x, y),
+                Some((id(block), 10 + caret)),
+                "{what}: caret"
+            );
+        }
+    }
+
     /// acrender: the work that moving the text of relatively positioned spans nested `n` deep takes
     /// (laying them out, then client rects of and a hit test on the innermost span, each span moved
     /// by an offset of its own, so `n` different shifts) grows linearly with `n`: counted, not timed,
