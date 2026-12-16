@@ -121,6 +121,35 @@ impl<'a, 'd> TreeSink for Sink<'a, 'd> {
     }
 }
 
+/// A font context with no system fonts, only Go Mono (`assets/test-fonts`) as `sans-serif`,
+/// `system-ui` and `monospace`, so that a test's lines break and measure alike on every machine.
+/// The font is a subset: the test's text has to keep to its characters, ` ,.T` and
+/// `abcdeghiklnorstux`
+pub(crate) fn go_mono_font_ctx() -> parley::FontContext {
+    use parley::fontique::{Blob, Collection, CollectionOptions, GenericFamily, SourceCache};
+    let mut font_ctx = parley::FontContext {
+        source_cache: SourceCache::new_shared(),
+        collection: Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        }),
+    };
+    let mono: &'static [u8] = include_bytes!("../assets/test-fonts/go-mono.ttf");
+    let registered = font_ctx
+        .collection
+        .register_fonts(Blob::new(std::sync::Arc::new(mono) as _), None);
+    for generic in [
+        GenericFamily::SansSerif,
+        GenericFamily::SystemUi,
+        GenericFamily::Monospace,
+    ] {
+        font_ctx
+            .collection
+            .set_generic_families(generic, registered.iter().map(|(id, _)| *id));
+    }
+    font_ctx
+}
+
 /// Parse `text` as an HTML document
 pub(crate) fn load(text: &str, config: DocumentConfig) -> BaseDocument {
     let mut doc = BaseDocument::new(config);

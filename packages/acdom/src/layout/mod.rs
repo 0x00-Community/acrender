@@ -1293,10 +1293,7 @@ fn centred_baseline(
 
 #[cfg(test)]
 mod form_control_tests {
-    use std::sync::Arc;
-
     use markup5ever::local_name;
-    use parley::fontique::{Blob, Collection, CollectionOptions, GenericFamily, SourceCache};
 
     use crate::traits::shell::{ColorScheme, Viewport};
     use crate::{BaseDocument, DocumentConfig, NodeId, test_html};
@@ -1306,29 +1303,9 @@ mod form_control_tests {
     }
 
     fn load_at(html: &str, scale: f32) -> BaseDocument {
-        let mut font_ctx = parley::FontContext {
-            source_cache: SourceCache::new_shared(),
-            collection: Collection::new(CollectionOptions {
-                shared: false,
-                system_fonts: false,
-            }),
-        };
-        let mono: &'static [u8] = include_bytes!("../../assets/test-fonts/go-mono.ttf");
-        let registered = font_ctx
-            .collection
-            .register_fonts(Blob::new(Arc::new(mono) as _), None);
-        for generic in [
-            GenericFamily::SansSerif,
-            GenericFamily::SystemUi,
-            GenericFamily::Monospace,
-        ] {
-            font_ctx
-                .collection
-                .set_generic_families(generic, registered.iter().map(|(id, _)| *id));
-        }
         let config = DocumentConfig {
             viewport: Some(Viewport::new(800, 600, scale, ColorScheme::Light)),
-            font_ctx: Some(font_ctx),
+            font_ctx: Some(test_html::go_mono_font_ctx()),
             ..DocumentConfig::default()
         };
         let mut doc = test_html::load(html, config);

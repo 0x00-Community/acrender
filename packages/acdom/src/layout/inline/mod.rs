@@ -98,9 +98,10 @@ mod tests {
     /// the padding box of the span's first fragment to that of its last (the end no earlier than
     /// the start, the sides as the span's `direction` has them), moved by the span's relative
     /// offsets; the span is its offset parent, its offsets from the span's first fragment, and the
-    /// box reaches into its scroll container's overflow. The sides follow the fonts, so they are
-    /// taken from the span's fragments; the cell's label starts at its content edge, 19px in
-    /// (acdom put its box at the cell's padding edge, 5px in, before)
+    /// box reaches into its scroll container's overflow. The page is set in the test font, Go
+    /// Mono, so that its lines break alike on every machine (Chrome 159 breaks them alike with Go
+    /// Mono as a web font); the sides are taken from the span's fragments. The cell's label starts
+    /// at its content edge, 19px in (acdom put its box at the cell's padding edge, 5px in, before)
     #[test]
     fn a_positioned_span_is_the_containing_block_of_the_boxes_in_it() {
         let html = "<style>body { margin: 0; font: 16px/20px sans-serif } \
@@ -109,9 +110,9 @@ mod tests {
                     .all { position: absolute; left: 0; right: 0; top: 0; bottom: 0 } \
                     .sq { position: absolute; width: 8px; height: 8px } \
                     td { padding: 9px 14px; border: 3px solid }</style>\
-                    <div class=box>lead text <span class=rel id=wrap>over two lines<i class=all id=a1></i></span> tail</div>\
-                    <div class=box>lead <span class=rel id=back>one two three four<i class=all id=a2></i></span></div>\
-                    <div class=box dir=rtl>lead text <span class=rel id=rtl>over two lines<i class=all id=a3></i></span> tail</div>\
+                    <div class=box>lead text <span class=rel id=wrap>is on these lines<i class=all id=a1></i></span> tail</div>\
+                    <div class=box>lead <span class=rel id=back>the rocks ox<i class=all id=a2></i></span></div>\
+                    <div class=box dir=rtl>lead text <span class=rel id=rtl>is on these lines<i class=all id=a3></i></span> tail</div>\
                     <div class=box>xx <span class=rel id=out>out <span class=rel id=in>in<i class=all id=a4></i></span><i class=sq id=q4 style='right: 0; bottom: 0'></i></span></div>\
                     <div class=box>xx <span class=rel id=ib><b style='display: inline-block; width: 30px; height: 30px'><i class=all id=a5></i></b></span></div>\
                     <div class=box>aa <span class=rel id=moved style='left: 7px; top: 5px'>bb<i class=sq id=q6 style='left: 0; top: 0'></i></span></div>\
@@ -119,6 +120,7 @@ mod tests {
                     <table><tr><td><span class=rel id=label style='border: 0; padding: 0 0 0 22px'><i class=sq id=q8 style='left: 0; top: 0'></i>label</span></td></tr></table>";
         let config = DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
             ..DocumentConfig::default()
         };
         let mut doc: BaseDocument = crate::test_html::load(html, config);
