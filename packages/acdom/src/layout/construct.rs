@@ -17,7 +17,7 @@ use crate::{
     },
     node::{NodeFlags, NodeKind, SpecialElementData, TextBrush, TextInputData, TextLayout},
     qual_name,
-    traversal::{iter_children, iter_children_and_pseudos},
+    traversal::iter_children_and_pseudos,
 };
 
 use super::{
@@ -1166,98 +1166,124 @@ pub(crate) fn find_inline_layout_embedded_boxes(
         );
     });
 
+    /// acrender: the inline content is gone through with a stack of its own rather than
+    /// recursively, as it can nest deeper than a thread's stack holds frames
     fn flush_inline_pseudos_recursive(doc: &mut BaseDocument, node_id: NodeId) {
-        doc.iter_children_mut(node_id, |child_id, doc| {
-            flush_pseudo_elements(doc, child_id);
-            // acrender: recurse on the child's display, not the parent's
-            // (upstream read `node_id`, so nested inline elements' pseudos
-            // were never built)
-            let display = doc.nodes[child_id]
-                .display_style()
-                .unwrap_or(Display::inline());
-            let do_recurse = match (display.outside(), display.inside()) {
-                (DisplayOutside::None, DisplayInside::Contents) => true,
-                (DisplayOutside::Inline, DisplayInside::Flow) => true,
-                (_, _) => false,
-            };
-            if do_recurse {
-                flush_inline_pseudos_recursive(doc, child_id);
+        let mut pending = vec![node_id];
+        while let Some(node_id) = pending.pop() {
+            let children = doc.nodes[node_id].children.clone();
+            for child_id in children {
+                flush_pseudo_elements(doc, child_id);
+                // acrender: recurse on the child's display, not the parent's
+                // (upstream read `node_id`, so nested inline elements' pseudos
+                // were never built)
+                let display = doc.nodes[child_id]
+                    .display_style()
+                    .unwrap_or(Display::inline());
+                let do_recurse = match (display.outside(), display.inside()) {
+                    (DisplayOutside::None, DisplayInside::Contents) => true,
+                    (DisplayOutside::Inline, DisplayInside::Flow) => true,
+                    (_, _) => false,
+                };
+                if do_recurse {
+                    pending.push(child_id);
+                }
             }
-        });
+        }
     }
 
+    /// acrender: goes through `node_id` and what is in it in document order (a node's `::before`,
+    /// children and `::after`), with a stack of its own rather than recursively, as inline content
+    /// can nest deeper than a thread's stack holds frames
     fn find_inline_layout_embedded_boxes_recursive(
         nodes: &mut crate::NodeTree,
         parent_id: NodeId,
         node_id: NodeId,
         layout_children: &mut ThinVec<NodeId>,
     ) {
-        let node = &mut nodes[node_id];
+        // what is left to go through, last first, each with the node its layout parent is
+        let mut pending = vec![(parent_id, node_id)];
+        while let Some((parent_id, node_id)) = pending.pop() {
+            let node = &mut nodes[node_id];
 
-        // Set layout_parent for node.
-        node.layout_parent.set(Some(parent_id));
+            // Set layout_parent for node.
+            node.layout_parent.set(Some(parent_id));
 
-        match &node.data {
-            NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
-                // if the input type is hidden, hide it
-                if *element_data.name.local == *"input" {
-                    if let Some("hidden") = element_data.attr(local_name!("type")) {
-                        return;
+            let inside: Option<(NodeId, bool)> = match &node.data {
+                NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
+                    // if the input type is hidden, hide it
+                    if *element_data.name.local == *"input"
+                        && let Some("hidden") = element_data.attr(local_name!("type"))
+                    {
+                        continue;
                     }
-                }
 
-                let display = node.display_style().unwrap_or(Display::inline());
+                    let display = node.display_style().unwrap_or(Display::inline());
 
-                match (display.outside(), display.inside()) {
-                    (DisplayOutside::None, DisplayInside::None) => {
-                        node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                    }
-                    (DisplayOutside::None, DisplayInside::Contents) => {
-                        node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                        iter_children!(nodes[node_id], |child_id| {
-                            find_inline_layout_embedded_boxes_recursive(
-                                nodes,
-                                parent_id,
-                                child_id,
-                                layout_children,
-                            );
-                        });
-                    }
-                    (DisplayOutside::Inline, DisplayInside::Flow) => {
-                        let tag_name = &element_data.name.local;
-
-                        if is_inline_box_element(element_data) {
-                            layout_children.push(node_id);
-                        } else if *tag_name == local_name!("br") {
+                    match (display.outside(), display.inside()) {
+                        (DisplayOutside::None, DisplayInside::None) => {
                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                        } else {
+                            None
+                        }
+                        (DisplayOutside::None, DisplayInside::Contents) => {
                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                            // acrender: a span of its inline root's text is no box of its own: drop what it kept from
-                            // being one (an \<object\> that stopped showing a document)
-                            node.flags.reset_construction_flags();
-                            if let Some(element) = node.element_data_mut() {
-                                element.take_inline_layout();
-                            }
-                            iter_children_and_pseudos!(nodes[node_id], |child_id| {
-                                find_inline_layout_embedded_boxes_recursive(
-                                    nodes,
-                                    node_id,
-                                    child_id,
-                                    layout_children,
+                            Some((parent_id, false))
+                        }
+                        (DisplayOutside::Inline, DisplayInside::Flow) => {
+                            let tag_name = &element_data.name.local;
+
+                            if is_inline_box_element(element_data) {
+                                layout_children.push(node_id);
+                                None
+                            } else if *tag_name == local_name!("br") {
+                                node.remove_damage(
+                                    CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX,
                                 );
-                            });
+                                None
+                            } else {
+                                node.remove_damage(
+                                    CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX,
+                                );
+                                // acrender: a span of its inline root's text is no box of its own:
+                                // drop what it kept from being one (an \<object\> that stopped
+                                // showing a document)
+                                node.flags.reset_construction_flags();
+                                if let Some(element) = node.element_data_mut() {
+                                    element.take_inline_layout();
+                                }
+                                Some((node_id, true))
+                            }
+                        }
+                        // Inline box
+                        (_, _) => {
+                            layout_children.push(node_id);
+                            None
                         }
                     }
-                    // Inline box
-                    (_, _) => {
-                        layout_children.push(node_id);
-                    }
+                }
+                NodeData::Comment { .. } | NodeData::Text(_) => {
+                    node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                    None
+                }
+                NodeData::Document(_) => unreachable!(),
+            };
+            // its content, to go through next: a `display: contents` element's children (laid
+            // out in its parent), an inline's `::before`, children and `::after`
+            if let Some((layout_parent, pseudos)) = inside {
+                let node = &nodes[node_id];
+                let (before, after) = match pseudos {
+                    true => (node.before(), node.after()),
+                    false => (None, None),
                 };
+                pending.extend(after.map(|after| (layout_parent, after)));
+                pending.extend(
+                    node.children
+                        .iter()
+                        .rev()
+                        .map(|&child| (layout_parent, child)),
+                );
+                pending.extend(before.map(|before| (layout_parent, before)));
             }
-            NodeData::Comment { .. } | NodeData::Text(_) => {
-                node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            }
-            NodeData::Document(_) => unreachable!(),
         }
     }
 }

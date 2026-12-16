@@ -3,6 +3,7 @@ use acss::properties::keywords::{Float, Position as PositionProperty};
 use acss::values::text::OverflowSide;
 use markup5ever::local_name;
 use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, WhiteSpaceCollapse};
+use std::rc::Rc;
 
 use crate::{
     NodeData, acss_to_parley,
@@ -143,47 +144,60 @@ pub(crate) fn build_inline_layout_into(
 
     /// acrender: the scripts of the text below `node_id` that the inline context lays out: text
     /// nodes, generated content and list markers, through inline elements and `display:
-    /// contents`, not into inline boxes (their own contexts)
+    /// contents`, not into inline boxes (their own contexts). In document order, with a stack of
+    /// its own rather than recursively, as inline content can nest deeper than a thread's stack
+    /// holds frames
     fn add_text_scripts(
         nodes: &crate::NodeTree,
         node_id: NodeId,
         root: bool,
         scripts: &mut crate::fonts::TextScripts,
     ) {
-        let node = &nodes[node_id];
-        match &node.data {
-            NodeData::Text(data) => scripts.add(&data.content),
-            NodeData::Element(element) | NodeData::AnonymousBlock(element) => {
-                if !root {
-                    let display = node.display_style().unwrap_or(Display::inline());
-                    let descends = match (display.outside(), display.inside()) {
-                        (DisplayOutside::None, DisplayInside::Contents) => true,
-                        (DisplayOutside::Inline, DisplayInside::Flow) => {
-                            !is_inline_box_element(element)
+        let mut pending = vec![(node_id, root)];
+        while let Some((node_id, root)) = pending.pop() {
+            let node = &nodes[node_id];
+            match &node.data {
+                NodeData::Text(data) => scripts.add(&data.content),
+                NodeData::Element(element) | NodeData::AnonymousBlock(element) => {
+                    if !root {
+                        let display = node.display_style().unwrap_or(Display::inline());
+                        let descends = match (display.outside(), display.inside()) {
+                            (DisplayOutside::None, DisplayInside::Contents) => true,
+                            (DisplayOutside::Inline, DisplayInside::Flow) => {
+                                !is_inline_box_element(element)
+                            }
+                            _ => false,
+                        };
+                        if !descends {
+                            continue;
                         }
-                        _ => false,
-                    };
-                    if !descends {
-                        return;
                     }
+                    if let Some(ListItemLayout {
+                        marker: Marker::String(marker),
+                        ..
+                    }) = element.list_item_data.as_deref()
+                    {
+                        scripts.add(marker);
+                    }
+                    pending.extend(node.after().map(|after| (after, false)));
+                    pending.extend(node.children.iter().rev().map(|&child| (child, false)));
+                    pending.extend(node.before().map(|before| (before, false)));
                 }
-                if let Some(ListItemLayout {
-                    marker: Marker::String(marker),
-                    ..
-                }) = element.list_item_data.as_deref()
-                {
-                    scripts.add(marker);
-                }
-                let pseudo = |id: Option<NodeId>| id.into_iter();
-                let children = node.children.iter().copied();
-                for child in pseudo(node.before()).chain(children).chain(node.after()) {
-                    add_text_scripts(nodes, child, false, scripts);
-                }
+                NodeData::Comment { .. } | NodeData::Document(_) => {}
             }
-            NodeData::Comment { .. } | NodeData::Document(_) => {}
         }
     }
 
+    /// acrender: one step of [`build_inline_layout_recursive`]: a node to add, with the text
+    /// transform of its parent, or the end of an element's span (and the box of its end edge)
+    enum Step {
+        Visit(NodeId, Rc<CaseTransform>),
+        Close(Option<InlineBox>),
+    }
+
+    /// acrender: adds `node_id` and what is in it to `builder` in document order, with a stack of
+    /// its own rather than recursively, as inline content can nest deeper than a thread's stack
+    /// holds frames: an element's span is closed once its content is in
     fn build_inline_layout_recursive(
         builder: &mut TreeBuilder<TextBrush>,
         text_transformer: &mut TextTransformer,
@@ -191,69 +205,156 @@ pub(crate) fn build_inline_layout_into(
         node_id: NodeId,
         parent_text_transform: &CaseTransform,
     ) {
-        let node = &nodes[node_id];
-
-        let style = node.style();
-
-        let text_transform = style
-            .map(|s| CaseTransform::from_style(s, node.language()))
-            .unwrap_or(CaseTransform::NONE);
-
-        match &node.data {
-            NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
-                // if the input type is hidden, hide it
-                if *element_data.name.local == *"input" {
-                    if let Some("hidden") = element_data.attr(local_name!("type")) {
-                        return;
+        let mut pending = vec![Step::Visit(node_id, Rc::new(parent_text_transform.clone()))];
+        while let Some(step) = pending.pop() {
+            let (node_id, parent_text_transform) = match step {
+                Step::Visit(node_id, text_transform) => (node_id, text_transform),
+                Step::Close(edge) => {
+                    if let Some(edge) = edge {
+                        builder.push_inline_box(edge);
                     }
+                    builder.pop_style_span();
+                    continue;
                 }
+            };
+            let node = &nodes[node_id];
 
-                let display = node.display_style().unwrap_or(Display::inline());
-                let position = style
-                    .map(|s| *s.groups.position())
-                    .unwrap_or(PositionProperty::Static);
-                let float = style.map(|s| *s.groups.float()).unwrap_or(Float::None);
-                let is_out_of_flow = matches!(
-                    position,
-                    PositionProperty::Absolute | PositionProperty::Fixed
-                ) || float != Float::None;
+            let style = node.style();
 
-                match (display.outside(), display.inside()) {
-                    (DisplayOutside::None, DisplayInside::None) => {
-                        // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+            let text_transform = style
+                .map(|s| CaseTransform::from_style(s, node.language()))
+                .unwrap_or(CaseTransform::NONE);
+
+            match &node.data {
+                NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
+                    // if the input type is hidden, hide it
+                    if *element_data.name.local == *"input" {
+                        if let Some("hidden") = element_data.attr(local_name!("type")) {
+                            continue;
+                        }
                     }
-                    (DisplayOutside::None, DisplayInside::Contents) => {
-                        let whitespace = style.map(|s| {
-                            [
-                                parley::StyleProperty::WhiteSpaceCollapse(
-                                    acss_to_parley::white_space_collapse(s),
-                                ),
-                                parley::StyleProperty::TextWrapMode(
-                                    acss_to_parley::text_wrap_mode(s),
-                                ),
-                            ]
-                        });
-                        builder.push_style_modification_span(
-                            whitespace
-                                .as_ref()
-                                .map_or(&[][..], |styles| styles.as_slice()),
-                        );
-                        for child_id in node.children.iter().copied() {
+
+                    let display = node.display_style().unwrap_or(Display::inline());
+                    let position = style
+                        .map(|s| *s.groups.position())
+                        .unwrap_or(PositionProperty::Static);
+                    let float = style.map(|s| *s.groups.float()).unwrap_or(Float::None);
+                    let is_out_of_flow = matches!(
+                        position,
+                        PositionProperty::Absolute | PositionProperty::Fixed
+                    ) || float != Float::None;
+
+                    match (display.outside(), display.inside()) {
+                        (DisplayOutside::None, DisplayInside::None) => {
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                            build_inline_layout_recursive(
-                                builder,
-                                text_transformer,
-                                nodes,
-                                child_id,
-                                &text_transform,
+                        }
+                        (DisplayOutside::None, DisplayInside::Contents) => {
+                            let whitespace = style.map(|s| {
+                                [
+                                    parley::StyleProperty::WhiteSpaceCollapse(
+                                        acss_to_parley::white_space_collapse(s),
+                                    ),
+                                    parley::StyleProperty::TextWrapMode(
+                                        acss_to_parley::text_wrap_mode(s),
+                                    ),
+                                ]
+                            });
+                            builder.push_style_modification_span(
+                                whitespace
+                                    .as_ref()
+                                    .map_or(&[][..], |styles| styles.as_slice()),
+                            );
+                            pending.push(Step::Close(None));
+                            let text_transform = Rc::new(text_transform);
+                            pending.extend(
+                                node.children
+                                    .iter()
+                                    .rev()
+                                    .map(|&child| Step::Visit(child, text_transform.clone())),
                             );
                         }
-                        builder.pop_style_span();
-                    }
-                    (DisplayOutside::Inline, DisplayInside::Flow) => {
-                        let tag_name = &element_data.name.local;
+                        (DisplayOutside::Inline, DisplayInside::Flow) => {
+                            let tag_name = &element_data.name.local;
 
-                        if is_inline_box_element(element_data) {
+                            if is_inline_box_element(element_data) {
+                                if is_out_of_flow {
+                                    builder.push_floated_box(FloatedBox {
+                                        id: node_id.as_u64(),
+                                        index: 0,
+                                    });
+                                } else {
+                                    text_transformer.word_break(builder);
+                                    builder.push_inline_box(InlineBox {
+                                        id: node_id.as_u64(),
+                                        // Overridden by push_inline_box method
+                                        index: 0,
+                                        // Width and height are set during layout
+                                        width: 0.0,
+                                        height: 0.0,
+                                        baseline: None,
+                                        vertical_align: node
+                                            .style()
+                                            .map(|s| acss_to_parley::vertical_align(s))
+                                            .unwrap_or_default(),
+                                    });
+                                }
+                            } else if *tag_name == local_name!("br") {
+                                // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                                // TODO: update span id for br spans
+                                builder.push_style_modification_span(&[
+                                    parley::StyleProperty::WhiteSpaceCollapse(
+                                        WhiteSpaceCollapse::Preserve,
+                                    ),
+                                ]);
+                                builder.push_text("\n");
+                                builder.pop_style_span();
+                                text_transformer.word_break(builder);
+                            } else {
+                                // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                                let style = node
+                                    .style()
+                                    .map(|s| acss_to_parley::style(node.id, s, node.language()))
+                                    .unwrap_or_else(|| parley::TextStyle {
+                                        white_space_collapse: WhiteSpaceCollapse::Collapse,
+                                        ..Default::default()
+                                    });
+
+                                builder.push_style_span(style);
+                                // acrender: padding / border / margin of the span (see node::InlineEdge)
+                                let edges = node
+                                    .style()
+                                    .is_some_and(|s| crate::node::InlineEdge::needed(s));
+                                let edge = |end: bool| InlineBox {
+                                    id: crate::node::InlineEdge { node: node_id, end }.id(),
+
+                                    index: 0,
+                                    // Set during layout
+                                    width: 0.0,
+                                    height: 0.0,
+                                    baseline: None,
+                                    vertical_align: Default::default(),
+                                };
+                                if edges {
+                                    builder.push_inline_box(edge(false));
+                                }
+
+                                pending.push(Step::Close(edges.then(|| edge(true))));
+                                let text_transform = Rc::new(text_transform);
+                                let pseudo = |id: Option<NodeId>| id.into_iter();
+                                let inside = pseudo(node.before())
+                                    .chain(node.children.iter().copied())
+                                    .chain(pseudo(node.after()));
+                                let inside: Vec<NodeId> = inside.collect();
+                                pending.extend(
+                                    inside
+                                        .into_iter()
+                                        .rev()
+                                        .map(|child| Step::Visit(child, text_transform.clone())),
+                                );
+                            }
+                        }
+                        // Inline box
+                        (_, _) => {
                             if is_out_of_flow {
                                 builder.push_floated_box(FloatedBox {
                                     id: node_id.as_u64(),
@@ -275,119 +376,22 @@ pub(crate) fn build_inline_layout_into(
                                         .unwrap_or_default(),
                                 });
                             }
-                        } else if *tag_name == local_name!("br") {
-                            // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                            // TODO: update span id for br spans
-                            builder.push_style_modification_span(&[
-                                parley::StyleProperty::WhiteSpaceCollapse(
-                                    WhiteSpaceCollapse::Preserve,
-                                ),
-                            ]);
-                            builder.push_text("\n");
-                            builder.pop_style_span();
-                            text_transformer.word_break(builder);
-                        } else {
-                            // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                            let style = node
-                                .style()
-                                .map(|s| acss_to_parley::style(node.id, s, node.language()))
-                                .unwrap_or_else(|| parley::TextStyle {
-                                    white_space_collapse: WhiteSpaceCollapse::Collapse,
-                                    ..Default::default()
-                                });
-
-                            builder.push_style_span(style);
-                            // acrender: padding / border / margin of the span (see node::InlineEdge)
-                            let edges = node
-                                .style()
-                                .is_some_and(|s| crate::node::InlineEdge::needed(s));
-                            let edge = |end: bool| InlineBox {
-                                id: crate::node::InlineEdge { node: node_id, end }.id(),
-
-                                index: 0,
-                                // Set during layout
-                                width: 0.0,
-                                height: 0.0,
-                                baseline: None,
-                                vertical_align: Default::default(),
-                            };
-                            if edges {
-                                builder.push_inline_box(edge(false));
-                            }
-
-                            if let Some(before_id) = node.before() {
-                                build_inline_layout_recursive(
-                                    builder,
-                                    text_transformer,
-                                    nodes,
-                                    before_id,
-                                    &text_transform,
-                                );
-                            }
-
-                            for child_id in node.children.iter().copied() {
-                                build_inline_layout_recursive(
-                                    builder,
-                                    text_transformer,
-                                    nodes,
-                                    child_id,
-                                    &text_transform,
-                                );
-                            }
-                            if let Some(after_id) = node.after() {
-                                build_inline_layout_recursive(
-                                    builder,
-                                    text_transformer,
-                                    nodes,
-                                    after_id,
-                                    &text_transform,
-                                );
-                            }
-                            if edges {
-                                builder.push_inline_box(edge(true));
-                            }
-
-                            builder.pop_style_span();
                         }
-                    }
-                    // Inline box
-                    (_, _) => {
-                        if is_out_of_flow {
-                            builder.push_floated_box(FloatedBox {
-                                id: node_id.as_u64(),
-                                index: 0,
-                            });
-                        } else {
-                            text_transformer.word_break(builder);
-                            builder.push_inline_box(InlineBox {
-                                id: node_id.as_u64(),
-                                // Overridden by push_inline_box method
-                                index: 0,
-                                // Width and height are set during layout
-                                width: 0.0,
-                                height: 0.0,
-                                baseline: None,
-                                vertical_align: node
-                                    .style()
-                                    .map(|s| acss_to_parley::vertical_align(s))
-                                    .unwrap_or_default(),
-                            });
-                        }
-                    }
-                };
-            }
-            NodeData::Text(data) => {
-                // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                // dbg!(&data.content);
+                    };
+                }
+                NodeData::Text(data) => {
+                    // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                    // dbg!(&data.content);
 
-                let text =
-                    text_transformer.transform(&data.content, parent_text_transform, builder);
-                builder.push_text(text);
+                    let text =
+                        text_transformer.transform(&data.content, &parent_text_transform, builder);
+                    builder.push_text(text);
+                }
+                NodeData::Comment { .. } => {
+                    // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                }
+                NodeData::Document(_) => unreachable!(),
             }
-            NodeData::Comment { .. } => {
-                // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            }
-            NodeData::Document(_) => unreachable!(),
         }
     }
 }

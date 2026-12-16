@@ -51,6 +51,39 @@ pub(crate) const CONSTRUCT_DESCENDENT: RestyleDamage =
 pub(crate) const ALL_DAMAGE: RestyleDamage =
     RestyleDamage::from_bits_retain(0b_0000_0000_1110_1111);
 
+/// acrender: a node on the way down of [`BaseDocument::propagate_damage_flags`]
+struct DamageFrame {
+    node_id: NodeId,
+    own_damage: RestyleDamage,
+    /// Its children, taken out of it until it is left
+    children: ThinVec<NodeId>,
+    /// How many of its children, then `::before` and `::after`, have been gone through
+    visited: usize,
+    /// The damage its children gave it so far
+    from_children: RestyleDamage,
+}
+
+impl DamageFrame {
+    /// The next of the node's children, `::before` and `::after` to go through, in that order
+    fn next_child(&mut self, nodes: &NodeTree) -> Option<NodeId> {
+        let node = &nodes[self.node_id];
+        let count = self.children.len();
+        while self.visited < count + 2 {
+            let at = self.visited;
+            self.visited += 1;
+            let child = match at {
+                at if at < count => Some(self.children[at]),
+                at if at == count => node.before(),
+                _ => node.after(),
+            };
+            if child.is_some() {
+                return child;
+            }
+        }
+        None
+    }
+}
+
 impl BaseDocument {
     /// Union `RestyleDamage` up the tree and clear the layout caches of every
     /// node whose subtree needs relayout.
@@ -62,10 +95,44 @@ impl BaseDocument {
     /// without revisiting their DOM children. Damage inside an anonymous box
     /// also invalidates its cache by walking `layout_parent` upward.
     pub(crate) fn propagate_damage_flags(&mut self, node_id: NodeId) -> RestyleDamage {
+        // acrender: a node's damage is what its own and its children's make, so the walk is
+        // post-order; it keeps its own stack of the nodes on the way down rather than recursing,
+        // as a page can nest elements deeper than a thread's stack holds frames (10,000 nested
+        // spans overflowed a test thread's 2 MiB)
+        let mut path: Vec<DamageFrame> = Vec::new();
+        let mut next = node_id;
+        loop {
+            let mut done = match self.enter_damage(next) {
+                Ok(frame) => {
+                    path.push(frame);
+                    None
+                }
+                Err(damage) => Some(damage),
+            };
+            loop {
+                let Some(frame) = path.last_mut() else {
+                    return done.unwrap_or_default();
+                };
+                if let Some(damage) = done.take() {
+                    frame.from_children |= damage;
+                }
+                if let Some(child) = frame.next_child(&self.nodes) {
+                    next = child;
+                    break;
+                }
+                let frame = path.pop().expect("the frame just looked at");
+                done = Some(self.leave_damage(frame));
+            }
+        }
+    }
+
+    /// The first half of [`propagate_damage_flags`](Self::propagate_damage_flags) at `node_id`:
+    /// its own damage, and its children to go through; or, when its subtree has no damage, what it
+    /// gives its parent
+    fn enter_damage(&mut self, node_id: NodeId) -> Result<DamageFrame, RestyleDamage> {
         let Some(own_damage) = self.nodes[node_id].damage() else {
-            return RestyleDamage::empty();
+            return Err(RestyleDamage::empty());
         };
-        let mut damage = own_damage;
 
         if !own_damage.is_empty() {
             self.repaint_inline_root(node_id);
@@ -77,22 +144,33 @@ impl BaseDocument {
         // ancestors may reach it only through an unflagged anonymous wrapper.
         {
             let node = &self.nodes[node_id];
-            if damage.is_empty() && !node.has_damaged_descendants() && !node.is_anonymous() {
-                return RestyleDamage::empty();
+            if own_damage.is_empty() && !node.has_damaged_descendants() && !node.is_anonymous() {
+                return Err(RestyleDamage::empty());
             }
         }
 
-        let mut damage_from_children = RestyleDamage::empty();
-        let children = std::mem::take(&mut self.nodes[node_id].children);
-        for child in children.iter() {
-            damage_from_children |= self.propagate_damage_flags(*child);
-        }
-        if let Some(before_id) = self.nodes[node_id].before() {
-            damage_from_children |= self.propagate_damage_flags(before_id);
-        }
-        if let Some(after_id) = self.nodes[node_id].after() {
-            damage_from_children |= self.propagate_damage_flags(after_id);
-        }
+        // The children are taken out while they are gone through and put back after
+        Ok(DamageFrame {
+            node_id,
+            own_damage,
+            children: std::mem::take(&mut self.nodes[node_id].children),
+            visited: 0,
+            from_children: RestyleDamage::empty(),
+        })
+    }
+
+    /// The second half of [`propagate_damage_flags`](Self::propagate_damage_flags), once the
+    /// children of `frame`'s node have given it their damage: stores the node's and gives what it
+    /// passes on to its parent
+    fn leave_damage(&mut self, frame: DamageFrame) -> RestyleDamage {
+        let DamageFrame {
+            node_id,
+            own_damage,
+            children,
+            from_children: mut damage_from_children,
+            ..
+        } = frame;
+        let mut damage = own_damage;
 
         // A child's `order` changed: this container re-collects (and so re-sorts)
         // its layout children. Only the direct parent consumes the flag, and the
@@ -334,49 +412,40 @@ impl BaseDocument {
     /// anonymous boxes through their owner's `anonymous_blocks`. An anonymous
     /// box's `children` are DOM nodes already reached through its owner, so
     /// they are not recursed into.
+    ///
+    /// acrender: the nodes to visit are kept on a stack of their own rather than recursed into,
+    /// as a page can nest elements deeper than a thread's stack holds frames; a node's flags are
+    /// its own, so the order the nodes are cleared in does not matter
     pub(crate) fn clear_damage_and_dirty_flags(&mut self, node_id: NodeId) {
-        // Anonymous boxes can be freed during construction while still
-        // listed in their owner's `anonymous_blocks`.
-        let Some(node) = self.nodes.get_mut(node_id) else {
-            return;
-        };
-        let is_anonymous = node.is_anonymous();
-        let has_damage = node.damage().is_some_and(|d| !d.is_empty());
-        if !has_damage && !node.has_damaged_descendants() && !is_anonymous {
-            return;
-        }
-        // acrender: nothing under `display: none` was constructed, so its construction damage is still
-        // owed: cleared here, a subtree shown again with unchanged styles (a window opened after
-        // starting `hidden`) never built its inline SVGs and text inputs
-        if node.display_style().is_some_and(|d| d == Display::NONE) {
+        let mut pending = vec![node_id];
+        while let Some(node_id) = pending.pop() {
+            // Anonymous boxes can be freed during construction while still
+            // listed in their owner's `anonymous_blocks`.
+            let Some(node) = self.nodes.get_mut(node_id) else {
+                continue;
+            };
+            let is_anonymous = node.is_anonymous();
+            let has_damage = node.damage().is_some_and(|d| !d.is_empty());
+            if !has_damage && !node.has_damaged_descendants() && !is_anonymous {
+                continue;
+            }
+            // acrender: nothing under `display: none` was constructed, so its construction damage
+            // is still owed: cleared here, a subtree shown again with unchanged styles (a window
+            // opened after starting `hidden`) never built its inline SVGs and text inputs
+            if node.display_style().is_some_and(|d| d == Display::NONE) {
+                node.clear_damage_mut();
+                node.unset_damaged_descendants();
+                continue;
+            }
+            pending.extend(node.anonymous_blocks.iter().copied());
+            if !is_anonymous {
+                pending.extend(node.children.iter().copied());
+            }
+            pending.extend(node.before());
+            pending.extend(node.after());
             node.clear_damage_mut();
             node.unset_damaged_descendants();
-            return;
         }
-        let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
-        let children = std::mem::take(&mut node.children);
-        let (before, after) = (node.before(), node.after());
-
-        for anon_id in anonymous_blocks.iter() {
-            self.clear_damage_and_dirty_flags(*anon_id);
-        }
-        if !is_anonymous {
-            for child in children.iter() {
-                self.clear_damage_and_dirty_flags(*child);
-            }
-        }
-        if let Some(before_id) = before {
-            self.clear_damage_and_dirty_flags(before_id);
-        }
-        if let Some(after_id) = after {
-            self.clear_damage_and_dirty_flags(after_id);
-        }
-
-        let node = &mut self.nodes[node_id];
-        node.anonymous_blocks = anonymous_blocks;
-        node.children = children;
-        node.clear_damage_mut();
-        node.unset_damaged_descendants();
     }
 }
 
@@ -733,5 +802,36 @@ mod tests {
         );
         doc.resolve(0.0);
         assert_eq!((x(&doc, a), x(&doc, b)), (50.0, 0.0));
+    }
+
+    /// acrender: a page nesting inline elements deeper than a test thread's 2 MiB stack held
+    /// frames for when each level was a call (2,000 overflowed it, in building the inline layout)
+    /// is laid out, and laid out again after a change at its bottom
+    #[test]
+    fn three_thousand_nested_spans_are_laid_out_and_changed() {
+        let depth = 3_000;
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(300, 300, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let html = format!(
+            "<style>body {{ margin: 0 }}</style><div>{}<b id=bottom>x</b>{}</div>",
+            "<span>x ".repeat(depth),
+            "</span>".repeat(depth)
+        );
+        let mut doc = test_html::load(&html, config);
+        doc.resolve(0.0);
+        let bottom = by_id(&doc, "bottom");
+        doc.mutate().set_attribute(
+            bottom,
+            crate::QualName::new(None, markup5ever::ns!(), "style".into()),
+            "color: red",
+        );
+        doc.resolve(0.0);
+        assert!(
+            doc.nodes[bottom]
+                .damage()
+                .is_none_or(|damage| damage.is_empty())
+        );
     }
 }

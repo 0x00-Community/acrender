@@ -440,7 +440,25 @@ impl Node {
         )
     }
 
+    /// acrender: the descendants are gone through with a stack of their own rather than
+    /// recursively, as inline content can nest deeper than a thread's stack holds frames
     pub fn is_or_contains_block(&self) -> bool {
+        let tree = self.tree();
+        let mut pending = vec![self.id];
+        while let Some(id) = pending.pop() {
+            match tree[id].block_level_in_flow() {
+                Some(true) => return true,
+                Some(false) => {}
+                None => pending.extend(tree[id].children.iter().copied()),
+            }
+        }
+        false
+    }
+
+    /// For [`is_or_contains_block`](Self::is_or_contains_block): `Some(true)` for an in-flow
+    /// block-level box, `None` for an in-flow inline whose children decide, and `Some(false)` for
+    /// anything else (its children do not count)
+    fn block_level_in_flow(&self) -> Option<bool> {
         let style = self.style();
 
         // Ignore out-of-flow items
@@ -452,28 +470,20 @@ impl Node {
             Position::Static | Position::Relative | Position::Sticky
         );
         if !is_in_flow {
-            return false;
+            return Some(false);
         }
         // Floated boxes do not break up the inline flow: they participate in the
         // inline formatting context as out-of-flow inline boxes
         let is_floating = style.is_some_and(|s| *s.groups.float() != keywords::Float::None);
         if is_floating {
-            return false;
+            return Some(false);
         }
         let display = self.display_style().unwrap_or(Display::inline());
         match display.outside() {
-            DisplayOutside::None => false,
-            DisplayOutside::Block => true,
-            _ => {
-                if display.inside() == DisplayInside::Flow {
-                    self.children
-                        .iter()
-                        .copied()
-                        .any(|child_id| self.tree()[child_id].is_or_contains_block())
-                } else {
-                    false
-                }
-            }
+            DisplayOutside::None => Some(false),
+            DisplayOutside::Block => Some(true),
+            _ if display.inside() == DisplayInside::Flow => None,
+            _ => Some(false),
         }
     }
 
