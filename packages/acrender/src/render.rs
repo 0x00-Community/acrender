@@ -46,6 +46,37 @@ use kurbo::{self, Affine, Insets, Point, Rect, Size, Vec2};
 use peniko::{self, Fill, ImageData, ImageSampler};
 use taffy::Layout;
 
+/// acrender: what a walk over a stacking context's in-flow boxes paints of them (CSS 2.1 Appendix
+/// E): their backgrounds and borders (step 4), their floats (step 5), their inline content and
+/// replaced content (step 7), their outlines (step 10, before the layers above them as Chrome
+/// does). A box that paints a layer of its own (a stacking context, a positioned box), a float, an
+/// inline block or a flex or grid item is painted whole (`All`) in one place of its parent's walk;
+/// any other box paints in each phase of its stacking context's walk, so a block's text is above
+/// the background of a later block that overlaps it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Phase {
+    All,
+    Background,
+    Float,
+    Foreground,
+    Outline,
+}
+
+impl Phase {
+    /// The phases of a box painted whole, in order
+    pub(crate) const EACH: [Phase; 4] = [
+        Phase::Background,
+        Phase::Float,
+        Phase::Foreground,
+        Phase::Outline,
+    ];
+
+    /// Its place in `EACH` (a slice of a recorded fragment), `None` for `All`
+    pub(crate) fn slice(self) -> Option<usize> {
+        Phase::EACH.iter().position(|p| *p == self)
+    }
+}
+
 /// acrender: `command` with `transform` applied on top of its own
 pub fn placed(command: acde_scene::RenderCommand, transform: Affine) -> acde_scene::RenderCommand {
     command.transformed(transform)
@@ -89,6 +120,11 @@ pub struct DocumentPainter<'dom, 'a> {
     pub(crate) pinned: HashSet<NodeId>,
     /// acrender: each pinned element's slices, at its placement in the document
     pub(crate) pinned_pieces: RefCell<Vec<(NodeId, Vec<Piece>)>>,
+    /// acrender: how many boundaries (and pinned elements) painting has entered (see
+    /// `with_used_clip`)
+    pub(crate) entered: std::cell::Cell<u64>,
+    /// acrender: how many clips `with_used_clip` has open
+    pub(crate) open_clips: std::cell::Cell<u32>,
 }
 
 impl<'dom, 'a> DocumentPainter<'dom, 'a> {
@@ -131,6 +167,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             pieces: RefCell::new(Vec::new()),
             pinned: HashSet::new(),
             pinned_pieces: RefCell::new(Vec::new()),
+            entered: std::cell::Cell::new(0),
+            open_clips: std::cell::Cell::new(0),
         }
     }
 
@@ -192,7 +230,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                     self.dom,
                     (&mut pieces, &mut start),
                     (&mut runs, (&self.pinned, &mut deferred)),
-                    root_id,
+                    (root_id, Phase::All),
                     place,
                     self.scale,
                 );
@@ -204,7 +242,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         self.dom,
                         (&mut own, &mut at),
                         (&mut Vec::new(), (&self.pinned, &mut deferred)),
-                        node,
+                        (node, Phase::All),
                         place,
                         self.scale,
                     );
@@ -329,7 +367,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     }
 
     /// acrender: makes `node_id`'s fragment current (reused or re-recorded) for `placement` (its
-    /// local space → the scene), then those it references
+    /// local space → the scene), then those it references (once each: a box painted in phases is
+    /// referenced in each)
     fn ensure(&self, cache: &RefCell<PaintCache>, node_id: NodeId, placement: Affine) {
         if !cache.borrow_mut().reuse(
             self.dom,
@@ -347,7 +386,11 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 .get(node_id)
                 .and_then(|f| f.refs.get(i).copied())
         };
+        let mut ensured = HashSet::new();
         for r in (0..).map_while(at) {
+            if !ensured.insert(r.node) {
+                continue;
+            }
             if let Some(child) = self.dom.get_node(r.node) {
                 self.ensure(
                     cache,
@@ -358,9 +401,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         }
     }
 
-    /// acrender: appends `node_id`'s fragment to `out` with `transform`, its references in place;
-    /// `runs` gets each run of commands appended, with the fragment's placement. A pinned reference
-    /// is not appended: it goes to `deferred` with its placement.
+    /// acrender: appends `node_id`'s fragment (what `phase` paints of it, see `Fragment::range`) to
+    /// `out` with `transform`, its references in place; `runs` gets each run of commands appended,
+    /// with the fragment's placement. A pinned reference is not appended: it goes to `deferred`
+    /// with its placement.
     #[allow(clippy::type_complexity)]
     fn flatten(
         cache: &PaintCache,
@@ -370,13 +414,15 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             &mut Vec<(Run, Affine)>,
             (&HashSet<NodeId>, &mut Vec<(NodeId, Affine)>),
         ),
-        node_id: NodeId,
+        (node_id, phase): (NodeId, Phase),
         transform: Affine,
         scale: f64,
     ) {
         let Some(fragment) = cache.get(node_id) else {
             return;
         };
+        let range = fragment.range(phase);
+        let slice = fragment.slice_of(phase);
         let (pieces, at) = out;
         let piece = |pieces: &mut Vec<Piece>,
                      at: &mut usize,
@@ -398,8 +444,19 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 });
             }
         };
-        let mut start = 0;
-        for r in &fragment.refs {
+        let mut start = range.start;
+        let refs = fragment
+            .refs
+            .iter()
+            .filter(|r| slice.is_none_or(|slice| usize::from(r.slice) == slice));
+        for r in refs {
+            // acrender: a slice of a box painted in phases that is empty (most are) adds nothing
+            if cache
+                .get(r.node)
+                .is_some_and(|child| !child.paints(r.phase))
+            {
+                continue;
+            }
             piece(pieces, at, runs, start..r.at);
             start = r.at;
             if let Some(child) = dom.get_node(r.node) {
@@ -411,14 +468,14 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         dom,
                         (pieces, at),
                         (runs, (pinned, deferred)),
-                        r.node,
+                        (r.node, r.phase),
                         place,
                         scale,
                     ),
                 }
             }
         }
-        piece(pieces, at, runs, start..fragment.commands.len());
+        piece(pieces, at, runs, start..range.end);
     }
 
     /// acrender: paints just the element `node_id` and its subtree, without the document background

@@ -1,4 +1,5 @@
 use crate::render::*;
+use acdom::acss::properties::keywords::OutlineStyle;
 
 impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     /// Renders a node, but is guaranteed that the node is an element
@@ -18,30 +19,83 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         parent_style_transform: Affine,
         clip_rect: Rect,
     ) {
+        self.render_phase(
+            scene,
+            node_id,
+            parent_style_transform,
+            clip_rect,
+            Phase::All,
+        );
+    }
+
+    /// acrender: what [`render_element`](Self::render_element) paints of the element in `phase`
+    /// (see [`Phase`]). Painted whole, a box that paints no layer of its own paints its phases one
+    /// after another (while recording its own fragment, as slices of it).
+    pub(in crate::render) fn render_phase(
+        &self,
+        scene: &mut Scene,
+        node_id: NodeId,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+        phase: Phase,
+    ) {
         let node = &self.dom.as_ref().tree()[node_id];
+        let split = phase == Phase::All && node.style().is_some_and(|s| paints_in_phases(node, s));
 
         // acrender: while recording a fragment, a boundary child becomes a reference (it gets its own
-        // fragment) and every other element is noted as one this fragment depends on
+        // fragment) and every other element is noted as one this fragment depends on (once, in
+        // its first phase)
         let recording = self.recording.borrow().last().map(|b| b.node);
-        if recording.is_none() && self.pinned.contains(&node_id) {
+        let pinned = self.pinned.contains(&node_id);
+        // acrender: painting the page whole enters a boundary where a fragment being recorded
+        // references it (see `with_used_clip`, which only asks inside a clip it opened)
+        if recording.is_none()
+            && (pinned || (self.open_clips.get() > 0 && PaintCache::is_boundary(node)))
+        {
+            self.entered.set(self.entered.get() + 1);
+        }
+        if recording.is_none() && pinned {
             return;
         }
-        if let Some(root) = recording {
-            if root != node_id && (PaintCache::is_boundary(node) || self.pinned.contains(&node_id))
+        if let Some(root) = recording
+            && root != node_id
+            && (PaintCache::is_boundary(node) || pinned)
+        {
+            self.entered.set(self.entered.get() + 1);
             {
+                let mut recording = self.recording.borrow_mut();
+                let builder = recording.last_mut().expect("recording");
                 let r = Ref {
                     at: scene.commands.len(),
                     node: node_id,
                     transform: parent_style_transform,
+                    phase,
+                    slice: builder.slice,
                 };
-                self.recording
-                    .borrow_mut()
-                    .last_mut()
-                    .expect("recording")
-                    .refs
-                    .push(r);
-                return;
+                builder.refs.push(r);
             }
+            return;
+        }
+        // acrender: nothing to paint in this phase: no floats and no outlines in a box without in-flow
+        // children but its own outline (and its scrollbars, painted with the outlines)
+        if matches!(phase, Phase::Float | Phase::Outline)
+            && node
+                .paint_children
+                .borrow()
+                .as_ref()
+                .is_none_or(|children| children.is_empty())
+            && (phase == Phase::Float
+                || node.style().is_none_or(|style| {
+                    matches!(
+                        *style.groups.outline_style(),
+                        OutlineStyle::Auto | OutlineStyle::None
+                    ) && *style.groups.overflow_x() == Overflow::Visible
+                        && *style.groups.overflow_y() == Overflow::Visible
+                }))
+        {
+            return;
+        }
+        if recording.is_some() && !split && matches!(phase, Phase::All | Phase::Background) {
             let selection = self.selection_ranges.get(&node_id).copied();
             self.recording
                 .borrow_mut()
@@ -49,6 +103,18 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 .expect("recording")
                 .visit(self.dom, node, selection);
         }
+        if split {
+            for phase in Phase::EACH {
+                if recording == Some(node_id)
+                    && let Some(builder) = self.recording.borrow_mut().last_mut()
+                {
+                    builder.begin_slice(phase, scene.commands.len());
+                }
+                self.render_phase(scene, node_id, parent_style_transform, clip_rect, phase);
+            }
+            return;
+        }
+        let first = matches!(phase, Phase::All | Phase::Background);
 
         // Only draw elements with a style
         let Some(style) = node.style() else {
@@ -173,7 +239,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             || screen_bbox.x0 > clip_rect.x1
             || screen_bbox.y1 < clip_rect.y0
             || screen_bbox.y0 > clip_rect.y1;
-        if let Some(b) = self.recording.borrow_mut().last_mut() {
+        if first && let Some(b) = self.recording.borrow_mut().last_mut() {
             b.painted(
                 culled.then_some(overflow),
                 transform.transform_rect_bbox(overflow.union(border_box)),
@@ -230,6 +296,54 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         } else {
             clip_rect
         };
+
+        // acrender: one phase of a box that paints no layer of its own (see `Phase`): its overflow
+        // clip and scroll apply to what its descendants paint in the phase, and around its own
+        // content (a box without children has nothing else to clip)
+        if phase != Phase::All {
+            match phase {
+                Phase::Background if shown => cx.draw_outset_box_shadow(scene),
+                Phase::Outline if shown => cx.draw_outline(scene),
+                _ => {}
+            }
+            if phase == Phase::Background {
+                cx.draw_own_background(scene, shown);
+            }
+            let has_children = node
+                .paint_children
+                .borrow()
+                .as_ref()
+                .is_some_and(|children| !children.is_empty());
+            #[cfg(feature = "scrollbars")]
+            let unscrolled_transform = cx.transform;
+            if phase == Phase::Foreground || has_children {
+                let clip = should_clip.then(|| {
+                    if is_text_input {
+                        cx.frame.content_box_path()
+                    } else {
+                        cx.frame.padding_box_path()
+                    }
+                });
+                let at = cx.transform;
+                self.with_used_clip(scene, clip.as_ref(), at, |scene| {
+                    cx.transform = cx.transform.pre_translate(Vec2 {
+                        x: -node.scroll_offset().x * self.scale,
+                        y: -node.scroll_offset().y * self.scale,
+                    });
+                    if phase == Phase::Foreground {
+                        cx.draw_own_content(scene, shown, content_position);
+                    }
+                    cx.draw_flow(scene, child_clip_rect, phase);
+                });
+            }
+            // acrender: its overlay scrollbars, above all it contains (unless its stacking context
+            // draws them after the layers it contains, `Node::hoisted_scrollbars`)
+            #[cfg(feature = "scrollbars")]
+            if phase == Phase::Outline && !node.hoisted_scrollbars.get() {
+                cx.draw_scrollbars(scene, unscrolled_transform);
+            }
+            return;
+        }
 
         // Compute clip-path (if any) and wrap all rendering in a clip layer
         let clip_path_for_layer = cx.clip_path_shape().map(|mut path| {
@@ -305,34 +419,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                     backdrop_filter,
                     shape,
                     |scene| {
-                        // acrender: the canvas already has this element's background
-                        // acrender: the theme draws a native checkbox, radio or range box, and a
-                        // native button's, field's or drop-down box's face and frame, not their
-                        // background and border
-                        let widget = cx.theme_draws_box();
-                        let native_box = cx.native_box();
-                        let themed = widget || native_box.is_some();
-                        if shown && Some(node_id) != self.canvas_background && !themed {
-                            cx.draw_background(scene);
-                        }
-                        if let Some(native_box) = native_box.filter(|_| shown) {
-                            cx.draw_native_box(scene, native_box);
-                        }
-                        // acrender: as Chrome's theme painter, in the background phase (so under an
-                        // inset shadow)
-                        if shown && widget {
-                            cx.draw_input(scene);
-                        }
-                        if shown {
-                            cx.draw_inset_box_shadow(scene);
-                        }
-                        cx.draw_table_row_backgrounds(scene);
-                        if shown {
-                            cx.draw_table_borders(scene);
-                        }
-                        if shown && !themed {
-                            cx.draw_border(scene);
-                        }
+                        cx.draw_own_background(scene, shown);
 
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = should_clip.then(|| {
@@ -375,23 +462,11 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     child_clip_rect,
                                     own,
                                 );
-                                if shown {
-                                    cx.draw_image(scene);
-                                    cx.draw_canvas_picture(scene);
-                                    #[cfg(feature = "svg")]
-                                    cx.draw_svg(scene);
-                                    cx.draw_sub_document(scene);
-                                    if !widget {
-                                        cx.draw_input(scene);
-                                    }
-                                    cx.draw_gauge(scene);
-                                    cx.draw_select(scene);
-                                    cx.draw_text_input_text(scene, content_position);
-                                }
-                                cx.draw_inline_layout(scene, content_position);
-                                if shown {
-                                    cx.draw_marker(scene, content_position);
-                                }
+                                cx.draw_flow(scene, child_clip_rect, Phase::Background);
+                                cx.draw_flow(scene, child_clip_rect, Phase::Float);
+                                cx.draw_own_content(scene, shown, content_position);
+                                cx.draw_flow(scene, child_clip_rect, Phase::Foreground);
+                                cx.draw_flow(scene, child_clip_rect, Phase::Outline);
                                 cx.draw_children(scene, cx.transform, child_clip_rect, own);
                             },
                         );
@@ -424,6 +499,34 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         }
     }
 
+    /// acrender: paints `paint` inside the clip `shape` (at `transform`), leaving the clip out when
+    /// `paint` paints nothing: a box that clips its overflow clips each phase of its descendants,
+    /// and in most phases they paint nothing. A boundary entered inside counts as painting (a
+    /// fragment being recorded references it there), so recording a fragment and painting the
+    /// page whole leave the same clips.
+    pub(in crate::render) fn with_used_clip(
+        &self,
+        scene: &mut Scene,
+        shape: Option<&kurbo::BezPath>,
+        transform: Affine,
+        paint: impl FnOnce(&mut Scene),
+    ) {
+        let Some(shape) = shape else {
+            paint(scene);
+            return;
+        };
+        let (mark, entered) = (scene.commands.len(), self.entered.get());
+        layers::push_layer(scene, shape, 1.0, transform, None, None);
+        self.open_clips.set(self.open_clips.get() + 1);
+        paint(scene);
+        self.open_clips.set(self.open_clips.get() - 1);
+        if scene.commands.len() == mark + 1 && self.entered.get() == entered {
+            scene.commands.truncate(mark);
+        } else {
+            scene.pop_layer();
+        }
+    }
+
     /// acrender: `transform` (in the space of the fragment being recorded, if any) to the screen:
     /// the fragment's placement on screen this frame maps it back, as culling needs
     pub(in crate::render) fn screen_transform(&self, transform: Affine) -> Affine {
@@ -445,12 +548,13 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         node_id: NodeId,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        phase: Phase,
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
 
         match &node.data {
             NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
-                self.render_element(scene, node_id, parent_style_transform, clip_rect)
+                self.render_phase(scene, node_id, parent_style_transform, clip_rect, phase)
             }
             NodeData::Text(TextNodeData { .. }) => {
                 // Text nodes should never be rendered directly
@@ -526,5 +630,129 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             canvas: None,
             text_clip: None,
         })
+    }
+}
+
+/// acrender: whether `node` paints in its stacking context's phases (see [`Phase`]) rather than
+/// whole: it paints no layer of its own (it is not a stacking-context root and has no `clip`,
+/// which only a positioned box takes)
+fn paints_in_phases(node: &Node, style: &ComputedStyle) -> bool {
+    use acdom::acss::properties::keywords::Position;
+    use acdom::acss::values::effects::ClipOf;
+    node.stacking_context.is_none()
+        && !(matches!(style.position(), Position::Absolute | Position::Fixed)
+            && matches!(style.groups.clip(), ClipOf::Rect(_)))
+}
+
+/// acrender: where a child of `parent` in its paint order is painted whole (see [`Phase`]): a
+/// float in the floats' phase; an inline-level box (an inline block, an inline replaced element)
+/// and a flex or grid item in the inline content's phase, as Chrome paints them atomically there.
+/// `None` for a box that paints in each phase.
+fn painted_whole_in(child: &Node, parent: &Node) -> Option<Phase> {
+    use acdom::acss::properties::keywords::Float;
+    let style = child.style()?;
+    if *style.groups.float() != Float::None {
+        return Some(Phase::Float);
+    }
+    let inline = matches!(
+        style.groups.display(),
+        Display::Pair {
+            outside: Outside::Inline,
+            ..
+        }
+    );
+    let item = parent.style().is_some_and(|s| {
+        matches!(
+            s.groups.display(),
+            Display::Pair {
+                inside: Inside::Flex | Inside::Grid,
+                ..
+            }
+        )
+    });
+    (inline || item).then_some(Phase::Foreground)
+}
+
+impl ElementCx<'_, '_> {
+    /// acrender: the box's own background and borders (and those of a table's rows and columns
+    /// behind its cells): CSS 2.1 Appendix E steps 1 and 4
+    fn draw_own_background(&self, scene: &mut Scene, shown: bool) {
+        // acrender: the canvas already has this element's background
+        // acrender: the theme draws a native checkbox, radio or range box, and a
+        // native button's, field's or drop-down box's face and frame, not their
+        // background and border
+        let widget = self.theme_draws_box();
+        let native_box = self.native_box();
+        let themed = widget || native_box.is_some();
+        if shown && Some(self.node.id) != self.canvas_background && !themed {
+            self.draw_background(scene);
+        }
+        if let Some(native_box) = native_box.filter(|_| shown) {
+            self.draw_native_box(scene, native_box);
+        }
+        // acrender: as Chrome's theme painter, in the background phase (so under an
+        // inset shadow)
+        if shown && widget {
+            self.draw_input(scene);
+        }
+        if shown {
+            self.draw_inset_box_shadow(scene);
+        }
+        self.draw_table_row_backgrounds(scene);
+        if shown {
+            self.draw_table_borders(scene);
+        }
+        if shown && !themed {
+            self.draw_border(scene);
+        }
+    }
+
+    /// acrender: what the box paints of its own over its descendants' backgrounds and floats: its
+    /// replaced content, form control content, inline content and list marker (step 7), at its
+    /// scrolled transform
+    fn draw_own_content(&self, scene: &mut Scene, shown: bool, content_position: Point) {
+        if shown {
+            self.draw_image(scene);
+            self.draw_canvas_picture(scene);
+            #[cfg(feature = "svg")]
+            self.draw_svg(scene);
+            self.draw_sub_document(scene);
+            if !self.theme_draws_box() {
+                self.draw_input(scene);
+            }
+            self.draw_gauge(scene);
+            self.draw_select(scene);
+            self.draw_text_input_text(scene, content_position);
+        }
+        self.draw_inline_layout(scene, content_position);
+        if shown {
+            self.draw_marker(scene, content_position);
+        }
+    }
+
+    /// acrender: the in-flow children in `phase` of the walk over this box's stacking context, in
+    /// paint order (blocks, then floats), at this box's scrolled transform: each that paints in
+    /// phases paints that phase, each painted whole paints in its own phase only
+    fn draw_flow(&self, scene: &mut Scene, clip_rect: Rect, phase: Phase) {
+        let Some(children) = &*self.node.paint_children.borrow() else {
+            return;
+        };
+        let tree = self.node.tree();
+        for child_id in children {
+            let Some(child) = tree.get(*child_id) else {
+                continue;
+            };
+            let whole = match self.context.pinned.contains(child_id) {
+                true => Some(Phase::Foreground),
+                false => painted_whole_in(child, self.node),
+            };
+            match whole {
+                Some(own) if own == phase => {
+                    self.render_node(scene, *child_id, self.transform, clip_rect, Phase::All)
+                }
+                Some(_) => {}
+                None => self.render_node(scene, *child_id, self.transform, clip_rect, phase),
+            }
+        }
     }
 }

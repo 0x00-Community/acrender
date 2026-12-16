@@ -1,0 +1,49 @@
+<!doctype html>
+<html><head><style>
+  body { margin: 8px; font: 16px/20px sans-serif; color: #234 }
+  .over { height: 12px; background: #fd8 }
+  .later { margin-top: -10px; height: 24px; background: rgba(0, 128, 255, 0.9) }
+  .clip { overflow: hidden; height: 30px; border: 2px solid #888 }
+  .scroll { overflow: auto; height: 50px; width: 220px; outline: 2px dashed #a0a }
+  .fl { float: left; width: 40px; height: 30px; background: #6c6 }
+  .ib { display: inline-block; background: #fc9; padding: 0 4px }
+  .flex { display: flex; gap: 6px } .flex > div { background: #9cf }
+  td { background: #cfc; padding: 2px 6px }
+  ul { margin: 4px 0; padding-left: 24px }
+  li:nth-child(odd) { background: #eee }
+  .ol { outline: 3px solid #c33; outline-offset: -6px }
+</style></head>
+<body>
+<div class="over">text taller than its box overflows onto the next block<br>second line</div>
+<div class="later">later block</div>
+<div class="clip"><div class="fl">f</div><p style="margin: 0">clipped text with a float <span class="ib">ib</span></p></div>
+<div class="later">over the clip</div>
+<div class="scroll"><div style="height: 120px"><p class="ol">scrolled text</p><div class="fl"></div></div></div>
+<div class="flex"><div>item one</div><div>item two</div></div>
+<div class="later">over the items</div>
+<table><tr><td>cell</td><td>cell two</td></tr></table>
+<div class="later">over the table</div>
+<ul>
+  <li>row 0 <span class="ib">ib</span></li>
+  <li>row 1 <span class="ib">ib</span></li>
+  <li>row 2 <span class="ib">ib</span></li>
+  <li style="margin-top: -12px; background: rgba(0, 128, 255, 0.8)">row 3 <span class="ib">ib</span></li>
+  <li>row 4 <span class="ib">ib</span></li>
+  <li id="mutate">row 5 <span class="ib">ib</span></li>
+  <li>row 6 <span class="ib">ib</span></li>
+  <li style="margin-top: -12px; background: rgba(0, 128, 255, 0.8)">row 7 <span class="ib">ib</span></li>
+  <li>row 8 <span class="ib">ib</span></li>
+  <li>row 9 <span class="ib">ib</span></li>
+  <li>row 10 <span class="ib">ib</span></li>
+  <li style="margin-top: -12px; background: rgba(0, 128, 255, 0.8)">row 11 <span class="ib">ib</span></li>
+  <li>row 12 <span class="ib">ib</span></li>
+  <li>row 13 <span class="ib">ib</span></li>
+  <li>row 14 <span class="ib">ib</span></li>
+  <li style="margin-top: -12px; background: rgba(0, 128, 255, 0.8)">row 15 <span class="ib">ib</span></li>
+  <li>row 16 <span class="ib">ib</span></li>
+  <li>row 17 <span class="ib">ib</span></li>
+  <li>row 18 <span class="ib">ib</span></li>
+  <li style="margin-top: -12px; background: rgba(0, 128, 255, 0.8)">row 19 <span class="ib">ib</span></li>
+</ul>
+<div class="later ol">last</div>
+</body></html>

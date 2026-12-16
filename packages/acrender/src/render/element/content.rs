@@ -451,9 +451,9 @@ impl ElementCx<'_, '_> {
         self.draw_layers(scene, true, parent_style_transform, clip_rect, own);
     }
 
-    /// acrender: in-flow children (blocks, then floats; CSS 2.1 Appendix E steps 4 to 7), then the
-    /// layers with z-index >= 0: positioned boxes and stacking contexts with z-index auto or 0 in
-    /// tree order, then the positive z-index ones (steps 8 and 9)
+    /// acrender: the layers with z-index >= 0 (after the in-flow children's phases, `draw_flow`):
+    /// positioned boxes and stacking contexts with z-index auto or 0 in tree order, then the
+    /// positive z-index ones (CSS 2.1 Appendix E steps 8 and 9)
     pub(in crate::render) fn draw_children(
         &self,
         scene: &mut Scene,
@@ -461,11 +461,6 @@ impl ElementCx<'_, '_> {
         clip_rect: Rect,
         own: OwnPaint,
     ) {
-        if let Some(children) = &*self.node.paint_children.borrow() {
-            for child_id in children {
-                self.render_node(scene, *child_id, parent_style_transform, clip_rect);
-            }
-        }
         self.draw_layers(scene, false, parent_style_transform, clip_rect, own);
     }
 
@@ -667,7 +662,7 @@ impl ElementCx<'_, '_> {
             return;
         }
         if !child.scrollbars {
-            self.render_node(scene, child.node_id, at, cull);
+            self.render_node(scene, child.node_id, at, cull, Phase::All);
             return;
         }
         #[cfg(feature = "scrollbars")]

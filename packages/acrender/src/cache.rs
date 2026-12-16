@@ -149,11 +149,15 @@ impl Dep {
 
 /// A boundary child painted inside a fragment: at command index `at`, with the transform the parent
 /// passed it (the child's own location is applied on top when flattening).
+/// acrender: and what the parent painted of it (`phase`: the child's slice of that phase, or all
+/// of it), in the parent's slice `slice` (see [`Builder::begin_slice`])
 #[derive(Clone, Copy)]
 pub(crate) struct Ref {
     pub(crate) at: usize,
     pub(crate) node: NodeId,
     pub(crate) transform: Affine,
+    pub(crate) phase: crate::render::Phase,
+    pub(crate) slice: u8,
 }
 
 pub(crate) struct Fragment {
@@ -171,6 +175,39 @@ pub(crate) struct Fragment {
     /// It paints a `background-attachment: fixed` layer: placed against the viewport, so only
     /// right at the placement it was recorded for
     fixed: bool,
+    /// acrender: a box painted in phases (see `Phase`) records them one after another: where
+    /// each phase after the first starts
+    slices: Option<[usize; 3]>,
+}
+
+impl Fragment {
+    /// acrender: which of its slices its parent paints in `phase` (see `Phase`): `None` (all of
+    /// it) for `All` and for a box not painted in phases
+    pub(crate) fn slice_of(&self, phase: crate::render::Phase) -> Option<usize> {
+        self.slices.and(phase.slice())
+    }
+
+    /// acrender: the commands its parent paints of it in `phase` (see `slice_of`)
+    pub(crate) fn range(&self, phase: crate::render::Phase) -> std::ops::Range<usize> {
+        let end = self.commands.len();
+        match (self.slice_of(phase), self.slices) {
+            (Some(i), Some(starts)) => {
+                let start = i.checked_sub(1).map_or(0, |i| starts[i]);
+                start..starts.get(i).copied().unwrap_or(end)
+            }
+            _ => 0..end,
+        }
+    }
+
+    /// acrender: whether it paints anything in `phase` (commands or references in that slice)
+    pub(crate) fn paints(&self, phase: crate::render::Phase) -> bool {
+        let slice = self.slice_of(phase);
+        !self.range(phase).is_empty()
+            || self
+                .refs
+                .iter()
+                .any(|r| slice.is_none_or(|slice| usize::from(r.slice) == slice))
+    }
 }
 
 /// A fragment being recorded.
@@ -183,6 +220,9 @@ pub(crate) struct Builder {
     content: Rect,
     /// See [`Fragment::fixed`]
     pub(crate) fixed: bool,
+    /// acrender: the slice being recorded (see `begin_slice`)
+    pub(crate) slice: u8,
+    slices: Option<[usize; 3]>,
 }
 
 impl Builder {
@@ -195,6 +235,20 @@ impl Builder {
             culled: false,
             content: Rect::ZERO,
             fixed: false,
+            slice: 0,
+            slices: None,
+        }
+    }
+
+    /// acrender: the fragment's box, painted in phases (see `Phase`), begins `phase` at command
+    /// `at`: what it paints from there is that phase's slice
+    pub(crate) fn begin_slice(&mut self, phase: crate::render::Phase, at: usize) {
+        let Some(i) = phase.slice() else {
+            return;
+        };
+        self.slice = i as u8;
+        if let Some(start) = i.checked_sub(1) {
+            self.slices.get_or_insert([at; 3])[start] = at;
         }
     }
 
@@ -469,6 +523,7 @@ impl PaintCache {
             culled,
             content,
             fixed,
+            slices,
             ..
         } = builder;
         let last_used = self.frame;
@@ -484,6 +539,7 @@ impl PaintCache {
                 culled,
                 content,
                 fixed,
+                slices,
             },
         );
         self.recorded.entry(node).or_insert(old.map(|f| f.commands));
