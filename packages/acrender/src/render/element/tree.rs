@@ -307,12 +307,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // clip and scroll apply to what its descendants paint in the phase, and around its own
         // content (a box without children has nothing else to clip)
         if phase != Phase::All {
-            match phase {
-                Phase::Background if shown => cx.draw_outset_box_shadow(scene),
-                Phase::Outline if shown => cx.draw_outline(scene),
-                _ => {}
-            }
             if phase == Phase::Background {
+                if shown {
+                    cx.draw_outset_box_shadow(scene);
+                }
                 cx.draw_own_background(scene, shown);
             }
             let has_children = node
@@ -320,7 +318,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 .borrow()
                 .as_ref()
                 .is_some_and(|children| !children.is_empty());
-            #[cfg(feature = "scrollbars")]
             let unscrolled_transform = cx.transform;
             if phase == Phase::Foreground || has_children {
                 let clip = should_clip.then(|| {
@@ -347,6 +344,12 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             #[cfg(feature = "scrollbars")]
             if phase == Phase::Outline && !node.hoisted_scrollbars.get() {
                 cx.draw_scrollbars(scene, unscrolled_transform);
+            }
+            // acrender: its own outline after its descendants' (Chrome draws a box's outline over
+            // those of the boxes in it), at its unscrolled transform
+            if phase == Phase::Outline && shown {
+                cx.transform = unscrolled_transform;
+                cx.draw_outline(scene);
             }
             return;
         }

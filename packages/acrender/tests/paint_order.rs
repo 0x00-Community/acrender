@@ -131,3 +131,22 @@ fn floats_inline_blocks_and_flex_items_paint_whole_above_later_blocks() {
         );
     }
 }
+
+/// A box's outline is drawn over the outlines of the boxes in it: Chrome shows a red outline of a
+/// block over the blue outline of its first child where they overlap along its top edge
+#[test]
+fn a_blocks_outline_paints_over_its_childrens_outlines() {
+    let list = commands(
+        "<style>body { margin: 20px } div { height: 40px }</style>\
+         <div style='outline: 4px solid rgb(255, 0, 0); width: 200px'>\
+         <div style='outline: 4px solid rgb(0, 0, 255); width: 100px; height: 20px'></div></div>",
+    );
+    let (red, blue) = (
+        fill_of(&list, RED).unwrap(),
+        fill_of(&list, [0, 0, 255]).unwrap(),
+    );
+    assert!(
+        blue < red,
+        "the child's outline {blue} is over the block's {red}"
+    );
+}
