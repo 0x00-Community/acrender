@@ -131,6 +131,10 @@ pub struct HoistedPaintChild {
     /// whose lines it draws: it is placed there, and painted and hit as its part of them (see
     /// `TextLayout::span_layers`)
     pub inline_root: Option<NodeId>,
+    /// acrender: the spans with `opacity` below 1 whose groups start at this entry, outermost
+    /// first, each with how many entries its group holds (this one and those after it): a
+    /// stacking-context span and what stacks in it (see `stack_span_contexts`), faded together
+    pub groups: ThinVec<(NodeId, u32)>,
     /// `(geometry generation, offset from the stacking-context root)`, see
     /// [`Self::position`]. Generation `0` is never current.
     position: Cell<(u64, Point<f32>)>,
@@ -172,6 +176,7 @@ impl HoistedPaintChild {
             z_index,
             scrollbars: false,
             inline_root: None,
+            groups: ThinVec::new(),
             position: Cell::new((0, Point::ZERO)),
             clips: RefCell::new((0, ThinVec::new())),
         }
@@ -262,6 +267,64 @@ impl HoistedPaintChild {
         !chain_offset(tree, self.placed_in(tree), Some(sc_root_id)).1
     }
 
+    /// acrender: the area the child paints, in CSS pixels relative to the border box of its
+    /// stacking-context root `sc_root_id` (unscrolled): its scrollable overflow, transformed, or a
+    /// span's part of its inline root's lines; `None` for an entry whose node was removed since the
+    /// lists were built. `scale` is the device pixel ratio `scrollable_overflow` is stored in.
+    pub fn area(&self, tree: &NodeTree, sc_root_id: NodeId, scale: f64) -> Option<Rect<f32>> {
+        let node = tree.get(self.node_id)?;
+        let position = self.position(tree, sc_root_id);
+        // acrender: a positioned inline span draws its part of its inline root's lines
+        if let Some(root) = self.inline_root {
+            let text = tree
+                .get(root)?
+                .element_data()?
+                .inline_layout_data
+                .as_deref()?;
+            let bounds = text.span_layers.bounds.get(&self.node_id)?;
+            let (x, y) = (
+                position.x + text.padding_border.left,
+                position.y + text.padding_border.top + text.block_offset,
+            );
+            return Some(Rect {
+                left: x + bounds.left,
+                top: y + bounds.top,
+                right: x + bounds.right,
+                bottom: y + bounds.bottom,
+            });
+        }
+        let location = node.final_layout().location;
+        let mut overflow = *node.scrollable_overflow();
+        if let Some(transform) = node.transform().as_deref() {
+            overflow = transform.transform_rect_bbox(overflow);
+        }
+        let left = position.x + location.x;
+        let top = position.y + location.y;
+        let mut rect = Rect {
+            left: left + (overflow.x0 / scale) as f32,
+            top: top + (overflow.y0 / scale) as f32,
+            right: left + (overflow.x1 / scale) as f32,
+            bottom: top + (overflow.y1 / scale) as f32,
+        };
+        // acrender: a box the child's own stacking context adopted from outside it (a fixed
+        // submenu of a fixed menu) lies outside the child's overflow but is hit through it
+        if node.transform().is_none()
+            && let Some(inner) = &node.stacking_context
+            && inner
+                .children
+                .iter()
+                .any(|c| c.escapes_overflow_of(tree, self.node_id))
+        {
+            let nested = inner.hoisted_content_bbox(tree, self.node_id, scale);
+            let scroll = node.scroll_offset();
+            rect.left = rect.left.min(left + nested.left - scroll.x as f32);
+            rect.top = rect.top.min(top + nested.top - scroll.y as f32);
+            rect.right = rect.right.max(left + nested.right - scroll.x as f32);
+            rect.bottom = rect.bottom.max(top + nested.bottom - scroll.y as f32);
+        }
+        Some(rect)
+    }
+
     /// Whether [`Self::position`] is memoised for the current geometry generation.
     pub fn position_is_cached(&self, tree: &NodeTree) -> bool {
         self.position.get().0 == tree.geometry_generation()
@@ -307,61 +370,7 @@ impl StackingContext {
             return cached;
         }
 
-        // acrender: an entry whose node was removed since the lists were built has no area
-        let child_rect = |child: &HoistedPaintChild| -> Option<Rect<f32>> {
-            let node = tree.get(child.node_id)?;
-            let position = child.position(tree, sc_root_id);
-            // acrender: a positioned inline span draws its part of its inline root's lines
-            if let Some(root) = child.inline_root {
-                let text = tree
-                    .get(root)?
-                    .element_data()?
-                    .inline_layout_data
-                    .as_deref()?;
-                let bounds = text.span_layers.bounds.get(&child.node_id)?;
-                let (x, y) = (
-                    position.x + text.padding_border.left,
-                    position.y + text.padding_border.top + text.block_offset,
-                );
-                return Some(Rect {
-                    left: x + bounds.left,
-                    top: y + bounds.top,
-                    right: x + bounds.right,
-                    bottom: y + bounds.bottom,
-                });
-            }
-            let location = node.final_layout().location;
-            let mut overflow = *node.scrollable_overflow();
-            if let Some(transform) = node.transform().as_deref() {
-                overflow = transform.transform_rect_bbox(overflow);
-            }
-            let left = position.x + location.x;
-            let top = position.y + location.y;
-            let mut rect = Rect {
-                left: left + (overflow.x0 / scale) as f32,
-                top: top + (overflow.y0 / scale) as f32,
-                right: left + (overflow.x1 / scale) as f32,
-                bottom: top + (overflow.y1 / scale) as f32,
-            };
-            // acrender: a box the child's own stacking context adopted from outside it (a fixed
-            // submenu of a fixed menu) lies outside the child's overflow but is hit through it
-            if node.transform().is_none()
-                && let Some(inner) = &node.stacking_context
-                && inner
-                    .children
-                    .iter()
-                    .any(|c| c.escapes_overflow_of(tree, child.node_id))
-            {
-                let nested = inner.hoisted_content_bbox(tree, child.node_id, scale);
-                let scroll = node.scroll_offset();
-                rect.left = rect.left.min(left + nested.left - scroll.x as f32);
-                rect.top = rect.top.min(top + nested.top - scroll.y as f32);
-                rect.right = rect.right.max(left + nested.right - scroll.x as f32);
-                rect.bottom = rect.bottom.max(top + nested.bottom - scroll.y as f32);
-            }
-            Some(rect)
-        };
-
+        let child_rect = |child: &HoistedPaintChild| child.area(tree, sc_root_id, scale);
         let mut rects = self.children.iter().filter_map(child_rect);
         let mut area = rects.next().unwrap_or(Rect::ZERO);
         for pos in rects {
@@ -713,6 +722,11 @@ impl BaseDocument {
         child_starts: &[(usize, Option<NodeId>)],
         entries: &mut [HoistedPaintChild],
     ) {
+        let fades = |span: NodeId| {
+            self.nodes[span]
+                .style()
+                .is_some_and(|style| style.groups.opacity().0 < 1.0)
+        };
         let contexts: std::collections::HashMap<NodeId, i32> = spans
             .iter()
             .filter(|&&(span, _, _)| self.nodes[span].is_stacking_context_root(false))
@@ -767,6 +781,13 @@ impl BaseDocument {
             entries[start..start + 1 + below].rotate_left(1);
             for entry in &mut entries[start..end] {
                 entry.z_index = z_index;
+            }
+            // acrender: the outer spans' groups come later (innermost first), and go first
+            let span = entries[start + below].node_id;
+            if fades(span) {
+                entries[start]
+                    .groups
+                    .insert(0, (span, (end - start) as u32));
             }
         }
     }

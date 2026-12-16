@@ -507,7 +507,16 @@ impl ElementCx<'_, '_> {
             self.draw_own_scrollbars(scene, own);
         }
 
+        // acrender: where each open opacity group of a span ends (see `HoistedPaintChild::groups`)
+        let mut groups: Vec<usize> = Vec::new();
         for (index, child) in entries.iter().enumerate() {
+            for &(span, len) in &child.groups {
+                clips.close(scene);
+                visible = clip_rect;
+                let end = (index + len as usize).min(entries.len());
+                self.push_span_group(scene, span, &entries[index..end], transform);
+                groups.push(end);
+            }
             if let Some(node) = tree.get(child.node_id) {
                 let position = child.position(tree, self.node.id);
                 let at = transform.pre_translate(kurbo::Vec2 {
@@ -515,7 +524,10 @@ impl ElementCx<'_, '_> {
                     y: position.y as f64 * self.scale,
                 });
                 match own.clip {
-                    Some(shape) if child.escapes_overflow_of(tree, self.node.id) => {
+                    // (not out of an open group's layer, which is above this element's clip)
+                    Some(shape)
+                        if groups.is_empty() && child.escapes_overflow_of(tree, self.node.id) =>
+                    {
                         clips.close(scene);
                         visible = clip_rect;
                         if !self.layer_culled(node, at, own.cull) {
@@ -554,6 +566,12 @@ impl ElementCx<'_, '_> {
                     }
                 }
             }
+            while groups.last() == Some(&(index + 1)) {
+                clips.close(scene);
+                visible = clip_rect;
+                scene.pop_layer();
+                groups.pop();
+            }
             if scrollbars_after == Some(Some(index)) {
                 clips.close(scene);
                 visible = clip_rect;
@@ -561,6 +579,48 @@ impl ElementCx<'_, '_> {
             }
         }
         clips.close(scene);
+    }
+
+    /// acrender: the layer of the opacity group of the inline span `span` (`entries`, its entry
+    /// and what stacks in it): its opacity, over the area they paint, placed against `transform`
+    /// (this stacking-context root's, its scroll applied). A span's area is its lines; what it
+    /// draws past them (glyph ink, decorations, vertical padding and borders, shadows) the layer
+    /// keeps within one em of the span's font around them, as a box's opacity layer keeps to its
+    /// border box
+    fn push_span_group(
+        &self,
+        scene: &mut Scene,
+        span: NodeId,
+        entries: &[acdom::HoistedPaintChild],
+        transform: Affine,
+    ) {
+        let tree = self.node.tree();
+        let opacity = tree
+            .get(span)
+            .and_then(|node| node.style())
+            .map_or(1.0, |style| style.groups.opacity().0);
+        let stored = self.context.dom.viewport().scale_f64();
+        let area = entries
+            .iter()
+            .filter_map(|entry| entry.area(tree, self.node.id, stored))
+            .map(|a| Rect::new(a.left as f64, a.top as f64, a.right as f64, a.bottom as f64))
+            .reduce(|a, b| a.union(b))
+            .unwrap_or(Rect::ZERO);
+        let em = tree
+            .get(span)
+            .and_then(|node| node.style())
+            .map_or(16.0, |style| {
+                (style.groups.font_size().px * style.effective_zoom()) as f64
+            });
+        let area = area.inflate(em, em);
+        let scale = self.scale;
+        let device = Rect::new(
+            area.x0 * scale,
+            area.y0 * scale,
+            area.x1 * scale,
+            area.y1 * scale,
+        );
+        layers::push_layer(scene, &device, opacity, transform, None, None);
     }
 
     /// acrender: this element's overlay scrollbars, unscrolled and outside its overflow clip (left

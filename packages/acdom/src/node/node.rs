@@ -1766,16 +1766,17 @@ impl Node {
         Some(offset)
     }
 
-    /// acrender: whether this is a positioned (relative or sticky) non-atomic inline element,
-    /// which paints and is hit as a layer of its stacking context, with what is in it, rather than
-    /// with its inline root's lines (CSS 2.1 Appendix E step 8; see
-    /// [`TextLayout::span_layers`](crate::node::TextLayout::span_layers))
+    /// acrender: whether this is a positioned (relative or sticky) non-atomic inline element, or
+    /// one with `opacity` below 1 (a stacking context, painted as if it were positioned with
+    /// `z-index: 0`, CSS Color 4 §3.2), which paints and is hit as a layer of its stacking context,
+    /// with what is in it, rather than with its inline root's lines (CSS 2.1 Appendix E step 8;
+    /// see [`TextLayout::span_layers`](crate::node::TextLayout::span_layers))
     pub fn is_layered_inline(&self) -> bool {
         self.style().is_some_and(|style| {
             matches!(
                 *style.groups.position(),
                 Position::Relative | Position::Sticky
-            )
+            ) || style.groups.opacity().0 < 1.0
         }) && self.is_non_atomic_inline()
     }
 
