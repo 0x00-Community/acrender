@@ -42,4 +42,6 @@ pub(crate) use svg::{
     external_images, external_uses, inline_external_images, inline_external_uses,
     missing_local_refs,
 };
+#[cfg(test)]
+pub(crate) use text::shift_work;
 pub use text::{TextBrush, TextInputData, TextLayout};

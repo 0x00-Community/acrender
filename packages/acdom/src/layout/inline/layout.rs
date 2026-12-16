@@ -759,6 +759,13 @@ impl LayoutPassState<'_> {
         inline_layout.block_offset = block_offset;
         let line_box_top = container_pb.top + block_offset;
 
+        // acrender: the offsets of the relatively positioned spans, which move what is in them
+        if inputs.run_mode == RunMode::PerformLayout {
+            let content = final_size - content_box_inset.sum_axes();
+            let definite_height = node_size.height.is_some();
+            inline_layout.span_shifts = self.inline_span_shifts(node_id, content, definite_height);
+        }
+
         // Store sizes and positions of inline boxes
         let mut ibox_order: u32 = 0;
         let ordinary_boxes = inline_layout.layout.lines().flat_map(|line| {
@@ -853,8 +860,11 @@ impl LayoutPassState<'_> {
                             metrics.block_max_coord / scale + line_box_top,
                         )
                     });
+                // acrender: moved with the relatively positioned spans it is in, as in Chrome
+                let shift = inline_layout.shift_of(NodeId::from_u64(box_id));
+                let (line_top, line_bottom) = (line_top + shift.y, line_bottom + shift.y);
                 let (inline_area, block_area) = if is_inline_level {
-                    let x = (box_x / scale) + container_pb.left;
+                    let x = (box_x / scale) + container_pb.left + shift.x;
                     (
                         taffy::Line { start: x, end: x },
                         taffy::Line {
@@ -910,6 +920,7 @@ impl LayoutPassState<'_> {
                 // cache). The size cannot be recovered from `ibox` dimensions as the
                 // space reserved in the line is clamped to be non-negative.
                 let mut output = self.compute_child_layout(taffy::NodeId::from(box_id), box_inputs);
+                let span_shift = inline_layout.shift_of(NodeId::from_u64(box_id));
                 let size = output.size;
                 let node = &mut self.nodes[NodeId::from_u64(box_id)];
 
@@ -935,6 +946,9 @@ impl LayoutPassState<'_> {
                 // Parley positions the margin box; offset to the border box even
                 // when a negative top margin makes it extend above the margin box.
                 layout.location.y = (box_y / scale) + margin.top + line_box_top + inset_offset.y;
+                // acrender: moved with the relatively positioned spans it is in
+                layout.location.x += span_shift.x;
+                layout.location.y += span_shift.y;
                 layout.padding = padding; //.map(|p| p / scale);
                 layout.border = border; //.map(|p| p / scale);
                 layout.margin = margin;

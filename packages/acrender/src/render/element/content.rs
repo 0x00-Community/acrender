@@ -222,6 +222,7 @@ impl ElementCx<'_, '_> {
                     transform,
                     sel_start,
                     sel_end,
+                    &crate::text::Moves::of_root(self.context.dom, self.node.id, self.scale),
                 );
             }
 

@@ -168,6 +168,9 @@ pub(super) struct DecorationRunGeometry {
 /// paint a single line spanning the box rather than one segment per run.
 pub(super) struct LineDecoration {
     pub(super) node_id: NodeId,
+    /// acrender: how far the relatively positioned spans of the runs it is drawn under move them
+    /// (device px)
+    pub(super) shift: kurbo::Vec2,
     pub(super) deco: ResolvedDecoration,
     pub(super) min_x: f64,
     pub(super) max_x: f64,
@@ -368,6 +371,7 @@ pub(super) fn flush_line_decorations(
     // Draw innermost boxes first so ancestors' decorations paint on top, matching the
     // per-run drawing order this replaced (`stack.iter().rev()`).
     for acc in deco_boxes.iter().rev() {
+        let transform = transform * Affine::translate(acc.shift);
         let deco = &acc.deco;
         // Prefer the decorating box's own font; fall back to the first run it covers.
         let geom = match (&acc.own, &acc.first) {

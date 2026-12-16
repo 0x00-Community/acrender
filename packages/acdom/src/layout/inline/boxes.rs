@@ -1,5 +1,6 @@
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::BaselineSource;
+use std::collections::HashMap;
 use taffy::{
     AvailableSpace, CompactLength, CoreStyle as _, LayoutInput, LayoutPartialTree as _,
     MaybeMath as _, MaybeResolve as _, Overflow, ResolveOrZero as _, Size,
@@ -73,6 +74,89 @@ pub(super) fn inline_box_inputs(
 }
 
 impl LayoutPassState<'_> {
+    /// acrender: how far relative positioning moves each node in the lines of the inline root
+    /// `root_id` (see [`TextLayout::span_shifts`](crate::node::TextLayout::span_shifts)), worked
+    /// out top-down in one walk of its inline content: a span moves by what moves its parent and
+    /// by its own offset, `left` / `right` of the root's `content` width (`left` wins, `right` in
+    /// an RTL root), `top` / `bottom` of its height when that is `definite_height` (`top` wins;
+    /// otherwise a percentage counts as `auto`), as in Chrome 159; text and boxes move with their
+    /// parent
+    pub(crate) fn inline_span_shifts(
+        &self,
+        root_id: NodeId,
+        content: Size<f32>,
+        definite_height: bool,
+    ) -> HashMap<NodeId, taffy::Point<f32>> {
+        let root = &self.nodes[root_id];
+        let rtl = self.child_layout_style(root).direction() == taffy::Direction::Rtl;
+        let mut shifts = HashMap::new();
+        let mut pending: Vec<(NodeId, taffy::Point<f32>)> = Vec::new();
+        fn in_flow(node: &crate::Node) -> impl Iterator<Item = NodeId> + '_ {
+            let children = node.children.iter().copied();
+            node.before()
+                .into_iter()
+                .chain(children)
+                .chain(node.after())
+        }
+        pending.extend(in_flow(root).map(|id| (id, taffy::Point::ZERO)));
+        while let Some((id, shift)) = pending.pop() {
+            #[cfg(test)]
+            crate::node::shift_work::step();
+            let node = &self.nodes[id];
+            let span = node.is_non_atomic_inline();
+            let contents = node
+                .display_style()
+                .is_some_and(|display| display.inside() == DisplayInside::Contents);
+            let shift = match span {
+                true => self
+                    .relative_offset(id, content, definite_height, rtl)
+                    .map_or(shift, |offset| taffy::Point {
+                        x: shift.x + offset.x,
+                        y: shift.y + offset.y,
+                    }),
+                false => shift,
+            };
+            if shift != taffy::Point::ZERO {
+                shifts.insert(id, shift);
+            }
+            if span || contents {
+                pending.extend(in_flow(node).map(|id| (id, shift)));
+            }
+        }
+        shifts
+    }
+
+    /// acrender: the offset of the relatively positioned inline span `id` (see
+    /// [`inline_span_shifts`](Self::inline_span_shifts)); `None` when it is not one or does not move
+    fn relative_offset(
+        &self,
+        id: NodeId,
+        content: Size<f32>,
+        definite_height: bool,
+        rtl: bool,
+    ) -> Option<taffy::Point<f32>> {
+        let style = self.child_layout_style(&self.nodes[id]);
+        if style.position() != taffy::Position::Relative {
+            return None;
+        }
+        let inset = style.inset();
+        let height = definite_height.then_some(content.height);
+        let left = inset.left.maybe_resolve(content.width, resolve_calc_value);
+        let right = inset.right.maybe_resolve(content.width, resolve_calc_value);
+        let top = inset.top.maybe_resolve(height, resolve_calc_value);
+        let bottom = inset.bottom.maybe_resolve(height, resolve_calc_value);
+        let x = match rtl {
+            true => right.map(|x| -x).or(left),
+            false => left.or(right.map(|x| -x)),
+        };
+        let y = top.or(bottom.map(|y| -y));
+        let offset = taffy::Point {
+            x: x.unwrap_or(0.0),
+            y: y.unwrap_or(0.0),
+        };
+        (offset != taffy::Point::ZERO).then_some(offset)
+    }
+
     /// acrender: lay out the out-of-flow boxes of the inline root `node_id` whose containing block
     /// is one of its inline spans (CSS2 §10.1: the span is positioned, or for `fixed` boxes
     /// filtered), out of `output.oof_candidates`, and give the ids of those laid out. Their
@@ -189,7 +273,7 @@ impl LayoutPassState<'_> {
         };
         let basis = text.content_size.width;
         let fragments: Vec<taffy::Rect<f32>> = self.nodes[span]
-            .inline_fragment_boxes_in(root, &text.layout, origin, basis)
+            .inline_fragment_boxes_in(root, text, origin, basis)
             .collect();
         let (Some(start), Some(end)) = (fragments.first(), fragments.last()) else {
             let at = taffy::Point {
@@ -216,56 +300,13 @@ impl LayoutPassState<'_> {
         let top = start.top + border.top;
         let bottom = (end.bottom - border.bottom).max(top);
         drop(style);
-        let shift = self.span_relative_offset(root_id, span, text.content_size);
         taffy::OofPositioningArea {
             size: Size {
                 width: right - left,
                 height: bottom - top,
             },
-            offset: taffy::Point {
-                x: left + shift.x,
-                y: top + shift.y,
-            },
+            offset: taffy::Point { x: left, y: top },
         }
-    }
-
-    /// How far the relative positioning of `span` and of the spans it is in moves it within the
-    /// inline root `root_id`, whose content box (their containing block) is `content` large
-    fn span_relative_offset(
-        &self,
-        root_id: NodeId,
-        span: NodeId,
-        content: Size<f32>,
-    ) -> taffy::Point<f32> {
-        let root = &self.nodes[root_id];
-        let root_parent = root.is_anonymous().then_some(root.parent).flatten();
-        let rtl = self.child_layout_style(root).direction() == taffy::Direction::Rtl;
-        let mut shift = taffy::Point::ZERO;
-        let mut current = Some(span);
-        while let Some(id) = current.filter(|&id| id != root_id && Some(id) != root_parent) {
-            let style = self.child_layout_style(&self.nodes[id]);
-            if style.position() == taffy::Position::Relative {
-                let inset = style.inset();
-                let resolve = |value: taffy::LengthPercentageAuto, basis: f32| {
-                    value.maybe_resolve(basis, resolve_calc_value)
-                };
-                let (left, right) = (
-                    resolve(inset.left, content.width),
-                    resolve(inset.right, content.width),
-                );
-                let (top, bottom) = (
-                    resolve(inset.top, content.height),
-                    resolve(inset.bottom, content.height),
-                );
-                shift.x += match rtl {
-                    true => right.map(|x| -x).or(left).unwrap_or(0.0),
-                    false => left.or(right.map(|x| -x)).unwrap_or(0.0),
-                };
-                shift.y += top.or(bottom.map(|y| -y)).unwrap_or(0.0);
-            }
-            current = self.nodes[id].parent;
-        }
-        shift
     }
 
     /// Add what the boxes laid out in the spans of the inline root `node_id` (`hoisted`) reach to

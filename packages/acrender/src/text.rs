@@ -6,7 +6,7 @@ use acdom::acss::values::display::{Display, Inside, Outside};
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::length::ComputedMargin;
 use acdom::{BaseDocument, NodeId, node::TextBrush};
-use kurbo::{Affine, Rect};
+use kurbo::{Affine, Rect, Vec2};
 use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
 use peniko::Fill;
 use std::collections::HashMap;
@@ -21,6 +21,33 @@ use decoration::{
     DecorationRunGeometry, DecorationStackEntry, LineDecoration, flush_line_decorations,
     resolve_decoration_entry,
 };
+
+/// acrender: how far relative positioning moves what an inline element or text draws in the
+/// lines of an inline root (the offsets of the relatively positioned spans it is in, and its own),
+/// in device pixels; nothing for the lines of a box with none (a text field's, a marker's)
+pub(crate) struct Moves<'a> {
+    text: Option<&'a acdom::node::TextLayout>,
+    scale: f64,
+}
+
+impl<'a> Moves<'a> {
+    pub(crate) fn of_root(doc: &'a BaseDocument, inline_root_id: NodeId, scale: f64) -> Self {
+        let text = doc
+            .get_node(inline_root_id)
+            .and_then(|root| root.element_data())
+            .and_then(|element| element.inline_layout_data.as_deref())
+            .filter(|text| !text.span_shifts.is_empty());
+        Self { text, scale }
+    }
+
+    pub(crate) fn of(&self, id: NodeId) -> kurbo::Vec2 {
+        let Some(text) = self.text else {
+            return kurbo::Vec2::ZERO;
+        };
+        let shift = text.shift_of(id);
+        kurbo::Vec2::new(shift.x as f64 * self.scale, shift.y as f64 * self.scale)
+    }
+}
 
 /// Draw the backgrounds of inline elements (e.g. `<span style="background: ...">`).
 ///
@@ -45,6 +72,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
 ) {
     let doc = painter.dom;
     use acdom::node::InlineEdge;
+    let moves = Moves::of_root(doc, inline_root_id, doc.viewport().scale_f64());
     // elements open at the end of the previous line (they continue on this one), in opening order
     let mut carried: Vec<(NodeId, u64)> = Vec::new();
     let mut fragments: Vec<InlineFragment> = Vec::new();
@@ -191,7 +219,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     let y1 = baseline + run_metrics.descent as f64;
                     scene.fill(
                         Fill::NonZero,
-                        transform,
+                        transform * Affine::translate(moves.of(node_id)),
                         bg_color,
                         None,
                         &Rect::new(x0, y0, x1, y1),
@@ -215,7 +243,14 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
         l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right
     });
     for fragment in &fragments {
-        fragment.draw(scene, painter, (layout, transform, inline_root_id), basis);
+        let moved = moves.of(fragment.node);
+        fragment.draw(
+            scene,
+            painter,
+            (layout, transform, inline_root_id),
+            basis,
+            moved,
+        );
     }
 }
 
@@ -261,16 +296,20 @@ impl InlineFragment {
     }
 
     /// basis: the containing block's width (CSS px), for percentage padding / margin; `transform`
-    /// places `layout` (the inline root's)
+    /// places `layout` (the inline root's); acrender: `moved`, how far relative positioning moves
+    /// the element (device px), moves the piece (its text clip moves its runs itself)
     fn draw<'dom>(
         &self,
         scene: &mut impl PaintScene,
         painter: &'dom crate::render::DocumentPainter<'dom, '_>,
         (layout, transform, inline_root): (&'dom Layout<TextBrush>, Affine, NodeId),
         basis: f32,
+        moved: Vec2,
     ) {
         use crate::kurbo_css::{CssBox, NonUniformRoundedRectRadii};
-        use kurbo::{Insets, Vec2};
+        use kurbo::Insets;
+        let unmoved = transform;
+        let transform = transform * Affine::translate(moved);
         let Some(node) = painter.dom.get_node(self.node) else {
             return;
         };
@@ -348,7 +387,7 @@ impl InlineFragment {
             line: self.line,
             node: self.node,
             inline_root,
-            transform,
+            transform: unmoved,
         };
         painter.draw_inline_fragment(
             scene,
@@ -646,6 +685,7 @@ pub(crate) fn stroke_text<'a>(
     stack.clear();
     path_scratch.clear();
     deco_boxes.clear();
+    let moves = Moves::of_root(doc, inline_root_id, scale);
 
     // acrender: `text-overflow: ellipsis`: the box's end edge and the "…" marker's glyph run
     let ellipsis = ellipsis.and_then(|e| {
@@ -788,6 +828,10 @@ pub(crate) fn stroke_text<'a>(
                             y: glyph.y,
                         })
                 };
+                // acrender: moved with the relatively positioned spans it is in
+                let moved = moves.of(style.brush.id);
+                let line_transform = transform;
+                let transform = transform * Affine::translate(moved);
                 let mut paint_glyphs = |scene: &mut _, paint: Color, at: Affine| {
                     PaintScene::draw_glyphs(
                         scene,
@@ -815,7 +859,7 @@ pub(crate) fn stroke_text<'a>(
                             marker,
                             (x, glyph_run.baseline()),
                             root_color,
-                            transform,
+                            line_transform,
                             scale,
                         );
                     }
@@ -867,7 +911,7 @@ pub(crate) fn stroke_text<'a>(
                         marker,
                         (x, glyph_run.baseline()),
                         root_color,
-                        transform,
+                        line_transform,
                         scale,
                     );
                 }
@@ -902,11 +946,16 @@ pub(crate) fn stroke_text<'a>(
                     if entry.decoration.is_none() {
                         continue;
                     }
-                    let idx = match deco_boxes.iter().position(|d| d.node_id == entry.node_id) {
+                    // acrender: the runs a span moves have their own piece of the line
+                    let idx = match deco_boxes
+                        .iter()
+                        .position(|d| d.node_id == entry.node_id && d.shift == moved)
+                    {
                         Some(idx) => idx,
                         None => {
                             deco_boxes.push(LineDecoration {
                                 node_id: entry.node_id,
+                                shift: moved,
                                 deco: entry.decoration.clone().unwrap(),
                                 min_x: f64::INFINITY,
                                 max_x: f64::NEG_INFINITY,
@@ -956,20 +1005,52 @@ pub(crate) fn stroke_text<'a>(
 
 /// Draw selection highlight rectangles for the given byte range in a layout.
 /// Uses Parley's Selection type for accurate geometry calculation.
+///
+/// acrender: the highlight over text a relatively positioned span moves is moved with it (`moves`)
 pub(crate) fn draw_text_selection(
     scene: &mut impl PaintScene,
     layout: &Layout<TextBrush>,
     transform: Affine,
     selection_start: usize,
     selection_end: usize,
+    moves: &Moves<'_>,
 ) {
     let anchor = Cursor::from_byte_index(layout, selection_start, Affinity::Downstream);
     let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
     let selection = Selection::new(anchor, focus);
 
-    selection.geometry_with(layout, |rect, _line_idx| {
+    selection.geometry_with(layout, |rect, line_idx| {
         let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
-        scene.fill(Fill::NonZero, transform, SELECTION_COLOR, None, &rect);
+        // acrender: the pieces of the highlight over runs that are moved, each where its run is drawn
+        let mut moved: Vec<(f64, f64)> = Vec::new();
+        if moves.text.is_some()
+            && let Some(line) = layout.get(line_idx)
+        {
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(run) = item else {
+                    continue;
+                };
+                let shift = moves.of(run.style().brush.id);
+                let x0 = (run.offset() as f64).max(rect.x0);
+                let x1 = ((run.offset() + run.advance()) as f64).min(rect.x1);
+                if shift == kurbo::Vec2::ZERO || x1 <= x0 {
+                    continue;
+                }
+                let piece = kurbo::Rect::new(x0, rect.y0, x1, rect.y1);
+                let at = transform * Affine::translate(shift);
+                scene.fill(Fill::NonZero, at, SELECTION_COLOR, None, &piece);
+                moved.push((x0, x1));
+            }
+        }
+        moved.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut from = rect.x0;
+        for (x0, x1) in moved.into_iter().chain([(rect.x1, rect.x1)]) {
+            if x0 > from {
+                let piece = kurbo::Rect::new(from, rect.y0, x0, rect.y1);
+                scene.fill(Fill::NonZero, transform, SELECTION_COLOR, None, &piece);
+            }
+            from = from.max(x1);
+        }
     });
 }
 

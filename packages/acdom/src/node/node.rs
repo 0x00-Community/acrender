@@ -1,4 +1,4 @@
-use super::ElementState;
+use super::{ElementState, TextBrush, TextLayout};
 use crate::Document;
 use crate::layout::damage::RestyleDamage;
 use crate::layout::display::{Display, DisplayInside, DisplayOutside};
@@ -1427,13 +1427,9 @@ impl Node {
         if self.flags.is_inline_root() {
             let element_data = &self.element_data().unwrap();
             if let Some(ild) = element_data.inline_layout_data.as_ref() {
-                let layout = &ild.layout;
-                let scale = layout.scale();
                 let y = y - ild.block_offset;
 
-                if let Some((cluster, _side)) =
-                    Cluster::from_point_exact(layout, x * scale, y * scale)
-                {
+                if let Some(cluster) = self.cluster_at(ild, x, y) {
                     let node_id = cluster.style().brush.id;
                     let text_pointer_events_none =
                         self.with(node_id).style().is_some_and(|style| {
@@ -1533,6 +1529,69 @@ impl Node {
         }
     }
 
+    /// acrender: the cluster of this inline root's text at `(x, y)` (relative to its first line),
+    /// where it is drawn: moved by the relatively positioned spans it is in. Text such a span moves
+    /// comes first, as it paints above the text that stays (a positioned box)
+    fn cluster_at<'a>(
+        &self,
+        text: &'a TextLayout,
+        x: f32,
+        y: f32,
+    ) -> Option<Cluster<'a, TextBrush>> {
+        if let Some((cluster, ..)) = self.moved_cluster_at(text, x, y) {
+            return Some(cluster);
+        }
+        let scale = text.layout.scale();
+        let (cluster, _) = Cluster::from_point_exact(&text.layout, x * scale, y * scale)?;
+        let unmoved = text.shift_of(cluster.style().brush.id) == taffy::Point::ZERO;
+        unmoved.then_some(cluster)
+    }
+
+    /// acrender: the cluster at `(x, y)` that a relatively positioned span moves there, with the
+    /// side of it the point is on and how far it is moved (see [`cluster_at`](Self::cluster_at)):
+    /// of those there, the one drawn last. One pass over the clusters, each moved by its own shift
+    /// (one lookup), so many spans moved by many different offsets cost no more than one
+    fn moved_cluster_at<'a>(
+        &self,
+        text: &'a TextLayout,
+        x: f32,
+        y: f32,
+    ) -> Option<(Cluster<'a, TextBrush>, ClusterSide, taffy::Point<f32>)> {
+        if text.span_shifts.is_empty() {
+            return None;
+        }
+        let scale = text.layout.scale();
+        let mut found = None;
+        for line in text.layout.lines() {
+            let metrics = line.metrics();
+            let mut edge = metrics.offset + metrics.inline_min_coord;
+            for run in line.runs() {
+                for cluster in run.visual_clusters() {
+                    #[cfg(test)]
+                    crate::node::shift_work::step();
+                    let start = edge;
+                    let advance = cluster.advance();
+                    edge += advance;
+                    let shift = text.shift_of(cluster.style().brush.id);
+                    if shift == taffy::Point::ZERO {
+                        continue;
+                    }
+                    let (x, y) = ((x - shift.x) * scale, (y - shift.y) * scale);
+                    let across = (start..=start + advance).contains(&x);
+                    let down = (metrics.block_min_coord..metrics.block_max_coord).contains(&y);
+                    if across && down {
+                        let side = match x <= start + advance * 0.5 {
+                            true => ClusterSide::Left,
+                            false => ClusterSide::Right,
+                        };
+                        found = Some((cluster, side, shift));
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// Get the text byte offset at a given point, using coordinates already transformed
     /// to be relative to this inline root's content box.
     /// Returns Some(byte_offset) if the point hits text, None otherwise.
@@ -1548,7 +1607,11 @@ impl Node {
         let y = y - inline_layout.block_offset;
 
         // Use Parley's cluster hit testing (from_point is more forgiving than from_point_exact)
-        let (cluster, side) = Cluster::from_point(layout, x * scale, y * scale)?;
+        // acrender: text a relatively positioned span moves is found where it is drawn first
+        let (cluster, side) = match self.moved_cluster_at(inline_layout, x, y) {
+            Some((cluster, side, _)) => (cluster, side),
+            None => Cluster::from_point(layout, x * scale, y * scale)?,
+        };
 
         // Determine byte offset based on which side of the cluster was clicked
         // For LTR text: left side = start of cluster, right side = end of cluster
@@ -1863,30 +1926,34 @@ impl Node {
             y: content_box_inset.top + inline_layout.block_offset,
         };
         let basis = root_layout.size.width - content_box_inset.left - content_box_inset.right;
-        Some(self.inline_fragment_boxes_in(inline_root, &inline_layout.layout, origin, basis))
+        Some(self.inline_fragment_boxes_in(inline_root, inline_layout, origin, basis))
     }
 
-    /// acrender: [`inline_fragment_boxes`](Self::inline_fragment_boxes) from the lines of `layout`,
-    /// the text layout of `inline_root`, whose content box (above its first line) starts at
+    /// acrender: [`inline_fragment_boxes`](Self::inline_fragment_boxes) from the lines of `text`,
+    /// the text layout of `inline_root` (moved by the relative offsets of the element and the spans
+    /// it is in), whose content box (above its first line) starts at
     /// `origin` in its border box; `basis` (its content width) resolves percentage padding. The
     /// layout of the inline root passes the geometry of the run it is in, before the box has it
     pub(crate) fn inline_fragment_boxes_in<'a>(
         &'a self,
         inline_root: &'a Node,
-        layout: &'a parley::Layout<crate::node::TextBrush>,
+        text: &'a crate::node::TextLayout,
         origin: taffy::Point<f32>,
         basis: f32,
     ) -> impl Iterator<Item = taffy::Rect<f32>> + 'a {
         use parley::PositionedLayoutItem;
 
+        let layout = &text.layout;
         let scale = layout.scale();
+        // acrender: where relative positioning moves this element and the spans it is in
+        let shift = text.shift_of(self.id);
 
         // acrender: what is in this element (and the element), each with whether it sits on the
         // element's baseline, found once rather than by a walk up from each item of the lines,
         // which went quadratic in the depth of nested spans
         let inside = self.inline_content_on_baseline();
 
-        let (origin_x, origin_y) = (origin.x, origin.y);
+        let (origin_x, origin_y) = (origin.x + shift.x, origin.y + shift.y);
 
         // acrender: a line's fragment is as tall as the element's own content area (its first
         // available font's ascent and descent around its baseline) and its vertical padding and

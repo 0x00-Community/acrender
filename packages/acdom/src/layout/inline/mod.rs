@@ -176,8 +176,8 @@ mod tests {
         near(q4.y + q4.height, bottom, "q4 bottom");
         fills("a5", "ib", false);
         let [left, top, ..] = area("moved", 2.0, false);
-        near(rect("q6").x, left + 7.0, "q6 left");
-        near(rect("q6").y, top + 5.0, "q6 top");
+        near(rect("q6").x, left, "q6 left");
+        near(rect("q6").y, top, "q6 top");
         let [_, top, ..] = area("low", 2.0, false);
         let scroller = &doc.nodes[id("scroller")];
         let padding_edge = rect("scroller").y + 3.0;
@@ -210,5 +210,169 @@ mod tests {
         assert_eq!(left, (rect("q4").x - first("out").x).round());
         let (parent, ..) = offsets("a4");
         assert_eq!(parent.as_deref(), Some("in"));
+    }
+
+    /// Chrome 159 draws a relatively positioned inline span, and all in it, moved by its offsets:
+    /// its fragments, the boxes in it (an inline-block, an out-of-flow box at its static
+    /// position), its offsets, and where it is hit. `left` wins over `right` (`right` in an RTL
+    /// block), `top` over `bottom`; a percentage `top` is of the block's height when that is
+    /// definite, `auto` when it is not; spans in spans move by both. The places follow the fonts,
+    /// so each page is compared with itself without the offsets (acdom drew every span where it
+    /// would be without them)
+    #[test]
+    fn a_relatively_positioned_span_moves_with_all_in_it() {
+        let page = |offsets: bool| {
+            let css = match offsets {
+                true => {
+                    "#s1 { left: 7px; top: 5px } #s2 { right: 9px; bottom: 4px } \
+                         #s3 { top: 50%; left: 10% } #s4 { top: 50% } #s5 { left: 2px; top: 3px } \
+                         #s6 { left: 6px; top: 4px } #s7 { left: 3px; right: 100px; top: 4px; bottom: 100px } \
+                         #s8 { left: 6px; right: 4px } #s9 { left: 11px; top: -6px } \
+                         #s10 { left: 5px; top: 8px }"
+                }
+                false => "",
+            };
+            let html = format!(
+                "<style>body {{ margin: 0; font: 16px/20px sans-serif }} div {{ width: 260px }} \
+                 span {{ position: relative }} {css}</style>\
+                 <div>aa <span id=s1>bbbb</span> cc</div>\
+                 <div>aa <span id=s2>bbbb</span> cc</div>\
+                 <div style='height: 60px'>aa <span id=s3>bbbb</span> cc</div>\
+                 <div>aa <span id=s4>bbbb</span> cc</div>\
+                 <div>aa <span id=s5>xx <span id=s6>yy</span></span> cc</div>\
+                 <div>aa <span id=s7>bbbb</span> cc</div>\
+                 <div dir=rtl>aa <span id=s8>bbbb</span> cc</div>\
+                 <div style='width: 150px'>lead text <span id=s9>wraps over two lines</span> tail</div>\
+                 <div>aa <span id=s10>x<b id=ib style='display: inline-block; width: 20px; height: 12px'></b><i id=q style='position: absolute; width: 6px; height: 6px'></i>y</span> cc</div>"
+            );
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                ..DocumentConfig::default()
+            };
+            let mut doc: BaseDocument = crate::test_html::load(&html, config);
+            doc.resolve(0.0);
+            doc
+        };
+        let (still, moved) = (page(false), page(true));
+        let id = |doc: &BaseDocument, name: &str| -> NodeId {
+            doc.nodes
+                .iter()
+                .find(|(_, n)| n.attr(markup5ever::local_name!("id")) == Some(name))
+                .map(|(k, _)| k)
+                .unwrap()
+        };
+        let rects = |doc: &BaseDocument, name: &str| doc.node_client_rects(id(doc, name));
+        for (name, dx, dy) in [
+            ("s1", 7.0, 5.0),
+            ("s2", -9.0, -4.0),
+            ("s3", 26.0, 30.0),
+            ("s4", 0.0, 0.0),
+            ("s5", 2.0, 3.0),
+            ("s6", 8.0, 7.0),
+            ("s7", 3.0, 4.0),
+            ("s8", -4.0, 0.0),
+            ("s9", 11.0, -6.0),
+            ("s10", 5.0, 8.0),
+            ("ib", 5.0, 8.0),
+            ("q", 5.0, 8.0),
+        ] {
+            let (from, to) = (rects(&still, name), rects(&moved, name));
+            assert_eq!(from.len(), to.len(), "{name}");
+            for (a, b) in from.iter().zip(&to) {
+                assert_eq!((b.x - a.x, b.y - a.y), (dx, dy), "{name}: {a:?} -> {b:?}");
+                assert_eq!((b.width, b.height), (a.width, a.height), "{name}");
+            }
+        }
+        let offsets = |doc: &BaseDocument, name: &str| {
+            let r = doc.offset_rect(id(doc, name)).unwrap();
+            (r.x, r.y)
+        };
+        let (a, b) = (offsets(&still, "s1"), offsets(&moved, "s1"));
+        assert_eq!((b.0 - a.0, b.1 - a.1), (7.0, 5.0), "offsetLeft / offsetTop");
+        let (a, b) = (offsets(&still, "s6"), offsets(&moved, "s6"));
+        assert_eq!(
+            (b.0 - a.0, b.1 - a.1),
+            (6.0, 4.0),
+            "s6 from s5: its own offsets"
+        );
+        assert_eq!(
+            offsets(&still, "ib"),
+            offsets(&moved, "ib"),
+            "ib from s10, both moved"
+        );
+
+        let first = rects(&moved, "s1")[0];
+        let (x, y) = ((first.x + first.width / 2.0) as f32, (first.y + 9.0) as f32);
+        assert_eq!(moved.element_from_point(x, y), Some(id(&moved, "s1")));
+        let was = rects(&still, "s1")[0];
+        let (x, y) = ((was.x + 2.0) as f32, (was.y + 3.0) as f32);
+        assert_ne!(moved.element_from_point(x, y), Some(id(&moved, "s1")));
+        let still_hit = still.element_from_point(x, y);
+        assert_eq!(
+            still_hit,
+            Some(id(&still, "s1")),
+            "it was there without the offsets"
+        );
+    }
+
+    /// acrender: the work that moving the text of relatively positioned spans nested `n` deep takes
+    /// (laying them out, then client rects of and a hit test on the innermost span, each span moved
+    /// by an offset of its own, so `n` different shifts) grows linearly with `n`: counted, not timed,
+    /// in walk steps, shift lookups and clusters gone through, at most 100 a span and about twice
+    /// as many at `2n`. Walking up the spans for each lookup took steps quadratic in `n`
+    #[test]
+    fn deeply_nested_relatively_positioned_spans_take_linear_work() {
+        let work = |depth: usize| {
+            let html = format!(
+                "<style>body {{ margin: 0; font: 16px/20px sans-serif }} div {{ width: 600px }} \
+                 span {{ position: relative; left: 0.015625px; top: 0.0078125px }}</style>\
+                 <div>{}{}</div>",
+                "<span>".repeat(depth),
+                "x </span>".repeat(depth)
+            );
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+                ..DocumentConfig::default()
+            };
+            let mut doc: BaseDocument = crate::test_html::load(&html, config);
+            crate::node::shift_work::take();
+            doc.resolve(0.0);
+            let named = |tag: &str| {
+                let found = doc.nodes.iter().filter(|(_, node)| {
+                    node.element_data()
+                        .is_some_and(|element| &*element.name.local == tag)
+                });
+                found.last().map(|(id, _)| id).unwrap()
+            };
+            let (root, innermost) = (named("div"), named("span"));
+            for _ in 0..10 {
+                let rect = doc.node_client_rects(innermost)[0];
+                let (x, y) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+                let hit = doc.element_from_point(x as f32, y as f32);
+                assert_eq!(hit, Some(innermost), "found where it is drawn");
+            }
+            let steps = crate::node::shift_work::take();
+            let text = doc.nodes[root].element_data().unwrap();
+            let text = text.inline_layout_data.as_deref().unwrap();
+            let shift = text.shift_of(innermost);
+            let moved = (depth as f32 / 64.0, depth as f32 / 128.0);
+            assert_eq!((shift.x, shift.y), moved, "the innermost moves by all");
+            steps
+        };
+        let depth = 1_500;
+        let (once, twice) = (work(depth), work(2 * depth));
+        assert!(once > depth as u64, "the steps are counted: {once}");
+        assert!(once <= 100 * depth as u64, "{depth} spans: {once} steps");
+        assert!(
+            twice <= 100 * 2 * depth as u64,
+            "{} spans: {twice} steps",
+            2 * depth
+        );
+        assert!(
+            twice * 10 <= once * 22,
+            "{depth} spans: {once} steps, {}: {twice}",
+            2 * depth
+        );
     }
 }

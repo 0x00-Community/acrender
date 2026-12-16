@@ -29,6 +29,11 @@ pub struct TextLayout {
     /// acrender: the size of the box's content box in that run, which percentages of a span's
     /// padding and offsets resolve against
     pub content_size: taffy::Size<f32>,
+    /// acrender: how far (CSS px) relative positioning moves each node in this box's lines that a
+    /// relatively positioned inline span moves: the offsets of the spans it is in added up, and
+    /// its own if it is one; a node not here does not move (see [`shift_of`](Self::shift_of)).
+    /// Set by each `RunMode::PerformLayout` run of inline layout, top-down in one walk
+    pub span_shifts: std::collections::HashMap<NodeId, taffy::Point<f32>>,
     /// acrender: "…" shaped in the root's own style, when the root has `text-overflow: ellipsis` (the
     /// marker uses the box's first available font, not that of the text it replaces).
     pub ellipsis: Option<parley::layout::Layout<TextBrush>>,
@@ -43,6 +48,17 @@ pub struct TextLayout {
 impl TextLayout {
     pub fn new() -> Self {
         Default::default()
+    }
+
+    /// acrender: how far relative positioning moves what the inline element, text or box `id` (in
+    /// this box's lines) draws, see [`span_shifts`](Self::span_shifts)
+    pub fn shift_of(&self, id: NodeId) -> taffy::Point<f32> {
+        #[cfg(test)]
+        shift_work::step();
+        self.span_shifts
+            .get(&id)
+            .copied()
+            .unwrap_or(taffy::Point::ZERO)
     }
 
     pub fn content_widths(&mut self) -> ContentWidths {
@@ -210,5 +226,27 @@ impl TextInputData {
         let consumed = self.scroll_offset - new_offset;
         self.scroll_offset = new_offset;
         delta - consumed
+    }
+}
+
+/// acrender: a count of the steps that moving text by relatively positioned spans takes (a node
+/// of the walk that works the shifts out, a shift looked up, a cluster gone through in a hit
+/// test), so that a test can check they grow linearly with the number of spans by counting rather
+/// than by timing
+#[cfg(test)]
+pub(crate) mod shift_work {
+    use std::cell::Cell;
+
+    thread_local! {
+        static STEPS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn step() {
+        STEPS.with(|steps| steps.set(steps.get() + 1));
+    }
+
+    /// The steps counted on this thread since the last call
+    pub(crate) fn take() -> u64 {
+        STEPS.with(|steps| steps.replace(0))
     }
 }
