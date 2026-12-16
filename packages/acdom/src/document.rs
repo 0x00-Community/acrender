@@ -2872,8 +2872,10 @@ impl BaseDocument {
     /// `body`, or there is none).
     ///
     /// Nodes with their own layout box use that box directly. Non-atomic inline elements
-    /// have no layout box: they use the bounding box of their per-line-box fragments, and
-    /// their `offsetParent` is resolved from the containing inline root.
+    /// have no layout box: they are placed at their first fragment's top left and are as wide
+    /// and tall as the bounding box of their per-line-box fragments (as in Chrome, whose
+    /// offsetLeft / offsetTop of a wrapped inline are its first line's), and their
+    /// `offsetParent` is resolved from the containing inline root.
     pub fn offset_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
         let node = self.get_node(node_id)?;
 
@@ -2901,13 +2903,15 @@ impl BaseDocument {
             });
         };
 
-        // Union the per-line-box fragments into a single bounding box
+        // Union the per-line-box fragments into a single bounding box, placed at the first
+        let mut rects = rects.peekable();
+        let first = *rects.peek()?;
         let bounds = rects.reduce(BoundingRect::union)?;
 
         // Fragment rects are viewport-relative; convert to document-relative
         let scroll = self.viewport_scroll();
-        let mut x = bounds.x + scroll.x;
-        let mut y = bounds.y + scroll.y;
+        let mut x = first.x + scroll.x;
+        let mut y = first.y + scroll.y;
 
         // Resolve the offsetParent up through the inline elements around this one to the inline
         // root (the root itself if it is positioned) and above

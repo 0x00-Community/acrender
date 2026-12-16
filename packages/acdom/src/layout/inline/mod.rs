@@ -320,10 +320,10 @@ mod tests {
     /// of a wrapped span holds it (in an RTL block, where it hangs on the left, the first fragment
     /// is not stretched over it), a span with nothing else there gets an empty fragment where it
     /// was, and preserved white space hanging at a line's end (pre-wrap) is a fragment of its own.
-    /// Chrome's rects, in the
+    /// offsetLeft / offsetTop of a wrapped span are its first fragment's. Chrome's rects, in the
     /// same font (Go Mono), within two layout units (Chrome rounds each text item's width up to a
     /// layout unit, so it starts an RTL line's content up to a unit an item further left); acdom
-    /// put the white space in the fragments
+    /// put the white space in the fragments, and offsetLeft at the bounding box
     #[test]
     fn white_space_a_line_ends_with_is_in_no_fragment() {
         let html = "<style>body { margin: 0; font: 16px/20px sans-serif } \
@@ -398,6 +398,32 @@ mod tests {
         fragments("d", &[[156.03125, top("d"), 0.0]]);
         let y = top("e");
         fragments("e", &[[8.359375, y, 9.609375], [113.984375, y, 48.015625]]);
+
+        let offsets = |name: &str| {
+            let r = doc.offset_rect(id(name)).unwrap();
+            [r.x, r.y, r.width, r.height]
+        };
+        let want = |got: [f64; 4], want: [f64; 4], name: &str| {
+            assert!(
+                got.iter().zip(want).all(|(g, w)| near(*g, w)),
+                "{name}: {got:?}"
+            );
+        };
+        want(
+            offsets("a"),
+            [108.015625, top("a"), 144.03125, 58.0],
+            "a: at its first fragment",
+        );
+        want(
+            offsets("b"),
+            [113.984375, top("b"), 96.03125, 58.0],
+            "b: at its first fragment",
+        );
+        want(
+            offsets("e"),
+            [8.359375, y, 153.640625, 18.0],
+            "e: its first fragment hangs",
+        );
     }
 
     /// acrender: the work that moving the text of relatively positioned spans nested `n` deep takes
