@@ -1052,24 +1052,30 @@ impl BaseDocument {
         node_id: NodeId,
         on_drop: &mut dyn FnMut(NodeId),
     ) -> Option<Node> {
-        let mut node = self.remove_node_from_tree(node_id);
-        if let Some(node) = &mut node {
+        // acrender: an explicit stack rather than a call per level, so dropping a subtree tens of
+        // thousands deep does not run the thread out of stack. The order is as before: a node, its
+        // ::before subtree, its ::after subtree, its children's subtrees, then its anonymous blocks.
+        let node = self.remove_node_from_tree(node_id);
+        if let Some(node) = &node {
             on_drop(node_id);
-            if let Some(before) = node.before() {
-                self.drop_node_ignoring_parent_with(before, on_drop);
-            }
-            if let Some(after) = node.after() {
-                self.drop_node_ignoring_parent_with(after, on_drop);
-            }
-
-            for &child in &node.children {
-                self.drop_node_ignoring_parent_with(child, on_drop);
-            }
-
-            // Anonymous blocks live only in the slab, so deallocate the ones this
-            // node owns rather than leaking them.
-            for &anon_id in &node.anonymous_blocks {
-                self.deallocate_anonymous_block(anon_id);
+            let mut steps = Vec::new();
+            DropStep::queue(node, true, &mut steps);
+            while let Some(step) = steps.pop() {
+                match step {
+                    DropStep::Node(id) => {
+                        if let Some(node) = self.remove_node_from_tree(id) {
+                            on_drop(id);
+                            DropStep::queue(&node, true, &mut steps);
+                        }
+                    }
+                    // Anonymous blocks live only in the slab, so deallocate the ones this
+                    // node owns rather than leaking them.
+                    DropStep::Anonymous(blocks) => {
+                        for anon_id in blocks {
+                            self.deallocate_anonymous_block(anon_id);
+                        }
+                    }
+                }
             }
         }
         node
@@ -1084,13 +1090,21 @@ impl BaseDocument {
             return;
         }
 
-        // Free any anonymous blocks that this block owns before removing it.
-        let nested = std::mem::take(&mut self.nodes[anon_id].anonymous_blocks);
-        for nested_id in nested {
-            self.deallocate_anonymous_block(nested_id);
+        // Free any anonymous blocks that this block owns before removing it (acrender: with an
+        // explicit stack, nested blocks first in order, then the block that owns them).
+        let mut stack = vec![(anon_id, false)];
+        while let Some((id, owned_freed)) = stack.pop() {
+            if owned_freed {
+                self.remove_node_from_tree(id);
+                continue;
+            }
+            if !self.nodes.contains_key(id) {
+                continue;
+            }
+            let nested = std::mem::take(&mut self.nodes[id].anonymous_blocks);
+            stack.push((id, true));
+            stack.extend(nested.into_iter().rev().map(|nested_id| (nested_id, false)));
         }
-
-        self.remove_node_from_tree(anon_id);
     }
 
     pub fn create_text_node(&mut self, text: &str) -> NodeId {
@@ -1126,20 +1140,25 @@ impl BaseDocument {
     }
 
     pub(crate) fn remove_and_drop_pe(&mut self, node_id: NodeId) -> Option<Node> {
-        fn remove_pe_ignoring_parent(doc: &mut BaseDocument, node_id: NodeId) -> Option<Node> {
-            let mut node = doc.remove_node_from_tree(node_id);
-            if let Some(node) = &mut node {
-                for &child in &node.children {
-                    remove_pe_ignoring_parent(doc, child);
-                }
-                for &anon_id in &node.anonymous_blocks {
-                    doc.deallocate_anonymous_block(anon_id);
+        let node = self.remove_node_from_tree(node_id);
+        if let Some(node) = &node {
+            let mut steps = Vec::new();
+            DropStep::queue(node, false, &mut steps);
+            while let Some(step) = steps.pop() {
+                match step {
+                    DropStep::Node(id) => {
+                        if let Some(node) = self.remove_node_from_tree(id) {
+                            DropStep::queue(&node, false, &mut steps);
+                        }
+                    }
+                    DropStep::Anonymous(blocks) => {
+                        for anon_id in blocks {
+                            self.deallocate_anonymous_block(anon_id);
+                        }
+                    }
                 }
             }
-            node
         }
-
-        let node = remove_pe_ignoring_parent(self, node_id);
 
         // Update child_idx values
         if let Some(parent_id) = node.as_ref().and_then(|node| node.parent) {
@@ -4270,5 +4289,31 @@ mod geometry_tests {
         let lines = doc.node_client_rects(by_id(&doc, "wraps"));
         assert!(lines.len() > 1, "{lines:?}");
         assert!(lines.iter().all(|l| l.height == alone), "{lines:?}");
+    }
+}
+
+/// acrender: a step of dropping a subtree without a call per level.
+enum DropStep {
+    Node(NodeId),
+    Anonymous(thin_vec::ThinVec<NodeId>),
+}
+
+impl DropStep {
+    /// Queues what comes after `node` itself, so that popping runs its ::before and ::after subtrees
+    /// (when `pseudos`), its children's subtrees in order, and then frees its anonymous blocks.
+    fn queue(node: &Node, pseudos: bool, steps: &mut Vec<DropStep>) {
+        if !node.anonymous_blocks.is_empty() {
+            steps.push(DropStep::Anonymous(node.anonymous_blocks.clone()));
+        }
+        steps.extend(
+            node.children
+                .iter()
+                .rev()
+                .map(|&child| DropStep::Node(child)),
+        );
+        if pseudos {
+            steps.extend(node.after().map(DropStep::Node));
+            steps.extend(node.before().map(DropStep::Node));
+        }
     }
 }

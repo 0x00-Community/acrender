@@ -1168,16 +1168,23 @@ impl Node {
     }
 
     fn write_text_content(&self, out: &mut String) {
-        match &self.data {
-            NodeData::Text(data) => {
-                out.push_str(&data.content);
-            }
-            NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
-                for child_id in self.children.iter() {
-                    self.with(*child_id).write_text_content(out);
+        // acrender: an explicit stack rather than a call per level, for subtrees tens of thousands deep
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            match &node.data {
+                NodeData::Text(data) => {
+                    out.push_str(&data.content);
                 }
+                NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
+                    stack.extend(
+                        node.children
+                            .iter()
+                            .rev()
+                            .map(|&child_id| self.with(child_id)),
+                    );
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 

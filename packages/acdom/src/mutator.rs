@@ -2238,4 +2238,118 @@ mod test {
         set(&mut document, i, "class", Some("red"));
         assert!(epoch(&document) > before);
     }
+
+    mod deep {
+        use crate::{BaseDocument, DocumentConfig, NodeId, qual_name};
+
+        const DEPTH: usize = 10_000;
+
+        fn connected_body(document: &mut BaseDocument) -> NodeId {
+            let root = document.root_node().id;
+            let mut m = document.mutate();
+            let html = m.create_element(qual_name!("html"), vec![]);
+            let body = m.create_element(qual_name!("body"), vec![]);
+            m.append_children(root, &[html]);
+            m.append_children(html, &[body]);
+            body
+        }
+
+        /// A detached chain of `DEPTH` divs with a text node at the bottom: its top and the div under the top.
+        fn detached(document: &mut BaseDocument) -> (NodeId, NodeId) {
+            let mut m = document.mutate();
+            let mut inside = m.create_text_node("x");
+            let mut below = inside;
+            for _ in 0..DEPTH {
+                let div = m.create_element(qual_name!("div"), vec![]);
+                m.append_children(div, &[inside]);
+                below = inside;
+                inside = div;
+            }
+            (inside, below)
+        }
+
+        fn height(document: &BaseDocument, mut at: NodeId) -> usize {
+            let mut height = 0;
+            while let Some(&child) = document.get_node(at).and_then(|n| n.children.first()) {
+                at = child;
+                height += 1;
+            }
+            height
+        }
+
+        #[test]
+        fn a_deep_detached_subtree_goes_into_the_document_and_back_out() {
+            let mut document = BaseDocument::new(DocumentConfig::default());
+            let body = connected_body(&mut document);
+            let (top, _) = detached(&mut document);
+            document.mutate().append_children(body, &[top]);
+            assert!(document.get_node(top).unwrap().flags.is_in_document());
+            assert_eq!(height(&document, body), DEPTH + 1);
+            document.mutate().remove_node(top);
+            assert!(!document.get_node(top).unwrap().flags.is_in_document());
+            assert_eq!(height(&document, top), DEPTH);
+        }
+
+        #[test]
+        fn a_node_is_taken_out_of_a_deep_detached_subtree() {
+            let mut document = BaseDocument::new(DocumentConfig::default());
+            let (top, below) = detached(&mut document);
+            document.mutate().remove_node(below);
+            assert!(document.get_node(top).unwrap().children.is_empty());
+            assert_eq!(height(&document, below), DEPTH - 1);
+        }
+
+        #[test]
+        fn the_children_of_a_deep_detached_subtree_are_dropped() {
+            let mut document = BaseDocument::new(DocumentConfig::default());
+            let (top, below) = detached(&mut document);
+            document.mutate().remove_and_drop_all_children(top);
+            assert!(document.get_node(top).unwrap().children.is_empty());
+            assert!(document.get_node(below).is_none());
+        }
+
+        #[test]
+        fn a_deep_tree_built_in_the_document_a_node_at_a_time_is_removed_and_dropped() {
+            let mut document = BaseDocument::new(DocumentConfig::default());
+            let body = connected_body(&mut document);
+            let mut m = document.mutate();
+            let mut at = body;
+            let mut first = None;
+            for _ in 0..DEPTH {
+                let div = m.create_element(qual_name!("div"), vec![]);
+                m.append_children(at, &[div]);
+                first.get_or_insert(div);
+                at = div;
+            }
+            drop(m);
+            let first = first.unwrap();
+            assert_eq!(height(&document, body), DEPTH);
+            document.mutate().remove_node(first);
+            assert!(document.get_node(body).unwrap().children.is_empty());
+            document.mutate().remove_and_drop_node(first);
+            assert!(document.get_node(first).is_none() && document.get_node(at).is_none());
+        }
+
+        #[test]
+        fn a_deep_detached_subtree_gives_its_text_content() {
+            let mut document = BaseDocument::new(DocumentConfig::default());
+            let mut m = document.mutate();
+            let mut top = m.create_text_node("x");
+            for _ in 0..10 * DEPTH {
+                let div = m.create_element(qual_name!("div"), vec![]);
+                m.append_children(div, &[top]);
+                top = div;
+            }
+            drop(m);
+            assert_eq!(document.get_node(top).unwrap().text_content(), "x");
+        }
+
+        #[test]
+        fn a_deep_detached_subtree_is_dropped() {
+            let mut document = BaseDocument::new(DocumentConfig::default());
+            let (top, below) = detached(&mut document);
+            document.mutate().remove_and_drop_node(top);
+            assert!(document.get_node(top).is_none() && document.get_node(below).is_none());
+        }
+    }
 }

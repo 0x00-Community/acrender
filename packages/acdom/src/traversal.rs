@@ -1,5 +1,6 @@
 use crate::traits::node_id::NodeId;
 use std::cmp::Ordering;
+use thin_vec::ThinVec;
 
 use crate::{BaseDocument, Node};
 
@@ -152,19 +153,28 @@ impl BaseDocument {
         node_id: NodeId,
         mut cb: impl FnMut(NodeId, &mut BaseDocument),
     ) {
-        cb(node_id, self);
-        iter_subtree_mut_inner(self, node_id, &mut cb);
-        fn iter_subtree_mut_inner(
-            doc: &mut BaseDocument,
-            node_id: NodeId,
-            cb: &mut impl FnMut(NodeId, &mut BaseDocument),
-        ) {
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().cloned() {
-                cb(child_id, doc);
-                iter_subtree_mut_inner(doc, child_id, cb);
+        // acrender: an explicit stack rather than a call per level, so a subtree tens of thousands
+        // deep does not run the thread out of stack. As before, each node's children are taken out
+        // while its descendants are visited and put back after.
+        let mut open: Vec<(NodeId, ThinVec<NodeId>, usize)> = Vec::new();
+        let mut visit = Some(node_id);
+        loop {
+            if let Some(node_id) = visit.take() {
+                cb(node_id, self);
+                let children = &mut self.nodes[node_id].children;
+                if !children.is_empty() {
+                    open.push((node_id, std::mem::take(children), 0));
+                }
             }
-            doc.nodes[node_id].children = children;
+            let Some((_, children, next)) = open.last_mut() else {
+                break;
+            };
+            if let Some(&child_id) = children.get(*next) {
+                *next += 1;
+                visit = Some(child_id);
+            } else if let Some((parent, children, _)) = open.pop() {
+                self.nodes[parent].children = children;
+            }
         }
     }
 
