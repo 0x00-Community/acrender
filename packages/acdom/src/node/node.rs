@@ -1627,6 +1627,36 @@ impl Node {
                     || self.data.is_element_with_tag_name(&local_name!("table"))))
     }
 
+    /// acrender: the size containment of this element's box (css-contain-2 §3.1), from `contain`
+    /// or a size `container-type`: `Some(true)` in its inline axis only (`inline-size`),
+    /// `Some(false)` in both, none where it has no effect (no principal box, a table, an internal
+    /// table box or a non-atomic inline)
+    pub(crate) fn size_containment(&self) -> Option<bool> {
+        use acss::values::effects::Contain;
+        let styles = self.style()?;
+        let contain = match styles.groups.contain() {
+            Contain::Strict => Some(false),
+            Contain::Flags(flags) if flags.size => Some(false),
+            Contain::Flags(flags) if flags.inline_size => Some(true),
+            _ => None,
+        };
+        let inline_only = match (contain, styles.groups.container_type().size) {
+            (Some(false), _) | (_, Some(false)) => false,
+            (contain, container) => contain.or(container)?,
+        };
+        let display = self.display_style()?;
+        let applies = self.is_element()
+            && !self.is_non_atomic_inline()
+            && !matches!(
+                display.inside(),
+                crate::layout::display::DisplayInside::None
+                    | crate::layout::display::DisplayInside::Contents
+                    | crate::layout::display::DisplayInside::Table
+            )
+            && display.outside() != crate::layout::display::DisplayOutside::InternalTable;
+        applies.then_some(inline_only)
+    }
+
     /// acrender: whether this element is not positioned (`position: static`), which decides the
     /// elements that may be its [`offset_parent`](Self::offset_parent)
     pub(crate) fn is_static_position(&self) -> bool {

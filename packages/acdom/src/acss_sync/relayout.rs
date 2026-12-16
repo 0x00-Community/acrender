@@ -205,10 +205,11 @@ mod tests {
         assert_eq!(counts.container_cycles + counts.container_unsettled, 0);
     }
 
+    /// An inline-size container is sized without its contents (size containment), so a query on
+    /// its width cannot change it: Chrome 159 gives the shrink-to-fit container 0 and the item
+    /// 150px, with no loop
     #[test]
-    fn a_container_its_contents_size_stops_looping() {
-        // an inline-size container whose width comes from its contents (Taffy has no size
-        // containment): over 100px the item shrinks to 50px, under it grows to 150px
+    fn an_inline_size_container_is_sized_without_its_contents() {
         let html = r#"<style>
             body { margin: 0 }
             #c { display: inline-block; container-type: inline-size }
@@ -216,14 +217,14 @@ mod tests {
             @container (width > 100px) { #i { width: 50px } }
         </style>
         <div id=c><div id=i></div></div>"#;
-        let mut doc = load(html);
+        let doc = load(html);
+        assert_eq!((width(&doc, "c"), width(&doc, "i")), (0.0, 150.0));
         let counts = doc.acss.relayout.counts;
-        assert_eq!(counts.container_cycles, 1, "{counts:?}");
-        assert!(counts.container_rounds <= acss::Engine::CONTAINER_ROUNDS as u64);
-        // a later resolve with nothing changed does not start over
-        let rounds = counts.container_rounds;
-        doc.resolve(0.0);
-        assert!(doc.acss.relayout.counts.container_rounds <= rounds + 2);
+        assert_eq!(
+            counts.container_cycles + counts.container_unsettled,
+            0,
+            "{counts:?}"
+        );
     }
 
     /// Lay `html` out, set `class` on `#target`, resolve again and give `#box`'s width
