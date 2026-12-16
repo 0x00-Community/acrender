@@ -80,8 +80,12 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     // acrender: edge-less elements with background images (gradient text spans...): `InlineEdge`
     // gives them no edge boxes, so their piece of each line is the extent of their runs there
     let mut imaged: HashMap<NodeId, bool> = HashMap::new();
+    let rtl = layout.is_rtl();
     for (line_index, line) in layout.lines().enumerate() {
         let metrics = line.metrics();
+        // acrender: Chrome takes the collapsible white space a line ends with out of the line, so
+        // no background covers it (preserved white space hanging there keeps its background)
+        let strip = acdom::node::hanging_white_space(&line, rtl);
         let mut open: Vec<InlineFragment> = carried
             .drain(..)
             .map(|(node, order)| {
@@ -126,10 +130,18 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                 PositionedLayoutItem::GlyphRun(glyph_run) => {
                     let run_metrics = glyph_run.run().font_metrics();
                     let baseline = glyph_run.baseline() as f64;
-                    let (x0, x1) = (
-                        glyph_run.offset() as f64,
-                        (glyph_run.offset() + glyph_run.advance()) as f64,
-                    );
+                    let (x0, x1) = (glyph_run.offset(), glyph_run.offset() + glyph_run.advance());
+                    let kept = match doc
+                        .get_node(glyph_run.style().brush.id)
+                        .is_some_and(|node| node.preserves_white_space())
+                    {
+                        true => Some((x0, x1)),
+                        false => acdom::node::outside_hanging(x0, x1, strip),
+                    };
+                    let Some((x0, x1)) = kept else {
+                        continue;
+                    };
+                    let (x0, x1) = (x0 as f64, x1 as f64);
                     for fragment in &mut open {
                         fragment.cover(
                             x0,
@@ -709,12 +721,22 @@ pub(crate) fn stroke_text<'a>(
     // for each run, only resolve styles for the nodes newly descended into (popping
     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
     let last_line = ellipsis.as_ref().and_then(|(e, _)| e.clamp_line);
+    // acrender: no decoration goes under the collapsible white space a line ends with, which
+    // Chrome takes out of the line (see draw_inline_backgrounds). It hangs on the side of the
+    // inline root's layout direction; lines of a text control's editor (no inline layout of the
+    // root's) hold no such white space, as inputs do not wrap and text areas preserve it
+    let rtl = doc
+        .get_node(inline_root_id)
+        .and_then(|root| root.element_data())
+        .and_then(|element| element.inline_layout_data.as_deref())
+        .is_some_and(|text| text.layout.is_rtl());
     for (index, line) in lines.enumerate() {
         // acrender: lines after the one `-webkit-line-clamp` ends on are not painted (as in Firefox;
         // clipping alone leaves the tops of tall glyphs, e.g. CJK fallback fonts, showing)
         if last_line.is_some_and(|last| index > last) {
             break;
         }
+        let strip = acdom::node::hanging_white_space(&line, rtl);
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
@@ -936,11 +958,22 @@ pub(crate) fn stroke_text<'a>(
                     css_font_size,
                 };
                 let run_node_id = style.brush.id;
-                let run_x0 = glyph_run.offset() as f64;
+                let run_x0 = glyph_run.offset();
                 let run_x1 = match (cut_here, &ellipsis) {
-                    (Some((_, x)), Some((_, marker))) => (x + marker.advance()) as f64,
-                    _ => run_x0 + glyph_run.advance() as f64,
+                    (Some((_, x)), Some((_, marker))) => x + marker.advance(),
+                    _ => run_x0 + glyph_run.advance(),
                 };
+                let kept = match doc
+                    .get_node(run_node_id)
+                    .is_some_and(|node| node.preserves_white_space())
+                {
+                    true => Some((run_x0, run_x1)),
+                    false => acdom::node::outside_hanging(run_x0, run_x1, strip),
+                };
+                let Some((run_x0, run_x1)) = kept else {
+                    continue;
+                };
+                let (run_x0, run_x1) = (run_x0 as f64, run_x1 as f64);
 
                 for entry in stack.iter() {
                     if entry.decoration.is_none() {
