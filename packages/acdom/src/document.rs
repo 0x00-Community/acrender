@@ -2899,20 +2899,16 @@ impl BaseDocument {
         let mut x = bounds.x + scroll.x;
         let mut y = bounds.y + scroll.y;
 
-        // Resolve the offsetParent from the inline root (the root itself if it is positioned)
-        let inline_root = node.inline_root_ancestor()?;
-        let element_is_static = node.is_static_position();
-        let offset_parent = if inline_root.is_offset_parent(element_is_static) {
-            Some(inline_root)
-        } else {
-            inline_root.offset_parent_above(element_is_static)
-        };
+        // Resolve the offsetParent up through the inline elements around this one to the inline
+        // root (the root itself if it is positioned) and above
         // Make the position relative to the offsetParent's padding edge
-        if let Some(parent) = offset_parent.filter(|parent| !parent.is_static_body()) {
-            let (parent_pos, parent_layout) = self.physical_unrounded_geometry(parent.id);
-            let border = parent_layout.border;
-            x -= (parent_pos.x + border.left) as f64;
-            y -= (parent_pos.y + border.top) as f64;
+        if let Some(parent) = node
+            .offset_parent()
+            .filter(|parent| !parent.is_static_body())
+        {
+            let (left, top) = self.offset_origin(parent);
+            x -= left;
+            y -= top;
         }
 
         Some(BoundingRect {
@@ -2943,11 +2939,30 @@ impl BaseDocument {
             current = block.offset_chain_parent();
         }
         if let Some(parent) = parent {
-            let (at, layout) = self.physical_unrounded_geometry(parent.id);
-            place.x -= at.x + layout.border.left;
-            place.y -= at.y + layout.border.top;
+            let (left, top) = self.offset_origin(parent);
+            place.x -= left as f32;
+            place.y -= top as f32;
         }
         place
+    }
+
+    /// acrender: where in the document the offsets of an element whose `offsetParent` is
+    /// `parent` are measured from: the padding edge of its box, or for a non-atomic inline the
+    /// top left of its first fragment (Blink's `AdjustedPositionRelativeTo` with
+    /// `FirstLineBoxTopLeft`)
+    fn offset_origin(&self, parent: &Node) -> (f64, f64) {
+        if let Some(first) = self
+            .inline_fragment_rects(parent.id)
+            .and_then(|mut rects| rects.next())
+        {
+            let scroll = self.viewport_scroll();
+            return (first.x + scroll.x, first.y + scroll.y);
+        }
+        let (at, layout) = self.physical_unrounded_geometry(parent.id);
+        (
+            (at.x + layout.border.left) as f64,
+            (at.y + layout.border.top) as f64,
+        )
     }
 
     /// Computes the sizes and positions of the `Node`'s box fragments relative to the

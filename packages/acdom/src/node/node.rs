@@ -1656,6 +1656,15 @@ impl Node {
     /// group around an out-of-flow box whose geometry the table owns (it is laid out against a
     /// positioned part, `LayoutPassState::lay_out_boxes_in_positioned_parts`)
     pub(crate) fn offset_chain_parent(&self) -> Option<NodeId> {
+        // acrender: an in-flow box inside a non-atomic inline goes up through it, which may be
+        // the offset parent (positioned or filtered), as Blink walks the inline's layout object
+        if self.oof_containing_block.get().is_none()
+            && let Some(inline) = self
+                .parent
+                .filter(|&parent| self.with(parent).is_non_atomic_inline())
+        {
+            return Some(inline);
+        }
         let block = self.containing_block()?;
         if self.oof_containing_block.get() == Some(block) && self.with(block).flags.is_table_root()
         {
@@ -2463,5 +2472,45 @@ mod test {
                 );
             }
         }
+    }
+
+    /// acrender: a positioned or filtered non-atomic inline is the `offsetParent` of what is
+    /// inside it, and offsets are measured from the top left of its first fragment, as Chrome 159
+    /// gives them (the same page headless). A transform does not apply to such an inline, so it
+    /// is not one. The tops follow the test fonts, so only the left offsets are compared, and the
+    /// top of a box sharing the inline's line box
+    #[test]
+    fn positioned_and_filtered_inlines_are_offset_parents_as_in_chrome() {
+        let doc = laid_out(
+            "<style>body { margin: 0; font: 10px sans-serif } .c { margin: 6px 10px; padding: 5px; border: 3px solid #888 } .s { border-left: 2px solid; padding-left: 3px } .ib { display: inline-block; width: 10px; height: 6px; background: #48c }</style><div class=c>x <span class=s id=is style=\"filter: blur(0)\"><span class=ib id=isk></span></span></div><div class=c>x <span class=s id=it style=\"transform: scale(1)\"><span class=ib id=itk></span></span></div><div class=c>x <span class=s id=sr style=\"position: relative\"><span class=ib id=srk></span></span></div><div class=c>x <span class=s id=so style=\"position: relative\"><span class=s id=sp><span class=ib id=sok></span></span></span></div><div class=c>x <span class=s id=wf style=\"will-change: filter\"><span class=ib id=wfk></span></span></div><div class=c>x <span class=s id=sx style=\"position: relative\"><b id=sxk>t</b></span></div>",
+        );
+        let parent_and_left = |id: &str| {
+            let node = &doc.nodes[by_id(&doc, id)];
+            let parent = node.offset_parent().map(|parent| {
+                parent
+                    .attr(markup5ever::local_name!("id"))
+                    .unwrap_or("BODY")
+                    .to_owned()
+            });
+            (parent, doc.offset_rect(node.id).unwrap().x.round())
+        };
+        for (id, parent, left) in [
+            ("isk", "is", 5.0),
+            ("itk", "BODY", 31.0),
+            ("srk", "sr", 5.0),
+            ("sok", "so", 10.0),
+            ("wfk", "wf", 5.0),
+            ("sxk", "sx", 5.0),
+            ("is", "BODY", 26.0),
+            ("sr", "BODY", 26.0),
+        ] {
+            assert_eq!(
+                parent_and_left(id),
+                (Some(parent.to_owned()), left),
+                "{id}: offsetParent and offsetLeft"
+            );
+        }
+        let text = doc.offset_rect(by_id(&doc, "sxk")).unwrap();
+        assert_eq!(text.y, 0.0, "text in the inline's line box is at its top");
     }
 }
