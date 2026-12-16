@@ -133,6 +133,8 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     // `InlineEdge` gives them no edge boxes, so their piece of each line is the extent of their
     // runs there, their descendants' included
     let mut painted: HashMap<NodeId, bool> = HashMap::new();
+    // acrender: each element's own content area (ascent, descent), from a run of its own text
+    let mut own: HashMap<NodeId, (f64, f64)> = HashMap::new();
     // the edge-less elements with a background that a run is in, innermost first
     let mut path: Vec<NodeId> = Vec::new();
     let rtl = layout.is_rtl();
@@ -172,17 +174,16 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     match edge.end {
                         false => {
                             opened += 1;
-                            open.push(InlineFragment::new(
-                                edge.node,
-                                Some(x0),
-                                x1,
-                                opened,
-                                line_index,
-                            ));
+                            let mut fragment =
+                                InlineFragment::new(edge.node, Some(x0), x1, opened, line_index);
+                            // an edge has no height and sits on the element's baseline
+                            fragment.witness(1, ibox.y as f64);
+                            open.push(fragment);
                         }
                         true => {
                             if let Some(at) = open.iter().rposition(|f| f.node == edge.node) {
                                 let mut fragment = open.remove(at);
+                                fragment.witness(1, ibox.y as f64);
                                 fragment.end = Some(x1);
                                 fragment.right = fragment.right.max(x0);
                                 fragments.push(fragment);
@@ -205,6 +206,11 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                         continue;
                     };
                     let (x0, x1) = (x0 as f64, x1 as f64);
+                    let node_id = glyph_run.style().brush.id;
+                    own.entry(node_id).or_insert_with(|| {
+                        let m = glyph_run.span_metrics();
+                        (m.ascent as f64, m.descent as f64)
+                    });
                     for fragment in &mut open {
                         fragment.cover(
                             x0,
@@ -212,8 +218,8 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                             baseline - run_metrics.ascent as f64,
                             baseline + run_metrics.descent as f64,
                         );
+                        fragment.witness(if fragment.node == node_id { 0 } else { 2 }, baseline);
                     }
-                    let node_id = glyph_run.style().brush.id;
                     // the run's edge-less ancestors (up to the inline root) with a background
                     let (y0, y1) = (
                         baseline - run_metrics.ascent as f64,
@@ -268,6 +274,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                         });
                         let fragment = &mut runs_of[at];
                         fragment.cover(x0, x1, y0, y1);
+                        fragment.witness(if id == node_id { 0 } else { 2 }, baseline);
                         fragment.start = fragment.start.map(|s| s.min(x0));
                         fragment.end = Some(fragment.right);
                     }
@@ -305,14 +312,23 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
         let l = root.final_layout();
         l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right
     });
+    let root = doc.get_node(inline_root_id);
     for fragment in &fragments {
         let moved = moves.of(fragment.node);
+        // acrender: as tall as the element's own content area, as Chrome (and its client rects):
+        // its first available font's ascent and descent about its baseline, not what it holds
+        let content = own.get(&fragment.node).copied().or_else(|| {
+            let (ascent, descent) = doc
+                .get_node(fragment.node)?
+                .inline_content_metrics(layout, root?)?;
+            Some((ascent as f64, descent as f64))
+        });
         fragment.draw(
             scene,
             painter,
             (layout, transform, inline_root_id),
             basis,
-            moved,
+            (moved, content),
         );
     }
 }
@@ -330,6 +346,9 @@ struct InlineFragment {
     bottom: f64,
     /// When the element opened (outer ones first)
     order: u64,
+    /// acrender: the element's baseline on this line, from its best witness (lowest rank): its
+    /// own text (0), an edge of it (1), text in it (2)
+    baseline: Option<(u8, f64)>,
     /// The line it is on (its glyphs are what `background-clip: text` clips to)
     line: usize,
 }
@@ -346,6 +365,14 @@ impl InlineFragment {
             bottom: f64::NEG_INFINITY,
             order,
             line,
+            baseline: None,
+        }
+    }
+
+    /// acrender: `at` is the element's baseline as far as a witness of rank `rank` tells
+    fn witness(&mut self, rank: u8, at: f64) {
+        if self.baseline.is_none_or(|(best, _)| rank < best) {
+            self.baseline = Some((rank, at));
         }
     }
 
@@ -360,14 +387,16 @@ impl InlineFragment {
 
     /// basis: the containing block's width (CSS px), for percentage padding / margin; `transform`
     /// places `layout` (the inline root's); acrender: `moved`, how far relative positioning moves
-    /// the element (device px), moves the piece (its text clip moves its runs itself)
+    /// the element (device px), moves the piece (its text clip moves its runs itself); `content`,
+    /// the ascent and descent of the element's own content area, sets its height about its
+    /// baseline (else the runs it covers do)
     fn draw<'dom>(
         &self,
         scene: &mut impl PaintScene,
         painter: &'dom crate::render::DocumentPainter<'dom, '_>,
         (layout, transform, inline_root): (&'dom Layout<TextBrush>, Affine, NodeId),
         basis: f32,
-        moved: Vec2,
+        (moved, content): (Vec2, Option<(f64, f64)>),
     ) {
         use crate::kurbo_css::{CssBox, NonUniformRoundedRectRadii};
         use kurbo::Insets;
@@ -423,8 +452,14 @@ impl InlineFragment {
         let x1 = self
             .end
             .map_or(self.right, |x| x - margin(g.margin_right()));
-        let y0 = self.top - padding.y0 - border.y0;
-        let y1 = self.bottom + padding.y1 + border.y1;
+        let (top, bottom) = match (content, self.baseline) {
+            (Some((ascent, descent)), Some((_, baseline))) => {
+                (baseline - ascent, baseline + descent)
+            }
+            _ => (self.top, self.bottom),
+        };
+        let y0 = top - padding.y0 - border.y0;
+        let y1 = bottom + padding.y1 + border.y1;
         // acrender: Blink paints the piece on whole device pixels (`ToPixelSnappedRect`)
         let [x0, y0, x1, y1] = snap_to_device(transform, [x0, y0, x1, y1]);
         if x1 <= x0 {

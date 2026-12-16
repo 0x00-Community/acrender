@@ -2214,7 +2214,7 @@ impl Node {
     /// acrender: the ascent and descent (layout units) of this inline element's content area: its
     /// first available font's, as Parley gives a span of its own; from a descendant's or the inline
     /// root's span when the element has no text of its own and that span has the same font
-    fn inline_content_metrics(
+    pub fn inline_content_metrics(
         &self,
         layout: &parley::Layout<crate::node::TextBrush>,
         inline_root: &Node,

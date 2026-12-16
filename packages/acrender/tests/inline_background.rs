@@ -103,3 +103,59 @@ fn a_positioned_span_background_follows_a_positioned_span_in_it_to_its_line() {
         "red on the second line too: {red:?}"
     );
 }
+
+/// The first glyph run's baseline (device px) in the scene of `html`
+fn baseline(html: &str) -> f64 {
+    let mut doc = support::load(html, support::config(400, 300, 1.0, None));
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 400, 300, 0, 0);
+    scene
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            RenderCommand::GlyphRun(g) => {
+                let glyph = g.glyphs.first()?;
+                Some((g.transform * kurbo::Point::new(glyph.x as f64, glyph.y as f64)).y)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Chrome 159 paints an inline element's background as tall as its own content area (its first
+/// available font's ascent and descent about its baseline, as its client rect is), not as tall as
+/// what it holds: a span at 16px with a 32px `b` in it, with or without padding at its sides, and
+/// one holding only that `b`, are all 18px tall in Go Mono, 15px above the baseline and 3 below, as a
+/// span of 16px text alone does (their lines' baselines differ). acrender grew the background to
+/// the 32px text
+#[test]
+fn an_inline_background_is_as_tall_as_its_own_font() {
+    let page = |span: &str| {
+        format!(
+            "<style>body {{ margin: 0; font: 16px/20px sans-serif }} p {{ line-height: 60px }} \
+             b {{ font-size: 32px; font-weight: normal }}</style><p>{span}</p>"
+        )
+    };
+    // (above the baseline, below it)
+    let extent = |span: &str| {
+        let html = page(span);
+        let red = fills(&html, RED);
+        let top = red.iter().map(|r| r.y0).fold(f64::INFINITY, f64::min);
+        let bottom = red.iter().map(|r| r.y1).fold(f64::NEG_INFINITY, f64::max);
+        let at = baseline(&html);
+        (at - top, bottom - at)
+    };
+    let (above, below) = extent("<span style='background: rgb(255, 0, 0)'>aaaa</span>");
+    for span in [
+        "<span style='background: rgb(255, 0, 0)'>aa<b>aa</b>aa</span>",
+        "<span style='background: rgb(255, 0, 0); padding: 0 4px'>aa<b>aa</b>aa</span>",
+        "<span style='background: rgb(255, 0, 0)'><b>aa</b></span>",
+    ] {
+        let (a, b) = extent(span);
+        assert!(
+            (a - above).abs() < 0.6 && (b - below).abs() < 0.6,
+            "{span}: {a} above the baseline and {b} below, not {above} and {below}"
+        );
+    }
+}
