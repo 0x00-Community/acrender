@@ -128,6 +128,64 @@ fn node_list_item_child(
     Some(ListItemLayout { marker, position })
 }
 
+/// acrender: the struts of a layout pass's list items (`LayoutPassState::strut_of`), by what
+/// they are of: the font properties of a style (its `font` group, which holds `line-height`), the
+/// zoom they are used at and the language, which picks the first available font. The scale and
+/// the document's fonts are the same in a layout pass, and nothing else in a style changes the
+/// line of a root box with a space in it. Found by a hash of the font's family, size, line height
+/// and weight, then by identity (acss shares the group between the styles of one rule set) or
+/// value (an inline style has a group of its own)
+#[derive(Default)]
+pub(crate) struct Struts(std::collections::HashMap<u64, Vec<Strut>>);
+
+struct Strut {
+    font: std::sync::Arc<acss::properties::Font>,
+    zoom: f32,
+    lang: Option<String>,
+    /// The baseline below the line's top and its height (CSS px)
+    line: (f32, f32),
+}
+
+impl Struts {
+    fn hash(font: &acss::properties::Font, zoom: f32, lang: Option<&str>) -> u64 {
+        use acss::values::font::{ComputedLineHeight, Family};
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for family in font.font_family.0.iter() {
+            match family {
+                Family::Generic(name) => (0u8, *name).hash(&mut hasher),
+                Family::Named(name) => (1u8, &**name).hash(&mut hasher),
+            }
+        }
+        font.font_size.px.to_bits().hash(&mut hasher);
+        match font.line_height {
+            ComputedLineHeight::Normal => 0u32.hash(&mut hasher),
+            ComputedLineHeight::Number(n) => (1u32, n.to_bits()).hash(&mut hasher),
+            ComputedLineHeight::Length(px) => (2u32, px.to_bits()).hash(&mut hasher),
+        }
+        font.font_weight.0.to_bits().hash(&mut hasher);
+        zoom.to_bits().hash(&mut hasher);
+        lang.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// The line of the strut of `font` at `zoom` in `lang`, when there is one
+    fn get(
+        &self,
+        hash: u64,
+        font: &std::sync::Arc<acss::properties::Font>,
+        zoom: f32,
+        lang: Option<&str>,
+    ) -> Option<(f32, f32)> {
+        self.0.get(&hash)?.iter().find_map(|strut| {
+            let same = (std::sync::Arc::ptr_eq(&strut.font, font) || *strut.font == **font)
+                && strut.zoom.to_bits() == zoom.to_bits()
+                && strut.lang.as_deref() == lang;
+            same.then_some(strut.line)
+        })
+    }
+}
+
 impl super::LayoutPassState<'_> {
     /// acrender: an outside marker that finds no line box in its list item's in-flow content (an
     /// empty item, or one holding only empty blocks or replaced blocks) sits on a line of its own
@@ -251,7 +309,8 @@ impl super::LayoutPassState<'_> {
 
     /// The baseline and height (CSS px) of a line of the element's own font and `line-height`
     /// with nothing in it: its strut. Kept on the element while its style, the scale and the
-    /// document's fonts stay the same, so that laying the item out again shapes nothing
+    /// document's fonts stay the same, so that laying the item out again shapes nothing; and
+    /// shaped once in a layout pass for the items of one font (`LayoutPassState::struts`)
     fn strut_of(&mut self, id: NodeId) -> Option<(f32, f32)> {
         let (scale, font_generation) = (self.viewport.scale(), self.font_generation);
         let node = &self.nodes[id];
@@ -264,22 +323,38 @@ impl super::LayoutPassState<'_> {
             return Some(kept.line);
         }
         let lang = node.language().map(str::to_owned);
-        let mut style = acss_to_parley::style(id, &styles, lang.as_deref());
-        style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
-        let line = {
-            let doc = &mut **self;
-            let mut font_ctx = doc.font_ctx.lock().unwrap();
-            let mut builder = doc
-                .layout_ctx
-                .tree_builder(&mut font_ctx, scale, true, &style);
-            builder.push_text(" ");
-            let mut layout = builder.build().0;
-            layout.break_all_lines(None);
-            let metrics = layout.lines().next()?.metrics();
-            (
-                metrics.baseline / layout.scale(),
-                metrics.line_height / layout.scale(),
-            )
+        let (font, zoom) = (styles.groups.font.clone(), styles.effective_zoom());
+        let hash = Struts::hash(&font, zoom, lang.as_deref());
+        let line = match self.struts.get(hash, &font, zoom, lang.as_deref()) {
+            Some(line) => line,
+            None => {
+                let mut style = acss_to_parley::style(id, &styles, lang.as_deref());
+                style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
+                let doc = &mut **self;
+                let mut font_ctx = doc.font_ctx.lock().unwrap();
+                let mut builder = doc
+                    .layout_ctx
+                    .tree_builder(&mut font_ctx, scale, true, &style);
+                builder.push_text(" ");
+                #[cfg(test)]
+                strut_work::step();
+                let mut layout = builder.build().0;
+                layout.break_all_lines(None);
+                let metrics = layout.lines().next()?.metrics();
+                let line = (
+                    metrics.baseline / layout.scale(),
+                    metrics.line_height / layout.scale(),
+                );
+                drop(font_ctx);
+                let strut = Strut {
+                    font,
+                    zoom,
+                    lang,
+                    line,
+                };
+                self.struts.0.entry(hash).or_default().push(strut);
+                line
+            }
         };
         self.nodes[id].element_data_mut()?.marker_strut = Some(crate::node::MarkerStrut {
             style: styles,
@@ -468,6 +543,25 @@ mod tests {
     }
 }
 
+/// acrender: struts shaped (`LayoutPassState::strut_of`), counted on the test's thread
+#[cfg(test)]
+pub(crate) mod strut_work {
+    use std::cell::Cell;
+
+    thread_local! {
+        static STEPS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn step() {
+        STEPS.with(|steps| steps.set(steps.get() + 1));
+    }
+
+    /// The struts shaped on this thread since the last call
+    pub(crate) fn take() -> u64 {
+        STEPS.with(|steps| steps.replace(0))
+    }
+}
+
 #[cfg(test)]
 mod unplaced_marker_tests {
     use crate::traits::shell::{ColorScheme, Viewport};
@@ -627,5 +721,30 @@ mod unplaced_marker_tests {
             boxes(&doc, &["a", "l", "b"]),
             vec![(0.0, 10.0), (17.0, 20.0), (44.0, 10.0)]
         );
+    }
+
+    /// The empty items of one font shape one strut in a layout pass, and none when laid out
+    /// again: 40 empty items, 5 of them in another colour (whose style shares the font
+    /// properties), 5 of another size by a class and 5 of a third size each by its own inline
+    /// style, shape 3 struts; acdom shaped one for each item (40)
+    #[test]
+    fn the_empty_items_of_one_font_shape_one_strut() {
+        let items: String = (0..40)
+            .map(|i| match i % 8 {
+                0 => "<li style='color: red'></li>".to_owned(),
+                1 => "<li class=big></li>".to_owned(),
+                2 => "<li style='font-size: 24px'></li>".to_owned(),
+                _ => "<li></li>".to_owned(),
+            })
+            .collect();
+        super::strut_work::take();
+        let mut doc = load(&format!(
+            "<style>.big {{ font-size: 30px }}</style><div id=w><ul>{items}</ul></div>"
+        ));
+        assert_eq!(super::strut_work::take(), 3);
+        let w = doc.get_element_by_id("w").unwrap();
+        doc.mutate().set_style_property(w, "width", "300px");
+        doc.resolve(0.0);
+        assert_eq!(super::strut_work::take(), 0);
     }
 }

@@ -111,6 +111,10 @@ pub(crate) struct LayoutPassState<'doc> {
     /// it (see `layout::list`), found once per box in this pass rather than once per list item it
     /// is in
     pub(crate) holds_a_line_box: std::collections::HashMap<crate::NodeId, bool>,
+    /// acrender: the struts of the list items with an outside marker and no line box (see
+    /// `layout::list`), by the font they are of, shaped once per font in this pass rather than
+    /// once per list item
+    pub(crate) struts: list::Struts,
 }
 
 impl<'doc> LayoutPassState<'doc> {
@@ -148,6 +152,7 @@ impl<'doc> LayoutPassState<'doc> {
             orthogonal_percent_basis: None,
             fieldsets: Vec::new(),
             holds_a_line_box: std::collections::HashMap::new(),
+            struts: list::Struts::default(),
         }
     }
 }
