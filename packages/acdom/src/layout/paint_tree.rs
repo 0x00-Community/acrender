@@ -229,10 +229,7 @@ impl HoistedPaintChild {
             let Some(node) = tree.get(clip.node_id) else {
                 return false;
             };
-            let layout = node.final_layout();
-            let (x, y) = (x - clip.offset.x, y - clip.offset.y);
-            (layout.border.left..=layout.size.width - layout.border.right).contains(&x)
-                && (layout.border.top..=layout.size.height - layout.border.bottom).contains(&y)
+            node.overflow_clip_contains(x - clip.offset.x, y - clip.offset.y)
         })
     }
 

@@ -1339,17 +1339,12 @@ impl Node {
             local_y = (p.y / scale) as f32;
         }
 
-        let layout = self.final_layout();
-        let size = layout.size;
-        let matches_self =
-            (0.0..=size.width).contains(&local_x) && (0.0..=size.height).contains(&local_y);
+        let matches_self = self.border_box_contains(local_x, local_y);
 
         // acrender: what overflow clips is painted only inside the padding box (blitz-paint
         // render/element/tree.rs), so a point outside it reaches none of the descendants: a
         // scrolled card above its scroller's top edge is not under the point any more
-        let clipped_out = self.clips_overflow()
-            && !((layout.border.left..=size.width - layout.border.right).contains(&local_x)
-                && (layout.border.top..=size.height - layout.border.bottom).contains(&local_y));
+        let clipped_out = self.clips_overflow() && !self.overflow_clip_contains(local_x, local_y);
         let own_hit = |x, y| {
             (matches_self && !pointer_events_none).then_some(HitResult {
                 node_id: self.id,
@@ -1376,18 +1371,20 @@ impl Node {
                 .find_map(|child| self.hit_layer(child, x, y, scale, scrollbar))
         };
 
+        // acrender: the areas below take in their top-left edges, not their bottom-right ones, as
+        // boxes are hit (`border_box_contains`)
         let overflow_rect = self.final_layout().scrollable_overflow_rect;
         let matches_content = !(x < 0.0
-            || x > overflow_rect.right() + self.scroll_offset().x as f32
+            || x >= overflow_rect.right() + self.scroll_offset().x as f32
             || y < 0.0
-            || y > overflow_rect.bottom() + self.scroll_offset().y as f32);
+            || y >= overflow_rect.bottom() + self.scroll_offset().y as f32);
 
         let matches_hoisted_content = match sc {
             Some(sc) => {
                 // Both the point (after the scroll adjustment above) and the
                 // bbox are in this node's unscrolled content coordinates.
                 let bbox = sc.hoisted_content_bbox(self.tree(), self.id, scale);
-                x >= bbox.left && x <= bbox.right && y >= bbox.top && y <= bbox.bottom
+                x >= bbox.left && x < bbox.right && y >= bbox.top && y < bbox.bottom
             }
             None => false,
         };
@@ -1397,9 +1394,9 @@ impl Node {
         let overflow = *self.scrollable_overflow();
 
         let matches_overflow = x >= (overflow.x0 / scale) as f32
-            && x <= (overflow.x1 / scale) as f32
+            && x < (overflow.x1 / scale) as f32
             && y >= (overflow.y0 / scale) as f32
-            && y <= (overflow.y1 / scale) as f32;
+            && y < (overflow.y1 / scale) as f32;
 
         if !matches_self && !matches_content && !matches_hoisted_content && !matches_overflow {
             return None;
@@ -1449,6 +1446,25 @@ impl Node {
         // Self (this node)
         let (x, y) = self.own_hit_point(x, y);
         own_hit(x, y)
+    }
+
+    /// acrender: whether `(x, y)`, in this box's border-box space, is in its border box: from its
+    /// left and top edges up to but not including its right and bottom ones, as Chrome hits a box
+    /// (a point on the edge two boxes share is in the one to its right or below it)
+    fn border_box_contains(&self, x: f32, y: f32) -> bool {
+        let size = self.final_layout().size;
+        (0.0..size.width).contains(&x) && (0.0..size.height).contains(&y)
+    }
+
+    /// acrender: whether `(x, y)`, in this box's border-box space, is inside its overflow clip:
+    /// its padding box, where what it clips is painted, with the same edges as
+    /// [`border_box_contains`](Self::border_box_contains) (Chrome 159: a 100px scroller's content
+    /// is hit at 109.6px from its top when its top is at 10px, the box under it at 110px)
+    pub(crate) fn overflow_clip_contains(&self, x: f32, y: f32) -> bool {
+        let layout = self.final_layout();
+        let (size, border) = (layout.size, layout.border);
+        (border.left..size.width - border.right).contains(&x)
+            && (border.top..size.height - border.bottom).contains(&y)
     }
 
     /// acrender: where a hit on this box's own box reports the point: an inline root's in its
@@ -1542,19 +1558,15 @@ impl Node {
         use acss::properties::keywords::Visibility;
         let layout = self.final_layout();
         let (local_x, local_y) = (x - layout.location.x, y - layout.location.y);
-        let size = layout.size;
-        let matches_self =
-            (0.0..=size.width).contains(&local_x) && (0.0..=size.height).contains(&local_y);
-        let clipped_out = self.clips_overflow()
-            && !((layout.border.left..=size.width - layout.border.right).contains(&local_x)
-                && (layout.border.top..=size.height - layout.border.bottom).contains(&local_y));
+        let matches_self = self.border_box_contains(local_x, local_y);
+        let clipped_out = self.clips_overflow() && !self.overflow_clip_contains(local_x, local_y);
         let x = local_x + self.scroll_offset().x as f32;
         let y = local_y + self.scroll_offset().y as f32;
         let overflow = *self.scrollable_overflow();
         let matches_overflow = x >= (overflow.x0 / scale) as f32
-            && x <= (overflow.x1 / scale) as f32
+            && x < (overflow.x1 / scale) as f32
             && y >= (overflow.y0 / scale) as f32
-            && y <= (overflow.y1 / scale) as f32;
+            && y < (overflow.y1 / scale) as f32;
         if !matches_self && !matches_overflow {
             return None;
         }
@@ -1718,7 +1730,7 @@ impl Node {
         let y = y - layout.padding.top - layout.border.top;
         let line_y = y - text.block_offset;
         let bounds = text.span_layers.bounds.get(&self.id)?;
-        let inside = (bounds.left..=bounds.right).contains(&x)
+        let inside = (bounds.left..bounds.right).contains(&x)
             && (bounds.top..bounds.bottom).contains(&line_y);
         if !inside {
             return None;
@@ -1771,7 +1783,7 @@ impl Node {
                         false => continue,
                     };
                     let (px, py) = ((x - shift.x) * scale, (line_y - shift.y) * scale);
-                    let across = (start..=start + advance).contains(&px);
+                    let across = (start..start + advance).contains(&px);
                     let down = (metrics.block_min_coord..metrics.block_max_coord).contains(&py);
                     let taken_out = crate::node::outside_hanging(start, edge, strip).is_none()
                         && !self.with(id).preserves_white_space();
@@ -3275,5 +3287,169 @@ mod test {
                 );
             }
         }
+    }
+
+    /// The id of the element `elementFromPoint` finds at `(x, y)` (its tag name when it has none)
+    fn id_at(doc: &BaseDocument, x: f32, y: f32) -> String {
+        let Some(hit) = doc.element_from_point(x, y) else {
+            return "null".to_owned();
+        };
+        let el = doc.nodes[hit].element_data().unwrap();
+        match el.attr(markup5ever::local_name!("id")) {
+            Some(id) => id.to_owned(),
+            None => el.name.local.to_string(),
+        }
+    }
+
+    /// Chrome 159 hits a box and a scroller's clipped content from their left and top edges up to
+    /// but not including their right and bottom ones: on a scroller's bottom or right clip edge it
+    /// finds the box under the scroller, whatever the position of the clipped child (static,
+    /// relative, absolute, sticky, a float, a flex item, an inline block) and whether the scroller
+    /// scrolls or clips. acdom took the edges in, and found the clipped child there.
+    #[test]
+    fn a_clip_edge_and_a_box_edge_on_the_right_and_bottom_are_outside_as_in_chrome() {
+        let doc = laid_out(
+            "<!doctype html><html><head><style>html,body{margin:0} .u{position:absolute}\
+             .sc{position:absolute;overflow:auto;width:100px;height:100px;z-index:1}\
+             .k{width:300px;height:300px}</style></head><body>\
+             <div class=u id=u1 style='left:0;top:0;width:800px;height:600px'></div>\
+             <div class=sc id=s1 style='left:10px;top:10px'><div class=k id=k1></div></div>\
+             <div class=sc id=s2 style='left:150px;top:10px'>\
+               <div class=k id=k2 style='position:relative;left:5px;top:5px'></div></div>\
+             <div class=sc id=s3 style='left:290px;top:10px'>\
+               <div class=k id=k3 style='position:absolute;left:0;top:0'></div></div>\
+             <div class=sc id=s5 style='left:570px;top:10px'>\
+               <div class=k id=k5 style='position:sticky;top:0'></div></div>\
+             <div class=sc id=s6 style='left:10px;top:200px;overflow:hidden'>\
+               <div class=k id=k6 style='float:left'></div></div>\
+             <div class=sc id=s7 style='left:150px;top:200px;overflow:clip'><div class=k id=k7></div></div>\
+             <div class=sc id=s8 style='left:290px;top:200px;display:flex'>\
+               <div class=k id=k8 style='flex:none'></div></div>\
+             <div class=u id=a1 style='left:430px;top:200px;width:100px;height:100px;z-index:2'></div>\
+             <div class=sc id=s9 style='position:relative;top:200px;margin:200px 0 0 570px'>\
+               <span id=k9 style='display:inline-block;width:300px;height:300px'></span></div>\
+             </body></html>",
+        );
+        // Chrome: each box's rect, then what is found 20px in from its left (top) edge at its
+        // bottom (right) edge less 1px, at the edge, and at the edge less half a pixel, and at its
+        // top (left) edge and 1px above (left of) it
+        let chrome = [
+            ("s1", [10.0, 10.0], "k1", "k1"),
+            ("s2", [150.0, 10.0], "k2", "s2"),
+            ("s3", [290.0, 10.0], "k3", "k3"),
+            ("s5", [570.0, 10.0], "k5", "k5"),
+            ("s6", [10.0, 200.0], "k6", "k6"),
+            ("s7", [150.0, 200.0], "k7", "k7"),
+            ("s8", [290.0, 200.0], "k8", "k8"),
+            ("a1", [430.0, 200.0], "a1", "a1"),
+            ("s9", [570.0, 400.0], "k9", "k9"),
+        ];
+        for (name, [x, y], inside, at_start) in chrome {
+            let rect = doc.get_client_bounding_rect(by_id(&doc, name)).unwrap();
+            assert_eq!(
+                [rect.x, rect.y, rect.width, rect.height],
+                [x, y, 100.0, 100.0]
+            );
+            let (x, y) = (x as f32, y as f32);
+            let (right, bottom) = (x + 100.0, y + 100.0);
+            let (cx, cy) = (x + 20.0, y + 20.0);
+            let found = [
+                id_at(&doc, cx, bottom - 1.0),
+                id_at(&doc, cx, bottom),
+                id_at(&doc, cx, bottom - 0.5),
+                id_at(&doc, right - 1.0, cy),
+                id_at(&doc, right, cy),
+                id_at(&doc, right - 0.5, cy),
+                id_at(&doc, cx, y),
+                id_at(&doc, cx, y - 1.0),
+                id_at(&doc, x, cy),
+                id_at(&doc, x - 1.0, cy),
+            ];
+            let expected = [
+                inside, "u1", inside, inside, "u1", inside, at_start, "u1", at_start, "u1",
+            ];
+            assert_eq!(
+                found, expected,
+                "#{name}: bottom edge, right edge, top edge, left edge"
+            );
+        }
+    }
+
+    /// Chrome 159: in-flow scrollers with a 5px border and 4px of padding clip their content at the
+    /// padding box, from its left and top edges up to but not including its right and bottom ones;
+    /// the border is the scroller's own, and its outer bottom and right edges are outside it
+    #[test]
+    fn a_bordered_scroller_clips_its_content_at_its_padding_box_as_in_chrome() {
+        let doc = laid_out(
+            "<!doctype html><html><head><style>html,body{margin:0}\
+             .sc{width:100px;height:100px;border:5px solid;padding:4px;margin:10px}\
+             .k{width:300px;height:300px} .row{display:flex}</style></head><body>\
+             <div class=row id=r1>\
+             <div class=sc id=t1 style='overflow:auto'><div class=k id=k1></div></div>\
+             <div class=sc id=t2 style='overflow:hidden'><div class=k id=k2></div></div>\
+             <div class=sc id=t3 style='overflow:clip'><div class=k id=k3></div></div></div>\
+             <div class=row id=r2>\
+             <div class=sc id=t6 style='overflow:auto'><div class=k id=k6 style='position:relative'></div></div>\
+             </div></body></html>",
+        );
+        let chrome = [
+            ("t1", [10.0, 10.0], "k1", "r1"),
+            ("t2", [148.0, 10.0], "k2", "r1"),
+            ("t3", [286.0, 10.0], "k3", "r1"),
+            ("t6", [10.0, 148.0], "k6", "r2"),
+        ];
+        for (name, [x, y], content, below) in chrome {
+            let rect = doc.get_client_bounding_rect(by_id(&doc, name)).unwrap();
+            assert_eq!(
+                [rect.x, rect.y, rect.width, rect.height],
+                [x, y, 118.0, 118.0]
+            );
+            let (x, y) = (x as f32, y as f32);
+            let (right, bottom) = (x + 118.0, y + 118.0);
+            let (cx, cy) = (x + 30.0, y + 30.0);
+            // 6px, 5px, 4px and 1px in from the bottom edge, and on it; likewise the right edge
+            let down: Vec<String> = [6.0, 5.0, 4.0, 1.0, 0.0]
+                .iter()
+                .map(|d| id_at(&doc, cx, bottom - d))
+                .collect();
+            let across: Vec<String> = [6.0, 5.0, 4.0, 1.0, 0.0]
+                .iter()
+                .map(|d| id_at(&doc, right - d, cy))
+                .collect();
+            let expected = [content, name, name, name, below];
+            assert_eq!(down, expected, "#{name}: across its bottom border");
+            assert_eq!(across, expected, "#{name}: across its right border");
+        }
+    }
+
+    /// Chrome 159 at 800x600: `elementFromPoint` rounds the point to whole pixels to check it
+    /// against the viewport (Blink's `PointInFrameContentIfVisible`), which it is in from its left
+    /// and top edges up to but not including its right and bottom ones
+    #[test]
+    fn element_from_point_takes_the_viewport_as_chrome_does() {
+        let doc = laid_out(
+            "<!doctype html><html><head><style>html,body{margin:0}</style></head><body>\
+             <div id=u style='position:absolute;left:0;top:0;width:800px;height:600px'></div>\
+             </body></html>",
+        );
+        let found = [
+            (799.0, 50.0),
+            (799.4, 50.0),
+            (799.5, 50.0),
+            (800.0, 50.0),
+            (50.0, 599.4),
+            (50.0, 599.5),
+            (50.0, 600.0),
+            (0.0, 0.0),
+            (-0.5, 50.0),
+            (50.0, -0.5),
+        ]
+        .map(|(x, y)| id_at(&doc, x, y));
+        assert_eq!(
+            found,
+            [
+                "u", "u", "null", "null", "u", "null", "null", "u", "null", "null"
+            ]
+        );
     }
 }

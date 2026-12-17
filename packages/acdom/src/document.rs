@@ -2210,7 +2210,14 @@ impl BaseDocument {
             viewport.window_size.0 as f32 / scale,
             viewport.window_size.1 as f32 / scale,
         );
-        if x < 0.0 || y < 0.0 || x > viewport_width || y > viewport_height {
+        // acrender: as Chrome checks the point against the viewport: rounded to whole pixels, then
+        // from its left and top edges up to but not including its right and bottom ones (Chrome
+        // 159 at 800x600: (799.4, 50) and (-0.4, 50) are in it, (799.5, 50), (-0.5, 50) and
+        // (50, 599.5) are not)
+        let (rounded_x, rounded_y) = (x.round(), y.round());
+        if !(0.0..viewport_width).contains(&rounded_x)
+            || !(0.0..viewport_height).contains(&rounded_y)
+        {
             return None;
         }
 
