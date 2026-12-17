@@ -84,7 +84,10 @@ impl ElementCx<'_, '_> {
                         let rect = self.frame.border_box.inflate(spread, spread);
 
                         // Fill the color
-                        scene.draw_box_shadow(transform, rect, shadow_color, radius, blur);
+                        // acrender: the blur radius is twice the Gaussian's standard deviation (CSS
+                        // Backgrounds 3: "a standard deviation equal to half the blur radius"), which
+                        // the scene takes; upstream passed the radius, twice Chrome's blur
+                        scene.draw_box_shadow(transform, rect, shadow_color, radius, blur / 2.0);
                     }
                 }
             },
@@ -183,7 +186,8 @@ impl ElementCx<'_, '_> {
                 None,
                 None,
             );
-            scene.draw_box_shadow(transform, hole, Color::WHITE, radius, blur);
+            // acrender: half the blur radius is the standard deviation, as outside
+            scene.draw_box_shadow(transform, hole, Color::WHITE, radius, blur / 2.0);
 
             scene.pop_layer();
             scene.pop_layer();

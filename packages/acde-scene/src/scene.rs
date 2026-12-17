@@ -183,6 +183,8 @@ pub trait PaintScene {
         );
     }
 
+    /// A rounded rect blurred by a Gaussian of standard deviation `std_dev` (for CSS box-shadow,
+    /// half the blur radius), in the space of `transform`.
     fn draw_box_shadow(&mut self, transform: Affine, rect: Rect, color: Color, radius: f64, std_dev: f64);
 
     fn append_scene(&mut self, scene: Scene, transform: Affine) {
@@ -268,6 +270,7 @@ pub struct BoxShadowCommand {
     pub rect: Rect,
     pub brush: Color,
     pub radius: f64,
+    /// The standard deviation of the Gaussian blur (half a CSS blur radius)
     pub std_dev: f64,
 }
 

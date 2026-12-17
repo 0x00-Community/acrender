@@ -649,6 +649,9 @@ const SELECTED_UNFOCUSED: Color = Color::from_rgb8(206, 206, 206);
 const DISABLED_TEXT: Color = Color::from_rgb8(109, 109, 109);
 const PICKER_EDGE: Color = Color::from_rgba8(0, 0, 0, 46);
 const PICKER_SHADOW: Color = Color::from_rgba8(0, 0, 0, 64);
+/// acrender: the popup shadow's standard deviation, 8 / √2 px: the blur it has always been drawn
+/// with (it passed 8, which vello's blurred rect draws as a Gaussian of 8 / √2)
+const PICKER_SHADOW_DEVIATION: f64 = 8.0 * std::f64::consts::FRAC_1_SQRT_2;
 
 impl ElementCx<'_, '_> {
     /// acrender: a `<select>`: a drop-down box's first selected option and arrow, or a list box's
@@ -801,7 +804,7 @@ pub(crate) fn draw_picker(
         rect,
         PICKER_SHADOW,
         radius,
-        8.0 * scale,
+        PICKER_SHADOW_DEVIATION * scale,
     );
     scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &shape);
     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &shape);
