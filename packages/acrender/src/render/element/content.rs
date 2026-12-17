@@ -577,11 +577,10 @@ impl ElementCx<'_, '_> {
     }
 
     /// acrender: the layer of the opacity group of the inline span `span` (`entries`, its entry
-    /// and what stacks in it): its opacity, over the area they paint, placed against `transform`
-    /// (this stacking-context root's, its scroll applied). A span's area is its lines; what it
-    /// draws past them (glyph ink, decorations, vertical padding and borders, shadows) the layer
-    /// keeps within one em of the span's font around them, as a box's opacity layer keeps to its
-    /// border box
+    /// and what stacks in it): its opacity, over the area they may paint (their ink: a span's
+    /// lines grown by its glyphs, decorations, text shadows and the boxes its text is in, a box's
+    /// ink overflow; see acdom `layout::ink`), placed against `transform` (this stacking-context
+    /// root's, its scroll applied)
     fn push_span_group(
         &self,
         scene: &mut Scene,
@@ -595,19 +594,23 @@ impl ElementCx<'_, '_> {
             .and_then(|node| node.style())
             .map_or(1.0, |style| style.groups.opacity().0);
         let stored = self.context.dom.viewport().scale_f64();
+        // acrender: a fragment being recorded depends on the ink it bounds the layer by
+        if let Some(builder) = self.context.recording.borrow_mut().last_mut() {
+            builder.inks.extend(entries.iter().filter_map(|entry| {
+                match entry.inline_root {
+                    Some(root) => tree
+                        .get(root)
+                        .map(|root| crate::cache::InkDep::of_span(root, entry.node_id)),
+                    None => tree.get(entry.node_id).map(crate::cache::InkDep::of_box),
+                }
+            }));
+        }
         let area = entries
             .iter()
-            .filter_map(|entry| entry.area(tree, self.node.id, stored))
+            .filter_map(|entry| entry.ink_area(tree, self.node.id, stored))
             .map(|a| Rect::new(a.left as f64, a.top as f64, a.right as f64, a.bottom as f64))
             .reduce(|a, b| a.union(b))
             .unwrap_or(Rect::ZERO);
-        let em = tree
-            .get(span)
-            .and_then(|node| node.style())
-            .map_or(16.0, |style| {
-                (style.groups.font_size().px * style.effective_zoom()) as f64
-            });
-        let area = area.inflate(em, em);
         let scale = self.scale;
         let device = Rect::new(
             area.x0 * scale,

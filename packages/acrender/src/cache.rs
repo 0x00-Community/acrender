@@ -147,6 +147,50 @@ impl Dep {
     }
 }
 
+/// acrender: an ink overflow the painter read while recording a fragment, to bound an effect layer
+/// (see acdom `layout::ink`): a box's own, or what a positioned span draws of its inline root's
+/// lines. A box's ink takes in the ink of the boxes in it, which change in fragments of their own
+/// without reaching this one, so it is compared on its own, and only where it was read (an
+/// ancestor of a moving box keeps its fragment).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum InkDep {
+    Box(NodeId, Rect),
+    Span {
+        root: NodeId,
+        span: NodeId,
+        ink: Option<Rect>,
+    },
+}
+
+impl InkDep {
+    /// The ink of the box `node` as it is now
+    pub(crate) fn of_box(node: &Node) -> Self {
+        InkDep::Box(node.id, *node.ink_overflow())
+    }
+
+    /// What the positioned span `span` draws of the lines of `root` as it is now
+    pub(crate) fn of_span(root: &Node, span: NodeId) -> Self {
+        let ink = root
+            .element_data()
+            .and_then(|e| e.inline_layout_data.as_deref())
+            .and_then(|text| text.span_layers.ink.get(&span).copied());
+        InkDep::Span {
+            root: root.id,
+            span,
+            ink,
+        }
+    }
+
+    fn holds(&self, doc: &BaseDocument) -> bool {
+        match *self {
+            InkDep::Box(node, _) => doc.get_node(node).map(Self::of_box) == Some(*self),
+            InkDep::Span { root, span, .. } => {
+                doc.get_node(root).map(|root| Self::of_span(root, span)) == Some(*self)
+            }
+        }
+    }
+}
+
 /// A boundary child painted inside a fragment: at command index `at`, with the transform the parent
 /// passed it (the child's own location is applied on top when flattening).
 /// acrender: and what the parent painted of it (`phase`: the child's slice of that phase, or all
@@ -168,6 +212,8 @@ pub(crate) struct Fragment {
     pub(crate) commands: std::sync::Arc<[RenderCommand]>,
     pub(crate) refs: Vec<Ref>,
     deps: Vec<Dep>,
+    /// acrender: the ink overflows it bounds effect layers by
+    inks: Vec<InkDep>,
     volatile: bool,
     last_used: u64,
     /// Where it was recorded (local space → scene), whether culling left anything out there, and
@@ -219,6 +265,8 @@ pub(crate) struct Builder {
     pub(crate) node: NodeId,
     pub(crate) refs: Vec<Ref>,
     deps: Vec<Dep>,
+    /// acrender: see [`Fragment::inks`]
+    pub(crate) inks: Vec<InkDep>,
     pub(crate) placement: Affine,
     culled: bool,
     content: Rect,
@@ -235,6 +283,7 @@ impl Builder {
             node,
             refs: Vec::new(),
             deps: Vec::new(),
+            inks: Vec::new(),
             placement,
             culled: false,
             content: Rect::ZERO,
@@ -501,6 +550,7 @@ impl PaintCache {
         let valid = !fragment.volatile
             && (same_place || (!fragment.culled && !fragment.fixed && in_view()))
             && fragment.deps.iter().all(|d| d.holds(doc, selection))
+            && fragment.inks.iter().all(|ink| ink.holds(doc))
             && fragment.refs.iter().all(|r| {
                 (pinned.contains(&r.node) || doc.get_node(r.node).is_some_and(Self::is_boundary))
                     && r.flow.is_none_or(|(parent, whole)| {
@@ -531,6 +581,7 @@ impl PaintCache {
         let Builder {
             refs,
             deps,
+            inks,
             placement,
             culled,
             content,
@@ -545,6 +596,7 @@ impl PaintCache {
                 commands: scene.commands.into(),
                 refs,
                 deps,
+                inks,
                 volatile,
                 last_used,
                 placement,

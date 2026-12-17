@@ -72,3 +72,71 @@ fn an_inline_span_with_opacity_paints_as_one_group_above_later_blocks() {
         "the positioned span in it is in the group: {red} {green} {pop}"
     );
 }
+
+/// The layer at half opacity that the span's group paints in, and the commands in it
+fn group(list: &[RenderCommand]) -> (&acde_scene::LayerCommand, &[RenderCommand]) {
+    let push = list
+        .iter()
+        .position(|c| matches!(c, RenderCommand::PushLayer(l) if l.alpha == 0.5))
+        .unwrap_or_else(|| panic!("no layer at half opacity: {list:?}"));
+    let RenderCommand::PushLayer(layer) = &list[push] else {
+        unreachable!()
+    };
+    let mut depth = 0;
+    let len = list[push..]
+        .iter()
+        .position(|command| {
+            match command {
+                RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) => depth += 1,
+                RenderCommand::PopLayer => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .expect("the layer is closed");
+    (layer, &list[push + 1..push + len])
+}
+
+/// Where the layer's clip is on the page
+fn clip_box(layer: &acde_scene::LayerCommand) -> kurbo::Rect {
+    use kurbo::Shape as _;
+    layer
+        .transform
+        .transform_rect_bbox(layer.clip.bounding_box())
+}
+
+/// Chrome 159 fades a span's text shadow with the span, however far from the text it falls: with
+/// `opacity: 0.5; text-shadow: 0 30px` on a line at y 35..55, its shadow's glyphs are at half
+/// strength at y 68..79. acrender's group layer reached one em past the span's lines, so it cut
+/// the shadow off (no shadow pixel drawn)
+#[test]
+fn a_spans_opacity_group_holds_its_text_shadow() {
+    let list = commands(
+        "<style>body { margin: 0; font: 16px/20px monospace } div { padding: 35px 20px 0 }</style>\
+         <div><span style='opacity: 0.5; color: rgb(0, 0, 0); \
+         text-shadow: 0 30px 0 rgb(255, 0, 0)'>MMMMMMMM</span></div>",
+    );
+    let (layer, inside) = group(&list);
+    let clip = clip_box(layer);
+    let mut runs = 0;
+    for command in inside {
+        let RenderCommand::GlyphRun(run) = command else {
+            continue;
+        };
+        for glyph in &run.glyphs {
+            let size = run.font_size as f64;
+            let at = run.transform * kurbo::Point::new(glyph.x as f64, glyph.y as f64);
+            // the glyph's box: an em wide, from its ascent (0.8 em) to its descent (0.2 em)
+            let ink = kurbo::Rect::new(at.x, at.y - 0.8 * size, at.x + size, at.y + 0.2 * size);
+            assert!(
+                clip.contains(ink.origin()) && clip.contains(kurbo::Point::new(ink.x1, ink.y1)),
+                "glyph ink {ink:?} out of the group's layer {clip:?}"
+            );
+        }
+        runs += 1;
+    }
+    assert_eq!(
+        runs, 2,
+        "the shadow and the text are in the group: {inside:?}"
+    );
+}
