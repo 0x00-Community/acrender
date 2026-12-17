@@ -2,21 +2,23 @@ use acde_scene::PaintScene;
 use acdom::acss::properties::keywords::{BorderStyle, Visibility};
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::ComputedCorner;
-use acdom::acss::values::display::{Display, Inside, Outside};
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::length::ComputedMargin;
 use acdom::{BaseDocument, NodeId, node::TextBrush};
 use kurbo::{Affine, Rect, Vec2};
 use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
 use peniko::Fill;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::color::Color;
 use crate::values;
 use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
 
 mod decoration;
+mod pieces;
 mod shadow;
+#[cfg(test)]
+mod tests;
 use decoration::{
     DecorationRunGeometry, DecorationStackEntry, LineDecoration, flush_line_decorations,
     resolve_decoration_entry,
@@ -125,6 +127,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
 ) {
     let doc = painter.dom;
     use acdom::node::InlineEdge;
+    use pieces::{Cover, OpenPieces, PainterWalk, Painters};
     let moves = Moves::of_root(doc, inline_root_id, doc.viewport().scale_f64());
     // acrender: a positioned span's edges and own background are drawn in its layer; its runs
     // still stretch the pieces of the elements around it (in the lines' pass, or in the layer of
@@ -134,22 +137,24 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     let mut carried: Vec<(NodeId, u64)> = Vec::new();
     let mut fragments: Vec<InlineFragment> = Vec::new();
     let mut opened = 0u64;
-    // acrender: edge-less elements with a background (a colour, images: gradient text spans...):
-    // `InlineEdge` gives them no edge boxes, so their piece of each line is the extent of their
-    // runs there, their descendants' included
-    let mut painted: HashMap<NodeId, bool> = HashMap::new();
     // acrender: each element's own content area (ascent, descent), from a run of its own text
     let mut own: HashMap<NodeId, (f64, f64)> = HashMap::new();
     // acrender: the first and last line each element without edges is on, so that its pieces are
     // cut where it wraps as those of an element with edges are (sides, corners and shadows)
     let mut lines_of: HashMap<NodeId, (usize, usize)> = HashMap::new();
-    // the edge-less elements with a background that a run is in, innermost first
-    let mut path: Vec<NodeId> = Vec::new();
     // acrender: whether a run sits on the baseline of an element it is in (`vertical-align`)
     let Some(root) = doc.get_node(inline_root_id) else {
         return;
     };
     let mut chains = acdom::node::BaselineChains::new(root);
+    // acrender: the pieces of the elements with edges open on a line, and those of the edge-less
+    // elements with a background (a colour, images: gradient text spans...) a run is in:
+    // `InlineEdge` gives them no edge boxes, so their piece of each line is the extent of their
+    // runs there, their descendants' included. Each run is added to the innermost of them only,
+    // so that nested spans cost a step each, not a step per run (see `pieces`)
+    let mut open = OpenPieces::default();
+    let mut painters = Painters::default();
+    let mut walk = PainterWalk::new(doc, inline_root_id, part, what);
     let rtl = layout.is_rtl();
     for (line_index, line) in layout.lines().enumerate() {
         if part.skips_line(line_index) {
@@ -159,25 +164,18 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
         // acrender: Chrome takes the collapsible white space a line ends with out of the line, so
         // no background covers it (preserved white space hanging there keeps its background)
         let strip = acdom::node::hanging_white_space(&line, rtl);
-        let mut open: Vec<InlineFragment> = carried
-            .drain(..)
-            .map(|(node, order)| {
-                InlineFragment::new(
-                    (node, chains.place(node)),
-                    None,
-                    metrics.inline_min_coord as f64,
-                    order,
-                    line_index,
-                )
-            })
-            .collect();
-        // acrender: the elements open here, so that the walk up from each run finds whether an
-        // element is open in constant time rather than by a scan of `open` (cubic in the depth
-        // of nested spans with edges)
-        let mut open_ids: HashSet<NodeId> = open.iter().map(|f| f.node).collect();
+        open.start_line(carried.drain(..).map(|(node, order)| {
+            InlineFragment::new(
+                (node, chains.place(node)),
+                None,
+                metrics.inline_min_coord as f64,
+                order,
+                line_index,
+            )
+        }));
+        painters.start_line(&open);
+        // the pieces of the edge-less elements on this line
         let mut runs_of: Vec<InlineFragment> = Vec::new();
-        // where each element's piece is in `runs_of`
-        let mut runs_at: HashMap<NodeId, usize> = HashMap::new();
         for item in line.items() {
             match item {
                 PositionedLayoutItem::InlineBox(ibox) => {
@@ -200,17 +198,20 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                             );
                             // an edge has no height and sits on the element's baseline
                             fragment.witness(1, ibox.y as f64);
-                            open_ids.insert(edge.node);
-                            open.push(fragment);
+                            painters.before_toggle(edge.node, &open, &mut runs_of);
+                            open.open(fragment);
+                            painters.after_toggle(edge.node, &open);
                         }
                         true => {
-                            if let Some(at) = open.iter().rposition(|f| f.node == edge.node) {
-                                let mut fragment = open.remove(at);
-                                open_ids.remove(&edge.node);
-                                fragment.witness(1, ibox.y as f64);
-                                fragment.end = Some(x1);
-                                fragment.right = fragment.right.max(x0);
-                                fragments.push(fragment);
+                            if open.contains(edge.node) {
+                                painters.before_toggle(edge.node, &open, &mut runs_of);
+                                if let Some(mut fragment) = open.close(edge.node) {
+                                    fragment.witness(1, ibox.y as f64);
+                                    fragment.end = Some(x1);
+                                    fragment.right = fragment.right.max(x0);
+                                    fragments.push(fragment);
+                                }
+                                painters.after_toggle(edge.node, &open);
                             }
                         }
                     }
@@ -236,92 +237,43 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                         let m = glyph_run.span_metrics();
                         (m.ascent as f64, m.descent as f64)
                     });
-                    for fragment in &mut open {
-                        fragment.cover(
-                            x0,
-                            x1,
-                            baseline - run_metrics.ascent as f64,
-                            baseline + run_metrics.descent as f64,
-                        );
-                        // acrender: text in it tells its baseline only from its baseline: not
-                        // from a `<sup>` in it
-                        if fragment.node == node_id {
-                            fragment.witness(0, baseline);
-                        } else if run_place.on_baseline_of(fragment.place) {
-                            fragment.witness(2, baseline);
-                        }
-                    }
-                    // the run's edge-less ancestors (up to the inline root) with a background
-                    let (y0, y1) = (
+                    let cover = Cover::run(
+                        x0,
+                        x1,
                         baseline - run_metrics.ascent as f64,
                         baseline + run_metrics.descent as f64,
                     );
-                    // (inline boxes only: the walk stops at the first box that is not one, as
-                    // the inline root may be an anonymous block that is not a DOM ancestor)
-                    path.clear();
-                    let mut walk = Some(node_id);
-                    while let Some(id) = walk.filter(|&id| id != inline_root_id) {
-                        let node = doc.get_node(id);
-                        if !part.draws(id) {
-                            walk = node.and_then(|n| n.parent);
-                            continue;
-                        }
-                        let style = node.and_then(|n| n.style());
-                        let inline_box = style.is_some_and(|s| {
-                            matches!(
-                                s.groups.display(),
-                                Display::Pair {
-                                    outside: Outside::Inline,
-                                    inside: Inside::Flow,
-                                    ..
-                                }
-                            )
-                        });
-                        if !inline_box {
-                            break;
-                        }
-                        let has_background = *painted
+                    // acrender: text in an element tells its baseline only from its baseline:
+                    // not from a `<sup>` in it
+                    open.add_run(node_id, run_place, baseline, cover);
+                    // the run's edge-less ancestors (up to the inline root) with a background,
+                    // and those with edges not open here (an element with edges open here: its
+                    // edge fragment paints it); outermost first, so that an element opens (and
+                    // paints) before those in it
+                    painters.enter(node_id, (&mut walk, &mut chains), &open, &mut runs_of);
+                    painters.place_pieces(|id, place| {
+                        opened += 1;
+                        lines_of
                             .entry(id)
-                            .or_insert_with(|| style.is_some_and(|s| what.paints(s)));
-                        // an element with edges is open here: its edge fragment paints it
-                        if has_background && !open_ids.contains(&id) {
-                            path.push(id);
-                        }
-                        walk = node.and_then(|n| n.parent);
-                    }
-                    // outermost first, so that an element opens (and paints) before those in it
-                    for &id in path.iter().rev() {
-                        let at = *runs_at.entry(id).or_insert_with(|| {
-                            opened += 1;
-                            lines_of
-                                .entry(id)
-                                .and_modify(|(_, last)| *last = line_index)
-                                .or_insert((line_index, line_index));
-                            runs_of.push(InlineFragment::new(
-                                (id, chains.place(id)),
-                                Some(x0),
-                                x0,
-                                opened,
-                                line_index,
-                            ));
-                            runs_of.len() - 1
-                        });
-                        let fragment = &mut runs_of[at];
-                        fragment.cover(x0, x1, y0, y1);
-                        if id == node_id {
-                            fragment.witness(0, baseline);
-                        } else if run_place.on_baseline_of(fragment.place) {
-                            fragment.witness(2, baseline);
-                        }
-                        fragment.start = fragment.start.map(|s| s.min(x0));
-                        fragment.end = Some(fragment.right);
-                    }
+                            .and_modify(|(_, last)| *last = line_index)
+                            .or_insert((line_index, line_index));
+                        runs_of.push(InlineFragment::new(
+                            (id, place),
+                            Some(x0),
+                            x0,
+                            opened,
+                            line_index,
+                        ));
+                        runs_of.len() - 1
+                    });
+                    painters.add_run((node_id, run_place, baseline), cover, &open, &mut runs_of);
                 }
             }
         }
+        painters.end_line(&open, &mut runs_of);
         fragments.append(&mut runs_of);
         // still open at the end of the line: sliced here, continues on the next one
-        for fragment in open {
+        for fragment in open.end_line() {
             carried.push((fragment.node, fragment.order));
             fragments.push(fragment);
         }
@@ -348,16 +300,31 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     // element in it), then by when they opened
     let mut depths: HashMap<NodeId, usize> = HashMap::new();
     let mut depth = |id: NodeId| -> usize {
-        if let Some(&depth) = depths.get(&id) {
-            return depth;
-        }
-        let mut depth = 0;
-        let mut walk = doc.get_node(id).and_then(|n| n.parent);
-        while let Some(parent) = walk.filter(|&parent| parent != inline_root_id) {
+        // up to the inline root's child, or to a node already looked at; nested spans cost a
+        // step each
+        let mut path = Vec::new();
+        let mut at = id;
+        let mut depth = loop {
+            #[cfg(test)]
+            steps::step();
+            if let Some(&depth) = depths.get(&at) {
+                break depth;
+            }
+            match doc.get_node(at).and_then(|n| n.parent) {
+                Some(parent) if parent != inline_root_id => {
+                    path.push(at);
+                    at = parent;
+                }
+                _ => {
+                    depths.insert(at, 0);
+                    break 0;
+                }
+            }
+        };
+        for &node in path.iter().rev() {
             depth += 1;
-            walk = doc.get_node(parent).and_then(|n| n.parent);
+            depths.insert(node, depth);
         }
-        depths.insert(id, depth);
         depth
     };
     fragments.sort_by_cached_key(|f| (f.line, depth(f.node), f.order));
@@ -747,8 +714,15 @@ fn win_ascent_ratio(font: &parley::FontData) -> Option<f32> {
 #[derive(Default)]
 pub(crate) struct DrawTextContext {
     stack: Vec<DecorationStackEntry>,
+    /// acrender: where each node of `stack` is in it
+    on_stack: HashMap<NodeId, usize>,
+    /// acrender: the places in `stack` of the nodes with a decoration, in order
+    decorated: Vec<usize>,
     path_scratch: Vec<NodeId>,
     deco_boxes: Vec<LineDecoration>,
+    /// acrender: where each element's piece of the line (by how far a span moves it) is in
+    /// `deco_boxes`
+    deco_at: HashMap<(NodeId, [u64; 2]), usize>,
     win_ascent_ratios: WinAscentCache,
     /// acrender: glyph colour for the next stroke_text instead of the runs' own (an input's placeholder)
     pub(crate) color: Option<Color>,
@@ -915,8 +889,11 @@ pub(crate) fn stroke_text<'a>(
 ) {
     let DrawTextContext {
         stack,
+        on_stack,
+        decorated,
         path_scratch,
         deco_boxes,
+        deco_at,
         win_ascent_ratios,
         color,
         mask,
@@ -933,8 +910,11 @@ pub(crate) fn stroke_text<'a>(
         None => color.take(),
     };
     stack.clear();
+    on_stack.clear();
+    decorated.clear();
     path_scratch.clear();
     deco_boxes.clear();
+    deco_at.clear();
     let moves = Moves::of_root(doc, inline_root_id, scale);
 
     // acrender: `text-overflow: ellipsis`: the box's end edge and the "…" marker's glyph run
@@ -983,6 +963,7 @@ pub(crate) fn stroke_text<'a>(
         // draws one decoration per box rather than one stepped segment per differently-sized
         // run. Clearing preserves the allocation for the next line and inline context.
         deco_boxes.clear();
+        deco_at.clear();
 
         // acrender: on a line that overflows the box, glyphs from the first one that no longer leaves room
         // for "…" onwards are dropped, and "…" drawn after the last glyph kept.
@@ -1043,28 +1024,40 @@ pub(crate) fn stroke_text<'a>(
 
                 let css_font_size = font_size as f64 / scale;
 
-                // Reconcile the stack with this run's ancestor path. Build the path
-                // (inline root -> run node), keep the shared prefix already on the stack,
-                // pop the rest, and resolve styles only for the newly-descended nodes.
+                // Reconcile the stack with this run's ancestor path (inline root -> run
+                // node): keep what the stack shares of it, pop the rest, and resolve styles
+                // only for the newly-descended nodes. acrender: the walk up from the run stops
+                // at the first node on the stack (the path above it is the stack's), so nested
+                // spans cost a step each, not a walk each
                 path_scratch.clear();
                 let mut walk_id = Some(style.brush.id);
+                let mut shared = 0;
                 while let Some(node_id) = walk_id {
+                    #[cfg(test)]
+                    steps::step();
+                    if let Some(&at) = on_stack.get(&node_id) {
+                        shared = at + 1;
+                        break;
+                    }
                     path_scratch.push(node_id);
                     if node_id == inline_root_id {
                         break;
                     }
                     walk_id = doc.get_node(node_id).and_then(|node| node.parent);
                 }
-                path_scratch.reverse();
-
-                let shared = stack
-                    .iter()
-                    .zip(path_scratch.iter())
-                    .take_while(|(entry, node_id)| entry.node_id == **node_id)
-                    .count();
-                stack.truncate(shared);
-                for &node_id in &path_scratch[shared..] {
-                    stack.push(resolve_decoration_entry(doc, node_id));
+                for entry in stack.drain(shared..) {
+                    on_stack.remove(&entry.node_id);
+                }
+                while decorated.last().is_some_and(|&at| at >= shared) {
+                    decorated.pop();
+                }
+                for &node_id in path_scratch.iter().rev() {
+                    let entry = resolve_decoration_entry(doc, node_id);
+                    if entry.decoration.is_some() {
+                        decorated.push(stack.len());
+                    }
+                    on_stack.insert(node_id, stack.len());
+                    stack.push(entry);
                 }
 
                 // The glyph colour comes from the run's own node (the stack top): `color`
@@ -1187,7 +1180,7 @@ pub(crate) fn stroke_text<'a>(
                 // walked (see `flush_line_decorations`), so mixed font sizes within a box
                 // produce a single straight line rather than one stepped segment per run.
                 // acrender: only when some box on the path has a decoration
-                if stack.iter().all(|entry| entry.decoration.is_none()) {
+                if decorated.is_empty() {
                     continue;
                 }
                 let geometry = DecorationRunGeometry {
@@ -1219,29 +1212,23 @@ pub(crate) fn stroke_text<'a>(
                 };
                 let (run_x0, run_x1) = (run_x0 as f64, run_x1 as f64);
 
-                for entry in stack.iter() {
-                    if entry.decoration.is_none() {
-                        continue;
-                    }
+                for &at in decorated.iter() {
+                    let entry = &stack[at];
                     // acrender: the runs a span moves have their own piece of the line
-                    let idx = match deco_boxes
-                        .iter()
-                        .position(|d| d.node_id == entry.node_id && d.shift == moved)
-                    {
-                        Some(idx) => idx,
-                        None => {
-                            deco_boxes.push(LineDecoration {
-                                node_id: entry.node_id,
-                                shift: moved,
-                                deco: entry.decoration.clone().unwrap(),
-                                min_x: f64::INFINITY,
-                                max_x: f64::NEG_INFINITY,
-                                own: None,
-                                first: None,
-                            });
-                            deco_boxes.len() - 1
-                        }
-                    };
+                    // (as a key: a zero is a zero whatever its sign)
+                    let shift = [(moved.x + 0.0).to_bits(), (moved.y + 0.0).to_bits()];
+                    let idx = *deco_at.entry((entry.node_id, shift)).or_insert_with(|| {
+                        deco_boxes.push(LineDecoration {
+                            node_id: entry.node_id,
+                            shift: moved,
+                            deco: entry.decoration.clone().unwrap(),
+                            min_x: f64::INFINITY,
+                            max_x: f64::NEG_INFINITY,
+                            own: None,
+                            first: None,
+                        });
+                        deco_boxes.len() - 1
+                    });
                     let acc = &mut deco_boxes[idx];
                     acc.min_x = acc.min_x.min(run_x0);
                     acc.max_x = acc.max_x.max(run_x1);
@@ -1347,4 +1334,24 @@ fn snap_to_device(transform: Affine, rect: [f64; 4]) -> [f64; 4] {
     let snap = |v: f64, t: f64| (v + t + 0.5).floor() - t;
     let [x0, y0, x1, y1] = rect;
     [snap(x0, tx), snap(y0, ty), snap(x1, tx), snap(y1, ty)]
+}
+
+/// acrender: the steps drawing the lines of an inline root takes up the tree from its runs and
+/// through the pieces of its inline elements (tests only)
+#[cfg(test)]
+pub(crate) mod steps {
+    use std::cell::Cell;
+
+    thread_local! {
+        static STEPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn step() {
+        STEPS.with(|steps| steps.set(steps.get() + 1));
+    }
+
+    /// The steps since the last call
+    pub(crate) fn take() -> usize {
+        STEPS.with(|steps| steps.replace(0))
+    }
 }

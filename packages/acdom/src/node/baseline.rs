@@ -38,6 +38,13 @@ impl BaselinePlace {
     pub fn on_root_baseline(self) -> bool {
         self.shifted.is_none()
     }
+
+    /// How deep below the inline root the node is (an element right in it: 1). A node on the
+    /// baseline of an element ([`on_baseline_of`](Self::on_baseline_of)) is on that of any
+    /// element as deep or deeper
+    pub fn depth(self) -> u32 {
+        self.depth
+    }
 }
 
 /// acrender: the [`BaselinePlace`]s of the nodes in one inline root's lines, looked up the tree
