@@ -101,6 +101,11 @@ pub struct SpanLayers {
     /// The first and last line each span draws on, the lines of the positioned spans in it
     /// included, so that its layer goes through those lines only
     pub lines: std::collections::HashMap<NodeId, (usize, usize)>,
+    /// acrender: the ink of what each span draws in its layer (its bounds grown by its glyphs,
+    /// decorations, text shadows and the boxes of the elements its text is in; see
+    /// `layout::ink`), as `bounds`; worked out with the box's ink overflow, so that a change to
+    /// a shadow or an outline, which needs no layout, updates it
+    pub ink: std::collections::HashMap<NodeId, kurbo::Rect>,
 }
 
 impl std::fmt::Debug for TextLayout {

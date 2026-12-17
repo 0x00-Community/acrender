@@ -580,6 +580,21 @@ pub(crate) fn style_damage(
             Affects::Stacking => RestyleDamage::REBUILD_STACKING_CONTEXT,
             Affects::Repaint => RestyleDamage::REPAINT,
         }
+        // acrender: an outline and an underline's offset and thickness are ink overflow
+        // (`layout::ink`), which is worked out with the overflow, whatever else changed with them
+        | match impact != Affects::Nothing && ink_changed(o, n) {
+            true => RestyleDamage::RECALCULATE_OVERFLOW,
+            false => RestyleDamage::empty(),
+        }
+}
+
+/// acrender: whether what `layout::ink` reads that acss counts as a repaint changed
+fn ink_changed(o: &acss::properties::Groups, n: &acss::properties::Groups) -> bool {
+    o.outline_style() != n.outline_style()
+        || o.outline_width() != n.outline_width()
+        || o.outline_offset() != n.outline_offset()
+        || o.text_underline_offset() != n.text_underline_offset()
+        || o.text_decoration_thickness() != n.text_decoration_thickness()
 }
 
 /// acrender: whether what `resolve_2d_transform` reads changed

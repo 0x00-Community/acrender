@@ -211,11 +211,12 @@ impl BaseDocument {
         needed
     }
 
-    /// The transforms and overflow of the boxes with overflow damage or laid out again since they
-    /// were worked out: the box's own area and its children's, in its parent's space (returned)
-    fn resolve_transforms(&mut self, node_id: NodeId) -> Rect {
+    /// The transforms, overflow and ink overflow (`Node::ink_overflow`) of the boxes with overflow
+    /// damage or laid out again since they were worked out: the box's own area and its children's,
+    /// in its parent's space (returned, the overflow first)
+    fn resolve_transforms(&mut self, node_id: NodeId) -> (Rect, Rect) {
         if !self.nodes.contains_key(node_id) {
-            return Rect::ZERO;
+            return (Rect::ZERO, Rect::ZERO);
         }
 
         let scale = self.viewport.scale_f64();
@@ -243,7 +244,11 @@ impl BaseDocument {
             }
 
             let overflow = *node.scrollable_overflow();
-            return transform.transform_rect_bbox(overflow);
+            let ink = *node.ink_overflow();
+            return (
+                transform.transform_rect_bbox(overflow),
+                transform.transform_rect_bbox(ink),
+            );
         }
 
         let node = &mut self.nodes[node_id];
@@ -255,6 +260,7 @@ impl BaseDocument {
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
         let h = self.nodes[node_id].final_layout().size.height as f64 * scale;
         let mut overflow = Rect::new(0.0, 0.0, w, h);
+        let mut ink = self.own_ink(node_id, overflow, scale);
 
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
 
@@ -266,8 +272,9 @@ impl BaseDocument {
                 if self.nodes[child_id].is_out_of_flow() {
                     continue;
                 }
-                let child_rect_in_self = self.resolve_transforms(child_id);
+                let (child_rect_in_self, child_ink) = self.resolve_transforms(child_id);
                 overflow = overflow.union(child_rect_in_self);
+                ink = ink.union(child_ink);
             }
         }
         let hoisted_children =
@@ -276,8 +283,9 @@ impl BaseDocument {
             if !self.nodes.contains_key(child_id) {
                 continue;
             }
-            let child_rect_in_self = self.resolve_transforms(child_id);
+            let (child_rect_in_self, child_ink) = self.resolve_transforms(child_id);
             overflow = overflow.union(child_rect_in_self);
+            ink = ink.union(child_ink);
         }
         *self.nodes[node_id].hoisted_children.borrow_mut() = hoisted_children;
         for pseudo in [self.nodes[node_id].before(), self.nodes[node_id].after()] {
@@ -285,13 +293,26 @@ impl BaseDocument {
             if self.nodes[pseudo].is_out_of_flow() {
                 continue;
             }
-            let child_rect_in_self = self.resolve_transforms(pseudo);
+            let (child_rect_in_self, child_ink) = self.resolve_transforms(pseudo);
             overflow = overflow.union(child_rect_in_self);
+            ink = ink.union(child_ink);
         }
 
+        // acrender: what a box clipping its overflow holds paints within its box (its own shadows
+        // and outline around it)
+        let ink = match crate::layout::ink::clips_ink(&self.nodes[node_id]) {
+            true => self.nodes[node_id]
+                .style()
+                .map_or(Rect::new(0.0, 0.0, w, h), |style| {
+                    crate::layout::ink::box_outsets(style).grow(Rect::new(0.0, 0.0, w, h), scale)
+                }),
+            false => ink.union(overflow),
+        };
         *self.nodes[node_id].scrollable_overflow_mut() = overflow;
         let laid_out = laid_out(&self.nodes[node_id]);
-        self.nodes[node_id].layout_data_mut().overflow_of = laid_out;
+        let data = self.nodes[node_id].layout_data_mut();
+        data.ink_overflow = ink;
+        data.overflow_of = laid_out;
         *self.nodes[node_id].layout_children.get_mut() = layout_children;
 
         let scaled_x = self.nodes[node_id].final_layout().location.x as f64 * scale;
@@ -303,7 +324,46 @@ impl BaseDocument {
             Affine::translate((scaled_x, scaled_y))
         };
 
-        full.transform_rect_bbox(overflow)
+        (
+            full.transform_rect_bbox(overflow),
+            full.transform_rect_bbox(ink),
+        )
+    }
+
+    /// acrender: the ink of what the box `node_id` paints itself (see `layout::ink`): its border
+    /// box `border_box` (device px, `scale` of a CSS px) grown by its shadows and outline, and its
+    /// lines' ink when it is an inline root; it works out the ink of its positioned spans' layers
+    /// too (`SpanLayers::ink`), as a shadow or outline changes them without a layout
+    fn own_ink(&mut self, node_id: NodeId, border_box: Rect, scale: f64) -> Rect {
+        let node = &self.nodes[node_id];
+        let mut ink = node.style().map_or(border_box, |style| {
+            crate::layout::ink::box_outsets(style).grow(border_box, scale)
+        });
+        let Some(text) = node
+            .element_data()
+            .and_then(|e| e.inline_layout_data.as_deref())
+        else {
+            return ink;
+        };
+        let l = node.final_layout();
+        let basis =
+            l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right;
+        let ink_of_lines = crate::layout::ink::text_ink(&self.nodes, node_id, text, basis);
+        if let Some(lines) = ink_of_lines.lines {
+            let (x, y) = (
+                text.padding_border.left as f64,
+                (text.padding_border.top + text.block_offset) as f64,
+            );
+            let lines = lines + kurbo::Vec2::new(x, y);
+            ink = ink.union(lines.scale_from_origin(scale));
+        }
+        if let Some(text) = self.nodes[node_id]
+            .element_data_mut()
+            .and_then(|e| e.inline_layout_data.as_deref_mut())
+        {
+            text.span_layers.ink = ink_of_lines.layers;
+        }
+        ink
     }
 
     /// Ensure that the layout_children field is populated for all nodes

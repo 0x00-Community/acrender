@@ -1,0 +1,410 @@
+//! acrender: ink overflow, the area a box and what it holds may paint: its border box, grown by
+//! its outset box shadows and outline, its text grown by glyph ink, decorations and text shadows,
+//! and the ink of its children. Effect layers (`opacity`, `filter`) are bounded by it, as Chrome
+//! bounds a paint layer by its ink overflow rather than its border box.
+//!
+//! Glyph ink is not measured: a run's glyphs and decorations are taken to stay within one em of
+//! its piece of the line (its advance across, the line box down), as most fonts' do.
+
+use std::collections::HashMap;
+
+use acss::ComputedStyle;
+use acss::properties::keywords::{BorderStyle, OutlineStyle};
+use acss::values::decoration::ThicknessOf;
+use acss::values::length::ComputedMargin;
+use acss::values::outline::ComputedOutlineOffset;
+use kurbo::Rect;
+
+use crate::node::{InlineEdge, TextLayout};
+use crate::traits::node_id::NodeId;
+use crate::tree::NodeTree;
+
+/// How far ink reaches past a rect on each side (CSS px, zoomed)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Outsets {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl Outsets {
+    /// The same reach on every side
+    pub fn all(v: f64) -> Self {
+        Self {
+            left: v,
+            top: v,
+            right: v,
+            bottom: v,
+        }
+    }
+
+    /// The farther reach of the two on each side
+    pub fn max(self, o: Self) -> Self {
+        Self {
+            left: self.left.max(o.left),
+            top: self.top.max(o.top),
+            right: self.right.max(o.right),
+            bottom: self.bottom.max(o.bottom),
+        }
+    }
+
+    /// The reach of `self` and, past it, of `o` (ink of ink: a shadow of grown glyphs)
+    pub fn add(self, o: Self) -> Self {
+        Self {
+            left: self.left + o.left,
+            top: self.top + o.top,
+            right: self.right + o.right,
+            bottom: self.bottom + o.bottom,
+        }
+    }
+
+    /// `rect` grown by these outsets, `scale` times (device px of a CSS px)
+    pub fn grow(self, rect: Rect, scale: f64) -> Rect {
+        Rect::new(
+            rect.x0 - self.left * scale,
+            rect.y0 - self.top * scale,
+            rect.x1 + self.right * scale,
+            rect.y1 + self.bottom * scale,
+        )
+    }
+
+    /// The reach of a shadow `(x, y)` away, blurred `reach` and spread `spread` (outsets of a
+    /// rect that, moved and grown so, the shadow stays in), never inward
+    fn shadow(x: f64, y: f64, reach: f64) -> Self {
+        Self {
+            left: (reach - x).max(0.0),
+            top: (reach - y).max(0.0),
+            right: (reach + x).max(0.0),
+            bottom: (reach + y).max(0.0),
+        }
+    }
+}
+
+/// How far a box's own painting reaches past its border box: its outset box shadows (offset,
+/// spread and blur, as far as acrender draws a blur) and its outline (offset and width)
+pub fn box_outsets(style: &ComputedStyle) -> Outsets {
+    let g = &style.groups;
+    let zoom = style.effective_zoom() as f64;
+    let mut outsets = Outsets::default();
+    for shadow in g.box_shadow().0.iter().filter(|s| !s.inset) {
+        let reach = (shadow.spread.unwrap_or(0.0) as f64 + shadow.blur as f64 * 2.5) * zoom;
+        outsets = outsets.max(Outsets::shadow(
+            shadow.x as f64 * zoom,
+            shadow.y as f64 * zoom,
+            reach,
+        ));
+    }
+    if !matches!(g.outline_style(), OutlineStyle::None) {
+        let width = g.outline_width().0 as f64 * zoom;
+        let offset = match *g.outline_offset() {
+            ComputedOutlineOffset::Px(px) => px as f64 * zoom,
+            ComputedOutlineOffset::Inset => -width,
+        };
+        // (`outline-style: auto`, a focus ring, is drawn as a 2px ring outside the border box)
+        let reach = match g.outline_style() {
+            OutlineStyle::Auto => offset.max(0.0) + width.max(2.0) + 2.0,
+            _ => offset + width,
+        };
+        outsets = outsets.max(Outsets::all(reach.max(0.0)));
+    }
+    outsets
+}
+
+/// Whether the ink of what `node` holds stops at its box: it clips its overflow (`overflow` other
+/// than `visible`) or contains its paint (`contain: paint`, which a non-atomic inline does not
+/// take), as Chrome's ink overflow stops at an overflow clip
+pub(crate) fn clips_ink(node: &crate::Node) -> bool {
+    use acss::values::effects::Contain;
+    node.clips_overflow()
+        || (!node.is_non_atomic_inline()
+            && node
+                .style()
+                .is_some_and(|style| match style.groups.contain() {
+                    Contain::None => false,
+                    Contain::Strict | Contain::Content => true,
+                    Contain::Flags(flags) => flags.paint,
+                }))
+}
+
+/// The ink of an inline root's lines (see [`text_ink`])
+pub(crate) struct TextInk {
+    /// All of it
+    pub lines: Option<Rect>,
+    /// What each positioned span draws in its layer
+    pub layers: HashMap<NodeId, Rect>,
+}
+
+/// How far the ink of a run of text in `style` reaches past its piece of the line (its advance,
+/// the line box): its glyphs and decorations within one em, more for an explicit underline offset
+/// or thickness, and its text shadows (offset, and blur as far as acrender draws it)
+pub fn text_outsets(style: &ComputedStyle) -> Outsets {
+    let g = &style.groups;
+    let zoom = style.effective_zoom();
+    let em = (g.font_size().px * zoom) as f64;
+    let mut glyphs = Outsets::all(em);
+    let offset = match g.text_underline_offset() {
+        ComputedMargin::Lp(lp) => lp.zoomed(zoom).resolve(em as f32).abs() as f64,
+        ComputedMargin::Auto => 0.0,
+    };
+    let thickness = match g.text_decoration_thickness() {
+        ThicknessOf::Length(lp) => lp.zoomed(zoom).resolve(em as f32).abs() as f64,
+        _ => 0.0,
+    };
+    glyphs.top += offset + thickness;
+    glyphs.bottom += offset + thickness;
+    let mut outsets = glyphs;
+    for shadow in g.text_shadow().0.iter() {
+        let reach = shadow.blur as f64 * zoom as f64 * 1.5;
+        let shadow = Outsets::shadow(
+            shadow.x as f64 * zoom as f64,
+            shadow.y as f64 * zoom as f64,
+            reach,
+        );
+        outsets = outsets.max(glyphs.add(shadow));
+    }
+    outsets
+}
+
+/// The ink of the lines of an inline root (CSS px, from the top left of its content box above its
+/// first line, as [`SpanLayers::bounds`](crate::node::SpanLayers::bounds)): all of it, and what
+/// each of its positioned spans draws in its layer (the spans in it included, as their bounds).
+/// A run reaches as far as its own text does and as the boxes of the inline elements it is in do
+/// (their padding, border, shadows and outline; an edge of an element, as far as its box does).
+/// `basis` is the root's content width (CSS px), which percentages of padding are of.
+pub(crate) fn text_ink(
+    nodes: &NodeTree,
+    root_id: NodeId,
+    text: &TextLayout,
+    basis: f32,
+) -> TextInk {
+    use parley::PositionedLayoutItem;
+    let mut all: Option<Rect> = None;
+    let mut layers: HashMap<NodeId, Rect> = HashMap::new();
+    // the reach of the boxes each inline element is in, itself included, up to the root
+    let mut boxes: HashMap<NodeId, Outsets> = HashMap::new();
+    let basis = basis as f64;
+    let scale = text.layout.scale() as f64;
+    let (shifted, layered) = (
+        !text.span_shifts.is_empty(),
+        !text.span_layers.spans.is_empty(),
+    );
+    let mut last: Option<(NodeId, bool, Outsets)> = None;
+    for line in text.layout.lines() {
+        let metrics = line.metrics();
+        let (top, bottom) = (
+            metrics.block_min_coord as f64 / scale,
+            metrics.block_max_coord as f64 / scale,
+        );
+        for item in line.items() {
+            let (id, x0, x1, run) = match item {
+                PositionedLayoutItem::GlyphRun(run) => (
+                    run.style().brush.id,
+                    run.offset() as f64,
+                    (run.offset() + run.advance()) as f64,
+                    true,
+                ),
+                PositionedLayoutItem::InlineBox(b) => match InlineEdge::of(b.id) {
+                    Some(edge) => (edge.node, b.x as f64, (b.x + b.width) as f64, false),
+                    None => continue,
+                },
+            };
+            // (runs of one element follow each other: its reach is worked out once for them)
+            let reach = match last {
+                Some((at, was_run, reach)) if at == id && was_run == run => reach,
+                _ => {
+                    let Some(style) = nodes.get(id).and_then(|node| node.style()) else {
+                        continue;
+                    };
+                    let mut reach = inline_boxes(nodes, (root_id, id), basis, &mut boxes);
+                    if run {
+                        reach = reach.max(text_outsets(style));
+                    }
+                    last = Some((id, run, reach));
+                    reach
+                }
+            };
+            let shift = match shifted {
+                true => text.shift_of(id),
+                false => taffy::Point::ZERO,
+            };
+            let rect = reach.grow(
+                Rect::new(
+                    x0 / scale + shift.x as f64,
+                    top + shift.y as f64,
+                    x1 / scale + shift.x as f64,
+                    bottom + shift.y as f64,
+                ),
+                1.0,
+            );
+            all = Some(all.map_or(rect, |a| a.union(rect)));
+            if let Some(layer) = layered.then(|| text.layer_of(id)).flatten() {
+                layers
+                    .entry(layer)
+                    .and_modify(|r| *r = r.union(rect))
+                    .or_insert(rect);
+            }
+        }
+    }
+    // a span's layer holds the layers of the positioned spans in it, where they would be without
+    // their own offsets (innermost first, as `span_layer_bounds`)
+    for &(span, _) in text.span_layers.spans.iter().rev() {
+        let (Some(&outer), Some(&inner)) = (text.span_layers.outer.get(&span), layers.get(&span))
+        else {
+            continue;
+        };
+        let (from, to) = (text.shift_of(span), text.shift_of(outer));
+        let moved = inner + kurbo::Vec2::new((to.x - from.x) as f64, (to.y - from.y) as f64);
+        layers
+            .entry(outer)
+            .and_modify(|r| *r = r.union(moved))
+            .or_insert(moved);
+    }
+    TextInk { lines: all, layers }
+}
+
+/// How far the boxes of the inline elements from `id` up to (not including) the inline root
+/// `root_id` reach past a run or an edge in them: each one's content area (within one em of the
+/// line), vertical padding and border, and past those its box outsets, the farthest of them.
+/// Memoised in `boxes` along the way up, so that a root's lines cost one walk of its inline
+/// elements however deep they nest.
+fn inline_boxes(
+    nodes: &NodeTree,
+    (root_id, id): (NodeId, NodeId),
+    basis: f64,
+    boxes: &mut HashMap<NodeId, Outsets>,
+) -> Outsets {
+    let mut path: Vec<NodeId> = Vec::new();
+    let mut walk = Some(id);
+    let mut above = Outsets::default();
+    while let Some(at) = walk.filter(|&at| at != root_id) {
+        if let Some(&known) = boxes.get(&at) {
+            above = known;
+            break;
+        }
+        let Some(node) = nodes.get(at) else {
+            break;
+        };
+        if !node.is_non_atomic_inline() {
+            break;
+        }
+        path.push(at);
+        walk = node.parent;
+    }
+    for &at in path.iter().rev() {
+        let own = nodes[at].style().map_or(Outsets::default(), |style| {
+            let g = &style.groups;
+            let zoom = style.effective_zoom();
+            let lp = |l: &acss::values::calc::ComputedLp| {
+                l.zoomed(zoom).resolve(basis as f32).max(0.0) as f64
+            };
+            let border = |w: f32, s: &BorderStyle| match s {
+                BorderStyle::None | BorderStyle::Hidden => 0.0,
+                _ => (w * zoom) as f64,
+            };
+            let em = (g.font_size().px * zoom) as f64;
+            let edges = Outsets {
+                left: 0.0,
+                right: 0.0,
+                top: em
+                    + lp(g.padding_top())
+                    + border(g.border_top_width().0, g.border_top_style()),
+                bottom: em
+                    + lp(g.padding_bottom())
+                    + border(g.border_bottom_width().0, g.border_bottom_style()),
+            };
+            edges.add(box_outsets(style))
+        });
+        above = above.max(own);
+        boxes.insert(at, above);
+    }
+    above
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, test_html};
+
+    fn load(html: &str, scale: f32) -> BaseDocument {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, scale, ColorScheme::Light)),
+            font_ctx: Some(test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(html, config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    fn ink(doc: &BaseDocument, name: &str) -> kurbo::Rect {
+        *doc.nodes[doc.get_element_by_id(name).unwrap()].ink_overflow()
+    }
+
+    /// A box's ink is its border box grown by its outset shadows (offset, spread, blur) and its
+    /// outline (offset, width), in device pixels; an inset shadow adds nothing
+    #[test]
+    fn a_boxs_ink_holds_its_shadows_and_outline() {
+        let html = "<style>body { margin: 0 } div { width: 100px; height: 20px }</style>\
+            <div id=s style='box-shadow: 0 30px 0 red, inset 0 90px red'></div>\
+            <div id=b style='box-shadow: -10px 0 2px 3px red'></div>\
+            <div id=o style='outline: 4px solid red; outline-offset: 10px'></div>\
+            <div id=i style='outline: 4px solid red; outline-offset: -10px'></div>\
+            <div id=n style='outline: 4px none red'></div>";
+        let doc = load(html, 2.0);
+        assert_eq!(ink(&doc, "s"), kurbo::Rect::new(0.0, 0.0, 200.0, 100.0));
+        // 3px spread and 2px blur (drawn to 2.5 times the blur) past 10px to the left
+        assert_eq!(ink(&doc, "b"), kurbo::Rect::new(-36.0, -16.0, 200.0, 56.0));
+        assert_eq!(ink(&doc, "o"), kurbo::Rect::new(-28.0, -28.0, 228.0, 68.0));
+        assert_eq!(ink(&doc, "i"), kurbo::Rect::new(0.0, 0.0, 200.0, 40.0));
+        assert_eq!(ink(&doc, "n"), kurbo::Rect::new(0.0, 0.0, 200.0, 40.0));
+    }
+
+    /// A box holds its children's ink and its lines': its text grown by an em, and its text
+    /// shadows past that; a positioned span's layer gets the ink of what it draws
+    #[test]
+    fn a_boxs_ink_holds_its_childrens_and_its_texts() {
+        let html = "<style>body { margin: 0; font: 16px/20px monospace } div { width: 200px }</style>\
+            <div id=p><div id=c style='height: 10px; box-shadow: 0 50px red'></div></div>\
+            <div id=t style='height: 20px'>aaaa <span id=s style='position: relative; \
+            text-shadow: 0 40px 0 red'>bb</span></div>";
+        let doc = load(html, 1.0);
+        assert_eq!(ink(&doc, "p").y1, 60.0);
+        let t = ink(&doc, "t");
+        assert_eq!((t.x0, t.y0, t.y1), (-16.0, -16.0, 20.0 + 16.0 + 40.0));
+        let text = doc.nodes[doc.get_element_by_id("t").unwrap()]
+            .element_data()
+            .and_then(|e| e.inline_layout_data.as_deref())
+            .unwrap();
+        let span = doc.get_element_by_id("s").unwrap();
+        let layer = text.span_layers.ink[&span];
+        let bounds = text.span_layers.bounds[&span];
+        assert_eq!(layer.y1, bounds.bottom as f64 + 16.0 + 40.0);
+        assert_eq!(layer.x0, bounds.left as f64 - 16.0);
+    }
+
+    /// A box that clips its overflow (or contains its paint) has its own ink only, its border box
+    /// grown by its shadows and outline: what it scrolls paints within it, as Chrome's ink
+    /// overflow stops at an overflow clip
+    #[test]
+    fn a_box_clipping_its_overflow_holds_its_own_ink_only() {
+        let html = "<style>body { margin: 0; font: 16px/20px monospace } div { width: 100px }\
+            .s { height: 50px; outline: 2px solid red } .c { height: 1000px; box-shadow: 0 50px red }\
+            </style><div id=a class=s style='overflow: auto'><div class=c></div></div>\
+            <div id=b class=s style='contain: paint'><div class=c></div></div>\
+            <div id=v class=s><div class=c></div></div>";
+        let doc = load(html, 1.0);
+        for name in ["a", "b"] {
+            assert_eq!(
+                ink(&doc, name),
+                kurbo::Rect::new(-2.0, -2.0, 102.0, 52.0),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            ink(&doc, "v").y1,
+            1050.0,
+            "a box that does not clip holds its children's"
+        );
+    }
+}

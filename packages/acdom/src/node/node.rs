@@ -339,6 +339,14 @@ impl Node {
         &mut self.layout_data_mut().scrollable_overflow
     }
 
+    /// acrender: the area the box and what it holds may paint, its shadows, outlines and text
+    /// ink included (see `layout::ink`): in the box's own space (before its transform), in
+    /// device pixels, as [`scrollable_overflow`](Self::scrollable_overflow)
+    #[inline]
+    pub fn ink_overflow(&self) -> &KurboRect {
+        &self.layout_data().ink_overflow
+    }
+
     /// The `damaged_descendants` flag, if this node kind carries it (element or
     /// document nodes). Returns `None` for text/comment nodes.
     #[inline]

@@ -23,6 +23,7 @@ pub(crate) mod construct;
 pub(crate) mod damage;
 pub mod display; // acrender
 pub(crate) mod fieldset;
+pub(crate) mod ink; // acrender
 pub(crate) mod inline;
 pub(crate) mod list;
 pub(crate) mod paint_tree;

@@ -122,9 +122,13 @@ pub struct LayoutData {
     pub final_layout: Layout,
     pub scroll_offset: crate::Point<f64>,
     pub scrollable_overflow: KurboRect,
-    /// acrender: the box (`final_layout` but its location) and the scale its transform and
-    /// `scrollable_overflow` were worked out for: a box laid out again without damage of its own
-    /// (its container narrower, the viewport smaller) works them out again when it changed
+    /// acrender: the area the box and what it holds may paint (see `layout::ink`), in the same
+    /// space and device pixels as `scrollable_overflow`, which it contains
+    pub ink_overflow: KurboRect,
+    /// acrender: the box (`final_layout` but its location) and the scale its transform,
+    /// `scrollable_overflow` and `ink_overflow` were worked out for: a box laid out again without
+    /// damage of its own (its container narrower, the viewport smaller) works them out again when
+    /// it changed
     pub overflow_of: (Layout, f64),
     /// acrender: how far `position: sticky` moves the box from its place in the flow, in physical
     /// CSS pixels; included in `final_layout`'s location, not in `unrounded_layout`'s
@@ -143,6 +147,7 @@ impl LayoutData {
             final_layout: Layout::new(),
             scroll_offset: crate::Point::ZERO,
             scrollable_overflow: KurboRect::ZERO,
+            ink_overflow: KurboRect::ZERO,
             overflow_of: (Layout::new(), 0.0),
             sticky_offset: taffy::Point { x: 0.0, y: 0.0 },
             #[cfg(feature = "writing-mode")]

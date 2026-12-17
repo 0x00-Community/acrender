@@ -272,6 +272,23 @@ impl HoistedPaintChild {
     /// span's part of its inline root's lines; `None` for an entry whose node was removed since the
     /// lists were built. `scale` is the device pixel ratio `scrollable_overflow` is stored in.
     pub fn area(&self, tree: &NodeTree, sc_root_id: NodeId, scale: f64) -> Option<Rect<f32>> {
+        self.area_or_ink(tree, sc_root_id, scale, false)
+    }
+
+    /// acrender: the area the child may paint, as [`area`](Self::area) but its ink: its ink
+    /// overflow, or a span's ink in its inline root's lines (`SpanLayers::ink`); what an effect
+    /// layer of a span holding it bounds itself by
+    pub fn ink_area(&self, tree: &NodeTree, sc_root_id: NodeId, scale: f64) -> Option<Rect<f32>> {
+        self.area_or_ink(tree, sc_root_id, scale, true)
+    }
+
+    fn area_or_ink(
+        &self,
+        tree: &NodeTree,
+        sc_root_id: NodeId,
+        scale: f64,
+        ink: bool,
+    ) -> Option<Rect<f32>> {
         let node = tree.get(self.node_id)?;
         let position = self.position(tree, sc_root_id);
         // acrender: a positioned inline span draws its part of its inline root's lines
@@ -281,7 +298,16 @@ impl HoistedPaintChild {
                 .element_data()?
                 .inline_layout_data
                 .as_deref()?;
-            let bounds = text.span_layers.bounds.get(&self.node_id)?;
+            let bounds = match ink {
+                true => text.span_layers.ink.get(&self.node_id).map(|r| Rect {
+                    left: r.x0 as f32,
+                    top: r.y0 as f32,
+                    right: r.x1 as f32,
+                    bottom: r.y1 as f32,
+                }),
+                false => None,
+            };
+            let bounds = &bounds.or_else(|| text.span_layers.bounds.get(&self.node_id).copied())?;
             let (x, y) = (
                 position.x + text.padding_border.left,
                 position.y + text.padding_border.top + text.block_offset,
@@ -294,7 +320,10 @@ impl HoistedPaintChild {
             });
         }
         let location = node.final_layout().location;
-        let mut overflow = *node.scrollable_overflow();
+        let mut overflow = match ink {
+            true => *node.ink_overflow(),
+            false => *node.scrollable_overflow(),
+        };
         if let Some(transform) = node.transform().as_deref() {
             overflow = transform.transform_rect_bbox(overflow);
         }
