@@ -211,17 +211,28 @@ impl BaseDocument {
         needed
     }
 
+    /// The transforms and overflow of the boxes with overflow damage or laid out again since they
+    /// were worked out: the box's own area and its children's, in its parent's space (returned)
     fn resolve_transforms(&mut self, node_id: NodeId) -> Rect {
         if !self.nodes.contains_key(node_id) {
             return Rect::ZERO;
         }
 
         let scale = self.viewport.scale_f64();
+        // acrender: the box as its transform and overflow depend on it (where it is does not)
+        let laid_out = |node: &crate::Node| {
+            let mut layout = *node.final_layout();
+            layout.location = taffy::Point::ZERO;
+            (layout, scale)
+        };
 
         if !self.nodes[node_id]
             .damage()
             .map(|d| d.contains(RestyleDamage::RECALCULATE_OVERFLOW))
             .unwrap_or(false)
+            && self.nodes[node_id]
+                .try_layout_data()
+                .is_none_or(|data| data.overflow_of == laid_out(&self.nodes[node_id]))
         {
             let node = &self.nodes[node_id];
             let location = node.final_layout().location.map(|v| v as f64 * scale);
@@ -279,6 +290,8 @@ impl BaseDocument {
         }
 
         *self.nodes[node_id].scrollable_overflow_mut() = overflow;
+        let laid_out = laid_out(&self.nodes[node_id]);
+        self.nodes[node_id].layout_data_mut().overflow_of = laid_out;
         *self.nodes[node_id].layout_children.get_mut() = layout_children;
 
         let scaled_x = self.nodes[node_id].final_layout().location.x as f64 * scale;

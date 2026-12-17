@@ -4408,6 +4408,50 @@ mod geometry_tests {
         assert!(lines.len() > 1, "{lines:?}");
         assert!(lines.iter().all(|l| l.height == alone), "{lines:?}");
     }
+
+    /// acrender: a box laid out again without a change of its own (its container narrower, the
+    /// viewport smaller) works out its overflow again, as in the page loaded so: it no longer
+    /// keeps the overflow of its old size, which a scroller holding it scrolled sideways over
+    #[test]
+    fn a_box_laid_out_again_without_damage_of_its_own_works_out_its_overflow_again() {
+        let page = |width: &str| {
+            format!(
+                "<style>body {{ margin: 0; font: 16px/20px monospace }}</style>\
+                 <div id=w style='width: {width}; overflow: auto'><div id=t style='height: 20px'>{}</div></div>",
+                "word ".repeat(40)
+            )
+        };
+        let load = |html: &str, width: u32| {
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(width, 600, 1.0, ColorScheme::Light)),
+                font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+                ..DocumentConfig::default()
+            };
+            let mut doc = crate::test_html::load(html, config);
+            doc.resolve(0.0);
+            doc
+        };
+        let overflow = |doc: &BaseDocument| {
+            ["w", "t"].map(|name| *doc.nodes[by_id(doc, name)].scrollable_overflow())
+        };
+        let mut doc = load(&page("380px"), 400);
+        let w = by_id(&doc, "w");
+        doc.set_style_property(w, "width", "100px");
+        doc.resolve(0.0);
+        assert_eq!(
+            overflow(&doc),
+            overflow(&load(&page("100px"), 400)),
+            "narrower"
+        );
+        doc.set_style_property(w, "width", "auto");
+        doc.set_viewport(Viewport::new(120, 600, 1.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        assert_eq!(
+            overflow(&doc),
+            overflow(&load(&page("auto"), 120)),
+            "smaller viewport"
+        );
+    }
 }
 
 /// acrender: a node being copied by `deep_clone_node`: the children of the original, how many of
