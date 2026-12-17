@@ -343,6 +343,12 @@ impl BaseDocument {
     /// too (`SpanLayers::ink`), as a shadow or outline changes them without a layout. With it, what
     /// its lines take (`TextInk::extent`), in the same space
     fn own_ink(&mut self, node_id: NodeId, border_box: Rect, scale: f64) -> (Rect, Option<Rect>) {
+        // (the ink of the span layers is worked out again into the room it took)
+        let layers = self.nodes[node_id]
+            .element_data_mut()
+            .and_then(|e| e.inline_layout_data.as_deref_mut())
+            .map(|text| std::mem::take(&mut text.span_layers.ink))
+            .unwrap_or_default();
         let node = &self.nodes[node_id];
         let mut ink = node.style().map_or(border_box, |style| {
             crate::layout::ink::box_outsets(style).grow(border_box, scale)
@@ -356,7 +362,7 @@ impl BaseDocument {
         let l = node.final_layout();
         let basis =
             l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right;
-        let ink_of_lines = crate::layout::ink::text_ink(&self.nodes, node_id, text, basis);
+        let ink_of_lines = crate::layout::ink::text_ink(&self.nodes, node_id, text, basis, layers);
         // (from the content box, with the lines' offset in it)
         let content = kurbo::Vec2::new(
             text.padding_border.left as f64,

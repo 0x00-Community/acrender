@@ -787,7 +787,10 @@ impl LayoutPassState<'_> {
             inline_layout.span_shifts = shifts;
             // acrender: their ink is worked out with the overflow (`resolve_transforms`), which
             // visits every box laid out
-            inline_layout.span_layers = layers;
+            // (keeping the room of their ink, which the overflow pass works out again into it)
+            let mut ink = std::mem::take(&mut inline_layout.span_layers.ink);
+            ink.clear();
+            inline_layout.span_layers = crate::node::SpanLayers { ink, ..layers };
             let (bounds, lines) = super::boxes::span_layer_bounds(&inline_layout);
             inline_layout.span_layers.bounds = bounds;
             inline_layout.span_layers.lines = lines;

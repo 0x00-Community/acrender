@@ -184,7 +184,8 @@ pub fn text_outsets(style: &ComputedStyle) -> Outsets {
 /// each of its positioned spans draws in its layer (the spans in it included, as their bounds).
 /// A run reaches as far as its own text does and as the boxes of the inline elements it is in do
 /// (their padding, border, shadows and outline; an edge of an element, as far as its box does).
-/// `basis` is the root's content width (CSS px), which percentages of padding are of.
+/// `basis` is the root's content width (CSS px), which percentages of padding are of. The ink of
+/// the layers is put in `layers`, emptied first, whose room it takes again.
 ///
 /// It goes through what the elements take of the lines ([`TextLayout::pieces`]), not the lines'
 /// glyph runs, which inline layout went through as it broke them.
@@ -193,10 +194,11 @@ pub(crate) fn text_ink(
     root_id: NodeId,
     text: &TextLayout,
     basis: f32,
+    mut layers: HashMap<NodeId, Rect>,
 ) -> TextInk {
     let mut all: Option<Rect> = None;
     let mut extent: Option<Rect> = None;
-    let mut layers: HashMap<NodeId, Rect> = HashMap::new();
+    layers.clear();
     // the reach of the boxes each inline element is in, itself included, up to the root
     let mut boxes: HashMap<NodeId, Outsets> = HashMap::new();
     let basis = basis as f64;
