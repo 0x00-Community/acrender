@@ -1,6 +1,7 @@
 #![allow(clippy::module_inception)]
 
 mod attributes;
+mod baseline; // acrender
 mod element;
 mod gauge; // acrender
 mod hanging; // acrender
@@ -19,6 +20,8 @@ pub(crate) mod svg_image_css; // acrender
 mod text;
 
 pub use attributes::{Attribute, Attributes};
+pub(crate) use baseline::shifts_off_baseline; // acrender
+pub use baseline::{BaselineChains, BaselinePlace}; // acrender
 pub(crate) use element::MarkerStrut; // acrender
 pub use element::{
     DocumentData, ElementData, ImageData, ImageKey, ImageResourceData, LayoutData, ListItemLayout,

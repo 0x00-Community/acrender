@@ -2262,6 +2262,11 @@ impl Node {
         // element's baseline, found once rather than by a walk up from each item of the lines,
         // which went quadratic in the depth of nested spans
         let inside = self.inline_content_on_baseline();
+        // acrender: with nothing on a line telling where its baseline is (only a `<sup>` there), an
+        // element on its inline root's baseline has its baseline on the line's
+        let on_root_baseline = super::BaselineChains::new(inline_root)
+            .place(self.id)
+            .on_root_baseline();
 
         let (origin_x, origin_y) = (origin.x + shift.x, origin.y + shift.y);
 
@@ -2288,7 +2293,9 @@ impl Node {
             };
             let mut hung: Option<(f32, f32)> = None;
             let mut taken_out = false;
-            // the element's baseline on this line, from the best witness of it (lowest rank)
+            // the element's baseline on this line, from the best witness of it (lowest rank): its
+            // own run, its edge, a run of what it holds on its baseline, an atomic child on its
+            // baseline, the line's baseline when it is on the inline root's
             let mut baseline: Option<(u8, f32)> = None;
             let mut witness = |rank: u8, at: f32| {
                 if baseline.is_none_or(|(best, _)| rank < best) {
@@ -2345,6 +2352,9 @@ impl Node {
                 }
             }
 
+            if on_root_baseline {
+                witness(4, line.metrics().baseline);
+            }
             if span.is_none() && taken_out {
                 let (s0, s1) = strip.unwrap_or_default();
                 let at = if rtl { s1 } else { s0 };
@@ -2474,10 +2484,7 @@ impl Node {
                 .chain(children)
                 .chain(pseudo(node.after()))
             {
-                let baseline = on_baseline
-                    && self.with(child).style().is_none_or(|s| {
-                        crate::acss_to_parley::vertical_align(s) == parley::VerticalAlign::BASELINE
-                    });
+                let baseline = on_baseline && !super::shifts_off_baseline(self.with(child));
                 found.insert(child, baseline);
                 pending.push((child, baseline));
             }

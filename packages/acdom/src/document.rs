@@ -4409,6 +4409,82 @@ mod geometry_tests {
         assert!(lines.iter().all(|l| l.height == alone), "{lines:?}");
     }
 
+    /// acrender: an inline element's piece of a line holding only a box raised or lowered in it
+    /// (`<sup>`, `vertical-align: 10px`) sits about the element's own baseline, the line's when
+    /// it is on its inline root's, not about the raised box's. Chrome 159 (Go Mono 16px/30px):
+    /// the second line's rect of a span holding only `vertical-align: 10px` text is 40px below
+    /// its first line's (y 55.5..74 in its row, after 15.5..34), with only `-8px` 30px text 30px
+    /// below (45.5..64), as tall as the first; with only a `<sup>` or `<sub>` it is as tall and as
+    /// far from its line's baseline as the first line's is from its own (the line's height is
+    /// another matter). acdom took the raised box's baseline, or with a `<sup>` the line box
+    #[test]
+    fn an_inline_elements_piece_of_a_line_sits_about_its_own_baseline() {
+        let rows = [
+            "<sup class=k>cc</sup>",
+            "<span class=k style='vertical-align: 10px'>cc</span>",
+            "<sub class=k>cc</sub>",
+            "<span class=k style='vertical-align: -8px; font-size: 30px'>cc</span>",
+            "<span><sup class=k>cc</sup></span>",
+        ];
+        let html: String = rows
+            .iter()
+            .enumerate()
+            .map(|(i, middle)| {
+                format!("<div class=r id=r{i}><span id=s{i}>bbbb<br>{middle}<br>dddd</span></div>")
+            })
+            .collect();
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(
+            &format!(
+                "<style>body {{ margin: 0; font: 16px/30px monospace }} \
+                 .r {{ height: 120px; padding: 10px 20px 0; box-sizing: border-box }}</style>{html}"
+            ),
+            config,
+        );
+        doc.resolve(0.0);
+        for i in 0..rows.len() {
+            let row = doc
+                .get_client_bounding_rect(by_id(&doc, &format!("r{i}")))
+                .unwrap();
+            let lines: Vec<(f64, f64)> = doc
+                .node_client_rects(by_id(&doc, &format!("s{i}")))
+                .iter()
+                .map(|r| (r.y - row.y, r.y + r.height - row.y))
+                .collect();
+            assert_eq!(lines.len(), 3, "{i}: {lines:?}");
+            let height = |(top, bottom): (f64, f64)| bottom - top;
+            assert_eq!(height(lines[1]), height(lines[0]), "{i}: {lines:?}");
+            // the baselines of the row's lines, from the top of its content box
+            let root = &doc.nodes[by_id(&doc, &format!("r{i}"))];
+            let text = root
+                .element_data()
+                .unwrap()
+                .inline_layout_data
+                .as_ref()
+                .unwrap();
+            let baseline = |line: usize| {
+                10.0 + (text.block_offset + text.layout.get(line).unwrap().metrics().baseline)
+                    as f64
+            };
+            assert_eq!(
+                lines[1].0 - baseline(1),
+                lines[0].0 - baseline(0),
+                "{i}: as far from the line's baseline as the first line's piece: {lines:?}"
+            );
+        }
+        // how far below the first line's piece the second line's is
+        let below = |i: usize| {
+            let rects = doc.node_client_rects(by_id(&doc, &format!("s{i}")));
+            rects[1].y - rects[0].y
+        };
+        assert_eq!(below(1), 40.0, "vertical-align: 10px");
+        assert_eq!(below(3), 30.0, "vertical-align: -8px");
+    }
+
     /// acrender: a box laid out again without a change of its own (its container narrower, the
     /// viewport smaller) works out its overflow again, as in the page loaded so: it no longer
     /// keeps the overflow of its old size, which a scroller holding it scrolled sideways over
