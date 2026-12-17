@@ -20,6 +20,8 @@ mod direction;
 mod feed;
 pub use feed::InlineEdit;
 mod relayout;
+mod standalone;
+pub use standalone::StandaloneStyle;
 mod styles;
 
 const LOGGED_AUDITS: u32 = 20;
@@ -43,6 +45,10 @@ pub(crate) struct AcssSync {
     relayout: relayout::Relayout,
     /// acrender: the initial style, for a box layout finds without a style
     initial: std::sync::OnceLock<std::sync::Arc<acss::ComputedStyle>>,
+    /// acrender: the user-agent sheets the engine was made with, for the standalone documents'
+    ua: Option<crate::UserAgentStyles>,
+    /// acrender: the standalone documents, by the node standing in for each (see standalone.rs)
+    standalone: std::cell::RefCell<std::collections::HashMap<NodeId, standalone::Standalone>>,
 }
 
 impl Drop for AcssSync {
@@ -77,10 +83,11 @@ impl AcssSync {
         Self::with(
             acss::Engine::with_shared(ua.shared()),
             std::env::var_os("ACSS_AUDIT").is_some_and(|v| !v.is_empty() && v != "0"),
+            Some(ua.clone()),
         )
     }
 
-    fn with(engine: acss::Engine, audit: bool) -> Self {
+    fn with(engine: acss::Engine, audit: bool, ua: Option<crate::UserAgentStyles>) -> Self {
         Self {
             engine: std::cell::RefCell::new(engine),
             audit,
@@ -94,13 +101,15 @@ impl AcssSync {
             calcs: acss_taffy::CalcHandles::new(),
             relayout: relayout::Relayout::default(),
             initial: std::sync::OnceLock::new(),
+            ua,
+            standalone: Default::default(),
         }
     }
 }
 
 impl Default for AcssSync {
     fn default() -> Self {
-        Self::with(acss::Engine::new(), false)
+        Self::with(acss::Engine::new(), false, None)
     }
 }
 
@@ -368,6 +377,7 @@ impl BaseDocument {
 
     /// A node was created (`create_node`).
     pub(crate) fn acss_created(&mut self, node: NodeId) {
+        self.acss_standalone_changed(None);
         let Some(n) = self.nodes.get(node) else {
             return;
         };
@@ -407,6 +417,7 @@ impl BaseDocument {
 
     /// The document `node` belongs to became (or stopped being) an XML document.
     pub(crate) fn acss_xml_document_changed(&mut self, node: NodeId) {
+        self.acss_standalone_changed(None);
         let Some(n) = self.nodes.get(node).filter(|n| n.is_element()) else {
             return;
         };
@@ -417,6 +428,7 @@ impl BaseDocument {
 
     /// A node left the slab (`remove_node_from_tree`).
     pub(crate) fn acss_destroyed(&mut self, node: NodeId, removed: &Node) {
+        self.acss_standalone_changed(Some(node));
         if removed.is_element() {
             self.acss.feed.changed(node);
             let result = self.acss.engine.get_mut().destroy(id(node));
@@ -426,6 +438,7 @@ impl BaseDocument {
 
     /// `child` was appended or inserted: its `parent` is set and it is in the parent's `children`.
     pub(crate) fn acss_attached(&mut self, child: NodeId) {
+        self.acss_standalone_changed(None);
         let Some(parent) = self.nodes.get(child).and_then(|n| n.parent) else {
             return;
         };
@@ -463,6 +476,7 @@ impl BaseDocument {
     /// to it (see acss `docs/cascade.md`「Shadow DOM」). The sheets of `<style>` / `<link>`
     /// elements under `node` move to the tree they are in now
     pub fn set_shadow_child(&mut self, node: NodeId, on: bool) {
+        self.acss_standalone_changed(None);
         let Some(n) = self.nodes.get_mut(node) else {
             return;
         };
@@ -517,6 +531,7 @@ impl BaseDocument {
 
     /// `child` was taken out of `old_parent`'s `children` (and its `parent` cleared).
     pub(crate) fn acss_detached(&mut self, child: NodeId, old_parent: NodeId) {
+        self.acss_standalone_changed(None);
         if let Some(n) = self.nodes.get_mut(child) {
             n.flags.remove(crate::node::NodeFlags::IS_SHADOW_CHILD);
         }
@@ -553,6 +568,7 @@ impl BaseDocument {
 
     /// The text children of `parent` changed (added, removed, or one of them was edited).
     pub(crate) fn acss_text_changed_in(&mut self, parent: NodeId) {
+        self.acss_standalone_changed(None);
         if !self.acss_is_element(parent) {
             return;
         }
@@ -575,6 +591,7 @@ impl BaseDocument {
 
     /// The attribute `name` of `node` was set or removed; it may have changed the element's state too.
     pub(crate) fn acss_attribute_changed(&mut self, node: NodeId, name: &QualName) {
+        self.acss_standalone_changed(None);
         let Some(n) = self.nodes.get(node).filter(|n| n.is_element()) else {
             return;
         };
@@ -608,6 +625,7 @@ impl BaseDocument {
 
     /// The element state of `node` may have changed.
     pub(crate) fn acss_state_changed(&mut self, node: NodeId) {
+        self.acss_standalone_changed(None);
         let Some(s) = self
             .nodes
             .get(node)

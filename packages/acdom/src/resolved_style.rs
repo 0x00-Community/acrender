@@ -91,9 +91,19 @@ impl BaseDocument {
         let Some(node) = self.get_node(node_id) else {
             return String::new();
         };
-        // The computed style of an element that is not in the document is empty
+        // The computed style of an element that is not in the document is empty, but for an
+        // element of a standalone document, which has styles of its own
         if !node.flags.is_in_document() {
-            return String::new();
+            return match self.standalone_style(node_id) {
+                Some(style) => self.resolve_used(
+                    node_id,
+                    node,
+                    &AcssInputs::of(self, style),
+                    false,
+                    property_name,
+                ),
+                None => String::new(),
+            };
         }
         match self.acss_answer_inputs(node) {
             Some((inputs, stored)) => {

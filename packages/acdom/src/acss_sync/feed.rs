@@ -78,6 +78,7 @@ impl BaseDocument {
     /// to the `style` attribute (the feed takes that text as handed over already, so it is not
     /// parsed again), or `None` when nothing changed or the node is not an element acss knows
     pub fn edit_inline_style(&mut self, node: NodeId, edits: &[InlineEdit<'_>]) -> Option<String> {
+        self.acss_standalone_changed(None);
         let written = self
             .nodes
             .get(node)?

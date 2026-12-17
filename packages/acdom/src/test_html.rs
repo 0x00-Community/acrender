@@ -164,3 +164,19 @@ pub(crate) fn load(text: &str, config: DocumentConfig) -> BaseDocument {
     }
     doc
 }
+
+/// acrender: parse `text` as an HTML document into a new node of `doc` that stands in for that
+/// document, outside `doc`'s own tree; returns that node
+pub(crate) fn load_detached(doc: &mut BaseDocument, text: &str) -> NodeId {
+    let mut m = doc.mutate();
+    let holder = m.create_element(
+        QualName::new(None, markup5ever::ns!(html), "x-document".into()),
+        Vec::new(),
+    );
+    let sink = Sink {
+        m: RefCell::new(&mut m),
+        document: holder,
+    };
+    html5ever::parse_document(sink, Default::default()).one(text);
+    holder
+}

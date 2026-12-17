@@ -75,6 +75,18 @@ impl BaseDocument {
     }
 }
 
+impl<'a> AcssInputs<'a> {
+    /// The inputs of `style`, an element's
+    pub(crate) fn of(doc: &'a BaseDocument, style: Arc<ComputedStyle>) -> Self {
+        AcssInputs { doc, style }
+    }
+
+    /// The style these inputs read
+    pub(crate) fn into_style(self) -> Arc<ComputedStyle> {
+        self.style
+    }
+}
+
 impl AcssInputs<'_> {
     fn zoomed(&self, value: &acss::values::calc::ComputedLp, basis: f32) -> f32 {
         value.zoomed(self.style.effective_zoom()).resolve(basis)
