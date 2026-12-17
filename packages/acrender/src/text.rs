@@ -1,5 +1,5 @@
 use acde_scene::PaintScene;
-use acdom::acss::properties::keywords::{BorderStyle, Visibility};
+use acdom::acss::properties::keywords::{BorderStyle, OutlineStyle, Visibility};
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::image::ImageOf;
@@ -335,6 +335,8 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
         l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right
     });
     let root = doc.get_node(inline_root_id);
+    // acrender: the pieces of the elements with a focus ring, in the order they are first met
+    let mut rings: Vec<(NodeId, Vec<Rect>)> = Vec::new();
     for fragment in &fragments {
         let moved = moves.of(fragment.node);
         // acrender: as tall as the element's own content area, as Chrome (and its client rects):
@@ -351,8 +353,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
             (layout, transform, inline_root_id),
             basis,
             (moved, content),
-            what,
+            (what, &mut rings),
         );
+    }
+    for (node, pieces) in rings {
+        if let Some(node) = doc.get_node(node) {
+            painter.draw_inline_focus_ring(scene, node, transform, &pieces);
+        }
     }
 }
 
@@ -451,7 +458,8 @@ impl InlineFragment {
     /// places `layout` (the inline root's); acrender: `moved`, how far relative positioning moves
     /// the element (device px), moves the piece (its text clip moves its runs itself); `content`,
     /// the ascent and descent of the element's own content area, sets its height about its
-    /// baseline (else the runs it covers do)
+    /// baseline (else the runs it covers do); a piece of a focus ring (`outline-style: auto`) is
+    /// added to `rings`, to be ringed with the element's others, not drawn
     fn draw<'dom>(
         &self,
         scene: &mut impl PaintScene,
@@ -459,7 +467,7 @@ impl InlineFragment {
         (layout, transform, inline_root): (&'dom Layout<TextBrush>, Affine, NodeId),
         basis: f32,
         (moved, content): (Vec2, Option<(f64, f64)>),
-        what: InlinePaint,
+        (what, rings): (InlinePaint, &mut Vec<(NodeId, Vec<Rect>)>),
     ) {
         use crate::kurbo_css::{CssBox, NonUniformRoundedRectRadii};
         use kurbo::Insets;
@@ -529,6 +537,16 @@ impl InlineFragment {
         // acrender: Blink paints the piece on whole device pixels (`ToPixelSnappedRect`)
         let [x0, y0, x1, y1] = snap_to_device(transform, [x0, y0, x1, y1]);
         if x1 <= x0 {
+            return;
+        }
+        // acrender: a focus ring goes round all the element's pieces at once, those that touch
+        // as one (`draw_inline_focus_ring`); the piece, where the unmoved lines are
+        if what == InlinePaint::Outlines && *g.outline_style() == OutlineStyle::Auto {
+            let piece = Rect::new(x0, y0, x1, y1) + moved;
+            match rings.iter_mut().find(|(node, _)| *node == self.node) {
+                Some((_, pieces)) => pieces.push(piece),
+                None => rings.push((self.node, vec![piece])),
+            }
             return;
         }
         let (w, h) = (x1 - x0, y1 - y0);
@@ -1326,7 +1344,7 @@ fn shown(style: &values::ComputedStyle) -> bool {
 
 /// acrender: the rectangle `[x0, y0, x1, y1]` with its edges moved to the nearest device pixel
 /// (halves up) where `transform` only translates; unchanged under any other transform
-fn snap_to_device(transform: Affine, rect: [f64; 4]) -> [f64; 4] {
+pub(crate) fn snap_to_device(transform: Affine, rect: [f64; 4]) -> [f64; 4] {
     let [a, b, c, d, tx, ty] = transform.as_coeffs();
     if (a, b, c, d) != (1.0, 0.0, 0.0, 1.0) {
         return rect;

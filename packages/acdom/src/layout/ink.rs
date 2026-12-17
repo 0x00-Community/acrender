@@ -101,9 +101,11 @@ pub fn box_outsets(style: &ComputedStyle) -> Outsets {
             ComputedOutlineOffset::Px(px) => px as f64 * zoom,
             ComputedOutlineOffset::Inset => -width,
         };
-        // (`outline-style: auto`, a focus ring, is drawn as a 2px ring outside the border box)
+        // (`outline-style: auto`, a focus ring, reaches past the offset by two thirds of a 3px
+        // ring in whole device pixels, Blink's `OutlineOutsetExtent`: within 3px zoomed, and 2
+        // device px when zoomed out, the ring's least)
         let reach = match g.outline_style() {
-            OutlineStyle::Auto => offset.max(0.0) + width.max(2.0) + 2.0,
+            OutlineStyle::Auto => offset.max(0.0) + (3.0 * zoom).max(2.0),
             _ => offset + width,
         };
         outsets = outsets.max(Outsets::all(reach.max(0.0)));
@@ -127,11 +129,10 @@ pub(crate) fn clips_ink(node: &crate::Node) -> bool {
                 }))
 }
 
-/// Whether a box in `style` draws an outline (`outline-style: auto`, a focus ring, is not drawn)
+/// Whether a box in `style` draws an outline (`outline-style: auto` draws a focus ring)
 pub fn draws_outline(style: &ComputedStyle) -> bool {
     let g = &style.groups;
-    !matches!(g.outline_style(), OutlineStyle::None | OutlineStyle::Auto)
-        && g.outline_width().0 > 0.0
+    *g.outline_style() != OutlineStyle::None && g.outline_width().0 > 0.0
 }
 
 /// The ink of an inline root's lines (see [`text_ink`])

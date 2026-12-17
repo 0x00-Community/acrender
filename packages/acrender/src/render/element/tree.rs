@@ -93,10 +93,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             && (phase == Phase::Float
                 || !has_inline_outlines(node)
                     && node.style().is_none_or(|style| {
-                        matches!(
-                            *style.groups.outline_style(),
-                            OutlineStyle::Auto | OutlineStyle::None
-                        ) && *style.groups.overflow_x() == Overflow::Visible
+                        *style.groups.outline_style() == OutlineStyle::None
+                            && *style.groups.overflow_x() == Overflow::Visible
                             && *style.groups.overflow_y() == Overflow::Visible
                     }))
         {
@@ -665,6 +663,40 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             }
             crate::text::InlinePaint::Outlines => cx.draw_outline(scene, 1.0),
         }
+    }
+
+    /// acrender: the focus ring (`outline-style: auto`) of the inline element `node` round its
+    /// pieces of the lines (border boxes, device px, placed by `transform`): its corner radii are
+    /// of its first piece, as Blink's are of its first outline rect
+    pub(crate) fn draw_inline_focus_ring(
+        &'dom self,
+        scene: &mut impl PaintScene,
+        node: &'dom Node,
+        transform: Affine,
+        pieces: &[Rect],
+    ) {
+        let Some(cx) = self.element_cx(node, Layout::new(), transform) else {
+            return;
+        };
+        let Some(first) = pieces.first() else {
+            return;
+        };
+        let g = &cx.style.groups;
+        let zoom = cx.style.effective_zoom();
+        let (w, h) = (first.width() / cx.scale, first.height() / cx.scale);
+        let radius = |r: &acdom::acss::values::decoration::ComputedCorner| {
+            kurbo::Vec2::new(
+                values::resolve(&r.horizontal, w as f32, zoom) as f64 * cx.scale,
+                values::resolve(&r.vertical, h as f32, zoom) as f64 * cx.scale,
+            )
+        };
+        let radii = crate::kurbo_css::NonUniformRoundedRectRadii {
+            top_left: radius(g.border_top_left_radius()),
+            top_right: radius(g.border_top_right_radius()),
+            bottom_right: radius(g.border_bottom_right_radius()),
+            bottom_left: radius(g.border_bottom_left_radius()),
+        };
+        cx.draw_focus_ring(scene, (cx.outline_color(), 1.0), pieces, &radii);
     }
 
     pub(in crate::render) fn element_cx(

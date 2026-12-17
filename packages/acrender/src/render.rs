@@ -4,6 +4,7 @@ mod box_border; // acrender
 mod box_shadow;
 mod clip_path;
 mod element;
+mod focus_ring; // acrender
 pub(crate) mod form_controls;
 mod mask;
 

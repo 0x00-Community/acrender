@@ -1094,15 +1094,13 @@ impl ElementCx<'_, '_> {
     /// layer (a backdrop filter's, which covers the border box only), else 1
     pub(crate) fn draw_outline(&self, scene: &mut impl PaintScene, alpha: f32) {
         let g = &self.style.groups;
-        // `outline-color: auto` (acss's initial value) is the text colour for an outline that is
-        // not `outline-style: auto` (as Stylo's initial currentcolor)
-        let color = match g.outline_color() {
-            AutoOr::Auto => values::current_color(&self.style),
-            AutoOr::Color(color) => values::color(&self.style, color),
-        };
+        let color = self.outline_color();
 
         let style = match *g.outline_style() {
-            OutlineStyle::Auto => return,
+            OutlineStyle::Auto => {
+                let (pieces, radii) = ([self.frame.border_box], &self.frame.border_radii);
+                return self.draw_focus_ring(scene, (color, alpha), &pieces, radii);
+            }
             OutlineStyle::None => BorderStyle::None,
             OutlineStyle::Dotted => BorderStyle::Dotted,
             OutlineStyle::Dashed => BorderStyle::Dashed,
@@ -1181,5 +1179,161 @@ impl ElementCx<'_, '_> {
             [period * dash / (dash + gap), period * gap / (dash + gap)],
         );
         scene.stroke(&stroke, self.transform, color, None, &centerline);
+    }
+
+    /// The outline's colour: `outline-color: auto` (acss's initial value) is the text colour (as
+    /// Stylo's initial currentcolor; Chrome 159 rings a focus ring in it too)
+    pub(crate) fn outline_color(&self) -> Color {
+        match self.style.groups.outline_color() {
+            AutoOr::Auto => values::current_color(&self.style),
+            AutoOr::Color(color) => values::color(&self.style, color),
+        }
+    }
+
+    /// acrender: `outline-style: auto`, a focus ring, as Blink paints it (`PaintFocusRing`) round
+    /// `pieces` (border boxes in this box's space: its own, or the line pieces of an inline
+    /// element) with corner radii `radii` (the border's, device px): a ring as wide as two thirds
+    /// of 3px (zoomed, in whole device pixels) centred on the boundary of the pieces (snapped to
+    /// device pixels) grown by `outline-offset` (in whole device pixels, a pixel less inside a
+    /// border at least a pixel wide), in `color`, over a ring of the same width a third further
+    /// out, white (rgb(16, 16, 16) in a dark colour scheme); corners 3px, or the border's radii
+    /// grown by the offset and at least that. `outline-width` does not change it. Pieces that
+    /// touch are ringed as one (`focus_ring::region_contours`). `alpha` fades both rings, as
+    /// `draw_outline`'s
+    pub(crate) fn draw_focus_ring(
+        &self,
+        scene: &mut impl PaintScene,
+        (color, alpha): (Color, f32),
+        pieces: &[Rect],
+        radii: &crate::kurbo_css::NonUniformRoundedRectRadii,
+    ) {
+        use super::focus_ring;
+        let g = &self.style.groups;
+        if g.outline_width().0 <= 0.0 {
+            return;
+        }
+        // Blink's zoom is the device pixels of a CSS px; `AdjustBorderWidthByZoom` makes a width
+        // whole device pixels, at least one
+        let zoom = values::zoomed(&self.style, 1.0) as f64 * self.scale;
+        let by_zoom = |width: f64| (width * zoom).floor().max(1.0);
+        let stroke = if zoom >= 1.0 { by_zoom(3.0) } else { 3.0 };
+        let (ring, inner) = (stroke / 3.0 * 2.0, stroke / 3.0);
+        // the offset in whole device pixels (`OutlineOffsetInt`), less a pixel inside a border
+        // (the thinnest of the element's four, whether or not a piece has that side)
+        let offset = match *g.outline_offset() {
+            ComputedOutlineOffset::Px(px) => {
+                (values::zoomed(&self.style, px) as f64 * self.scale).trunc()
+            }
+            ComputedOutlineOffset::Inset => {
+                -(values::zoomed(&self.style, g.outline_width().0) as f64 * self.scale)
+            }
+        };
+        let side = |w: f32, s: &BorderStyle| match s {
+            BorderStyle::None | BorderStyle::Hidden => 0.0,
+            _ => values::zoomed(&self.style, w) as f64 * self.scale,
+        };
+        let thinnest = side(g.border_top_width().0, g.border_top_style())
+            .min(side(g.border_right_width().0, g.border_right_style()))
+            .min(side(g.border_bottom_width().0, g.border_bottom_style()))
+            .min(side(g.border_left_width().0, g.border_left_style()));
+        let inside = by_zoom(1.0);
+        let ring_offset = match thinnest >= inside {
+            true => offset - inside,
+            false => offset,
+        };
+        // the pieces on whole device pixels (`ToPixelSnappedRect`); none empty
+        let pieces: SmallVec<[Rect; 4]> = pieces
+            .iter()
+            .map(|b| {
+                let [x0, y0, x1, y1] =
+                    crate::text::snap_to_device(self.transform, [b.x0, b.y0, b.x1, b.y1]);
+                Rect::new(x0, y0, x1, y1)
+            })
+            .filter(|r| r.width() > 0.0 && r.height() > 0.0)
+            .collect();
+        if pieces.is_empty() {
+            return;
+        }
+        // corners: 3px, or the border's radii grown by the offset (not lessened for the border),
+        // at least that
+        let least = by_zoom(3.0);
+        let rounded = [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ]
+        .iter()
+        .any(|r| r.x > 0.0 || r.y > 0.0);
+        let corner = |r: Vec2| match rounded {
+            true => {
+                let grow = |v: f64| match v > 0.0 {
+                    true => (v + offset).max(0.0),
+                    false => 0.0,
+                };
+                Vec2::new(grow(r.x).max(least), grow(r.y).max(least))
+            }
+            false => Vec2::new(least, least),
+        };
+        let corners = crate::kurbo_css::NonUniformRoundedRectRadii {
+            top_left: corner(radii.top_left),
+            top_right: corner(radii.top_right),
+            bottom_right: corner(radii.bottom_right),
+            bottom_left: corner(radii.bottom_left),
+        };
+        let uniform = [corners.top_right, corners.bottom_right, corners.bottom_left]
+            .iter()
+            .all(|&r| r == corners.top_left)
+            && corners.top_left.x == corners.top_left.y;
+        // each piece grown by `by`, but never past its middle (`AdjustedOutlineOffset`), in whole
+        // pixels as Blink's integer rects
+        let grown = |piece: &Rect, by: f64| {
+            let (half_w, half_h) = (
+                (piece.width() / 2.0).trunc(),
+                (piece.height() / 2.0).trunc(),
+            );
+            let (dx, dy) = (by.max(-half_w), by.max(-half_h));
+            Rect::new(piece.x0 - dx, piece.y0 - dy, piece.x1 + dx, piece.y1 + dy)
+        };
+        let outer = match self.dark_scheme() {
+            true => Color::from_rgb8(16, 16, 16),
+            false => Color::WHITE,
+        }
+        .multiply_alpha(alpha);
+        let color = color.multiply_alpha(alpha);
+        let stroke = Stroke::new(ring);
+        for (by, paint) in [(ring_offset + inner.ceil(), outer), (ring_offset, color)] {
+            let rects: SmallVec<[Rect; 4]> = pieces.iter().map(|p| grown(p, by)).collect();
+            let contours = focus_ring::region_contours(&rects);
+            let mut path = BezPath::new();
+            match contours.as_slice() {
+                // one box: a rounded rect (`DrawFocusRingRect`)
+                [corners_of] if corners_of.len() == 4 => {
+                    let (a, b) = (corners_of[0], corners_of[2]);
+                    path = crate::kurbo_css::CssBox::new(
+                        Rect::from_points(a, b),
+                        Insets::ZERO,
+                        Insets::ZERO,
+                        0.0,
+                        corners,
+                    )
+                    .border_box_path();
+                    // (the box's path is left open, as a fill needs no close; a stroke round it
+                    // does)
+                    path.close_path();
+                }
+                contours => {
+                    for contour in contours {
+                        path.extend(match uniform {
+                            true => focus_ring::corner_effect(contour, corners.top_left.x),
+                            false => focus_ring::baked_radii(contour, &corners),
+                        });
+                    }
+                }
+            }
+            if !path.elements().is_empty() {
+                scene.stroke(&stroke, self.transform, paint, None, &path);
+            }
+        }
     }
 }
