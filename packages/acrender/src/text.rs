@@ -145,6 +145,11 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     let mut lines_of: HashMap<NodeId, (usize, usize)> = HashMap::new();
     // the edge-less elements with a background that a run is in, innermost first
     let mut path: Vec<NodeId> = Vec::new();
+    // acrender: whether a run sits on the baseline of an element it is in (`vertical-align`)
+    let Some(root) = doc.get_node(inline_root_id) else {
+        return;
+    };
+    let mut chains = acdom::node::BaselineChains::new(root);
     let rtl = layout.is_rtl();
     for (line_index, line) in layout.lines().enumerate() {
         if part.skips_line(line_index) {
@@ -158,7 +163,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
             .drain(..)
             .map(|(node, order)| {
                 InlineFragment::new(
-                    node,
+                    (node, chains.place(node)),
                     None,
                     metrics.inline_min_coord as f64,
                     order,
@@ -186,8 +191,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     match edge.end {
                         false => {
                             opened += 1;
-                            let mut fragment =
-                                InlineFragment::new(edge.node, Some(x0), x1, opened, line_index);
+                            let mut fragment = InlineFragment::new(
+                                (edge.node, chains.place(edge.node)),
+                                Some(x0),
+                                x1,
+                                opened,
+                                line_index,
+                            );
                             // an edge has no height and sits on the element's baseline
                             fragment.witness(1, ibox.y as f64);
                             open_ids.insert(edge.node);
@@ -221,6 +231,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     };
                     let (x0, x1) = (x0 as f64, x1 as f64);
                     let node_id = glyph_run.style().brush.id;
+                    let run_place = chains.place(node_id);
                     own.entry(node_id).or_insert_with(|| {
                         let m = glyph_run.span_metrics();
                         (m.ascent as f64, m.descent as f64)
@@ -232,7 +243,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                             baseline - run_metrics.ascent as f64,
                             baseline + run_metrics.descent as f64,
                         );
-                        fragment.witness(if fragment.node == node_id { 0 } else { 2 }, baseline);
+                        // acrender: text in it tells its baseline only from its baseline: not
+                        // from a `<sup>` in it
+                        if fragment.node == node_id {
+                            fragment.witness(0, baseline);
+                        } else if run_place.on_baseline_of(fragment.place) {
+                            fragment.witness(2, baseline);
+                        }
                     }
                     // the run's edge-less ancestors (up to the inline root) with a background
                     let (y0, y1) = (
@@ -280,12 +297,22 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                                 .entry(id)
                                 .and_modify(|(_, last)| *last = line_index)
                                 .or_insert((line_index, line_index));
-                            runs_of.push(InlineFragment::new(id, Some(x0), x0, opened, line_index));
+                            runs_of.push(InlineFragment::new(
+                                (id, chains.place(id)),
+                                Some(x0),
+                                x0,
+                                opened,
+                                line_index,
+                            ));
                             runs_of.len() - 1
                         });
                         let fragment = &mut runs_of[at];
                         fragment.cover(x0, x1, y0, y1);
-                        fragment.witness(if id == node_id { 0 } else { 2 }, baseline);
+                        if id == node_id {
+                            fragment.witness(0, baseline);
+                        } else if run_place.on_baseline_of(fragment.place) {
+                            fragment.witness(2, baseline);
+                        }
                         fragment.start = fragment.start.map(|s| s.min(x0));
                         fragment.end = Some(fragment.right);
                     }
@@ -300,6 +327,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
         }
     }
     for fragment in &mut fragments {
+        // acrender: with nothing on the line telling where its baseline is, an element on the
+        // inline root's baseline has it on the line's (acdom `BaselineChains`)
+        if fragment.place.on_root_baseline()
+            && let Some(line) = layout.get(fragment.line)
+        {
+            fragment.witness(4, line.metrics().baseline as f64);
+        }
         if let Some(&(first, last)) = lines_of.get(&fragment.node) {
             if fragment.line != first {
                 fragment.start = None;
@@ -397,16 +431,27 @@ struct InlineFragment {
     /// When the element opened (outer ones first)
     order: u64,
     /// acrender: the element's baseline on this line, from its best witness (lowest rank): its
-    /// own text (0), an edge of it (1), text in it (2)
+    /// own text (0), an edge of it (1), text in it on its baseline (2), the line's baseline when
+    /// it is on the inline root's (4)
     baseline: Option<(u8, f64)>,
     /// The line it is on (its glyphs are what `background-clip: text` clips to)
     line: usize,
+    /// acrender: where the element is among the boxes of the lines, for which text in it is on
+    /// its baseline
+    place: acdom::node::BaselinePlace,
 }
 
 impl InlineFragment {
-    fn new(node: NodeId, start: Option<f64>, x: f64, order: u64, line: usize) -> Self {
+    fn new(
+        (node, place): (NodeId, acdom::node::BaselinePlace),
+        start: Option<f64>,
+        x: f64,
+        order: u64,
+        line: usize,
+    ) -> Self {
         Self {
             node,
+            place,
             start,
             end: None,
             left: x,

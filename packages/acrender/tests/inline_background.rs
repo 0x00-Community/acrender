@@ -329,3 +329,52 @@ fn an_inline_box_shadow_is_cut_where_the_element_wraps() {
         "an offset shadow runs on to the cut, and none comes out past it"
     );
 }
+
+/// Chrome 159 sizes an inline element's background on a line holding only a box raised or
+/// lowered in it (`<sup>`, `vertical-align: 10px`) about the element's own baseline, the line's
+/// when it is on its inline root's: as tall as on its other lines, as far from the line's
+/// baseline (16px/30px Go Mono: rows y 51..68 with a `<sup>`, 176..193 with `10px`, 406..423
+/// with `-8px` 30px text, 40 and 30px below the first line's piece for the last two). acrender
+/// took the raised box's baseline, and the line box with a `<sup>` in a `<span>`
+#[test]
+fn an_inline_background_sits_about_its_own_baseline_over_a_raised_box() {
+    let rows = [
+        "<sup>cc</sup>",
+        "<span style='vertical-align: 10px'>cc</span>",
+        "<sub>cc</sub>",
+        "<span style='vertical-align: -8px; font-size: 30px'>cc</span>",
+        "<span><sup>cc</sup></span>",
+    ];
+    for (i, middle) in rows.iter().enumerate() {
+        let html = format!(
+            "<style>body {{ margin: 0; font: 16px/30px monospace }} \
+             div {{ height: 120px; padding: 10px 20px 0; box-sizing: border-box }}</style>\
+             <div id=r><span style='background: rgb(255, 255, 0)'>bbbb<br>{middle}<br>dddd</span></div>"
+        );
+        let pieces = fills(&html, [255, 255, 0]);
+        assert_eq!(pieces.len(), 3, "{i}: {pieces:?}");
+        assert_eq!(pieces[1].height(), pieces[0].height(), "{i}: {pieces:?}");
+        let mut doc = support::load(&html, support::config(400, 300, 1.0, None));
+        doc.resolve(0.0);
+        let root = doc.get_node(support::by_id(&doc, "r")).unwrap();
+        let text = root
+            .element_data()
+            .unwrap()
+            .inline_layout_data
+            .as_ref()
+            .unwrap();
+        let baseline = |line: usize| {
+            10.0 + (text.block_offset + text.layout.get(line).unwrap().metrics().baseline) as f64
+        };
+        assert_eq!(
+            pieces[1].y0 - baseline(1),
+            pieces[0].y0 - baseline(0),
+            "{i}: as far from its line's baseline as on the first line: {pieces:?}"
+        );
+        match i {
+            1 => assert_eq!(pieces[1].y0 - pieces[0].y0, 40.0, "vertical-align: 10px"),
+            3 => assert_eq!(pieces[1].y0 - pieces[0].y0, 30.0, "vertical-align: -8px"),
+            _ => {}
+        }
+    }
+}
