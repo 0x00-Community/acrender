@@ -91,13 +91,14 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 .as_ref()
                 .is_none_or(|children| children.is_empty())
             && (phase == Phase::Float
-                || node.style().is_none_or(|style| {
-                    matches!(
-                        *style.groups.outline_style(),
-                        OutlineStyle::Auto | OutlineStyle::None
-                    ) && *style.groups.overflow_x() == Overflow::Visible
-                        && *style.groups.overflow_y() == Overflow::Visible
-                }))
+                || !has_inline_outlines(node)
+                    && node.style().is_none_or(|style| {
+                        matches!(
+                            *style.groups.outline_style(),
+                            OutlineStyle::Auto | OutlineStyle::None
+                        ) && *style.groups.overflow_x() == Overflow::Visible
+                            && *style.groups.overflow_y() == Overflow::Visible
+                    }))
         {
             return;
         }
@@ -319,7 +320,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 .as_ref()
                 .is_some_and(|children| !children.is_empty());
             let unscrolled_transform = cx.transform;
-            if phase == Phase::Foreground || has_children {
+            if phase == Phase::Foreground
+                || has_children
+                || (phase == Phase::Outline && has_inline_outlines(node))
+            {
                 let clip = should_clip.then(|| {
                     if is_text_input {
                         cx.frame.content_box_path()
@@ -337,6 +341,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         cx.draw_own_content(scene, shown, content_position);
                     }
                     cx.draw_flow(scene, child_clip_rect, phase);
+                    if phase == Phase::Outline {
+                        cx.draw_inline_outlines(scene, content_position);
+                    }
                 });
             }
             // acrender: its overlay scrollbars, above all it contains (unless its stacking context
@@ -491,6 +498,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                 cx.draw_own_content(scene, shown, content_position);
                                 cx.draw_flow(scene, child_clip_rect, Phase::Foreground);
                                 cx.draw_flow(scene, child_clip_rect, Phase::Outline);
+                                cx.draw_inline_outlines(scene, content_position);
                                 cx.draw_children(scene, cx.transform, child_clip_rect, own);
                             },
                         );
@@ -596,24 +604,64 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         }
     }
 
-    /// acrender: one line's piece of an inline element with edges (see blitz-dom `InlineEdge` and
-    /// text.rs): its background and border, drawn like a block's with `frame` as the box (sides and
-    /// corners cut where the element wraps already left out of it)
+    /// acrender: one line's piece of an inline element (see blitz-dom `InlineEdge` and text.rs):
+    /// its outset box shadows, background, inset box shadows and border, or its outline, drawn
+    /// like a block's with `frame` as the box (sides and corners cut where the element wraps
+    /// already left out of it); a piece cut where the element wraps draws its shadows with the
+    /// box grown past the cut, inside a clip there (`whole`)
     pub(crate) fn draw_inline_fragment(
         &'dom self,
         scene: &mut impl PaintScene,
         node: &'dom Node,
-        frame: CssBox,
+        (frame, whole): (CssBox, Option<(CssBox, Rect)>),
         transform: Affine,
         text_clip: crate::text::TextClip<'dom>,
+        what: crate::text::InlinePaint,
     ) {
         let Some(mut cx) = self.element_cx(node, Layout::new(), transform) else {
             return;
         };
         cx.frame = frame;
         cx.text_clip = Some(text_clip);
-        cx.draw_background(scene);
-        cx.draw_border(scene);
+        // the shadows of the whole box, cut where the piece is
+        fn shadows(
+            cx: &mut ElementCx<'_, '_>,
+            scene: &mut impl PaintScene,
+            whole: Option<&(CssBox, Rect)>,
+            inset: bool,
+        ) {
+            if !cx
+                .style
+                .groups
+                .box_shadow()
+                .0
+                .iter()
+                .any(|s| s.inset == inset)
+            {
+                return;
+            }
+            let piece = whole.map(|(grown, clip)| {
+                layers::push_layer(scene, clip, 1.0, cx.transform, None, None);
+                std::mem::replace(&mut cx.frame, grown.clone())
+            });
+            match inset {
+                true => cx.draw_inset_box_shadow(scene),
+                false => cx.draw_outset_box_shadow(scene),
+            }
+            if let Some(piece) = piece {
+                scene.pop_layer();
+                cx.frame = piece;
+            }
+        }
+        match what {
+            crate::text::InlinePaint::Backgrounds => {
+                shadows(&mut cx, scene, whole.as_ref(), false);
+                cx.draw_background(scene);
+                shadows(&mut cx, scene, whole.as_ref(), true);
+                cx.draw_border(scene);
+            }
+            crate::text::InlinePaint::Outlines => cx.draw_outline(scene, 1.0),
+        }
     }
 
     pub(in crate::render) fn element_cx(
@@ -660,6 +708,13 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             text_clip: None,
         })
     }
+}
+
+/// acrender: whether an inline element in `node`'s lines draws an outline (in the outline phase)
+fn has_inline_outlines(node: &Node) -> bool {
+    node.element_data()
+        .and_then(|e| e.inline_layout_data.as_deref())
+        .is_some_and(|text| text.outlines)
 }
 
 /// acrender: whether `node` paints in its stacking context's phases (see [`Phase`]) rather than

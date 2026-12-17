@@ -362,6 +362,7 @@ impl BaseDocument {
             .and_then(|e| e.inline_layout_data.as_deref_mut())
         {
             text.span_layers.ink = ink_of_lines.layers;
+            text.outlines = ink_of_lines.outlines;
         }
         ink
     }

@@ -47,6 +47,9 @@ pub struct TextLayout {
     /// acrender: a new value (unique in the document) whenever the text is rebuilt or its lines
     /// re-broken / re-aligned, so cached paint fragments can tell (see blitz-paint `PaintCache`)
     pub generation: u64,
+    /// acrender: whether an inline element in its lines draws an outline (which acrender draws in
+    /// the outline phase), worked out with its ink (`layout::ink`)
+    pub outlines: bool,
 }
 
 impl TextLayout {

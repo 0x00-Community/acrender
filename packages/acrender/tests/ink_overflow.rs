@@ -366,3 +366,37 @@ fn an_opacity_layer_of_a_scroller_keeps_to_the_scroller() {
     let layer = half_layers(&list)[0];
     assert_eq!(layer, kurbo::Rect::new(0.0, 0.0, 100.0, 50.0));
 }
+
+/// An outline or a box shadow given to a span in a row of a long list (rows are boundaries of the
+/// fragment cache), and taken away again, is drawn in the cached frame as in the page painted
+/// whole (the outline in the outline phase of the row's stacking context)
+#[test]
+fn a_spans_outline_and_shadow_come_and_go_in_the_cached_frame() {
+    let rows: String = (0..20)
+        .map(|i| format!("<div class=r>row {i} <span id=s{i}>text</span></div>"))
+        .collect();
+    let html = format!(
+        "<style>body {{ margin: 0; font: 16px/20px monospace }} .r {{ height: 20px }}</style>{rows}"
+    );
+    let mut doc = support::load(&html, support::config(400, 600, 1.0, None));
+    doc.resolve(0.0);
+    let mut cache = acrender::PaintCache::default();
+    check(&mut doc, &mut cache, "first");
+    let span = support::by_id(&doc, "s7");
+    // (the outline is the scene's one stroke)
+    for (property, value, strokes) in [
+        ("outline", "2px solid rgb(255, 0, 0)", 1),
+        ("box-shadow", "0 4px rgb(0, 0, 255)", 1),
+        ("outline", "none", 0),
+        ("box-shadow", "none", 0),
+    ] {
+        doc.mutate().set_style_property(span, property, value);
+        doc.resolve(0.0);
+        let list = check(&mut doc, &mut cache, &format!("{property}: {value}"));
+        let drawn = list
+            .iter()
+            .filter(|c| matches!(c, RenderCommand::Stroke(_)))
+            .count();
+        assert_eq!(drawn, strokes, "{property}: {value}: {list:?}");
+    }
+}

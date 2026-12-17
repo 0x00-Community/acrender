@@ -159,3 +159,173 @@ fn an_inline_background_is_as_tall_as_its_own_font() {
         );
     }
 }
+
+/// The scene of `html`
+fn scene(html: &str) -> Vec<RenderCommand> {
+    let mut doc = support::load(html, support::config(400, 300, 1.0, None));
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 400, 300, 0, 0);
+    scene.commands
+}
+
+fn solid(paint: &Paint, rgb: [u8; 3]) -> bool {
+    match paint {
+        Paint::Solid(c) => {
+            let c = c.to_rgba8();
+            [c.r, c.g, c.b] == rgb
+        }
+        _ => false,
+    }
+}
+
+/// Chrome 159 draws an inline element's outset box shadow under its background, on each piece of
+/// the lines: `box-shadow: 0 0 0 4px` red around a yellow span at y 35..53, x 20..96 is red at y
+/// 31..57, x 16..100. acrender drew no box shadow on an inline element
+#[test]
+fn an_inline_box_shadow_is_drawn_under_its_background() {
+    let list = scene(
+        "<style>body { margin: 0; padding: 35px 20px; font: 16px/20px monospace }</style>\
+         <div><span style='box-shadow: 0 0 0 4px rgb(255, 0, 0); \
+         background: rgb(255, 255, 0)'>MMMMMMMM</span></div>",
+    );
+    let at = |rgb| {
+        list.iter()
+            .enumerate()
+            .find_map(|(i, c)| match c {
+                RenderCommand::Fill(f) if solid(&f.brush, rgb) => {
+                    Some((i, (f.transform * f.shape.clone()).bounding_box()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no fill of {rgb:?}: {list:?}"))
+    };
+    let ((red, shadow), (yellow, background)) = (at([255, 0, 0]), at([255, 255, 0]));
+    assert!(
+        red < yellow,
+        "the shadow {red} is under the background {yellow}"
+    );
+    assert_eq!(shadow, background.inflate(4.0, 4.0));
+}
+
+/// Chrome 159 draws an inline element's outline in the outline phase, over the inline content of
+/// the blocks after it: a 6px red outline of a span is whole over the green text of the next
+/// block pulled up over it (its 1296 pixels are all red). acrender drew no outline on an inline
+/// element
+#[test]
+fn an_inline_outline_is_drawn_over_later_inline_content() {
+    let list = scene(
+        "<style>body { margin: 0; padding: 35px 20px; font: 16px/20px monospace }\
+         .over { margin-top: -14px; height: 30px; color: rgb(0, 200, 0) }</style>\
+         <div><span style='outline: 6px solid rgb(255, 0, 0)'>MMMMMMMM</span></div>\
+         <div class=over>MMMM</div>",
+    );
+    let green = list
+        .iter()
+        .position(|c| matches!(c, RenderCommand::GlyphRun(g) if solid(&g.brush, [0, 200, 0])));
+    let red = list.iter().enumerate().find_map(|(i, c)| match c {
+        RenderCommand::Stroke(s) if solid(&s.brush, [255, 0, 0]) => {
+            Some((i, (s.transform * s.shape.clone()).bounding_box()))
+        }
+        _ => None,
+    });
+    let (Some(green), Some((red, outline))) = (green, red) else {
+        panic!("no green text or red outline: {list:?}");
+    };
+    assert!(
+        green < red,
+        "the outline {red} is over the text after it {green}"
+    );
+    let text = fills(
+        "<style>body { margin: 0; padding: 35px 20px; font: 16px/20px monospace }</style>\
+         <div><span style='background: rgb(0, 0, 255)'>MMMMMMMM</span></div>",
+        [0, 0, 255],
+    )[0];
+    // the stroke's centre line, 3px out from the span's box
+    assert_eq!(outline, text.inflate(3.0, 3.0));
+}
+
+/// Where the fills of `rgb` in `list` show: each one's bounds cut to the clips it is drawn in
+fn shown(list: &[RenderCommand], rgb: [u8; 3]) -> Vec<Rect> {
+    let mut clips: Vec<Rect> = vec![Rect::new(f64::MIN, f64::MIN, f64::MAX, f64::MAX)];
+    let mut out = Vec::new();
+    for command in list {
+        match command {
+            RenderCommand::PushLayer(l) => {
+                let clip = (l.transform * l.clip.clone()).bounding_box();
+                clips.push(clips.last().unwrap().intersect(clip));
+            }
+            RenderCommand::PushClipLayer(c) => {
+                let clip = (c.transform * c.clip.clone()).bounding_box();
+                clips.push(clips.last().unwrap().intersect(clip));
+            }
+            RenderCommand::PopLayer => {
+                clips.pop();
+            }
+            RenderCommand::Fill(f) if solid(&f.brush, rgb) => {
+                let at = clips
+                    .last()
+                    .unwrap()
+                    .intersect((f.transform * f.shape.clone()).bounding_box());
+                if at.width() > 0.0 && at.height() > 0.0 {
+                    out.push(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Chrome 159 cuts an inline element's box shadow where the element wraps, as the whole box's
+/// shadow sliced there (`box-decoration-break: slice`): none along the cut, and an offset shadow
+/// running on to it. In a 200px column of Go Mono 16px/30px, a span without edges with
+/// `box-shadow: 0 0 0 4px` after `aa ` is red at x 45..183 on line 1 (its background ends at
+/// 183) and 20..158 on line 2 (it starts at 20); a span with `padding: 0 4px` and `6px 6px` is
+/// red at x 55..187 then 20..164 (its box 49..187, then 20..158). acrender drew each piece's shadow
+/// whole, around the cut sides too, and cut no piece of an element without edges at all
+#[test]
+fn an_inline_box_shadow_is_cut_where_the_element_wraps() {
+    let page = |style: &str| {
+        scene(&format!(
+            "<style>body {{ margin: 0; padding: 35px 20px; font: 16px/20px monospace }} \
+             div {{ width: 60px }}</style><div><span style='background: rgb(255, 255, 0); \
+             {style}'>MMMM MMMM</span></div>"
+        ))
+    };
+    let lines = |list: &[RenderCommand], rgb| {
+        let mut lines: Vec<Rect> = Vec::new();
+        for r in shown(list, rgb) {
+            match lines.iter_mut().find(|l| (l.y0 - r.y0).abs() < 10.0) {
+                Some(l) => *l = l.union(r),
+                None => lines.push(r),
+            }
+        }
+        lines.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        lines
+    };
+    let spread = page("box-shadow: 0 0 0 4px rgb(255, 0, 0)");
+    let (red, yellow) = (lines(&spread, RED), lines(&spread, [255, 255, 0]));
+    assert_eq!(yellow.len(), 2, "the span is on two lines: {yellow:?}");
+    let (a, b) = (yellow[0], yellow[1]);
+    assert_eq!(
+        red,
+        vec![
+            Rect::new(a.x0 - 4.0, a.y0 - 4.0, a.x1, a.y1 + 4.0),
+            Rect::new(b.x0, b.y0 - 4.0, b.x1 + 4.0, b.y1 + 4.0),
+        ],
+        "a spread shadow is cut where the span wraps"
+    );
+    let offset = page("padding: 0 4px; box-shadow: 6px 6px rgb(255, 0, 0)");
+    let (red, yellow) = (lines(&offset, RED), lines(&offset, [255, 255, 0]));
+    assert_eq!(yellow.len(), 2, "the span is on two lines: {yellow:?}");
+    let (a, b) = (yellow[0], yellow[1]);
+    assert_eq!(
+        red,
+        vec![
+            Rect::new(a.x0 + 6.0, a.y0 + 6.0, a.x1, a.y1 + 6.0),
+            Rect::new(b.x0, b.y0 + 6.0, b.x1 + 6.0, b.y1 + 6.0),
+        ],
+        "an offset shadow runs on to the cut, and none comes out past it"
+    );
+}

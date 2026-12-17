@@ -213,6 +213,7 @@ impl ElementCx<'_, '_> {
                 transform,
                 self.node.id,
                 None,
+                crate::text::InlinePaint::Backgrounds,
             );
 
             // Render text selection highlight (if any) using cached selection ranges
@@ -244,6 +245,32 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// acrender: the outlines of the inline elements in this inline root's lines (those in its
+    /// positioned spans are in their layers, `draw_span_layer`), drawn in the outline phase over
+    /// all the inline content of the stacking context, as Chrome draws them; at the content box
+    /// position `pos`, as [`draw_inline_layout`](Self::draw_inline_layout)
+    pub(in crate::render) fn draw_inline_outlines(&self, scene: &mut impl PaintScene, pos: Point) {
+        let Some(text_layout) = self
+            .element
+            .inline_layout_data
+            .as_deref()
+            .filter(|text| text.outlines && self.node.flags.is_inline_root())
+        else {
+            return;
+        };
+        let y = pos.y + text_layout.block_offset as f64;
+        let transform = self.transform * Affine::translate((pos.x * self.scale, y * self.scale));
+        crate::text::draw_inline_backgrounds(
+            scene,
+            &text_layout.layout,
+            self.context,
+            transform,
+            self.node.id,
+            None,
+            crate::text::InlinePaint::Outlines,
+        );
+    }
+
     /// acrender: the layer of the positioned inline span `span` in this inline root's lines (see
     /// `TextLayout::span_layers`): its edges and backgrounds, then its text and decorations, as
     /// [`draw_inline_layout`](Self::draw_inline_layout) draws the lines' own; the transform is at
@@ -266,6 +293,7 @@ impl ElementCx<'_, '_> {
             transform,
             self.node.id,
             Some(span),
+            crate::text::InlinePaint::Backgrounds,
         );
         let mut draw_text_context = self.context.draw_text_context.borrow_mut();
         draw_text_context.layer = Some(span);
@@ -281,6 +309,19 @@ impl ElementCx<'_, '_> {
             &mut draw_text_context,
             &self.screen(),
         );
+        drop(draw_text_context);
+        // acrender: then the outlines in it, over its content
+        if text_layout.outlines {
+            crate::text::draw_inline_backgrounds(
+                scene,
+                &text_layout.layout,
+                self.context,
+                transform,
+                self.node.id,
+                Some(span),
+                crate::text::InlinePaint::Outlines,
+            );
+        }
     }
 
     pub(in crate::render) fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {

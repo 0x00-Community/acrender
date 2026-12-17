@@ -127,12 +127,21 @@ pub(crate) fn clips_ink(node: &crate::Node) -> bool {
                 }))
 }
 
+/// Whether a box in `style` draws an outline (`outline-style: auto`, a focus ring, is not drawn)
+pub fn draws_outline(style: &ComputedStyle) -> bool {
+    let g = &style.groups;
+    !matches!(g.outline_style(), OutlineStyle::None | OutlineStyle::Auto)
+        && g.outline_width().0 > 0.0
+}
+
 /// The ink of an inline root's lines (see [`text_ink`])
 pub(crate) struct TextInk {
     /// All of it
     pub lines: Option<Rect>,
     /// What each positioned span draws in its layer
     pub layers: HashMap<NodeId, Rect>,
+    /// Whether an inline element in the lines draws an outline
+    pub outlines: bool,
 }
 
 /// How far the ink of a run of text in `style` reaches past its piece of the line (its advance,
@@ -189,6 +198,7 @@ pub(crate) fn text_ink(
         !text.span_shifts.is_empty(),
         !text.span_layers.spans.is_empty(),
     );
+    let mut outlines = false;
     let mut last: Option<(NodeId, bool, Outsets)> = None;
     for line in text.layout.lines() {
         let metrics = line.metrics();
@@ -216,7 +226,8 @@ pub(crate) fn text_ink(
                     let Some(style) = nodes.get(id).and_then(|node| node.style()) else {
                         continue;
                     };
-                    let mut reach = inline_boxes(nodes, (root_id, id), basis, &mut boxes);
+                    let mut reach =
+                        inline_boxes(nodes, (root_id, id), basis, &mut boxes, &mut outlines);
                     if run {
                         reach = reach.max(text_outsets(style));
                     }
@@ -260,19 +271,24 @@ pub(crate) fn text_ink(
             .and_modify(|r| *r = r.union(moved))
             .or_insert(moved);
     }
-    TextInk { lines: all, layers }
+    TextInk {
+        lines: all,
+        layers,
+        outlines,
+    }
 }
 
 /// How far the boxes of the inline elements from `id` up to (not including) the inline root
 /// `root_id` reach past a run or an edge in them: each one's content area (within one em of the
 /// line), vertical padding and border, and past those its box outsets, the farthest of them.
 /// Memoised in `boxes` along the way up, so that a root's lines cost one walk of its inline
-/// elements however deep they nest.
+/// elements however deep they nest; `outlines` is set when one of them draws an outline.
 fn inline_boxes(
     nodes: &NodeTree,
     (root_id, id): (NodeId, NodeId),
     basis: f64,
     boxes: &mut HashMap<NodeId, Outsets>,
+    outlines: &mut bool,
 ) -> Outsets {
     let mut path: Vec<NodeId> = Vec::new();
     let mut walk = Some(id);
@@ -303,6 +319,7 @@ fn inline_boxes(
                 _ => (w * zoom) as f64,
             };
             let em = (g.font_size().px * zoom) as f64;
+            *outlines |= draws_outline(style);
             let edges = Outsets {
                 left: 0.0,
                 right: 0.0,
