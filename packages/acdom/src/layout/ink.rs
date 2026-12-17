@@ -400,6 +400,54 @@ mod tests {
         assert_eq!(layer.x0, bounds.left as f64 - 16.0);
     }
 
+    /// The ink of the layer of the span `s` in the box of lines `b`, its bounds, and `b`'s ink
+    /// overflow on the page `html` once `property` of `target` is set to `value`: they are those
+    /// of the page `changed`, loaded so
+    fn span_ink_after(html: &str, changed: &str, (target, property, value): (&str, &str, &str)) {
+        let layers = |doc: &BaseDocument| {
+            let b = doc.get_element_by_id("b").unwrap();
+            let text = doc.nodes[b]
+                .element_data()
+                .and_then(|e| e.inline_layout_data.as_deref())
+                .unwrap();
+            let span = doc.get_element_by_id("s").unwrap();
+            (
+                text.span_layers.ink.get(&span).copied(),
+                text.span_layers.bounds[&span],
+                *doc.nodes[b].ink_overflow(),
+            )
+        };
+        let mut doc = load(html, 1.0);
+        let before = layers(&doc);
+        let id = doc.get_element_by_id(target).unwrap();
+        doc.mutate().set_style_property(id, property, value);
+        doc.resolve(0.0);
+        let after = layers(&doc);
+        let fresh = layers(&load(changed, 1.0));
+        assert_ne!(before.1, fresh.1, "the change moves the span");
+        assert_eq!(after, fresh);
+    }
+
+    /// A container a fraction of a pixel wider (300.3px to 300.4px) rounds to the same box for
+    /// the box of lines in it, which breaks its lines elsewhere: its span layer's ink and its own
+    /// ink overflow follow them
+    #[test]
+    fn a_span_layers_ink_follows_lines_broken_elsewhere_in_the_same_box() {
+        let page = |width: &str| {
+            format!(
+                "<style>body {{ margin: 0; font: 16px/20px monospace }}</style>\
+                 <div id=w style='width: {width}'><div id=b style='word-spacing: 2.7px'>\
+                 aaaaaaaaaaaaaaa <span id=s style='position: relative; text-shadow: 0 9px red'>\
+                 bbbbbbbbbbbbbbb</span> c</div></div>"
+            )
+        };
+        span_ink_after(
+            &page("300.3px"),
+            &page("300.4px"),
+            ("w", "width", "300.4px"),
+        );
+    }
+
     /// A box that clips its overflow (or contains its paint) has its own ink only, its border box
     /// grown by its shadows and outline: what it scrolls paints within it, as Chrome's ink
     /// overflow stops at an overflow clip

@@ -212,8 +212,9 @@ impl BaseDocument {
     }
 
     /// The transforms, overflow and ink overflow (`Node::ink_overflow`) of the boxes with overflow
-    /// damage or laid out again since they were worked out: the box's own area and its children's,
-    /// in its parent's space (returned, the overflow first)
+    /// damage, laid out again or of another box since they were worked out: the box's own area and
+    /// its children's, in its parent's space (returned, the overflow first). A box laid out again
+    /// is in one laid out again, up to the root
     fn resolve_transforms(&mut self, node_id: NodeId) -> (Rect, Rect) {
         if !self.nodes.contains_key(node_id) {
             return (Rect::ZERO, Rect::ZERO);
@@ -231,9 +232,9 @@ impl BaseDocument {
             .damage()
             .map(|d| d.contains(RestyleDamage::RECALCULATE_OVERFLOW))
             .unwrap_or(false)
-            && self.nodes[node_id]
-                .try_layout_data()
-                .is_none_or(|data| data.overflow_of == laid_out(&self.nodes[node_id]))
+            && self.nodes[node_id].try_layout_data().is_none_or(|data| {
+                !data.laid_out && data.overflow_of == laid_out(&self.nodes[node_id])
+            })
         {
             let node = &self.nodes[node_id];
             let location = node.final_layout().location.map(|v| v as f64 * scale);
@@ -313,6 +314,7 @@ impl BaseDocument {
         let data = self.nodes[node_id].layout_data_mut();
         data.ink_overflow = ink;
         data.overflow_of = laid_out;
+        data.laid_out = false;
         *self.nodes[node_id].layout_children.get_mut() = layout_children;
 
         let scaled_x = self.nodes[node_id].final_layout().location.x as f64 * scale;

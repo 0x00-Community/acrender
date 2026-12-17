@@ -184,6 +184,10 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
+        // acrender: its overflow is worked out again (`resolve_transforms`)
+        if inputs.run_mode == RunMode::PerformLayout {
+            self.nodes[dom_node_id(node_id)].layout_data_mut().laid_out = true;
+        }
         #[cfg(feature = "writing-mode")]
         {
             self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
