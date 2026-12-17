@@ -93,7 +93,8 @@ impl BaseDocument {
     /// inline descendants of inline roots carry damage but are not layout
     /// children. Owned anonymous boxes are refreshed through `anonymous_blocks`,
     /// without revisiting their DOM children. Damage inside an anonymous box
-    /// also invalidates its cache by walking `layout_parent` upward.
+    /// also invalidates its cache by walking `layout_parent` upward, and gives
+    /// it the overflow damage when there is some (acrender).
     pub(crate) fn propagate_damage_flags(&mut self, node_id: NodeId) -> RestyleDamage {
         // acrender: a node's damage is what its own and its children's make, so the walk is
         // post-order; it keeps its own stack of the nodes on the way down rather than recursing,
@@ -284,7 +285,12 @@ impl BaseDocument {
         // `resolve_layout_children` descends through layout children: the anonymous boxes on the way
         // get it too, else the descent stops at them and the box is never rebuilt
         let construct = damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC | CONSTRUCT_DESCENDENT);
-        if invalidate_anonymous_ancestors || construct {
+        // acrender: overflow is worked out down the layout tree (`resolve_transforms`), which goes
+        // into a box with no new layout only when it has overflow damage: the anonymous boxes on
+        // the way (an anonymous block holding the lines a span's shadow is on) get it too, else
+        // the descent stops at them with the ink they had
+        let overflow = damage.contains(RestyleDamage::RECALCULATE_OVERFLOW);
+        if invalidate_anonymous_ancestors || construct || overflow {
             let mut current = self.nodes[node_id].layout_parent.get();
             while let Some(ancestor) = current.and_then(|id| self.nodes.get_mut(id)) {
                 if !ancestor.is_anonymous() {
@@ -295,6 +301,9 @@ impl BaseDocument {
                 }
                 if construct && let Some(damage) = ancestor.damage() {
                     ancestor.set_damage(damage | CONSTRUCT_DESCENDENT);
+                }
+                if overflow && let Some(damage) = ancestor.damage() {
+                    ancestor.set_damage(damage | RestyleDamage::RECALCULATE_OVERFLOW);
                 }
                 current = ancestor.layout_parent.get();
             }

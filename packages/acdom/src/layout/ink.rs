@@ -488,6 +488,125 @@ mod tests {
         span_ink_after(&page("400px"), &page("60px"), ("w", "width", "60px"));
     }
 
+    /// The lines of a block holding a block are an anonymous block's, which is no element's
+    /// parent: a shadow given to a span on them (no layout) grows the anonymous block's ink, its
+    /// span layer's and the block's, as on a page loaded with it
+    #[test]
+    fn a_shadow_on_a_span_of_an_anonymous_blocks_lines_grows_their_ink() {
+        let page = |span: &str, shadow: &str| {
+            format!(
+                "<style>body {{ margin: 0; font: 16px/20px monospace }}</style>\
+                 <div id=b>aa <span id=s style='{span}text-shadow: {shadow}'>bb cc</span> dd\
+                 <div>block</div></div>"
+            )
+        };
+        let ink_of = |doc: &BaseDocument| {
+            let b = doc.get_element_by_id("b").unwrap();
+            let s = doc.get_element_by_id("s").unwrap();
+            let lines = doc.nodes[b].anonymous_blocks[0];
+            let text = doc.nodes[lines]
+                .element_data()
+                .and_then(|e| e.inline_layout_data.as_deref())
+                .expect("the anonymous block holds the lines");
+            (
+                *doc.nodes[b].ink_overflow(),
+                *doc.nodes[lines].ink_overflow(),
+                text.span_layers.ink.get(&s).copied(),
+            )
+        };
+        for span in ["", "position: relative; opacity: .5; "] {
+            let mut doc = load(&page(span, "0 9px red"), 1.0);
+            let s = doc.get_element_by_id("s").unwrap();
+            doc.mutate()
+                .set_style_property(s, "text-shadow", "0 60px red");
+            doc.resolve(0.0);
+            let fresh = ink_of(&load(&page(span, "0 60px red"), 1.0));
+            // (the shadow of the glyphs of the line at 0 to 20px, a font size around them, 60px
+            // down: Chrome paints it from 64 to 76px)
+            assert_eq!(fresh.0.y1, 96.0, "{span}");
+            assert_eq!(fresh.2.is_some(), !span.is_empty(), "{span}");
+            assert_eq!(ink_of(&doc), fresh, "{span}");
+        }
+    }
+
+    /// So too for a span in a span, in a `display: contents` element or for a `::before` on an
+    /// anonymous block's lines, and for a span whose text shadow it inherits from the span it is in
+    #[test]
+    fn a_shadow_in_an_anonymous_blocks_lines_grows_their_ink() {
+        let pages = [
+            "<b>aa <span id=s>bb</span></b>",
+            "<b id=s>aa <span>bb</span></b>",
+            "<i style='display: contents'>aa <span id=s>bb</span></i>",
+            "<span id=s>bb</span>",
+        ];
+        for inner in pages {
+            let page = |on: bool| {
+                format!(
+                    "<style>body {{ margin: 0; font: 16px/20px monospace }} #s::before {{ \
+                     content: 'cc' }} .on {{ text-shadow: 0 60px red }} .on::before {{ \
+                     text-shadow: 0 60px red }}</style><div id=b>{} dd<div>block</div></div>",
+                    match on {
+                        true => inner.replacen("id=s", "id=s class=on", 1),
+                        false => inner.to_string(),
+                    }
+                )
+            };
+            let ink_of = |doc: &BaseDocument| {
+                let b = doc.get_element_by_id("b").unwrap();
+                let lines = doc.nodes[b].anonymous_blocks[0];
+                (
+                    *doc.nodes[b].ink_overflow(),
+                    *doc.nodes[lines].ink_overflow(),
+                )
+            };
+            let mut doc = load(&page(false), 1.0);
+            let s = doc.get_element_by_id("s").unwrap();
+            doc.mutate().set_attribute(
+                s,
+                markup5ever::QualName::new(
+                    None,
+                    markup5ever::ns!(),
+                    markup5ever::local_name!("class"),
+                ),
+                "on",
+            );
+            doc.resolve(0.0);
+            let fresh = ink_of(&load(&page(true), 1.0));
+            assert_eq!(fresh.0.y1, 96.0, "{inner}");
+            assert_eq!(ink_of(&doc), fresh, "{inner}");
+        }
+    }
+
+    /// An inline block on an anonymous block's lines is a box of the anonymous block: a shadow
+    /// given to it (no layout) grows the anonymous block's ink and the block's
+    #[test]
+    fn a_shadow_on_an_inline_block_of_an_anonymous_blocks_lines_grows_their_ink() {
+        let page = |shadow: &str| {
+            format!(
+                "<style>body {{ margin: 0; font: 16px/20px monospace }}</style>\
+                 <div id=b>aa <i id=s style='display: inline-block; box-shadow: {shadow}'>bb</i>\
+                 <div>block</div></div>"
+            )
+        };
+        let ink_of = |doc: &BaseDocument| {
+            let b = doc.get_element_by_id("b").unwrap();
+            let lines = doc.nodes[b].anonymous_blocks[0];
+            (
+                *doc.nodes[b].ink_overflow(),
+                *doc.nodes[lines].ink_overflow(),
+            )
+        };
+        let mut doc = load(&page("0 9px red"), 1.0);
+        let s = doc.get_element_by_id("s").unwrap();
+        doc.mutate()
+            .set_style_property(s, "box-shadow", "0 60px red");
+        doc.resolve(0.0);
+        let fresh = ink_of(&load(&page("0 60px red"), 1.0));
+        // (the inline block's box, 60px down: Chrome paints it from 60 to 80px)
+        assert_eq!(fresh.0.y1, 80.0);
+        assert_eq!(ink_of(&doc), fresh);
+    }
+
     /// A box that clips its overflow (or contains its paint) has its own ink only, its border box
     /// grown by its shadows and outline: what it scrolls paints within it, as Chrome's ink
     /// overflow stops at an overflow clip
