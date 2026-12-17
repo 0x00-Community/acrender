@@ -747,4 +747,85 @@ mod unplaced_marker_tests {
         doc.resolve(0.0);
         assert_eq!(super::strut_work::take(), 0);
     }
+
+    /// An inside marker is the first inline box of its item's content: an item with nothing else
+    /// holds a line for it, and a block first in the item puts it on a line of its own above.
+    /// Chrome 159's heights of each `<li>` (Go Mono, 16px/20px, `list-style: square inside`):
+    /// empty 20, with 10px padding above 30, around an empty block 20, around a block of text 40,
+    /// decimal 20, at `height: 5px` 5, 74 at `line-height: normal` in 64px, 0 without a marker,
+    /// with white space 20, text then a block 40, a block then text 60, decimal around a block 40,
+    /// around an empty span 20, around an absolutely positioned block 20, around two blocks 60.
+    /// acdom gave the empty ones no line and drew no marker in them nor above a block (0, 10, 0,
+    /// 20, 0, 5, 0, 0, 0, 40, 40, 20, 20, 0, 40). A marker that comes or goes later does so too
+    #[test]
+    fn an_inside_marker_is_the_first_inline_box_of_its_item() {
+        let cases = [
+            ("", "", 20.0, true),
+            ("padding-top: 10px", "", 30.0, true),
+            ("", "<div></div>", 20.0, true),
+            ("", "<div>x</div>", 40.0, true),
+            ("list-style-type: decimal", "", 20.0, true),
+            ("height: 5px", "", 5.0, true),
+            ("font-size: 64px; line-height: normal", "", 74.0, true),
+            ("list-style-type: none", "", 0.0, false),
+            ("", " ", 20.0, true),
+            ("", "x<div>y</div>", 40.0, true),
+            ("", "<div>y</div>x", 60.0, true),
+            ("list-style-type: decimal", "<div>y</div>", 40.0, true),
+            ("", "<span></span>", 20.0, true),
+            ("", "<div style='position: absolute'></div>", 20.0, true),
+            ("", "<div>y</div><div>z</div>", 60.0, true),
+        ];
+        let html: String = cases
+            .iter()
+            .enumerate()
+            .map(|(i, (style, content, _, _))| {
+                format!(
+                    "<ul><li id=l{i} style='list-style-position: inside; {style}'>{content}</li>\
+                     </ul><div class=n></div>"
+                )
+            })
+            .collect();
+        let doc = load(&html);
+        let names: Vec<String> = (0..cases.len()).map(|i| format!("l{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let heights: Vec<f32> = boxes(&doc, &names).into_iter().map(|b| b.1).collect();
+        let want: Vec<f32> = cases.iter().map(|c| c.2).collect();
+        assert_eq!(heights, want, "{cases:?}");
+        // the marker is the start of the item's first lines: its own, or its first block's
+        let marked: Vec<bool> = names
+            .iter()
+            .map(|name| {
+                let item = &doc.nodes[doc.get_element_by_id(name).unwrap()];
+                let first = item
+                    .layout_children
+                    .borrow()
+                    .as_ref()
+                    .and_then(|c| c.first().copied());
+                let lines = |node: &crate::Node| {
+                    node.element_data()
+                        .and_then(|e| e.inline_layout_data.as_deref())
+                        .map(|text| text.text.starts_with(['▪', '1']))
+                };
+                lines(item)
+                    .or_else(|| first.and_then(|id| lines(&doc.nodes[id])))
+                    .unwrap_or(false)
+            })
+            .collect();
+        let want: Vec<bool> = cases.iter().map(|c| c.3).collect();
+        assert_eq!(marked, want, "{cases:?}");
+
+        let mut doc = doc;
+        for (name, value) in [("l7", "square"), ("l0", "none"), ("l3", "none")] {
+            let id = doc.get_element_by_id(name).unwrap();
+            doc.mutate()
+                .set_style_property(id, "list-style-type", value);
+        }
+        doc.resolve(0.0);
+        let heights: Vec<f32> = boxes(&doc, &["l7", "l0", "l3"])
+            .into_iter()
+            .map(|b| b.1)
+            .collect();
+        assert_eq!(heights, vec![20.0, 0.0, 20.0]);
+    }
 }
