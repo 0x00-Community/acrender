@@ -177,6 +177,7 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
+    use acss::properties::keywords::Overflow;
     use markup5ever::{QualName, local_name, ns};
 
     use crate::scrolling::{ScrollBehavior, ScrollTarget};
@@ -270,6 +271,51 @@ mod tests {
         doc.resolve(0.0);
         assert_eq!(element(&doc), Some("body"));
         assert!(!doc.nodes[body].is_scroll_container());
+    }
+
+    #[test]
+    fn a_removed_body_gives_the_viewport_back_to_the_root_and_a_new_one_takes_it() {
+        let mut doc = load(
+            "<!doctype html><html><head></head><body style=\"overflow:hidden\">\
+             <div style=\"height:2000px\"></div></body></html>",
+        );
+        let root = doc.root_element().id;
+        let viewport = |doc: &BaseDocument| {
+            let o = doc.viewport_overflow();
+            (o.x, o.y)
+        };
+        assert_eq!(viewport(&doc), (Overflow::Hidden, Overflow::Hidden));
+
+        // until the next restyle the viewport reads the dropped body as no element
+        let old_body = body(&doc);
+        doc.mutate().remove_and_drop_node(old_body);
+        assert_eq!(viewport(&doc), (Overflow::Auto, Overflow::Auto));
+        let _ = doc.element_from_point(50.0, 50.0);
+        doc.scroll_viewport_by(0.0, -100.0);
+        doc.resolve(0.0);
+        assert_eq!(element(&doc), Some("html"));
+        assert_eq!(viewport(&doc), (Overflow::Auto, Overflow::Auto));
+
+        let style = QualName::new(None, ns!(), local_name!("style"));
+        let mut m = doc.mutate();
+        let new_body =
+            m.create_element(QualName::new(None, ns!(html), local_name!("body")), vec![]);
+        m.set_attribute(new_body, style.clone(), "overflow:hidden;height:100px");
+        let tall = m.create_element(QualName::new(None, ns!(html), local_name!("div")), vec![]);
+        m.set_attribute(tall, style, "height:2000px");
+        m.append_children(new_body, &[tall]);
+        m.append_children(root, &[new_body]);
+        drop(m);
+        doc.resolve(0.0);
+        assert_eq!(element(&doc), Some("body"));
+        assert_eq!(viewport(&doc), (Overflow::Hidden, Overflow::Hidden));
+        // Chrome 159, the same steps by script: the new 100px body is no scroller (its scrollTop
+        // stays 0), its 2000px are the page's, which scrolls 1408px by script and none by the user
+        assert!(!doc.nodes[new_body].is_scroll_container());
+        doc.scroll_to(new_body, 0.0, 50.0, ScrollBehavior::Instant);
+        assert_eq!(doc.nodes[new_body].scroll_offset().y, 0.0);
+        assert_eq!(doc.scroll_state(ScrollTarget::Viewport, false).1.y, 0.0);
+        assert_eq!(doc.scroll_state(ScrollTarget::Viewport, true).1.y, 1408.0);
     }
 
     /// A page of the kind that sticks a header to the viewport: a 10px block with a 30px top
