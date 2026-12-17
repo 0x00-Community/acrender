@@ -199,7 +199,10 @@ pub(crate) fn text_ink(
         !text.span_layers.spans.is_empty(),
     );
     let mut outlines = false;
-    let mut last: Option<(NodeId, bool, Outsets)> = None;
+    // the element of the last item, whether it was a run, its reach and its layer
+    let mut last: Option<(NodeId, bool, Outsets, Option<NodeId>)> = None;
+    // the ink of the layer the last items are in, put in `layers` when an item is in another
+    let mut open: Option<(NodeId, Rect)> = None;
     for line in text.layout.lines() {
         let metrics = line.metrics();
         let (top, bottom) = (
@@ -219,9 +222,9 @@ pub(crate) fn text_ink(
                     None => continue,
                 },
             };
-            // (runs of one element follow each other: its reach is worked out once for them)
-            let reach = match last {
-                Some((at, was_run, reach)) if at == id && was_run == run => reach,
+            // (runs of one element follow each other: its reach and layer are found once for them)
+            let (reach, layer) = match last {
+                Some((at, was_run, reach, layer)) if at == id && was_run == run => (reach, layer),
                 _ => {
                     let Some(style) = nodes.get(id).and_then(|node| node.style()) else {
                         continue;
@@ -231,8 +234,9 @@ pub(crate) fn text_ink(
                     if run {
                         reach = reach.max(text_outsets(style));
                     }
-                    last = Some((id, run, reach));
-                    reach
+                    let layer = layered.then(|| text.layer_of(id)).flatten();
+                    last = Some((id, run, reach, layer));
+                    (reach, layer)
                 }
             };
             let shift = match shifted {
@@ -249,13 +253,19 @@ pub(crate) fn text_ink(
                 1.0,
             );
             all = Some(all.map_or(rect, |a| a.union(rect)));
-            if let Some(layer) = layered.then(|| text.layer_of(id)).flatten() {
-                layers
-                    .entry(layer)
-                    .and_modify(|r| *r = r.union(rect))
-                    .or_insert(rect);
-            }
+            open = match (open, layer) {
+                (Some((at, ink)), Some(layer)) if at == layer => Some((at, ink.union(rect))),
+                (open, layer) => {
+                    if let Some((at, ink)) = open {
+                        add_ink(&mut layers, at, ink);
+                    }
+                    layer.map(|layer| (layer, rect))
+                }
+            };
         }
+    }
+    if let Some((at, ink)) = open {
+        add_ink(&mut layers, at, ink);
     }
     // a span's layer holds the layers of the positioned spans in it, where they would be without
     // their own offsets (innermost first, as `span_layer_bounds`)
@@ -266,10 +276,7 @@ pub(crate) fn text_ink(
         };
         let (from, to) = (text.shift_of(span), text.shift_of(outer));
         let moved = inner + kurbo::Vec2::new((to.x - from.x) as f64, (to.y - from.y) as f64);
-        layers
-            .entry(outer)
-            .and_modify(|r| *r = r.union(moved))
-            .or_insert(moved);
+        add_ink(&mut layers, outer, moved);
     }
     TextInk {
         lines: all,
@@ -278,11 +285,20 @@ pub(crate) fn text_ink(
     }
 }
 
+/// Adds `ink` to the ink of the layer `at` in `layers`
+fn add_ink(layers: &mut HashMap<NodeId, Rect>, at: NodeId, ink: Rect) {
+    layers
+        .entry(at)
+        .and_modify(|r| *r = r.union(ink))
+        .or_insert(ink);
+}
+
 /// How far the boxes of the inline elements from `id` up to (not including) the inline root
 /// `root_id` reach past a run or an edge in them: each one's content area (within one em of the
 /// line), vertical padding and border, and past those its box outsets, the farthest of them.
 /// Memoised in `boxes` along the way up, so that a root's lines cost one walk of its inline
-/// elements however deep they nest; `outlines` is set when one of them draws an outline.
+/// elements however deep they nest (but for the elements right in the root, one step up from
+/// anything in them); `outlines` is set when one of them draws an outline.
 fn inline_boxes(
     nodes: &NodeTree,
     (root_id, id): (NodeId, NodeId),
@@ -290,7 +306,7 @@ fn inline_boxes(
     boxes: &mut HashMap<NodeId, Outsets>,
     outlines: &mut bool,
 ) -> Outsets {
-    let mut path: Vec<NodeId> = Vec::new();
+    let mut path: smallvec::SmallVec<[NodeId; 8]> = smallvec::SmallVec::new();
     let mut walk = Some(id);
     let mut above = Outsets::default();
     while let Some(at) = walk.filter(|&at| at != root_id) {
@@ -333,7 +349,9 @@ fn inline_boxes(
             edges.add(box_outsets(style))
         });
         above = above.max(own);
-        boxes.insert(at, above);
+        if nodes[at].parent != Some(root_id) {
+            boxes.insert(at, above);
+        }
     }
     above
 }
@@ -398,6 +416,32 @@ mod tests {
         let bounds = text.span_layers.bounds[&span];
         assert_eq!(layer.y1, bounds.bottom as f64 + 16.0 + 40.0);
         assert_eq!(layer.x0, bounds.left as f64 - 16.0);
+    }
+
+    /// A box laid out again with no damage of its own and the same box (an inline block as wide as
+    /// its text in a container made wider) has the ink of its positioned spans' layers worked out
+    /// again with its overflow
+    #[test]
+    fn a_box_laid_out_again_the_same_keeps_its_span_layers_ink() {
+        let html = "<style>body { margin: 0; font: 16px/20px monospace }</style>\
+            <div id=w style='width: 500px'><div id=b style='display: inline-block'>aaaa \
+            <span id=s style='position: relative; text-shadow: 0 40px 0 red'>bb</span></div></div>";
+        let mut doc = load(html, 1.0);
+        let layer = |doc: &BaseDocument| {
+            let text = doc.nodes[doc.get_element_by_id("b").unwrap()]
+                .element_data()
+                .and_then(|e| e.inline_layout_data.as_deref())
+                .unwrap();
+            text.span_layers
+                .ink
+                .get(&doc.get_element_by_id("s").unwrap())
+                .copied()
+        };
+        let before = layer(&doc).expect("the span's layer has ink");
+        let w = doc.get_element_by_id("w").unwrap();
+        doc.mutate().set_style_property(w, "width", "600px");
+        doc.resolve(0.0);
+        assert_eq!(layer(&doc), Some(before));
     }
 
     /// The ink of the layer of the span `s` in the box of lines `b`, its bounds, and `b`'s ink

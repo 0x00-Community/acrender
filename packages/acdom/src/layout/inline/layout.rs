@@ -766,21 +766,12 @@ impl LayoutPassState<'_> {
             let definite_height = node_size.height.is_some();
             let (shifts, layers) = self.inline_span_shifts(node_id, content, definite_height);
             inline_layout.span_shifts = shifts;
+            // acrender: their ink is worked out with the overflow (`resolve_transforms`), which
+            // visits every box laid out
             inline_layout.span_layers = layers;
             let (bounds, lines) = super::boxes::span_layer_bounds(&inline_layout);
             inline_layout.span_layers.bounds = bounds;
             inline_layout.span_layers.lines = lines;
-            // acrender: their ink, here as well as with the overflow (`resolve_transforms`): a box
-            // laid out again without damage of its own is not visited there
-            if !inline_layout.span_layers.spans.is_empty() {
-                let ink = crate::layout::ink::text_ink(
-                    &self.nodes,
-                    node_id,
-                    &inline_layout,
-                    content.width,
-                );
-                inline_layout.span_layers.ink = ink.layers;
-            }
         }
 
         // Store sizes and positions of inline boxes
