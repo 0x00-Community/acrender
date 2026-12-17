@@ -543,6 +543,255 @@ th,td{width:10px;height:20px;padding:0}
         assert!((whole.y - 22.0).abs() < 1e-3, "a painted at {whole:?}");
     }
 
+    /// Sticky boxes in scrollers that are not positioned and so leave their sticky boxes (stacking
+    /// contexts) to the page's stacking context (libacde#153): a bar stuck to the bottom of a
+    /// scroller with a box under it; one stuck 8px past the bottom of a scroller inside wrappers
+    /// that do not scroll; in an `overflow: hidden` scroller; past an `overflow: clip` box (not a
+    /// scroller); in a flex and a grid scroller; in an absolute box; with both insets and margins
+    /// in a block with padding; with a z-index, or opacity
+    const FLOW_PAGE: &str = r#"<!doctype html><html><head><style>
+html,body{margin:0} .row{display:flex;align-items:flex-start;gap:10px;margin:10px}
+.col{width:140px;flex:none} .sp{height:50px} .long{height:300px}
+.st{position:sticky;height:20px;background:#c00}
+#a{height:200px;overflow-y:auto} #ablue{height:100px;background:#00c}
+#dock{height:230px;overflow:hidden} #pb{overflow-y:auto;height:150px} .item{height:40px} #layers{height:60px;background:#00c}
+#p{height:100px;overflow:hidden}
+#q{height:100px;overflow:auto} #qc{overflow:clip;height:400px}
+#r{height:120px;overflow:auto;display:flex;flex-direction:column} #r .it{flex:none;height:40px}
+#s{height:100px;overflow:auto;display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:30px}
+#t{height:100px;overflow:auto;position:relative} #tabs{position:absolute;top:43px;left:0;width:100px;height:300px}
+#u{height:100px;overflow:auto;padding:7px;border:3px solid} #uin{height:200px;border:2px solid;padding:4px;margin:6px}
+.z{height:100px;overflow:auto}
+</style></head><body>
+<div class=row>
+<div class=col><div id=a><div style="height:500px"></div><div id=a1 class=st style="bottom:0;height:30px"></div></div><div id=ablue></div></div>
+<div class=col><div id=dock><div id=panel><div id=pb><div id=props><div class=item></div><div class=item></div><div class=item></div><div class=item></div><div class=item></div><div class=item></div><div class=item></div><div id=b1 class=st style="bottom:-8px;height:30px"></div></div></div></div><div id=layers></div></div></div>
+<div class=col><div id=p><div class=sp></div><div id=p1 class=st style="top:2px"></div><div class=long></div></div></div>
+<div class=col><div id=q><div class=sp></div><div id=qc><div class=sp></div><div id=q1 class=st style="top:4px"></div></div></div></div>
+<div class=col><div id=r><div class=it></div><div class=it></div><div class=it></div><div class=it></div><div class=it></div><div class=it></div><div id=r1 class=st style="bottom:0;flex:none;height:30px"></div></div></div>
+</div>
+<div class=row>
+<div class=col><div id=s><div></div><div></div><div id=s1 class=st style="top:0;height:30px"></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div></div>
+<div class=col><div id=t><div id=tabs><div class=sp></div><div id=t1 class=st style="top:0"></div></div></div></div>
+<div class=col><div id=u><div class=sp></div><div id=uin><div class=sp style="height:30px"></div><div id=u1 class=st style="top:1px;bottom:1px;margin:3px 0"></div></div><div class=long></div></div></div>
+<div class=col><div id=z1s class=z><div class=sp></div><div id=z1 class=st style="top:0;z-index:5"></div><div class=long></div><div id=y1 class=st style="bottom:0;z-index:5"></div></div></div>
+<div class=col><div id=z2s class=z><div class=sp></div><div id=z2 class=st style="top:0;z-index:0"></div><div class=long></div><div id=y2 class=st style="bottom:0;opacity:.5"></div></div></div>
+</div>
+</body></html>"#;
+
+    const FLOW_SCROLLERS: [&str; 10] = ["a", "pb", "p", "q", "r", "s", "t", "u", "z1s", "z2s"];
+
+    const FLOW_IDS: [&str; 12] = [
+        "a1", "b1", "p1", "q1", "r1", "s1", "t1", "u1", "z1", "y1", "z2", "y2",
+    ];
+
+    /// Points just under the bars of `a` and `pb` (on `ablue` and `layers`, the 8px of `b1` past
+    /// `pb` cut off), and just under the scrollers `p`, `q`, `s`, `t`, `u`, `z1s` and `z2s`
+    const FLOW_POINTS: [(f32, f32); 11] = [
+        (80.0, 195.0),
+        (80.0, 215.0),
+        (230.0, 150.0),
+        (230.0, 164.0),
+        (380.0, 115.0),
+        (530.0, 115.0),
+        (80.0, 425.0),
+        (230.0, 425.0),
+        (380.0, 425.0),
+        (530.0, 425.0),
+        (680.0, 425.0),
+    ];
+
+    type FlowStep = (f64, [[f64; 6]; 12], [bool; 12], [Option<&'static str>; 11]);
+
+    /// Chrome 159 at 800x600, every scroller scrolled down by the same amount: offsetLeft,
+    /// offsetTop and the getBoundingClientRect of each box of `FLOW_IDS`, whether
+    /// elementFromPoint at its centre finds it, and the id elementFromPoint finds at each of
+    /// `FLOW_POINTS` (`None`: an element with no id)
+    const FLOW_CHROME: [FlowStep; 4] = [
+        (
+            0.0,
+            [
+                [10.0, 180.0, 10.0, 180.0, 140.0, 30.0],
+                [160.0, 138.0, 160.0, 138.0, 140.0, 30.0],
+                [310.0, 60.0, 310.0, 60.0, 140.0, 20.0],
+                [460.0, 110.0, 460.0, 110.0, 140.0, 20.0],
+                [610.0, 100.0, 610.0, 100.0, 140.0, 30.0],
+                [10.0, 350.0, 10.0, 350.0, 70.0, 30.0],
+                [0.0, 50.0, 160.0, 413.0, 100.0, 20.0],
+                [332.0, 409.0, 332.0, 409.0, 96.0, 20.0],
+                [460.0, 370.0, 460.0, 370.0, 140.0, 20.0],
+                [460.0, 400.0, 460.0, 400.0, 140.0, 20.0],
+                [610.0, 370.0, 610.0, 370.0, 140.0, 20.0],
+                [610.0, 400.0, 610.0, 400.0, 140.0, 20.0],
+            ],
+            [
+                true, true, true, false, true, true, false, true, true, true, true, true,
+            ],
+            [
+                Some("a1"),
+                Some("ablue"),
+                Some("b1"),
+                Some("layers"),
+                None,
+                None,
+                None,
+                None,
+                Some("u1"),
+                None,
+                None,
+            ],
+        ),
+        (
+            40.0,
+            [
+                [10.0, 220.0, 10.0, 180.0, 140.0, 30.0],
+                [160.0, 178.0, 160.0, 138.0, 140.0, 30.0],
+                [310.0, 60.0, 310.0, 20.0, 140.0, 20.0],
+                [460.0, 110.0, 460.0, 70.0, 140.0, 20.0],
+                [610.0, 140.0, 610.0, 100.0, 140.0, 30.0],
+                [10.0, 360.0, 10.0, 320.0, 70.0, 30.0],
+                [0.0, 50.0, 160.0, 373.0, 100.0, 20.0],
+                [332.0, 425.0, 332.0, 385.0, 96.0, 20.0],
+                [460.0, 370.0, 460.0, 330.0, 140.0, 20.0],
+                [460.0, 440.0, 460.0, 400.0, 140.0, 20.0],
+                [610.0, 370.0, 610.0, 330.0, 140.0, 20.0],
+                [610.0, 440.0, 610.0, 400.0, 140.0, 20.0],
+            ],
+            [true; 12],
+            [
+                Some("a1"),
+                Some("ablue"),
+                Some("b1"),
+                Some("layers"),
+                None,
+                None,
+                None,
+                None,
+                Some("uin"),
+                None,
+                None,
+            ],
+        ),
+        (
+            100.0,
+            [
+                [10.0, 280.0, 10.0, 180.0, 140.0, 30.0],
+                [160.0, 238.0, 160.0, 138.0, 140.0, 30.0],
+                [310.0, 112.0, 310.0, 12.0, 140.0, 20.0],
+                [460.0, 114.0, 460.0, 14.0, 140.0, 20.0],
+                [610.0, 200.0, 610.0, 100.0, 140.0, 30.0],
+                [10.0, 420.0, 10.0, 320.0, 70.0, 30.0],
+                [0.0, 57.0, 160.0, 320.0, 100.0, 20.0],
+                [332.0, 431.0, 332.0, 331.0, 96.0, 20.0],
+                [460.0, 420.0, 460.0, 320.0, 140.0, 20.0],
+                [460.0, 500.0, 460.0, 400.0, 140.0, 20.0],
+                [610.0, 420.0, 610.0, 320.0, 140.0, 20.0],
+                [610.0, 500.0, 610.0, 400.0, 140.0, 20.0],
+            ],
+            [true; 12],
+            [
+                Some("a1"),
+                Some("ablue"),
+                Some("b1"),
+                Some("layers"),
+                None,
+                None,
+                None,
+                None,
+                Some("uin"),
+                None,
+                None,
+            ],
+        ),
+        (
+            300.0,
+            [
+                [10.0, 480.0, 10.0, 180.0, 140.0, 30.0],
+                [160.0, 290.0, 160.0, 130.0, 140.0, 30.0],
+                [310.0, 282.0, 310.0, 12.0, 140.0, 20.0],
+                [460.0, 314.0, 460.0, 14.0, 140.0, 20.0],
+                [610.0, 250.0, 610.0, 100.0, 140.0, 30.0],
+                [10.0, 430.0, 10.0, 320.0, 70.0, 30.0],
+                [0.0, 200.0, 160.0, 320.0, 100.0, 20.0],
+                [332.0, 569.0, 332.0, 269.0, 96.0, 20.0],
+                [460.0, 610.0, 460.0, 320.0, 140.0, 20.0],
+                [460.0, 690.0, 460.0, 400.0, 140.0, 20.0],
+                [610.0, 610.0, 610.0, 320.0, 140.0, 20.0],
+                [610.0, 690.0, 610.0, 400.0, 140.0, 20.0],
+            ],
+            [
+                true, true, true, true, true, true, true, false, true, true, true, true,
+            ],
+            [
+                Some("a1"),
+                Some("ablue"),
+                Some("b1"),
+                Some("layers"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+        ),
+    ];
+
+    #[test]
+    fn sticky_boxes_in_flow_scrollers_stick_and_are_cut_off_as_in_chrome() {
+        let config = DocumentConfig {
+            viewport: Some(viewport(800)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(FLOW_PAGE, config);
+        doc.resolve(0.0);
+        let id_at = |doc: &BaseDocument, x: f32, y: f32| {
+            let hit = doc.element_from_point(x, y)?;
+            doc.get_node(hit)?
+                .element_data()?
+                .attr(local_name!("id"))
+                .map(str::to_owned)
+        };
+        for (sy, rects, hits, points) in FLOW_CHROME.iter().chain(&FLOW_CHROME[..1]) {
+            for name in FLOW_SCROLLERS {
+                scroll(&mut doc, name, 0.0, *sy);
+            }
+            doc.resolve(0.0);
+            for ((name, expected), hit) in FLOW_IDS.iter().zip(rects).zip(hits) {
+                let id = by_id(&doc, name);
+                let offset = doc.offset_rect(id).unwrap();
+                let rect = doc.get_client_bounding_rect(id).unwrap();
+                let actual = [
+                    offset.x.round(),
+                    offset.y.round(),
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                ];
+                assert_eq!(
+                    &actual, expected,
+                    "#{name} at scroll {sy}: [offsetLeft, offsetTop, x, y, width, height]"
+                );
+                let (x, y) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+                let found = id_at(&doc, x as f32, y as f32);
+                assert_eq!(
+                    found.as_deref() == Some(*name),
+                    *hit,
+                    "#{name} at scroll {sy}: hit at its centre ({x}, {y}): {found:?}"
+                );
+            }
+            for ((x, y), expected) in FLOW_POINTS.iter().zip(points) {
+                assert_eq!(
+                    id_at(&doc, *x, *y).as_deref(),
+                    *expected,
+                    "at scroll {sy}: hit at ({x}, {y})"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_sticky_row_group_or_row_moves_its_cells_as_in_chrome() {
         let page = r#"<!doctype html><html><head><style>
