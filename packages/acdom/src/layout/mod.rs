@@ -107,6 +107,10 @@ pub(crate) struct LayoutPassState<'doc> {
     /// acrender: fieldsets whose content is being laid out around their rendered legend
     /// (see `layout::fieldset`)
     pub(crate) fieldsets: Vec<fieldset::FieldsetFrame>,
+    /// acrender: whether a box holds a line box, for the outside markers of the list items around
+    /// it (see `layout::list`), found once per box in this pass rather than once per list item it
+    /// is in
+    pub(crate) holds_a_line_box: std::collections::HashMap<crate::NodeId, bool>,
 }
 
 impl<'doc> LayoutPassState<'doc> {
@@ -143,6 +147,7 @@ impl<'doc> LayoutPassState<'doc> {
             #[cfg(feature = "writing-mode")]
             orthogonal_percent_basis: None,
             fieldsets: Vec::new(),
+            holds_a_line_box: std::collections::HashMap::new(),
         }
     }
 }
@@ -198,6 +203,7 @@ impl LayoutPassState<'_> {
     ) -> taffy::tree::LayoutOutput {
         let inputs = self.size_contained_inputs(node_id, inputs);
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
+        self.place_marker_without_line_box(node_id, inputs, &mut output); // acrender
         if inputs.run_mode == RunMode::PerformLayout {
             // acrender: a table's positioned rows and row groups, and an inline root's positioned
             // spans, lay out the boxes they contain

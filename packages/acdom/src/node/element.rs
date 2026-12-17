@@ -71,6 +71,15 @@ pub struct ElementData {
     /// text before one was laid out at another width (a page of another size in print). Set with
     /// [`BaseDocument::set_line_starts`](crate::BaseDocument::set_line_starts)
     pub line_starts: Vec<usize>,
+
+    /// acrender: the line (its height and its baseline below its top, CSS px) that an outside
+    /// marker finding no line box in its list item sits on, at the top of the item's content box
+    /// (see `layout::list`); set by the item's layout
+    pub unplaced_marker_line: Option<(f32, f32)>,
+
+    /// acrender: the strut that line was worked out with (its baseline and height) and what it
+    /// depends on: the style, the scale and the font generation
+    pub(crate) marker_strut: Option<MarkerStrut>,
     // /// Whether the node is a [HTML integration point] (https://html.spec.whatwg.org/multipage/#html-integration-point)
     // pub mathml_annotation_xml_integration_point: bool,
 
@@ -313,6 +322,8 @@ impl Clone for ElementData {
             image_loads: 0,
             shows_document: false,
             line_starts: Vec::new(),
+            unplaced_marker_line: None,
+            marker_strut: None,
 
             // Runtime state: reset to defaults.
             style: None,
@@ -418,6 +429,8 @@ impl ElementData {
             image_loads: 0,
             shows_document: false,
             line_starts: Vec::new(),
+            unplaced_marker_line: None,
+            marker_strut: None,
             background_images: ThinVec::new(),
             mask_images: ThinVec::new(),
 
@@ -844,6 +857,16 @@ impl std::fmt::Debug for SpecialElementData {
             SpecialElementData::None => f.write_str("NodeSpecificData::None"),
         }
     }
+}
+
+/// acrender: the strut of a list item, worked out for its outside marker (see `layout::list`)
+#[derive(Clone, Debug)]
+pub(crate) struct MarkerStrut {
+    pub style: std::sync::Arc<acss::ComputedStyle>,
+    pub scale: f32,
+    pub font_generation: u64,
+    /// The baseline below the line's top and its height (CSS px)
+    pub line: (f32, f32),
 }
 
 #[derive(Clone)]

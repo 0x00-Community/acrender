@@ -19,6 +19,7 @@ pub(crate) mod svg_image_css; // acrender
 mod text;
 
 pub use attributes::{Attribute, Attributes};
+pub(crate) use element::MarkerStrut; // acrender
 pub use element::{
     DocumentData, ElementData, ImageData, ImageKey, ImageResourceData, LayoutData, ListItemLayout,
     ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData, SpecialElementType,

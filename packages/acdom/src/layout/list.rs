@@ -128,6 +128,237 @@ fn node_list_item_child(
     Some(ListItemLayout { marker, position })
 }
 
+impl super::LayoutPassState<'_> {
+    /// acrender: an outside marker that finds no line box in its list item's in-flow content (an
+    /// empty item, or one holding only empty blocks or replaced blocks) sits on a line of its own
+    /// at the top of the item's content box, and the item's content is at least as tall as that
+    /// line, before its min and max sizes apply (Blink's `PositionListMarkerWithoutLineBoxes`;
+    /// css-lists leaves it open, csswg-drafts#2418). Chrome 159 makes an empty `<li>` 20px tall
+    /// in a 20px line height (padding around it), 74px at `line-height: normal` in 64px Go Mono,
+    /// 20px around a 5px empty block and 30px around a 30px one, and keeps a `height` or
+    /// `max-height` below it; a float in it does not count. The line is kept for the marker's
+    /// paint (`ElementData::unplaced_marker_line`)
+    pub(super) fn place_marker_without_line_box(
+        &mut self,
+        node_id: taffy::NodeId,
+        inputs: taffy::LayoutInput,
+        output: &mut taffy::LayoutOutput,
+    ) {
+        use taffy::{CoreStyle as _, MaybeMath as _, MaybeResolve as _, ResolveOrZero as _};
+        let perform = inputs.run_mode == taffy::RunMode::PerformLayout;
+        // a box measured at a known height may not have laid out what it holds: nothing to do
+        if !perform && inputs.known_dimensions.height.is_some() {
+            return;
+        }
+        let id = crate::dom_node_id(node_id);
+        let line = self.unplaced_marker_line(id);
+        if perform
+            && let Some(element) = self.nodes[id].element_data_mut()
+            && element.unplaced_marker_line != line
+        {
+            element.unplaced_marker_line = line;
+            element.repaint();
+        }
+        let Some((line, _)) = line else {
+            return;
+        };
+        if inputs.known_dimensions.height.is_some() {
+            return;
+        }
+        let parent = inputs.parent_size;
+        let inherent = inputs.sizing_mode == taffy::SizingMode::InherentSize;
+        let style = self.child_layout_style(&self.nodes[id]);
+        if inherent
+            && style
+                .size()
+                .height
+                .maybe_resolve(parent.height, super::resolve_calc_value)
+                .is_some()
+        {
+            return;
+        }
+        let padding_border = (style
+            .padding()
+            .resolve_or_zero(parent.width, super::resolve_calc_value)
+            + style
+                .border()
+                .resolve_or_zero(parent.width, super::resolve_calc_value))
+        .sum_axes();
+        let mut height = line + padding_border.height;
+        if inherent {
+            let box_sizing = match style.box_sizing() {
+                taffy::BoxSizing::ContentBox => padding_border,
+                taffy::BoxSizing::BorderBox => taffy::Size::ZERO,
+            };
+            let min = style
+                .min_size()
+                .maybe_resolve(parent, super::resolve_calc_value)
+                .maybe_add(box_sizing);
+            let max = style
+                .max_size()
+                .maybe_resolve(parent, super::resolve_calc_value)
+                .maybe_add(box_sizing);
+            height = height.maybe_clamp(min.height, max.height);
+        }
+        if height > output.size.height {
+            output.size.height = height;
+            output.margins_can_collapse_through = false;
+        }
+    }
+
+    /// The line (height, baseline below its top; CSS px) of the element's outside marker when no
+    /// line box in the element holds it: the element's own strut (its font and `line-height`, as
+    /// the marker's box has them), and at `line-height: normal` the marker's text on the same
+    /// baseline too, as Blink counts a fallback font's height then only. The bundled bullet font
+    /// draws a bullet in acdom: its line is 54px, not 74, at `line-height: normal` in 64px Go Mono
+    fn unplaced_marker_line(&mut self, id: NodeId) -> Option<(f32, f32)> {
+        let outside = self.nodes[id]
+            .element_data()
+            .and_then(|e| e.list_item_data.as_deref())
+            .is_some_and(|l| matches!(l.position, ListItemLayoutPosition::Outside(_)));
+        if !outside || self.holds_a_line_box(id) {
+            return None;
+        }
+        let node = &self.nodes[id];
+        let Some(ListItemLayout {
+            position: ListItemLayoutPosition::Outside(marker),
+            ..
+        }) = node
+            .element_data()
+            .and_then(|e| e.list_item_data.as_deref())
+        else {
+            return None;
+        };
+        let metrics = marker.lines().next()?.metrics();
+        let scale = marker.scale();
+        let text = (metrics.baseline / scale, metrics.line_height / scale);
+        let normal = node.style().is_some_and(|s| {
+            matches!(
+                *s.groups.line_height(),
+                acss::values::font::ComputedLineHeight::Normal
+            )
+        });
+        let Some(strut) = self.strut_of(id) else {
+            return Some((text.1, text.0));
+        };
+        if !normal {
+            return Some((strut.1, strut.0));
+        }
+        let ascent = text.0.max(strut.0);
+        let descent = (text.1 - text.0).max(strut.1 - strut.0);
+        Some((ascent + descent, ascent))
+    }
+
+    /// The baseline and height (CSS px) of a line of the element's own font and `line-height`
+    /// with nothing in it: its strut. Kept on the element while its style, the scale and the
+    /// document's fonts stay the same, so that laying the item out again shapes nothing
+    fn strut_of(&mut self, id: NodeId) -> Option<(f32, f32)> {
+        let (scale, font_generation) = (self.viewport.scale(), self.font_generation);
+        let node = &self.nodes[id];
+        let styles = node.style()?.clone();
+        if let Some(kept) = node.element_data()?.marker_strut.as_ref()
+            && std::sync::Arc::ptr_eq(&kept.style, &styles)
+            && kept.scale == scale
+            && kept.font_generation == font_generation
+        {
+            return Some(kept.line);
+        }
+        let lang = node.language().map(str::to_owned);
+        let mut style = acss_to_parley::style(id, &styles, lang.as_deref());
+        style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
+        let line = {
+            let doc = &mut **self;
+            let mut font_ctx = doc.font_ctx.lock().unwrap();
+            let mut builder = doc
+                .layout_ctx
+                .tree_builder(&mut font_ctx, scale, true, &style);
+            builder.push_text(" ");
+            let mut layout = builder.build().0;
+            layout.break_all_lines(None);
+            let metrics = layout.lines().next()?.metrics();
+            (
+                metrics.baseline / layout.scale(),
+                metrics.line_height / layout.scale(),
+            )
+        };
+        self.nodes[id].element_data_mut()?.marker_strut = Some(crate::node::MarkerStrut {
+            style: styles,
+            scale,
+            font_generation,
+            line,
+        });
+        Some(line)
+    }
+
+    /// Whether the box or an in-flow box in it (not a float or out-of-flow box, nor what those
+    /// hold) has a line box with content in it, which a list marker would sit on. Each box's
+    /// answer is kept for the rest of the layout pass (`holds_a_line_box`), so that nested list
+    /// items look through each box once
+    fn holds_a_line_box(&mut self, id: NodeId) -> bool {
+        // an item with lines of its own, the most of them, needs no walk
+        if self.has_lines(id) {
+            return true;
+        }
+        if let Some(&holds) = self.holds_a_line_box.get(&id) {
+            return holds;
+        }
+        // boxes still to answer, each with whether its children are answered
+        let mut stack = vec![(id, false)];
+        while let Some((id, children_answered)) = stack.pop() {
+            if self.holds_a_line_box.contains_key(&id) {
+                continue;
+            }
+            let lines = self.has_lines(id);
+            let in_flow: Vec<NodeId> = match lines {
+                true => Vec::new(),
+                false => self.nodes[id]
+                    .layout_children
+                    .borrow()
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .filter(|&child| {
+                        let child = &self.nodes[child];
+                        !child.is_out_of_flow()
+                            && child.style().is_none_or(|s| {
+                                *s.groups.float() == acss::properties::keywords::Float::None
+                            })
+                    })
+                    .collect(),
+            };
+            if lines || children_answered {
+                let holds = lines || in_flow.iter().any(|child| self.holds_a_line_box[child]);
+                self.holds_a_line_box.insert(id, holds);
+                continue;
+            }
+            stack.push((id, true));
+            stack.extend(
+                in_flow
+                    .into_iter()
+                    .filter(|child| !self.holds_a_line_box.contains_key(child))
+                    .map(|child| (child, false)),
+            );
+        }
+        self.holds_a_line_box[&id]
+    }
+
+    /// Whether the box is an inline root with a line box with content in it
+    fn has_lines(&self, id: NodeId) -> bool {
+        let node = &self.nodes[id];
+        node.flags.is_inline_root()
+            && node
+                .element_data()
+                .and_then(|e| e.inline_layout_data.as_deref())
+                .is_some_and(|text| {
+                    (!text.text.is_empty() || text.layout.inline_boxes().len() > 0)
+                        && text
+                            .layout
+                            .lines()
+                            .any(|line| line.items().next().is_some())
+                })
+    }
+}
+
 // Determine the marker to render for a given list style type
 fn marker_for_style(list_style_type: &ListStyleType, index: usize) -> Option<Marker> {
     Some(match list_style_type {
@@ -234,5 +465,167 @@ mod tests {
         assert_eq!(result_2, Some(Marker::String("B. ".to_string())));
         assert_eq!(result_extended_1, Some(Marker::String("AA. ".to_string())));
         assert_eq!(result_extended_2, Some(Marker::String("AB. ".to_string())));
+    }
+}
+
+#[cfg(test)]
+mod unplaced_marker_tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, test_html};
+
+    fn load(html: &str) -> BaseDocument {
+        use parley::fontique::Blob;
+        // the bundled bullet font draws the bullets, as on a page: its line is not Go Mono's
+        let mut font_ctx = test_html::go_mono_font_ctx();
+        let bullet: &'static [u8] = crate::BULLET_FONT;
+        font_ctx
+            .collection
+            .register_fonts(Blob::new(std::sync::Arc::new(bullet) as _), None);
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(font_ctx),
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(
+            &format!(
+                "<style>body {{ margin: 0; font: 16px/20px monospace }} \
+                 ul {{ margin: 0; padding: 0 0 0 40px }} li {{ list-style: square }} \
+                 .n {{ height: 10px }}</style>{html}"
+            ),
+            config,
+        );
+        doc.resolve(0.0);
+        doc
+    }
+
+    /// The top and border-box height of each element with an id, in the order given
+    fn boxes(doc: &BaseDocument, names: &[&str]) -> Vec<(f32, f32)> {
+        names
+            .iter()
+            .map(|name| {
+                let node = &doc.nodes[doc.get_element_by_id(name).unwrap()];
+                let height = node.final_layout().size.height;
+                (node.absolute_position(0.0, 0.0).y, height)
+            })
+            .collect()
+    }
+
+    /// An outside marker that finds no line box in its list item makes the item's content as tall
+    /// as the marker's line, before the item's min and max sizes: Chrome 159's heights of each
+    /// `<li>` (Go Mono, 16px/20px): empty 20 with any marker type, 74 at `line-height: normal` in
+    /// 64px, 0 without a marker; 20 around an empty block, an empty span, white space, an empty
+    /// nested item, a float or a replaced block; 30 with 10px padding above, 30 around a 30px
+    /// block, 30 at `min-height: 30px`, 5 at `height: 5px`, 8 at `max-height: 8px`. acdom made each
+    /// empty one 0px tall
+    #[test]
+    fn an_outside_marker_without_a_line_box_holds_a_line_open() {
+        let mut cases = vec![
+            ("", "", 20.0),
+            ("font-size: 64px; list-style: disc", "", 20.0),
+            ("font-size: 64px; list-style: decimal", "", 20.0),
+            ("font-size: 64px; line-height: normal", "", 74.0),
+            ("font-size: 64px; list-style: none", "", 0.0),
+            ("padding-top: 10px", "", 30.0),
+            ("padding: 10px 0; border-top: 3px solid", "", 43.0),
+            ("min-height: 30px", "", 30.0),
+            ("height: 5px", "", 5.0),
+            ("max-height: 8px", "", 8.0),
+            ("", "<div></div>", 20.0),
+            ("", "<div style='height: 5px'></div>", 20.0),
+            ("", "<div style='height: 30px'></div>", 30.0),
+            ("", "<ul><li></li></ul>", 20.0),
+            ("", "<span></span>", 20.0),
+            ("", " ", 20.0),
+            ("", "<div style='position: absolute'></div>", 20.0),
+            (
+                "",
+                "<img style='display: block; width: 4px; height: 4px'>",
+                20.0,
+            ),
+            ("", "<div style='display: flow-root'></div>", 20.0),
+            ("", "<div style='display: flex'></div>", 20.0),
+            ("", "<div>x</div>", 20.0),
+            ("", "x", 20.0),
+        ];
+        // a float is a block in the item without them
+        if cfg!(feature = "floats") {
+            cases.push((
+                "",
+                "<div style='float: left; width: 10px; height: 40px'></div>",
+                20.0,
+            ));
+        }
+        let html: String = cases
+            .iter()
+            .enumerate()
+            .map(|(i, (style, content, _))| {
+                format!("<ul><li id=l{i} style='{style}'>{content}</li></ul><div class=n></div>")
+            })
+            .collect();
+        let doc = load(&html);
+        let names: Vec<String> = (0..cases.len()).map(|i| format!("l{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let heights: Vec<f32> = boxes(&doc, &names).into_iter().map(|b| b.1).collect();
+        let want: Vec<f32> = cases.iter().map(|c| c.2).collect();
+        assert_eq!(heights, want, "{cases:?}");
+    }
+
+    /// An item whose marker comes or goes, or whose content gets or loses a line, is laid out as
+    /// the page loaded so: the line its marker holds open comes and goes with it
+    #[test]
+    fn an_unplaced_markers_line_follows_changes_of_the_item() {
+        let page = |style: &str, text: &str| {
+            format!(
+                "<ul><li id=l style='list-style-type: {style}'>{text}</li></ul>\
+                 <div id=b class=n></div>"
+            )
+        };
+        let line = |doc: &BaseDocument| {
+            let id = doc.get_element_by_id("l").unwrap();
+            doc.nodes[id].element_data().unwrap().unplaced_marker_line
+        };
+        let mut doc = load(&page("none", ""));
+        let l = doc.get_element_by_id("l").unwrap();
+        for (style, text) in [
+            ("square", ""),
+            ("none", ""),
+            ("square", "x"),
+            ("square", ""),
+        ] {
+            let children = doc.nodes[l].children.clone();
+            {
+                let mut mutator = doc.mutate();
+                mutator.set_style_property(l, "list-style-type", style);
+                for child in children {
+                    mutator.remove_node(child);
+                }
+                if !text.is_empty() {
+                    let child = mutator.create_text_node(text);
+                    mutator.append_children(l, &[child]);
+                }
+            }
+            doc.resolve(0.0);
+            let fresh = load(&page(style, text));
+            assert_eq!(
+                (boxes(&doc, &["l", "b"]), line(&doc)),
+                (boxes(&fresh, &["l", "b"]), line(&fresh)),
+                "{style} {text:?}"
+            );
+        }
+    }
+
+    /// The margin of an empty block in the item still collapses through the item's top and bottom
+    /// as when the item was empty: Chrome 159 puts the item 7px below the block before it, 20px
+    /// tall, and the block after it 7px below it
+    #[test]
+    fn an_unplaced_markers_line_leaves_the_margins_of_the_items_content_collapsing() {
+        let doc = load(
+            "<div id=a class=n></div><ul><li id=l><div style='margin-top: 7px'></div></li></ul>\
+             <div id=b class=n></div>",
+        );
+        assert_eq!(
+            boxes(&doc, &["a", "l", "b"]),
+            vec![(0.0, 10.0), (17.0, 20.0), (44.0, 10.0)]
+        );
     }
 }
