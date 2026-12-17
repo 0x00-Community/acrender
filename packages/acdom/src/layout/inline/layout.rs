@@ -760,6 +760,24 @@ impl LayoutPassState<'_> {
         inline_layout.block_offset = block_offset;
         let line_box_top = container_pb.top + block_offset;
 
+        // One walk of the lines' items: the atomic inline boxes in them, placed below, and (acrender)
+        // what the inline elements take of them (`TextLayout::pieces`), recorded each time the
+        // lines are broken so that they always go with them
+        let mut pieces = std::mem::take(&mut inline_layout.pieces);
+        pieces.clear();
+        let mut ordinary_boxes = Vec::new();
+        for (index, line) in inline_layout.layout.lines().enumerate() {
+            for item in line.items() {
+                if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = &item
+                    && crate::node::InlineEdge::of(ibox.id).is_none()
+                {
+                    ordinary_boxes.push((Some(line), ibox.id, ibox.x, ibox.y));
+                }
+                crate::node::LinePiece::add(&mut pieces, (index, &line), &item);
+            }
+        }
+        inline_layout.pieces = pieces;
+
         // acrender: the offsets of the relatively positioned spans, which move what is in them, and
         // the positioned spans, which paint as layers
         if inputs.run_mode == RunMode::PerformLayout {
@@ -779,14 +797,6 @@ impl LayoutPassState<'_> {
         let mut ibox_order: u32 = 0;
         // acrender: what the atomic inline boxes reach in the root's scrollable overflow
         let (border_of_root, mut boxes_overflow) = (border, None);
-        let ordinary_boxes = inline_layout.layout.lines().flat_map(|line| {
-            line.items().filter_map(move |item| match item {
-                parley::layout::PositionedLayoutItem::InlineBox(ibox) => {
-                    Some((Some(line), ibox.id, ibox.x, ibox.y))
-                }
-                _ => None,
-            })
-        });
         let extracted_boxes = inline_layout.layout.floated_boxes().map(|ibox| {
             let (line, x) = inline_layout
                 .layout
@@ -794,7 +804,7 @@ impl LayoutPassState<'_> {
                 .map_or((None, 0.0), |(line, x)| (Some(line), x));
             (line, ibox.id, x, 0.0)
         });
-        for (line, box_id, box_x, box_y) in ordinary_boxes.chain(extracted_boxes) {
+        for (line, box_id, box_x, box_y) in ordinary_boxes.into_iter().chain(extracted_boxes) {
             if crate::node::InlineEdge::of(box_id).is_some() {
                 continue;
             }

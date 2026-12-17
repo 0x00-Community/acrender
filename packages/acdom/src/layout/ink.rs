@@ -15,7 +15,7 @@ use acss::values::length::ComputedMargin;
 use acss::values::outline::ComputedOutlineOffset;
 use kurbo::Rect;
 
-use crate::node::{InlineEdge, TextLayout};
+use crate::node::TextLayout;
 use crate::traits::node_id::NodeId;
 use crate::tree::NodeTree;
 
@@ -185,13 +185,15 @@ pub fn text_outsets(style: &ComputedStyle) -> Outsets {
 /// A run reaches as far as its own text does and as the boxes of the inline elements it is in do
 /// (their padding, border, shadows and outline; an edge of an element, as far as its box does).
 /// `basis` is the root's content width (CSS px), which percentages of padding are of.
+///
+/// It goes through what the elements take of the lines ([`TextLayout::pieces`]), not the lines'
+/// glyph runs, which inline layout went through as it broke them.
 pub(crate) fn text_ink(
     nodes: &NodeTree,
     root_id: NodeId,
     text: &TextLayout,
     basis: f32,
 ) -> TextInk {
-    use parley::PositionedLayoutItem;
     let mut all: Option<Rect> = None;
     let mut extent: Option<Rect> = None;
     let mut layers: HashMap<NodeId, Rect> = HashMap::new();
@@ -204,69 +206,47 @@ pub(crate) fn text_ink(
         !text.span_layers.spans.is_empty(),
     );
     let mut outlines = false;
-    // the element of the last item, whether it was a run, its reach and its layer
-    let mut last: Option<(NodeId, bool, Outsets, Option<NodeId>)> = None;
-    // the ink of the layer the last items are in, put in `layers` when an item is in another
+    // the ink of the layer the last pieces are in, put in `layers` when a piece is in another
     let mut open: Option<(NodeId, Rect)> = None;
-    for line in text.layout.lines() {
-        let metrics = line.metrics();
-        let (top, bottom) = (
-            metrics.block_min_coord as f64 / scale,
-            metrics.block_max_coord as f64 / scale,
+    // (an element's reach, shift and layer are the same for each of its items, and the rects below
+    // move monotonically with an item's bounds, so a piece's rects are the bounds of its items')
+    for piece in &text.pieces {
+        let Some(style) = nodes.get(piece.node).and_then(|node| node.style()) else {
+            continue;
+        };
+        let mut reach = inline_boxes(
+            nodes,
+            (root_id, piece.node),
+            basis,
+            &mut boxes,
+            &mut outlines,
         );
-        for item in line.items() {
-            let (id, x0, x1, run) = match item {
-                PositionedLayoutItem::GlyphRun(run) => (
-                    run.style().brush.id,
-                    run.offset() as f64,
-                    (run.offset() + run.advance()) as f64,
-                    true,
-                ),
-                PositionedLayoutItem::InlineBox(b) => match InlineEdge::of(b.id) {
-                    Some(edge) => (edge.node, b.x as f64, (b.x + b.width) as f64, false),
-                    None => continue,
-                },
-            };
-            // (runs of one element follow each other: its reach and layer are found once for them)
-            let (reach, layer) = match last {
-                Some((at, was_run, reach, layer)) if at == id && was_run == run => (reach, layer),
-                _ => {
-                    let Some(style) = nodes.get(id).and_then(|node| node.style()) else {
-                        continue;
-                    };
-                    let mut reach =
-                        inline_boxes(nodes, (root_id, id), basis, &mut boxes, &mut outlines);
-                    if run {
-                        reach = reach.max(text_outsets(style));
-                    }
-                    let layer = layered.then(|| text.layer_of(id)).flatten();
-                    last = Some((id, run, reach, layer));
-                    (reach, layer)
-                }
-            };
-            let shift = match shifted {
-                true => text.shift_of(id),
-                false => taffy::Point::ZERO,
-            };
-            let piece = Rect::new(
-                x0 / scale + shift.x as f64,
-                top + shift.y as f64,
-                x1 / scale + shift.x as f64,
-                bottom + shift.y as f64,
-            );
-            extent = Some(extent.map_or(piece, |e| e.union(piece)));
-            let rect = reach.grow(piece, 1.0);
-            all = Some(all.map_or(rect, |a| a.union(rect)));
-            open = match (open, layer) {
-                (Some((at, ink)), Some(layer)) if at == layer => Some((at, ink.union(rect))),
-                (open, layer) => {
-                    if let Some((at, ink)) = open {
-                        add_ink(&mut layers, at, ink);
-                    }
-                    layer.map(|layer| (layer, rect))
-                }
-            };
+        if piece.run {
+            reach = reach.max(text_outsets(style));
         }
+        let layer = layered.then(|| text.layer_of(piece.node)).flatten();
+        let shift = match shifted {
+            true => text.shift_of(piece.node),
+            false => taffy::Point::ZERO,
+        };
+        let piece = Rect::new(
+            piece.x0 as f64 / scale + shift.x as f64,
+            piece.top as f64 / scale + shift.y as f64,
+            piece.x1 as f64 / scale + shift.x as f64,
+            piece.bottom as f64 / scale + shift.y as f64,
+        );
+        extent = Some(extent.map_or(piece, |e| e.union(piece)));
+        let rect = reach.grow(piece, 1.0);
+        all = Some(all.map_or(rect, |a| a.union(rect)));
+        open = match (open, layer) {
+            (Some((at, ink)), Some(layer)) if at == layer => Some((at, ink.union(rect))),
+            (open, layer) => {
+                if let Some((at, ink)) = open {
+                    add_ink(&mut layers, at, ink);
+                }
+                layer.map(|layer| (layer, rect))
+            }
+        };
     }
     if let Some((at, ink)) = open {
         add_ink(&mut layers, at, ink);
@@ -495,6 +475,23 @@ mod tests {
             &page("300.4px"),
             ("w", "width", "300.4px"),
         );
+    }
+
+    /// A positioned span and the outlined element in it wrapped onto more lines by a narrower
+    /// container (the pieces of the lines are taken again as they are broken again, one piece
+    /// going over several lines): the span's layer, its ink and the box's ink are those of the
+    /// page loaded at that width
+    #[test]
+    fn a_span_wrapped_onto_more_lines_has_the_ink_of_its_new_lines() {
+        let page = |width: &str| {
+            format!(
+                "<style>body {{ margin: 0; font: 16px/20px monospace }}</style>\
+                 <div id=w style='width: {width}'><div id=b>aa <span id=s style='position: \
+                 relative; opacity: .5; text-shadow: 3px 9px red'>bb cc <b style='outline: 2px \
+                 solid red'>dd ee ff</b> gg hh</span> ii</div></div>"
+            )
+        };
+        span_ink_after(&page("400px"), &page("60px"), ("w", "width", "60px"));
     }
 
     /// A box that clips its overflow (or contains its paint) has its own ink only, its border box

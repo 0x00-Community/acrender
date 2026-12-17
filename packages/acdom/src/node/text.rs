@@ -50,6 +50,74 @@ pub struct TextLayout {
     /// acrender: whether an inline element in its lines draws an outline (which acrender draws in
     /// the outline phase), worked out with its ink (`layout::ink`)
     pub outlines: bool,
+    /// acrender: what the inline elements take of the lines, in their order (see [`LinePiece`]):
+    /// recorded in the walk of the lines' items that inline layout makes each time it breaks them,
+    /// so that the bounds of a span's layer and the ink of the lines (`layout::ink`), worked out
+    /// later, do not go through the lines' glyph runs again; emptied when the text is rebuilt
+    pub(crate) pieces: Vec<LinePiece>,
+}
+
+/// acrender: what items of an inline root's lines that follow each other and are of one inline
+/// element (its text, or the edges of its box) take: the bounds of their advances across and of
+/// their line boxes down, as parley places them (layout units, at the layout's scale), and the
+/// lines they are on. Atomic inline boxes in between are left out, as they are not of it
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LinePiece {
+    /// The element: the brush of a glyph run, the element of an edge
+    pub node: NodeId,
+    /// Whether the items are glyph runs, or edges of the element's box
+    pub run: bool,
+    /// The least start of their advances along the line, and the greatest end
+    pub x0: f32,
+    pub x1: f32,
+    /// The least top of their line boxes (`block_min_coord`) and the greatest bottom
+    pub top: f32,
+    pub bottom: f32,
+    /// The first and the last line they are on
+    pub lines: (usize, usize),
+}
+
+impl LinePiece {
+    /// Adds to `pieces` the item `item` of the line `line` (the `index`th), to the last piece when
+    /// that is of the same element and kind; an atomic inline box is not added
+    pub(crate) fn add(
+        pieces: &mut Vec<LinePiece>,
+        (index, line): (usize, &parley::Line<'_, TextBrush>),
+        item: &parley::PositionedLayoutItem<'_, TextBrush>,
+    ) {
+        let (node, run, x0, x1) = match item {
+            parley::PositionedLayoutItem::GlyphRun(run) => (
+                run.style().brush.id,
+                true,
+                run.offset(),
+                run.offset() + run.advance(),
+            ),
+            parley::PositionedLayoutItem::InlineBox(b) => match super::InlineEdge::of(b.id) {
+                Some(edge) => (edge.node, false, b.x, b.x + b.width),
+                None => return,
+            },
+        };
+        let metrics = line.metrics();
+        let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
+        match pieces.last_mut() {
+            Some(last) if last.node == node && last.run == run => {
+                last.x0 = last.x0.min(x0);
+                last.x1 = last.x1.max(x1);
+                last.top = last.top.min(top);
+                last.bottom = last.bottom.max(bottom);
+                last.lines.1 = index;
+            }
+            _ => pieces.push(LinePiece {
+                node,
+                run,
+                x0,
+                x1,
+                top,
+                bottom,
+                lines: (index, index),
+            }),
+        }
+    }
 }
 
 impl TextLayout {

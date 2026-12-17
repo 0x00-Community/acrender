@@ -114,6 +114,7 @@ pub(crate) fn build_inline_layout_into(
 
     text_layout.text = builder.build_into(&mut text_layout.layout);
     text_layout.generation = nodes.next_text_generation(); // acrender
+    text_layout.pieces.clear(); // acrender: of lines no longer there
 
     // acrender: `text-overflow: ellipsis` marker, see `TextLayout::ellipsis`
     // the end side (the second value, or the only one) of `text-overflow`

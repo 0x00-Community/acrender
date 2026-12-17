@@ -653,8 +653,9 @@ impl LayoutPassState<'_> {
 
 /// acrender: what each positioned span of `text` draws of its lines itself, and on which lines
 /// (see [`SpanLayers::bounds`](crate::node::SpanLayers::bounds) and
-/// [`SpanLayers::lines`](crate::node::SpanLayers::lines)), in one pass over the lines once its
-/// layers and shifts are known; empty when it has no positioned spans
+/// [`SpanLayers::lines`](crate::node::SpanLayers::lines)), from what its elements take of the
+/// lines ([`TextLayout::pieces`](crate::node::TextLayout::pieces)) once its layers and shifts are
+/// known; empty when it has no positioned spans
 #[allow(clippy::type_complexity)]
 pub(crate) fn span_layer_bounds(
     text: &crate::node::TextLayout,
@@ -662,52 +663,38 @@ pub(crate) fn span_layer_bounds(
     HashMap<NodeId, taffy::Rect<f32>>,
     HashMap<NodeId, (usize, usize)>,
 ) {
-    use parley::PositionedLayoutItem;
     let mut bounds: HashMap<NodeId, taffy::Rect<f32>> = HashMap::new();
     let mut lines: HashMap<NodeId, (usize, usize)> = HashMap::new();
     if text.span_layers.spans.is_empty() {
         return (bounds, lines);
     }
     let scale = text.layout.scale();
-    for (index, line) in text.layout.lines().enumerate() {
-        let metrics = line.metrics();
-        let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
-        for item in line.items() {
-            let (id, x0, x1) = match item {
-                PositionedLayoutItem::GlyphRun(run) => (
-                    run.style().brush.id,
-                    run.offset(),
-                    run.offset() + run.advance(),
-                ),
-                PositionedLayoutItem::InlineBox(b) => match crate::node::InlineEdge::of(b.id) {
-                    Some(edge) => (edge.node, b.x, b.x + b.width),
-                    None => continue,
-                },
-            };
-            let Some(layer) = text.layer_of(id) else {
-                continue;
-            };
-            lines
-                .entry(layer)
-                .and_modify(|(_, last)| *last = index)
-                .or_insert((index, index));
-            let shift = text.shift_of(id);
-            let rect = taffy::Rect {
-                left: x0 / scale + shift.x,
-                right: x1 / scale + shift.x,
-                top: top / scale + shift.y,
-                bottom: bottom / scale + shift.y,
-            };
-            bounds
-                .entry(layer)
-                .and_modify(|b| {
-                    b.left = b.left.min(rect.left);
-                    b.right = b.right.max(rect.right);
-                    b.top = b.top.min(rect.top);
-                    b.bottom = b.bottom.max(rect.bottom);
-                })
-                .or_insert(rect);
-        }
+    for piece in &text.pieces {
+        let Some(layer) = text.layer_of(piece.node) else {
+            continue;
+        };
+        lines
+            .entry(layer)
+            .and_modify(|(_, last)| *last = piece.lines.1)
+            .or_insert(piece.lines);
+        let shift = text.shift_of(piece.node);
+        // (each bound moves monotonically with the piece's, so the bounds of the pieces' rects
+        // are those of the items' rects)
+        let rect = taffy::Rect {
+            left: piece.x0 / scale + shift.x,
+            right: piece.x1 / scale + shift.x,
+            top: piece.top / scale + shift.y,
+            bottom: piece.bottom / scale + shift.y,
+        };
+        bounds
+            .entry(layer)
+            .and_modify(|b| {
+                b.left = b.left.min(rect.left);
+                b.right = b.right.max(rect.right);
+                b.top = b.top.min(rect.top);
+                b.bottom = b.bottom.max(rect.bottom);
+            })
+            .or_insert(rect);
     }
     // A span's background is under the positioned spans in it, where they would be without their
     // own offsets: their bounds and lines join the span's, innermost first (each span comes after
