@@ -349,7 +349,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             // those of the boxes in it), at its unscrolled transform
             if phase == Phase::Outline && shown {
                 cx.transform = unscrolled_transform;
-                cx.draw_outline(scene);
+                cx.draw_outline(scene, 1.0);
             }
             return;
         }
@@ -370,9 +370,16 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             layers::push_layer(scene, rect, 1.0, cx.transform, None, None);
         }
 
+        let filter = convert_filters(style, style.groups.filter()).map(Arc::new);
+        let backdrop_filter = convert_filters(style, style.groups.backdrop_filter()).map(Arc::new);
+        // acrender: the box's shadows and outline are in its effect layer, faded and filtered with
+        // what it holds and clipped by its clip-path and mask, as in Chrome; the layer covers the
+        // box's ink overflow. A backdrop filter's layer is the border box (the area it filters
+        // behind the box), so they are drawn around that one, the outline faded by the opacity.
+        let ink_in_layer = backdrop_filter.is_none();
         // acrender: the outline is drawn last (below), over the background and content
         let outline_transform = cx.transform;
-        if shown {
+        if shown && !ink_in_layer {
             cx.draw_outset_box_shadow(scene);
         }
 
@@ -392,10 +399,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 // Save it so that the mask can be drawn untransformed by scroll offsets.
                 let unscrolled_transform = cx.transform;
 
-                let filter = convert_filters(style, style.groups.filter()).map(Arc::new);
-                let backdrop_filter =
-                    convert_filters(style, style.groups.backdrop_filter()).map(Arc::new);
-
                 // Adjust effect layer clip by filter expansion area
                 //
                 // Returns a rectangle centered at the origin representing how much the filter
@@ -407,16 +410,26 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 let filter_expansion_area =
                     filter.as_ref().map(|f| f.expansion()).unwrap_or(Rect::ZERO);
 
-                // acrender: the border box (the bounding box of its path)
-                let mut effect_layer_clip = cx.frame.border_box;
+                // acrender: the box's ink overflow, or the border box (the bounding box of its
+                // path) for a backdrop filter
+                let mut effect_layer_clip = match ink_in_layer {
+                    true => *node.ink_overflow(),
+                    false => cx.frame.border_box,
+                };
                 effect_layer_clip.x0 += filter_expansion_area.x0;
                 effect_layer_clip.y0 += filter_expansion_area.y0;
                 effect_layer_clip.x1 += filter_expansion_area.x1;
                 effect_layer_clip.y1 += filter_expansion_area.y1;
 
                 // Opacity/Filter layer if box has opacity or a filter.
-                // Clipped to border-box as it needs to include the background and borders.
                 let has_effect = has_opacity || filter.is_some() || backdrop_filter.is_some();
+                // acrender: a fragment being recorded depends on the ink it bounds the layer by
+                if has_effect
+                    && ink_in_layer
+                    && let Some(builder) = self.recording.borrow_mut().last_mut()
+                {
+                    builder.inks.push(crate::cache::InkDep::of_box(node));
+                }
                 // acrender: a backdrop filter's layer carries the element's corners and system glass
                 let shape = backdrop_filter.is_some().then(|| cx.layer_shape());
                 layers::maybe_with_shaped_layer(
@@ -428,9 +441,11 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                     backdrop_filter,
                     shape,
                     |scene| {
+                        if shown && ink_in_layer {
+                            cx.draw_outset_box_shadow(scene);
+                        }
                         cx.draw_own_background(scene, shown);
 
-                        // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = should_clip.then(|| {
                             if is_text_input {
                                 cx.frame.content_box_path()
@@ -489,6 +504,11 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         if node.stacking_context.is_none() && !node.hoisted_scrollbars.get() {
                             cx.draw_scrollbars(scene, unscrolled_transform);
                         }
+                        // acrender: last, over the content and scrollbars, unscrolled
+                        if shown && ink_in_layer {
+                            cx.transform = unscrolled_transform;
+                            cx.draw_outline(scene, 1.0);
+                        }
                     },
                 );
 
@@ -499,8 +519,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         );
 
         cx.transform = outline_transform;
-        if shown {
-            cx.draw_outline(scene);
+        if shown && !ink_in_layer {
+            cx.draw_outline(scene, opacity);
         }
 
         if css_clip_rect.is_some() {

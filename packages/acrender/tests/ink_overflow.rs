@@ -150,3 +150,219 @@ fn an_opacity_spans_layer_grows_with_the_ink_of_a_fragment_in_it() {
         before[0]
     );
 }
+
+fn paint(html: &str) -> Vec<RenderCommand> {
+    let mut doc = support::load(html, support::config(400, 300, 1.0, None));
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 400, 300, 0, 0);
+    scene.commands
+}
+
+/// The commands from the first layer `first` picks to its pop
+fn layer_range(
+    list: &[RenderCommand],
+    first: impl Fn(&RenderCommand) -> bool,
+) -> std::ops::Range<usize> {
+    let push = list
+        .iter()
+        .position(first)
+        .unwrap_or_else(|| panic!("no such layer: {list:?}"));
+    let mut depth = 0;
+    let len = list[push..]
+        .iter()
+        .position(|command| {
+            match command {
+                RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) => depth += 1,
+                RenderCommand::PopLayer => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .expect("the layer is closed");
+    push..push + len
+}
+
+/// The fills and strokes of solid `rgb`: their index and page bounds
+fn painted(list: &[RenderCommand], rgb: [u8; 3]) -> Vec<(usize, kurbo::Rect)> {
+    use acde_scene::Paint;
+    use kurbo::Shape as _;
+    let solid = |paint: &Paint| match paint {
+        Paint::Solid(c) => {
+            let c = c.to_rgba8();
+            [c.r, c.g, c.b] == rgb
+        }
+        _ => false,
+    };
+    list.iter()
+        .enumerate()
+        .filter_map(|(i, command)| match command {
+            RenderCommand::Fill(f) if solid(&f.brush) => {
+                Some((i, f.transform.transform_rect_bbox(f.shape.bounding_box())))
+            }
+            RenderCommand::Stroke(s) if solid(&s.brush) => {
+                Some((i, s.transform.transform_rect_bbox(s.shape.bounding_box())))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn half(command: &RenderCommand) -> bool {
+    matches!(command, RenderCommand::PushLayer(l) if l.alpha == 0.5)
+}
+
+/// Chrome 159 fades what a box with `opacity: 0.5` paints past its border box with it: a child
+/// taller than it (red at half strength over y 35..94 for a 20px box at 35 with a 60px child), its
+/// outset shadow (y 65..84 at half strength) and its outline (y 21..68). acrender's layer was the
+/// border box: the child was cut at y 54 and the shadow, drawn before the layer, was at full
+/// strength
+#[test]
+fn a_boxs_opacity_layer_holds_its_overflow_shadow_and_outline() {
+    let rows = [
+        "<div class=b><div style='height: 60px; background: rgb(255, 0, 0)'></div></div>",
+        "<div class=b style='box-shadow: 0 30px 0 rgb(255, 0, 0)'></div>",
+        "<div class=b style='outline: 4px solid rgb(255, 0, 0); outline-offset: 10px'></div>",
+    ];
+    for row in rows {
+        let list = paint(&format!(
+            "<style>body {{ margin: 0; padding: 35px 20px }} \
+             .b {{ opacity: 0.5; height: 20px; width: 100px }}</style>{row}"
+        ));
+        let group = layer_range(&list, half);
+        let RenderCommand::PushLayer(layer) = &list[group.start] else {
+            unreachable!()
+        };
+        let clip = {
+            use kurbo::Shape as _;
+            layer
+                .transform
+                .transform_rect_bbox(layer.clip.bounding_box())
+        };
+        let red = painted(&list, [255, 0, 0]);
+        assert!(!red.is_empty(), "{row}: nothing red painted: {list:?}");
+        for (at, bounds) in red {
+            assert!(
+                group.contains(&at) && clip.union(bounds) == clip,
+                "{row}: red {bounds:?} (command {at}) not in the layer {clip:?} ({group:?})"
+            );
+        }
+    }
+}
+
+/// Chrome 159 clips a box's outset shadow and outline by its `clip-path` and its `mask` (with
+/// `clip-path: inset(0)`, or a mask image over the border box, neither shows); acrender drew both
+/// outside them
+#[test]
+fn a_boxs_clip_path_and_mask_clip_its_shadow_and_outline() {
+    for effect in [
+        "clip-path: inset(0)",
+        "mask-image: linear-gradient(black, black)",
+    ] {
+        let list = paint(&format!(
+            "<style>body {{ margin: 0; padding: 35px 20px }}</style>\
+             <div style='height: 20px; width: 100px; {effect}; \
+             box-shadow: 0 30px 0 rgb(255, 0, 0); outline: 4px solid rgb(0, 0, 255); \
+             outline-offset: 6px'></div>"
+        ));
+        let clip = layer_range(&list, |c| {
+            matches!(
+                c,
+                RenderCommand::PushClipLayer(_) | RenderCommand::PushLayer(_)
+            )
+        });
+        let (red, blue) = (painted(&list, [255, 0, 0]), painted(&list, [0, 0, 255]));
+        assert!(!red.is_empty() && !blue.is_empty(), "{effect}: {list:?}");
+        for (at, bounds) in red.into_iter().chain(blue) {
+            assert!(
+                clip.contains(&at),
+                "{effect}: {bounds:?} (command {at}) outside its layer {clip:?}"
+            );
+        }
+    }
+}
+
+/// A box laid out again without a change of its own (its container narrower, the viewport
+/// smaller), its text wrapping onto more lines, keeps its opacity layer around all of it
+#[test]
+fn an_opacity_layer_follows_its_box_through_a_relayout_without_damage_of_its_own() {
+    let words = "word ".repeat(40);
+    let html = format!(
+        "<style>body {{ margin: 0; font: 16px/20px monospace }}</style>\
+         <div id=w style='width: 380px'><div id=o style='opacity: 0.5'>{words}</div></div>"
+    );
+    let mut doc = support::load(&html, support::config(400, 600, 1.0, None));
+    doc.resolve(0.0);
+    let mut cache = acrender::PaintCache::default();
+    check(&mut doc, &mut cache, "first");
+    let o = support::by_id(&doc, "o");
+    let bottom = |doc: &BaseDocument| {
+        let node = doc.get_node(o).unwrap();
+        let at = node.absolute_position(0.0, 0.0);
+        (at.y + node.final_layout().size.height) as f64
+    };
+    let w = support::by_id(&doc, "w");
+    doc.mutate().set_style_property(w, "width", "100px");
+    doc.resolve(0.0);
+    let layer = half_layer(&check(&mut doc, &mut cache, "narrower"));
+    assert!(
+        layer.y1 >= bottom(&doc),
+        "narrower: the layer {layer:?} ends above the box's bottom {}",
+        bottom(&doc)
+    );
+    doc.mutate().set_style_property(w, "width", "auto");
+    doc.set_viewport(acdom::traits::shell::Viewport::new(
+        120,
+        600,
+        1.0,
+        acdom::traits::shell::ColorScheme::Light,
+    ));
+    doc.resolve(0.0);
+    let layer = half_layer(&check(&mut doc, &mut cache, "smaller viewport"));
+    assert!(
+        layer.y1 >= bottom(&doc),
+        "smaller viewport: the layer {layer:?} ends above the box's bottom {}",
+        bottom(&doc)
+    );
+}
+
+/// The opacity layer of a box grows with the ink of a box in it that records a fragment of its
+/// own (a row of a long list), in the cached frame as in the page painted whole
+#[test]
+fn an_opacity_layer_grows_with_the_ink_of_a_list_row_in_it() {
+    let rows: String = (0..20)
+        .map(|i| format!("<div id=r{i} class=r>row {i}</div>"))
+        .collect();
+    let html = format!(
+        "<style>body {{ margin: 0; font: 16px/20px monospace }} .r {{ height: 20px }}</style>\
+         <div style='opacity: 0.5'>{rows}</div>"
+    );
+    let mut doc = support::load(&html, support::config(400, 600, 1.0, None));
+    doc.resolve(0.0);
+    let mut cache = acrender::PaintCache::default();
+    check(&mut doc, &mut cache, "first");
+    check(&mut doc, &mut cache, "reused");
+    let row = support::by_id(&doc, "r19");
+    doc.mutate()
+        .set_style_property(row, "box-shadow", "0 60px rgb(255, 0, 0)");
+    doc.resolve(0.0);
+    let after = half_layers(&check(&mut doc, &mut cache, "shadow"));
+    assert!(
+        after[0].y1 >= 400.0 + 60.0,
+        "the block's layer {:?}",
+        after[0]
+    );
+}
+
+/// A box that clips its overflow keeps its effect layer to its own ink (border box, shadows,
+/// outline), not the ink of the content it scrolls, as Chrome's ink overflow stops at the clip
+#[test]
+fn an_opacity_layer_of_a_scroller_keeps_to_the_scroller() {
+    let list = paint(
+        "<style>body { margin: 0 }</style>\
+         <div style='opacity: 0.5; overflow: auto; height: 50px; width: 100px'>\
+         <div style='height: 1000px; box-shadow: 0 100px red'></div></div>",
+    );
+    let layer = half_layers(&list)[0];
+    assert_eq!(layer, kurbo::Rect::new(0.0, 0.0, 100.0, 50.0));
+}

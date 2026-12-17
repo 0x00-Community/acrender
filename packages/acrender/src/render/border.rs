@@ -1089,7 +1089,10 @@ impl ElementCx<'_, '_> {
     /// ❌ outset - Defines a 3D outset border. The effect depends on the border-color value
     /// ✅ none - Defines no border
     /// ✅ hidden - Defines a hidden border
-    pub(crate) fn draw_outline(&self, scene: &mut impl PaintScene) {
+    ///
+    /// acrender: `alpha` fades it: the element's opacity when it is drawn outside its opacity
+    /// layer (a backdrop filter's, which covers the border box only), else 1
+    pub(crate) fn draw_outline(&self, scene: &mut impl PaintScene, alpha: f32) {
         let g = &self.style.groups;
         // `outline-color: auto` (acss's initial value) is the text colour for an outline that is
         // not `outline-style: auto` (as Stylo's initial currentcolor)
@@ -1111,9 +1114,7 @@ impl ElementCx<'_, '_> {
             OutlineStyle::Outset => BorderStyle::Outset,
         };
 
-        // acrender: drawn after the content and outside the opacity layer (which clips to the border
-        // box), so the element's own opacity is applied to the colour here.
-        let color = color.multiply_alpha(g.opacity().0);
+        let color = color.multiply_alpha(alpha);
         // acrender: stroke the outline's centre line, honouring `outline-offset` (upstream always drew
         // it just outside the border box, so a negative offset inside a clipping ancestor vanished)
         // and drawing `dashed`/`dotted` as such (upstream: solid). Corners follow border-radius
