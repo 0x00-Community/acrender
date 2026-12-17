@@ -229,7 +229,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         };
 
         // Don't render things that are out of view
-        let overflow = *node.scrollable_overflow();
+        // acrender: by what the box and what is in it may paint (acdom `layout::ink`): text past
+        // its box, its shadows and its outline (upstream culled by the scrollable overflow, which
+        // has none of them: a box left of the viewport lost the text and shadow that reach into it)
+        let overflow = *node.ink_overflow();
         let transform = parent_style_transform
             * Affine::translate(box_position)
             * node.transform().as_deref().copied().unwrap_or_default();

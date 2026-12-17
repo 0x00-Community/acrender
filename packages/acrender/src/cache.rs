@@ -47,8 +47,8 @@ struct Dep {
     /// acrender: its overlay scrollbars are painted by its stacking context (`Node::hoisted_scrollbars`)
     hoisted_scrollbars: bool,
     viewport_scroll: Option<(f64, f64)>,
-    /// Culled: its scrollable overflow (which takes in its descendants, not visited), compared
-    /// since a descendant can move into view on its own
+    /// Culled: its ink overflow (which takes in its descendants, not visited), compared since a
+    /// descendant can move into view on its own
     overflow: Option<Rect>,
 }
 
@@ -141,9 +141,7 @@ impl Dep {
             && self.viewport_scroll == self.root.then(|| viewport_scroll_of(doc))
             && self.children.as_deref() == node.paint_children.borrow().as_deref()
             && self.hoisted.iter().copied().eq(hoisted_of(doc, node))
-            && self
-                .overflow
-                .is_none_or(|o| o == *node.scrollable_overflow())
+            && self.overflow.is_none_or(|o| o == *node.ink_overflow())
     }
 }
 

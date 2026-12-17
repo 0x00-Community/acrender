@@ -768,7 +768,7 @@ impl ElementCx<'_, '_> {
 
     /// acrender: whether the layer `node`, placed with `transform` (its parent's, before its own
     /// location), lies entirely outside `visible` (screen space); a fragment being recorded notes
-    /// it as culled with its scrollable overflow, as `render_element` notes a culled element
+    /// it as culled with its ink overflow, as `render_element` notes a culled element
     fn layer_culled(&self, node: &Node, transform: Affine, visible: Rect) -> bool {
         // acrender: a positioned inline span has no box to cull by (it draws in its root's lines)
         if node.is_layered_inline() {
@@ -782,7 +782,7 @@ impl ElementCx<'_, '_> {
             layout.size.width as f64 * scale,
             layout.size.height as f64 * scale,
         );
-        let overflow = *node.scrollable_overflow();
+        let overflow = *node.ink_overflow();
         let local = transform
             * Affine::translate(
                 Vec2::new(layout.location.x as f64, layout.location.y as f64) * scale,
