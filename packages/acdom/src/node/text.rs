@@ -75,6 +75,10 @@ pub(crate) struct LinePiece {
     pub bottom: f32,
     /// The first and the last line they are on
     pub lines: (usize, usize),
+    /// The positioned span the element is in and how far it is moved, once inline layout has
+    /// worked those out for these lines (in a `RunMode::PerformLayout` run; see
+    /// [`TextLayout::placement`])
+    pub placed: Option<(Option<NodeId>, taffy::Point<f32>)>,
 }
 
 impl LinePiece {
@@ -115,6 +119,7 @@ impl LinePiece {
                 top,
                 bottom,
                 lines: (index, index),
+                placed: None,
             }),
         }
     }
@@ -141,6 +146,22 @@ impl TextLayout {
     /// [`span_layers`](Self::span_layers)); `None` when it paints with the lines
     pub fn layer_of(&self, id: NodeId) -> Option<NodeId> {
         self.span_layers.of.get(&id).copied()
+    }
+
+    /// acrender: the positioned span the element of `piece`, in the lines of the root `root_id`
+    /// (this box), is in and how far it is moved ([`layer_of`](Self::layer_of) and
+    /// [`shift_of`](Self::shift_of)): as placed, or looked up for a piece not placed. The root's own
+    /// text is in no span and is not moved, as the spans' walk starts below it
+    pub(crate) fn placement(
+        &self,
+        root_id: NodeId,
+        piece: &LinePiece,
+    ) -> (Option<NodeId>, taffy::Point<f32>) {
+        match (piece.placed, piece.node == root_id) {
+            (Some(placed), _) => placed,
+            (None, true) => (None, taffy::Point::ZERO),
+            (None, false) => (self.layer_of(piece.node), self.shift_of(piece.node)),
+        }
     }
 
     pub fn content_widths(&mut self) -> ContentWidths {

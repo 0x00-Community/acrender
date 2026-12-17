@@ -658,6 +658,7 @@ impl LayoutPassState<'_> {
 /// known; empty when it has no positioned spans
 #[allow(clippy::type_complexity)]
 pub(crate) fn span_layer_bounds(
+    root_id: NodeId,
     text: &crate::node::TextLayout,
 ) -> (
     HashMap<NodeId, taffy::Rect<f32>>,
@@ -670,14 +671,13 @@ pub(crate) fn span_layer_bounds(
     }
     let scale = text.layout.scale();
     for piece in &text.pieces {
-        let Some(layer) = text.layer_of(piece.node) else {
+        let (Some(layer), shift) = text.placement(root_id, piece) else {
             continue;
         };
         lines
             .entry(layer)
             .and_modify(|(_, last)| *last = piece.lines.1)
             .or_insert(piece.lines);
-        let shift = text.shift_of(piece.node);
         // (each bound moves monotonically with the piece's, so the bounds of the pieces' rects
         // are those of the items' rects)
         let rect = taffy::Rect {

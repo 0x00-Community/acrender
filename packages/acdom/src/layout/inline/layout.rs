@@ -776,7 +776,6 @@ impl LayoutPassState<'_> {
                 crate::node::LinePiece::add(&mut pieces, (index, &line), &item);
             }
         }
-        inline_layout.pieces = pieces;
 
         // acrender: the offsets of the relatively positioned spans, which move what is in them, and
         // the positioned spans, which paint as layers
@@ -791,7 +790,15 @@ impl LayoutPassState<'_> {
             let mut ink = std::mem::take(&mut inline_layout.span_layers.ink);
             ink.clear();
             inline_layout.span_layers = crate::node::SpanLayers { ink, ..layers };
-            let (bounds, lines) = super::boxes::span_layer_bounds(&inline_layout);
+            // (each piece's element's, looked up once: the bounds of the layers and the ink take
+            // them from the piece)
+            for piece in &mut pieces {
+                piece.placed = Some(inline_layout.placement(node_id, piece));
+            }
+        }
+        inline_layout.pieces = pieces;
+        if inputs.run_mode == RunMode::PerformLayout {
+            let (bounds, lines) = super::boxes::span_layer_bounds(node_id, &inline_layout);
             inline_layout.span_layers.bounds = bounds;
             inline_layout.span_layers.lines = lines;
         }

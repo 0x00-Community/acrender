@@ -203,10 +203,6 @@ pub(crate) fn text_ink(
     let mut boxes: HashMap<NodeId, Outsets> = HashMap::new();
     let basis = basis as f64;
     let scale = text.layout.scale() as f64;
-    let (shifted, layered) = (
-        !text.span_shifts.is_empty(),
-        !text.span_layers.spans.is_empty(),
-    );
     let mut outlines = false;
     // the ink of the layer the last pieces are in, put in `layers` when a piece is in another
     let mut open: Option<(NodeId, Rect)> = None;
@@ -226,11 +222,7 @@ pub(crate) fn text_ink(
         if piece.run {
             reach = reach.max(text_outsets(style));
         }
-        let layer = layered.then(|| text.layer_of(piece.node)).flatten();
-        let shift = match shifted {
-            true => text.shift_of(piece.node),
-            false => taffy::Point::ZERO,
-        };
+        let (layer, shift) = text.placement(root_id, piece);
         let piece = Rect::new(
             piece.x0 as f64 / scale + shift.x as f64,
             piece.top as f64 / scale + shift.y as f64,
