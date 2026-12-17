@@ -437,15 +437,18 @@ impl ElementCx<'_, '_> {
                 + item_layout.border.left);
 
             // Align the marker with the baseline of the first line of text in the list item
-            let y_offset = if let Some((text_layout, first_text_line)) = &self
+            let marker_baseline = layout.lines().next().unwrap().metrics().baseline;
+            let y_offset = if let Some((_, baseline)) = self.element.unplaced_marker_line {
+                // acrender: with no line box in the item, on the baseline of the line of its own
+                // that acdom gave it at the top of the content box (see acdom `layout::list`)
+                baseline - marker_baseline / layout.scale()
+            } else if let Some((text_layout, first_text_line)) = &self
                 .element
                 .inline_layout_data
                 .as_ref()
                 .and_then(|text_layout| Some((text_layout, text_layout.layout.lines().next()?)))
             {
-                (first_text_line.metrics().baseline
-                    - layout.lines().next().unwrap().metrics().baseline)
-                    / layout.scale()
+                (first_text_line.metrics().baseline - marker_baseline) / layout.scale()
                     + text_layout.block_offset
             } else {
                 0.0
