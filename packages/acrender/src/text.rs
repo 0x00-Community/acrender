@@ -9,7 +9,7 @@ use acdom::{BaseDocument, NodeId, node::TextBrush};
 use kurbo::{Affine, Rect, Vec2};
 use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
 use peniko::Fill;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::color::Color;
 use crate::values;
@@ -158,6 +158,10 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                 )
             })
             .collect();
+        // acrender: the elements open here, so that the walk up from each run finds whether an
+        // element is open in constant time rather than by a scan of `open` (cubic in the depth
+        // of nested spans with edges)
+        let mut open_ids: HashSet<NodeId> = open.iter().map(|f| f.node).collect();
         let mut runs_of: Vec<InlineFragment> = Vec::new();
         // where each element's piece is in `runs_of`
         let mut runs_at: HashMap<NodeId, usize> = HashMap::new();
@@ -178,11 +182,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                                 InlineFragment::new(edge.node, Some(x0), x1, opened, line_index);
                             // an edge has no height and sits on the element's baseline
                             fragment.witness(1, ibox.y as f64);
+                            open_ids.insert(edge.node);
                             open.push(fragment);
                         }
                         true => {
                             if let Some(at) = open.iter().rposition(|f| f.node == edge.node) {
                                 let mut fragment = open.remove(at);
+                                open_ids.remove(&edge.node);
                                 fragment.witness(1, ibox.y as f64);
                                 fragment.end = Some(x1);
                                 fragment.right = fragment.right.max(x0);
@@ -260,7 +266,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                             })
                         });
                         // an element with edges is open here: its edge fragment paints it
-                        if has_background && !open.iter().any(|f| f.node == id) {
+                        if has_background && !open_ids.contains(&id) {
                             path.push(id);
                         }
                         walk = node.and_then(|n| n.parent);
