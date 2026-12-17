@@ -2780,6 +2780,43 @@ mod test {
             .unwrap()
     }
 
+    /// Chrome 159 (`elementFromPoint`, headless, scale 1) hits the text of a long word past its
+    /// 50px box, 200px in: in a block, in a relatively positioned block, in a block wider than the
+    /// positioned block it is in, and in a 20px block in an absolutely positioned one. acdom
+    /// passed by the box (its overflow had its children's boxes but not its lines) and hit the
+    /// 20px row block around it in all four
+    #[test]
+    fn text_past_its_box_is_hit() {
+        let word = "x".repeat(35);
+        let doc = laid_out(&format!(
+            "<style>body {{ margin: 0; font: 16px/20px monospace }} .r {{ height: 20px }}</style>\
+             <div class=r><div id=plain style='width: 50px'>{word}</div></div>\
+             <div class=r><div id=relative style='position: relative; width: 50px'>{word}</div></div>\
+             <div class=r><div style='position: relative; width: 30px'>\
+               <div id=nested style='width: 50px'>{word}</div></div></div>\
+             <div class=r><div style='position: absolute; width: 30px; height: 20px'>\
+               <div id=abs style='width: 20px'>{word}</div></div></div>"
+        ));
+        let names = ["plain", "relative", "nested", "abs"];
+        let hits: Vec<_> = (0..names.len())
+            .map(|i| {
+                let hit = doc.hit(200.0, 10.0 + 20.0 * i as f32)?;
+                let node = &doc.nodes[hit.node_id];
+                let element = match node.is_text_node() {
+                    true => &doc.nodes[node.parent?],
+                    false => node,
+                };
+                let name = match element.attr(markup5ever::local_name!("id")) {
+                    Some(id) => id.to_owned(),
+                    None => element.element_data()?.name.local.to_string(),
+                };
+                Some((name, hit.is_text))
+            })
+            .collect();
+        let chrome: Vec<_> = names.map(|name| Some((name.to_owned(), true))).into();
+        assert_eq!(hits, chrome);
+    }
+
     #[test]
     fn a_sibling_above_a_scrolled_container_is_still_hit() {
         let mut doc = laid_out(

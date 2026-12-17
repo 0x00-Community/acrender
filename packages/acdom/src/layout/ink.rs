@@ -138,6 +138,9 @@ pub fn draws_outline(style: &ComputedStyle) -> bool {
 pub(crate) struct TextInk {
     /// All of it
     pub lines: Option<Rect>,
+    /// What the lines take, which a box's scrollable overflow holds: each run's advance across and
+    /// its line box down, and each edge of an inline element likewise (moved as their spans are)
+    pub extent: Option<Rect>,
     /// What each positioned span draws in its layer
     pub layers: HashMap<NodeId, Rect>,
     /// Whether an inline element in the lines draws an outline
@@ -189,6 +192,7 @@ pub(crate) fn text_ink(
 ) -> TextInk {
     use parley::PositionedLayoutItem;
     let mut all: Option<Rect> = None;
+    let mut extent: Option<Rect> = None;
     let mut layers: HashMap<NodeId, Rect> = HashMap::new();
     // the reach of the boxes each inline element is in, itself included, up to the root
     let mut boxes: HashMap<NodeId, Outsets> = HashMap::new();
@@ -243,15 +247,14 @@ pub(crate) fn text_ink(
                 true => text.shift_of(id),
                 false => taffy::Point::ZERO,
             };
-            let rect = reach.grow(
-                Rect::new(
-                    x0 / scale + shift.x as f64,
-                    top + shift.y as f64,
-                    x1 / scale + shift.x as f64,
-                    bottom + shift.y as f64,
-                ),
-                1.0,
+            let piece = Rect::new(
+                x0 / scale + shift.x as f64,
+                top + shift.y as f64,
+                x1 / scale + shift.x as f64,
+                bottom + shift.y as f64,
             );
+            extent = Some(extent.map_or(piece, |e| e.union(piece)));
+            let rect = reach.grow(piece, 1.0);
             all = Some(all.map_or(rect, |a| a.union(rect)));
             open = match (open, layer) {
                 (Some((at, ink)), Some(layer)) if at == layer => Some((at, ink.union(rect))),
@@ -280,6 +283,7 @@ pub(crate) fn text_ink(
     }
     TextInk {
         lines: all,
+        extent,
         layers,
         outlines,
     }

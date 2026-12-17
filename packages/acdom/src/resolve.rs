@@ -261,7 +261,12 @@ impl BaseDocument {
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
         let h = self.nodes[node_id].final_layout().size.height as f64 * scale;
         let mut overflow = Rect::new(0.0, 0.0, w, h);
-        let mut ink = self.own_ink(node_id, overflow, scale);
+        let (mut ink, lines) = self.own_ink(node_id, overflow, scale);
+        // acrender: the text of an inline root past its box (a long word) is in its overflow, as
+        // its children's boxes are: hit testing looks for it there
+        if let Some(lines) = lines {
+            overflow = overflow.union(lines);
+        }
 
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
 
@@ -335,8 +340,9 @@ impl BaseDocument {
     /// acrender: the ink of what the box `node_id` paints itself (see `layout::ink`): its border
     /// box `border_box` (device px, `scale` of a CSS px) grown by its shadows and outline, and its
     /// lines' ink when it is an inline root; it works out the ink of its positioned spans' layers
-    /// too (`SpanLayers::ink`), as a shadow or outline changes them without a layout
-    fn own_ink(&mut self, node_id: NodeId, border_box: Rect, scale: f64) -> Rect {
+    /// too (`SpanLayers::ink`), as a shadow or outline changes them without a layout. With it, what
+    /// its lines take (`TextInk::extent`), in the same space
+    fn own_ink(&mut self, node_id: NodeId, border_box: Rect, scale: f64) -> (Rect, Option<Rect>) {
         let node = &self.nodes[node_id];
         let mut ink = node.style().map_or(border_box, |style| {
             crate::layout::ink::box_outsets(style).grow(border_box, scale)
@@ -345,20 +351,22 @@ impl BaseDocument {
             .element_data()
             .and_then(|e| e.inline_layout_data.as_deref())
         else {
-            return ink;
+            return (ink, None);
         };
         let l = node.final_layout();
         let basis =
             l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right;
         let ink_of_lines = crate::layout::ink::text_ink(&self.nodes, node_id, text, basis);
+        // (from the content box, with the lines' offset in it)
+        let content = kurbo::Vec2::new(
+            text.padding_border.left as f64,
+            (text.padding_border.top + text.block_offset) as f64,
+        );
+        let placed = |lines: Rect| (lines + content).scale_from_origin(scale);
         if let Some(lines) = ink_of_lines.lines {
-            let (x, y) = (
-                text.padding_border.left as f64,
-                (text.padding_border.top + text.block_offset) as f64,
-            );
-            let lines = lines + kurbo::Vec2::new(x, y);
-            ink = ink.union(lines.scale_from_origin(scale));
+            ink = ink.union(placed(lines));
         }
+        let extent = ink_of_lines.extent.map(placed);
         if let Some(text) = self.nodes[node_id]
             .element_data_mut()
             .and_then(|e| e.inline_layout_data.as_deref_mut())
@@ -366,7 +374,7 @@ impl BaseDocument {
             text.span_layers.ink = ink_of_lines.layers;
             text.outlines = ink_of_lines.outlines;
         }
-        ink
+        (ink, extent)
     }
 
     /// Ensure that the layout_children field is populated for all nodes

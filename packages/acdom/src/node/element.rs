@@ -130,6 +130,9 @@ pub struct LayoutData {
     pub unrounded_layout: Layout,
     pub final_layout: Layout,
     pub scroll_offset: crate::Point<f64>,
+    /// acrender: the area the box and what it holds take: its border box, its lines (an inline
+    /// root's text past its box included) and its children's, in its own space and device pixels
+    /// (worked out in `resolve_transforms`)
     pub scrollable_overflow: KurboRect,
     /// acrender: the area the box and what it holds may paint (see `layout::ink`), in the same
     /// space and device pixels as `scrollable_overflow`, which it contains
