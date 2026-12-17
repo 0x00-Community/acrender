@@ -40,6 +40,8 @@ impl BaseDocument {
             self.acss.relayout.counts.incomplete += 1;
         }
         self.acss_store_styles(&changes, complete);
+        // acrender: the viewport may take its overflow from another element after this restyle
+        self.update_viewport_overflow_element();
     }
 
     /// acrender: after a layout pass, let acss see the container sizes it produced; with the switch,

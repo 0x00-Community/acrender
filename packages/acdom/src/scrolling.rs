@@ -451,6 +451,13 @@ impl BaseDocument {
         target: ScrollTarget,
         include_hidden: bool,
     ) -> (Point<f64>, Point<f64>) {
+        // An axis with a non-scrolling overflow value has no scrollable range, even when its
+        // content overflows.
+        let scrollable = |overflow| match overflow {
+            Overflow::Scroll | Overflow::Auto => true,
+            Overflow::Hidden => include_hidden,
+            _ => false,
+        };
         match self.canonical_scroll_target(target) {
             ScrollTarget::Viewport => {
                 // The viewport scrolls the root element's scrollable overflow, which includes
@@ -478,9 +485,18 @@ impl BaseDocument {
                 let scale = self.viewport.scale() as f64;
                 let window_width = self.viewport.window_size.0 as f64 / scale;
                 let window_height = self.viewport.window_size.1 as f64 / scale;
+                // acrender: in an axis whose overflow (the one it takes from the root or the body)
+                // lets it scroll
+                let overflow = self.viewport_overflow();
                 let max = Point {
-                    x: (content_width - window_width).max(0.0),
-                    y: (content_height - window_height).max(0.0),
+                    x: match scrollable(overflow.x) {
+                        true => (content_width - window_width).max(0.0),
+                        false => 0.0,
+                    },
+                    y: match scrollable(overflow.y) {
+                        true => (content_height - window_height).max(0.0),
+                        false => 0.0,
+                    },
                 };
                 (self.viewport_scroll(), max)
             }
@@ -489,22 +505,10 @@ impl BaseDocument {
                     return (Point::ZERO, Point::ZERO);
                 };
 
-                // An axis with a non-scrolling overflow value has no scrollable range, even
-                // when its content overflows.
-                let scrollable = |overflow| match overflow {
-                    Overflow::Scroll | Overflow::Auto => true,
-                    Overflow::Hidden => include_hidden,
-                    _ => false,
-                };
-                let (can_x_scroll, can_y_scroll) = node
-                    .style()
-                    .map(|styles| {
-                        (
-                            scrollable(*styles.groups.overflow_x()),
-                            scrollable(*styles.groups.overflow_y()),
-                        )
-                    })
-                    .unwrap_or((false, false));
+                // acrender: by its used overflow: the element whose overflow the viewport takes
+                // has no scrolling box of its own
+                let overflow = node.used_overflow();
+                let (can_x_scroll, can_y_scroll) = (scrollable(overflow.x), scrollable(overflow.y));
                 let max = Point {
                     x: match can_x_scroll {
                         true => node.final_layout().scroll_width() as f64,

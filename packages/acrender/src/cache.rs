@@ -16,7 +16,6 @@ use std::collections::HashMap;
 
 use acde_scene::RenderCommand;
 use acde_scene::Scene;
-use acdom::acss::properties::keywords::Overflow;
 use acdom::acss::values::display::{Display, Internal, Outside};
 use acdom::node::{NodeData, SpecialElementData};
 use acdom::{BaseDocument, Node, NodeId};
@@ -646,12 +645,8 @@ impl PaintCache {
         let Some(element) = node.element_data() else {
             return false;
         };
-        let clips = node.style().is_some_and(|s| {
-            !matches!(s.groups.overflow_x(), Overflow::Visible)
-                || !matches!(s.groups.overflow_y(), Overflow::Visible)
-        });
         node.stacking_context.is_some()
-            || clips
+            || node.clips_overflow()
             || !matches!(element.special_data, SpecialElementData::None | SpecialElementData::Stylesheet)
             || node.parent.is_some_and(|p| matches!(node.with(p).data, NodeData::Document(_)))
             || Self::list_item(node)

@@ -148,7 +148,9 @@ impl ElementCx<'_, '_> {
         use acdom::acss::values::text::OverflowSide;
         let marker = text_layout.ellipsis.as_ref()?;
         let groups = &self.style.groups;
-        let clips = *groups.overflow_x() != Overflow::Visible;
+        // acrender: by its used overflow (the body whose overflow the viewport takes has no ellipsis
+        // in Chrome 159)
+        let clips = self.node.used_overflow().x != Overflow::Visible;
         // the box's content width before layout was rounded to device pixels: a box sized to its text can come out
         // a fraction of a pixel narrower than the text once rounded, which is no overflow (Chrome keeps layout in
         // fractional units and snaps only when painting)

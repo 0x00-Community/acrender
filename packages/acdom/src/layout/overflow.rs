@@ -1,0 +1,467 @@
+//! acrender: overflow propagation to the viewport (CSS Overflow 3 §3.3). The viewport takes the
+//! `overflow` of the root element, or of the HTML body element when the root is an `html` element
+//! whose overflow is `visible` in both axes; the element whose values it takes then has `visible`
+//! overflow itself. The computed values stay as they are (`getComputedStyle` still answers
+//! `hidden`): what changes is the overflow every reader of a box uses, [`Node::used_overflow`].
+//!
+//! The element is found as Chrome finds it (`Document::ViewportDefiningElement`): no element when
+//! the root has no box; the body only when it is the first `body` or `frameset` child of an HTML
+//! `html` root, has a box, and neither it nor the root applies any containment (Chrome 159:
+//! `contain: paint`, `contain: style` or `container-type: inline-size` on the body, and
+//! `contain: style` on the root, keep a `body { overflow-x: hidden }` its own scroll container).
+
+use acss::properties::keywords::Overflow;
+use markup5ever::{local_name, ns};
+
+use crate::BaseDocument;
+use crate::layout::damage::ALL_DAMAGE;
+use crate::node::Node;
+use crate::traits::node_id::NodeId;
+
+const VISIBLE: taffy::Point<Overflow> = taffy::Point {
+    x: Overflow::Visible,
+    y: Overflow::Visible,
+};
+
+impl BaseDocument {
+    /// acrender: find the element whose `overflow` the viewport takes after a restyle, and damage
+    /// the element that gave it up and the one that takes it on: their boxes lay out with
+    /// different overflow although their own styles may be unchanged (the root's `overflow`
+    /// changed, or a body was inserted or removed).
+    pub(crate) fn update_viewport_overflow_element(&mut self) {
+        let element = self.find_viewport_overflow_element();
+        let previous = self.nodes.viewport_overflow_element();
+        if element == previous {
+            return;
+        }
+        self.nodes.set_viewport_overflow_element(element);
+        for id in [previous, element].into_iter().flatten() {
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.insert_damage(ALL_DAMAGE);
+            }
+        }
+    }
+
+    /// The element whose `overflow` applies to the viewport (see the module documentation)
+    fn find_viewport_overflow_element(&self) -> Option<NodeId> {
+        let root = self.try_root_element()?;
+        let root_style = root.style()?;
+        if root_style.is_display_none() {
+            return None;
+        }
+        let root_is_html = root
+            .element_data()
+            .is_some_and(|el| el.name.ns == ns!(html) && el.name.local == local_name!("html"));
+        let root_is_visible = *root_style.groups.overflow_x() == Overflow::Visible
+            && *root_style.groups.overflow_y() == Overflow::Visible;
+        if root_is_html && root_is_visible && !root.applies_any_containment() {
+            // HTML's "the body element": the first child of the html element that is a body or a
+            // frameset
+            let body = root
+                .children
+                .iter()
+                .map(|&id| &self.nodes[id])
+                .find(|child| {
+                    child.element_data().is_some_and(|el| {
+                        el.name.ns == ns!(html)
+                            && matches!(
+                                el.name.local,
+                                local_name!("body") | local_name!("frameset")
+                            )
+                    })
+                });
+            if let Some(body) = body
+                && body.style().is_some_and(|style| !style.is_display_none())
+                && !body.applies_any_containment()
+            {
+                return Some(body.id);
+            }
+        }
+        Some(root.id)
+    }
+
+    /// acrender: the viewport's overflow in each axis (CSS Overflow 3 §3.3): that of the element
+    /// whose overflow it takes, with `visible` as `auto` and `clip` as `hidden`; `auto` when it
+    /// takes none. An axis that is `hidden` scrolls only programmatically.
+    pub fn viewport_overflow(&self) -> taffy::Point<Overflow> {
+        let as_viewport = |overflow: Overflow| match overflow {
+            Overflow::Visible => Overflow::Auto,
+            Overflow::Clip => Overflow::Hidden,
+            overflow => overflow,
+        };
+        self.nodes
+            .viewport_overflow_element()
+            .and_then(|id| self.nodes.get(id)?.style())
+            .map_or(
+                taffy::Point {
+                    x: Overflow::Auto,
+                    y: Overflow::Auto,
+                },
+                |style| taffy::Point {
+                    x: as_viewport(*style.groups.overflow_x()),
+                    y: as_viewport(*style.groups.overflow_y()),
+                },
+            )
+    }
+}
+
+impl Node {
+    /// acrender: whether this is the element whose `overflow` the viewport takes
+    /// ([`BaseDocument::viewport_overflow`]); its box has `visible` overflow
+    pub fn gives_overflow_to_viewport(&self) -> bool {
+        self.tree().viewport_overflow_element() == Some(self.id)
+    }
+
+    /// acrender: the overflow of this box in each physical axis, as everything that clips,
+    /// scrolls, sticks, paints, hits or lays out by it reads it: the computed `overflow-x` and
+    /// `overflow-y`, or `visible` for the element whose values the viewport takes
+    pub fn used_overflow(&self) -> taffy::Point<Overflow> {
+        if self.gives_overflow_to_viewport() {
+            return VISIBLE;
+        }
+        self.style().map_or(VISIBLE, |style| taffy::Point {
+            x: *style.groups.overflow_x(),
+            y: *style.groups.overflow_y(),
+        })
+    }
+
+    /// acrender: whether this box clips its overflow (its used `overflow` is other than `visible`
+    /// in either axis)
+    pub fn clips_overflow(&self) -> bool {
+        let overflow = self.used_overflow();
+        overflow.x != Overflow::Visible || overflow.y != Overflow::Visible
+    }
+
+    /// acrender: whether this box is a scroll container (its used `overflow` is other than
+    /// `visible` or `clip` in either axis), the box a sticky descendant sticks to
+    pub fn is_scroll_container(&self) -> bool {
+        let scrolls = |overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
+        let overflow = self.used_overflow();
+        scrolls(overflow.x) || scrolls(overflow.y)
+    }
+
+    /// acrender: whether any containment applies to this element (Chrome's
+    /// `ShouldApplyAnyContainment`), which keeps the body's overflow from the viewport: style
+    /// containment (`contain: style`, `content`, `strict`, a size `container-type`, a
+    /// `content-visibility` other than `visible`) applies to every element; layout, paint and
+    /// size containment only to a box that is not a non-atomic inline or an internal table box
+    fn applies_any_containment(&self) -> bool {
+        use acss::properties::keywords::ContentVisibility;
+        use acss::values::effects::Contain;
+        let Some(style) = self.style() else {
+            return false;
+        };
+        let g = &style.groups;
+        let (style_containment, other) = match g.contain() {
+            Contain::None => (false, false),
+            Contain::Strict | Contain::Content => (true, true),
+            Contain::Flags(flags) => (
+                flags.style,
+                flags.layout || flags.paint || flags.size || flags.inline_size,
+            ),
+        };
+        if style_containment
+            || g.container_type().size.is_some()
+            || *g.content_visibility() != ContentVisibility::Visible
+        {
+            return true;
+        }
+        other
+            && !self.is_non_atomic_inline()
+            && self.display_style().is_some_and(|display| {
+                display.outside() != crate::layout::display::DisplayOutside::InternalTable
+                    || display.inside() == crate::layout::display::DisplayInside::TableCell
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use markup5ever::{QualName, local_name, ns};
+
+    use crate::scrolling::{ScrollBehavior, ScrollTarget};
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, NodeId, test_html};
+
+    fn load(page: &str) -> BaseDocument {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(page, config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    fn body(doc: &BaseDocument) -> NodeId {
+        doc.find_body_node().unwrap().id
+    }
+
+    fn element(doc: &BaseDocument) -> Option<&'static str> {
+        let id = doc.nodes.viewport_overflow_element()?;
+        let el = doc.nodes[id].element_data()?;
+        Some(match &*el.name.local {
+            "html" => "html",
+            "body" => "body",
+            _ => "other",
+        })
+    }
+
+    #[test]
+    fn the_viewport_takes_the_body_overflow_as_chrome_finds_it() {
+        let page = |html: &str, body: &str| {
+            format!(
+                "<!doctype html><html style=\"{html}\"><head></head><body style=\"{body}\">\
+                 <div style=\"height:2000px\"></div></body></html>"
+            )
+        };
+        // Chrome 159 for the first eight: which element's overflow the page scrolls by, seen from
+        // whether a `position: sticky; top: 0` child of the body sticks to the viewport; the last
+        // two as Blink's `ViewportDefiningElement` has them (a body or a root with no box)
+        let cases = [
+            ("", "", Some("body")),
+            ("", "overflow-x:hidden", Some("body")),
+            (
+                "overflow:hidden",
+                "overflow:auto;height:300px",
+                Some("html"),
+            ),
+            ("overflow:auto", "overflow-x:hidden", Some("html")),
+            ("", "overflow-x:hidden;contain:paint", Some("html")),
+            ("", "overflow-x:hidden;contain:style", Some("html")),
+            (
+                "",
+                "overflow-x:hidden;container-type:inline-size",
+                Some("html"),
+            ),
+            ("contain:style", "overflow-x:hidden", Some("html")),
+            ("", "display:none", Some("html")),
+            ("display:none", "", None),
+        ];
+        for (html, body, expected) in cases {
+            let doc = load(&page(html, body));
+            assert_eq!(element(&doc), expected, "html {{{html}}} body {{{body}}}");
+        }
+    }
+
+    #[test]
+    fn the_element_that_gives_its_overflow_away_is_damaged_when_it_changes() {
+        let mut doc = load(
+            "<!doctype html><html><head></head><body style=\"overflow:auto;height:300px\">\
+             <div style=\"height:2000px\"></div></body></html>",
+        );
+        let body = body(&doc);
+        assert!(!doc.nodes[body].is_scroll_container());
+        let root = doc.root_element().id;
+        doc.mutate().set_attribute(
+            root,
+            QualName::new(None, ns!(), local_name!("style")),
+            "overflow:hidden",
+        );
+        doc.resolve(0.0);
+        assert_eq!(element(&doc), Some("html"));
+        assert!(doc.nodes[body].is_scroll_container());
+        // its own scroller now: 300px tall, its 2000px of content scrolled inside it
+        assert_eq!(doc.nodes[body].final_layout().size.height, 300.0);
+        assert_eq!(doc.nodes[body].scroll_height(), 2000.0);
+
+        doc.mutate()
+            .clear_attribute(root, QualName::new(None, ns!(), local_name!("style")));
+        doc.resolve(0.0);
+        assert_eq!(element(&doc), Some("body"));
+        assert!(!doc.nodes[body].is_scroll_container());
+    }
+
+    /// A page of the kind that sticks a header to the viewport: a 10px block with a 30px top
+    /// margin, a `position: sticky; top: 0` header, 2000px of content and a box placed at
+    /// (100, 450), with `css` setting the overflow of the root and the body
+    fn sticky_header_page(css: &str) -> String {
+        format!(
+            "<!doctype html><html><head><style>html,body{{margin:0}}\
+             #h{{position:sticky;top:0;height:50px}} #m{{margin-top:30px;height:10px}}\
+             #c{{height:2000px}} #far{{position:absolute;left:100px;top:450px;width:100px;height:100px}}\
+             {css}</style></head><body><div id=m></div><div id=h></div><div id=c></div>\
+             <div id=far></div></body></html>"
+        )
+    }
+
+    fn id_at(doc: &BaseDocument, x: f32, y: f32) -> String {
+        let Some(hit) = doc.element_from_point(x, y) else {
+            return String::new();
+        };
+        let el = doc.nodes[hit].element_data().unwrap();
+        match el.attr(local_name!("id")) {
+            Some(id) => id.to_owned(),
+            None => el.name.local.to_string(),
+        }
+    }
+
+    /// What Chrome reports for a page: the body's top and height (`getBoundingClientRect`) and
+    /// `scrollHeight`, how far the page scrolls by script and by the user, then, scrolled by
+    /// script to each of 0, 200 and 500, the header's top and what `elementFromPoint` finds at
+    /// (50, 20), (50, 299), (50, 400) and (150, 500), and last the body's `scrollTop` after
+    /// setting it to 100 at the top of the page
+    struct Chrome {
+        css: &'static str,
+        body: [f32; 3],
+        scroll: [f64; 2],
+        steps: [(f32, [&'static str; 4]); 3],
+        body_scroll_top: f64,
+    }
+
+    /// Chrome 159 at 800x600 (overlay scrollbars) on `sticky_header_page`
+    const CHROME: [Chrome; 8] = [
+        // the body's `overflow-x: hidden` is the viewport's: the body clips nothing, collapses its
+        // child's margin and is no scroll container, so the header sticks to the viewport
+        Chrome {
+            css: "body{overflow-x:hidden}",
+            body: [30.0, 2060.0, 2060.0],
+            scroll: [1490.0, 1490.0],
+            steps: [
+                (40.0, ["html", "c", "c", "far"]),
+                (0.0, ["h", "c", "c", "c"]),
+                (0.0, ["h", "c", "c", "c"]),
+            ],
+            body_scroll_top: 0.0,
+        },
+        // a body 300px tall: its content overflows it unclipped, into the page's scroll, and the
+        // header sticks to the viewport until the body's end pushes it off
+        Chrome {
+            css: "body{overflow:auto;height:300px}",
+            body: [30.0, 300.0, 2060.0],
+            scroll: [1490.0, 1490.0],
+            steps: [
+                (40.0, ["html", "c", "c", "far"]),
+                (0.0, ["h", "c", "c", "c"]),
+                (-220.0, ["c", "c", "c", "c"]),
+            ],
+            body_scroll_top: 0.0,
+        },
+        // `overflow: hidden` on the viewport: the page scrolls by script only
+        Chrome {
+            css: "body{overflow:hidden}",
+            body: [30.0, 2060.0, 2060.0],
+            scroll: [1490.0, 0.0],
+            steps: [
+                (40.0, ["html", "c", "c", "far"]),
+                (0.0, ["h", "c", "c", "c"]),
+                (0.0, ["h", "c", "c", "c"]),
+            ],
+            body_scroll_top: 0.0,
+        },
+        // `clip` is `hidden` on the viewport
+        Chrome {
+            css: "body{overflow:clip;height:300px}",
+            body: [30.0, 300.0, 2060.0],
+            scroll: [1490.0, 0.0],
+            steps: [
+                (40.0, ["html", "c", "c", "far"]),
+                (0.0, ["h", "c", "c", "c"]),
+                (-220.0, ["c", "c", "c", "c"]),
+            ],
+            body_scroll_top: 0.0,
+        },
+        // the root's overflow is the viewport's, so the body's is its own: a 300px scroller,
+        // which the header sticks to
+        Chrome {
+            css: "html{overflow:hidden} body{overflow:auto;height:300px}",
+            body: [0.0, 300.0, 2090.0],
+            scroll: [0.0, 0.0],
+            steps: [
+                (40.0, ["body", "c", "html", "far"]),
+                (40.0, ["body", "c", "html", "far"]),
+                (40.0, ["body", "c", "html", "far"]),
+            ],
+            body_scroll_top: 100.0,
+        },
+        // likewise a body that scrolls in neither direction: the header sticks to it, and goes
+        Chrome {
+            css: "html{overflow:auto} body{overflow-x:hidden}",
+            body: [0.0, 2090.0, 2090.0],
+            scroll: [1490.0, 1490.0],
+            steps: [
+                (40.0, ["body", "c", "c", "far"]),
+                (-160.0, ["c", "c", "c", "c"]),
+                (-460.0, ["c", "c", "c", "c"]),
+            ],
+            body_scroll_top: 0.0,
+        },
+        // paint containment keeps the body's overflow its own: it clips its content and the
+        // box placed in it
+        Chrome {
+            css: "body{overflow:hidden;height:300px;contain:paint}",
+            body: [0.0, 300.0, 2090.0],
+            scroll: [0.0, 0.0],
+            steps: [
+                (40.0, ["body", "c", "html", "html"]),
+                (40.0, ["body", "c", "html", "html"]),
+                (40.0, ["body", "c", "html", "html"]),
+            ],
+            body_scroll_top: 100.0,
+        },
+        // a flex item whose overflow the viewport takes keeps the automatic minimum size of a
+        // scroll container, as Chrome's flex layout reads its computed overflow: the body fills
+        // the 600px viewport and its content overflows it into the page's scroll
+        Chrome {
+            css: "html{display:flex;flex-direction:column;width:800px;height:100%} \
+                  body{flex:1 1 0;overflow-x:hidden}",
+            body: [0.0, 600.0, 2090.0],
+            scroll: [1490.0, 1490.0],
+            steps: [
+                (40.0, ["body", "c", "c", "far"]),
+                (0.0, ["h", "c", "c", "c"]),
+                (0.0, ["h", "c", "c", "c"]),
+            ],
+            body_scroll_top: 0.0,
+        },
+    ];
+
+    #[test]
+    fn the_viewport_scrolls_sticks_and_clips_by_the_overflow_it_takes_as_in_chrome() {
+        const POINTS: [(f32, f32); 4] =
+            [(50.0, 20.0), (50.0, 299.0), (50.0, 400.0), (150.0, 500.0)];
+        for case in &CHROME {
+            let css = case.css;
+            let mut doc = load(&sticky_header_page(css));
+            let body = body(&doc);
+            let root = doc.root_element().id;
+            let rect = doc.get_client_bounding_rect(body).unwrap();
+            let actual = [
+                rect.y as f32,
+                rect.height as f32,
+                doc.nodes[body].scroll_height(),
+            ];
+            assert_eq!(
+                actual, case.body,
+                "{css}: the body's top, height and scrollHeight"
+            );
+            let scroll = [
+                doc.scroll_state(ScrollTarget::Viewport, true).1.y,
+                doc.scroll_state(ScrollTarget::Viewport, false).1.y,
+            ];
+            assert_eq!(
+                scroll, case.scroll,
+                "{css}: how far the page scrolls by script and by the user"
+            );
+            for ((top, hits), sy) in case.steps.iter().zip([0.0, 200.0, 500.0]) {
+                doc.scroll_to(root, 0.0, sy, ScrollBehavior::Instant);
+                doc.resolve(0.0);
+                let h = doc.get_element_by_id("h").unwrap();
+                let y = doc.get_client_bounding_rect(h).unwrap().y as f32;
+                assert_eq!(y, *top, "{css}: the header's top at page scroll {sy}");
+                let found: Vec<String> = POINTS.iter().map(|(x, y)| id_at(&doc, *x, *y)).collect();
+                assert_eq!(
+                    found, hits,
+                    "{css}: elementFromPoint at {POINTS:?}, page scroll {sy}"
+                );
+            }
+            doc.scroll_to(root, 0.0, 0.0, ScrollBehavior::Instant);
+            doc.scroll_to(body, 0.0, 100.0, ScrollBehavior::Instant);
+            assert_eq!(
+                doc.nodes[body].scroll_offset().y,
+                case.body_scroll_top,
+                "{css}: the body's scrollTop after setting it to 100"
+            );
+        }
+    }
+}

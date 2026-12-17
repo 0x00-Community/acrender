@@ -79,21 +79,14 @@ impl Node {
     /// `scrollbar-width: none`.
     pub fn wants_scrollbar(&self, axis: AbsoluteAxis) -> bool {
         use acss::properties::keywords::Overflow;
-        let Some(style) = self.style() else {
-            return false;
-        };
-        if self.scrollbar_width() == ScrollbarWidth::None {
+        if self.style().is_none() || self.scrollbar_width() == ScrollbarWidth::None {
             return false;
         }
+        // acrender: by its used overflow (the element whose overflow the viewport takes has none)
+        let overflow = self.used_overflow();
         let (overflow, scroll_extent) = match axis {
-            AbsoluteAxis::Horizontal => (
-                *style.groups.overflow_x(),
-                self.final_layout().scroll_width() as f64,
-            ),
-            AbsoluteAxis::Vertical => (
-                *style.groups.overflow_y(),
-                self.final_layout().scroll_height() as f64,
-            ),
+            AbsoluteAxis::Horizontal => (overflow.x, self.final_layout().scroll_width() as f64),
+            AbsoluteAxis::Vertical => (overflow.y, self.final_layout().scroll_height() as f64),
         };
         match overflow {
             Overflow::Scroll => true,

@@ -92,11 +92,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 .is_none_or(|children| children.is_empty())
             && (phase == Phase::Float
                 || !has_inline_outlines(node)
-                    && node.style().is_none_or(|style| {
-                        *style.groups.outline_style() == OutlineStyle::None
-                            && *style.groups.overflow_x() == Overflow::Visible
-                            && *style.groups.overflow_y() == Overflow::Visible
-                    }))
+                    && !node.clips_overflow()
+                    && node
+                        .style()
+                        .is_none_or(|style| *style.groups.outline_style() == OutlineStyle::None))
         {
             return;
         }
@@ -150,9 +149,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         }
         let has_opacity = opacity < 1.0;
 
-        // TODO: account for overflow_x vs overflow_y
-        let overflow_x = *style.groups.overflow_x();
-        let overflow_y = *style.groups.overflow_y();
         // `contain: paint` (and stronger values like `strict`/`content`) clips the element's
         // contents to its padding box. Paint containment does not apply to non-atomic inlines
         // or internal table boxes other than table-cell.
@@ -191,16 +187,11 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             .element_data()
             .and_then(|el| el.text_input_data())
             .is_some();
-        // The root element's overflow is propagated to the viewport (which is clipped by the
-        // window/surface bounds), so the root element must not clip its own overflow.
-        let is_root_element = self.root_element_id == Some(node_id);
-        let should_clip = !is_root_element
-            && (is_image
-                || is_sub_doc
-                || is_text_input
-                || contain_paint
-                || !matches!(overflow_x, Overflow::Visible)
-                || !matches!(overflow_y, Overflow::Visible));
+        // acrender: by its used overflow: the element whose overflow the viewport takes (the
+        // root element, or the body) clips nothing itself, the window clips the viewport
+        // TODO: account for overflow_x vs overflow_y
+        let should_clip =
+            is_image || is_sub_doc || is_text_input || contain_paint || node.clips_overflow();
 
         // Apply padding/border offset to inline root
         let taffy::Layout {

@@ -554,13 +554,15 @@ fn table_wm(doc: &BaseDocument, table_root_node_id: NodeId) -> WritingMode {
     }
 }
 
-/// Convert a table part's style into the table's writing mode
+/// Convert a table part's style into the table's writing mode (`flags`: the part's
+/// [`Node::layout_flags`](crate::Node::layout_flags))
 fn table_taffy_style(
     style: &ComputedStyle,
+    flags: acss_taffy::StyleFlags,
     calcs: &acss_taffy::CalcHandles,
     table_wm: WritingMode,
 ) -> taffy::Style<String> {
-    acss_taffy::to_taffy_style_in(style, acss_taffy::Used::new(style, calcs), table_wm)
+    acss_taffy::to_taffy_style_in(style, acss_taffy::Used::new(style, calcs), flags, table_wm)
 }
 
 /// Build a `calc(<percent> + <length>)` track sizing function (`percent` as Taffy's fraction).
@@ -602,7 +604,8 @@ pub(crate) fn build_table_context(
     let children = fixed_up_children(doc, table_root_node_id, Tabular::Table, anonymous);
     let calcs = acss_taffy::CalcHandles::new();
 
-    let mut style = table_taffy_style(&table_style, &calcs, wm);
+    let flags = doc.nodes[table_root_node_id].layout_flags();
+    let mut style = table_taffy_style(&table_style, flags, &calcs, wm);
     style.item_is_table = true;
     // Use `dense` row-flow so that each cell scans the row from its
     // leftmost column for the first free track. Without `dense`,
@@ -1331,7 +1334,7 @@ fn collect_columns(
             let Some(col_style) = node.style() else {
                 return;
             };
-            let style = table_taffy_style(col_style, calcs, wm);
+            let style = table_taffy_style(col_style, node.layout_flags(), calcs, wm);
             let span: u16 = node
                 .attr(local_name!("span"))
                 .and_then(|val| val.parse::<u16>().ok())
@@ -1506,7 +1509,7 @@ fn collect_table_cells(
             };
             let colspan = span(local_name!("colspan"), 1000);
             let rowspan = span(local_name!("rowspan"), 65534);
-            let mut style = table_taffy_style(&node_style, calcs, wm);
+            let mut style = table_taffy_style(&node_style, node.layout_flags(), calcs, wm);
             let col = cursor.next_free();
 
             // acrender: in the collapsed borders model a cell's border is half of the borders

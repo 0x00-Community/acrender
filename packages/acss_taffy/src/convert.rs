@@ -18,6 +18,8 @@ use acss::values::flex::{FlexBasisOf, FlexWrap, GapOf};
 use acss::values::length::{ComputedMargin, Range, SizeOf};
 use acss::values::svg::BaselineShiftOf;
 use acss::values::ui::WillChange;
+
+use crate::StyleFlags;
 use taffy::style_helpers::*;
 
 #[cfg(feature = "grid")]
@@ -258,6 +260,51 @@ pub fn min_size(val: &Size, used: Used<'_>) -> taffy::LengthPercentageAuto {
             None => taffy::LengthPercentageAuto::AUTO,
         },
         _ => taffy::LengthPercentageAuto::AUTO,
+    }
+}
+
+/// acrender: the overflow a box lays out with (physical): its computed `overflow-x` and
+/// `overflow-y`, or `visible` in both axes for the element whose values the viewport takes instead
+/// (CSS Overflow 3 §3.3, [`StyleFlags::VIEWPORT_OVERFLOW`]): that element is no scroll container,
+/// establishes no formatting context for it and passes its content's overflow on
+#[inline]
+pub fn used_overflow(style: &ComputedStyle, flags: StyleFlags) -> taffy::Point<taffy::Overflow> {
+    if flags.contains(StyleFlags::VIEWPORT_OVERFLOW) {
+        return taffy::Point {
+            x: taffy::Overflow::Visible,
+            y: taffy::Overflow::Visible,
+        };
+    }
+    let g = &style.groups;
+    taffy::Point {
+        x: self::overflow(*g.overflow_x()),
+        y: self::overflow(*g.overflow_y()),
+    }
+}
+
+/// acrender: `min-width` and `min-height` (physical) as a box lays out with them. The element whose
+/// overflow the viewport takes ([`StyleFlags::VIEWPORT_OVERFLOW`]) lays out as `overflow: visible`,
+/// but its `auto` minimum in an axis whose computed overflow scrolls stays a scroll container's
+/// automatic minimum size, zero: Chrome's flex and grid layout read an item's computed overflow
+/// for it (Chrome 159: `html { display: flex; flex-direction: column; height: 100% }
+/// body { flex: 1 1 0; overflow-x: hidden }` keeps the body 600px tall in a 600px viewport, with
+/// 2090px of content, which the viewport scrolls).
+pub fn used_min_size(
+    style: &ComputedStyle,
+    used: Used<'_>,
+    flags: StyleFlags,
+) -> taffy::Size<taffy::LengthPercentageAuto> {
+    let g = &style.groups;
+    let viewport = flags.contains(StyleFlags::VIEWPORT_OVERFLOW);
+    let min = |value: &Size, overflow: keywords::Overflow| match value {
+        SizeOf::Auto if viewport && self::overflow(overflow).is_scroll_container() => {
+            taffy::LengthPercentageAuto::length(0.0)
+        }
+        _ => self::min_size(value, used),
+    };
+    taffy::Size {
+        width: min(g.min_width(), *g.overflow_x()),
+        height: min(g.min_height(), *g.overflow_y()),
     }
 }
 
@@ -1003,14 +1050,22 @@ pub fn grid_template_area_counts(input: &GridTemplateAreas) -> (u16, u16) {
 pub fn to_taffy_style_in(
     style: &ComputedStyle,
     used: Used<'_>,
+    flags: StyleFlags,
     frame: crate::Frame,
 ) -> taffy::Style<Ident> {
-    let mut taffy_style = to_taffy_style(style, used);
+    let mut taffy_style = to_taffy_style(style, used, flags);
     frame.transpose_style(&mut taffy_style);
     taffy_style
 }
 
-pub fn to_taffy_style(style: &ComputedStyle, used: Used<'_>) -> taffy::Style<Ident> {
+/// Eagerly convert an entire acss style into a [`taffy::Style`] in physical axes. Of the node's
+/// `flags` only [`StyleFlags::VIEWPORT_OVERFLOW`] changes the result (its overflow and minimum
+/// size, as [`used_overflow`] and [`used_min_size`] give them).
+pub fn to_taffy_style(
+    style: &ComputedStyle,
+    used: Used<'_>,
+    flags: StyleFlags,
+) -> taffy::Style<Ident> {
     let g = &style.groups;
     let display = *g.display();
     #[cfg(feature = "grid")]
@@ -1024,10 +1079,7 @@ pub fn to_taffy_style(style: &ComputedStyle, used: Used<'_>) -> taffy::Style<Ide
         item_is_replaced: false,
         item_is_compressible_replaced: false,
         position: self::position(*g.position()),
-        overflow: taffy::Point {
-            x: self::overflow(*g.overflow_x()),
-            y: self::overflow(*g.overflow_y()),
-        },
+        overflow: self::used_overflow(style, flags),
         direction: self::direction(*g.direction()),
         scrollbar_width: 0.0,
         contain: self::contain(*g.contain(), display),
@@ -1041,10 +1093,7 @@ pub fn to_taffy_style(style: &ComputedStyle, used: Used<'_>) -> taffy::Style<Ide
             width: self::dimension(g.width(), used),
             height: self::dimension(g.height(), used),
         },
-        min_size: taffy::Size {
-            width: self::min_size(g.min_width(), used),
-            height: self::min_size(g.min_height(), used),
-        },
+        min_size: self::used_min_size(style, used, flags),
         max_size: taffy::Size {
             width: self::max_size(g.max_width(), used),
             height: self::max_size(g.max_height(), used),

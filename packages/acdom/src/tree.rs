@@ -41,6 +41,8 @@ pub struct NodeTree {
     /// Scroll offset of the viewport (the root element scrolls the viewport,
     /// so its offset lives here rather than on the node).
     viewport_scroll: crate::Point<f64>,
+    /// acrender: the element whose `overflow` the viewport takes (`layout::overflow`)
+    viewport_overflow_element: Option<NodeId>,
     /// acrender: `DocumentConfig::default_lang`
     pub(crate) default_lang: Option<String>,
     /// acrender: source of `TextLayout::generation` values (unique across layouts: a rebuilt layout
@@ -54,6 +56,7 @@ impl NodeTree {
             map: SlotMap::with_key(),
             geometry_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
+            viewport_overflow_element: None,
             default_lang: None,
             text_generation: AtomicU64::new(1),
         }
@@ -74,6 +77,16 @@ impl NodeTree {
     pub(crate) fn set_viewport_scroll(&mut self, scroll: crate::Point<f64>) {
         self.viewport_scroll = scroll;
         self.bump_geometry_generation();
+    }
+
+    /// acrender: the element whose `overflow` the viewport takes, as the last restyle found it
+    /// (`BaseDocument::update_viewport_overflow_element`)
+    pub fn viewport_overflow_element(&self) -> Option<NodeId> {
+        self.viewport_overflow_element
+    }
+
+    pub(crate) fn set_viewport_overflow_element(&mut self, element: Option<NodeId>) {
+        self.viewport_overflow_element = element;
     }
 
     /// See the `geometry_generation` field.

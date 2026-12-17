@@ -1657,35 +1657,6 @@ impl Node {
         node.hit_inner(x - pos.x, y - pos.y, scale, scrollbar)
     }
 
-    /// acrender: whether this element clips its overflow (`overflow` other than `visible` on
-    /// either axis), as painting does; the root element's overflow goes to the viewport instead
-    pub(crate) fn clips_overflow(&self) -> bool {
-        use acss::properties::keywords::Overflow;
-        let is_root_element = self
-            .parent
-            .is_some_and(|p| matches!(self.with(p).data, NodeData::Document(_)));
-        !is_root_element
-            && self.style().is_some_and(|style| {
-                !matches!(*style.groups.overflow_x(), Overflow::Visible)
-                    || !matches!(*style.groups.overflow_y(), Overflow::Visible)
-            })
-    }
-
-    /// acrender: whether this element is a scroll container (`overflow` other than `visible` or
-    /// `clip` on either axis), the box a sticky descendant sticks to; the root element's overflow
-    /// goes to the viewport instead
-    pub(crate) fn is_scroll_container(&self) -> bool {
-        use acss::properties::keywords::Overflow;
-        let is_root_element = self
-            .parent
-            .is_some_and(|p| matches!(self.with(p).data, NodeData::Document(_)));
-        let scrolls = |overflow: &Overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
-        !is_root_element
-            && self.style().is_some_and(|style| {
-                scrolls(style.groups.overflow_x()) || scrolls(style.groups.overflow_y())
-            })
-    }
-
     /// Find the inline root ancestor of this node (or self if this is an inline root).
     /// Returns None if no inline root ancestor exists.
     pub fn inline_root_ancestor(&self) -> Option<&Node> {

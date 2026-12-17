@@ -98,9 +98,12 @@ impl Node {
     }
 
     /// acrender: the node-derived flags its Taffy style carries (replaced element, button, button
-    /// input, fieldset, SVG foreignObject)
+    /// input, fieldset, SVG foreignObject, the element whose overflow the viewport takes)
     pub fn layout_flags(&self) -> acss_taffy::StyleFlags {
         let mut flags = acss_taffy::StyleFlags::empty();
+        if self.gives_overflow_to_viewport() {
+            flags |= acss_taffy::StyleFlags::VIEWPORT_OVERFLOW;
+        }
         if let Some(el) = self.data.downcast_element() {
             if crate::layout::replaced::is_replaced_element(el) {
                 flags |= acss_taffy::StyleFlags::IS_REPLACED;

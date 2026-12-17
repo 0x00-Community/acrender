@@ -26,6 +26,7 @@ pub(crate) mod fieldset;
 pub(crate) mod ink; // acrender
 pub(crate) mod inline;
 pub(crate) mod list;
+pub(crate) mod overflow; // acrender
 pub(crate) mod paint_tree;
 pub(crate) mod replaced;
 mod round; // acrender
@@ -1271,9 +1272,10 @@ fn textarea_scrollbar_gutter(node: &Node) -> f32 {
         return 0.0;
     };
     let g = &style.groups;
+    let overflow = node.used_overflow();
     let block_overflow = match node.writing_mode().is_vertical() {
-        true => *g.overflow_x(),
-        false => *g.overflow_y(),
+        true => overflow.x,
+        false => overflow.y,
     };
     // acrender: Chrome computes a textarea's `visible` overflow as `auto`
     if !matches!(

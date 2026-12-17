@@ -39,6 +39,10 @@ bitflags! {
         /// The node has no padding or border whatever its style says: a checkbox or radio button
         /// drawn as a native widget, whose padding and border Chrome's theme resets
         const NO_PADDING_OR_BORDER = 1 << 8;
+        /// The node is the element whose `overflow` the viewport takes (CSS Overflow 3 §3.3: the
+        /// root element, or the HTML body element when the root's is `visible`): its box lays out
+        /// as `overflow: visible` (see [`convert::used_overflow`] and [`convert::used_min_size`])
+        const VIEWPORT_OVERFLOW = 1 << 9;
     }
 }
 
@@ -315,8 +319,8 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
 
 impl<T: Deref<Target = ComputedStyle>> From<TaffyAcssStyle<'_, T>> for taffy::Style<Ident> {
     fn from(value: TaffyAcssStyle<'_, T>) -> Self {
-        let mut style = convert::to_taffy_style(&value.style, value.used());
-        value.layout_wm().transpose_style(&mut style);
+        let mut style =
+            convert::to_taffy_style_in(&value.style, value.used(), value.flags, value.layout_wm());
         style.item_is_replaced = value.flags.contains(StyleFlags::IS_REPLACED);
         style
     }
@@ -360,11 +364,8 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn overflow(&self) -> taffy::Point<taffy::Overflow> {
-        let g = &self.style.groups;
-        self.layout_wm().logical_point(taffy::Point {
-            x: convert::overflow(*g.overflow_x()),
-            y: convert::overflow(*g.overflow_y()),
-        })
+        self.layout_wm()
+            .logical_point(convert::used_overflow(&self.style, self.flags))
     }
 
     #[inline]
@@ -414,20 +415,20 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
-        let g = &self.style.groups;
+        let min = convert::used_min_size(&self.style, self.used(), self.flags);
         let mut height = match (
             self.flags.contains(StyleFlags::IS_TABLE_CELL),
             self.cell_min_height(),
         ) {
             (_, Some(height)) => taffy::LengthPercentageAuto::length(height),
             (true, None) => taffy::LengthPercentageAuto::auto(),
-            (false, None) => convert::min_size(g.min_height(), self.used()),
+            (false, None) => min.height,
         };
         if let Some(band) = self.content_box_band() {
             height = band.shrink_limit(height);
         }
         self.size_in(taffy::Size {
-            width: convert::min_size(g.min_width(), self.used()),
+            width: min.width,
             height,
         })
     }

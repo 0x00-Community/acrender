@@ -93,9 +93,7 @@ pub struct DocumentPainter<'dom, 'a> {
     pub(crate) height: u32,
     pub(crate) initial_x: f64,
     pub(crate) initial_y: f64,
-    /// The id of the document's root element (cached to avoid re-resolving it for every element)
-    pub(crate) root_element_id: Option<NodeId>,
-    /// Scrollbar hover/drag state, resolved once per scene like the root element
+    /// Scrollbar hover/drag state, resolved once per scene
     #[cfg(feature = "scrollbars")]
     pub(crate) hovered_scrollbar: Option<acdom::node::ScrollbarRef>,
     #[cfg(feature = "scrollbars")]
@@ -147,8 +145,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             .map(|(node_id, start, end)| (node_id, (start, end)))
             .collect();
 
-        let root_element_id = dom.try_root_element().map(|el| el.id);
-
         Self {
             dom,
             scale,
@@ -156,7 +152,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             height,
             initial_x,
             initial_y,
-            root_element_id,
             #[cfg(feature = "scrollbars")]
             hovered_scrollbar: dom.hovered_scrollbar(),
             #[cfg(feature = "scrollbars")]
