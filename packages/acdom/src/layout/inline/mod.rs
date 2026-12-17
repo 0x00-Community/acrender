@@ -830,4 +830,44 @@ mod tests {
             .collect();
         assert_eq!(got, chrome);
     }
+
+    /// Chrome 159 (headless, Go Mono, scale 1) does not count the end padding of a box that is no
+    /// scroll container past its overflowing lines (a 20-letter word, 192px): scroll widths 192
+    /// (a 20px block with 10px right padding), 202 (10px left padding: the lines start past it),
+    /// 202 (padding 0 10px and a 3px right border), 192 (an inline block with 10px right padding),
+    /// scroll height 100 (a block 10px tall with 10px bottom padding and five 20px lines); the
+    /// scroll container's own padding is counted, 110 x 110 (5px padding, five lines). acdom
+    /// counted the end padding of every box: 202, 202, 212, 202, and 110 for the height
+    #[test]
+    fn only_a_scroll_containers_end_padding_is_past_its_lines() {
+        const WORD: &str = "xxxxxxxxxxxxxxxxxxxx";
+        let rows = [
+            format!("><div style='width: 20px; padding-right: 10px'>{WORD}</div>"),
+            format!("><div style='width: 20px; padding-left: 10px'>{WORD}</div>"),
+            format!(
+                "><div style='width: 20px; padding: 0 10px; border-right: 3px solid'>{WORD}</div>"
+            ),
+            format!(
+                "><span style='display: inline-block; width: 20px; padding-right: 10px'>{WORD}</span>"
+            ),
+            ">\
+             <div style='height: 10px; padding-bottom: 10px; white-space: pre'>x\nx\nx\nx\nx</div>"
+                .to_owned(),
+            " style='padding: 5px; white-space: pre'>x\nx\nx\nx\nx".to_owned(),
+        ];
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let chrome = [
+            (192.0, 60.0),
+            (202.0, 60.0),
+            (202.0, 60.0),
+            (192.0, 60.0),
+            (100.0, 100.0),
+            (110.0, 110.0),
+        ];
+        let got: Vec<(f32, f32)> = scroll_extents(&rows)
+            .into_iter()
+            .map(|(w, h)| (w.round(), h.round()))
+            .collect();
+        assert_eq!(got, chrome);
+    }
 }

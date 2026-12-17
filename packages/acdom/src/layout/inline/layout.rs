@@ -1028,15 +1028,21 @@ impl LayoutPassState<'_> {
         LayoutOutput {
             size: final_size,
             scrollable_overflow_rect: {
-                let content_extent = taffy::Size {
-                    width: content_width,
-                    height: measured_size.height,
-                } + padding.sum_axes();
+                // acrender: the lines from the padding box's start; a scroll container's end
+                // padding past them (Taffy's block layout too), any other box's not: its padding
+                // is in its own box, and what overflows it is the lines alone
+                let end_padding = match is_scroll_container {
+                    true => (padding.right, padding.bottom),
+                    false => (0.0, 0.0),
+                };
                 let lines = taffy::Rect {
                     left: 0.0,
-                    right: content_extent.width,
+                    right: padding.left + content_width + end_padding.0,
                     top: 0.0,
-                    bottom: content_extent.height + block_offset.max(0.0),
+                    bottom: padding.top
+                        + measured_size.height
+                        + block_offset.max(0.0)
+                        + end_padding.1,
                 };
                 let mut rect = boxes_overflow.map_or(lines, |boxes| lines.union(boxes));
                 if is_scroll_container {
