@@ -756,4 +756,78 @@ mod tests {
             assert_eq!(heights, chrome, "at {scale}x");
         }
     }
+
+    /// The scroll width and height (`scrollWidth`, `scrollHeight`) of each `.s` row of `rows`: a
+    /// 100 x 60 scroll container with a 1px border, in 16px Go Mono (9.6px a letter)
+    fn scroll_extents(rows: &[&str]) -> Vec<(f32, f32)> {
+        let html: String = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| format!("<div class=s id=s{i}{row}</div>"))
+            .collect();
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(
+            &format!(
+                "<style>body {{ margin: 0; font: 16px/20px monospace }} \
+                 .s {{ width: 100px; height: 60px; overflow: auto; border: 1px solid }}</style>{html}"
+            ),
+            config,
+        );
+        doc.resolve(0.0);
+        (0..rows.len())
+            .map(|i| {
+                let id = doc.get_element_by_id(&format!("s{i}")).unwrap();
+                let node = &doc.nodes[id];
+                (node.scroll_width(), node.scroll_height())
+            })
+            .collect()
+    }
+
+    /// Chrome 159 (headless, Go Mono, scale 1) counts what overflows an inline block in its line
+    /// (a 26-letter word in a 20px one, 249.6px) in the scrollable overflow of the box whose line it
+    /// is, as it counts what overflows a block: scroll widths 259 (after an `x`), 250 (the line in a
+    /// block in the scroller), 265 (moved 15px by `left`), 255 (in 5px padding: 5 + 249.6), 210
+    /// (pulled 40px left by its margin), 250 (an inline flex box), 269 (in a span after `x `), 250;
+    /// an inline block 10px tall with five 20px lines, scroll height 100; none past one that clips
+    /// (`overflow: hidden`), 100. acdom counted the inline block's own box only: the scroll widths
+    /// were all 100 (110 in the padding)
+    #[test]
+    fn what_overflows_an_inline_block_overflows_the_box_of_its_line() {
+        const WORD: &str = "xxxxxxxxxxxxxxxxxxxxxxxxxx";
+        let ib = "display: inline-block; width: 20px";
+        let rows = [
+            format!(">x<span style='{ib}'>{WORD}</span>"),
+            format!("><div><span style='{ib}'>{WORD}</span></div>"),
+            format!("><span style='{ib}; position: relative; left: 15px'>{WORD}</span>"),
+            format!(" style='padding: 5px'><span style='{ib}'>{WORD}</span>"),
+            format!("><span style='{ib}; margin-left: -40px'>{WORD}</span>"),
+            format!("><span style='display: inline-flex; width: 20px'><span>{WORD}</span></span>"),
+            format!("><span>x <span style='{ib}'>{WORD}</span></span>"),
+            format!("><span style='{ib}'>{WORD}</span>"),
+            format!("><span style='{ib}; height: 10px; white-space: pre'>x\nx\nx\nx\nx</span>"),
+            format!("><span style='{ib}; overflow: hidden'>{WORD}</span>"),
+        ];
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let chrome = [
+            (259.0, 60.0),
+            (250.0, 60.0),
+            (265.0, 60.0),
+            (255.0, 70.0),
+            (210.0, 60.0),
+            (250.0, 60.0),
+            (269.0, 60.0),
+            (250.0, 60.0),
+            (100.0, 100.0),
+            (100.0, 60.0),
+        ];
+        let got: Vec<(f32, f32)> = scroll_extents(&rows)
+            .into_iter()
+            .map(|(w, h)| (w.round(), h.round()))
+            .collect();
+        assert_eq!(got, chrome);
+    }
 }

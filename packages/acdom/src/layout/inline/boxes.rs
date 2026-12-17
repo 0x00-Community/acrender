@@ -27,6 +27,56 @@ fn subtract_margins(mut child_inputs: LayoutInput, margin: taffy::Rect<f32>) -> 
     child_inputs
 }
 
+/// acrender: what a box laid out in an inline root (in its lines, or in its spans) reaches in the
+/// root's scrollable overflow, as Taffy has a box add its children's
+/// (`compute_scrollable_overflow_contribution`): its border box, and its own scrollable overflow
+/// where its `overflow` (and `contain`) let that out. `frame` is the root's padding box (its border
+/// widths), which the root's overflow is measured from. `None` for an empty box, or one wholly
+/// before the scroll origin of a root that is a scroll container (`in_scroll_container`)
+pub(super) fn overflow_reach(
+    layout: &taffy::Layout,
+    frame: taffy::Point<f32>,
+    (overflow, contain): (taffy::Point<Overflow>, taffy::Contain),
+    in_scroll_container: bool,
+) -> Option<taffy::Rect<f32>> {
+    let own = layout.scrollable_overflow_rect.rect();
+    let own = taffy::Rect {
+        left: own.left + layout.border.left,
+        right: own.right + layout.border.left,
+        top: own.top + layout.border.top,
+        bottom: own.bottom + layout.border.top,
+    };
+    let clips = overflow.x.is_scroll_container()
+        || overflow.y.is_scroll_container()
+        || contain.contains_scrollable_overflow();
+    let propagates_x = !clips && overflow.x == Overflow::Visible;
+    let propagates_y = !clips && overflow.y == Overflow::Visible;
+    let width = match propagates_x {
+        true => layout.size.width.max(own.right),
+        false => layout.size.width,
+    };
+    let height = match propagates_y {
+        true => layout.size.height.max(own.bottom),
+        false => layout.size.height,
+    };
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let x = layout.location.x - frame.x;
+    let y = layout.location.y - frame.y;
+    let reach = taffy::Rect {
+        left: x + if propagates_x { own.left.min(0.0) } else { 0.0 },
+        right: x + width,
+        top: y + if propagates_y { own.top.min(0.0) } else { 0.0 },
+        bottom: y + height,
+    };
+    // acrender: a box wholly before the scroll origin cannot be scrolled to
+    if in_scroll_container && (reach.right <= 0.0 || reach.bottom <= 0.0) {
+        return None;
+    }
+    Some(reach)
+}
+
 /// Layout inputs for an atomic inline box, with any sizing keyword on its `width` style
 /// (`min-content`, `max-content`, `fit-content`, `fit-content(...)`, `stretch`) resolved
 /// into the available space or known width the box is measured with.
@@ -338,8 +388,7 @@ impl LayoutPassState<'_> {
     }
 
     /// Add what the boxes laid out in the spans of the inline root `node_id` (`hoisted`) reach to
-    /// its scrollable overflow, as Taffy adds the boxes a box holds to its own
-    /// (`compute_scrollable_overflow_contribution`): measured from the root's padding box, not the
+    /// its scrollable overflow ([`overflow_reach`]): measured from the root's padding box, not the
     /// span's, which Taffy would clip them to were the root a scroll container
     fn add_overflow_of_boxes_in_spans(
         &self,
@@ -358,46 +407,17 @@ impl LayoutPassState<'_> {
         let mut rect = output.scrollable_overflow_rect.rect();
         for &id in hoisted {
             let node = self.node_from_id(id);
-            let layout = node.unrounded_layout();
             let style = self.child_layout_style(node);
             let (overflow, contain) = (style.overflow(), style.contain());
             drop(style);
-            let own = layout.scrollable_overflow_rect.rect();
-            let own = taffy::Rect {
-                left: own.left + layout.border.left,
-                right: own.right + layout.border.left,
-                top: own.top + layout.border.top,
-                bottom: own.bottom + layout.border.top,
-            };
-            let clips = overflow.x.is_scroll_container()
-                || overflow.y.is_scroll_container()
-                || contain.contains_scrollable_overflow();
-            let propagates_x = !clips && overflow.x == Overflow::Visible;
-            let propagates_y = !clips && overflow.y == Overflow::Visible;
-            let width = match propagates_x {
-                true => layout.size.width.max(own.right),
-                false => layout.size.width,
-            };
-            let height = match propagates_y {
-                true => layout.size.height.max(own.bottom),
-                false => layout.size.height,
-            };
-            if width <= 0.0 || height <= 0.0 {
-                continue;
+            if let Some(reach) = overflow_reach(
+                node.unrounded_layout(),
+                frame.offset,
+                (overflow, contain),
+                is_scroll_container,
+            ) {
+                rect = rect.union(reach);
             }
-            let x = layout.location.x - frame.offset.x;
-            let y = layout.location.y - frame.offset.y;
-            let reach = taffy::Rect {
-                left: x + if propagates_x { own.left.min(0.0) } else { 0.0 },
-                right: x + width,
-                top: y + if propagates_y { own.top.min(0.0) } else { 0.0 },
-                bottom: y + height,
-            };
-            // acrender: a box wholly before the scroll origin cannot be scrolled to
-            if is_scroll_container && (reach.right <= 0.0 || reach.bottom <= 0.0) {
-                continue;
-            }
-            rect = rect.union(reach);
         }
         if is_scroll_container {
             (rect.left, rect.top) = (0.0, 0.0);

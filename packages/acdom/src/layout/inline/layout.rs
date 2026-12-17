@@ -186,9 +186,10 @@ impl LayoutPassState<'_> {
         content_box_inset.right += scrollbar_gutter.x;
         content_box_inset.bottom += scrollbar_gutter.y;
 
+        let is_scroll_container =
+            style.overflow().x.is_scroll_container() || style.overflow().y.is_scroll_container();
         let has_styles_preventing_being_collapsed_through = !style.is_block()
-            || style.overflow().x.is_scroll_container()
-            || style.overflow().y.is_scroll_container()
+            || is_scroll_container
             || style.position().is_out_of_flow()
             || padding.top > 0.0
             || padding.bottom > 0.0
@@ -776,6 +777,8 @@ impl LayoutPassState<'_> {
 
         // Store sizes and positions of inline boxes
         let mut ibox_order: u32 = 0;
+        // acrender: what the atomic inline boxes reach in the root's scrollable overflow
+        let (border_of_root, mut boxes_overflow) = (border, None);
         let ordinary_boxes = inline_layout.layout.lines().flat_map(|line| {
             line.items().filter_map(move |item| match item {
                 parley::layout::PositionedLayoutItem::InlineBox(ibox) => {
@@ -850,6 +853,7 @@ impl LayoutPassState<'_> {
                     .maybe_resolve(container_content_size.height, resolve_calc_value),
             };
             let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
+            let clip = (style.overflow(), style.contain());
             drop(style);
 
             if is_absolute {
@@ -960,6 +964,18 @@ impl LayoutPassState<'_> {
                 layout.padding = padding; //.map(|p| p / scale);
                 layout.border = border; //.map(|p| p / scale);
                 layout.margin = margin;
+                // acrender: the box and what overflows it (a long word in a narrow inline block)
+                // reach into the root's scrollable overflow, as a block's children into its
+                let frame = Point {
+                    x: border_of_root.left,
+                    y: border_of_root.top,
+                };
+                if let Some(reach) =
+                    super::boxes::overflow_reach(layout, frame, clip, is_scroll_container)
+                {
+                    boxes_overflow =
+                        Some(boxes_overflow.map_or(reach, |r: taffy::Rect<f32>| r.union(reach)));
+                }
 
                 // Translate anchors from item-relative to container-relative
                 // coordinates and collect candidates bubbled from the box's subtree
@@ -1016,15 +1032,17 @@ impl LayoutPassState<'_> {
                     width: content_width,
                     height: measured_size.height,
                 } + padding.sum_axes();
-                taffy::ScrollableOverflow::new(
-                    taffy::Rect {
-                        left: 0.0,
-                        right: content_extent.width,
-                        top: 0.0,
-                        bottom: content_extent.height + block_offset.max(0.0),
-                    },
-                    taffy::Point { x: false, y: false },
-                )
+                let lines = taffy::Rect {
+                    left: 0.0,
+                    right: content_extent.width,
+                    top: 0.0,
+                    bottom: content_extent.height + block_offset.max(0.0),
+                };
+                let mut rect = boxes_overflow.map_or(lines, |boxes| lines.union(boxes));
+                if is_scroll_container {
+                    (rect.left, rect.top) = (rect.left.max(0.0), rect.top.max(0.0));
+                }
+                taffy::ScrollableOverflow::new(rect, taffy::Point { x: false, y: false })
             },
             baselines: taffy::Baselines {
                 first: first_baseline,
