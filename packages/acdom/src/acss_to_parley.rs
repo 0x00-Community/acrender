@@ -406,6 +406,35 @@ pub(crate) fn vertical_align(style: &ComputedStyle) -> parley::VerticalAlign {
     parley::VerticalAlign::new(alignment, shift)
 }
 
+/// css-inline-3 `vertical-align` of an inline box in a line (a span or an atomic inline), whose
+/// parent box in the line has the used font size `parent_font_size` (px), in a layout of `scale`
+/// device pixels a px: as [`vertical_align`], but `sub` and `super` shift the box as Blink does,
+/// by a fifth and a third of the parent's font size and a device pixel more, in 64ths of a device
+/// pixel (its `LayoutUnit`, the font size rounded to one and the division truncated). Parley's
+/// `Sub` and `Super` leave out the pixel: a `<sup>` sat a pixel lower than in Chrome, and its
+/// line was a pixel shorter (Chrome 159: 35.328125px for `x<sup>cc</sup>` in 16px/30px Go Mono at
+/// 1x, 34.828125 at 2x, where acdom's was 34)
+pub(crate) fn vertical_align_in(
+    style: &ComputedStyle,
+    parent_font_size: f32,
+    scale: f32,
+) -> parley::VerticalAlign {
+    let align = vertical_align(style);
+    let (divisor, sign) = match align.shift {
+        parley::BaselineShift::Sub => (5, -1.0),
+        parley::BaselineShift::Super => (3, 1.0),
+        _ => return align,
+    };
+    const UNIT: f32 = 64.0;
+    let font_size = (parent_font_size * scale * UNIT).round() as i64;
+    let device = (font_size / divisor) as f32 / UNIT + 1.0;
+    // a length is in px, which the layout scales
+    parley::VerticalAlign::new(
+        align.alignment,
+        parley::BaselineShift::Length(sign * device / scale),
+    )
+}
+
 /// A length-percentage's used px: percentages of `basis` (already used px), lengths zoomed
 fn used_lp(lp: &ComputedLp, basis: f32, zoom: f32) -> f32 {
     lp.zoomed(zoom).resolve(basis)

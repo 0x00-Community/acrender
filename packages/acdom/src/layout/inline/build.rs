@@ -88,6 +88,7 @@ pub(crate) fn build_inline_layout_into(
             nodes,
             before_id,
             &text_transform,
+            scale,
         );
     }
     for child_id in root_node.children.iter().copied() {
@@ -97,6 +98,7 @@ pub(crate) fn build_inline_layout_into(
             nodes,
             child_id,
             &text_transform,
+            scale,
         );
     }
     if let Some(after_id) = root_node.after() {
@@ -106,6 +108,7 @@ pub(crate) fn build_inline_layout_into(
             nodes,
             after_id,
             &text_transform,
+            scale,
         );
     }
 
@@ -204,7 +207,12 @@ pub(crate) fn build_inline_layout_into(
         nodes: &crate::NodeTree,
         node_id: NodeId,
         parent_text_transform: &CaseTransform,
+        scale: f32,
     ) {
+        // acrender: `vertical-align` of a box in the line, against its parent box's font
+        let vertical_align = |node: &crate::Node, style: &acss::ComputedStyle| {
+            acss_to_parley::vertical_align_in(style, parent_box_font_size(nodes, node), scale)
+        };
         let mut pending = vec![Step::Visit(node_id, Rc::new(parent_text_transform.clone()))];
         while let Some(step) = pending.pop() {
             let (node_id, parent_text_transform) = match step {
@@ -294,7 +302,7 @@ pub(crate) fn build_inline_layout_into(
                                         baseline: None,
                                         vertical_align: node
                                             .style()
-                                            .map(|s| acss_to_parley::vertical_align(s))
+                                            .map(|s| vertical_align(node, s))
                                             .unwrap_or_default(),
                                     });
                                 }
@@ -313,7 +321,10 @@ pub(crate) fn build_inline_layout_into(
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                                 let style = node
                                     .style()
-                                    .map(|s| acss_to_parley::style(node.id, s, node.language()))
+                                    .map(|s| parley::TextStyle {
+                                        vertical_align: vertical_align(node, s),
+                                        ..acss_to_parley::style(node.id, s, node.language())
+                                    })
                                     .unwrap_or_else(|| parley::TextStyle {
                                         white_space_collapse: WhiteSpaceCollapse::Collapse,
                                         ..Default::default()
@@ -372,7 +383,7 @@ pub(crate) fn build_inline_layout_into(
                                     baseline: None,
                                     vertical_align: node
                                         .style()
-                                        .map(|s| acss_to_parley::vertical_align(s))
+                                        .map(|s| vertical_align(node, s))
                                         .unwrap_or_default(),
                                 });
                             }
@@ -394,4 +405,22 @@ pub(crate) fn build_inline_layout_into(
             }
         }
     }
+}
+
+/// acrender: the used font size (px) of the box a box in an inline root's lines is aligned in: the
+/// nearest element above it with a box (`display: contents` makes none), as Blink takes its
+/// parent in the stack of inline boxes
+fn parent_box_font_size(nodes: &crate::NodeTree, node: &crate::Node) -> f32 {
+    let mut at = node.parent;
+    while let Some(id) = at {
+        let parent = &nodes[id];
+        let contents = parent.display_style().is_some_and(|display| {
+            (display.outside(), display.inside()) == (DisplayOutside::None, DisplayInside::Contents)
+        });
+        if !contents && let Some(style) = parent.style() {
+            return acss_to_parley::font_size(style);
+        }
+        at = parent.parent;
+    }
+    parley::TextStyle::<TextBrush>::default().font_size
 }

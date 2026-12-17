@@ -678,4 +678,82 @@ mod tests {
             2 * depth
         );
     }
+
+    /// `sub` and `super` shift a box by a fifth and a third of its parent box's font size and a
+    /// device pixel more (Blink's `InlineBoxState`), which Parley's `Sub` and `Super` leave out.
+    /// Each line is Chrome 159's to the nearest device pixel (Go Mono, 16px/30px; heights of the
+    /// one-line blocks at 1x, then at 2x): `x<sup>cc</sup>` 35.328125, 34.828125; `<sup>` alone
+    /// the same; `x<sub>cc</sub>` 35.1875, 34.6953125; at 20px line height 25.328125, 24.828125;
+    /// at `line-height: normal` 22.328125, 21.828125; 20px/24px 30.65625, 29.6640625; at 16px
+    /// line height 21.328125, 20.828125; 13px/1 16.328125, 15.328125; `sub` at
+    /// `line-height: normal` 22.1875, 21.6953125; a 10px `super` span in a 16px line 33.328125,
+    /// 33.828125. acdom's lines were 1 or 2 px shorter (34, 34, 34, 34, 24, 21, 30, 20, 15, 21,
+    /// 32 at 1x)
+    #[test]
+    fn sub_and_super_shift_by_a_device_pixel_more_than_a_part_of_the_font() {
+        let rows: [(&str, &str, f64, f64); 11] = [
+            ("", "x<sup>cc</sup>", 35.328125, 34.828125),
+            ("", "<sup>cc</sup>", 35.328125, 34.828125),
+            ("", "x<sub>cc</sub>", 35.1875, 34.6953125),
+            ("", "<sub>cc</sub>", 35.1875, 34.6953125),
+            ("line-height: 20px", "x<sup>cc</sup>", 25.328125, 24.828125),
+            (
+                "line-height: normal",
+                "x<sup>cc</sup>",
+                22.328125,
+                21.828125,
+            ),
+            (
+                "font-size: 20px; line-height: 24px",
+                "x<sup>cc</sup>",
+                30.65625,
+                29.6640625,
+            ),
+            ("line-height: 16px", "x<sup>cc</sup>", 21.328125, 20.828125),
+            (
+                "font: 13px/1 monospace",
+                "x<sup>cc</sup>",
+                16.328125,
+                15.328125,
+            ),
+            ("line-height: normal", "x<sub>cc</sub>", 22.1875, 21.6953125),
+            (
+                "",
+                "<span style='vertical-align: super; font-size: 10px'>cc</span>x",
+                33.328125,
+                33.828125,
+            ),
+        ];
+        let html: String = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (style, line, _, _))| format!("<div id=r{i} style='{style}'>{line}</div>"))
+            .collect();
+        for (at, scale) in [(0, 1.0f32), (1, 2.0)] {
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, scale, ColorScheme::Light)),
+                font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+                ..DocumentConfig::default()
+            };
+            let mut doc: BaseDocument = crate::test_html::load(
+                &format!("<style>body {{ margin: 0; font: 16px/30px monospace }}</style>{html}"),
+                config,
+            );
+            doc.resolve(0.0);
+            let heights: Vec<f32> = (0..rows.len())
+                .map(|i| {
+                    let id = doc.get_element_by_id(&format!("r{i}")).unwrap();
+                    doc.nodes[id].final_layout().size.height
+                })
+                .collect();
+            let chrome: Vec<f32> = rows
+                .iter()
+                .map(|row| {
+                    let height = [row.2, row.3][at] as f32;
+                    (height * scale).round() / scale
+                })
+                .collect();
+            assert_eq!(heights, chrome, "at {scale}x");
+        }
+    }
 }
