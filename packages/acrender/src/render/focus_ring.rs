@@ -18,6 +18,12 @@ use crate::kurbo_css::NonUniformRoundedRectRadii;
 /// many tops and bottoms pass it. It costs O((n + c) log n) for n rects and c corners of their
 /// union: what is covered over and over, or goes on down the page unchanged, costs nothing.
 pub(super) fn region_contours(rects: &[Rect]) -> Vec<Vec<Point>> {
+    swept(rects).0
+}
+
+/// [`region_contours`], with the steps it took: the nodes of the tree it visited and the edges it
+/// followed round, so that its cost can be bounded by its work rather than by the clock.
+fn swept(rects: &[Rect]) -> (Vec<Vec<Point>>, usize) {
     use std::collections::HashMap;
     let rects: Vec<Rect> = rects
         .iter()
@@ -111,6 +117,7 @@ pub(super) fn region_contours(rects: &[Rect]) -> Vec<Vec<Point>> {
         a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
     });
     let mut contours = Vec::new();
+    let mut walked = 0;
     for start in starts {
         while next.get(&start).is_some_and(|v| !v.is_empty()) {
             let first = Point::new(f64::from_bits(start.0), f64::from_bits(start.1));
@@ -135,6 +142,7 @@ pub(super) fn region_contours(rects: &[Rect]) -> Vec<Vec<Point>> {
                     _ => 0,
                 };
                 let to = outs.swap_remove(pick);
+                walked += 1;
                 (from, here) = (Some(here), to);
                 if here == first {
                     break;
@@ -164,7 +172,7 @@ pub(super) fn region_contours(rects: &[Rect]) -> Vec<Vec<Point>> {
             }
         }
     }
-    contours
+    (contours, cover.steps.get() + walked)
 }
 
 /// The runs of `runs` outside every run of `minus` (both sorted and apart).
@@ -196,6 +204,8 @@ struct Cover {
     slabs: usize,
     count: Vec<i32>,
     bare: Vec<usize>,
+    /// The nodes visited so far.
+    steps: std::cell::Cell<usize>,
 }
 
 impl Cover {
@@ -204,6 +214,7 @@ impl Cover {
             slabs,
             count: vec![0; 4 * slabs.max(1)],
             bare: vec![0; 4 * slabs.max(1)],
+            steps: std::cell::Cell::new(0),
         };
         cover.build(1, 0, slabs);
         cover
@@ -224,6 +235,7 @@ impl Cover {
     }
 
     fn add_in(&mut self, node: usize, (lo, hi): (usize, usize), (a, b): (usize, usize), by: i32) {
+        self.step();
         if b <= lo || hi <= a {
             return;
         }
@@ -254,6 +266,7 @@ impl Cover {
         (a, b): (usize, usize),
         out: &mut Vec<(usize, usize)>,
     ) {
+        self.step();
         if b <= lo || hi <= a || self.bare[node] == 0 {
             return;
         }
@@ -270,10 +283,15 @@ impl Cover {
         self.bare_in(2 * node + 1, (mid, hi), (a, b), out);
     }
 
+    fn step(&self) {
+        self.steps.set(self.steps.get() + 1);
+    }
+
     /// Whether a rect covers slab `at`.
     fn covers(&self, at: usize) -> bool {
         let (mut node, mut lo, mut hi) = (1, 0, self.slabs);
         loop {
+            self.step();
             if self.count[node] > 0 {
                 return true;
             }
@@ -504,18 +522,27 @@ mod tests {
 
     /// Ten thousand pieces (a span wrapped over ten thousand lines) take a sweep, not a grid of
     /// their every x by every y: apart, a ring each; overlapping a pixel down a staircase, one ring
-    /// of four corners a step; both at once in well under a second
+    /// of four corners a step; each in steps of the tree within a few times its pieces and corners
+    /// times its depth (a grid takes thousands of times that)
     #[test]
     fn ten_thousand_pieces_are_ringed_in_a_sweep() {
         const N: usize = 10_000;
-        let started = std::time::Instant::now();
+        // the steps a sweep takes, bounded by its pieces and corners times the depth of its tree
+        let ringed = |rects: &[Rect]| {
+            let (contours, steps) = swept(rects);
+            let corners: usize = contours.iter().map(Vec::len).sum();
+            let depth = (2 * rects.len()).ilog2() as usize + 1;
+            let bound = 8 * (rects.len() + corners) * depth;
+            assert!(steps <= bound, "{steps} steps, over {bound}");
+            contours
+        };
         let apart: Vec<Rect> = (0..N)
             .map(|k| {
                 let (x, y) = ((k % 7) as f64 * 10.0, k as f64 * 30.0);
                 Rect::new(x, y, x + 100.0, y + 18.0)
             })
             .collect();
-        let contours = region_contours(&apart);
+        let contours = ringed(&apart);
         assert_eq!(contours.len(), N);
         assert!(contours.iter().all(|c| c.len() == 4));
         assert_eq!(contours[1][0], Point::new(10.0, 30.0));
@@ -525,7 +552,7 @@ mod tests {
                 Rect::new(x, y, x + 100.0, y + 18.0)
             })
             .collect();
-        let contours = region_contours(&stairs);
+        let contours = ringed(&stairs);
         assert_eq!(contours.len(), 1);
         // down the right a step a piece, and up the left: four corners each but the ends' two
         assert_eq!(contours[0].len(), 4 * N, "{:?}", &contours[0][..8]);
@@ -542,7 +569,7 @@ mod tests {
                 ]
             })
             .collect();
-        let contours = region_contours(&rows);
+        let contours = ringed(&rows);
         assert_eq!(contours.len(), N);
         assert!(contours.iter().all(|c| c.len() == 8));
         assert_eq!(
@@ -569,14 +596,14 @@ mod tests {
                 })
                 .collect()
         };
-        let contours = region_contours(&tall(20.0));
+        let contours = ringed(&tall(20.0));
         assert_eq!(contours.len(), N);
         assert!(contours.iter().all(|c| c.len() == 4));
         assert_eq!(
             contours[N - 1][2],
             Point::new((N - 1) as f64 * 20.0 + 10.0, 1000.0 + (N - 1) as f64)
         );
-        let contours = region_contours(&tall(5.0));
+        let contours = ringed(&tall(5.0));
         assert_eq!(contours.len(), 1);
         // along the top, down the right, and up the left a step a piece
         assert_eq!(contours[0].len(), 2 * N + 2);
@@ -592,10 +619,5 @@ mod tests {
             .map(Point::from)
         );
         assert_eq!(contours[0][2 * N + 1], Point::new(0.0, 1000.0));
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
-            "{:?}",
-            started.elapsed()
-        );
     }
 }
