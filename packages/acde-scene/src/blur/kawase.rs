@@ -1,6 +1,6 @@
 pub const WGSL: &str = include_str!("kawase.wgsl");
 
-const MOST_LEVELS: u32 = 5;
+const MOST_LEVELS: u32 = 8;
 
 const SPREAD: [(f32, f32); 8] = [(0.0, 0.92), (0.25, 1.17), (0.5, 2.32), (0.75, 4.07), (1.0, 6.82), (1.25, 9.93), (1.5, 13.985), (2.0, 24.31)];
 
@@ -63,6 +63,84 @@ impl Kawase {
 mod tests {
     use super::*;
 
+    const SKIA_MOST_SIGMA: f32 = 532.0;
+    const MOST_SIGMA_TENTHS: u32 = 5320;
+
+    #[test]
+    fn every_level_count_reaches_the_sigmas_it_serves_up_to_skias_532() {
+        let mut served = Vec::new();
+        for i in 1..=MOST_SIGMA_TENTHS {
+            let sigma = i as f32 * 0.1;
+            let kawase = Kawase::of(sigma).unwrap();
+            assert!((kawase.sigma() - sigma).abs() <= sigma * 0.01 + 1e-3, "sigma {sigma} gives {} ({kawase:?})", kawase.sigma());
+            match served.last_mut() {
+                Some((levels, _, most)) if *levels == kawase.levels => *most = sigma,
+                _ => served.push((kawase.levels, sigma, sigma)),
+            }
+        }
+        let levels: Vec<u32> = served.iter().map(|(l, ..)| *l).collect();
+        assert_eq!(levels, (1..=MOST_LEVELS).collect::<Vec<_>>(), "{served:?}");
+        let firsts: Vec<f32> = served.iter().map(|(_, first, _)| (first * 10.0).round() / 10.0).collect();
+        assert_eq!(firsts, [0.1, 3.5, 7.0, 14.1, 28.2, 56.3, 112.6, 225.2], "{served:?}");
+        let deepest = Kawase { levels: MOST_LEVELS, offset: SPREAD[SPREAD.len() - 1].0, mix: 1.0 };
+        assert!(deepest.sigma() > SKIA_MOST_SIGMA, "the deepest chain spreads {}, short of {SKIA_MOST_SIGMA}", deepest.sigma());
+    }
+
+    fn sample(row: &[f64], u: f64) -> f64 {
+        let x = u * row.len() as f64 - 0.5;
+        let at = |i: f64| row[(i.max(0.0) as usize).min(row.len() - 1)];
+        let f = x - x.floor();
+        at(x.floor()) * (1.0 - f) + at(x.floor() + 1.0) * f
+    }
+
+    fn chained(row: Vec<f64>, kawase: Kawase) -> Vec<f64> {
+        assert_eq!(kawase.mix, 1.0);
+        let width = row.len();
+        let offset = f64::from(kawase.offset);
+        let mut levels = vec![row];
+        for i in 0..kawase.levels as usize {
+            let src = &levels[i];
+            let (n, step) = ((width >> (i + 1)).max(1), offset / src.len() as f64);
+            let down = (0..n)
+                .map(|j| {
+                    let u = (j as f64 + 0.5) / n as f64;
+                    (4.0 * sample(src, u) + 2.0 * sample(src, u - step) + 2.0 * sample(src, u + step)) / 8.0
+                })
+                .collect();
+            levels.push(down);
+        }
+        for i in (0..kawase.levels as usize).rev() {
+            let src = &levels[i + 1];
+            let (n, step) = (levels[i].len(), offset / src.len() as f64);
+            let up = (0..n)
+                .map(|j| {
+                    let u = (j as f64 + 0.5) / n as f64;
+                    let taps = [(-2.0, 1.0), (-1.0, 4.0), (0.0, 2.0), (1.0, 4.0), (2.0, 1.0)];
+                    taps.iter().map(|(k, w)| w * sample(src, u + k * step)).sum::<f64>() / 12.0
+                })
+                .collect();
+            levels[i] = up;
+        }
+        levels.swap_remove(0)
+    }
+
+    #[test]
+    fn a_large_css_blur_spreads_a_dark_edge_like_chrome() {
+        const OFF: usize = 6000;
+        let css = [0, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600, 750, 899];
+        let chrome: [(f32, [f64; 13]); 2] = [
+            (200.0, [0.0, 6.0, 19.0, 43.0, 82.0, 131.0, 179.0, 216.0, 239.0, 250.0, 255.0, 255.0, 255.0]),
+            (SKIA_MOST_SIGMA, [36.0, 60.0, 76.0, 93.0, 112.0, 131.0, 150.0, 168.0, 185.0, 200.0, 223.0, 244.0, 252.0]),
+        ];
+        for (sigma, want) in chrome {
+            let dark: Vec<f64> = (0..OFF + 3600).map(|x| if x < OFF + 600 { 1.0 } else { 0.0 }).collect();
+            let blurred = chained(dark, Kawase::of(sigma).unwrap());
+            let got: Vec<f64> = css.iter().map(|x| (255.0 * (1.0 - blurred[OFF + 2 * x])).round()).collect();
+            let worst = got.iter().zip(want).map(|(g, w)| (g - w).abs()).fold(0.0, f64::max);
+            assert!(worst <= 8.0, "sigma {sigma}: {got:?}, Chrome {want:?}");
+        }
+    }
+
     #[test]
     fn no_blur_at_zero_or_below() {
         assert_eq!(Kawase::of(0.0), None);
@@ -74,7 +152,7 @@ mod tests {
     #[test]
     fn the_strength_follows_sigma() {
         let mut last = 0.0;
-        for i in 1..=900 {
+        for i in 1..=MOST_SIGMA_TENTHS {
             let sigma = i as f32 * 0.1;
             let kawase = Kawase::of(sigma).unwrap();
             let got = kawase.sigma();
@@ -90,6 +168,9 @@ mod tests {
         assert_eq!(Kawase::of(3.0).unwrap().levels, 1);
         assert_eq!(Kawase::of(6.0).unwrap().levels, 2);
         assert_eq!(Kawase::of(40.0).unwrap().levels, 5);
+        assert_eq!(Kawase::of(100.0).unwrap().levels, 6);
+        assert_eq!(Kawase::of(200.0).unwrap().levels, 7);
+        assert_eq!(Kawase::of(532.0).unwrap().levels, 8);
         assert!(Kawase::of(1.0).unwrap().offset < Kawase::of(3.0).unwrap().offset);
     }
 
@@ -114,7 +195,7 @@ mod tests {
 
     #[test]
     fn the_margin_covers_every_texel_the_chain_reads() {
-        for i in 1..=900 {
+        for i in 1..=MOST_SIGMA_TENTHS {
             let kawase = Kawase::of(i as f32 * 0.1).unwrap();
             assert!(kawase.margin() as f32 >= reach(kawase), "{kawase:?}: margin {} but the chain reads {} px out", kawase.margin(), reach(kawase));
         }
@@ -124,7 +205,7 @@ mod tests {
     fn the_margin_never_shrinks_as_sigma_grows() {
         assert_eq!(Kawase::of(0.5).unwrap().margin(), 3);
         let mut last = 0;
-        for i in 1..=900 {
+        for i in 1..=MOST_SIGMA_TENTHS {
             let margin = Kawase::of(i as f32 * 0.1).unwrap().margin();
             assert!(margin >= last, "sigma {} reaches {margin}, less than {last}", i as f32 * 0.1);
             last = margin;
