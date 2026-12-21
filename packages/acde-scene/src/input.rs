@@ -18,6 +18,7 @@ impl<T> Event<T> {
             (Event::Down(_), Event::Move(_)) => Some(HOLD),
             (Event::Move(_), Event::Move(_)) => Some(FRAME),
             (Event::Wait(_), Event::Up(_)) => None,
+            (Event::Move(_), Event::Up(_)) => Some(HOLD),
             (_, Event::Up(_)) => Some(FRAME),
             _ => None,
         }
@@ -55,7 +56,15 @@ mod tests {
     #[test]
     fn a_drag_holds_after_the_press_and_steps_a_frame_apart() {
         let drag = [Event::Move(0), Event::Down(0), Event::Move(1), Event::Move(2), Event::Up(2)];
-        assert_eq!(kinds(&pace(drag)), ["move 0", "down 0", "wait 150", "move 1", "wait 16", "move 2", "wait 16", "up 2"]);
+        assert_eq!(kinds(&pace(drag)), ["move 0", "down 0", "wait 150", "move 1", "wait 16", "move 2", "wait 150", "up 2"]);
+    }
+
+    #[test]
+    fn a_drag_rests_where_it_ends_before_the_release() {
+        let drag = [Event::Down(0), Event::Move(1), Event::Up(1)];
+        assert_eq!(kinds(&pace(drag)), ["down 0", "wait 150", "move 1", "wait 150", "up 1"]);
+        let click = [Event::Move(0), Event::Down(0), Event::Up(0)];
+        assert_eq!(kinds(&pace(click)), ["move 0", "down 0", "wait 16", "up 0"]);
     }
 
     #[test]
