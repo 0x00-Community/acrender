@@ -1,6 +1,6 @@
 use crate::render::*;
 #[cfg(feature = "svg")]
-use crate::tiles::{Allowance, weight};
+use crate::tiles::{Allowance, weight, weight_of};
 
 /// acrender: an SVG image drawn into its own scene at `width` x `height`, its viewport fitted as for an `<img>` of that
 /// size (a canvas's drawImage of an SVG `<img>`)
@@ -161,8 +161,7 @@ impl crate::svg_tree::Boxes for SvgBoxes<'_, '_, '_> {
         let recording = std::mem::take(&mut *painter.recording.borrow_mut());
         painter.paint_element(scene, id, to_canvas * own.inverse());
         *painter.recording.borrow_mut() = recording;
-        let painted = scene.commands.len() - before;
-        painter.again.settle(painted as u64);
+        painter.again.settle(weight_of(&scene.commands[before..]));
         if let Some(builder) = painter.recording.borrow_mut().last_mut() {
             builder.volatile = true;
         }

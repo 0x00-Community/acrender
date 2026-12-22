@@ -141,6 +141,10 @@ pub(crate) fn with_effects(
     if effects.clips.iter().any(shows_nothing) {
         return;
     }
+    // what a box refers to is a copy for it
+    if !again.pay(work_of(effects)) {
+        return;
+    }
     let mut patterns = Patterns::new(again);
     let area = match &effects.filter {
         Some(filter) => area.union(at.transform_rect_bbox(filter.region)),
@@ -172,6 +176,12 @@ fn weight_of(clips: &[Clip]) -> usize {
     clips.iter().map(of).sum()
 }
 
+/// What the layers, clips and filter of `effects` cost, as [`cost`]
+fn work_of(effects: &Effects) -> u64 {
+    let steps = effects.filter.as_ref().map_or(0, |f| f.steps.len());
+    (LAYERS + weight_of(&effects.clips) + steps) as u64
+}
+
 /// What painting `item` costs at least, but for what is in it: see [`crate::tiles::weight`]
 fn cost(item: &Item) -> u64 {
     let shape = |shape: &Shape| shape.path.elements().len() + 1;
@@ -188,11 +198,8 @@ fn cost(item: &Item) -> u64 {
         }
         Kind::Image(_) | Kind::Foreign(_) => 0,
     };
-    let effects = item.effects.as_ref().map_or(0, |effects| {
-        let steps = effects.filter.as_ref().map_or(0, |f| f.steps.len());
-        LAYERS + weight_of(&effects.clips) + steps
-    });
-    (1 + own + effects) as u64
+    let effects = item.effects.as_ref().map_or(0, |effects| work_of(effects));
+    1 + own as u64 + effects
 }
 
 impl<'p> Painter<'_, 'p> {
@@ -470,7 +477,7 @@ impl<'p> Painter<'_, 'p> {
         if mask.region.area() <= 0.0 || mask.clips.iter().any(shows_nothing) {
             return;
         }
-        let cost = LAYERS + mask.items.len() + mask.masks.len();
+        let cost = LAYERS + mask.items.len() + mask.masks.len() + weight_of(&mask.clips);
         if !self.patterns.again.pay(cost as u64) {
             return;
         }
@@ -694,7 +701,7 @@ impl<'p> Painter<'_, 'p> {
     /// are not written one by one
     fn dashed<'a>(&self, pen: &'a Pen, each: u64) -> Cow<'a, Stroke> {
         let mut stroke = Cow::Borrowed(&pen.stroke);
-        if pen.dashes > 0 && !self.patterns.again.pay(each * u64::from(pen.dashes)) {
+        if pen.dashes > 0 && !self.patterns.again.may(each * u64::from(pen.dashes)) {
             stroke.to_mut().dash_pattern.clear();
         }
         stroke

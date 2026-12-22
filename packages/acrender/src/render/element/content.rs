@@ -1144,8 +1144,13 @@ impl ElementCx<'_, '_> {
             let initial_y = translation.y + self.frame.content_box.origin().y;
             // let transform = self.transform.then_translate(Vec2 { x, y });
 
-            let painter =
+            #[cfg_attr(not(feature = "svg"), expect(unused_mut))]
+            let mut painter =
                 DocumentPainter::new(&sub_doc, scale, width, height, initial_x, initial_y);
+            #[cfg(feature = "svg")]
+            {
+                painter.again = self.context.again.clone();
+            }
             painter.paint_scene(scene);
         }
     }

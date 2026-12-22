@@ -4,8 +4,8 @@
 
 #[cfg(test)]
 use acde_scene::PaintScene as _;
-use acde_scene::peniko::{Color, Fill};
-use acde_scene::{Paint, RenderCommand, Scene};
+use acde_scene::peniko::{Color, Fill, Style};
+use acde_scene::{GlyphRunCommand, Paint, RenderCommand, Scene};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -47,7 +47,7 @@ impl Allowance {
     #[cfg(feature = "svg")]
     pub(crate) fn show(&self, image: &acdom::svg::SvgDocument, work: u64) -> bool {
         let first = (self.0.shown.borrow_mut()).insert(std::ptr::from_ref(image) as usize);
-        first || self.pay(work)
+        first || self.may(work)
     }
 
     /// acrender: how much is left
@@ -55,8 +55,18 @@ impl Allowance {
         self.0.work.get()
     }
 
-    /// acrender: pays for `work`, or says that there is not as much left
+    /// acrender: pays for `work`, or says that there is not as much left. Then there is nothing left: what is not
+    /// painted may still take long to find out about, over and over
     pub(crate) fn pay(&self, work: u64) -> bool {
+        let may = self.may(work);
+        if !may {
+            self.0.work.set(0);
+        }
+        may
+    }
+
+    /// acrender: pays for `work`, or says that there is not as much left, for what is no work when it is left out
+    pub(crate) fn may(&self, work: u64) -> bool {
         let left = self.left().checked_sub(work);
         if let Some(left) = left {
             self.0.work.set(left);
@@ -79,28 +89,49 @@ const MAX_TILE_INDEX: f64 = 1e9;
 /// acrender: how much of a tile is as good as none of it
 const NOTHING: f64 = 1e-7;
 
+/// acrender: how many dashes and gaps `stroke` cuts what is `length` long into
+fn dashes(stroke: &Stroke, length: impl FnOnce() -> f64) -> usize {
+    let period: f64 = stroke.dash_pattern.iter().sum();
+    match stroke.dash_pattern.len() {
+        0 => 0,
+        n => (length() / period * n as f64) as usize,
+    }
+}
+
 /// acrender: the elements of `path` and the dashes and gaps `stroke` cuts it into
 fn elements(path: &BezPath, stroke: &Stroke) -> usize {
-    let period: f64 = stroke.dash_pattern.iter().sum();
-    let dashes = match stroke.dash_pattern.len() {
-        0 => 0.0,
-        n => path.perimeter(1.0) / period * n as f64,
-    };
-    path.elements().len().saturating_add(dashes as usize)
+    (path.elements().len()).saturating_add(dashes(stroke, || path.perimeter(1.0)))
+}
+
+/// acrender: the glyphs of `run` and the dashes and gaps of their outlines, each about eight times as long as it is
+/// high
+fn glyphs(run: &GlyphRunCommand) -> usize {
+    let count = run.glyphs.len();
+    match &run.style {
+        Style::Fill(_) => count,
+        Style::Stroke(stroke) => {
+            let length = || 8.0 * f64::from(run.font_size) * count as f64;
+            count.saturating_add(dashes(stroke, length))
+        }
+    }
 }
 
 /// acrender: what replaying `scene` once costs: the path elements of its shapes and clips, its dashes and glyphs, and
 /// one for every command
 pub(crate) fn weight(scene: &Scene) -> u64 {
-    let commands = scene.commands.iter().map(|command| match command {
+    weight_of(&scene.commands)
+}
+
+pub(crate) fn weight_of(commands: &[RenderCommand]) -> u64 {
+    let commands = commands.iter().map(|command| match command {
         RenderCommand::PushLayer(c) => c.clip.elements().len(),
         RenderCommand::PushClipLayer(c) => c.clip.elements().len(),
         RenderCommand::Stroke(c) => elements(&c.shape, &c.style),
         RenderCommand::Fill(c) => c.shape.elements().len(),
-        RenderCommand::GlyphRun(c) => c.glyphs.len(),
+        RenderCommand::GlyphRun(c) => glyphs(c),
         RenderCommand::PopLayer | RenderCommand::BoxShadow(_) => 0,
     });
-    commands.map(|n| n as u64 + 1).sum()
+    commands.fold(0, |all, n| all.saturating_add(n as u64 + 1))
 }
 
 /// acrender: the tiles of length `size` from `origin` that meet `from..to`: the first one's index and how many.
@@ -424,5 +455,26 @@ mod tests {
         assert_eq!(span(0.0, 8.0, 3.0, 3.0), Some((0, 1)));
         assert_eq!(span(0.0, 1e-9, 0.0, 32.0), None);
         assert_eq!(span(0.0, 0.0, 0.0, 32.0), None);
+    }
+
+    #[test]
+    fn dashes_are_work() {
+        let line = BezPath::from_svg("M0 0H1000").unwrap();
+        let work = |stroke: &Stroke| {
+            let mut scene = Scene::new();
+            scene.stroke(stroke, Affine::IDENTITY, Color::BLACK, None, &line);
+            weight(&scene)
+        };
+        assert!(work(&Stroke::new(1.0)) < 10);
+        assert!(work(&Stroke::new(1.0).with_dashes(0.0, [0.5, 0.5])) >= 2000);
+    }
+
+    #[test]
+    fn nothing_is_left_when_something_was_too_much() {
+        let again = Allowance::new();
+        assert!(!again.may(MOST_AGAIN + 1), "it is no work to leave it out");
+        assert!(again.pay(1));
+        assert!(!again.pay(MOST_AGAIN));
+        assert!(!again.pay(1));
     }
 }
