@@ -13,7 +13,7 @@ use acss::values::shape::ClipPathOf;
 use kurbo::{Affine, Rect};
 use markup5ever::{LocalName, ns};
 
-use super::text::{Decorating, with_lines};
+use super::text::{Decorating, MAX_MARKS, with_lines};
 use super::units::{Along, Length, Metrics};
 use super::{AspectRatio, Effects, Group, Item, Kind, Paint, SvgTree, style, union, view_box};
 use crate::acss_to_kurbo::transform_about;
@@ -78,6 +78,8 @@ pub(super) struct Builder<'d> {
     shared: HashMap<(NodeId, [u64; 2]), Arc<[Item]>>,
     /// what Parley lays out text with, made for the first
     pub text: Option<parley::LayoutContext<crate::node::TextBrush>>,
+    /// how many more marks the lines of `text-decoration` may have
+    pub marks: usize,
 }
 
 /// What a reference is followed for
@@ -222,6 +224,7 @@ impl<'d> Builder<'d> {
             used_context: false,
             shared: HashMap::new(),
             text: None,
+            marks: MAX_MARKS,
         }
     }
 

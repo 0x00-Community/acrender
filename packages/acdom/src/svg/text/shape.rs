@@ -1,5 +1,6 @@
 //! The glyphs of a `<text>`: shaped as one line by Parley, cut into the units SVG positions
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use acss::ComputedStyle;
@@ -52,6 +53,26 @@ pub(super) struct Cell {
     pub advance: f64,
     /// in vertical text: it stands upright, moved from where it is on a horizontal line by this
     pub upright: Option<Affine>,
+}
+
+/// The cells by the character they start with
+pub(super) struct ByChar(Vec<usize>);
+
+impl ByChar {
+    pub fn new(cells: &[Cell]) -> Self {
+        let mut order: Vec<usize> = (0..cells.len()).collect();
+        order.sort_by_key(|&index| cells[index].first);
+        Self(order)
+    }
+
+    /// The cells that start in `chars`, in the order they are on the line
+    pub fn cells(&self, cells: &[Cell], chars: &Range<usize>) -> Vec<usize> {
+        let before = |char: usize| self.0.partition_point(|&index| cells[index].first < char);
+        let (from, to) = (before(chars.start), before(chars.end));
+        let mut inside = self.0[from..to.max(from)].to_vec();
+        inside.sort_unstable();
+        inside
+    }
 }
 
 /// How the line runs

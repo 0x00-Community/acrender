@@ -20,8 +20,8 @@ const UNDERLINE: u8 = 1;
 const OVERLINE: u8 = 2;
 const LINE_THROUGH: u8 = 4;
 
-/// How many dashes, dots or waves one line may have; past it, it is solid
-const MOST_MARKS: f64 = 10_000.0;
+/// How many dashes, dots and waves the lines of one tree may have; the lines past it are solid
+pub(in super::super) const MAX_MARKS: usize = 1 << 16;
 
 /// A stretch of a line: from its coordinates to the user space, and from where to where along it
 struct Stretch {
@@ -121,7 +121,9 @@ impl<'d> Builder<'d> {
                         thickness,
                         away,
                     };
-                    path.extend(part.frame * line.path(*groups.text_decoration_style()));
+                    path.extend(
+                        part.frame * line.path(*groups.text_decoration_style(), &mut self.marks),
+                    );
                 }
                 if path.is_empty() || !path.is_finite() {
                     continue;
@@ -193,15 +195,16 @@ struct Line {
 }
 
 impl Line {
-    fn path(&self, style: TextDecorationStyle) -> BezPath {
+    fn path(&self, style: TextDecorationStyle, marks: &mut usize) -> BezPath {
         let (from, to) = (self.from.min(self.to), self.from.max(self.to));
         let (length, half) = (to - from, self.thickness / 2.0);
         let bar = |x0: f64, x1: f64, y: f64| Rect::new(x0, y - half, x1, y + half).to_path(0.1);
         let solid = bar(from, to, self.y);
-        let along = |step: f64, mark: &mut dyn FnMut(f64)| {
+        let mut along = |step: f64, mark: &mut dyn FnMut(f64)| {
             let count = (length / step).ceil();
-            let few = count <= MOST_MARKS;
+            let few = count <= *marks as f64;
             if few {
+                *marks -= count as usize;
                 (0..count as usize).for_each(|n| mark(from + n as f64 * step));
             }
             few

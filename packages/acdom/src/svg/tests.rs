@@ -350,6 +350,31 @@ fn text_after_a_length_moves_with_it() {
     );
 }
 
+#[test]
+fn many_elements_in_a_text_take_time_by_their_number() {
+    const MANY: usize = 8_000;
+    let one = "<tspan textLength=70 text-decoration=underline>a</tspan>";
+    let tree = tree(&format!("<text>{}</text>", one.repeat(MANY)));
+    assert_eq!(texts(&tree).len(), MANY);
+    let positions = "1 ".repeat(MANY);
+    let nested = "<tspan unicode-bidi=isolate>".repeat(100);
+    let text = "a".repeat(MANY);
+    let controls = tree_of(&format!(
+        "<svg><text x='{positions}'>{nested}{text}</text></svg>"
+    ));
+    assert_eq!(starts(&controls).len(), MANY);
+}
+
+#[test]
+fn the_dots_of_decorations_are_counted_over_the_whole_tree() {
+    let text = "<text textLength=900000 text-decoration='underline dotted 1px'>ab</text>";
+    let tree = tree(&text.repeat(40));
+    let elements = |text: &Text| text.under.iter().map(|l| l.path.elements().len()).sum();
+    let lines: Vec<usize> = texts(&tree).into_iter().map(elements).collect();
+    assert!(lines.iter().sum::<usize>() < 1 << 20, "{lines:?}");
+    assert!(lines.iter().all(|n| *n > 0));
+}
+
 /// A page whose `<image>`s are two red px side by side
 fn with_picture(attributes: &str) -> BaseDocument {
     let config = DocumentConfig {

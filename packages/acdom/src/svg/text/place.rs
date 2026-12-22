@@ -9,7 +9,7 @@ use super::super::build::{Builder, Cx};
 use super::super::units::{self, Length, Scanner};
 use super::along::Along;
 use super::chars::Content;
-use super::shape::{Cell, Flow};
+use super::shape::{ByChar, Cell, Flow};
 
 /// What the attributes say of a character, in the coordinates of its line: how far along it, and how
 /// far down from it
@@ -124,6 +124,7 @@ impl Builder<'_> {
         &self,
         content: &Content<'_>,
         cells: &[Cell],
+        index: &ByChar,
         paths: &[Option<Along>],
         cx: &Cx<'_>,
         flow: Flow,
@@ -149,7 +150,7 @@ impl Builder<'_> {
                 spots[cell].down += shift.y;
             }
         }
-        self.fit_lengths(content, cells, &slots, cx, flow, &mut spots);
+        self.fit_lengths(content, cells, index, &slots, cx, flow, &mut spots);
         set_out(&slots, &given, paths, flow, &mut spots);
         let root = &*content.spans[0].style;
         for chunk in slots.chunk_by(|_, next| !next.anchored) {
@@ -187,15 +188,41 @@ impl Builder<'_> {
     }
 
     /// `textLength` and `lengthAdjust` (SVG 2 §11.5, "resolve text length")
+    #[allow(clippy::too_many_arguments)]
     fn fit_lengths(
         &self,
         content: &Content<'_>,
         cells: &[Cell],
+        by_char: &ByChar,
         slots: &[Slot],
         cx: &Cx<'_>,
         flow: Flow,
         spots: &mut [Spot],
     ) {
+        let local = LocalName::from("textLength");
+        if content
+            .spans
+            .iter()
+            .all(|s| s.element.attr(local.clone()).is_none())
+        {
+            return;
+        }
+        let mut slot_of: Vec<Option<usize>> = vec![None; cells.len()];
+        for (at, slot) in slots.iter().enumerate() {
+            if let Some(cell) = slot.cell {
+                slot_of[cell] = Some(at);
+            }
+        }
+        // of each slot: where the next chunk starts
+        let mut chunk_ends = vec![slots.len(); slots.len()];
+        for at in (1..slots.len()).rev() {
+            chunk_ends[at - 1] = match slots[at].anchored {
+                true => at,
+                false => chunk_ends[at],
+            };
+        }
+        // how far what is after the spans done so far moves
+        let mut moves = Moves::new(slots.len());
         // the inner span with a length each cell is in, which outer ones move as a whole
         let mut held: Vec<Option<usize>> = vec![None; cells.len()];
         // those inside before those around them
@@ -207,7 +234,7 @@ impl Builder<'_> {
                 Flow::Horizontal => units::Along::X,
                 Flow::Down | Flow::Up => units::Along::Y,
             };
-            let length = span.element.attr(LocalName::from("textLength"));
+            let length = span.element.attr(local.clone());
             let Some(length) = length
                 .and_then(Length::parse)
                 .map(|length| length.resolve(cx.metrics.basis(along), &cx.metrics, &span.style))
@@ -217,14 +244,14 @@ impl Builder<'_> {
             if length <= 0.0 {
                 continue;
             }
-            // in the order they are on the line
-            let inside = |cell: &usize| span.chars.contains(&cells[*cell].first);
-            let own: Vec<usize> = (0..cells.len()).filter(inside).collect();
+            let own = by_char.cells(cells, &span.chars);
+            let moved_by = |moves: &Moves, cell: usize| slot_of[cell].map_or(0.0, |s| moves.at(s));
             let (mut start, mut end) = (f64::INFINITY, f64::NEG_INFINITY);
             for &cell in &own {
-                let spot = &spots[cell];
-                start = start.min(spot.along).min(spot.along + spot.advance);
-                end = end.max(spot.along).max(spot.along + spot.advance);
+                let Spot { along, advance, .. } = spots[cell];
+                let along = along + moved_by(&moves, cell);
+                start = start.min(along).min(along + advance);
+                end = end.max(along).max(along + advance);
             }
             if own.is_empty() || !(end - start).is_finite() {
                 continue;
@@ -238,7 +265,8 @@ impl Builder<'_> {
                 let stretch = length / (end - start);
                 for &cell in &own {
                     let spot = &mut spots[cell];
-                    spot.along = start + (spot.along - start) * stretch;
+                    let before = moved_by(&moves, cell);
+                    spot.along = start + (spot.along + before - start) * stretch - before;
                     spot.advance *= stretch;
                     spot.stretch *= stretch;
                 }
@@ -265,13 +293,46 @@ impl Builder<'_> {
                 held[cell] = Some(index);
             }
             // what follows in the chunk moves along, as it does in browsers
-            let after = slots.iter().skip_while(|s| s.char < span.chars.end);
-            for slot in after.take_while(|s| !s.anchored) {
-                if let Some(cell) = slot.cell {
-                    spots[cell].along += moved;
-                }
+            let after = slots.partition_point(|s| s.char < span.chars.end);
+            if slots.get(after).is_some_and(|slot| !slot.anchored) {
+                moves.add(after, moved);
+                moves.add(chunk_ends[after], -moved);
             }
         }
+        for (at, slot) in slots.iter().enumerate() {
+            if let Some(cell) = slot.cell {
+                spots[cell].along += moves.at(at);
+            }
+        }
+    }
+}
+
+/// How far each slot moves, when moving all from one on and asking for one take logarithmic time (a
+/// Fenwick tree)
+struct Moves(Vec<f64>);
+
+impl Moves {
+    fn new(slots: usize) -> Self {
+        Self(vec![0.0; slots + 1])
+    }
+
+    /// Moves slot `from` and those after it
+    fn add(&mut self, from: usize, by: f64) {
+        let mut at = from + 1;
+        while let Some(sum) = self.0.get_mut(at) {
+            *sum += by;
+            at += at & at.wrapping_neg();
+        }
+    }
+
+    fn at(&self, slot: usize) -> f64 {
+        let mut at = slot + 1;
+        let mut sum = 0.0;
+        while at > 0 {
+            sum += self.0[at];
+            at &= at - 1;
+        }
+        sum
     }
 }
 

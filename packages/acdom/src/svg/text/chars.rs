@@ -109,6 +109,10 @@ struct Open {
     controls: (&'static str, &'static str),
 }
 
+/// How many bidi controls may be put around the chunks of one text: each closes and opens those of
+/// all the elements around it
+const MAX_CONTROLS: usize = 1 << 16;
+
 /// Where text that is positioned apart from what is before it starts
 struct Chunks {
     /// the elements around the next character, from the `<text>` in
@@ -119,6 +123,8 @@ struct Chunks {
     isolated: bool,
     /// the next character starts such text
     apart: bool,
+    /// how many bidi controls this took
+    controls: usize,
 }
 
 /// What collecting goes on from one text node to the next with
@@ -185,6 +191,7 @@ impl<'d> Builder<'d> {
                 },
                 isolated: false,
                 apart: false,
+                controls: 0,
             },
             transformer: TextTransformer::default(),
             after_space: true,
@@ -342,15 +349,17 @@ impl Chunks {
             return;
         }
         self.apart = false;
-        if out.chars.is_empty() {
+        if out.chars.is_empty() || self.controls >= MAX_CONTROLS {
             return;
         }
         let close = self.open.iter().rev().map(|open| open.controls.1);
         let end = if self.isolated { "\u{2069}" } else { "" };
         let open = self.open.iter().map(|open| open.controls.0);
+        let from = out.chars.len();
         for controls in close.chain([end, self.isolate]).chain(open) {
             controls.chars().for_each(|c| out.push(c, span, false));
         }
+        self.controls += out.chars.len() - from;
         self.isolated = true;
     }
 }

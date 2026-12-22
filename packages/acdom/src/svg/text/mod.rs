@@ -19,10 +19,10 @@ use skrifa::MetadataProvider as _;
 
 use self::along::Along;
 use self::chars::{Content, Part};
-pub(super) use self::decoration::{Decorating, with_lines};
+pub(super) use self::decoration::{Decorating, MAX_MARKS, with_lines};
 use self::place::Place;
 pub use self::shape::Face;
-use self::shape::{Cell, Flow};
+use self::shape::{ByChar, Cell, Flow};
 use super::build::{Builder, Cx, Drawn};
 use super::shape::{order, outline, reach, stroke, written_length};
 use super::units::Length;
@@ -172,6 +172,7 @@ struct Laid<'d> {
     cells: Vec<Cell>,
     /// where each of the cells is
     places: Vec<Option<Place>>,
+    index: ByChar,
     /// of each span: the metrics of its font, and how far its baseline is below the line's
     lines: Vec<(LineMetrics, f64)>,
     centered: bool,
@@ -188,10 +189,10 @@ impl Laid<'_> {
         &self,
         chars: &std::ops::Range<usize>,
     ) -> impl Iterator<Item = (&Cell, &Place, usize)> + '_ {
-        let chars = chars.clone();
-        let cells = self.cells.iter().zip(&self.places);
-        cells.filter_map(move |(cell, place)| {
-            let place = place.as_ref().filter(|_| chars.contains(&cell.first))?;
+        let inside = self.index.cells(&self.cells, chars);
+        inside.into_iter().filter_map(|index| {
+            let cell = &self.cells[index];
+            let place = self.places[index].as_ref()?;
             Some((cell, place, self.content.chars[cell.first].span))
         })
     }
@@ -357,12 +358,14 @@ impl<'d> Builder<'d> {
         let cells = self.shape_text(&content);
         let paths = (0..content.spans.len()).map(|index| self.text_path(&content, index, cx));
         let paths: Vec<Option<Along>> = paths.collect();
-        let places = self.place_text(&content, &cells, &paths, cx, flow);
+        let index = ByChar::new(&cells);
+        let places = self.place_text(&content, &cells, &index, &paths, cx, flow);
         let lines = self.baselines(&content);
         let mut laid = Laid {
             content,
             cells,
             places,
+            index,
             lines,
             centered: shape::is_centered(style),
             bounds: None,
