@@ -8,8 +8,8 @@ use acde_scene::{ColorMatrix, Filter, FilterEffect, GaussianBlur, PaintScene, Sc
 use acdom::NodeId;
 use acdom::node::ImageData;
 use acdom::svg::{
-    Clip, Effects, Filter as Filtered, Foreign, Glyphs, Item, Kind, Layer, Mask, Paint, Pattern,
-    Pen, Picture, Shape, SvgTree, Text,
+    Clip, Effects, Filter as Filtered, Foreign, Glyphs, Item, Kind, Layer, Mask, Op, Paint,
+    Pattern, Pen, Picture, Shape, Step, SvgTree, Text,
 };
 use kurbo::{Affine, BezPath, Rect, Shape as _};
 use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
@@ -138,24 +138,125 @@ pub(crate) fn with_effects(
 
 impl Painter<'_> {
     /// What `paint` paints, put through `filter`
-    fn filtered(&mut self, filter: Option<&Filtered>, at: Affine, paint: impl FnOnce(&mut Self)) {
+    fn filtered(
+        &mut self,
+        filter: Option<&Filtered>,
+        at: Affine,
+        paint: impl FnOnce(&mut Painter<'_>),
+    ) {
         let Some(filter) = filter else {
             return paint(self);
         };
-        let Some(effects) = &filter.effects else {
-            return;
-        };
-        self.scene.push_layer(
-            Fill::NonZero,
-            BlendMode::default(),
-            1.0,
-            at,
-            &filter.region,
-            Some(effects.clone()),
-            None,
-        );
-        paint(self);
-        self.scene.pop_layer();
+        let last = filter.steps.len() - 1;
+        if filter.paints_source_in_place() {
+            let mut paint = Some(paint);
+            return self.step(&filter.steps, last, at, &mut |this, _| {
+                if let Some(paint) = paint.take() {
+                    paint(this);
+                }
+            });
+        }
+        let source = self.recorded(paint);
+        let back = at.inverse();
+        self.step(&filter.steps, last, at, &mut |this, at| {
+            if this.patterns.budget.spend("SVG filter", 1, &source) {
+                this.scene.append_scene(source.clone(), at * back);
+            }
+        });
+    }
+
+    /// What `paint` paints, as a scene of its own
+    fn recorded(&mut self, paint: impl FnOnce(&mut Painter<'_>)) -> Scene {
+        let mut scene = Scene::new();
+        paint(&mut Painter {
+            scene: &mut scene,
+            patterns: &mut *self.patterns,
+            boxes: self.boxes,
+            depth: self.depth,
+        });
+        scene
+    }
+
+    /// Paints the step `index` of a filter over what there is; `source` paints the element's own
+    /// picture in the user space it is given
+    fn step(
+        &mut self,
+        steps: &[Step],
+        index: usize,
+        at: Affine,
+        source: &mut dyn FnMut(&mut Painter<'_>, Affine),
+    ) {
+        let Step { op, reach } = &steps[index];
+        let area = at.transform_rect_bbox(*reach).inflate(MARGIN, MARGIN);
+        match op {
+            Op::Source => source(self, at),
+            Op::Nothing => {}
+            Op::Picture(items, transform) => self.items(items, at * *transform),
+            Op::Flood(color) => self.scene.fill(Fill::NonZero, at, *color, None, reach),
+            Op::Effects(of, effects) => {
+                self.scene.push_layer(
+                    Fill::NonZero,
+                    BlendMode::default(),
+                    1.0,
+                    at,
+                    reach,
+                    Some(effects.clone()),
+                    None,
+                );
+                self.step(steps, *of, at, source);
+                self.scene.pop_layer();
+            }
+            Op::Moved(of, by) => self.step(steps, *of, at * Affine::translate(*by), source),
+            Op::Cut(of) => {
+                self.scene.push_clip_layer(Fill::NonZero, at, reach);
+                self.step(steps, *of, at, source);
+                self.scene.pop_layer();
+            }
+            Op::Stack(of) => {
+                for of in of {
+                    self.step(steps, *of, at, source);
+                }
+            }
+            Op::Blend { top, bottom, blend } => {
+                self.layer(Mix::Normal, ALMOST_OPAQUE, area);
+                self.step(steps, *bottom, at, source);
+                self.layer(*blend, 1.0, area);
+                self.step(steps, *top, at, source);
+                self.scene.pop_layer();
+                self.scene.pop_layer();
+            }
+            Op::Tile(of, tile) => {
+                let (w, h) = (tile.width(), tile.height());
+                let (Some((column, columns)), Some((row, rows))) = (
+                    span(tile.x0, w, reach.x0, reach.x1),
+                    span(tile.y0, h, reach.y0, reach.y1),
+                ) else {
+                    return;
+                };
+                let picture = self.recorded(|this| {
+                    this.scene.push_clip_layer(Fill::NonZero, at, tile);
+                    this.step(steps, *of, at, source);
+                    this.scene.pop_layer();
+                });
+                let count = columns.saturating_mul(rows);
+                if !self
+                    .patterns
+                    .budget
+                    .spend("SVG filter tile", count, &picture)
+                {
+                    return;
+                }
+                self.scene.push_clip_layer(Fill::NonZero, at, reach);
+                for j in 0..rows {
+                    for i in 0..columns {
+                        let by = ((column + i as i64) as f64 * w, (row + j as i64) as f64 * h);
+                        let to = at * Affine::translate(by) * at.inverse();
+                        self.scene.append_scene(picture.clone(), to);
+                    }
+                }
+                self.scene.pop_layer();
+            }
+        }
     }
 
     fn items(&mut self, items: &[Item], at: Affine) {
@@ -210,7 +311,7 @@ impl Painter<'_> {
         masks: &[Mask],
         at: Affine,
         area: Rect,
-        paint: impl FnOnce(&mut Self),
+        paint: impl FnOnce(&mut Painter<'_>),
     ) {
         let isolated = !masks.is_empty() || !clips.iter().all(is_nested);
         if isolated {

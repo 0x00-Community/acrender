@@ -34,7 +34,7 @@ pub(crate) use build::build;
 pub(crate) use document::View;
 pub use document::{Look, Painted, SvgDocument};
 pub(crate) use external::Files;
-pub use filter::Filter;
+pub use filter::{Filter, Op, Step};
 pub use foreign::Foreign;
 pub(crate) use foreign::{Placement, laid_out_by};
 pub(crate) use hit::{Takes, bounds_of};

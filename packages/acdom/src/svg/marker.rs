@@ -333,7 +333,7 @@ impl<'d> Builder<'d> {
         let drawn = self.following(Link::Resource, *target, |this| {
             this.viewport(*target, element, style, &outer, viewport)
         })?;
-        let effects = self.effects(style, &outer, &drawn);
+        let effects = self.effects(style, &outer, &drawn, true);
         Some(Item {
             node: *target,
             owner: cx.owner.unwrap_or(node),

@@ -467,7 +467,7 @@ impl<'d> Builder<'d> {
                     // what its effects are in units of is the box of the whole text (SVG 2 §8.10)
                     let (own, bounds) = (drawn.bounds, laid.bounds);
                     let drawn = Drawn { bounds, ..drawn };
-                    let effects = self.effects(&span.style, cx, &drawn);
+                    let effects = self.effects(&span.style, cx, &drawn, true);
                     let filter = effects.as_ref().and_then(|e| e.filter.as_ref());
                     let ink = filter.map_or(drawn.ink, |filter| Some(filter.region));
                     out.push(Item {

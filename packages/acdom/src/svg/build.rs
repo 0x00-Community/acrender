@@ -14,6 +14,7 @@ use acss::values::svg::{PaintOf, UrlOrNone};
 use kurbo::{Affine, Rect};
 use markup5ever::{LocalName, ns};
 
+use super::filter::ANYWHERE;
 use super::text::{Decorating, MAX_MARKS, with_lines};
 use super::units::{Along, Length, Metrics};
 use super::{
@@ -96,6 +97,8 @@ pub(super) struct Builder<'d> {
     depth: u32,
     /// the references being followed, outermost first: one that comes round again is dropped
     open: Vec<(Link, Place)>,
+    /// the elements whose clips, masks and filters are being built, outermost first
+    filtering: Vec<Place>,
     /// the outermost of `open` that something came round to since it was last reset
     came_round: usize,
     /// something built used `Cx::ctm`
@@ -282,7 +285,7 @@ fn effects(
     };
     let filter =
         match (groups.filter().0.iter()).any(|f| matches!(f, ComputedFilterFunction::Url(_))) {
-            true => builder.filter_of(style, &cx, Some(area), Some(area)),
+            true => builder.filter_of(style, &cx, Some(area), Some(ANYWHERE)),
             false => None,
         };
     let effects = Effects {
@@ -314,6 +317,7 @@ impl<'d> Builder<'d> {
             copies: 0,
             depth: 0,
             open: Vec::new(),
+            filtering: Vec::new(),
             came_round: usize::MAX,
             used_ctm: false,
             used_context: false,
@@ -596,7 +600,7 @@ impl<'d> Builder<'d> {
         if !rendered || self.depth >= MAX_DEPTH || !self.passes_conditions(element) {
             return None;
         }
-        if !self.open.is_empty() && !self.may_copy() {
+        if !(self.open.is_empty() && self.filtering.is_empty()) && !self.may_copy() {
             return None;
         }
         let style = self.style(node, parent, cx.copy)?;
@@ -670,7 +674,12 @@ impl<'d> Builder<'d> {
                 }
             }
         };
-        let effects = self.effects(style, &within(transform), &drawn);
+        // shown by its own filter it has none
+        let place = (self.doc.id(), node);
+        let filters = !self.filtering.contains(&place);
+        self.filtering.push(place);
+        let effects = self.effects(style, &within(transform), &drawn, filters);
+        self.filtering.pop();
         let filter = effects.as_ref().and_then(|e| e.filter.as_ref());
         let ink = filter.map_or(drawn.ink, |filter| Some(filter.region));
         Some(Item {
@@ -691,6 +700,7 @@ impl<'d> Builder<'d> {
         style: &Arc<ComputedStyle>,
         cx: &Cx<'_>,
         drawn: &Drawn,
+        filters: bool,
     ) -> Option<Box<Effects>> {
         let groups = &style.groups;
         let clips: Vec<_> = self
@@ -698,7 +708,16 @@ impl<'d> Builder<'d> {
             .into_iter()
             .collect();
         let masks = self.masks_of(style, cx, drawn.bounds, false);
-        let filter = self.filter_of(style, cx, drawn.bounds, drawn.ink);
+        let filter = match filters {
+            true => {
+                let ink = match drawn.kind.holds_boxes() {
+                    true => Some(ANYWHERE),
+                    false => drawn.ink,
+                };
+                self.filter_of(style, cx, drawn.bounds, ink)
+            }
+            false => None,
+        };
         let opacity = groups.opacity().0.clamp(0.0, 1.0);
         let blend = style::blend(*groups.mix_blend_mode());
         let isolate = *groups.isolation() == Isolation::Isolate;

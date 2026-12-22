@@ -1022,7 +1022,7 @@ impl<'doc> DocumentMutator<'doc> {
                 }
                 "link" => self.eager_op_queue.push(SpecialOp::LoadStylesheet(node_id)),
                 "img" if !image_known => self.eager_op_queue.push(SpecialOp::LoadImage(node_id)),
-                "image" if is_svg_picture && !image_known => {
+                "image" | "feImage" if is_svg_picture && !image_known => {
                     self.eager_op_queue.push(SpecialOp::LoadImage(node_id));
                 }
                 "iframe" => self.eager_op_queue.push(SpecialOp::LoadIframe(node_id)),

@@ -1,0 +1,192 @@
+//! acrender: what `<filter>`s make of a picture, in pixels, as Chrome 159 shows it
+
+#![cfg(feature = "svg")]
+
+#[path = "support/raster.rs"]
+mod raster;
+mod support;
+
+use acde_scene::{RenderCommand, Scene};
+use acdom::DocumentConfig;
+
+fn scene(body: &str) -> Scene {
+    let config = DocumentConfig {
+        svg_native: true,
+        ..support::config(100, 100, 1.0, Some("http://page.invalid/".into()))
+    };
+    let style = "<style>* { margin: 0 } svg { display: block }</style>";
+    let mut doc = support::load(&format!("<!DOCTYPE html>{style}{body}"), config);
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 100, 100, 0, 0);
+    scene
+}
+
+/// The colours at `places` on white
+fn pixels<const N: usize>(body: &str, places: [(usize, usize); N]) -> [[u8; 3]; N] {
+    let shot = raster::rasterize(&scene(body), (100, 100)).on_white();
+    places.map(|(x, y)| {
+        let at = (y * 100 + x) * 4;
+        [shot.rgba[at], shot.rgba[at + 1], shot.rgba[at + 2]]
+    })
+}
+
+/// A 20 px square in the middle with the filter of these primitives, whose region is the canvas
+fn square(primitives: &str) -> String {
+    format!(
+        "<svg width='100' height='100'>\
+         <filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='100' height='100' \
+         color-interpolation-filters='sRGB'>{primitives}</filter>\
+         <rect x='40' y='40' width='20' height='20' fill='lime' filter='url(#f)'/></svg>"
+    )
+}
+
+const WHITE: [u8; 3] = [255; 3];
+const LIME: [u8; 3] = [0, 255, 0];
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const IN: (usize, usize) = (50, 50);
+const BESIDE: (usize, usize) = (70, 50);
+const FAR: (usize, usize) = (5, 5);
+
+#[test]
+fn a_shadow_made_by_hand_is_under_the_picture() {
+    let shadow = "<feFlood flood-color='red' result='c'/>\
+        <feOffset in='SourceAlpha' dx='15' result='o'/><feComposite in='c' in2='o' operator='in'/>\
+        <feMerge><feMergeNode/><feMergeNode in='SourceGraphic'/></feMerge>";
+    assert_eq!(
+        pixels(&square(shadow), [IN, BESIDE, FAR]),
+        [LIME, RED, WHITE]
+    );
+}
+
+#[test]
+fn a_shadow_inside_is_where_the_moved_picture_is_not() {
+    // as Figma writes it
+    let shadow = "<feFlood flood-opacity='0' result='bg'/>\
+        <feBlend in='SourceGraphic' in2='bg' result='shape'/>\
+        <feColorMatrix in='SourceAlpha' type='matrix' \
+         values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0' result='hard'/>\
+        <feOffset dx='10'/>\
+        <feComposite in2='hard' operator='arithmetic' k2='-1' k3='1'/>\
+        <feColorMatrix type='matrix' values='0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0'/>\
+        <feBlend in2='shape'/>";
+    let at = [(45, 50), (55, 50), BESIDE];
+    assert_eq!(pixels(&square(shadow), at), [RED, LIME, WHITE]);
+}
+
+#[test]
+fn unknown_names_are_the_previous_result() {
+    let flood = "<feFlood flood-color='red'/>";
+    for name in ["nothing", "FillPaint", "BackgroundImage"] {
+        let more = format!("{flood}<feOffset in='{name}'/>");
+        assert_eq!(pixels(&square(&more), [IN, FAR]), [RED, RED], "{name}");
+        let first = format!("<feOffset in='{name}'/>");
+        assert_eq!(pixels(&square(&first), [IN, FAR]), [LIME, WHITE], "{name}");
+    }
+}
+
+#[test]
+fn a_primitive_paints_where_its_inputs_may() {
+    let small = "<feFlood flood-color='red' x='40' y='40' width='20' height='20'/>";
+    // the blurred square keeps its edges; the moved one is cut
+    let moved = format!("{small}<feOffset dx='10'/>");
+    let at = [(45, 50), (55, 50), (65, 50)];
+    assert_eq!(pixels(&square(&moved), at), [WHITE, RED, WHITE]);
+    // that of the picture is the filter's
+    assert_eq!(
+        pixels(&square("<feOffset dx='10'/>"), at),
+        [WHITE, LIME, LIME]
+    );
+    // none at all
+    let none = "<feFlood flood-color='red' width='0'/>";
+    assert_eq!(pixels(&square(none), at), [WHITE; 3]);
+}
+
+#[test]
+fn the_picture_is_not_cut_to_the_region_but_what_is_made_of_it_is() {
+    let half = |primitives: &str| {
+        format!(
+            "<svg width='100' height='100'><filter id='f' x='0' y='0' width='.5' height='1'>\
+             {primitives}</filter>\
+             <rect x='40' y='40' width='20' height='20' fill='lime' filter='url(#f)'/></svg>"
+        )
+    };
+    let at = [(35, 50), (42, 50), (48, 50), (52, 50)];
+    // what is past the region moves in
+    let moved = pixels(&half("<feOffset dx='-10'/>"), at);
+    assert_eq!(moved, [WHITE, LIME, LIME, WHITE]);
+    let twice = pixels(&half("<feOffset/><feOffset dx='-5'/>"), at);
+    assert_eq!(twice, [WHITE, LIME, WHITE, WHITE]);
+}
+
+#[test]
+fn a_tile_is_the_input_s_subregion() {
+    let tile = "<feFlood flood-color='red' x='0' y='0' width='10' height='10'/>\
+        <feComposite in2='SourceGraphic' operator='over' x='0' y='0' width='20' height='20'/>\
+        <feTile/>";
+    let at = [(5, 5), (15, 5), (25, 45), (35, 45), (85, 85)];
+    assert_eq!(pixels(&square(tile), at), [RED, WHITE, RED, WHITE, RED]);
+}
+
+#[test]
+fn an_image_is_an_element_moved_to_the_subregion() {
+    let body = |target: &str, image: &str| {
+        format!(
+            "<svg width='100' height='100'><defs>{target}</defs>\
+             <filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='100' height='100'>\
+             {image}</filter>\
+             <rect id='r' x='40' y='40' width='20' height='20' fill='lime' filter='url(#f)'/></svg>"
+        )
+    };
+    let blue = "<rect id='b' width='10' height='10' fill='blue'/>";
+    let image = "<feImage href='#b' x='70' y='50'/>";
+    let at = [IN, (75, 55), (85, 55), FAR];
+    assert_eq!(pixels(&body(blue, image), at), [WHITE, BLUE, WHITE, WHITE]);
+    // what it is the filter of is shown without it
+    let own = "<feImage href='#r' x='0' y='0'/>";
+    assert_eq!(pixels(&body("", own), at), [LIME, WHITE, WHITE, WHITE]);
+    // no element, no picture
+    let nothing = "<feImage href='#nothing'/>";
+    assert_eq!(pixels(&body("", nothing), at), [WHITE; 4]);
+}
+
+#[test]
+fn a_filter_of_a_box_has_what_is_past_the_box() {
+    let body = "<svg width='0' height='0'><filter id='f' x='-1' y='-1' width='3' height='3'>\
+         <feOffset dx='20'/></filter></svg>\
+         <div style='width: 30px; height: 30px; filter: url(#f)'>\
+         <div style='width: 45px; height: 10px; background: lime'></div></div>";
+    let at = [(10, 5), (25, 5), (55, 5), (62, 5)];
+    assert_eq!(pixels(body, at), [WHITE, LIME, LIME, WHITE]);
+}
+
+/// Every primitive uses the one before it twice: the picture would be painted 2^40 times
+#[test]
+fn a_filter_that_would_paint_forever_is_none() {
+    let mut many = String::from("<feOffset result='a'/>");
+    for _ in 0..40 {
+        many += "<feMerge result='a'><feMergeNode in='a'/><feMergeNode in='a'/></feMerge>";
+    }
+    let scene = scene(&square(&many));
+    assert!(scene.commands.len() < 1000, "{}", scene.commands.len());
+}
+
+/// So would elements that are each shown twice by the filter of the one before
+#[test]
+fn images_of_images_end() {
+    let mut body = String::from("<svg width='100' height='100'>");
+    for i in 0..40 {
+        body += &format!(
+            "<filter id='f{i}'><feImage href='#r{0}' result='a'/><feImage href='#r{0}'/>\
+             <feMerge><feMergeNode in='a'/><feMergeNode/></feMerge></filter>\
+             <rect id='r{i}' width='9' height='9' filter='url(#f{i})'/>",
+            i + 1
+        );
+    }
+    let commands = scene(&(body + "</svg>")).commands;
+    let fills = commands
+        .iter()
+        .filter(|c| matches!(c, RenderCommand::Fill(_)));
+    assert!(fills.count() < 1 << 20);
+}

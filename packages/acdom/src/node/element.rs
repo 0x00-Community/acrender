@@ -528,7 +528,7 @@ impl ElementData {
         }
     }
 
-    /// acrender: the URL of the picture an `<img>` or an SVG `<image>` shows
+    /// acrender: the URL of the picture an `<img>`, an SVG `<image>` or an `<feImage>` shows
     pub(crate) fn image_source(&self) -> Option<&str> {
         #[cfg(feature = "svg")]
         if self.is_svg_picture() {
@@ -538,10 +538,10 @@ impl ElementData {
         self.attr(local_name!("src"))
     }
 
-    /// acrender: whether it is an SVG `<image>`
+    /// acrender: whether it is an SVG `<image>` or `<feImage>`
     #[cfg(feature = "svg")]
     pub(crate) fn is_svg_picture(&self) -> bool {
-        self.name.ns == markup5ever::ns!(svg) && &*self.name.local == "image"
+        self.name.ns == markup5ever::ns!(svg) && matches!(&*self.name.local, "image" | "feImage")
     }
 
     pub fn image_data(&self) -> Option<&ImageData> {

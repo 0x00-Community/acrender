@@ -9,7 +9,7 @@ use markup5ever::LocalName;
 use super::Kind;
 use super::build::{Builder, Cx, Drawn, clips_overflow};
 use super::units::{Along, AspectRatio};
-use crate::node::{ElementData, ImageData, SvgImageData};
+use crate::node::{ElementData, ImageData};
 
 /// A loaded picture where an `<image>` shows it
 #[derive(Debug)]
@@ -28,16 +28,34 @@ pub struct Picture {
     pub pointer_events: PointerEvents,
 }
 
-fn natural_size(svg: &SvgImageData, area: Size) -> Size {
-    let (w, h) = svg.natural_size_in((area.width as f32, area.height as f32));
-    Size::new(w.into(), h.into())
+/// How large `image` is by itself when there is `area` for it
+fn natural_size(image: &ImageData, area: Size) -> Option<Size> {
+    Some(match image {
+        ImageData::Raster(raster) => Size::new(raster.width.into(), raster.height.into()),
+        ImageData::Svg(svg) => {
+            let (w, h) = svg.natural_size_in((area.width as f32, area.height as f32));
+            Size::new(w.into(), h.into())
+        }
+        ImageData::None => return None,
+    })
+}
+
+/// The sides of an SVG may have no ratio
+fn has_ratio(image: &ImageData) -> bool {
+    match image {
+        ImageData::Svg(svg) if svg.document.is_some() => {
+            svg.viewbox_aspect_ratio().is_some()
+                || (svg.intrinsic_width().is_some() && svg.intrinsic_height().is_some())
+        }
+        _ => true,
+    }
 }
 
 impl Builder<'_> {
     /// The `<image>` element `element`; none until its picture is there
     #[inline(never)]
     pub(super) fn image(
-        &mut self,
+        &self,
         element: &ElementData,
         style: &acss::ComputedStyle,
         cx: &Cx<'_>,
@@ -48,20 +66,8 @@ impl Builder<'_> {
         let (vw, vh) = cx.metrics.viewport;
         // the size a replaced element without one has (CSS 2 §10.3.2)
         let alone = Size::new(300.0, 150.0);
-        let natural = |area: Size| match image {
-            ImageData::Raster(raster) => Some(Size::new(raster.width.into(), raster.height.into())),
-            ImageData::Svg(svg) => Some(natural_size(svg, area)),
-            ImageData::None => None,
-        };
-        let own = natural(alone)?;
-        // the sides of an SVG may have no ratio
-        let ratio = match image {
-            ImageData::Svg(svg) if svg.document.is_some() => {
-                svg.viewbox_aspect_ratio().is_some()
-                    || (svg.intrinsic_width().is_some() && svg.intrinsic_height().is_some())
-            }
-            _ => true,
-        };
+        let own = natural_size(image, alone)?;
+        let ratio = has_ratio(image);
         let other = |known: f64, own: f64, other: f64| match ratio {
             true => known * other / own,
             false => other,
@@ -84,8 +90,25 @@ impl Builder<'_> {
             f64::from(groups.y().resolve(cx.metrics.basis(Along::Y) as f32)),
         );
         let viewport = Rect::from_origin_size(origin, size);
+        let clip = clips_overflow(element, style).then_some(viewport);
+        self.picture(element, style, viewport, clip)
+    }
+
+    /// The picture that `element` loaded, fitted in `viewport`, which `clip` shows a part of
+    pub(super) fn picture(
+        &self,
+        element: &ElementData,
+        style: &acss::ComputedStyle,
+        viewport: Rect,
+        clip: Option<Rect>,
+    ) -> Option<Drawn> {
+        element.image_source()?;
+        let image = element.image_data()?;
+        let groups = &style.groups;
+        let size = viewport.size();
         let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
-        let own = natural(size)?;
+        let own = natural_size(image, size)?;
+        let ratio = has_ratio(image);
         if !(own.width > 0.0 && own.height > 0.0) {
             return None;
         }
@@ -109,7 +132,7 @@ impl Builder<'_> {
         // a hair past it is rounding, not something to clip
         let hair = 1e-6 * (size.width + size.height);
         let overflows = !viewport.inflate(hair, hair).contains_rect(shown);
-        let clip = (overflows && clips_overflow(element, style)).then_some(viewport);
+        let clip = clip.filter(|_| overflows);
         Some(Drawn {
             bounds: Some(viewport),
             ink: Some(clip.map_or(shown, |clip| shown.intersect(clip))),
