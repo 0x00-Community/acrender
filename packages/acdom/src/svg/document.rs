@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use acde_scene::Scene;
 use kurbo::{Affine, Rect, Size};
-use markup5ever::{LocalName, ns};
+use markup5ever::ns;
 use svgtypes::LengthUnit;
 use usvg::roxmltree;
 
@@ -20,7 +20,7 @@ use crate::node::{ElementState, SvgIntrinsicDimensions};
 use crate::traits::net::{Bytes, NetHandler, NetProvider, Request};
 use crate::traits::shell::{ColorScheme, Viewport};
 use crate::util::{SVG_DATA_IMAGE_LIMIT, SvgImages, SvgzBudget};
-use crate::{BaseDocument, DocumentConfig, NodeId, UserAgentStyles, UserAgentStylesheet};
+use crate::{BaseDocument, DocumentConfig, UserAgentStyles, UserAgentStylesheet};
 
 /// What its relative links are resolved against: nothing is there, but a link resolves
 const BASE: &str = "svg-image://document/";
@@ -37,8 +37,8 @@ const DEEPEST: usize = 256;
 const STYLES: &str = "@namespace svg url(http://www.w3.org/2000/svg);
     svg|svg:root {
         display: block !important; box-sizing: content-box !important; overflow: hidden !important;
-        width: 100vw !important; min-width: 0 !important; max-width: none !important;
-        height: 100vh !important; min-height: 0 !important; max-height: none !important;
+        width: 100% !important; min-width: 0 !important; max-width: none !important;
+        height: 100% !important; min-height: 0 !important; max-height: none !important;
         aspect-ratio: auto !important; zoom: 1 !important;
     }
     *, *::before, *::after { animation: none !important; transition: none !important; }";
@@ -253,8 +253,23 @@ impl NetProvider for Embedded {
     }
 }
 
+/// What a document is made from
+struct Source {
+    text: Box<str>,
+    fragment: Option<Box<str>>,
+    /// how deep the document that shows it is in others
+    depth: usize,
+    lang: Option<String>,
+    /// what is left to inflate for what it embeds
+    svgz: SvgzBudget,
+}
+
 struct Open {
-    doc: BaseDocument,
+    source: Source,
+    /// none until it is painted, and when it was let go after that: see [`SvgDocument::painted`]
+    doc: Option<BaseDocument>,
+    /// how often it was made
+    made: usize,
     /// it is the same picture at every size of the same ratio
     scales: bool,
     painted: Vec<(Look, Arc<Painted>)>,
@@ -291,28 +306,20 @@ fn has_viewport_units(text: &str) -> bool {
     })
 }
 
-impl SvgDocument {
-    /// The document whose source is `text`, shown as `fragment` (of its URL, without the `#`) says;
-    /// none when it is not an SVG document
-    pub(crate) fn open(
-        text: &str,
-        fragment: Option<&str>,
-        images: &SvgImages,
-        svgz: &SvgzBudget,
-    ) -> Result<Self, String> {
-        if images.depth >= MAX_SUBDOCUMENT_DEPTH {
-            return Err("SVG images nest too deep".into());
-        }
+impl Source {
+    fn xml(&self) -> Result<roxmltree::Document<'_>, String> {
         let options = roxmltree::ParsingOptions {
             allow_dtd: true,
             ..Default::default()
         };
-        let source = roxmltree::Document::parse_with_options(text, options)
-            .map_err(|error| error.to_string())?;
-        let root = source.root_element();
-        if !(root.has_tag_name((&*ns!(svg), "svg"))) {
-            return Err("the root element is not an SVG <svg>".into());
-        }
+        roxmltree::Document::parse_with_options(&self.text, options)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The document as the fragment says it is shown
+    fn document(&self) -> Result<BaseDocument, String> {
+        let xml = self.xml()?;
+        let root = xml.root_element();
         static SHEETS: std::sync::LazyLock<UserAgentStyles> = std::sync::LazyLock::new(|| {
             UserAgentStyles::new(vec![
                 UserAgentStylesheet::default_sheet(),
@@ -323,43 +330,110 @@ impl SvgDocument {
             ua_styles: Some(SHEETS.clone()),
             base_url: Some(BASE.into()),
             net_provider: Some(Arc::new(Embedded)),
-            subdocument_depth: images.depth + 1,
-            default_lang: images.lang.clone(),
+            subdocument_depth: self.depth + 1,
+            default_lang: self.lang.clone(),
             svg_native: true,
             skip_iframe_content: true,
             ..Default::default()
         });
-        doc.svgz = Some(svgz.clone());
-        doc.svg_image = Some(Box::default());
+        doc.svgz = Some(self.svgz.clone());
+        doc.svg_image = Some(Box::new(self.view(root)));
         let document = doc.root_node().id;
-        let nodes = xml::append(
+        xml::append(
             &mut doc.mutate(),
             document,
             root,
-            DEEPEST / (images.depth + 1),
+            DEEPEST / (self.depth + 1),
         );
-        let root = doc.root_element().id;
-        if let Some(fragment) = fragment.filter(|f| !f.is_empty()) {
-            show_fragment(&mut doc, fragment);
+        let named = self.fragment.as_deref().and_then(|fragment| {
+            doc.get_element_by_id(fragment)
+                .or_else(|| doc.get_element_by_id(&decoded(fragment)))
+        });
+        if let Some(target) = named {
+            doc.change_state(target, |node| {
+                if let Some(element) = node.element_data_mut() {
+                    element.element_state.insert(ElementState::URLTARGET);
+                }
+            });
         }
-        let dimensions = dimensions(&mut doc, root);
+        Ok(doc)
+    }
+
+    /// What the fragment says is shown of the document whose root element is `root`
+    fn view(&self, root: roxmltree::Node<'_, '_>) -> View {
+        let Some(fragment) = self.fragment.as_deref() else {
+            return View::default();
+        };
+        let decoded = decoded(fragment);
+        let named = |id: &str| {
+            root.descendants()
+                .find(|node| node.attribute("id") == Some(id))
+        };
+        match named(fragment).or_else(|| named(&decoded)) {
+            Some(view) if view.has_tag_name((&*ns!(svg), "view")) => View {
+                shows: part_of(view.attribute("viewBox")),
+                aspect: (view.attribute("preserveAspectRatio"))
+                    .map(|text| AspectRatio::parse(Some(text))),
+                ..View::default()
+            },
+            Some(_) => View::default(),
+            None => view_of(&decoded),
+        }
+    }
+}
+
+/// `fragment` without its percent signs
+fn decoded(fragment: &str) -> std::borrow::Cow<'_, str> {
+    percent_encoding::percent_decode_str(fragment)
+        .decode_utf8()
+        .unwrap_or(fragment.into())
+}
+
+impl SvgDocument {
+    /// The document whose source is `text`, shown as `fragment` (of its URL, without the `#`) says;
+    /// none when it is not an SVG document
+    pub(crate) fn open(
+        text: &str,
+        fragment: Option<&str>,
+        images: &SvgImages,
+        svgz: &SvgzBudget,
+    ) -> Result<Self, String> {
+        let source = Source {
+            text: text.into(),
+            fragment: fragment.filter(|f| !f.is_empty()).map(Into::into),
+            depth: images.depth,
+            lang: images.lang.clone(),
+            svgz: svgz.clone(),
+        };
+        if source.depth >= MAX_SUBDOCUMENT_DEPTH {
+            return Err("SVG images nest too deep".into());
+        }
+        let xml = source.xml()?;
+        let root = xml.root_element();
+        if !(root.has_tag_name((&*ns!(svg), "svg"))) {
+            return Err("the root element is not an SVG <svg>".into());
+        }
+        let shows = source.view(root).shows;
+        let (sides, doc) = sides(&source, root)?;
+        let dimensions = dimensions(root, sides, shows);
         let fixed = ["@media", "non-scaling", "foreignObject"];
         let scales =
             !fixed.iter().any(|word| text.contains(word)) && !has_viewport_units(text) && {
-                let shows = doc.svg_image.as_ref().and_then(|view| view.shows);
                 let absolute = |side: Option<svgtypes::Length>| {
                     side.is_some_and(|l| l.unit != LengthUnit::Percent)
                 };
                 matches!(shows, Some(Part::ViewBox(_)))
-                    || doc.nodes[root]
-                        .attr(LocalName::from("viewBox"))
-                        .is_some_and(|text| matches!(view_box(Some(text)), Ok(Some(_))))
+                    || matches!(view_box(root.attribute("viewBox")), Ok(Some(_)))
                     || (absolute(dimensions.width) && absolute(dimensions.height))
             };
+        let bytes = text.len() + root.descendants().count() * 512;
+        drop(xml);
         Ok(Self {
             dimensions,
-            bytes: text.len() + nodes * 512,
+            bytes,
             open: Mutex::new(Open {
+                source,
+                made: usize::from(doc.is_some()),
                 doc,
                 scales,
                 painted: Vec::new(),
@@ -390,7 +464,9 @@ impl SvgDocument {
         }
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let Open {
+            source,
             doc,
+            made,
             scales,
             painted,
         } = &mut *open;
@@ -400,6 +476,13 @@ impl SvgDocument {
             painted.push(known);
             return Some(picture);
         }
+        let doc = match doc {
+            Some(doc) => doc,
+            None => {
+                *made += 1;
+                doc.insert(source.document().ok()?)
+            }
+        };
         doc.resolve_as_image(look);
         *scales &= root_scales(doc);
         let (scene, spills) = paint(doc);
@@ -412,6 +495,11 @@ impl SvgDocument {
             painted.remove(0);
         }
         painted.push((look, picture.clone()));
+        // most are icons that look the same from then on: the picture is all they need. One that is
+        // shown otherwise after all may be again, and what it embeds is only read once
+        if *scales && *made < 2 && !source.text.contains("data:") {
+            open.doc = None;
+        }
         Some(picture)
     }
 }
@@ -423,9 +511,10 @@ impl BaseDocument {
             true => ColorScheme::Dark,
             false => ColorScheme::Light,
         };
+        let mut refitted = false;
         if let Some(view) = &mut self.svg_image {
             view.size = look.size;
-            view.fitted = look.fitted;
+            refitted = std::mem::replace(&mut view.fitted, look.fitted) != look.fitted;
         }
         self.set_viewport(Viewport::new(
             w.ceil() as u32,
@@ -434,9 +523,11 @@ impl BaseDocument {
             color_scheme,
         ));
         self.queue_device_changes(DeviceChanges::VIEWPORT_SIZE);
-        // it may be shown otherwise at the same size
-        let root = self.root_element().id;
-        self.nodes[root].insert_damage(ALL_DAMAGE);
+        if refitted {
+            // what is in it is placed otherwise, even at the same size
+            let root = self.root_element().id;
+            self.nodes[root].insert_damage(ALL_DAMAGE);
+        }
         self.resolve(0.0);
         // pictures its styles ask for are asked for while it is laid out
         for _ in 0..4 {
@@ -448,66 +539,55 @@ impl BaseDocument {
     }
 }
 
-/// Makes the element `fragment` names the target, and shows the document as it says
-fn show_fragment(doc: &mut BaseDocument, fragment: &str) {
-    let decoded = percent_encoding::percent_decode_str(fragment)
-        .decode_utf8()
-        .unwrap_or(fragment.into());
-    let target = (doc.get_element_by_id(fragment)).or_else(|| doc.get_element_by_id(&decoded));
-    let Some(target) = target else {
-        doc.svg_image = Some(Box::new(view_of(&decoded)));
-        return;
+type Sides = [Option<svgtypes::Length>; 2];
+
+/// The `width` and `height` of `root`, and the document of `source` when they depend on a font
+fn sides(
+    source: &Source,
+    root: roxmltree::Node<'_, '_>,
+) -> Result<(Sides, Option<BaseDocument>), String> {
+    let sides = ["width", "height"].map(|name| Length::parse(root.attribute(name)?));
+    let known = |side: Length| match (side.absolute(), side.as_percent()) {
+        (Some(px), _) => Some(svgtypes::Length::new(px, LengthUnit::Px)),
+        (_, percent) => Some(svgtypes::Length::new(percent?, LengthUnit::Percent)),
     };
-    doc.change_state(target, |node| {
-        if let Some(element) = node.element_data_mut() {
-            element.element_state.insert(ElementState::URLTARGET);
-        }
-    });
-    let Some(element) = doc.nodes[target].element_data() else {
-        return;
-    };
-    if element.name.ns == ns!(svg) && &*element.name.local == "view" {
-        let aspect = element.attr(LocalName::from("preserveAspectRatio"));
-        doc.svg_image = Some(Box::new(View {
-            shows: part_of(element.attr(LocalName::from("viewBox"))),
-            aspect: aspect.map(|text| AspectRatio::parse(Some(text))),
-            ..View::default()
-        }));
+    let not_negative = |side: Option<svgtypes::Length>| side.filter(|side| side.number >= 0.0);
+    if sides
+        .into_iter()
+        .flatten()
+        .all(|side| known(side).is_some())
+    {
+        return Ok((sides.map(|side| not_negative(side.and_then(known))), None));
     }
+    let mut doc = source.document()?;
+    doc.resolve_as_image(Look {
+        size: View::default().size,
+        dark: false,
+        fitted: false,
+    });
+    let builder = super::build::Builder::new(&doc);
+    let metrics = builder.metrics(Rect::ZERO);
+    let style = builder.own_style(doc.root_element().id);
+    let sides = sides.map(|side| {
+        let side = side?;
+        not_negative(known(side).or_else(|| {
+            let px = side.resolve(0.0, &metrics, style.as_deref()?);
+            Some(svgtypes::Length::new(px, LengthUnit::Px))
+        }))
+    });
+    drop(style);
+    drop(builder);
+    Ok((sides, Some(doc)))
 }
 
-fn dimensions(doc: &mut BaseDocument, root: NodeId) -> SvgIntrinsicDimensions {
-    let attr = |doc: &BaseDocument, name: &str| {
-        let text = doc.nodes[root].attr(LocalName::from(name))?;
-        Some(text.to_owned())
-    };
-    let sides = ["width", "height"].map(|name| Length::parse(&attr(doc, name)?));
-    if sides.iter().flatten().any(|side| side.is_of_font()) {
-        doc.resolve_as_image(Look {
-            size: View::default().size,
-            dark: false,
-            fitted: false,
-        });
-    }
-    let builder = super::build::Builder::new(doc);
-    let metrics = builder.metrics(Rect::ZERO);
-    let style = builder.own_style(root);
-    let [width, height] = sides.map(|side| {
-        let side = side?;
-        let (number, unit) = match (side.absolute(), side.as_percent()) {
-            (Some(px), _) => (px, LengthUnit::Px),
-            (_, Some(percent)) => (percent, LengthUnit::Percent),
-            _ => (
-                side.resolve(0.0, &metrics, style.as_deref()?),
-                LengthUnit::Px,
-            ),
-        };
-        (number >= 0.0).then(|| svgtypes::Length::new(number, unit))
-    });
-    let own = view_box(attr(doc, "viewBox").as_deref());
-    let shows = doc.svg_image.as_ref().and_then(|view| view.shows);
+fn dimensions(
+    root: roxmltree::Node<'_, '_>,
+    [width, height]: Sides,
+    shows: Option<Part>,
+) -> SvgIntrinsicDimensions {
+    let own = view_box(root.attribute("viewBox"));
     let stretched =
-        AspectRatio::parse(attr(doc, "preserveAspectRatio").as_deref()) == AspectRatio::STRETCH;
+        AspectRatio::parse(root.attribute("preserveAspectRatio")) == AspectRatio::STRETCH;
     let whole = own.ok().flatten().or_else(|| match (width, height) {
         (Some(w), Some(h)) if (w.unit, h.unit) == (LengthUnit::Px, LengthUnit::Px) => {
             Some(Rect::new(0.0, 0.0, w.number, h.number))

@@ -240,15 +240,14 @@ pub(crate) fn effects_of_box(
 
 impl<'d> Builder<'d> {
     pub fn new(doc: &'d BaseDocument) -> Self {
-        let scale = doc.viewport.scale_f64();
-        let (w, h) = doc.viewport.window_size;
+        let (w, h) = doc.css_viewport_size();
         let root_font_size = doc
             .try_root_element()
             .and_then(|root| root.style())
             .map_or(16.0, |style| f64::from(style.font_size()));
         Self {
             doc,
-            page: (f64::from(w) / scale, f64::from(h) / scale),
+            page: (w.into(), h.into()),
             root_font_size,
             zoom: 1.0,
             copies: 0,

@@ -210,11 +210,6 @@ impl Length {
         }
     }
 
-    /// Whether it depends on a font
-    pub(crate) fn is_of_font(self) -> bool {
-        matches!(self.unit, Unit::Em | Unit::Ex | Unit::Ch | Unit::Rem)
-    }
-
     pub(crate) const fn px(value: f64) -> Self {
         Self {
             value,

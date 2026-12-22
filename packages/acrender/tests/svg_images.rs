@@ -207,3 +207,32 @@ fn a_canvas_gets_the_picture_at_its_size() {
     assert_eq!(place, Rect::new(5.0, 20.0, 15.0, 60.0));
     assert_ne!(fill.transform, Affine::IDENTITY);
 }
+
+#[test]
+fn an_image_is_the_same_when_it_is_shown_otherwise() {
+    // its document is let go once it is painted, and made again when that is not enough
+    let image = svg(
+        "viewBox='0 0 10 10' preserveAspectRatio='xMinYMin'",
+        "<rect width='10' height='10' fill='lime'/>",
+    );
+    let page = |style: &str| format!("<img src='{image}' style='{style}'>");
+    let mut doc = page_in(
+        &page("width: 100px; height: 100px"),
+        1.0,
+        ColorScheme::Light,
+    );
+    let img = doc.query_selector("img").ok().flatten().expect("an <img>");
+    for (width, height, side) in [
+        (100, 100, 100.0),
+        (50, 50, 50.0),
+        (200, 100, 100.0),
+        (300, 40, 40.0),
+        (100, 100, 100.0),
+    ] {
+        let style = format!("width: {width}px; height: {height}px");
+        let name = acdom::QualName::new(None, acdom::ns!(), acdom::local_name!("style"));
+        doc.mutate().set_attribute(img, name, &style);
+        doc.resolve(0.0);
+        assert_eq!(fills(&mut doc), [([0.0, 0.0, side, side], LIME, 0)]);
+    }
+}
