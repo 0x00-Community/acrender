@@ -4,7 +4,7 @@
 //! - `SVG_JUDGE_WPT=dir` (a WPT checkout): the reference tests under `svg/` that need no script. A test passes when
 //!   it looks like its references say, within its `fuzzy` allowance.
 //! - `SVG_JUDGE_PICTURES=dir`: every `*.svg` under `dir` with a `*.png` beside it (resvg's test suite) passes when it
-//!   looks like that picture. `SVG_JUDGE_FONTS=dir`: the only fonts there are for those.
+//!   looks like that picture (and `*.html`, at one px per CSS px). `SVG_JUDGE_FONTS=dir`: the only fonts there are for those.
 //!   `SVG_JUDGE_BROWSER=dir`: the same pictures as a browser shows them, `<name>.png` for `<name>.svg` under
 //!   `SVG_JUDGE_PICTURES`, judged on their own (`browser.tsv`): where the two disagree, the browser is right.
 //! - `SVG_JUDGE_ENGINE=native`: draws with `acdom::svg` (`DocumentConfig::svg_native`), not usvg.
@@ -469,7 +469,7 @@ fn compare_pictures(which: &str, root: &Path, expected: &Path) {
     all.sort();
     let cases: Vec<(String, PathBuf)> = all
         .into_iter()
-        .filter(|f| f.extension().is_some_and(|e| e == "svg") && picture(f).exists())
+        .filter(|f| f.extension().is_some_and(|e| e == "svg" || e == "html") && picture(f).exists())
         .map(|f| {
             let name = f.strip_prefix(root).unwrap().to_string_lossy().into_owned();
             (name, f)
@@ -518,6 +518,9 @@ fn compare_pictures(which: &str, root: &Path, expected: &Path) {
 /// Device px per CSS px for a picture `width` px wide of the SVG in `file`: its own width in CSS px is its `width`,
 /// or its `viewBox`'s when it has none
 fn scale_of(file: &Path, width: u32) -> f32 {
+    if file.extension().is_some_and(|e| e == "html") {
+        return 1.0;
+    }
     let text = String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned();
     let tag = text
         .split_once("<svg")
