@@ -333,3 +333,89 @@ fn gradients_and_clip_paths_are_resolved() {
     let clip = kurbo::Shape::bounding_box(&clips[0].shapes[0].path);
     assert_rect(Some(clip), Rect::new(10.0, 0.0, 30.0, 20.0));
 }
+
+#[test]
+fn text_after_a_length_moves_with_it() {
+    // one more step than the gaps there are, as in browsers
+    let step = 200.0 - 2.0 * EM;
+    assert_starts(
+        "<text><tspan textLength=200>ab</tspan><tspan textLength=100>c</tspan>d<tspan x=700>e</tspan></text>",
+        &[
+            (0.0, 0.0),
+            (EM + step, 0.0),
+            (2.0 * EM + 2.0 * step, 0.0),
+            (3.0 * EM + 2.0 * step, 0.0),
+            (700.0, 0.0),
+        ],
+    );
+}
+
+/// A page whose `<image>`s are two red px side by side
+fn with_picture(attributes: &str) -> BaseDocument {
+    let config = DocumentConfig {
+        svg_native: true,
+        net_provider: Some(std::sync::Arc::new(Data)),
+        ..DocumentConfig::default()
+    };
+    let picture =
+        "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='2' height='1'/>";
+    let page =
+        format!("<svg width=100 height=100><image id=i {attributes} href=\"{picture}\" /></svg>");
+    let mut doc = crate::test_html::load(&page, config);
+    for _ in 0..3 {
+        doc.resolve(0.0);
+    }
+    doc
+}
+
+/// Answers `data:` URLs that are text
+struct Data;
+
+impl crate::traits::net::NetProvider for Data {
+    fn fetch(
+        &self,
+        _: usize,
+        request: crate::traits::net::Request,
+        handler: Box<dyn crate::traits::net::NetHandler>,
+    ) {
+        let url = request.url.to_string();
+        let (_, data) = url.split_once(',').expect("a data: URL");
+        let bytes: Vec<u8> = percent_encoding::percent_decode_str(data).collect();
+        handler.bytes(url.clone(), bytes.into());
+    }
+}
+
+fn picture_of(doc: &BaseDocument) -> Option<(Option<Rect>, [f64; 6], Option<Rect>)> {
+    let svg = doc.query_selector("svg").ok().flatten().expect("an <svg>");
+    let tree = build(doc, svg, (100.0, 100.0));
+    let item = tree.items.first()?;
+    match &item.kind {
+        Kind::Image(picture) => Some((item.bounds, picture.transform.as_coeffs(), picture.clip)),
+        other => panic!("{other:?} is no picture"),
+    }
+}
+
+#[test]
+fn an_image_is_loaded_and_fitted() {
+    let of = |attributes: &str| picture_of(&with_picture(attributes)).expect("a picture");
+    let (bounds, transform, clip) = of("x=10 y=20");
+    assert_eq!(bounds, Some(Rect::new(10.0, 20.0, 12.0, 21.0)));
+    assert_eq!((transform, clip), ([1.0, 0.0, 0.0, 1.0, 10.0, 20.0], None));
+    // the other side by its ratio
+    assert_eq!(of("width=10").0, Some(Rect::new(0.0, 0.0, 10.0, 5.0)));
+    let (_, transform, clip) = of("width=10 height=10");
+    assert_eq!((transform, clip), ([5.0, 0.0, 0.0, 5.0, 0.0, 2.5], None));
+    let (_, transform, clip) = of("width=10 height=10 preserveAspectRatio='xMinYMid slice'");
+    assert_eq!(transform, [10.0, 0.0, 0.0, 10.0, 0.0, 0.0]);
+    assert_eq!(clip, Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
+}
+
+#[test]
+fn an_image_without_a_link_shows_nothing() {
+    let mut doc = with_picture("width=10 height=10");
+    let image = doc.query_selector("image").ok().flatten().unwrap();
+    let name = crate::QualName::new(None, markup5ever::ns!(), "href".into());
+    doc.mutate().clear_attribute(image, name);
+    doc.resolve(0.0);
+    assert!(picture_of(&doc).is_none());
+}

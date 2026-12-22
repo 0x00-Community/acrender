@@ -144,7 +144,7 @@ impl<'d> Builder<'d> {
                 break;
             };
             chain.push((node, element, style));
-            next = Self::href(element).and_then(|href| self.target(href));
+            next = super::href(element).and_then(|href| self.target(href));
         }
         chain
     }

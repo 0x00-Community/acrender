@@ -5,14 +5,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use acde_scene::{ColorMatrix, Filter, FilterEffect, GaussianBlur, PaintScene, Scene};
+use acdom::node::ImageData;
 use acdom::svg::{
-    Clip, Effects, Filter as Filtered, Glyphs, Item, Kind, Layer, Mask, Paint, Pattern, Pen, Shape,
-    SvgTree, Text,
+    Clip, Effects, Filter as Filtered, Glyphs, Item, Kind, Layer, Mask, Paint, Pattern, Pen,
+    Picture, Shape, SvgTree, Text,
 };
 use kurbo::{Affine, BezPath, Rect, Shape as _};
 use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
 
-use crate::render::ALMOST_OPAQUE;
+use crate::render::{
+    ALMOST_OPAQUE, draw_svg_image, svg_viewport_affine, to_image_quality, to_peniko_image,
+};
 use crate::tiles::{Budget, span};
 
 /// Pattern tiles are painted inside pattern tiles at most this deep
@@ -268,7 +271,31 @@ impl<S: PaintScene> Painter<'_, S> {
             }
             Kind::Shape(shape) if shape.visible => self.shape(shape, at),
             Kind::Text(text) if text.visible => self.text(text, at, item.ink.unwrap_or_default()),
-            Kind::Shape(_) | Kind::Text(_) => {}
+            Kind::Image(picture) if picture.visible => self.picture(picture, at),
+            Kind::Shape(_) | Kind::Text(_) | Kind::Image(_) => {}
+        }
+    }
+
+    fn picture(&mut self, picture: &Picture, at: Affine) {
+        if let Some(clip) = &picture.clip {
+            self.scene.push_clip_layer(Fill::NonZero, at, clip);
+        }
+        let at = at * picture.transform;
+        match &picture.image {
+            ImageData::Raster(raster) => {
+                let quality = to_image_quality(picture.rendering);
+                let image = to_peniko_image(raster, quality);
+                self.scene.draw_image(image.as_ref(), at);
+            }
+            ImageData::Svg(svg) => {
+                let size = picture.size;
+                let fit = svg_viewport_affine(svg, size.width as f32, size.height as f32);
+                draw_svg_image(self.scene, svg, at * fit);
+            }
+            ImageData::None => {}
+        }
+        if picture.clip.is_some() {
+            self.scene.pop_layer();
         }
     }
 

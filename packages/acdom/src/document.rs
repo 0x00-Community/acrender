@@ -658,8 +658,23 @@ impl BaseDocument {
     pub(crate) fn image_known(&self, node_id: NodeId) -> bool {
         self.is_image_pending(node_id)
             || self.nodes[node_id].element_data().is_some_and(|e| {
-                e.image_tried.is_some() && e.image_tried.as_deref() == e.attr(local_name!("src"))
+                e.image_tried.is_some() && e.image_tried.as_deref() == e.image_source()
             })
+    }
+
+    /// acrender: whether `node_id` is an SVG `<image>` that is loaded as an `<img>` is (with usvg the
+    /// `<svg>` around it loads it, see `svg_with_pictures`)
+    pub(crate) fn shows_svg_picture(&self, node_id: NodeId) -> bool {
+        #[cfg(feature = "svg")]
+        return self.svg_native
+            && self.nodes[node_id]
+                .element_data()
+                .is_some_and(crate::node::ElementData::is_svg_picture);
+        #[cfg(not(feature = "svg"))]
+        {
+            let _ = node_id;
+            false
+        }
     }
 
     pub fn get_focussed_node_id(&self) -> Option<NodeId> {

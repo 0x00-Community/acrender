@@ -9,6 +9,7 @@
 mod build;
 mod clip;
 mod filter;
+mod image;
 mod marker;
 mod paint;
 mod shape;
@@ -26,10 +27,14 @@ use kurbo::{Affine, BezPath, Rect, Shape as _, Stroke};
 
 pub(crate) use build::build;
 pub use filter::Filter;
+pub use image::Picture;
 pub use text::{Face, Glyphs, Text, synthetic_bold};
 pub(crate) use units::{AspectRatio, view_box};
 
+use markup5ever::ns;
+
 use crate::NodeId;
+use crate::node::ElementData;
 
 /// The content of an `<svg>`, in CSS px (zoomed) from the origin of its content box
 #[derive(Debug)]
@@ -61,6 +66,7 @@ pub enum Kind {
     Group(Group),
     Shape(Box<Shape>),
     Text(Box<Text>),
+    Image(Box<Picture>),
 }
 
 /// Children in a coordinate system and viewport of their own (`<svg>`, `<symbol>`, a marker) or in
@@ -221,6 +227,22 @@ impl SvgTree {
             items: Vec::new(),
         }
     }
+}
+
+/// The `href` of an element (`xlink:href` when there is no other)
+pub(crate) fn href(element: &ElementData) -> Option<&str> {
+    let of = |ns: &markup5ever::Namespace| {
+        let mut attrs = element.attrs().iter();
+        attrs
+            .find(|a| &*a.name.local == "href" && a.name.ns == *ns)
+            .map(|a| &*a.value)
+    };
+    of(&ns!()).or_else(|| of(&ns!(xlink))).or_else(|| {
+        let mut attrs = element.attrs().iter();
+        attrs
+            .find(|a| &*a.name.local == "xlink:href")
+            .map(|a| &*a.value)
+    })
 }
 
 /// The union of boxes that may be missing

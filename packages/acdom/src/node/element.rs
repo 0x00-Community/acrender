@@ -528,6 +528,22 @@ impl ElementData {
         }
     }
 
+    /// acrender: the URL of the picture an `<img>` or an SVG `<image>` shows
+    pub(crate) fn image_source(&self) -> Option<&str> {
+        #[cfg(feature = "svg")]
+        if self.is_svg_picture() {
+            // a fragment is no picture
+            return crate::svg::href(self).filter(|link| !link.trim_start().starts_with('#'));
+        }
+        self.attr(local_name!("src"))
+    }
+
+    /// acrender: whether it is an SVG `<image>`
+    #[cfg(feature = "svg")]
+    pub(crate) fn is_svg_picture(&self) -> bool {
+        self.name.ns == markup5ever::ns!(svg) && &*self.name.local == "image"
+    }
+
     pub fn image_data(&self) -> Option<&ImageData> {
         match &self.special_data {
             SpecialElementData::Image(data) => Some(&**data),

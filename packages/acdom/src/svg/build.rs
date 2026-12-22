@@ -103,6 +103,7 @@ impl Drawn {
             Kind::Group(group) => group.stroke_box(),
             Kind::Shape(shape) => shape.stroke_box(self.bounds),
             Kind::Text(text) => text.stroke_box(self.bounds),
+            Kind::Image(_) => self.bounds,
         }
     }
 }
@@ -114,6 +115,7 @@ impl Group {
                 Kind::Group(group) => group.stroke_box(),
                 Kind::Shape(shape) => shape.stroke_box(item.bounds),
                 Kind::Text(text) => text.stroke_box(item.bounds),
+                Kind::Image(_) => item.bounds,
             };
             let place = self.transform * item.transform;
             union(all, own.map(|r| place.transform_rect_bbox(r)))
@@ -284,22 +286,6 @@ impl<'d> Builder<'d> {
         })
     }
 
-    /// The `href` of an element (`xlink:href` when there is no other)
-    pub fn href(element: &'d ElementData) -> Option<&'d str> {
-        let of = |ns: &markup5ever::Namespace| {
-            let mut attrs = element.attrs().iter();
-            attrs
-                .find(|a| &*a.name.local == "href" && a.name.ns == *ns)
-                .map(|a| &*a.value)
-        };
-        of(&ns!()).or_else(|| of(&ns!(xlink))).or_else(|| {
-            let mut attrs = element.attrs().iter();
-            attrs
-                .find(|a| &*a.name.local == "xlink:href")
-                .map(|a| &*a.value)
-        })
-    }
-
     /// Whether following a reference to `node` would never end. Such a reference is as if it were not
     /// there, as browsers do
     pub fn comes_round(&mut self, link: Link, node: NodeId) -> bool {
@@ -424,6 +410,7 @@ impl<'d> Builder<'d> {
                 | "polyline"
                 | "polygon"
                 | "text"
+                | "image"
         );
         if !rendered || self.depth >= MAX_DEPTH || !self.passes_conditions(element) {
             return None;
@@ -445,6 +432,7 @@ impl<'d> Builder<'d> {
             "svg" => this.nested(node, element, &style, cx, None),
             "use" => this.instance(node, element, &style, cx),
             "text" => this.text(node, element, &style, cx),
+            "image" => this.image(element, &style, cx),
             _ => this.shape(node, element, &style, cx),
         });
         self.depth -= 1;
@@ -698,7 +686,7 @@ impl<'d> Builder<'d> {
         style: &Arc<ComputedStyle>,
         cx: &Cx<'_>,
     ) -> Option<Drawn> {
-        let target = self.target(Self::href(element)?)?;
+        let target = self.target(super::href(element)?)?;
         // a `<use>` of an element around it would never end
         let mut around = Some(node);
         while let Some(ancestor) = around {
@@ -794,7 +782,7 @@ impl<'d> Builder<'d> {
 }
 
 /// Whether what leaves the viewport of an element is cut off
-fn clips_overflow(element: &ElementData, style: &ComputedStyle) -> bool {
+pub(super) fn clips_overflow(element: &ElementData, style: &ComputedStyle) -> bool {
     let cut = |o: &Overflow| match o {
         Overflow::Visible => false,
         // on what is not an `<svg>` it is `visible` (SVG 2 §3.7)

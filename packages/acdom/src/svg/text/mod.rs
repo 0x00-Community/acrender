@@ -422,7 +422,7 @@ impl<'d> Builder<'d> {
             Some((crate::css_paths::svg_path(&commands)?.path, None))
         });
         let (path, written) = own.or_else(|| {
-            let target = self.target(Self::href(span.element)?)?;
+            let target = self.target(super::href(span.element)?)?;
             let element = self.svg_element(target)?;
             let style = self.own_style(target)?;
             let path = outline(element, &style, &cx.metrics)?.path;

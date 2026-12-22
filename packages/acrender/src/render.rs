@@ -503,7 +503,7 @@ fn contains_paint(contain: &Contain) -> bool {
     }
 }
 
-fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
+pub(crate) fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
     match image_rendering {
         ImageRendering::Auto | ImageRendering::Smooth | ImageRendering::Optimizequality => {
             peniko::ImageQuality::Medium
@@ -518,13 +518,20 @@ fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
 
 /// The transform from an SVG's rendered tree to a viewport of the given size.
 #[cfg(feature = "svg")]
-fn svg_viewport_affine(svg: &acdom::node::SvgImageData, width: f32, height: f32) -> Affine {
+pub(crate) fn svg_viewport_affine(
+    svg: &acdom::node::SvgImageData,
+    width: f32,
+    height: f32,
+) -> Affine {
     let t = svg.viewport_transform(width, height);
     Affine::new([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from))
 }
 
 /// Ensure that the `resized_image` field has a correctly sized image
-fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> peniko::ImageBrush {
+pub(crate) fn to_peniko_image(
+    image: &RasterImageData,
+    quality: peniko::ImageQuality,
+) -> peniko::ImageBrush {
     peniko::ImageBrush {
         image: ImageData {
             data: image.data.clone(),

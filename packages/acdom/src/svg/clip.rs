@@ -139,7 +139,7 @@ impl Builder<'_> {
         };
         let place = place * transform_about(&style, reference).unwrap_or_default();
         if &*element.name.local == "use" {
-            let Some(target) = Self::href(element).and_then(|href| self.target(href)) else {
+            let Some(target) = super::href(element).and_then(|href| self.target(href)) else {
                 return;
             };
             // only a shape or text may be shown here, not a group or another `<use>`
