@@ -400,3 +400,64 @@ fn a_spans_outline_and_shadow_come_and_go_in_the_cached_frame() {
         assert_eq!(drawn, strokes, "{property}: {value}: {list:?}");
     }
 }
+
+/// A box with an opacity that is not the containing block of an absolute child paints it in its
+/// layer all the same, however far out it is: directly, under a second such box, spread by a
+/// filter of its own, and as it moves, in the cached frame as in the page painted whole
+#[test]
+fn an_opacity_layer_holds_what_is_positioned_out_of_its_box() {
+    let html = "<style>body { margin: 0 } .o { opacity: 0.5; height: 10px }\
+         #a { position: absolute; left: 100px; top: 300px; width: 40px; height: 30px;\
+              background: lime }</style>\
+         <div id=s style='width: 60px; height: 50px; overflow: scroll'>\
+         <div style='height: 20px'></div>\
+         <div class=o><div class=o><div id=a></div></div></div>\
+         <div style='height: 200px'></div></div>";
+    let mut doc = support::load(html, support::config(400, 600, 1.0, None));
+    doc.resolve(0.0);
+    let mut cache = acrender::PaintCache::default();
+    let a = support::by_id(&doc, "a");
+    let steps: [(&str, &str, kurbo::Rect); 5] = [
+        ("top", "300px", kurbo::Rect::new(100.0, 300.0, 140.0, 330.0)),
+        ("top", "400px", kurbo::Rect::new(100.0, 400.0, 140.0, 430.0)),
+        (
+            "box-shadow",
+            "0 50px red",
+            kurbo::Rect::new(100.0, 400.0, 140.0, 480.0),
+        ),
+        (
+            "transform",
+            "translateX(90px)",
+            kurbo::Rect::new(190.0, 400.0, 230.0, 480.0),
+        ),
+        (
+            "filter",
+            "drop-shadow(60px 0 red)",
+            kurbo::Rect::new(190.0, 400.0, 290.0, 480.0),
+        ),
+    ];
+    for (property, value, inks) in steps {
+        doc.mutate().set_style_property(a, property, value);
+        doc.resolve(0.0);
+        let what = format!("{property}: {value}");
+        let layers = half_layers(&check(&mut doc, &mut cache, &what));
+        assert_eq!(layers.len(), 2, "{what}");
+        for layer in layers {
+            assert!(
+                layer.contains_rect(inks),
+                "{what}: {inks:?} in the layer {layer:?}"
+            );
+        }
+        check(&mut doc, &mut cache, "reused");
+    }
+    let s = support::by_id(&doc, "s");
+    doc.scroll_to(s, 0.0, 40.0, acdom::ScrollBehavior::Instant);
+    doc.resolve(0.0);
+    let inks = kurbo::Rect::new(190.0, 400.0, 290.0, 480.0);
+    for layer in half_layers(&check(&mut doc, &mut cache, "scrolled")) {
+        assert!(
+            layer.contains_rect(inks),
+            "scrolled: {inks:?} in the layer {layer:?}"
+        );
+    }
+}

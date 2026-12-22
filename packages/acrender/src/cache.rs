@@ -140,7 +140,7 @@ impl Dep {
             && self.viewport_scroll == self.root.then(|| viewport_scroll_of(doc))
             && self.children.as_deref() == node.paint_children.borrow().as_deref()
             && self.hoisted.iter().copied().eq(hoisted_of(doc, node))
-            && self.overflow.is_none_or(|o| o == *node.filtered_ink())
+            && self.overflow.is_none_or(|o| o == node.seen_ink())
     }
 }
 
@@ -151,7 +151,8 @@ impl Dep {
 /// ancestor of a moving box keeps its fragment).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum InkDep {
-    Box(NodeId, Rect),
+    /// a box: what it and its layers paint, and where its filter shows that
+    Box(NodeId, [Rect; 2]),
     Span {
         root: NodeId,
         span: NodeId,
@@ -162,7 +163,7 @@ pub(crate) enum InkDep {
 impl InkDep {
     /// The ink of the box `node` as it is now
     pub(crate) fn of_box(node: &Node) -> Self {
-        InkDep::Box(node.id, *node.ink_overflow())
+        InkDep::Box(node.id, [node.layer_ink(), node.seen_ink()])
     }
 
     /// What the positioned span `span` draws of the lines of `root` as it is now

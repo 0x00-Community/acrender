@@ -117,7 +117,7 @@ impl crate::svg_tree::Boxes for SvgBoxes<'_, '_, '_> {
         if let Some(builder) = painter.recording.borrow_mut().last_mut() {
             builder.inks.push(crate::cache::InkDep::of_box(node));
         }
-        Affine::scale(1.0 / painter.scale).transform_rect_bbox(*node.filtered_ink())
+        Affine::scale(1.0 / painter.scale).transform_rect_bbox(node.seen_ink())
     }
 
     /// Where the document laid it out, the box is a boundary as any other: a fragment being recorded

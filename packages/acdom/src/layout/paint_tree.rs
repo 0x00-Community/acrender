@@ -264,6 +264,13 @@ impl HoistedPaintChild {
         !chain_offset(tree, self.placed_in(tree), Some(sc_root_id)).1
     }
 
+    /// Whether it, or a layer it lets out itself, escapes `sc_root_id`
+    fn is_let_out(&self, tree: &NodeTree, sc_root_id: NodeId) -> bool {
+        let inner = || tree.get(self.node_id)?.stacking_context.as_ref();
+        self.escapes_overflow_of(tree, sc_root_id)
+            || inner().is_some_and(|inner| inner.lets_out(tree, self.node_id))
+    }
+
     /// acrender: the area the child paints, in CSS pixels relative to the border box of its
     /// stacking-context root `sc_root_id` (unscrolled): its scrollable overflow, transformed, or a
     /// span's part of its inline root's lines; `None` for an entry whose node was removed since the
@@ -336,12 +343,13 @@ impl HoistedPaintChild {
         // submenu of a fixed menu) lies outside the child's overflow but is hit through it
         if node.transform().is_none()
             && let Some(inner) = &node.stacking_context
-            && inner
-                .children
-                .iter()
-                .any(|c| c.escapes_overflow_of(tree, self.node_id))
+            && let Some(nested) = match ink {
+                true => inner.escaping_ink(tree, self.node_id, scale),
+                false => (inner.children.iter())
+                    .any(|c| c.escapes_overflow_of(tree, self.node_id))
+                    .then(|| inner.hoisted_content_bbox(tree, self.node_id, scale)),
+            }
         {
-            let nested = inner.hoisted_content_bbox(tree, self.node_id, scale);
             let scroll = node.scroll_offset();
             rect.left = rect.left.min(left + nested.left - scroll.x as f32);
             rect.top = rect.top.min(top + nested.top - scroll.y as f32);
@@ -357,6 +365,38 @@ impl HoistedPaintChild {
     }
 }
 
+impl crate::Node {
+    /// What the layers in a containing block outside this stacking context paint, in the space of
+    /// [`Self::ink_overflow`]
+    fn escaping_ink(&self) -> Option<kurbo::Rect> {
+        let context = self.stacking_context.as_ref()?;
+        let scale = self.layout_data().overflow_of.1;
+        let area = context.escaping_ink(self.tree(), self.id, scale)?;
+        let scroll = self.scroll_offset();
+        let area = kurbo::Rect::new(
+            area.left.into(),
+            area.top.into(),
+            area.right.into(),
+            area.bottom.into(),
+        );
+        Some((area - kurbo::Vec2::new(scroll.x, scroll.y)).scale_from_origin(scale))
+    }
+
+    /// [`Self::ink_overflow`] and what the layers painted in this stacking context paint outside
+    /// it: what an effect on the box is given
+    pub fn layer_ink(&self) -> kurbo::Rect {
+        let ink = *self.ink_overflow();
+        self.escaping_ink().map_or(ink, |out| ink.union(out))
+    }
+
+    /// The same as the box's own `filter` spreads it, where any of it is seen. A box with a filter
+    /// is the containing block of all in it: it lets no layer out.
+    pub fn seen_ink(&self) -> kurbo::Rect {
+        let ink = *self.filtered_ink();
+        self.escaping_ink().map_or(ink, |out| ink.union(out))
+    }
+}
+
 #[derive(Debug)]
 pub struct StackingContext {
     pub children: ThinVec<HoistedPaintChild>,
@@ -365,6 +405,8 @@ pub struct StackingContext {
     /// `(geometry generation, bounding box of the hoisted children)`, see
     /// [`Self::hoisted_content_bbox`].
     hoisted_content_bbox: Cell<(u64, Rect<f32>)>,
+    /// The same of [`Self::lets_out`]
+    lets_out: Cell<(u64, bool)>,
 }
 
 impl StackingContext {
@@ -374,6 +416,7 @@ impl StackingContext {
             children,
             negative_z_count: 0,
             hoisted_content_bbox: Cell::new((0, Rect::ZERO)),
+            lets_out: Cell::new((0, false)),
         };
         sc.sort();
         sc
@@ -407,6 +450,34 @@ impl StackingContext {
         }
         self.hoisted_content_bbox.set((generation, area));
         area
+    }
+
+    /// Whether some of its layers are in a containing block outside its root `sc_root_id`, whose
+    /// overflow has nothing of them
+    fn lets_out(&self, tree: &NodeTree, sc_root_id: NodeId) -> bool {
+        let generation = tree.geometry_generation();
+        let (stamp, cached) = self.lets_out.get();
+        if stamp == generation {
+            return cached;
+        }
+        let any = (self.children.iter()).any(|child| child.is_let_out(tree, sc_root_id));
+        self.lets_out.set((generation, any));
+        any
+    }
+
+    /// The ink of those layers, as [`HoistedPaintChild::ink_area`] gives it
+    fn escaping_ink(&self, tree: &NodeTree, sc_root_id: NodeId, scale: f64) -> Option<Rect<f32>> {
+        if !self.lets_out(tree, sc_root_id) {
+            return None;
+        }
+        let out = (self.children.iter()).filter(|child| child.is_let_out(tree, sc_root_id));
+        let areas = out.filter_map(|child| child.ink_area(tree, sc_root_id, scale));
+        areas.reduce(|a, b| Rect {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        })
     }
 
     /// acrender: drop a removed node

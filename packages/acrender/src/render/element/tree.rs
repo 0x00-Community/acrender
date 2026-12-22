@@ -23,7 +23,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         }
         let zoom = node.style().map_or(1.0, |s| f64::from(s.effective_zoom()));
         let at = transform * Affine::scale(self.scale * zoom);
-        let area = transform.transform_rect_bbox(*node.ink_overflow());
+        let area = transform.transform_rect_bbox(node.layer_ink());
         Some((effects, at, area))
     }
 
@@ -247,7 +247,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // acrender: by what the box and what is in it may paint (acdom `layout::ink`): text past
         // its box, its shadows and its outline (upstream culled by the scrollable overflow, which
         // has none of them: a box left of the viewport lost the text and shadow that reach into it)
-        let overflow = *node.filtered_ink();
+        let overflow = node.seen_ink();
         let transform = parent_style_transform
             * Affine::translate(box_position)
             * node.transform().as_deref().copied().unwrap_or_default();
@@ -448,7 +448,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 // acrender: the box's ink overflow, or the border box (the bounding box of its
                 // path) for a backdrop filter
                 let mut effect_layer_clip = match ink_in_layer {
-                    true => *node.ink_overflow(),
+                    true => node.layer_ink(),
                     false => cx.frame.border_box,
                 };
                 effect_layer_clip.x0 += filter_expansion_area.x0;
