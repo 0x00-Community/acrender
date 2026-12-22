@@ -1,6 +1,4 @@
 use crate::traits::node_id::NodeId;
-#[cfg(feature = "svg")]
-use markup5ever::local_name;
 
 use crate::layout::display::{Display, DisplayInside, DisplayOutside};
 use crate::net::ResourceHandler;
@@ -212,9 +210,7 @@ impl BaseDocument {
         // ancestors only repaint; upstream passed the descendants' damage on, reconstructing and
         // relaying out every ancestor up to the root.
         #[cfg(feature = "svg")]
-        let is_svg = self.nodes[node_id]
-            .data
-            .is_element_with_tag_name(&local_name!("svg"));
+        let is_svg = self.is_outer_svg(node_id);
         #[cfg(feature = "svg")]
         if is_svg {
             damage_for_parent = own_damage | (damage_from_children & RestyleDamage::REPAINT);

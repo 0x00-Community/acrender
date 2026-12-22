@@ -1,6 +1,8 @@
 use markup5ever::{local_name, ns};
 
 use crate::Node;
+#[cfg(feature = "svg")]
+use crate::NodeId;
 
 impl Node {
     pub(crate) fn is_svg_foreign_object(&self) -> bool {
@@ -23,6 +25,18 @@ impl crate::BaseDocument {
     /// the shapes, its opacity, clips, masks and filters are the tree's
     pub fn is_in_svg_tree(&self, node: &Node) -> bool {
         node.is_svg_foreign_object()
+    }
+
+    /// acrender: whether `node` is an `<svg>` that is a CSS box and draws all that is in it, not one
+    /// among the shapes of another
+    #[cfg(feature = "svg")]
+    pub(crate) fn is_outer_svg(&self, node: NodeId) -> bool {
+        let node = &self.nodes[node];
+        (node.element_data()).is_some_and(|e| e.name.local == local_name!("svg"))
+            && !(node.parent.and_then(|parent| self.nodes.get(parent))).is_some_and(|parent| {
+                (parent.element_data()).is_some_and(|e| e.name.ns == ns!(svg))
+                    && !parent.is_svg_foreign_object()
+            })
     }
 }
 
@@ -366,6 +380,28 @@ mod tests {
             built,
             "an unchanged frame builds the <svg> again"
         );
+    }
+
+    #[test]
+    fn a_change_in_a_foreign_object_of_an_inner_svg_leaves_its_lines() {
+        let mut doc = load(
+            "<svg width=100 height=100><svg><foreignObject id=f width=90 height=90>\
+             <b id=b></b>one<div>two</div>three</foreignObject></svg></svg>",
+        );
+        let (f, b) = (by_id(&doc, "f"), by_id(&doc, "b"));
+        let lines = |doc: &BaseDocument| -> Vec<usize> {
+            (doc.nodes[f].layout_children.borrow().iter().flatten())
+                .map(|&id| {
+                    let element = doc.nodes[id].element_data().unwrap();
+                    let text = element.inline_layout_data.as_ref().unwrap();
+                    text.layout.lines().count()
+                })
+                .collect()
+        };
+        assert_eq!(lines(&doc), [1, 1, 1]);
+        doc.mutate().set_attribute(b, attr("title"), "x");
+        doc.resolve(0.0);
+        assert_eq!(lines(&doc), [1, 1, 1]);
     }
 
     #[test]
