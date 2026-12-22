@@ -3,6 +3,9 @@ use std::sync::LazyLock;
 use kurbo::{Affine, Rect};
 use peniko::color::{AlphaColor, Srgb};
 
+/// Effects on the picture of a layer, each on what the one before it made. Their lengths are in the
+/// layer's own coordinates, as its clip and its corners are: the layer's transform is all there is
+/// between them and pixels
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filter {
     effects: Vec<FilterEffect>,
@@ -12,7 +15,8 @@ pub struct Filter {
 impl FromIterator<FilterEffect> for Filter {
     fn from_iter<I: IntoIterator<Item = FilterEffect>>(effects: I) -> Self {
         let effects: Vec<FilterEffect> = effects.into_iter().collect();
-        let expansion = effects.iter().fold(Rect::ZERO, |all, e| all.union(e.expansion()));
+        let expansion = effects.iter().map(FilterEffect::expansion);
+        let expansion = expansion.fold(Rect::ZERO, |a, b| Rect::new(a.x0 + b.x0, a.y0 + b.y0, a.x1 + b.x1, a.y1 + b.y1));
         Self { effects, expansion }
     }
 }
@@ -22,6 +26,7 @@ impl Filter {
         &self.effects
     }
 
+    /// How far past the picture the filtered one reaches on each side
     pub fn expansion(&self) -> Rect {
         self.expansion
     }

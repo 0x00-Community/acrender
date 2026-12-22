@@ -3,8 +3,13 @@ use acdom::acss::values::effects::{AmountKind, ComputedFilter, ComputedFilterFun
 
 use acde_scene::{ColorMatrix, DropShadow, Filter, FilterEffect, GaussianBlur};
 
-/// `filter` / `backdrop-filter` of `style` as acde-scene filter effects (`None` for `none`)
-pub(crate) fn convert_filters(style: &ComputedStyle, filters: &ComputedFilter) -> Option<Filter> {
+/// `filter` / `backdrop-filter` of `style` as acde-scene filter effects (`None` for `none`), of a layer
+/// that has `scale` px to a CSS px
+pub(crate) fn convert_filters(
+    style: &ComputedStyle,
+    filters: &ComputedFilter,
+    scale: f64,
+) -> Option<Filter> {
     // A chain that references an SVG filter (`url()`) is ignored as a whole: the painter has no SVG
     // filters, and a reference that does not resolve to one disables the chain (Filter Effects 1)
     if filters.0.is_empty()
@@ -20,7 +25,7 @@ pub(crate) fn convert_filters(style: &ComputedStyle, filters: &ComputedFilter) -
         filters
             .0
             .iter()
-            .filter_map(|f| convert_single_filter(style, f))
+            .filter_map(|f| convert_single_filter(style, f, scale))
             .collect(),
     )
 }
@@ -28,10 +33,12 @@ pub(crate) fn convert_filters(style: &ComputedStyle, filters: &ComputedFilter) -
 pub(crate) fn convert_single_filter(
     style: &ComputedStyle,
     filter: &ComputedFilterFunction,
+    scale: f64,
 ) -> Option<FilterEffect> {
+    let px = |length: f32| (f64::from(values::zoomed(style, length)) * scale) as f32;
     Some(match filter {
         ComputedFilterFunction::Blur(radius) => GaussianBlur {
-            std_deviation: values::zoomed(style, *radius),
+            std_deviation: px(*radius),
         }
         .into(),
         ComputedFilterFunction::Amount(kind, amount) => {
@@ -51,10 +58,10 @@ pub(crate) fn convert_single_filter(
             ColorMatrix::hue_rotate(values::degrees(angle).to_radians() as f32).into()
         }
         ComputedFilterFunction::DropShadow(shadow) => DropShadow {
-            dx: values::zoomed(style, shadow.x),
-            dy: values::zoomed(style, shadow.y),
+            dx: px(shadow.x),
+            dy: px(shadow.y),
             // acrender: drop-shadow()'s third length is the standard deviation, not box-shadow's blur radius (Filter Effects 1)
-            std_deviation: values::zoomed(style, shadow.blur),
+            std_deviation: px(shadow.blur),
             // TODO: pass in correct currentColor
             color: values::color_against(
                 &shadow.color,

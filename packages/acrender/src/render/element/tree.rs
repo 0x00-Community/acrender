@@ -401,9 +401,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 
         let filter = match in_svg_tree {
             true => None,
-            false => convert_filters(style, style.groups.filter()).map(Arc::new),
+            false => convert_filters(style, style.groups.filter(), self.scale).map(Arc::new),
         };
-        let backdrop_filter = convert_filters(style, style.groups.backdrop_filter()).map(Arc::new);
+        let backdrop_filter =
+            convert_filters(style, style.groups.backdrop_filter(), self.scale).map(Arc::new);
         // acrender: the box's shadows and outline are in its effect layer, faded and filtered with
         // what it holds and clipped by its clip-path and mask, as in Chrome; the layer covers the
         // box's ink overflow. A backdrop filter's layer is the border box (the area it filters
