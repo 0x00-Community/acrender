@@ -301,6 +301,18 @@ fn push_hoisted_child(
     out.push(child_id, doc);
 }
 
+/// acrender: drops the boxes `node_id` was laid out as when it had one of its own: a span that no
+/// longer has a block in it is part of its inline root's text, and a `display: contents` element's
+/// children are laid out in its parent
+fn forget_boxes(doc: &mut BaseDocument, node_id: NodeId) {
+    let node = &mut doc.nodes[node_id];
+    *node.layout_children.borrow_mut() = None;
+    *node.paint_children.borrow_mut() = None;
+    for anonymous in std::mem::take(&mut node.anonymous_blocks) {
+        doc.deallocate_anonymous_block(anonymous);
+    }
+}
+
 /// Push the container's children (and ::before/::after pseudos) as layout
 /// children, hoisting transparently through display:contents nodes and
 /// filtering out comments and whitespace.
@@ -585,6 +597,7 @@ fn collect_layout_children_with_wrap(
         DisplayInside::Contents => {
             doc.nodes[container_node_id]
                 .remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
+            forget_boxes(doc, container_node_id);
             // display:contents is transparent for box generation: hoist the
             // children THEMSELVES (not their layout children) into the
             // parent, recursing only through nested contents nodes.
@@ -1203,7 +1216,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
 
     iter_children_and_pseudos!(doc.nodes[inline_context_root_node_id], |child_id| {
         find_inline_layout_embedded_boxes_recursive(
-            &mut doc.nodes,
+            doc,
             inline_context_root_node_id,
             child_id,
             layout_children,
@@ -1240,7 +1253,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
     /// children and `::after`), with a stack of its own rather than recursively, as inline content
     /// can nest deeper than a thread's stack holds frames
     fn find_inline_layout_embedded_boxes_recursive(
-        nodes: &mut crate::NodeTree,
+        doc: &mut BaseDocument,
         parent_id: NodeId,
         node_id: NodeId,
         layout_children: &mut ThinVec<NodeId>,
@@ -1248,7 +1261,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
         // what is left to go through, last first, each with the node its layout parent is
         let mut pending = vec![(parent_id, node_id)];
         while let Some((parent_id, node_id)) = pending.pop() {
-            let node = &mut nodes[node_id];
+            let node = &mut doc.nodes[node_id];
 
             // Set layout_parent for node.
             node.layout_parent.set(Some(parent_id));
@@ -1314,7 +1327,8 @@ pub(crate) fn find_inline_layout_embedded_boxes(
             // its content, to go through next: a `display: contents` element's children (laid
             // out in its parent), an inline's `::before`, children and `::after`
             if let Some((layout_parent, pseudos)) = inside {
-                let node = &nodes[node_id];
+                forget_boxes(doc, node_id);
+                let node = &doc.nodes[node_id];
                 let (before, after) = match pseudos {
                     true => (node.before(), node.after()),
                     false => (None, None),
@@ -1387,6 +1401,34 @@ mod tests {
             doc.nodes[b].final_layout().location,
         );
         assert!(b.x > a.x && a.y == b.y);
+    }
+
+    /// acrender: a span a block was in is laid out as a block of its own, with anonymous boxes for
+    /// the inline content around the block; without the block, or as `display: contents`, it has no
+    /// box, and must not keep the boxes it had (every resolve of a debug build checks that a box's
+    /// layout children point back at it)
+    #[test]
+    fn a_span_that_stops_being_a_box_keeps_none_of_its_boxes() {
+        for change in ["", "class=c"] {
+            let mut doc = load(
+                "<style>.c, .c div { display: contents }</style>text <span id=s>in \
+                 <canvas width=5 height=5></canvas><b id=b><div>block</div></b></span> text",
+            );
+            let (s, b) = (by_id(&doc, "s"), by_id(&doc, "b"));
+            assert!(!doc.nodes[s].anonymous_blocks.is_empty());
+            let boxes = doc.nodes.len();
+            if change.is_empty() {
+                doc.mutate().remove_node(b);
+            } else {
+                let class = crate::QualName::new(None, crate::ns!(), "class".into());
+                doc.mutate().set_attribute(s, class, "c");
+            }
+            doc.resolve(0.0);
+            doc.resolve(0.0);
+            assert!(doc.nodes[s].anonymous_blocks.is_empty(), "{change}");
+            assert!(doc.nodes[s].layout_children.borrow().is_none(), "{change}");
+            assert!(doc.nodes.len() < boxes, "{change}");
+        }
     }
 
     /// acrender: a float or an out-of-flow box among inline content, in a block that also has a
