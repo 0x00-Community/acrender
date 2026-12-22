@@ -11,13 +11,13 @@ use acdom::svg::{
     Clip, Effects, Filter as Filtered, Foreign, Glyphs, Item, Kind, Layer, Mask, Op, Paint,
     Pattern, Pen, Picture, Shape, Step, SvgTree, Text,
 };
-use kurbo::{Affine, BezPath, Rect, Shape as _};
+use kurbo::{Affine, BezPath, Rect, Shape as _, Size};
 use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
 
 use crate::render::{ALMOST_OPAQUE, ShownSvg, draw_svg_image, to_image_quality, to_peniko_image};
 use crate::tiles::{Budget, span};
 
-/// Pattern tiles are painted inside pattern tiles at most this deep
+/// Pattern tiles and filter images are painted inside others at most this deep
 const MAX_PATTERN_DEPTH: u8 = 8;
 
 /// How far past what an item paints its layer reaches, so that the antialiased edge is not cut
@@ -34,12 +34,12 @@ const LUMINANCE: ColorMatrix = ColorMatrix([
 
 /// What painting the patterns of one tree shares
 struct Patterns {
-    /// each tile, recorded at its first use
+    /// each tile and filter image, recorded at its first use
     tiles: HashMap<TileKey, Rc<Scene>>,
     budget: Budget,
 }
 
-/// A pattern's content, where it is in the tile and the tile's size
+/// The content of a pattern or filter image, where it is in the tile and the tile's size
 type TileKey = (*const Item, [u64; 8]);
 
 /// The boxes of CSS in a tree (`<foreignObject>`), which the document lays out and paints
@@ -191,7 +191,14 @@ impl Painter<'_> {
         match op {
             Op::Source => source(self, at),
             Op::Nothing => {}
-            Op::Picture(items, transform) => self.items(items, at * *transform),
+            Op::Picture(items, transform) => {
+                let picture = self.kept(items, *transform, None);
+                if let Some(picture) = picture
+                    && self.patterns.budget.spend("SVG filter image", 1, &picture)
+                {
+                    self.scene.append_scene((*picture).clone(), at);
+                }
+            }
             Op::Flood(color) => self.scene.fill(Fill::NonZero, at, *color, None, reach),
             Op::Effects(of, effects) => {
                 self.scene.push_layer(
@@ -683,29 +690,38 @@ impl Painter<'_> {
 
     /// The tile of `pattern`, its top left corner at the origin; none for one too deep inside others
     fn tile(&mut self, pattern: &Pattern) -> Option<Rc<Scene>> {
-        let size = Rect::from_origin_size((0.0, 0.0), pattern.tile.size());
-        let [a, b, c, d, e, f] = pattern.content.as_coeffs();
-        let numbers = [a, b, c, d, e, f, size.x1, size.y1].map(f64::to_bits);
-        let key = (pattern.items.as_ptr(), numbers);
+        self.kept(&pattern.items, pattern.content, Some(pattern.tile.size()))
+    }
+
+    /// `items` placed by `at`, and cut to `size` from the origin, painted once however often they are
+    /// used: what is in them may be used many times over, too. None when too deep inside others
+    fn kept(&mut self, items: &[Item], at: Affine, size: Option<Size>) -> Option<Rc<Scene>> {
+        let [a, b, c, d, e, f] = at.as_coeffs();
+        let (w, h) = size.map_or((-1.0, -1.0), |size| (size.width, size.height));
+        let key = (items.as_ptr(), [a, b, c, d, e, f, w, h].map(f64::to_bits));
         if let Some(known) = self.patterns.tiles.get(&key) {
             return Some(known.clone());
         }
         if self.depth >= MAX_PATTERN_DEPTH {
             return None;
         }
-        let mut tile = Scene::new();
-        tile.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &size);
+        let mut scene = Scene::new();
+        if let Some(size) = size {
+            scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &size.to_rect());
+        }
         Painter {
-            scene: &mut tile,
+            scene: &mut scene,
             patterns: &mut *self.patterns,
             boxes: self.boxes,
             depth: self.depth + 1,
         }
-        .items(&pattern.items, pattern.content);
-        tile.pop_layer();
-        let tile = Rc::new(tile);
-        self.patterns.tiles.insert(key, tile.clone());
-        Some(tile)
+        .items(items, at);
+        if size.is_some() {
+            scene.pop_layer();
+        }
+        let scene = Rc::new(scene);
+        self.patterns.tiles.insert(key, scene.clone());
+        Some(scene)
     }
 }
 

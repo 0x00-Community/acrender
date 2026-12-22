@@ -172,6 +172,23 @@ fn a_filter_that_would_paint_forever_is_none() {
     assert!(scene.commands.len() < 1000, "{}", scene.commands.len());
 }
 
+/// The image of each filter is an element with a filter that shows the next 200 times
+#[test]
+fn images_shown_often_in_images_shown_often_end() {
+    let mut body = String::from("<svg width='100' height='100'>");
+    let nodes = "<feMergeNode in='a'/>".repeat(200);
+    for i in 0..7 {
+        body += &format!(
+            "<filter id='f{i}'><feImage href='#r{}' result='a'/><feMerge>{nodes}</feMerge></filter>\
+             <rect id='r{i}' width='9' height='9' filter='url(#f{i})'/>",
+            i + 1
+        );
+    }
+    body += "<rect id='r7' width='9' height='9'/></svg>";
+    let count = scene(&body).commands.len();
+    assert!(count < 1 << 22, "{count}");
+}
+
 /// So would elements that are each shown twice by the filter of the one before
 #[test]
 fn images_of_images_end() {
