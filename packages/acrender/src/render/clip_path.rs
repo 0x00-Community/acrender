@@ -4,6 +4,7 @@ use acdom::acss::properties::keywords::Position;
 use acdom::acss::values::effects::ClipOf;
 use acdom::acss::values::shape::{ClipPathOf, GeometryBox};
 use kurbo::{BezPath, Rect, Shape};
+use peniko::Fill;
 
 impl ElementCx<'_, '_> {
     /// Compute the rectangle (in scaled pixels, relative to the border box origin) described by
@@ -32,9 +33,9 @@ impl ElementCx<'_, '_> {
         Some(Rect::new(x0, y0, x1.max(x0), y1.max(y0)))
     }
 
-    /// Compute the clip-path BezPath (if any) for this element.
+    /// The clip-path (if any) for this element, and the rule for what is inside it.
     /// Returns `None` if clip-path is `none` or unsupported.
-    pub(super) fn clip_path_shape(&self) -> Option<BezPath> {
+    pub(super) fn clip_path_shape(&self) -> Option<(Fill, BezPath)> {
         match self.style.groups.clip_path() {
             ClipPathOf::None => None,
             // URL references (e.g. `clip-path: url(#myClip)`) are not yet supported
@@ -42,15 +43,18 @@ impl ElementCx<'_, '_> {
             ClipPathOf::Shape(shape, geometry_box) => {
                 let reference_box =
                     self.resolve_geometry_box(geometry_box.unwrap_or(GeometryBox::BorderBox));
-                match shape {
-                    Some(shape) => acdom::css_paths::basic_shape(
-                        &self.style,
-                        shape,
-                        reference_box,
-                        f64::from(self.style.effective_zoom()),
+                Some(match shape {
+                    Some(shape) => (
+                        acdom::css_paths::fill_rule(shape),
+                        acdom::css_paths::basic_shape(
+                            &self.style,
+                            shape,
+                            reference_box,
+                            f64::from(self.style.effective_zoom()),
+                        ),
                     ),
-                    None => Some(reference_box.into_path(0.1)),
-                }
+                    None => (Fill::NonZero, reference_box.into_path(0.1)),
+                })
             }
         }
     }

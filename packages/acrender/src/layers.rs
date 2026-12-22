@@ -3,7 +3,7 @@
 //! a whole-page one) and kept accounting nothing read.
 use acde_scene::corner::LayerShape;
 use acde_scene::{Filter, PaintScene};
-use kurbo::{Affine, Shape};
+use kurbo::{Affine, BezPath, Shape};
 use peniko::{Fill, Mix};
 use std::sync::Arc;
 
@@ -49,6 +49,22 @@ pub(crate) fn maybe_with_layer<S: PaintScene>(
     push_layer(scene, shape, opacity, transform, filter, backdrop_filter);
     paint(scene);
     scene.pop_layer();
+}
+
+/// acrender: paints `paint` clipped to a path, filled by its rule, or as it is when there is none
+pub(crate) fn maybe_clipped<S: PaintScene>(
+    scene: &mut S,
+    clip: Option<&(Fill, BezPath)>,
+    transform: Affine,
+    paint: impl FnOnce(&mut S),
+) {
+    if let Some((rule, path)) = clip {
+        scene.push_clip_layer(*rule, transform, path);
+    }
+    paint(scene);
+    if clip.is_some() {
+        scene.pop_layer();
+    }
 }
 
 /// acrender: like `maybe_with_layer`, but a layer with a backdrop filter also carries the element's

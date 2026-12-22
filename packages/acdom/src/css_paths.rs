@@ -1,21 +1,23 @@
 //! acrender: paths out of acss computed values: SVG path data (`d`, `path()`) and the CSS basic
 //! shapes (`clip-path`), for the painter and the SVG tree.
 
+use acde_scene::peniko::Fill;
 use acss::ComputedStyle;
 use acss::values::angle::ComputedAngle;
 use acss::values::calc::ComputedLp;
+use acss::values::decoration::CornerOf;
 use acss::values::shape::{
-    Anchor, CommandOf, ComputedBasicShape, ControlOf, EndPointOf, Extent, FillRule, LineOf,
-    RadiusOf, ShapeOf,
+    Anchor, CommandOf, ComputedBasicShape, ControlOf, Corners, EndPointOf, Extent, FillRule,
+    LineOf, RadiusOf, ShapeOf,
 };
 use acss::values::svg::{PathCommand, Segment};
 use acss::values::transform::ComputedPositionPair;
-use kurbo::{Affine, BezPath, Circle, Ellipse, Point, Rect, Shape, SvgArc, Vec2};
-use std::f64::consts::FRAC_PI_4;
+use kurbo::{Affine, Arc, BezPath, Point, Rect, SvgArc, Vec2};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2, TAU};
 
 /// Adds `arc`, from the point the path is at, a curve for each eighth of a turn: these are within
 /// 1 / 200 000 of the radius (an icon is drawn at any size), and an arc in parts is the whole one
-pub(crate) fn add_arc(path: &mut BezPath, arc: &kurbo::Arc) {
+pub(crate) fn add_arc(path: &mut BezPath, arc: &Arc) {
     let count = (arc.sweep_angle.abs() / FRAC_PI_4 - 1e-6).ceil().max(1.0);
     let step = arc.sweep_angle / count;
     let handle = (step / 4.0).tan() * 4.0 / 3.0;
@@ -41,55 +43,74 @@ fn lp_px(lp: &ComputedLp, basis: f64, zoom: f64) -> f64 {
     f64::from(css_values::resolve(lp, basis as f32, zoom as f32))
 }
 
-/// Whether `shape` fills by the even-odd rule (else nonzero)
-pub fn is_even_odd(shape: &ComputedBasicShape) -> bool {
-    matches!(
-        shape,
+/// The rule `shape` says what is inside it by
+pub fn fill_rule(shape: &ComputedBasicShape) -> Fill {
+    match shape {
         ShapeOf::Polygon(FillRule::Evenodd, ..)
-            | ShapeOf::Path(FillRule::Evenodd, _)
-            | ShapeOf::Shape(FillRule::Evenodd, ..)
-    )
+        | ShapeOf::Path(FillRule::Evenodd, _)
+        | ShapeOf::Shape(FillRule::Evenodd, ..) => Fill::EvenOdd,
+        _ => Fill::NonZero,
+    }
 }
 
-/// The path of a CSS basic shape in the reference box `reference`, the shape's lengths times `zoom`
+/// The path of a CSS basic shape in the reference box `reference`, the shape's lengths times `zoom`;
+/// empty when the shape encloses nothing
 pub fn basic_shape(
     style: &ComputedStyle,
     shape: &ComputedBasicShape,
     reference: Rect,
     zoom: f64,
-) -> Option<BezPath> {
+) -> BezPath {
     let (w, h) = (reference.width(), reference.height());
     let (ox, oy) = (reference.x0, reference.y0);
     let lp = |lp: &ComputedLp, basis: f64| lp_px(lp, basis, zoom);
     let center = |position: Option<&ComputedPositionPair>| match position {
-        None => (ox + w / 2.0, oy + h / 2.0),
-        Some(at) => (
-            ox + position_px(style, &at.x, w, zoom),
-            oy + position_px(style, &at.y, h, zoom),
+        None => Point::new(w / 2.0, h / 2.0),
+        Some(at) => Point::new(
+            position_px(style, &at.x, w, zoom),
+            position_px(style, &at.y, h, zoom),
         ),
+    };
+    let round = |rect: Rect, corners: &Corners<ComputedLp>| {
+        let radii = corners.as_ref().map(|corners| {
+            let radius =
+                |c: &CornerOf<ComputedLp>| Vec2::new(lp(&c.horizontal, w), lp(&c.vertical, h));
+            corners.each_ref().map(radius)
+        });
+        rounded_rect(rect, radii.unwrap_or_default())
     };
 
     match shape {
         ShapeOf::Circle(radius, position) => {
-            let (cx, cy) = center(position.as_ref());
-            let r = shape_radius(zoom, radius.as_ref(), w, h, cx - ox, cy - oy);
-            Some(Circle::new(Point::new(cx, cy), r).into_path(0.1))
+            let at = center(position.as_ref());
+            let r = match radius {
+                Some(RadiusOf::Length(r)) => lp(r, either_way(w, h)),
+                Some(RadiusOf::Extent(extent)) => circle_radius(*extent, at, w, h),
+                None => circle_radius(Extent::ClosestSide, at, w, h),
+            };
+            ellipse(reference.origin() + at.to_vec2(), r, r)
         }
         ShapeOf::Ellipse(radii, position) => {
-            let (cx, cy) = center(position.as_ref());
+            let at = center(position.as_ref());
             // one radius (an extent) is both semi-axes
             let (rx, ry) = match radii {
                 Some((rx, ry)) => (Some(rx), Some(ry.as_ref().unwrap_or(rx))),
                 None => (None, None),
             };
-            let rx = shape_radius(zoom, rx, w, h, cx - ox, cy - oy);
-            let ry = shape_radius(zoom, ry, h, w, cy - oy, cx - ox);
-            Some(Ellipse::new(Point::new(cx, cy), (rx, ry), 0.0).into_path(0.1))
+            let semi_axis = |radius: Option<&RadiusOf<ComputedLp>>, along: f64, basis: f64| {
+                let (near, far) = sides(along, basis);
+                match radius {
+                    Some(RadiusOf::Length(r)) => lp(r, basis),
+                    None | Some(RadiusOf::Extent(Extent::ClosestSide)) => near,
+                    Some(RadiusOf::Extent(Extent::FarthestSide)) => far,
+                    // the way to a corner is as long for either (as Chrome and WPT have it)
+                    Some(RadiusOf::Extent(corner)) => circle_radius(*corner, at, w, h),
+                }
+            };
+            let (rx, ry) = (semi_axis(rx, at.x, w), semi_axis(ry, at.y, h));
+            ellipse(reference.origin() + at.to_vec2(), rx, ry)
         }
         ShapeOf::Polygon(_fill, _round, points) => {
-            if points.is_empty() {
-                return None;
-            }
             let mut path = BezPath::new();
             for (i, (x, y)) in points.iter().enumerate() {
                 let point = Point::new(ox + lp(x, w), oy + lp(y, h));
@@ -99,34 +120,28 @@ pub fn basic_shape(
                     path.line_to(point);
                 }
             }
-            path.close_path();
-            Some(path)
+            if !points.is_empty() {
+                path.close_path();
+            }
+            path
         }
         // acss computes `xywh()` and `rect()` as `inset()` (top, right, bottom, left)
-        ShapeOf::Inset([top, right, bottom, left], _round) => {
+        ShapeOf::Inset([top, right, bottom, left], corners) => {
             let x0 = ox + lp(left, w);
             let y0 = oy + lp(top, h);
             let x1 = ox + w - lp(right, w);
             let y1 = oy + h - lp(bottom, h);
-
-            if x1 <= x0 || y1 <= y0 {
-                return None;
-            }
-
-            // TODO: Support border-radius on inset()
-            Some(Rect::new(x0, y0, x1, y1).into_path(0.1))
+            round(Rect::new(x0, y0, x1, y1), corners)
         }
-        ShapeOf::Xywh([x, y, width, height], _round) => {
+        ShapeOf::Xywh([x, y, width, height], corners) => {
             let x0 = ox + lp(x, w);
             let y0 = oy + lp(y, h);
-            let x1 = x0 + lp(width, w);
-            let y1 = y0 + lp(height, h);
-            if x1 <= x0 || y1 <= y0 {
-                return None;
-            }
-            Some(Rect::new(x0, y0, x1, y1).into_path(0.1))
+            round(
+                Rect::new(x0, y0, x0 + lp(width, w), y0 + lp(height, h)),
+                corners,
+            )
         }
-        ShapeOf::Rect(sides, _round) => {
+        ShapeOf::Rect(sides, corners) => {
             let side = |side: &Option<ComputedLp>, basis: f64, auto: f64| {
                 side.as_ref().map_or(auto, |l| lp(l, basis))
             };
@@ -134,16 +149,12 @@ pub fn basic_shape(
             let y0 = oy + side(&sides[0], h, 0.0);
             let x1 = ox + side(&sides[1], w, w);
             let y1 = oy + side(&sides[2], h, h);
-            if x1 <= x0 || y1 <= y0 {
-                return None;
-            }
-            Some(Rect::new(x0, y0, x1, y1).into_path(0.1))
+            round(Rect::new(x0, y0, x1, y1), corners)
         }
         // path() numbers are px: zoomed (as Chrome 158 clips with them)
-        ShapeOf::Path(_fill, commands) => svg_path(commands).map(|p| p.path).map(|mut p| {
-            p.apply_affine(Affine::translate((ox, oy)) * Affine::scale(zoom));
-            p
-        }),
+        ShapeOf::Path(_fill, commands) => svg_path(commands)
+            .map(|p| Affine::translate((ox, oy)) * Affine::scale(zoom) * p.path)
+            .unwrap_or_default(),
         ShapeOf::Shape(_fill, from, commands) => {
             let point = |p: &ComputedPositionPair| {
                 Point::new(
@@ -160,50 +171,89 @@ pub fn basic_shape(
                 &point,
             );
             p.apply_affine(Affine::translate((ox, oy)));
-            Some(p)
+            p
         }
     }
 }
 
-/// Resolve a shape radius (none => closest-side) keyword or length value
-fn shape_radius(
-    zoom: f64,
-    radius: Option<&RadiusOf<ComputedLp>>,
-    primary_size: f64,
-    secondary_size: f64,
-    center_offset_primary: f64,
-    center_offset_secondary: f64,
-) -> f64 {
-    let extent = match radius {
-        Some(RadiusOf::Length(lp)) => return lp_px(lp, primary_size, zoom),
-        Some(RadiusOf::Extent(extent)) => *extent,
-        None => Extent::ClosestSide,
-    };
+/// What a percentage is of, in a box of `w` by `h`, for a length that is neither horizontal nor
+/// vertical (as in SVG)
+fn either_way(w: f64, h: f64) -> f64 {
+    w.hypot(h) / SQRT_2
+}
+
+/// How far a circle about `at`, a point in a box of `w` by `h`, reaches for `extent`
+fn circle_radius(extent: Extent, at: Point, w: f64, h: f64) -> f64 {
+    let (near_x, far_x) = sides(at.x, w);
+    let (near_y, far_y) = sides(at.y, h);
     match extent {
-        Extent::ClosestSide => center_offset_primary
-            .min(primary_size - center_offset_primary)
-            .min(center_offset_secondary)
-            .min(secondary_size - center_offset_secondary)
-            .max(0.0),
-        Extent::FarthestSide => center_offset_primary
-            .max(primary_size - center_offset_primary)
-            .max(center_offset_secondary)
-            .max(secondary_size - center_offset_secondary),
-        Extent::FarthestCorner => {
-            let dp = center_offset_primary.max(primary_size - center_offset_primary);
-            let ds = center_offset_secondary.max(secondary_size - center_offset_secondary);
-            dp.hypot(ds)
+        Extent::ClosestSide => near_x.min(near_y),
+        Extent::FarthestSide => far_x.max(far_y),
+        Extent::ClosestCorner => near_x.hypot(near_y),
+        Extent::FarthestCorner => far_x.hypot(far_y),
+    }
+}
+
+/// How far the nearer and the farther end of a side of `size` are from the point at `at`
+fn sides(at: f64, size: f64) -> (f64, f64) {
+    let (start, end) = (at.abs(), (size - at).abs());
+    (start.min(end), start.max(end))
+}
+
+/// Clockwise from three o'clock (SVG 2 §10.3); empty without two radii
+pub(crate) fn ellipse(center: Point, rx: f64, ry: f64) -> BezPath {
+    let mut path = BezPath::new();
+    if rx > 0.0 && ry > 0.0 {
+        path.move_to(center + Vec2::new(rx, 0.0));
+        add_arc(&mut path, &Arc::new(center, (rx, ry), 0.0, TAU, 0.0));
+        path.close_path();
+    }
+    path
+}
+
+/// Clockwise from the end of the top left corner, as SVG 2 §10.2 draws it (dashes start there);
+/// empty when `rect` has no area. `radii` are from the top left corner on: those that do not fit all
+/// shrink as `border-radius` does, and a corner with only one is square.
+pub(crate) fn rounded_rect(rect: Rect, radii: [Vec2; 4]) -> BezPath {
+    let mut path = BezPath::new();
+    let Rect { x0, y0, x1, y1 } = rect;
+    if !(x1 > x0 && y1 > y0) {
+        return path;
+    }
+    let [a, b, c, d] = radii.map(|r| match r.x > 0.0 && r.y > 0.0 {
+        true => r,
+        false => Vec2::ZERO,
+    });
+    let fits = [
+        (rect.width(), a.x + b.x),
+        (rect.height(), b.y + c.y),
+        (rect.width(), c.x + d.x),
+        (rect.height(), d.y + a.y),
+    ]
+    .into_iter()
+    .filter(|(side, wanted)| wanted > side)
+    .map(|(side, wanted)| side / wanted)
+    .fold(1.0, f64::min);
+    let [a, b, c, d] = [a, b, c, d].map(|r| r * fits);
+    let corners = [
+        ((x1 - b.x, y0), (x1 - b.x, y0 + b.y), b),
+        ((x1, y1 - c.y), (x1 - c.x, y1 - c.y), c),
+        ((x0 + d.x, y1), (x0 + d.x, y1 - d.y), d),
+        ((x0, y0 + a.y), (x0 + a.x, y0 + a.y), a),
+    ];
+    path.move_to((x0 + a.x, y0));
+    for (turn, (start, center, radii)) in corners.into_iter().enumerate() {
+        // the start is where the path is when it began with a square top left corner
+        if radii != Vec2::ZERO || turn < 3 {
+            path.line_to(start);
         }
-        Extent::ClosestCorner => {
-            let dp = center_offset_primary
-                .min(primary_size - center_offset_primary)
-                .max(0.0);
-            let ds = center_offset_secondary
-                .min(secondary_size - center_offset_secondary)
-                .max(0.0);
-            dp.hypot(ds)
+        if radii != Vec2::ZERO {
+            let from = FRAC_PI_2 * (turn as f64 - 1.0);
+            add_arc(&mut path, &Arc::new(center, radii, from, FRAC_PI_2, 0.0));
         }
     }
+    path.close_path();
+    path
 }
 
 /// SVG path data as drawn, and where each command ends: how many of `path`'s elements it and the
@@ -324,7 +374,7 @@ impl PathBuilder {
             self.last_control = LastControl::None;
             return;
         }
-        let Some(arc) = kurbo::Arc::from_svg_arc(&svg_arc) else {
+        let Some(arc) = Arc::from_svg_arc(&svg_arc) else {
             return self.line_to(p);
         };
         self.reopen();
@@ -471,8 +521,10 @@ fn shape_to_bezpath(
                 rotate,
             } => {
                 let p = end(e, cur);
-                // one radius is both, resolved against each axis
-                let radii = Vec2::new(lp(rx, w), lp(ry.as_ref().unwrap_or(rx), h));
+                let radii = match ry {
+                    Some(ry) => Vec2::new(lp(rx, w), lp(ry, h)),
+                    None => Vec2::splat(lp(rx, either_way(w, h))),
+                };
                 let rotate = rotate.as_ref().map_or(0.0, css_values::degrees);
                 // `cw` is the SVG sweep flag 1 (clockwise in y-down space, kurbo's sweep)
                 b.arc_to(p, radii, rotate.to_radians(), *large, *cw)
@@ -485,7 +537,7 @@ fn shape_to_bezpath(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kurbo::{Arc, ParamCurve as _};
+    use kurbo::{ParamCurve as _, Shape as _};
     use std::f64::consts::PI;
 
     #[test]
@@ -505,5 +557,47 @@ mod tests {
             }
         }
         assert_eq!(whole.segments().count(), halves.segments().count());
+    }
+
+    #[test]
+    fn a_circle_reaches_the_sides_and_corners_of_its_box() {
+        let reach = |at: (f64, f64)| {
+            [
+                Extent::ClosestSide,
+                Extent::FarthestSide,
+                Extent::ClosestCorner,
+                Extent::FarthestCorner,
+            ]
+            .map(|extent| circle_radius(extent, at.into(), 100.0, 50.0))
+        };
+        assert_eq!(
+            reach((30.0, 10.0)),
+            [10.0, 70.0, 1000f64.sqrt(), 6500f64.sqrt()]
+        );
+        // a side is as far as it is from a centre outside the box too
+        assert_eq!(reach((-10.0, 25.0))[..2], [10.0, 110.0]);
+    }
+
+    #[test]
+    fn corners_that_do_not_fit_shrink_together() {
+        let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let round = |radii: [(f64, f64); 4]| rounded_rect(rect, radii.map(Vec2::from));
+        let square = |r: f64| (1.0 - PI / 4.0) * r * r;
+        let near = |path: BezPath, area: f64| {
+            assert!((path.area() - area).abs() < 0.01, "{} {area}", path.area());
+            assert_eq!(path.bounding_box(), rect);
+        };
+        near(round([(0.0, 0.0); 4]), 5000.0);
+        near(round([(10.0, 10.0); 4]), 5000.0 - 4.0 * square(10.0));
+        // the left side has room for half of what is asked: every corner is halved
+        near(
+            round([(50.0, 50.0), (20.0, 20.0), (0.0, 0.0), (50.0, 50.0)]),
+            5000.0 - 2.0 * square(25.0) - square(10.0),
+        );
+        near(
+            round([(10.0, 0.0), (0.0, 10.0), (10.0, 10.0), (0.0, 0.0)]),
+            5000.0 - square(10.0),
+        );
+        assert!(rounded_rect(Rect::new(5.0, 0.0, 5.0, 9.0), [Vec2::ZERO; 4]).is_empty());
     }
 }

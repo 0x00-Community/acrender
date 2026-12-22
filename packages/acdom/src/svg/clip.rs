@@ -47,22 +47,18 @@ impl Builder<'_> {
                     | GeometryBox::HalfBorderBox => stroke_box().or(bounds)?,
                 };
                 let (path, rule) = match shape {
-                    None => (Some(reference.to_path(0.1)), Fill::NonZero),
+                    None => (reference.to_path(0.1), Fill::NonZero),
                     Some(shape) => (
                         crate::css_paths::basic_shape(style, shape, reference, 1.0),
-                        match crate::css_paths::is_even_odd(shape) {
-                            true => Fill::EvenOdd,
-                            false => Fill::NonZero,
-                        },
+                        crate::css_paths::fill_rule(shape),
                     ),
                 };
-                let shapes = path.into_iter().map(|path| ClipShape {
-                    path,
-                    rule,
-                    clips: Vec::new(),
-                });
                 Some(Clip {
-                    shapes: shapes.collect(),
+                    shapes: vec![ClipShape {
+                        path,
+                        rule,
+                        clips: Vec::new(),
+                    }],
                     clips: Vec::new(),
                 })
             }

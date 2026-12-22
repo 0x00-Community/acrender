@@ -9,13 +9,14 @@ use acss::values::calc::ComputedLp;
 use acss::values::length::{ComputedSize, SizeOf};
 use acss::values::svg::{ComputedRadius, DashArrayOf, PaintLayer, PaintOrder, PathData, RadiusOf};
 use acss::values::transform::ComputedPerspective;
-use kurbo::{BezPath, Cap, PathEl, Point, Rect, Shape as _, Stroke};
+use kurbo::{BezPath, Cap, PathEl, Point, Rect, Shape as _, Stroke, Vec2};
 use markup5ever::LocalName;
 
 use super::build::{Builder, Cx, Drawn};
 use super::units::{Along, Length, Metrics, numbers};
 use super::{Kind, Layer, Paint, Pen, Shape, style, union};
 use crate::NodeId;
+use crate::css_paths::{ellipse, rounded_rect};
 use crate::node::ElementData;
 
 /// How many dashes one shape may be cut into; past it the stroke is solid (as Skia's limit)
@@ -55,6 +56,7 @@ pub(super) fn outline(
         RadiusOf::Auto => None,
     };
     let attr = |name: &str| element.attr(LocalName::from(name));
+    let center = || Point::new(lp(groups.cx(), Along::X), lp(groups.cy(), Along::Y));
     let path = match &*element.name.local {
         "path" => {
             let PathData::Path(commands) = groups.d() else {
@@ -78,18 +80,16 @@ pub(super) fn outline(
             let rx = radius(groups.rx(), Along::X);
             let ry = radius(groups.ry(), Along::Y);
             let (rx, ry) = (rx.or(ry).unwrap_or(0.0), ry.or(rx).unwrap_or(0.0));
-            rect(
-                Rect::new(x, y, x + w, y + h),
-                rx.min(w / 2.0),
-                ry.min(h / 2.0),
-            )
+            // a radius is cut to half of its side by itself, unlike `border-radius`
+            let radii = Vec2::new(rx.min(w / 2.0), ry.min(h / 2.0));
+            rounded_rect(Rect::new(x, y, x + w, y + h), [radii; 4])
         }
         "circle" => {
             let r = lp(groups.r(), Along::Other);
             if r <= 0.0 {
                 return None;
             }
-            ellipse(lp(groups.cx(), Along::X), lp(groups.cy(), Along::Y), r, r)
+            ellipse(center(), r, r)
         }
         "ellipse" => {
             let rx = radius(groups.rx(), Along::X);
@@ -98,7 +98,7 @@ pub(super) fn outline(
             if !(rx > 0.0 && ry > 0.0) {
                 return None;
             }
-            ellipse(lp(groups.cx(), Along::X), lp(groups.cy(), Along::Y), rx, ry)
+            ellipse(center(), rx, ry)
         }
         "line" => {
             let at = |name: &str, along| {
@@ -130,46 +130,6 @@ pub(super) fn outline(
         _ => return None,
     };
     Some(path.into())
-}
-
-/// Clockwise from the end of the top left corner, as SVG 2 §10.2 draws it (dashes start there)
-fn rect(r: Rect, rx: f64, ry: f64) -> BezPath {
-    let Rect { x0, y0, x1, y1 } = r;
-    let mut path = BezPath::new();
-    if !(rx > 0.0 && ry > 0.0) {
-        path.move_to((x0, y0));
-        path.line_to((x1, y0));
-        path.line_to((x1, y1));
-        path.line_to((x0, y1));
-        path.close_path();
-        return path;
-    }
-    let quarter = std::f64::consts::FRAC_PI_2;
-    let corners = [
-        ((x1 - rx, y0), (x1 - rx, y0 + ry)),
-        ((x1, y1 - ry), (x1 - rx, y1 - ry)),
-        ((x0 + rx, y1), (x0 + rx, y1 - ry)),
-        ((x0, y0 + ry), (x0 + rx, y0 + ry)),
-    ];
-    path.move_to((x0 + rx, y0));
-    for (turn, (start, center)) in corners.into_iter().enumerate() {
-        path.line_to(start);
-        let from = quarter * (turn as f64 - 1.0);
-        let arc = kurbo::Arc::new(center, (rx, ry), from, quarter, 0.0);
-        crate::css_paths::add_arc(&mut path, &arc);
-    }
-    path.close_path();
-    path
-}
-
-/// Clockwise from three o'clock (SVG 2 §10.3)
-fn ellipse(cx: f64, cy: f64, rx: f64, ry: f64) -> BezPath {
-    let mut path = BezPath::new();
-    path.move_to((cx + rx, cy));
-    let around = kurbo::Arc::new((cx, cy), (rx, ry), 0.0, std::f64::consts::TAU, 0.0);
-    crate::css_paths::add_arc(&mut path, &around);
-    path.close_path();
-    path
 }
 
 pub(super) fn rule(rule: FillRule) -> Fill {
