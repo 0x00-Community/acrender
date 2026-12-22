@@ -12,8 +12,8 @@ const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
 /// those there are in real files (Illustrator's namespaces, a repeated style) for some kilobytes
 const MOST_EXPANDED: usize = 1 << 20;
 
-/// How much the namespaces of one text may cost to resolve: the parser goes, for each element that declares some,
-/// through those in scope once for every one of them
+/// How much the namespaces of one text may cost to resolve: the parser goes through those in scope for each name,
+/// and for each element that declares some once for every one of them
 const MOST_RESOLVED: usize = 1 << 28;
 
 /// The XML document `text` is
@@ -53,7 +53,10 @@ fn entities(text: &str) -> HashMap<&str, Vec<&str>> {
         rest = after;
         let after = after.trim_start();
         let after = after.strip_prefix('%').unwrap_or(after).trim_start();
-        let end = after.find(|c: char| c.is_ascii_whitespace() || c == '"' || c == '\'');
+        // (the rest are in no name: what is not a declaration ends before the next one)
+        let end = after.find(|c: char| {
+            c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '&' | '%')
+        });
         let (name, after) = after.split_at(end.unwrap_or(after.len()));
         let after = after.trim_start();
         // one without quotes is external, which nothing is read for
@@ -75,7 +78,8 @@ fn references(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// How many bytes the entity `name` stands for. In itself it is nothing: such a text is no XML
+/// How many bytes the entity `name` stands for. One in itself is without end: such a text is no XML, and where
+/// that is only so because more than one value was found for a name, what is in it could not be told
 fn size_of<'a>(
     name: &'a str,
     values: &HashMap<&'a str, Vec<&'a str>>,
@@ -99,8 +103,11 @@ fn size_of<'a>(
         return *size;
     }
     let mut path: Vec<Open<'a>> = Vec::new();
-    known.insert(name, 0);
-    path.extend(open(name));
+    let Some(entity) = open(name) else {
+        return 0;
+    };
+    known.insert(name, usize::MAX);
+    path.push(entity);
     let mut done = 0;
     while let Some(top) = path.last_mut() {
         let Some(next) = top.within.pop() else {
@@ -116,8 +123,16 @@ fn size_of<'a>(
             top.size = top.size.saturating_add(*size);
             continue;
         }
-        known.insert(next, 0);
-        path.extend(open(next));
+        match open(next) {
+            // until it is known
+            Some(entity) => {
+                known.insert(next, usize::MAX);
+                path.push(entity);
+            }
+            None => {
+                known.insert(next, 0);
+            }
+        }
     }
     done
 }
@@ -135,7 +150,12 @@ fn resolved(text: &str, expanded: usize) -> usize {
             names.insert(&after[..end.unwrap_or(after.len())]);
         }
     }
-    elements.saturating_mul(names.len().saturating_mul(names.len()))
+    // every element has a name, and so may an attribute with a prefix
+    let looked_up = text.bytes().filter(|b| matches!(b, b'<' | b':')).count() + expanded;
+    let declared = elements.saturating_mul(names.len());
+    names
+        .len()
+        .saturating_mul(declared.saturating_add(looked_up))
 }
 
 fn name(prefix: Option<&str>, namespace: Option<&str>, local: &str) -> QualName {
@@ -251,6 +271,24 @@ mod tests {
         assert!(parse(&format!("{chain}<svg>&e40;</svg>")).is_err());
         let round = doctype("<!ENTITY a '&b;'><!ENTITY b '&a;&a;'>");
         assert!(parse(&format!("{round}<svg>&a;</svg>")).is_err());
+        // a round that is only there with the second value of a name, which does not count
+        let hidden = doctype(&format!(
+            "<!ENTITY a '{long}'><!ENTITY b '{many}'><!ENTITY a '&b;'>"
+        ));
+        assert!(expanded(&format!("{hidden}<svg>&a;&b;&b;</svg>")) > MOST_EXPANDED);
+        assert!(parse(&format!("{hidden}<svg>&a;&b;&b;</svg>")).is_err());
+        // entities there are none of are the parser's to tell
+        assert_eq!(expanded(&format!("{small}&none;")), expanded(&small));
+    }
+
+    #[test]
+    fn looking_for_entities_takes_time_by_the_length() {
+        let start = std::time::Instant::now();
+        for many in ["<!ENTITY", "<!ENTITY a", "<!ENTITY a '", "<!ENTITY a \"&a"] {
+            entities(&many.repeat(400_000));
+        }
+        // (minutes when each goes to the end)
+        assert!(start.elapsed().as_secs() < 20);
     }
 
     #[test]
@@ -264,6 +302,17 @@ mod tests {
         assert!(parse(&format!("<svg{}>{}</svg>", root(10), child.repeat(5000))).is_ok());
         assert!(parse(&format!("<svg{}>{}</svg>", root(3000), "<g/>".repeat(20))).is_ok());
         assert!(parse(&format!("<svg{}>{}</svg>", root(1000), child.repeat(2000))).is_err());
+        // names are looked up among all of them, declaring none
+        let named = "<a0:g a1:h=''/>";
+        assert!(parse(&format!("<svg{}>{}</svg>", root(12), named.repeat(20_000))).is_ok());
+        assert!(
+            parse(&format!(
+                "<svg{}>{}</svg>",
+                root(3000),
+                named.repeat(30_000)
+            ))
+            .is_err()
+        );
     }
 
     const SVG: &str = "http://www.w3.org/2000/svg";
