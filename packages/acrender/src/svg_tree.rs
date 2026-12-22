@@ -4,12 +4,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use acde_scene::{ColorMatrix, Filter, FilterEffect, PaintScene, Scene};
+use acde_scene::{ColorMatrix, Filter, FilterEffect, GaussianBlur, PaintScene, Scene};
 use acdom::svg::{
-    Clip, Effects, Filter as Filtered, Item, Kind, Layer, Mask, Paint, Pattern, Shape, SvgTree,
+    Clip, Effects, Filter as Filtered, Glyphs, Item, Kind, Layer, Mask, Paint, Pattern, Pen, Shape,
+    SvgTree, Text,
 };
 use kurbo::{Affine, BezPath, Rect, Shape as _};
-use peniko::{BlendMode, Color, Compose, Fill, Mix};
+use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
 
 use crate::render::ALMOST_OPAQUE;
 use crate::tiles::{Budget, span};
@@ -265,57 +266,155 @@ impl<S: PaintScene> Painter<'_, S> {
                     self.scene.pop_layer();
                 }
             }
-            Kind::Shape(shape) if shape.visible => {
-                for layer in shape.order {
-                    match layer {
-                        Layer::Fill => self.fill(shape, at),
-                        Layer::Stroke => self.stroke(shape, at),
-                        Layer::Markers => {
-                            for set in &shape.markers {
-                                for place in &set.places {
-                                    self.item(&set.marker, at * *place);
-                                }
-                            }
+            Kind::Shape(shape) if shape.visible => self.shape(shape, at),
+            Kind::Text(text) if text.visible => self.text(text, at, item.ink.unwrap_or_default()),
+            Kind::Shape(_) | Kind::Text(_) => {}
+        }
+    }
+
+    /// `text` over its shadows
+    fn text(&mut self, text: &Text, at: Affine, ink: Rect) {
+        for shadow in text.shadows.iter().rev() {
+            let shaded = text.in_color(shadow.color);
+            let at = at * Affine::translate(shadow.offset);
+            if shadow.std_deviation <= 0.0 {
+                self.text_itself(&shaded, at);
+                continue;
+            }
+            let blur = GaussianBlur {
+                std_deviation: shadow.std_deviation as f32,
+            };
+            let filter: Filter = [FilterEffect::from(blur)].into_iter().collect();
+            self.scene.push_layer(
+                Fill::NonZero,
+                BlendMode::default(),
+                1.0,
+                at,
+                &ink,
+                Some(Arc::new(filter)),
+                None,
+            );
+            self.text_itself(&shaded, at);
+            self.scene.pop_layer();
+        }
+        self.text_itself(text, at);
+    }
+
+    fn text_itself(&mut self, text: &Text, at: Affine) {
+        for line in &text.under {
+            self.shape(line, at);
+        }
+        // as outlines, made when some paint needs them
+        let mut outline = None;
+        for layer in text.order {
+            let (paint, pen) = match (layer, &text.pen) {
+                (Layer::Fill, _) => (&text.fill, None),
+                (Layer::Stroke, Some(pen)) => (&text.stroke, Some(pen)),
+                _ => continue,
+            };
+            let Some(paint) = paint else { continue };
+            let drawn = match pen {
+                None => StyleRef::from(Fill::NonZero),
+                Some(pen) => StyleRef::from(&pen.stroke),
+            };
+            if let (Paint::Solid(color), None) = (paint, pen.and_then(|pen| pen.space)) {
+                for run in &text.glyphs {
+                    self.glyphs(run, at, *color, drawn);
+                }
+                continue;
+            }
+            let path = outline.get_or_insert_with(|| {
+                let mut path = BezPath::new();
+                path.extend(text.glyphs.iter().flat_map(Glyphs::outline));
+                path
+            });
+            match pen {
+                None => {
+                    self.fill_path(paint, Fill::NonZero, path, at);
+                    let opacity = Color::BLACK.with_alpha(opacity_of(paint));
+                    for run in text.glyphs.iter().filter_map(Glyphs::coloured) {
+                        self.glyphs(&run, at, opacity, drawn);
+                    }
+                }
+                Some(pen) => self.stroke_path(paint, pen, path, at),
+            }
+        }
+        for line in &text.over {
+            self.shape(line, at);
+        }
+    }
+
+    fn glyphs(&mut self, run: &Glyphs, at: Affine, color: Color, style: StyleRef<'_>) {
+        if color.components[3] <= 0.0 {
+            return;
+        }
+        let face = &*run.face;
+        let bold = match face.embolden {
+            true => acdom::svg::synthetic_bold(f64::from(face.size)) / 2.0,
+            false => 0.0,
+        };
+        self.scene.draw_glyphs(
+            &face.font,
+            face.size,
+            true,
+            &face.coords,
+            kurbo::Vec2::new(bold, bold),
+            style,
+            color,
+            1.0,
+            at * run.transform,
+            face.skew,
+            run.glyphs.iter().copied(),
+        );
+    }
+
+    fn shape(&mut self, shape: &Shape, at: Affine) {
+        for layer in shape.order {
+            match layer {
+                Layer::Fill => self.fill(shape, at),
+                Layer::Stroke => self.stroke(shape, at),
+                Layer::Markers => {
+                    for set in &shape.markers {
+                        for place in &set.places {
+                            self.item(&set.marker, at * *place);
                         }
                     }
                 }
             }
-            Kind::Shape(_) => {}
         }
     }
 
     fn fill(&mut self, shape: &Shape, at: Affine) {
-        match &shape.fill {
-            None => {}
-            Some(Paint::Solid(color)) => {
+        if let Some(paint) = &shape.fill {
+            self.fill_path(paint, shape.rule, &shape.path, at);
+        }
+    }
+
+    fn fill_path(&mut self, paint: &Paint, rule: Fill, path: &BezPath, at: Affine) {
+        match paint {
+            Paint::Solid(color) => {
                 if color.components[3] > 0.0 {
-                    self.scene.fill(shape.rule, at, *color, None, &shape.path);
+                    self.scene.fill(rule, at, *color, None, path);
                 }
             }
-            Some(Paint::Gradient(gradient, own)) => {
-                self.scene
-                    .fill(shape.rule, at, &**gradient, Some(*own), &shape.path);
+            Paint::Gradient(gradient, own) => {
+                self.scene.fill(rule, at, &**gradient, Some(*own), path);
             }
-            Some(Paint::Pattern(pattern, opacity)) => {
-                self.pattern(
-                    pattern,
-                    *opacity,
-                    at,
-                    Affine::IDENTITY,
-                    shape.rule,
-                    &shape.path,
-                );
+            Paint::Pattern(pattern, opacity) => {
+                self.pattern(pattern, *opacity, at, Affine::IDENTITY, rule, path);
             }
         }
     }
 
     fn stroke(&mut self, shape: &Shape, at: Affine) {
-        let (Some(paint), Some(pen)) = (&shape.stroke, &shape.pen) else {
-            return;
-        };
+        if let (Some(paint), Some(pen)) = (&shape.stroke, &shape.pen) {
+            self.stroke_path(paint, pen, pen.path.as_ref().unwrap_or(&shape.path), at);
+        }
+    }
+
+    fn stroke_path(&mut self, paint: &Paint, pen: &Pen, path: &BezPath, at: Affine) {
         // a stroke that does not scale is drawn in the coordinates of the content box
         let moved;
-        let path = pen.path.as_ref().unwrap_or(&shape.path);
         let (at, space, path) = match pen.space {
             None => (at, Affine::IDENTITY, path),
             Some(to) => {
@@ -410,6 +509,15 @@ impl<S: PaintScene> Painter<'_, S> {
         let tile = Rc::new(tile);
         self.patterns.tiles.insert(key, tile.clone());
         Some(tile)
+    }
+}
+
+/// How opaque `paint` is as a whole, for glyphs with colours of their own
+fn opacity_of(paint: &Paint) -> f32 {
+    match paint {
+        Paint::Solid(color) => color.components[3],
+        Paint::Gradient(..) => 1.0,
+        Paint::Pattern(_, opacity) => *opacity,
     }
 }
 
