@@ -161,6 +161,31 @@ fn a_filter_of_a_box_has_what_is_past_the_box() {
     assert_eq!(pixels(body, at), [WHITE, LIME, LIME, WHITE]);
 }
 
+/// Chrome's and WPT's reference box is not the border box: the filter region of the first is 100 px
+/// wide, that of the second is cut with what it holds
+#[test]
+fn the_region_of_a_filter_of_a_box_is_of_the_layers_in_it_too() {
+    let body = |parent: &str, child: &str| {
+        format!(
+            "<svg width='0' height='0'><filter id='f' x='0' y='0' width='1' height='1'>\
+             <feOffset/></filter></svg>\
+             <div style='width: 20px; height: 20px; filter: url(#f); {parent}'><p>\
+             <i style='display: block; width: 50px; height: 10px; background: lime; {child}'>\
+             </i></p></div>"
+        )
+    };
+    let at = [(10, 5), (45, 5), (95, 5)];
+    let scaled = "transform-origin: 0 0; transform: scale(2)";
+    for (parent, child, want) in [
+        ("", "", [LIME, WHITE, WHITE]),
+        ("", "position: relative", [LIME, LIME, WHITE]),
+        ("", scaled, [LIME, LIME, LIME]),
+        ("overflow: hidden", scaled, [LIME, WHITE, WHITE]),
+    ] {
+        assert_eq!(pixels(&body(parent, child), at), want, "{parent} {child}");
+    }
+}
+
 /// Every primitive uses the one before it twice: the picture would be painted 2^40 times
 #[test]
 fn a_filter_that_would_paint_forever_is_none() {

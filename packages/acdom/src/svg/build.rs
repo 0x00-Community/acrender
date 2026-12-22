@@ -243,7 +243,7 @@ fn refers(url: &str) -> bool {
 /// What in files the CSS box of `node` refers to
 pub(crate) fn links_of_box(doc: &BaseDocument, node: NodeId) -> Vec<external::Link> {
     // which they are does not depend on its size
-    effects(doc, node, (100.0, 100.0)).map_or(Vec::new(), |(_, links)| links)
+    effects(doc, node, (100.0, 100.0), &|| None).map_or(Vec::new(), |(_, links)| links)
 }
 
 /// What the `<clipPath>`, `<mask>`s and `<filter>` that the CSS box of `node` refers to do with its
@@ -253,15 +253,18 @@ pub(crate) fn effects_of_box(
     node: NodeId,
     size: (f32, f32),
 ) -> Option<Box<Effects>> {
-    let (effects, _) = effects(doc, node, size)?;
+    let layers = || doc.box_of_layers(node);
+    let (effects, _) = effects(doc, node, size, &layers)?;
     let none = effects.filter.is_none() && effects.clips.is_empty() && effects.masks.is_empty();
     (!none).then(|| Box::new(effects))
 }
 
+/// `layers` is the box of [`BaseDocument::box_of_layers`]
 fn effects(
     doc: &BaseDocument,
     node: NodeId,
     size: (f32, f32),
+    layers: &dyn Fn() -> Option<Rect>,
 ) -> Option<(Effects, Vec<external::Link>)> {
     let style = doc.nodes[node].style()?;
     let groups = &style.groups;
@@ -285,7 +288,10 @@ fn effects(
     };
     let filter =
         match (groups.filter().0.iter()).any(|f| matches!(f, ComputedFilterFunction::Url(_))) {
-            true => builder.filter_of(style, &cx, Some(area), Some(ANYWHERE)),
+            true => {
+                let area = layers().map_or(area, |r| r.scale_from_origin(zoom.recip()));
+                builder.filter_of(style, &cx, Some(area), Some(ANYWHERE))
+            }
             false => None,
         };
     let effects = Effects {

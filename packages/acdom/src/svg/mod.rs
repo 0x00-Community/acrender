@@ -243,6 +243,50 @@ impl crate::BaseDocument {
             .then(|| build::effects_of_box(self, node, (size.width, size.height)))?
     }
 
+    /// What the regions of a filter of the CSS box of `node` are of, in zoomed CSS px from its border
+    /// box: that box and those of the layers it holds (positioned, transformed ...), unless it clips
+    /// them. The border box alone is what the specification says, but Chrome's is this one, WPT
+    /// (`filter-region-transformed-child-001.html`) wants it, and pages count on it: the boxes that
+    /// "gooey" filters join are often layers in one without a size.
+    pub(crate) fn box_of_layers(&self, node: NodeId) -> Option<Rect> {
+        let size = self.nodes.get(node)?.final_layout().size;
+        let mut area = Rect::new(0.0, 0.0, size.width.into(), size.height.into());
+        self.add_layers(node, Affine::IDENTITY, &mut area);
+        area.is_finite().then_some(area)
+    }
+
+    /// Adds the boxes of the layers in `node`, whose border box `at` places, to `area`
+    fn add_layers(&self, node: NodeId, at: Affine, area: &mut Rect) {
+        let node = &self.nodes[node];
+        if crate::layout::ink::clips_ink(node) {
+            return;
+        }
+        let scale = self.viewport.scale_f64();
+        let children = node.layout_children.borrow();
+        let hoisted = node.hoisted_children.borrow();
+        let in_flow = (children.iter().flatten().copied())
+            .chain([node.before(), node.after()].into_iter().flatten())
+            .filter(|&id| (self.nodes.get(id)).is_some_and(|child| !child.is_out_of_flow()));
+        for id in in_flow.chain(hoisted.iter().copied()) {
+            let Some(child) = self.nodes.get(id) else {
+                continue;
+            };
+            let layout = child.final_layout();
+            let mut at =
+                at * Affine::translate((layout.location.x.into(), layout.location.y.into()));
+            // (a box's transform is in device px)
+            if let Some(transform) = child.transform().as_deref() {
+                at = at * Affine::scale(scale.recip()) * *transform * Affine::scale(scale);
+            }
+            if child.paints_as_layer(child.is_stacking_context_root(false)) {
+                let size = (layout.size.width.into(), layout.size.height.into());
+                *area =
+                    area.union(at.transform_rect_bbox(Rect::from_origin_size((0.0, 0.0), size)));
+            }
+            self.add_layers(id, at, area);
+        }
+    }
+
     /// Whether the URL of a mask image is to a `<mask>`, which [`Self::svg_effects`] has, not a picture
     pub fn is_svg_mask(&self, url: &str) -> bool {
         self.svg_native && build::is_mask(self, url)
