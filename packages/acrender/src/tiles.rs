@@ -11,6 +11,9 @@ pub(crate) const MAX_TILED_WORK: u64 = 1 << 18;
 /// precision and the tiles are not drawn
 const MAX_TILE_INDEX: f64 = 1e9;
 
+/// acrender: how much of a tile is as good as none of it
+const NOTHING: f64 = 1e-7;
+
 /// acrender: what replaying `scene` once costs: the path elements of its shapes and clips, its glyphs, and one for
 /// every command
 pub(crate) fn weight(scene: &Scene) -> u64 {
@@ -26,10 +29,12 @@ pub(crate) fn weight(scene: &Scene) -> u64 {
 }
 
 /// acrender: the tiles of length `size` from `origin` that meet `from..to`: the first one's index and how many.
-/// `None` when the numbers are not finite or the indices are past [`MAX_TILE_INDEX`]
+/// `None` when the numbers are not finite or the indices are past [`MAX_TILE_INDEX`]. A tile is not met by less than
+/// [`NOTHING`] of it: an area that ends where a tile does would have another row by a rounding error, twice the work
+/// and a trace of it in the pixels of the edge
 pub(crate) fn span(origin: f64, size: f64, from: f64, to: f64) -> Option<(i64, u64)> {
-    let first = ((from - origin) / size).floor();
-    let end = ((to - origin) / size).ceil();
+    let first = ((from - origin) / size + NOTHING).floor();
+    let end = ((to - origin) / size - NOTHING).ceil();
     let near = |i: f64| i.is_finite() && i.abs() <= MAX_TILE_INDEX;
     (near(first) && near(end)).then(|| (first as i64, (end - first).max(0.0) as u64))
 }
@@ -58,5 +63,21 @@ impl Budget {
         }
         self.0 -= work;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::span;
+
+    #[test]
+    fn an_area_that_ends_where_a_tile_does_has_no_more_of_them() {
+        assert_eq!(span(0.0, 8.0, 0.0, 32.0), Some((0, 4)));
+        assert_eq!(span(0.0, 8.0, -1e-12, 32.0 + 1e-12), Some((0, 4)));
+        assert_eq!(span(18.0, 8.0, 10.0, 33.0), Some((-1, 3)));
+        assert_eq!(span(0.0, 8.0, 3.0, 4.0), Some((0, 1)));
+        assert_eq!(span(0.0, 8.0, 3.0, 3.0), Some((0, 1)));
+        assert_eq!(span(0.0, 1e-9, 0.0, 32.0), None);
+        assert_eq!(span(0.0, 0.0, 0.0, 32.0), None);
     }
 }
