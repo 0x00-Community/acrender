@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use acss::ComputedStyle;
+use acss::properties::keywords::{PointerEvents, Visibility};
 use acss::values::length::SizeOf;
 use kurbo::{Affine, Rect, Size};
 use markup5ever::ns;
@@ -23,6 +24,8 @@ pub struct Foreign {
     pub transform: Affine,
     /// this is the place it is laid out for
     pub placed: bool,
+    pub visible: bool,
+    pub pointer_events: PointerEvents,
 }
 
 /// What a `<foreignObject>` is laid out as
@@ -100,6 +103,8 @@ impl Builder<'_> {
                 size: box_size,
                 transform,
                 placed: false,
+                visible: *groups.visibility() == Visibility::Visible,
+                pointer_events: *groups.pointer_events(),
             }),
         })
     }

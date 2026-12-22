@@ -1398,7 +1398,17 @@ impl Node {
             && y >= (overflow.y0 / scale) as f32
             && y < (overflow.y1 / scale) as f32;
 
-        if !matches_self && !matches_content && !matches_hoisted_content && !matches_overflow {
+        // acrender: what the tree of an `<svg>` has there, in it or past it
+        let in_svg = match clipped_out {
+            true => None,
+            false => self.hit_svg_tree(x, y, scale, scrollbar),
+        };
+        if !matches_self
+            && !matches_content
+            && !matches_hoisted_content
+            && !matches_overflow
+            && in_svg.is_none()
+        {
             return None;
         }
 
@@ -1419,6 +1429,10 @@ impl Node {
                 return Some(hit);
             }
             return own_hit(x, y);
+        }
+
+        if in_svg.is_some() {
+            return in_svg;
         }
 
         // acrender: in reverse paint order (CSS 2.1 Appendix E steps 7 to 4): the inline content of
@@ -1446,6 +1460,60 @@ impl Node {
         // Self (this node)
         let (x, y) = self.own_hit_point(x, y);
         own_hit(x, y)
+    }
+
+    /// acrender: the tree an inline `<svg>` is drawn from, when that is built from the DOM
+    #[cfg(feature = "svg")]
+    fn svg_tree(&self) -> Option<&crate::svg::SvgTree> {
+        match self.element_data()?.image_data()? {
+            crate::node::ImageData::Svg(svg) => Some(&svg.native.as_ref()?.tree),
+            _ => None,
+        }
+    }
+
+    /// acrender: hit-test what is in an inline `<svg>` built from the DOM at `(x, y)` (its border-box
+    /// space): a box in a `<foreignObject>`, or the `<svg>` for one of its shapes
+    /// ([`crate::node::SvgHits`] tells which)
+    #[cfg(feature = "svg")]
+    fn hit_svg_tree(
+        &self,
+        x: f32,
+        y: f32,
+        scale: f64,
+        scrollbar: &mut Option<crate::node::ScrollbarRef>,
+    ) -> Option<HitResult> {
+        let svg = self.svg_tree()?;
+        let layout = self.final_layout();
+        let at = kurbo::Point::new(
+            f64::from(x - layout.border.left - layout.padding.left),
+            f64::from(y - layout.border.top - layout.padding.top),
+        );
+        let mut in_box = None;
+        let shape = svg.hit(at, &mut |id| {
+            let node = self.tree().get(id);
+            in_box = node.and_then(|node| node.hit_inner(x, y, scale, scrollbar));
+            in_box.is_some()
+        });
+        in_box.or_else(|| {
+            shape.map(|_| HitResult {
+                node_id: self.id,
+                x,
+                y,
+                is_text: false,
+            })
+        })
+    }
+
+    #[cfg(not(feature = "svg"))]
+    #[allow(clippy::unused_self, reason = "the same method with SVG")]
+    fn hit_svg_tree(
+        &self,
+        _: f32,
+        _: f32,
+        _: f64,
+        _: &mut Option<crate::node::ScrollbarRef>,
+    ) -> Option<HitResult> {
+        None
     }
 
     /// acrender: whether `(x, y)`, in this box's border-box space, is in its border box: from its
@@ -1523,6 +1591,11 @@ impl Node {
         scrollbar: &mut Option<crate::node::ScrollbarRef>,
         phase: FlowPhase,
     ) -> Option<HitResult> {
+        // acrender: the boxes in the tree of an `<svg>` are hit with its shapes (`hit_svg_tree`)
+        #[cfg(feature = "svg")]
+        if self.svg_tree().is_some() {
+            return None;
+        }
         let tree = self.tree();
         for child_id in self.paint_children.borrow().iter().flatten().rev() {
             // acrender: a list the next resolve has not rebuilt yet may still name a removed node
@@ -1567,6 +1640,14 @@ impl Node {
             && x < (overflow.x1 / scale) as f32
             && y >= (overflow.y0 / scale) as f32
             && y < (overflow.y1 / scale) as f32;
+        // acrender: what the tree of an `<svg>` has there, in it or past it
+        let in_svg = match phase {
+            FlowPhase::InlineContent if !clipped_out => self.hit_svg_tree(x, y, scale, scrollbar),
+            _ => None,
+        };
+        if in_svg.is_some() {
+            return in_svg;
+        }
         if !matches_self && !matches_overflow {
             return None;
         }

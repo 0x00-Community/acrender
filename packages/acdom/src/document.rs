@@ -4077,6 +4077,9 @@ impl BaseDocument {
         if node.element_data()?.name.ns != markup5ever::ns!(svg) {
             return None;
         }
+        if self.svg_native {
+            return self.native_svg_box(node_id);
+        }
         let mut root = None;
         let mut current = node.parent;
         while let Some(parent) = current {

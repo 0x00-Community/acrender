@@ -537,3 +537,163 @@ fn a_foreign_object_appears_with_the_box_of_its_svg() {
     doc.resolve(0.0);
     assert_eq!(placed(&doc), ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], (50.0, 50.0)));
 }
+
+/// What is in the documents below, as Chrome 159 answers for the same page
+const SCENE: &str = "<style>body { margin: 0 } svg { display: block }\
+    text { font: 20px monospace }</style>\
+    <svg id=s width=600 height=400><defs>\
+    <marker id=m markerWidth=20 markerHeight=20 markerUnits=userSpaceOnUse overflow=visible>\
+    <rect width=20 height=20 /></marker>\
+    <rect id=indefs x=1 y=2 width=30 height=40 />\
+    <clipPath id=cp><rect id=incp width=20 height=100 /></clipPath>\
+    <mask id=mk><rect width=20 height=100 fill=white /></mask>\
+    <g id=copied><rect id=orig x=5 y=300 width=20 height=20 /></g></defs>\
+    <rect id=st x=20 y=20 width=40 height=40 stroke=red stroke-width=10 />\
+    <path id=dash d='M100 20H200' stroke=red stroke-width=10 stroke-dasharray='20 20' fill=none />\
+    <path id=open d='M220 10 L260 10 L260 50' fill=blue />\
+    <path id=mk1 d='M300 10 h10' stroke=red marker-end='url(#m)' />\
+    <rect id=clipped x=0 y=100 width=100 height=50 clip-path='url(#cp)' />\
+    <rect id=masked x=0 y=160 width=100 height=50 mask='url(#mk)' />\
+    <text id=t x=100 y=130>ab<tspan id=ts dy=10>cdef</tspan>gh</text>\
+    <g id=rot transform='rotate(45 300 150)'>\
+    <rect id=rr x=280 y=130 width=40 height=40 stroke=red stroke-width=4 /></g>\
+    <use id=u href='#copied' x=20 />\
+    <line id=ln x1=10 y1=250 x2=60 y2=250 stroke=black stroke-width=6 stroke-linecap=round />\
+    <g id=empty></g>\
+    <g id=gdn><rect display=none width=5 height=5 /><rect width=0 height=9 x=400 y=5 />\
+    <rect x=410 y=20 width=5 height=5 /></g>\
+    <foreignObject id=fo x=400 y=100 width=50 height=50>\
+    <div id=fd style='width: 20px; height: 20px'></div></foreignObject>\
+    <rect id=over x=440 y=100 width=30 height=30 fill=green />\
+    <svg id=nested x=500 y=100 width=50 height=50>\
+    <rect id=inn x=40 y=40 width=30 height=30 /></svg></svg>\
+    <svg id=vis width=50 height=50 style='overflow: visible'>\
+    <rect id=outr x=60 y=0 width=20 height=20 /></svg>\
+    <svg id=pn width=50 height=50 style='pointer-events: none'>\
+    <rect id=pr width=20 height=20 style='pointer-events: auto' /></svg>";
+
+#[test]
+fn hits_are_on_what_chrome_says() {
+    let mut doc = page(SCENE);
+    let mut at = |x: f32, y: f32| {
+        let mut node = doc.hit(x, y)?.node_id;
+        if doc.nodes[node].element_data()?.name.local == markup5ever::local_name!("svg") {
+            let layout = *doc.nodes[node].final_layout();
+            let (w, h) = (layout.size.width, layout.size.height);
+            let (x, y) = (x - layout.location.x, y - layout.location.y);
+            node = doc.svg_hits(node)?.hit(&doc, x / w, y / h).unwrap_or(node);
+        }
+        let id = doc.nodes[node].element_data()?;
+        Some(id.attr(markup5ever::local_name!("id"))?.to_owned())
+    };
+    let expected = [
+        (17.0, 40.0, "st"),
+        (14.0, 40.0, "s"),
+        (110.0, 20.0, "dash"),
+        (130.0, 20.0, "s"),
+        (255.0, 15.0, "open"),
+        (225.0, 45.0, "s"),
+        (242.0, 30.0, "open"),
+        (315.0, 15.0, "s"),
+        (50.0, 120.0, "s"),
+        (50.0, 180.0, "masked"),
+        (105.0, 125.0, "t"),
+        (130.0, 135.0, "ts"),
+        (130.0, 119.0, "s"),
+        (300.0, 175.0, "rr"),
+        (35.0, 310.0, "u"),
+        (8.0, 250.0, "ln"),
+        (60.0, 252.0, "ln"),
+        (63.5, 252.8, "s"),
+        (405.0, 105.0, "fd"),
+        (435.0, 140.0, "fo"),
+        (445.0, 110.0, "over"),
+        (545.0, 145.0, "inn"),
+        (505.0, 105.0, "s"),
+        (555.0, 145.0, "s"),
+        (65.0, 405.0, "outr"),
+        (10.0, 455.0, "pr"),
+    ];
+    for (x, y, id) in expected {
+        assert_eq!(at(x, y).as_deref(), Some(id), "at {x},{y}");
+    }
+    assert_eq!(at(30.0, 455.0), None);
+}
+
+#[test]
+fn boxes_are_what_chrome_says() {
+    let mut doc = page(SCENE);
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02);
+    let mut check = |id: &str, bbox: [f32; 4], rect: Option<[f32; 4]>| {
+        let node = by_id(&doc, id);
+        let got = doc
+            .svg_bbox(node)
+            .unwrap_or_else(|| panic!("no box of {id}"));
+        assert!(near(got, bbox), "getBBox of {id}: {got:?}");
+        let got = doc
+            .svg_box(node)
+            .map(|(_, [x, y, w, h])| [x * 600.0, y * 400.0, w * 600.0, h * 400.0]);
+        match (got, rect) {
+            (Some(got), Some(rect)) => assert!(near(got, rect), "rect of {id}: {got:?}"),
+            (got, rect) => assert_eq!(got, rect, "rect of {id}"),
+        }
+    };
+    let same = |id, bbox| (id, bbox, Some(bbox));
+    let expected = [
+        same("st", [20.0, 20.0, 40.0, 40.0]),
+        same("dash", [100.0, 20.0, 100.0, 0.0]),
+        same("open", [220.0, 10.0, 40.0, 40.0]),
+        same("mk1", [300.0, 10.0, 10.0, 0.0]),
+        same("clipped", [0.0, 100.0, 100.0, 50.0]),
+        same("u", [25.0, 300.0, 20.0, 20.0]),
+        same("empty", [0.0; 4]),
+        same("gdn", [410.0, 20.0, 5.0, 5.0]),
+        same("fo", [400.0, 100.0, 50.0, 50.0]),
+        (
+            "rot",
+            [280.0, 130.0, 40.0, 40.0],
+            Some([271.72, 121.72, 56.57, 56.57]),
+        ),
+        (
+            "rr",
+            [280.0, 130.0, 40.0, 40.0],
+            Some([271.72, 121.72, 56.57, 56.57]),
+        ),
+        (
+            "nested",
+            [40.0, 40.0, 30.0, 30.0],
+            Some([540.0, 140.0, 30.0, 30.0]),
+        ),
+        (
+            "inn",
+            [40.0, 40.0, 30.0, 30.0],
+            Some([540.0, 140.0, 30.0, 30.0]),
+        ),
+        ("orig", [5.0, 300.0, 20.0, 20.0], None),
+        ("indefs", [1.0, 2.0, 30.0, 40.0], None),
+        ("incp", [0.0, 0.0, 20.0, 100.0], None),
+    ];
+    for (id, bbox, rect) in expected {
+        check(id, bbox, rect);
+    }
+    let [_, _, w, _] = doc.svg_bbox(by_id(&doc, "ts")).expect("a box");
+    assert!(
+        (f64::from(w) - EM * 0.8).abs() < 0.05,
+        "a <tspan> of four: {w}"
+    );
+    let [x, y, w, _] = doc.svg_bbox(by_id(&doc, "s")).expect("a box");
+    assert_eq!((x, y, w), (0.0, 10.0, 570.0));
+}
+
+#[test]
+fn boxes_do_not_need_a_box_of_the_svg() {
+    let mut doc = page(
+        "<svg id=s width=2 height=0><g id=g transform='translate(100 0)'>\
+         <rect width=4 height=4 /><rect x=6 y=6 width=4 height=4 /></g></svg><p id=p>x</p>",
+    );
+    let (g, p) = (by_id(&doc, "g"), by_id(&doc, "p"));
+    assert_eq!(doc.svg_bbox(g), Some([0.0, 0.0, 10.0, 10.0]));
+    assert_eq!(doc.svg_bbox(p), None);
+    let s = by_id(&doc, "s");
+    assert_eq!(doc.svg_bbox(s), Some([100.0, 0.0, 10.0, 10.0]));
+}

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::svg::Takes;
 use crate::traits::node_id::NodeId;
 use usvg::roxmltree;
 
@@ -808,7 +809,10 @@ pub struct SvgHits {
 impl SvgHits {
     fn painted(doc: &crate::BaseDocument, svg: crate::traits::node_id::NodeId) -> Option<usize> {
         match doc.get_node(svg)?.element_data()?.image_data()? {
-            super::ImageData::Svg(data) => Some(Arc::as_ptr(&data.tree) as usize),
+            super::ImageData::Svg(data) => Some(match &data.native {
+                Some(native) => Arc::as_ptr(native) as usize,
+                None => Arc::as_ptr(&data.tree) as usize,
+            }),
             _ => None,
         }
     }
@@ -827,6 +831,12 @@ impl SvgHits {
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
+        if let Some(native) = &self.data.native {
+            let p = kurbo::Point::new(f64::from(fx * w), f64::from(fy * h));
+            // what is in a <foreignObject> is hit as a box of the page (`Node::hit`), not in here
+            let target = native.tree.hit(p, &mut |_| false)?;
+            return doc.get_node(target).map(|n| n.id);
+        }
         let mut p = usvg::tiny_skia_path::Point::from_xy(fx * w, fy * h);
         self.data
             .inline_viewport_transform(w, h)
@@ -842,12 +852,19 @@ impl crate::BaseDocument {
     // acrender
     pub fn svg_hits(&mut self, svg: NodeId) -> Option<SvgHits> {
         let painted = SvgHits::painted(self, svg)?;
+        if let Some(data) = self.native_svg(svg) {
+            let data = data.clone();
+            return Some(SvgHits { svg, painted, data });
+        }
         let data = self.parse_inline_svg(svg, super::SvgMark::Hits)?;
         Some(SvgHits { svg, painted, data })
     }
 
     // acrender
     pub fn svg_bbox(&mut self, node_id: NodeId) -> Option<[f32; 4]> {
+        if self.svg_native {
+            return self.native_svg_bbox(node_id);
+        }
         let root = self.outermost_svg(node_id)?;
         let data = self.parse_inline_svg(root, super::SvgMark::Box(node_id))?;
         let usvg::Node::Group(mark) = data.tree.node_by_id(super::SVG_BOX_ID)? else {
@@ -858,6 +875,45 @@ impl crate::BaseDocument {
             _ => mark.bounding_box(),
         }?;
         Some([bbox.x(), bbox.y(), bbox.width(), bbox.height()])
+    }
+
+    /// acrender: an inline `<svg>` built from the DOM
+    fn native_svg(&self, svg: NodeId) -> Option<&SvgImageData> {
+        match self.get_node(svg)?.element_data()?.image_data()? {
+            super::ImageData::Svg(data) if data.native.is_some() => Some(data),
+            _ => None,
+        }
+    }
+
+    /// acrender: `getBBox()` of an element of an `<svg>` built from the DOM, or of the `<svg>` itself
+    fn native_svg_bbox(&self, node_id: NodeId) -> Option<[f32; 4]> {
+        let svg = match self.outermost_svg(node_id) {
+            Some(svg) => svg,
+            None => self.native_svg(node_id).map(|_| node_id)?,
+        };
+        let content = content_size(self.nodes[svg].final_layout());
+        let rect = crate::svg::bounds_of(self, svg, content, node_id)?;
+        Some([rect.x0, rect.y0, rect.width(), rect.height()].map(|v| v as f32))
+    }
+
+    /// acrender: [`Self::svg_box`] of an element of an `<svg>` built from the DOM
+    pub(crate) fn native_svg_box(&self, node_id: NodeId) -> Option<(NodeId, [f32; 4])> {
+        let svg = self.outermost_svg(node_id)?;
+        let (w, h) = content_size(self.nodes[svg].final_layout());
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let tree = &self.native_svg(svg)?.native.as_ref()?.tree;
+        let (rect, to) = tree.box_of(self, node_id)?;
+        let rect = to.transform_rect_bbox(rect);
+        let (w, h) = (f64::from(w), f64::from(h));
+        let parts = [
+            rect.x0 / w,
+            rect.y0 / h,
+            rect.width() / w,
+            rect.height() / h,
+        ];
+        Some((svg, parts.map(|v| v as f32)))
     }
 
     fn outermost_svg(&self, node_id: NodeId) -> Option<NodeId> {
@@ -898,60 +954,12 @@ pub(crate) fn content_size(layout: &taffy::Layout) -> (f32, f32) {
     (w, h)
 }
 
-/// acrender: which parts of a shape `pointer-events` lets a point hit (SVG 2 §16.6): the interior
-/// and the stroke, either only where painted (fill / stroke other than `none`) or whatever their
-/// paint, and only while visible or regardless of `visibility`
-#[derive(Clone, Copy)]
-struct PointerEventsOn {
-    visible_only: bool,
-    fill: Option<bool>,
-    stroke: Option<bool>,
-    bounding_box: bool,
-}
-
-impl PointerEventsOn {
-    /// For `owner`'s computed `pointer-events` (it inherits); `None` when it takes no hits
-    fn of(
-        doc: &crate::BaseDocument,
-        owner: Option<crate::traits::node_id::NodeId>,
-    ) -> Option<Self> {
-        use acss::properties::keywords::PointerEvents as P;
-        let value = owner
-            .and_then(|owner| doc.get_node(owner))
-            .and_then(|node| node.style().map(|style| *style.groups.pointer_events()))
-            .unwrap_or(P::Auto);
-        // `Some(true)`: where painted; `Some(false)`: whatever the paint; `None`: never
-        let (visible_only, fill, stroke) = match value {
-            P::None => return None,
-            P::BoundingBox => {
-                return Some(Self {
-                    visible_only: false,
-                    fill: None,
-                    stroke: None,
-                    bounding_box: true,
-                });
-            }
-            P::Auto | P::Visiblepainted => (true, Some(true), Some(true)),
-            P::Visiblefill => (true, Some(false), None),
-            P::Visiblestroke => (true, None, Some(false)),
-            P::Visible => (true, Some(false), Some(false)),
-            P::Painted => (false, Some(true), Some(true)),
-            P::Fill => (false, Some(false), None),
-            P::Stroke => (false, None, Some(false)),
-            P::All => (false, Some(false), Some(false)),
-        };
-        Some(Self {
-            visible_only,
-            fill,
-            stroke,
-            bounding_box: false,
-        })
-    }
-
-    /// Whether the interior (`painted`: the fill is not `none`) or the stroke takes hits
-    fn takes(self, part: Option<bool>, painted: bool) -> bool {
-        part.is_some_and(|only_painted| painted || !only_painted)
-    }
+/// acrender: what `pointer-events` of `owner` (it inherits) lets a point hit; `None` when it takes no hits
+fn takes_of(doc: &crate::BaseDocument, owner: Option<NodeId>) -> Option<Takes> {
+    let value = owner
+        .and_then(|owner| doc.get_node(owner))
+        .and_then(|node| node.style().map(|style| *style.groups.pointer_events()));
+    Takes::of(value.unwrap_or(acss::properties::keywords::PointerEvents::Auto))
 }
 
 fn hit_group(
@@ -969,7 +977,7 @@ fn hit_group(
         .or(owner);
     // acrender: `pointer-events` of the element the content belongs to (0x00-Community/libacde#88):
     // `none` lets the point through to what is under it
-    let on = || PointerEventsOn::of(doc, owner);
+    let on = || takes_of(doc, owner);
     group.children().iter().rev().find_map(|child| match child {
         usvg::Node::Group(g) => hit_group(doc, g, p, owner),
         usvg::Node::Path(path) => on()
@@ -984,7 +992,7 @@ fn hit_group(
                 r.right().into(),
                 r.bottom().into(),
             );
-            let shown = |on: PointerEventsOn| image.is_visible() || !on.visible_only;
+            let shown = |on: Takes| image.is_visible() || !on.visible_only;
             (on().is_some_and(shown) && r.contains(p))
                 .then_some(owner)
                 .flatten()
@@ -1015,7 +1023,7 @@ fn rect_contains(r: usvg::Rect, p: kurbo::Point) -> bool {
     .contains(p)
 }
 
-fn hit_path(path: &usvg::Path, p: kurbo::Point, on: PointerEventsOn) -> bool {
+fn hit_path(path: &usvg::Path, p: kurbo::Point, on: Takes) -> bool {
     use kurbo::{ParamCurveNearest, Shape};
     const ACCURACY: f64 = 0.05;
     if on.visible_only && !path.is_visible() {
@@ -1052,7 +1060,7 @@ fn hit_path(path: &usvg::Path, p: kurbo::Point, on: PointerEventsOn) -> bool {
 /// acrender: text takes hits in the cells of its characters (their advance by the font's ascent and
 /// descent), as in Chromium, not only on the glyphs' ink (0x00-Community/libacde#88): usvg's bounding
 /// box of a text is the union of those cells
-fn hit_text(text: &usvg::Text, p: kurbo::Point, on: PointerEventsOn) -> bool {
+fn hit_text(text: &usvg::Text, p: kurbo::Point, on: Takes) -> bool {
     let spans = || text.chunks().iter().flat_map(|chunk| chunk.spans());
     if on.visible_only && !spans().any(|span| span.is_visible()) {
         return false;

@@ -45,6 +45,20 @@ pub(super) struct Cx<'a> {
     pub lines: Option<&'a Decorating<'a>>,
 }
 
+impl<'a> Cx<'a> {
+    /// Nothing around the element
+    pub fn plain(metrics: Metrics<'a>) -> Self {
+        Self {
+            metrics,
+            ctm: Affine::IDENTITY,
+            owner: None,
+            copy: None,
+            context: None,
+            lines: None,
+        }
+    }
+}
+
 /// The paints of the element a marker is on, or of a `<use>`
 pub(super) struct ContextPaint {
     pub fill: Named,
@@ -153,12 +167,8 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> Svg
     let fit = view_box.map_or(Affine::IDENTITY, |v| aspect.fit(v, viewport));
     let transform = Affine::scale(zoom) * fit;
     let cx = Cx {
-        metrics: builder.metrics(view_box.unwrap_or(viewport)),
         ctm: transform,
-        owner: None,
-        copy: None,
-        context: None,
-        lines: None,
+        ..Cx::plain(builder.metrics(view_box.unwrap_or(viewport)))
     };
     let mut items = builder.children(svg, style, &cx);
     let foreign = builder.placements(&mut items, transform);
@@ -189,12 +199,8 @@ pub(crate) fn effects_of_box(
     let mut builder = Builder::new(doc);
     let area = Rect::new(0.0, 0.0, f64::from(size.0) / zoom, f64::from(size.1) / zoom);
     let cx = Cx {
-        metrics: builder.metrics(area),
         ctm: Affine::scale(zoom),
-        owner: None,
-        copy: None,
-        context: None,
-        lines: None,
+        ..Cx::plain(builder.metrics(area))
     };
     let clip = match groups.clip_path() {
         ClipPathOf::Url(_) => builder.clip_of(style, &cx, Some(area), &|| Some(area)),
@@ -216,7 +222,7 @@ pub(crate) fn effects_of_box(
 }
 
 impl<'d> Builder<'d> {
-    fn new(doc: &'d BaseDocument) -> Self {
+    pub fn new(doc: &'d BaseDocument) -> Self {
         let scale = doc.viewport.scale_f64();
         let (w, h) = doc.viewport.window_size;
         let root_font_size = doc
@@ -242,7 +248,7 @@ impl<'d> Builder<'d> {
         }
     }
 
-    fn metrics(&self, viewport: Rect) -> Metrics<'d> {
+    pub fn metrics(&self, viewport: Rect) -> Metrics<'d> {
         Metrics {
             viewport: (viewport.width(), viewport.height()),
             page: self.page,
@@ -686,7 +692,7 @@ impl<'d> Builder<'d> {
 
     /// The `width` and `height` attributes of a nested `<svg>`, a `<symbol>` or a `<use>`, where the
     /// properties do not apply; `None` when missing, `auto` or invalid
-    fn sides(
+    pub fn sides(
         element: &ElementData,
         style: &ComputedStyle,
         metrics: &Metrics<'_>,
