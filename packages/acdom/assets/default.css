@@ -19,9 +19,13 @@ svg|*:not(svg|foreignObject) > svg|svg {
     transform-origin: 0 0;
 }
 
-/* acrender: like Chrome and Firefox (their UA sheets): an inline <svg> or a <foreignObject> clips
- * what it draws to its box */
+/* acrender: like Chrome and Firefox (their UA sheets, SVG 2's §6.7): what makes a viewport clips what
+ * it draws to it */
 svg|svg:not(:root),
+svg|symbol,
+svg|image,
+svg|marker,
+svg|pattern,
 svg|foreignObject {
     overflow: hidden;
 }

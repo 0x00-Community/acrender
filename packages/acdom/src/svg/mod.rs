@@ -1,0 +1,227 @@
+//! acrender: SVG content as a tree to paint, built from the DOM and its acss styles (no XML text, no
+//! usvg). [`build`] makes the tree of an `<svg>` for the content box it is laid out in; the painter,
+//! hit testing and the bounding boxes scripts ask for all walk the same tree.
+//!
+//! Every rendered element is one [`Item`] in the user space of the item around it. What an element
+//! refers to is resolved while building: paint servers become gradients and pattern tiles, clip
+//! paths become outlines in the element's user space, a `<use>` holds a copy of what it shows.
+
+mod build;
+mod clip;
+mod filter;
+mod marker;
+mod paint;
+mod shape;
+mod style;
+mod units;
+
+use std::sync::Arc;
+
+use acde_scene::peniko::{BlendMode, Color, Fill, Gradient};
+use acss::properties::keywords::PointerEvents;
+use kurbo::{Affine, BezPath, Rect, Shape as _, Stroke};
+
+pub(crate) use build::build;
+pub use filter::Filter;
+pub(crate) use units::{AspectRatio, view_box};
+
+use crate::NodeId;
+
+/// The content of an `<svg>`, in CSS px (zoomed) from the origin of its content box
+#[derive(Debug)]
+pub struct SvgTree {
+    /// from the user space of the `<svg>`'s children to the content box
+    pub transform: Affine,
+    pub items: Vec<Item>,
+}
+
+/// One rendered element
+#[derive(Debug)]
+pub struct Item {
+    /// the element
+    pub node: NodeId,
+    /// the element events on it go to: itself, or the `<use>` it is a copy for
+    pub owner: NodeId,
+    /// from its user space to the one of the item around it
+    pub transform: Affine,
+    /// its object bounding box, in its user space (fills only); none when nothing has a geometry
+    pub bounds: Option<Rect>,
+    /// what it can paint, in its user space (strokes and markers included, clips not)
+    pub ink: Option<Rect>,
+    pub effects: Option<Box<Effects>>,
+    pub kind: Kind,
+}
+
+#[derive(Debug)]
+pub enum Kind {
+    Group(Group),
+    Shape(Box<Shape>),
+}
+
+/// Children in a coordinate system and viewport of their own (`<svg>`, `<symbol>`, a marker) or in
+/// the element's user space
+#[derive(Debug, Default)]
+pub struct Group {
+    /// the viewport that clips them, in the element's user space
+    pub clip: Option<Rect>,
+    /// from the children's coordinates to the element's user space
+    pub transform: Affine,
+    pub items: Vec<Item>,
+}
+
+/// What is done with an element's picture as a whole: in order, filtered, clipped, masked, made
+/// translucent and blended (all in its user space)
+#[derive(Debug)]
+pub struct Effects {
+    pub filter: Option<Filter>,
+    /// it shows inside all of these
+    pub clips: Vec<Clip>,
+    pub masks: Vec<Mask>,
+    pub opacity: f32,
+    pub blend: BlendMode,
+    /// what is inside blends with nothing outside
+    pub isolate: bool,
+}
+
+/// A `clip-path`: the union of `shapes`, inside all of `clips` (its own `clip-path`)
+#[derive(Debug, Clone, Default)]
+pub struct Clip {
+    pub shapes: Vec<ClipShape>,
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClipShape {
+    pub path: BezPath,
+    pub rule: Fill,
+    /// the shape's own `clip-path`
+    pub clips: Vec<Clip>,
+}
+
+/// A `<mask>` on an element
+#[derive(Debug)]
+pub struct Mask {
+    /// the mask is transparent outside it
+    pub region: Rect,
+    /// the mask is its content's luminance times alpha, else its alpha
+    pub luminance: bool,
+    /// from the content's coordinates to the element's user space
+    pub transform: Affine,
+    /// shared by the elements with the mask
+    pub items: Arc<[Item]>,
+    /// the mask's own `clip-path` and `mask`
+    pub clips: Vec<Clip>,
+    pub masks: Vec<Mask>,
+}
+
+#[derive(Debug)]
+pub struct Shape {
+    pub path: BezPath,
+    pub rule: Fill,
+    pub fill: Option<Paint>,
+    pub stroke: Option<Paint>,
+    /// its stroke's geometry, painted or not
+    pub pen: Option<Pen>,
+    pub order: [Layer; 3],
+    pub markers: Vec<Markers>,
+    /// `visibility`: a hidden shape paints nothing but may take hits
+    pub visible: bool,
+    pub pointer_events: PointerEvents,
+}
+
+#[derive(Debug, Clone)]
+pub struct Pen {
+    pub stroke: Stroke,
+    /// `vector-effect: non-scaling-stroke`: from the shape's user space to the one the stroke is
+    /// drawn in, the `<svg>`'s content box
+    pub space: Option<Affine>,
+    /// what is stroked, when it is not the shape's path: subpaths without a length have one here, for
+    /// their caps to be drawn
+    pub path: Option<BezPath>,
+}
+
+impl Shape {
+    /// Its stroke bounding box, `bounds` being the one of its fill
+    pub(crate) fn stroke_box(&self, bounds: Option<Rect>) -> Option<Rect> {
+        let Some(pen) = self.pen.as_ref().filter(|_| self.stroke.is_some()) else {
+            return bounds;
+        };
+        let mut stroke = pen.stroke.clone();
+        stroke.dash_pattern.clear();
+        let space = pen.space.unwrap_or_default();
+        let path = space * pen.path.as_ref().unwrap_or(&self.path).clone();
+        let options = kurbo::StrokeOpts::default();
+        let area = kurbo::stroke(path, &stroke, &options, 0.1).bounding_box();
+        union(bounds, Some(space.inverse().transform_rect_bbox(area)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    Fill,
+    Stroke,
+    Markers,
+}
+
+/// What a fill or stroke is painted with, its opacity (`fill-opacity`) included
+#[derive(Debug, Clone)]
+pub enum Paint {
+    Solid(Color),
+    /// with the transform from its coordinates to the user space of the shape
+    Gradient(Arc<Gradient>, Affine),
+    Pattern(Arc<Pattern>, f32),
+}
+
+/// A pattern's tile, repeated all over its space
+#[derive(Debug)]
+pub struct Pattern {
+    /// from the pattern's space to the user space of the shape
+    pub transform: Affine,
+    /// a tile in the pattern's space
+    pub tile: Rect,
+    /// from the content's coordinates to the tile's top left corner
+    pub content: Affine,
+    /// shared by the shapes painted with the pattern
+    pub items: Arc<[Item]>,
+}
+
+/// A marker and where it goes on a shape: from the marker's user space to the shape's
+#[derive(Debug)]
+pub struct Markers {
+    pub marker: Arc<Item>,
+    pub places: Vec<Affine>,
+}
+
+impl crate::BaseDocument {
+    /// What the `<clipPath>`, `<mask>`s and `<filter>` in this document that the CSS box of `node`
+    /// refers to do with its picture, in unzoomed CSS px from its border box; none when it refers to
+    /// none, or SVG is drawn by usvg
+    pub fn svg_effects(&self, node: NodeId) -> Option<Box<Effects>> {
+        let size = self.nodes[node].final_layout().size;
+        self.svg_native
+            .then(|| build::effects_of_box(self, node, (size.width, size.height)))?
+    }
+
+    /// Whether SVG content is painted from [`SvgTree`]s (`DocumentConfig::svg_native`)
+    pub fn svg_native(&self) -> bool {
+        self.svg_native
+    }
+}
+
+impl SvgTree {
+    /// A tree that shows nothing
+    pub(crate) fn empty() -> Self {
+        Self {
+            transform: Affine::IDENTITY,
+            items: Vec::new(),
+        }
+    }
+}
+
+/// The union of boxes that may be missing
+pub(crate) fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.union(b)),
+        (a, b) => a.or(b),
+    }
+}

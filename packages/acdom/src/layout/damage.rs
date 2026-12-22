@@ -718,7 +718,14 @@ impl BaseDocument {
             ImageLayerKind::Mask => (&style.groups.mask_image().0, &mut elem.mask_images),
         };
 
-        let len = style_images.len();
+        // acrender: inside an <svg> a mask is a <mask>, not a picture to load
+        #[cfg(feature = "svg")]
+        let no_images = self.svg_native
+            && elem.name.ns == markup5ever::ns!(svg)
+            && elem.name.local != local_name!("svg");
+        #[cfg(not(feature = "svg"))]
+        let no_images = false;
+        let len = if no_images { 0 } else { style_images.len() };
         elem_images.resize(len, None);
         elem.paint_epoch += 1; // acrender: see ElementData::repaint
 

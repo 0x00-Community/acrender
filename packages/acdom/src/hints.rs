@@ -38,6 +38,74 @@ pub(crate) const SVG_PRESENTATION: &[&str] = &[
     "pointer-events",
 ];
 
+/// acrender: the other presentation attributes of SVG 2 (§6.6), which the usvg path reads by itself and
+/// only [`crate::svg`] needs as styles
+const SVG_PRESENTATION_NATIVE: &[&str] = &[
+    "alignment-baseline",
+    "baseline-shift",
+    "clip-path",
+    "clip-rule",
+    "color-interpolation",
+    "color-interpolation-filters",
+    "cursor",
+    "direction",
+    "display",
+    "dominant-baseline",
+    "filter",
+    "flood-color",
+    "flood-opacity",
+    "font-size-adjust",
+    "font-stretch",
+    "font-variant",
+    "image-rendering",
+    "letter-spacing",
+    "lighting-color",
+    "marker-end",
+    "marker-mid",
+    "marker-start",
+    "mask",
+    "overflow",
+    "paint-order",
+    "shape-rendering",
+    "stop-color",
+    "stop-opacity",
+    "text-anchor",
+    "text-decoration",
+    "text-overflow",
+    "text-rendering",
+    "transform-origin",
+    "unicode-bidi",
+    "vector-effect",
+    "white-space",
+    "word-spacing",
+    "writing-mode",
+];
+
+/// acrender: the attributes of SVG element `tag` that are presentation attributes on it alone: its
+/// geometry, and the transform under the name it has there
+fn svg_geometry_attributes(tag: &str) -> &'static [(&'static str, &'static str)] {
+    macro_rules! same {
+        ($($name:literal),*) => { &[$(($name, $name),)* ("transform", "transform")] };
+    }
+    macro_rules! shape {
+        ($($name:literal),*) => {
+            &[$(($name, $name),)* ("path-length", "pathLength"), ("transform", "transform")]
+        };
+    }
+    match tag {
+        "path" => shape!("d"),
+        "rect" => shape!("x", "y", "width", "height", "rx", "ry"),
+        "circle" => shape!("cx", "cy", "r"),
+        "ellipse" => shape!("cx", "cy", "rx", "ry"),
+        "line" | "polyline" | "polygon" => shape!(),
+        "svg" | "image" | "foreignObject" => same!("x", "y", "width", "height"),
+        "use" | "symbol" => same!("x", "y"),
+        "linearGradient" | "radialGradient" => &[("transform", "gradientTransform")],
+        "pattern" => &[("transform", "patternTransform")],
+        _ => &[("transform", "transform")],
+    }
+}
+
 /// A length or percentage from an HTML attribute, as CSS
 enum Dimension {
     Px(f64),
@@ -286,12 +354,37 @@ impl Hints {
 
 /// The hints of `element`; `table` is the table a `<td>` / `<th>` is a cell of (its `cellpadding`
 /// maps to the cell's padding)
-pub(crate) fn presentational_hints(element: &ElementData, table: Option<&ElementData>) -> Hints {
+/// (acrender: `native`: SVG is drawn by [`crate::svg`], see DocumentConfig::svg_native)
+pub(crate) fn presentational_hints(
+    element: &ElementData,
+    table: Option<&ElementData>,
+    native: bool,
+) -> Hints {
     if element.name.ns == ns!(svg) {
-        Hints::Svg(svg_presentation_attributes(element))
+        Hints::Svg(match native {
+            true => svg_native_attributes(element),
+            false => svg_presentation_attributes(element),
+        })
     } else {
         Hints::Html(html_hints(element, table))
     }
+}
+
+/// acrender: the presentation attributes of SVG element `element` for [`crate::svg`]
+fn svg_native_attributes(element: &ElementData) -> Vec<(&'static str, String)> {
+    let own = svg_geometry_attributes(&element.name.local);
+    let named = |attr: &str| {
+        let shared = SVG_PRESENTATION.iter().chain(SVG_PRESENTATION_NATIVE);
+        let shared = shared.copied().find(|name| *name == attr);
+        shared.or_else(|| {
+            let mut own = own.iter();
+            own.find(|(_, name)| *name == attr).map(|(css, _)| *css)
+        })
+    };
+    let attrs = element.attrs().iter().filter(|a| a.name.ns == ns!());
+    attrs
+        .filter_map(|a| Some((named(&a.name.local)?, a.value.to_string())))
+        .collect()
 }
 
 /// The presentation attributes of SVG element `element`; on `<svg>` its `width` and `height` too

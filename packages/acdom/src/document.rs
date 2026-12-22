@@ -308,6 +308,8 @@ pub struct BaseDocument {
     pub(crate) video_sizes: HashMap<NodeId, (f32, f32)>,
     /// acrender: simple inline SVGs built straight from the DOM (see DocumentConfig::svg_text_only)
     pub(crate) svg_from_dom: bool,
+    /// acrender: see DocumentConfig::svg_native
+    pub(crate) svg_native: bool,
     /// acrender: SVG files inline `<use>` elements point into, by URL, and the inline `<svg>` roots waiting for each
     #[cfg(feature = "svg")]
     pub(crate) svg_sprites: HashMap<String, crate::net::SvgSprite>,
@@ -487,6 +489,7 @@ impl BaseDocument {
             canvas_pictures: HashMap::new(),
             video_sizes: HashMap::new(),
             svg_from_dom: !config.svg_text_only,
+            svg_native: config.svg_native,
             #[cfg(feature = "svg")]
             svg_sprites: HashMap::new(),
             #[cfg(feature = "svg")]

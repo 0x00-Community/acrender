@@ -33,14 +33,18 @@ impl SvgIntrinsicDimensions {
     /// the XML document here.
     pub fn from_xmltree(doc: &roxmltree::Document) -> Self {
         let root = doc.root_element();
+        Self::from_attributes(|name| root.attribute(name))
+    }
 
+    /// acrender: the same, from the attributes themselves
+    fn from_attributes<'v>(attr: impl Fn(&str) -> Option<&'v str>) -> Self {
         let parse_length = |name: &str| -> Option<svgtypes::Length> {
-            root.attribute(name)?.parse::<svgtypes::Length>().ok()
+            attr(name)?.parse::<svgtypes::Length>().ok()
         };
         // Parsed manually rather than via `svgtypes::ViewBox`, which rejects
         // zero sizes: a zero `viewBox` width/height is distinguished from an
         // invalid `viewBox` as it disables rendering of the element.
-        let view_box_dims = root.attribute("viewBox").and_then(|s| {
+        let view_box_dims = attr("viewBox").and_then(|s| {
             let mut numbers = svgtypes::NumberListParser::from(s);
             let x = numbers.next()?.ok()? as f32;
             let y = numbers.next()?.ok()? as f32;
@@ -52,8 +56,7 @@ impl SvgIntrinsicDimensions {
         let view_box =
             view_box_dims.and_then(|(x, y, w, h)| usvg::NonZeroRect::from_xywh(x, y, w, h));
         let degenerate_view_box = view_box_dims.is_some_and(|(_, _, w, h)| w == 0.0 || h == 0.0);
-        let preserve_aspect_ratio = root
-            .attribute("preserveAspectRatio")
+        let preserve_aspect_ratio = attr("preserveAspectRatio")
             .and_then(|s| s.parse().ok())
             .unwrap_or_default();
 
@@ -81,6 +84,9 @@ pub struct SvgImageData {
     pub tree: Arc<usvg::Tree>,
     /// acrender: drawing commands for a simple SVG, painted instead of `tree` (see simple_svg.rs)
     pub simple: Option<Arc<super::simple_svg::SimpleSvg>>,
+    /// acrender: an inline `<svg>` built from its DOM and acss styles (see [`crate::svg`]), painted instead of `tree`,
+    /// which is then empty
+    pub native: Option<Arc<NativeSvg>>,
     /// The dimensions declared on the root `<svg>` element.
     pub intrinsic_dimensions: SvgIntrinsicDimensions,
     pub foreign_objects: Vec<ForeignObject>, // acrender
@@ -88,6 +94,27 @@ pub struct SvgImageData {
     pub fit: Option<Arc<SvgFit>>,
     /// acrender: see RasterImageData::origin_clean
     pub origin_clean: bool,
+}
+
+/// acrender: the tree of an inline `<svg>` and the content box it was made for
+#[derive(Debug)]
+pub struct NativeSvg {
+    pub tree: crate::svg::SvgTree,
+    made_for: (f32, f32),
+}
+
+impl NativeSvg {
+    pub(crate) fn build(doc: &crate::BaseDocument, svg: NodeId, content: (f32, f32)) -> Self {
+        Self {
+            tree: crate::svg::build(doc, svg, content),
+            made_for: content,
+        }
+    }
+
+    pub(crate) fn is_for(&self, (w, h): (f32, f32)) -> bool {
+        let (own_w, own_h) = self.made_for;
+        (own_w - w).abs() < 0.01 && (own_h - h).abs() < 0.01
+    }
 }
 
 /// acrender: an inline `<svg>` without a `viewBox` and with a missing or percentage `width`/`height` is drawn in
@@ -218,6 +245,7 @@ impl SvgImageData {
         Ok(Self {
             tree: Arc::new(tree),
             simple: None,
+            native: None,
             intrinsic_dimensions: SvgIntrinsicDimensions::from_xmltree(&doc),
             foreign_objects,
             fit: None,
@@ -391,6 +419,29 @@ impl SvgImageData {
         parse(root_only.as_bytes()).ok()
     }
 
+    /// acrender: an inline `<svg>` drawn by [`crate::svg`], from its element
+    pub(crate) fn native(element: &super::ElementData, native: NativeSvg) -> Self {
+        static EMPTY: std::sync::LazyLock<Option<Arc<usvg::Tree>>> =
+            std::sync::LazyLock::new(|| {
+                let text =
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"300\" height=\"150\"/>";
+                let tree = usvg::Tree::from_str(text, &usvg::Options::default()).ok()?;
+                Some(Arc::new(tree))
+            });
+        let dimensions = SvgIntrinsicDimensions::from_attributes(|name| {
+            element.attr(markup5ever::LocalName::from(name))
+        });
+        Self {
+            tree: EMPTY.clone().expect("the text above is an SVG"),
+            simple: None,
+            native: Some(Arc::new(native)),
+            intrinsic_dimensions: dimensions,
+            foreign_objects: Vec::new(),
+            fit: None,
+            origin_clean: true,
+        }
+    }
+
     /// acrender: [`Self::natural_size`] as (width, height), for layout's fallback size
     pub(crate) fn natural_wh(&self) -> (f32, f32) {
         let size = self.natural_size();
@@ -405,7 +456,10 @@ impl SvgImageData {
             .intrinsic_dimensions
             .width
             .is_some_and(|len| len.unit != LengthUnit::Percent);
-        declared.then(|| self.tree.size().width())
+        declared.then(|| match &self.native {
+            Some(_) => absolute_px(self.intrinsic_dimensions.width),
+            None => self.tree.size().width(),
+        })
     }
 
     /// The intrinsic height in CSS px, present only when the root `<svg>`
@@ -416,7 +470,10 @@ impl SvgImageData {
             .intrinsic_dimensions
             .height
             .is_some_and(|len| len.unit != LengthUnit::Percent);
-        declared.then(|| self.tree.size().height())
+        declared.then(|| match &self.native {
+            Some(_) => absolute_px(self.intrinsic_dimensions.height),
+            None => self.tree.size().height(),
+        })
     }
 
     /// The aspect ratio of the root `<svg>`'s `viewBox`, if it declares one.
@@ -522,6 +579,24 @@ impl SvgImageData {
             }
         }
     }
+}
+
+/// acrender: a declared length in CSS px, font-relative ones at the initial font size (an inline `<svg>` gets its used
+/// size from CSS, where the attributes are presentation attributes)
+fn absolute_px(length: Option<svgtypes::Length>) -> f32 {
+    use svgtypes::LengthUnit as U;
+    let Some(length) = length else { return 0.0 };
+    let one = match length.unit {
+        U::None | U::Px | U::Percent => 1.0,
+        U::Em => 16.0,
+        U::Ex => 8.0,
+        U::In => 96.0,
+        U::Cm => 96.0 / 2.54,
+        U::Mm => 96.0 / 25.4,
+        U::Pt => 96.0 / 72.0,
+        U::Pc => 16.0,
+    };
+    (length.number * one).max(0.0) as f32
 }
 
 /// Map a `viewBox` onto a viewport of the given size per `preserveAspectRatio`.

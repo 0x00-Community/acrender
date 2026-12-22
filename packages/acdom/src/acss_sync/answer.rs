@@ -75,6 +75,36 @@ impl BaseDocument {
     }
 }
 
+impl BaseDocument {
+    /// acrender: the style of the element `node`, computed on demand when it is not displayed (what an
+    /// SVG refers to often is not: `<defs>`, a hidden sprite sheet)
+    #[cfg(feature = "svg")]
+    pub(crate) fn svg_style(&self, node: NodeId) -> Option<Arc<ComputedStyle>> {
+        let element = self.nodes.get(node)?;
+        element.style().cloned().or_else(|| {
+            self.acss
+                .engine
+                .borrow_mut()
+                .style_of_undisplayed(&super::Facts(self), id(node))
+        })
+    }
+
+    /// acrender: the style the element `node` has as a child of an element styled `parent` (a copy of it
+    /// in a `<use>`, whose root is a copy of `top`: no selector sees past it)
+    #[cfg(feature = "svg")]
+    pub(crate) fn svg_style_under(
+        &self,
+        node: NodeId,
+        parent: &Arc<ComputedStyle>,
+        top: NodeId,
+    ) -> Option<Arc<ComputedStyle>> {
+        self.acss
+            .engine
+            .borrow_mut()
+            .style_under(&super::Facts(self), id(node), parent, id(top))
+    }
+}
+
 impl<'a> AcssInputs<'a> {
     /// The inputs of `style`, an element's
     pub(crate) fn of(doc: &'a BaseDocument, style: Arc<ComputedStyle>) -> Self {

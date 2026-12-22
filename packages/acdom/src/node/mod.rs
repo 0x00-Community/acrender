@@ -42,7 +42,7 @@ pub use state::ElementState; // acrender
 #[cfg(feature = "svg")]
 pub(crate) use svg::content_size; // acrender
 #[cfg(feature = "svg")]
-pub use svg::{ForeignObject, SvgFit, SvgHits, SvgImageData, SvgIntrinsicDimensions};
+pub use svg::{ForeignObject, NativeSvg, SvgFit, SvgHits, SvgImageData, SvgIntrinsicDimensions};
 #[cfg(feature = "svg")]
 pub(crate) use svg::{
     external_images, external_uses, inline_external_images, inline_external_uses,

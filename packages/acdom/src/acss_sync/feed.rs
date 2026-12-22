@@ -140,7 +140,8 @@ impl BaseDocument {
         let NodeData::Element(data) = &node.data else {
             return;
         };
-        let hints = crate::hints::presentational_hints(data, self.acss_cell_table(key));
+        let hints =
+            crate::hints::presentational_hints(data, self.acss_cell_table(key), self.svg_native);
         if (!hints.is_empty() || feed.hints.contains_key(&key))
             && feed.hints.get(&key) != Some(&hints)
         {

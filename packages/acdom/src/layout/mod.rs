@@ -683,6 +683,23 @@ impl LayoutPassState<'_> {
                                     DEFAULT_OBJECT_SIZE,
                                 )
                             }
+                            // acrender: only what CSS gives an <svg>: a ratio when it has a viewBox or both sizes
+                            #[cfg(feature = "svg")]
+                            ImageData::Svg(svg) if svg.native.is_some() => {
+                                let (width, height) =
+                                    (svg.intrinsic_width(), svg.intrinsic_height());
+                                let of_sides =
+                                    width.zip(height).filter(|(w, h)| *w > 0.0 && *h > 0.0);
+                                let ratio = of_sides.map(|(w, h)| w / h);
+                                (
+                                    IntrinsicSizes {
+                                        width,
+                                        height,
+                                        ratio: ratio.or_else(|| svg.viewbox_aspect_ratio()),
+                                    },
+                                    DEFAULT_OBJECT_SIZE,
+                                )
+                            }
                             #[cfg(feature = "svg")]
                             ImageData::Svg(svg) => {
                                 let mut width = svg.intrinsic_width();

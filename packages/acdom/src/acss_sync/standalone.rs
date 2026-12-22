@@ -304,7 +304,11 @@ impl BaseDocument {
                 let _ = engine.set_xml_document(key, true);
             }
             let _ = engine.set_text_children(key, self.acss_text_count(node));
-            match crate::hints::presentational_hints(data, self.acss_cell_table(node)) {
+            match crate::hints::presentational_hints(
+                data,
+                self.acss_cell_table(node),
+                self.svg_native,
+            ) {
                 Hints::Html(text) if !text.is_empty() => {
                     let _ = engine.set_hints(key, Some(&text));
                 }

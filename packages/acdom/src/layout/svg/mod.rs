@@ -21,7 +21,7 @@ mod inline {
     use super::super::LayoutPassState;
     use super::super::construct::LayoutChildren;
     use super::super::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC};
-    use crate::node::{ImageData, SpecialElementData, SvgImageData};
+    use crate::node::{ImageData, NativeSvg, SpecialElementData, SvgImageData};
     use crate::{BaseDocument, Node, dom_node_id, layout::resolve_calc_value, taffy_node_id};
 
     pub(crate) fn construct_inline_svg(
@@ -29,6 +29,9 @@ mod inline {
         svg: NodeId,
         out: &mut LayoutChildren,
     ) {
+        if doc.svg_native {
+            return construct_native(doc, svg);
+        }
         let fonts = doc.has_descendant(svg, "text").then(|| doc.svg_fonts());
         let cache = doc.svg_cache.clone();
         let parse = |s: &[u8]| crate::util::parse_svg_with(s, fonts.clone(), &cache);
@@ -79,6 +82,18 @@ mod inline {
         }
     }
 
+    /// acrender: an inline `<svg>` drawn by [`crate::svg`], built for the box it was last laid out in; layout builds
+    /// it again when the box changes
+    fn construct_native(doc: &mut BaseDocument, svg: NodeId) {
+        let content = crate::node::content_size(doc.nodes[svg].final_layout());
+        let native = NativeSvg::build(doc, svg, content);
+        settle_damage(doc, svg);
+        let element = doc.nodes[svg].element_data_mut().unwrap();
+        let data = SvgImageData::native(element, native);
+        element.special_data = SpecialElementData::Image(Box::new(ImageData::Svg(data)));
+        element.repaint();
+    }
+
     fn settle_damage(doc: &mut BaseDocument, id: NodeId) {
         doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
         for i in 0..doc.nodes[id].children.len() {
@@ -107,7 +122,7 @@ mod inline {
             else {
                 return;
             };
-            if data.fit.is_none() {
+            if data.fit.is_none() && data.native.is_none() {
                 return;
             }
             let style = self.layout_style_of(node);
@@ -122,8 +137,18 @@ mod inline {
                 size.width - edge.horizontal_axis_sum(),
                 size.height - edge.vertical_axis_sum(),
             );
-            let Ok(fitted) = data.clone().fitted(Some(content)) else {
-                return;
+            let fitted = match &data.native {
+                Some(native) if native.is_for(content) => return,
+                Some(_) => {
+                    let native = NativeSvg::build(self, dom_node_id(svg), content);
+                    let mut fitted = data.clone();
+                    fitted.native = Some(std::sync::Arc::new(native));
+                    fitted
+                }
+                None => match data.clone().fitted(Some(content)) {
+                    Ok(fitted) => fitted,
+                    Err(_) => return,
+                },
             };
             let element = self.nodes[dom_node_id(svg)].element_data_mut().unwrap();
             element.special_data = SpecialElementData::Image(Box::new(ImageData::Svg(fitted)));

@@ -71,6 +71,8 @@ mod resolved_style;
 mod scrolling;
 mod selection;
 mod sheets; // acrender
+#[cfg(feature = "svg")]
+pub mod svg; // acrender
 #[cfg(test)]
 mod test_html; // acrender
 pub mod traversal;
