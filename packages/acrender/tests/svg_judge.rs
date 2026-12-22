@@ -492,7 +492,9 @@ fn compare_pictures(which: &str, root: &Path, expected: &Path) {
             ),
             scale,
         };
-        let Some(mut doc) = open(root, file, &window, fonts.as_deref()) else {
+        // the suite's pictures refer to files beside it (`../../../resources`)
+        let served = root.parent().unwrap_or(root);
+        let Some(mut doc) = open(served, file, &window, fonts.as_deref()) else {
             let outcome = Outcome {
                 result: "UNREADABLE",
                 pixels: 0,
