@@ -1,0 +1,436 @@
+//! acrender: acdom's SVG tree ([`acdom::svg`]) painted into a scene
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use acde_scene::{ColorMatrix, Filter, FilterEffect, PaintScene, Scene};
+use acdom::svg::{
+    Clip, Effects, Filter as Filtered, Item, Kind, Layer, Mask, Paint, Pattern, Shape, SvgTree,
+};
+use kurbo::{Affine, BezPath, Rect, Shape as _};
+use peniko::{BlendMode, Color, Compose, Fill, Mix};
+
+use crate::render::ALMOST_OPAQUE;
+use crate::tiles::{Budget, span};
+
+/// Pattern tiles are painted inside pattern tiles at most this deep
+const MAX_PATTERN_DEPTH: u8 = 8;
+
+/// How far past what an item paints its layer reaches, so that the antialiased edge is not cut
+const MARGIN: f64 = 2.0;
+
+/// The luminance of a colour as its alpha, over an opaque black so that it is multiplied by the
+/// colour's own (CSS Masking 1 §7.10.1)
+const LUMINANCE: ColorMatrix = ColorMatrix([
+    0.0, 0.0, 0.0, 0.0, 0.0, //
+    0.0, 0.0, 0.0, 0.0, 0.0, //
+    0.0, 0.0, 0.0, 0.0, 0.0, //
+    0.2125, 0.7154, 0.0721, 0.0, 0.0,
+]);
+
+/// What painting the patterns of one tree shares
+struct Patterns {
+    /// each tile, recorded at its first use
+    tiles: HashMap<TileKey, Rc<Scene>>,
+    budget: Budget,
+}
+
+/// A pattern's content, where it is in the tile and the tile's size
+type TileKey = (*const Item, [u64; 8]);
+
+struct Painter<'s, S: PaintScene> {
+    scene: &'s mut S,
+    patterns: &'s mut Patterns,
+    depth: u8,
+}
+
+/// Paints `tree` with the origin of its content box at the origin of `at`
+pub(crate) fn draw(scene: &mut impl PaintScene, tree: &SvgTree, at: Affine) {
+    let mut patterns = Patterns {
+        tiles: HashMap::new(),
+        budget: Budget::new(),
+    };
+    Painter {
+        scene,
+        patterns: &mut patterns,
+        depth: 0,
+    }
+    .items(&tree.items, at * tree.transform);
+}
+
+/// What `paint` paints, filtered, clipped and masked as `effects` say; `at` maps their coordinates to
+/// the canvas, of which the picture covers `area` at most
+pub(crate) fn with_effects<S: PaintScene>(
+    scene: &mut S,
+    effects: &Effects,
+    at: Affine,
+    area: Rect,
+    paint: impl FnOnce(&mut S),
+) {
+    if effects.clips.iter().any(shows_nothing) {
+        return;
+    }
+    let mut patterns = Patterns {
+        tiles: HashMap::new(),
+        budget: Budget::new(),
+    };
+    let area = match &effects.filter {
+        Some(filter) => area.union(at.transform_rect_bbox(filter.region)),
+        None => area,
+    };
+    Painter {
+        scene,
+        patterns: &mut patterns,
+        depth: 0,
+    }
+    .cut(&effects.clips, &effects.masks, at, area, |this| {
+        this.filtered(effects.filter.as_ref(), at, |this| paint(this.scene));
+    });
+}
+
+impl<S: PaintScene> Painter<'_, S> {
+    /// What `paint` paints, put through `filter`
+    fn filtered(&mut self, filter: Option<&Filtered>, at: Affine, paint: impl FnOnce(&mut Self)) {
+        let Some(filter) = filter else {
+            return paint(self);
+        };
+        let Some(effects) = &filter.effects else {
+            return;
+        };
+        self.scene.push_layer(
+            Fill::NonZero,
+            BlendMode::default(),
+            1.0,
+            at,
+            &filter.region,
+            Some(effects.clone()),
+            None,
+        );
+        paint(self);
+        self.scene.pop_layer();
+    }
+
+    fn items(&mut self, items: &[Item], at: Affine) {
+        for item in items {
+            self.item(item, at);
+        }
+    }
+
+    /// `item`, in a user space that `around` maps to the canvas
+    fn item(&mut self, item: &Item, around: Affine) {
+        let Some(ink) = item.ink else { return };
+        let at = around * item.transform;
+        let Some(effects) = &item.effects else {
+            return self.content(item, at);
+        };
+        if effects.opacity <= 0.0 || effects.clips.iter().any(shows_nothing) {
+            return;
+        }
+        let on_canvas = at.transform_rect_bbox(ink).inflate(MARGIN, MARGIN);
+        let plain = effects.blend == BlendMode::new(Mix::Normal, Compose::SrcOver)
+            && effects.opacity >= 1.0
+            && !effects.isolate;
+        if !plain {
+            self.layer(effects.blend, effects.opacity, on_canvas);
+        }
+        self.cut(&effects.clips, &effects.masks, at, on_canvas, |this| {
+            this.filtered(effects.filter.as_ref(), at, |this| this.content(item, at));
+        });
+        if !plain {
+            self.scene.pop_layer();
+        }
+    }
+
+    fn layer(&mut self, blend: impl Into<BlendMode>, alpha: f32, area: Rect) {
+        self.scene.push_layer(
+            Fill::NonZero,
+            blend,
+            alpha,
+            Affine::IDENTITY,
+            &area,
+            None,
+            None,
+        );
+    }
+
+    /// What `paint` paints within `area` (canvas), where all of `clips` and `masks` let it show
+    fn cut(
+        &mut self,
+        clips: &[Clip],
+        masks: &[Mask],
+        at: Affine,
+        area: Rect,
+        paint: impl FnOnce(&mut Self),
+    ) {
+        let isolated = !masks.is_empty() || !clips.iter().all(is_nested);
+        if isolated {
+            self.layer(Mix::Normal, ALMOST_OPAQUE, area);
+        }
+        let mut layers = 0;
+        for clip in clips.iter().filter(|clip| is_nested(clip)) {
+            layers += self.push_nested(clip, at);
+        }
+        paint(self);
+        for _ in 0..layers {
+            self.scene.pop_layer();
+        }
+        if !isolated {
+            return;
+        }
+        for clip in clips.iter().filter(|clip| !is_nested(clip)) {
+            self.keep(area, |this| this.clip(clip, at, area));
+        }
+        for mask in masks {
+            self.keep(area, |this| this.mask(mask, at, area));
+        }
+        self.scene.pop_layer();
+    }
+
+    /// Keeps of the layer being painted what `mask`'s alpha covers
+    fn keep(&mut self, area: Rect, mask: impl FnOnce(&mut Self)) {
+        self.layer(BlendMode::new(Mix::Normal, Compose::DestIn), 1.0, area);
+        mask(self);
+        self.scene.pop_layer();
+    }
+
+    /// `clip` as clip layers one in another; how many
+    fn push_nested(&mut self, clip: &Clip, at: Affine) -> usize {
+        let mut layers = 0;
+        for clip in &clip.clips {
+            layers += self.push_nested(clip, at);
+        }
+        for shape in &clip.shapes {
+            for clip in &shape.clips {
+                layers += self.push_nested(clip, at);
+            }
+            self.scene.push_clip_layer(shape.rule, at, &shape.path);
+            layers += 1;
+        }
+        layers
+    }
+
+    /// `clip` as an opaque picture
+    fn clip(&mut self, clip: &Clip, at: Affine, area: Rect) {
+        self.cut(&clip.clips, &[], at, area, |this| {
+            for shape in &clip.shapes {
+                if shape.clips.iter().any(shows_nothing) {
+                    continue;
+                }
+                this.cut(&shape.clips, &[], at, area, |this| {
+                    this.scene
+                        .fill(shape.rule, at, Color::BLACK, None, &shape.path);
+                });
+            }
+        });
+    }
+
+    /// `mask` as a picture whose alpha is the mask
+    fn mask(&mut self, mask: &Mask, at: Affine, area: Rect) {
+        if mask.region.area() <= 0.0 || mask.clips.iter().any(shows_nothing) {
+            return;
+        }
+        if mask.luminance {
+            let filter: Filter = [FilterEffect::from(LUMINANCE)].into_iter().collect();
+            self.scene.push_layer(
+                Fill::NonZero,
+                BlendMode::default(),
+                1.0,
+                Affine::IDENTITY,
+                &area,
+                Some(Arc::new(filter)),
+                None,
+            );
+            self.scene
+                .fill(Fill::NonZero, at, Color::BLACK, None, &mask.region);
+        }
+        self.scene.push_clip_layer(Fill::NonZero, at, &mask.region);
+        self.cut(&mask.clips, &mask.masks, at, area, |this| {
+            this.items(&mask.items, at * mask.transform);
+        });
+        self.scene.pop_layer();
+        if mask.luminance {
+            self.scene.pop_layer();
+        }
+    }
+
+    fn content(&mut self, item: &Item, at: Affine) {
+        match &item.kind {
+            Kind::Group(group) => {
+                if let Some(clip) = &group.clip {
+                    self.scene.push_clip_layer(Fill::NonZero, at, clip);
+                }
+                self.items(&group.items, at * group.transform);
+                if group.clip.is_some() {
+                    self.scene.pop_layer();
+                }
+            }
+            Kind::Shape(shape) if shape.visible => {
+                for layer in shape.order {
+                    match layer {
+                        Layer::Fill => self.fill(shape, at),
+                        Layer::Stroke => self.stroke(shape, at),
+                        Layer::Markers => {
+                            for set in &shape.markers {
+                                for place in &set.places {
+                                    self.item(&set.marker, at * *place);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Kind::Shape(_) => {}
+        }
+    }
+
+    fn fill(&mut self, shape: &Shape, at: Affine) {
+        match &shape.fill {
+            None => {}
+            Some(Paint::Solid(color)) => {
+                if color.components[3] > 0.0 {
+                    self.scene.fill(shape.rule, at, *color, None, &shape.path);
+                }
+            }
+            Some(Paint::Gradient(gradient, own)) => {
+                self.scene
+                    .fill(shape.rule, at, &**gradient, Some(*own), &shape.path);
+            }
+            Some(Paint::Pattern(pattern, opacity)) => {
+                self.pattern(
+                    pattern,
+                    *opacity,
+                    at,
+                    Affine::IDENTITY,
+                    shape.rule,
+                    &shape.path,
+                );
+            }
+        }
+    }
+
+    fn stroke(&mut self, shape: &Shape, at: Affine) {
+        let (Some(paint), Some(pen)) = (&shape.stroke, &shape.pen) else {
+            return;
+        };
+        // a stroke that does not scale is drawn in the coordinates of the content box
+        let moved;
+        let path = pen.path.as_ref().unwrap_or(&shape.path);
+        let (at, space, path) = match pen.space {
+            None => (at, Affine::IDENTITY, path),
+            Some(to) => {
+                moved = to * path.clone();
+                (at * to.inverse(), to, &moved)
+            }
+        };
+        match paint {
+            Paint::Solid(color) => {
+                if color.components[3] > 0.0 {
+                    self.scene.stroke(&pen.stroke, at, *color, None, path);
+                }
+            }
+            Paint::Gradient(gradient, own) => {
+                self.scene
+                    .stroke(&pen.stroke, at, &**gradient, Some(space * *own), path);
+            }
+            Paint::Pattern(pattern, opacity) => {
+                let options = kurbo::StrokeOpts::default();
+                let outline = kurbo::stroke(path, &pen.stroke, &options, Scene::TOLERANCE);
+                self.pattern(pattern, *opacity, at, space, Fill::NonZero, &outline);
+            }
+        }
+    }
+
+    /// `area` painted with `pattern`, whose user space `space` maps to the one of `area`: the tile,
+    /// recorded once, is replayed wherever it meets the area. The replays are paid from the tree's
+    /// budget before they are made
+    fn pattern(
+        &mut self,
+        pattern: &Pattern,
+        opacity: f32,
+        at: Affine,
+        space: Affine,
+        rule: Fill,
+        area: &BezPath,
+    ) {
+        let to_area = space * pattern.transform;
+        let (w, h) = (pattern.tile.width(), pattern.tile.height());
+        let reach = (to_area.inverse() * area.clone()).bounding_box();
+        let (Some((column, columns)), Some((row, rows))) = (
+            span(pattern.tile.x0, w, reach.x0, reach.x1),
+            span(pattern.tile.y0, h, reach.y0, reach.y1),
+        ) else {
+            return;
+        };
+        let Some(tile) = self.tile(pattern) else {
+            return;
+        };
+        let count = columns.saturating_mul(rows);
+        if !self.patterns.budget.spend("SVG pattern", count, &tile) {
+            return;
+        }
+        self.scene
+            .push_layer(rule, BlendMode::default(), opacity, at, area, None, None);
+        for j in 0..rows {
+            for i in 0..columns {
+                let offset = (
+                    pattern.tile.x0 + (column + i as i64) as f64 * w,
+                    pattern.tile.y0 + (row + j as i64) as f64 * h,
+                );
+                let placed = at * to_area * Affine::translate(offset);
+                if paintable(placed) {
+                    self.scene.append_scene(Scene::clone(&tile), placed);
+                }
+            }
+        }
+        self.scene.pop_layer();
+    }
+
+    /// The tile of `pattern`, its top left corner at the origin; none for one too deep inside others
+    fn tile(&mut self, pattern: &Pattern) -> Option<Rc<Scene>> {
+        let size = Rect::from_origin_size((0.0, 0.0), pattern.tile.size());
+        let [a, b, c, d, e, f] = pattern.content.as_coeffs();
+        let numbers = [a, b, c, d, e, f, size.x1, size.y1].map(f64::to_bits);
+        let key = (pattern.items.as_ptr(), numbers);
+        if let Some(known) = self.patterns.tiles.get(&key) {
+            return Some(known.clone());
+        }
+        if self.depth >= MAX_PATTERN_DEPTH {
+            return None;
+        }
+        let mut tile = Scene::new();
+        tile.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &size);
+        Painter {
+            scene: &mut tile,
+            patterns: &mut *self.patterns,
+            depth: self.depth + 1,
+        }
+        .items(&pattern.items, pattern.content);
+        tile.pop_layer();
+        let tile = Rc::new(tile);
+        self.patterns.tiles.insert(key, tile.clone());
+        Some(tile)
+    }
+}
+
+/// Whether a tile placed by `placed` can be drawn: one of extreme geometry lands at coordinates that
+/// overflow in f32 when flattened
+fn paintable(placed: Affine) -> bool {
+    const FAR: f64 = 1e12;
+    let [_, _, _, _, x, y] = placed.as_coeffs();
+    placed.is_finite() && x.abs() < FAR && y.abs() < FAR
+}
+
+/// Whether nothing shows inside `clip`
+fn shows_nothing(clip: &Clip) -> bool {
+    let shown = |shape: &acdom::svg::ClipShape| !shape.clips.iter().any(shows_nothing);
+    !clip.shapes.iter().any(shown) || clip.clips.iter().any(shows_nothing)
+}
+
+/// Whether `clip` is one shape inside another at every step, which nested clip layers do; the union
+/// of several takes a layer of its own
+fn is_nested(clip: &Clip) -> bool {
+    clip.shapes.len() == 1
+        && clip.shapes[0].clips.iter().all(is_nested)
+        && clip.clips.iter().all(is_nested)
+}

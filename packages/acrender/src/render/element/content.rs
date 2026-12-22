@@ -838,6 +838,17 @@ impl ElementCx<'_, '_> {
             return;
         };
 
+        // acrender: an inline <svg> built from the DOM is made for its content box, in CSS px. It is drawn relative to
+        // the element and appended, so that it is the same wherever a fragment of it is placed (see draw_svg_tree)
+        if let Some(native) = &svg.native {
+            let origin = self.frame.content_box.origin().to_vec2();
+            let mut local = acde_scene::Scene::new();
+            let inner = Affine::translate(origin) * Affine::scale(self.scale);
+            crate::svg_tree::draw(&mut local, &native.tree, inner);
+            scene.append_scene(local, self.transform);
+            return;
+        }
+
         // acrender: an inline <svg> without a viewBox is not fitted to its box: its user units are CSS px from the
         // content
         // box origin (its overflow clips it, see default.css)

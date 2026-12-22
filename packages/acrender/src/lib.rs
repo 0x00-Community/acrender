@@ -13,6 +13,8 @@ mod render;
 mod sizing;
 #[cfg(feature = "svg")]
 mod svg;
+#[cfg(feature = "svg")]
+mod svg_tree; // acrender
 mod text;
 #[cfg(feature = "svg")]
 mod tiles;

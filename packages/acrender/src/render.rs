@@ -751,3 +751,5 @@ pub(crate) use element::svg_image::draw_svg_image;
 pub use element::svg_image::svg_picture;
 #[cfg(feature = "svg")]
 use element::svg_image::{draw_simple_svg, draw_svg_tree};
+#[cfg(feature = "svg")]
+pub(crate) use mask::ALMOST_OPAQUE; // acrender

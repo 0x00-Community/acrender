@@ -269,6 +269,8 @@ pub(crate) struct Builder {
     content: Rect,
     /// See [`Fragment::fixed`]
     pub(crate) fixed: bool,
+    /// Something painted into it reads what is not among `deps`: it is recorded again every frame
+    pub(crate) volatile: bool,
     /// acrender: the slice being recorded (see `begin_slice`)
     pub(crate) slice: u8,
     slices: Option<[usize; 3]>,
@@ -285,6 +287,7 @@ impl Builder {
             culled: false,
             content: Rect::ZERO,
             fixed: false,
+            volatile: false,
             slice: 0,
             slices: None,
         }
@@ -573,7 +576,7 @@ impl PaintCache {
         builder: Builder,
         doc: &BaseDocument,
     ) {
-        let volatile = doc.get_node(node).is_some_and(Self::is_volatile);
+        let volatile = builder.volatile || doc.get_node(node).is_some_and(Self::is_volatile);
         self.stats.recorded += 1;
         let Builder {
             refs,

@@ -91,3 +91,28 @@ pub(crate) fn maybe_with_shaped_layer<S: PaintScene>(
     paint(scene);
     scene.pop_layer();
 }
+
+/// acrender: what the `<clipPath>`, `<mask>`s and `<filter>` a box refers to do with its picture, the
+/// transform from their coordinates (unzoomed CSS px from its border box) to the canvas, and what its
+/// picture covers of the canvas at most
+#[cfg(feature = "svg")]
+pub(crate) type SvgEffects = (Box<acdom::svg::Effects>, Affine, kurbo::Rect);
+#[cfg(not(feature = "svg"))]
+pub(crate) enum SvgEffects {}
+
+/// acrender: paints `paint` under `effects`, if any
+pub(crate) fn maybe_with_svg_effects<S: PaintScene>(
+    scene: &mut S,
+    effects: Option<&SvgEffects>,
+    paint: impl FnOnce(&mut S),
+) {
+    match effects {
+        None => paint(scene),
+        #[cfg(feature = "svg")]
+        Some((effects, at, area)) => {
+            crate::svg_tree::with_effects(scene, effects, *at, *area, paint);
+        }
+        #[cfg(not(feature = "svg"))]
+        Some(none) => match *none {},
+    }
+}

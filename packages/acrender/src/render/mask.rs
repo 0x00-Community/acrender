@@ -31,7 +31,7 @@ use tracing::warn;
 /// plain non-isolated clip layers, in which case the `Compose::DestIn` mask
 /// compositing would erase the backdrop behind the element rather than just the
 /// element's own content.
-pub(super) const ALMOST_OPAQUE: f32 = 1.0 - f32::EPSILON;
+pub(crate) const ALMOST_OPAQUE: f32 = 1.0 - f32::EPSILON;
 
 impl ElementCx<'_, '_> {
     /// Whether the element has any CSS `mask-image` layers
@@ -41,7 +41,13 @@ impl ElementCx<'_, '_> {
             .mask_image()
             .0
             .iter()
-            .any(|image| !matches!(image, ImageOf::None))
+            .any(|image| match image {
+                ImageOf::None => false,
+                // acrender: a `<mask>` in the document (see `svg_tree::with_effects`)
+                #[cfg(feature = "svg")]
+                ImageOf::Url(url) => !(self.context.dom.svg_native() && url.href.starts_with('#')),
+                _ => true,
+            })
     }
 
     /// If the element has a CSS mask, push an isolation layer for the masked content

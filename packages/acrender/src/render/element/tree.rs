@@ -13,6 +13,26 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     ///
     /// Approaching rendering this way guarantees we have all the styles we need when rendering text with not having
     /// to traverse back to the parent for its styles, or needing to pass down styles
+    /// acrender: see `layers::SvgEffects`; `transform` places the border box of `node`. What it refers to
+    /// is not among what a cached fragment depends on, so it is recorded every time
+    #[cfg(feature = "svg")]
+    fn svg_effects(&self, node: &Node, transform: Affine) -> Option<layers::SvgEffects> {
+        let effects = self.dom.svg_effects(node.id)?;
+        if let Some(builder) = self.recording.borrow_mut().last_mut() {
+            builder.volatile = true;
+        }
+        let zoom = node.style().map_or(1.0, |s| f64::from(s.effective_zoom()));
+        let at = transform * Affine::scale(self.scale * zoom);
+        let area = transform.transform_rect_bbox(*node.ink_overflow());
+        Some((effects, at, area))
+    }
+
+    #[cfg(not(feature = "svg"))]
+    #[allow(clippy::unused_self, reason = "the same method with SVG")]
+    fn svg_effects(&self, _: &Node, _: Affine) -> Option<layers::SvgEffects> {
+        None
+    }
+
     pub(in crate::render) fn render_element(
         &self,
         scene: &mut Scene,
@@ -382,141 +402,144 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             cx.draw_outset_box_shadow(scene);
         }
 
-        // clip-path clip ayer
-        layers::maybe_with_layer(
-            scene,
-            clip_path_for_layer.as_ref(),
-            1.0,
-            cx.transform,
-            None,
-            None,
-            |scene| {
-                // If the element has a CSS `mask`, then push an isolation layer for the
-                // masked content. The mask is applied when the layer is popped below.
-                let mask_layer_pushed = cx.maybe_push_css_mask_layer(scene);
-                // `cx.transform` is mutated to apply scroll offsets while drawing content.
-                // Save it so that the mask can be drawn untransformed by scroll offsets.
-                let unscrolled_transform = cx.transform;
+        let svg_effects = self.svg_effects(node, cx.transform);
+        layers::maybe_with_svg_effects(scene, svg_effects.as_ref(), |scene| {
+            // clip-path clip ayer
+            layers::maybe_with_layer(
+                scene,
+                clip_path_for_layer.as_ref(),
+                1.0,
+                cx.transform,
+                None,
+                None,
+                |scene| {
+                    // If the element has a CSS `mask`, then push an isolation layer for the
+                    // masked content. The mask is applied when the layer is popped below.
+                    let mask_layer_pushed = cx.maybe_push_css_mask_layer(scene);
+                    // `cx.transform` is mutated to apply scroll offsets while drawing content.
+                    // Save it so that the mask can be drawn untransformed by scroll offsets.
+                    let unscrolled_transform = cx.transform;
 
-                // Adjust effect layer clip by filter expansion area
-                //
-                // Returns a rectangle centered at the origin representing how much the filter
-                // expands the processing region in each direction. The rect coordinates are:
-                // - x0: negative left expansion
-                // - y0: negative top expansion
-                // - x1: positive right expansion
-                // - y1: positive bottom expansion
-                let filter_expansion_area =
-                    filter.as_ref().map(|f| f.expansion()).unwrap_or(Rect::ZERO);
+                    // Adjust effect layer clip by filter expansion area
+                    //
+                    // Returns a rectangle centered at the origin representing how much the filter
+                    // expands the processing region in each direction. The rect coordinates are:
+                    // - x0: negative left expansion
+                    // - y0: negative top expansion
+                    // - x1: positive right expansion
+                    // - y1: positive bottom expansion
+                    let filter_expansion_area =
+                        filter.as_ref().map(|f| f.expansion()).unwrap_or(Rect::ZERO);
 
-                // acrender: the box's ink overflow, or the border box (the bounding box of its
-                // path) for a backdrop filter
-                let mut effect_layer_clip = match ink_in_layer {
-                    true => *node.ink_overflow(),
-                    false => cx.frame.border_box,
-                };
-                effect_layer_clip.x0 += filter_expansion_area.x0;
-                effect_layer_clip.y0 += filter_expansion_area.y0;
-                effect_layer_clip.x1 += filter_expansion_area.x1;
-                effect_layer_clip.y1 += filter_expansion_area.y1;
+                    // acrender: the box's ink overflow, or the border box (the bounding box of its
+                    // path) for a backdrop filter
+                    let mut effect_layer_clip = match ink_in_layer {
+                        true => *node.ink_overflow(),
+                        false => cx.frame.border_box,
+                    };
+                    effect_layer_clip.x0 += filter_expansion_area.x0;
+                    effect_layer_clip.y0 += filter_expansion_area.y0;
+                    effect_layer_clip.x1 += filter_expansion_area.x1;
+                    effect_layer_clip.y1 += filter_expansion_area.y1;
 
-                // Opacity/Filter layer if box has opacity or a filter.
-                let has_effect = has_opacity || filter.is_some() || backdrop_filter.is_some();
-                // acrender: a fragment being recorded depends on the ink it bounds the layer by
-                if has_effect
-                    && ink_in_layer
-                    && let Some(builder) = self.recording.borrow_mut().last_mut()
-                {
-                    builder.inks.push(crate::cache::InkDep::of_box(node));
-                }
-                // acrender: a backdrop filter's layer carries the element's corners and system glass
-                let shape = backdrop_filter.is_some().then(|| cx.layer_shape());
-                layers::maybe_with_shaped_layer(
-                    scene,
-                    has_effect.then_some(&effect_layer_clip),
-                    opacity,
-                    cx.transform,
-                    filter,
-                    backdrop_filter,
-                    shape,
-                    |scene| {
-                        if shown && ink_in_layer {
-                            cx.draw_outset_box_shadow(scene);
-                        }
-                        cx.draw_own_background(scene, shown);
-
-                        let clip = should_clip.then(|| {
-                            if is_text_input {
-                                cx.frame.content_box_path()
-                            } else {
-                                cx.frame.padding_box_path()
+                    // Opacity/Filter layer if box has opacity or a filter.
+                    let has_effect = has_opacity || filter.is_some() || backdrop_filter.is_some();
+                    // acrender: a fragment being recorded depends on the ink it bounds the layer by
+                    if has_effect
+                        && ink_in_layer
+                        && let Some(builder) = self.recording.borrow_mut().last_mut()
+                    {
+                        builder.inks.push(crate::cache::InkDep::of_box(node));
+                    }
+                    // acrender: a backdrop filter's layer carries the element's corners and system glass
+                    let shape = backdrop_filter.is_some().then(|| cx.layer_shape());
+                    layers::maybe_with_shaped_layer(
+                        scene,
+                        has_effect.then_some(&effect_layer_clip),
+                        opacity,
+                        cx.transform,
+                        filter,
+                        backdrop_filter,
+                        shape,
+                        |scene| {
+                            if shown && ink_in_layer {
+                                cx.draw_outset_box_shadow(scene);
                             }
-                        });
-                        // acrender: layers adopted from a containing block outside this element
-                        // paint outside its overflow clip, in their place in the paint order; a
-                        // stacking context paints its scrollbars among its layers
-                        let own = OwnPaint {
-                            clip: clip.as_ref(),
-                            transform: cx.transform,
-                            cull: clip_rect,
-                        };
+                            cx.draw_own_background(scene, shown);
 
-                        // Clip layer if box requires clipping. Opacity set to 1.0
-                        layers::maybe_with_layer(
-                            scene,
-                            clip.as_ref(),
-                            1.0, // opacity
-                            cx.transform,
-                            None,
-                            None,
-                            |scene| {
-                                // Now that background has been drawn, scroll cx in order to draw our
-                                // contents scrolled.
-                                // acrender: scroll in the element's space (an ancestor's scale applies);
-                                // `content_position` stays unscrolled, as the content drawn at it is
-                                // placed by `cx.transform` (its lines moved by twice the scroll)
-                                cx.transform = cx.transform.pre_translate(Vec2 {
-                                    x: -node.scroll_offset().x * self.scale,
-                                    y: -node.scroll_offset().y * self.scale,
-                                });
-                                cx.draw_negative_z_children(
-                                    scene,
-                                    cx.transform,
-                                    child_clip_rect,
-                                    own,
-                                );
-                                cx.draw_flow(scene, child_clip_rect, Phase::Background);
-                                cx.draw_flow(scene, child_clip_rect, Phase::Float);
-                                cx.draw_own_content(scene, shown, content_position);
-                                cx.draw_flow(scene, child_clip_rect, Phase::Foreground);
-                                cx.draw_flow(scene, child_clip_rect, Phase::Outline);
-                                cx.draw_inline_outlines(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect, own);
-                            },
-                        );
+                            let clip = should_clip.then(|| {
+                                if is_text_input {
+                                    cx.frame.content_box_path()
+                                } else {
+                                    cx.frame.padding_box_path()
+                                }
+                            });
+                            // acrender: layers adopted from a containing block outside this element
+                            // paint outside its overflow clip, in their place in the paint order; a
+                            // stacking context paints its scrollbars among its layers
+                            let own = OwnPaint {
+                                clip: clip.as_ref(),
+                                transform: cx.transform,
+                                cull: clip_rect,
+                            };
 
-                        // Overlay scrollbars, drawn unscrolled above the
-                        // clipped content.
-                        // acrender: unless a stacking context draws them after the layers this
-                        // element contains: this element's own (`draw_layers`) or its nearest
-                        // (`Node::hoisted_scrollbars`)
-                        #[cfg(feature = "scrollbars")]
-                        if node.stacking_context.is_none() && !node.hoisted_scrollbars.get() {
-                            cx.draw_scrollbars(scene, unscrolled_transform);
-                        }
-                        // acrender: last, over the content and scrollbars, unscrolled
-                        if shown && ink_in_layer {
-                            cx.transform = unscrolled_transform;
-                            cx.draw_outline(scene, 1.0);
-                        }
-                    },
-                );
+                            // Clip layer if box requires clipping. Opacity set to 1.0
+                            layers::maybe_with_layer(
+                                scene,
+                                clip.as_ref(),
+                                1.0, // opacity
+                                cx.transform,
+                                None,
+                                None,
+                                |scene| {
+                                    // Now that background has been drawn, scroll cx in order to draw our
+                                    // contents scrolled.
+                                    // acrender: scroll in the element's space (an ancestor's scale applies);
+                                    // `content_position` stays unscrolled, as the content drawn at it is
+                                    // placed by `cx.transform` (its lines moved by twice the scroll)
+                                    cx.transform = cx.transform.pre_translate(Vec2 {
+                                        x: -node.scroll_offset().x * self.scale,
+                                        y: -node.scroll_offset().y * self.scale,
+                                    });
+                                    cx.draw_negative_z_children(
+                                        scene,
+                                        cx.transform,
+                                        child_clip_rect,
+                                        own,
+                                    );
+                                    cx.draw_flow(scene, child_clip_rect, Phase::Background);
+                                    cx.draw_flow(scene, child_clip_rect, Phase::Float);
+                                    cx.draw_own_content(scene, shown, content_position);
+                                    cx.draw_flow(scene, child_clip_rect, Phase::Foreground);
+                                    cx.draw_flow(scene, child_clip_rect, Phase::Outline);
+                                    cx.draw_inline_outlines(scene, content_position);
+                                    cx.draw_children(scene, cx.transform, child_clip_rect, own);
+                                },
+                            );
 
-                // Apply the CSS `mask` (if any) to the content drawn above
-                cx.transform = unscrolled_transform;
-                cx.maybe_pop_css_mask_layer(scene, mask_layer_pushed);
-            },
-        );
+                            // Overlay scrollbars, drawn unscrolled above the
+                            // clipped content.
+                            // acrender: unless a stacking context draws them after the layers this
+                            // element contains: this element's own (`draw_layers`) or its nearest
+                            // (`Node::hoisted_scrollbars`)
+                            #[cfg(feature = "scrollbars")]
+                            if node.stacking_context.is_none() && !node.hoisted_scrollbars.get() {
+                                cx.draw_scrollbars(scene, unscrolled_transform);
+                            }
+                            // acrender: last, over the content and scrollbars, unscrolled
+                            if shown && ink_in_layer {
+                                cx.transform = unscrolled_transform;
+                                cx.draw_outline(scene, 1.0);
+                            }
+                        },
+                    );
+
+                    // Apply the CSS `mask` (if any) to the content drawn above
+                    cx.transform = unscrolled_transform;
+                    cx.maybe_pop_css_mask_layer(scene, mask_layer_pushed);
+                },
+            );
+        });
 
         cx.transform = outline_transform;
         if shown && !ink_in_layer {
