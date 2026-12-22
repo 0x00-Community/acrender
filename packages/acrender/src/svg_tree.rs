@@ -15,7 +15,7 @@ use kurbo::{Affine, BezPath, Rect, Shape as _, Size};
 use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
 
 use crate::render::{ALMOST_OPAQUE, ShownSvg, draw_svg_image, to_image_quality, to_peniko_image};
-use crate::tiles::{Budget, span};
+use crate::tiles::{Budget, span, threads};
 
 /// Pattern tiles and filter images are painted inside others at most this deep
 const MAX_PATTERN_DEPTH: u8 = 8;
@@ -644,8 +644,8 @@ impl Painter<'_> {
     }
 
     /// `area` painted with `pattern`, whose user space `space` maps to the one of `area`: the tile,
-    /// recorded once, is replayed wherever it meets the area. The replays are paid from the tree's
-    /// budget before they are made
+    /// recorded once, is replayed wherever it meets the area, or its colours are painted over all of
+    /// that when it has nothing else. The replays are paid from the tree's budget before they are made
     fn pattern(
         &mut self,
         pattern: &Pattern,
@@ -673,13 +673,27 @@ impl Painter<'_> {
         }
         self.scene
             .push_layer(rule, BlendMode::default(), opacity, at, area, None, None);
+        let origin = |i: u64, j: u64| {
+            Affine::translate((
+                pattern.tile.x0 + (column + i as i64) as f64 * w,
+                pattern.tile.y0 + (row + j as i64) as f64 * h,
+            ))
+        };
+        let first = at * to_area * origin(0, 0);
+        let fits = paintable(first) && paintable(at * to_area * origin(columns, rows));
+        let tolerance = Scene::TOLERANCE / first.determinant().abs().sqrt().max(f64::MIN_POSITIVE);
+        let threads = fits.then(|| threads(&tile, pattern.tile.size(), tolerance));
+        if let Some(threads) = threads.flatten() {
+            for thread in threads {
+                let (rule, color, all) = thread.over((columns, rows), pattern.tile.size());
+                self.scene.fill(rule, first, color, None, &all);
+            }
+            self.scene.pop_layer();
+            return;
+        }
         for j in 0..rows {
             for i in 0..columns {
-                let offset = (
-                    pattern.tile.x0 + (column + i as i64) as f64 * w,
-                    pattern.tile.y0 + (row + j as i64) as f64 * h,
-                );
-                let placed = at * to_area * Affine::translate(offset);
+                let placed = at * to_area * origin(i, j);
                 if paintable(placed) {
                     self.scene.append_scene(Scene::clone(&tile), placed);
                 }
