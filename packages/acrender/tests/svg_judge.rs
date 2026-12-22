@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use acdom::{BaseDocument, UserAgentStyles, UserAgentStylesheet};
 use parley::FontContext;
-use parley::fontique::{Collection, CollectionOptions, GenericFamily};
+use parley::fontique::{Collection, CollectionOptions, FallbackKey, GenericFamily, Script};
 use raster::{Picture, rasterize};
 
 const STACK: usize = 256 << 20;
@@ -107,6 +107,26 @@ fn own_fonts(dir: &Path) -> FontContext {
         let id = collection.family_id(family);
         collection.set_generic_families(generic, id.into_iter());
     }
+    for (script, families) in [
+        (*b"Arab", &["Amiri"][..]),
+        (*b"Deva", &["Noto Sans Devanagari"]),
+        (*b"Mlym", &["Noto Sans Malayalam"]),
+        (*b"Hani", &["Mplus 1p"]),
+        (*b"Hira", &["Mplus 1p"]),
+        (*b"Kana", &["Mplus 1p"]),
+        (*b"Zyyy", &["Noto Sans", "Mplus 1p", "Noto Color Emoji"]),
+    ] {
+        let ids: Vec<_> = (families.iter())
+            .filter_map(|family| collection.family_id(family))
+            .collect();
+        assert_eq!(ids.len(), families.len(), "{families:?}");
+        collection.set_fallbacks(
+            FallbackKey::new(Script::from_bytes(script), None),
+            ids.into_iter(),
+        );
+    }
+    let emoji = collection.family_id("Noto Color Emoji");
+    collection.set_generic_families(GenericFamily::Emoji, emoji.into_iter());
     FontContext {
         collection,
         source_cache: Default::default(),
@@ -445,7 +465,7 @@ fn compare_pictures(which: &str, root: &Path, expected: &Path) {
     };
     let fonts = env("SVG_JUDGE_FONTS");
     let mut all = Vec::new();
-    files(&root, &mut all);
+    files(root, &mut all);
     all.sort();
     let cases: Vec<(String, PathBuf)> = all
         .into_iter()

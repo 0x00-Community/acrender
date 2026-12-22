@@ -173,7 +173,8 @@ impl Cpu {
                     run = run.font_embolden(FontEmbolden::new(amount));
                 }
                 if let Some(t) = c.glyph_transform {
-                    run = run.glyph_transform(t);
+                    // Vello takes one of the font's coordinates, whose y axis points up
+                    run = run.glyph_transform(Affine::FLIP_Y * t * Affine::FLIP_Y);
                 }
                 let glyphs = c.glyphs.iter().map(|g| Glyph {
                     id: g.id,
