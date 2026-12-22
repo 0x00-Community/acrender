@@ -49,6 +49,8 @@ impl BaseDocument {
         let node_ids = self.nodes_to_id.entry(id.to_string()).or_default();
         if !node_ids.contains(&node_id) {
             node_ids.push(node_id);
+            #[cfg(feature = "svg")]
+            self.svg_refs.touch_id(id);
         }
     }
 
@@ -59,6 +61,8 @@ impl BaseDocument {
             if node_ids.is_empty() {
                 self.nodes_to_id.remove(id);
             }
+            #[cfg(feature = "svg")]
+            self.svg_refs.touch_id(id);
         }
     }
 

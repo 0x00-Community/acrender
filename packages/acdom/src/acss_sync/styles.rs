@@ -146,12 +146,15 @@ impl BaseDocument {
             (None, None) => true,
             _ => false,
         };
-        if drawn_same {
-            data.style = new;
-            return;
-        }
         let old = std::mem::replace(&mut data.style, new);
         let new = data.style.clone();
+        #[cfg(feature = "svg")]
+        if old.as_ref().map(Arc::as_ptr) != new.as_ref().map(Arc::as_ptr) {
+            self.svg_style_changed(node_id, old.as_deref(), new.as_deref());
+        }
+        if drawn_same {
+            return;
+        }
         let damage = style_damage(old.as_deref(), new.as_deref(), impact, pseudo);
         let images_changed = match (&old, &new) {
             (Some(o), Some(n)) => {

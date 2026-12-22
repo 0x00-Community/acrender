@@ -372,3 +372,46 @@ fn a_use_shows_no_data_url_and_an_image_has_no_files() {
     );
     assert_eq!(page.asked().len(), 1);
 }
+
+#[test]
+fn a_file_has_a_target_for_so_many_fragments() {
+    const MANY: usize = 40;
+    let rects: String = (0..MANY)
+        .map(|n| format!("<rect id='r{n}' width='{}' height='1'/>", n + 1))
+        .collect();
+    let file = format!("<svg><style>:target {{ fill: lime }}</style>{rects}</svg>");
+    let uses: String = (0..MANY)
+        .map(|n| format!("<use href='f.svg#r{n}'/>"))
+        .collect();
+    let mut page = Page::with(
+        &format!("<svg height='1'>{uses}</svg>"),
+        &[("f.svg", &file)],
+    );
+    let fills = page.fills();
+    assert_eq!(fills.len(), MANY, "all are shown");
+    let targets = fills.iter().filter(|(_, color)| *color == Some(LIME));
+    let targets = targets.count();
+    assert!((20..MANY).contains(&targets), "{targets}");
+    assert_eq!(page.asked().len(), 1);
+}
+
+#[test]
+fn files_nothing_uses_any_more_are_not_kept_for_ever() {
+    let mut page = Page::new("<svg><use id='u' href='0.svg#a'/><use href='kept.svg#a'/></svg>");
+    let file = "<svg><rect id='a' width='9' height='9'/></svg>";
+    let node = page.doc.get_element_by_id("u").expect("the <use>");
+    let names: Vec<String> = (0..100).chain([0]).map(|n| format!("{n}.svg")).collect();
+    for name in &names {
+        let href = acdom::QualName::new(None, acdom::ns!(), "href".into());
+        page.doc
+            .mutate()
+            .set_attribute(node, href, &format!("{name}#a"));
+        page.doc.resolve(0.0);
+        while page.answer(&[(name, file), ("kept.svg", file)], false) {}
+        assert_eq!(page.fills().len(), 2, "{name}");
+    }
+    let asked = page.asked();
+    let times = |name: &str| asked.iter().filter(|(url, ..)| url == name).count();
+    assert_eq!(times("0.svg"), 2, "it was dropped and came again");
+    assert_eq!(times("kept.svg"), 1, "one that is used is kept");
+}

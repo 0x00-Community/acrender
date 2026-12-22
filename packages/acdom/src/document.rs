@@ -299,6 +299,8 @@ pub struct BaseDocument {
     /// added, replaced or removed), so that CSSOM wrappers can detect that
     /// their cached rule data is stale.
     pub(crate) stylesheet_generation: u64,
+    /// acrender: the number of edits to rules (CSSOM), which are not in `stylesheet_generation`
+    pub(crate) rule_edits: u64,
     /// Nodes that contain sub documents
     pub(crate) sub_document_nodes: HashSet<NodeId>,
     /// acrender: what each `<canvas>` has drawn (2D context commands, in its bitmap's pixels), painted
@@ -309,6 +311,9 @@ pub struct BaseDocument {
     /// acrender: the SVG files that what is in it refers to
     #[cfg(feature = "svg")]
     pub(crate) svg_files: crate::svg::Files,
+    /// acrender: what its `<svg>`s are drawn with that is elsewhere in it
+    #[cfg(feature = "svg")]
+    pub(crate) svg_refs: crate::svg::Refs,
     /// acrender: `DocumentConfig::skip_iframe_content`
     pub(crate) skip_iframe_content: bool,
     /// Load state (abort controller and in-flight request id) for each
@@ -463,6 +468,7 @@ impl BaseDocument {
             node_sheets: BTreeMap::new(),
             adopted: Default::default(),
             stylesheet_generation: 0,
+            rule_edits: 0,
             font_ctx,
             layout_ctx: parley::LayoutContext::new(),
 
@@ -480,6 +486,8 @@ impl BaseDocument {
             video_sizes: HashMap::new(),
             #[cfg(feature = "svg")]
             svg_files: Default::default(),
+            #[cfg(feature = "svg")]
+            svg_refs: Default::default(),
             skip_iframe_content: config.skip_iframe_content,
             iframe_loads: HashMap::new(),
 
@@ -2510,6 +2518,7 @@ impl BaseDocument {
 
         let device = self.css_device();
         let rules_changed = self.acss.engine.get_mut().set_device(device);
+        self.rule_edits += 1;
         self.scroll_viewport_by(0.0, 0.0); // Clamp scroll offset
 
         // acrender: `@font-face` rules under a media condition (`@media`, an `@import`'s media

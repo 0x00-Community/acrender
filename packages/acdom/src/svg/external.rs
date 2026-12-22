@@ -29,14 +29,42 @@ pub(crate) struct Link {
     pub fragment: Option<String>,
 }
 
+/// How many files are kept, and how many documents of one file; past that, those nothing uses are dropped,
+/// and there is one without a `:target` for all fragments
+const MOST_FILES: usize = 64;
+const MOST_DOCUMENTS: usize = 32;
+
+/// The same for the bytes of text the documents of one file are made of
+const MOST_TEXT: usize = 4 << 20;
+
+/// What is built with something of a file: the content of an `<svg>`, or the effects of a CSS box, which
+/// may be the same element
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum User {
+    Content(NodeId),
+    Box(NodeId),
+}
+
+impl User {
+    fn node(self) -> NodeId {
+        match self {
+            Self::Content(node) | Self::Box(node) => node,
+        }
+    }
+}
+
 /// The files a document refers to, by URL without a fragment
 #[derive(Default)]
-pub(crate) struct Files(HashMap<String, File>);
+pub(crate) struct Files {
+    files: HashMap<String, File>,
+    /// which of them something is built with
+    used: HashMap<User, Vec<String>>,
+}
 
 struct File {
     state: State,
     /// what is built with something of it, and again when that changes
-    users: HashSet<NodeId>,
+    users: HashSet<User>,
 }
 
 enum State {
@@ -51,21 +79,70 @@ enum State {
 }
 
 impl State {
-    /// Which of its documents `link` is to
+    /// Which of its documents `link` is to: one of its own when there are rules for a `:target` and
+    /// something may be it
     fn document(text: &str, link: &Link) -> Option<String> {
-        link.fragment.clone().filter(|_| text.contains(":target"))
+        let id = link
+            .fragment
+            .as_ref()
+            .filter(|_| text.contains(":target"))?;
+        let is_there = || {
+            let decoded = percent_encoding::percent_decode_str(id).decode_utf8();
+            decoded.is_ok_and(|decoded| text.contains(&*decoded))
+        };
+        (text.contains(id.as_str()) || is_there()).then(|| id.clone())
+    }
+
+    /// Whether there may be another document of `text` besides `documents`
+    fn has_room(text: &str, documents: usize) -> bool {
+        documents < MOST_DOCUMENTS && text.len().saturating_mul(documents) < MOST_TEXT
     }
 }
 
 impl Files {
     /// The document `link` is to, when it is there
     pub(super) fn document(&self, link: &Link) -> Option<&BaseDocument> {
-        match &self.0.get(&link.file)?.state {
-            State::Loaded { text, documents } => documents
-                .get(&State::document(text, link))
-                .map(|document| &**document),
+        match &self.files.get(&link.file)?.state {
+            State::Loaded { text, documents } => {
+                let own = documents.get(&State::document(text, link));
+                own.or_else(|| documents.get(&None)).map(|d| &**d)
+            }
             State::Loading | State::Unusable => None,
         }
+    }
+
+    fn join(&mut self, user: User, url: &str) {
+        if let Some(file) = self.files.get_mut(url)
+            && file.users.insert(user)
+        {
+            self.used.entry(user).or_default().push(url.to_owned());
+        }
+    }
+
+    /// `user` is not built with any of them any more
+    pub(crate) fn leave(&mut self, user: User) {
+        for url in self.used.remove(&user).into_iter().flatten() {
+            if let Some(file) = self.files.get_mut(&url) {
+                file.users.remove(&user);
+            }
+        }
+    }
+
+    /// `node` is gone
+    pub(crate) fn forget(&mut self, node: NodeId) {
+        self.leave(User::Content(node));
+        self.leave(User::Box(node));
+    }
+
+    fn add(&mut self, url: String) {
+        if self.files.len() >= MOST_FILES {
+            (self.files).retain(|_, f| !f.users.is_empty() || matches!(f.state, State::Loading));
+        }
+        let file = File {
+            state: State::Loading,
+            users: HashSet::new(),
+        };
+        self.files.insert(url, file);
     }
 }
 
@@ -91,25 +168,28 @@ impl NetProvider for Pictures {
 impl BaseDocument {
     /// Notes that `user` is built with what `links` are to, and asks for what there is not yet of it;
     /// whether something that was missing is there now
-    pub(crate) fn use_svg_files(&mut self, user: NodeId, links: Vec<Link>) -> bool {
+    pub(crate) fn use_svg_files(&mut self, user: User, links: Vec<Link>) -> bool {
         let mut found = false;
-        for link in links {
-            if let Some(file) = self.svg_files.0.get_mut(&link.file) {
-                file.users.insert(user);
-                found |= self.open_svg_file(&link);
+        // those there are first: one nothing uses may go for a new one
+        let there = |link: &Link| self.svg_files.files.contains_key(&link.file);
+        let (kept, new): (Vec<Link>, Vec<Link>) = links.into_iter().partition(there);
+        for link in kept {
+            self.svg_files.join(user, &link.file);
+            found |= self.open_svg_file(&link);
+        }
+        for link in new {
+            // (two links may be to one file)
+            if self.svg_files.files.contains_key(&link.file) {
                 continue;
             }
             let Ok(url) = url::Url::parse(&link.file) else {
                 continue;
             };
-            let file = File {
-                state: State::Loading,
-                users: HashSet::from([user]),
-            };
-            self.svg_files.0.insert(link.file.clone(), file);
+            self.svg_files.add(link.file.clone());
+            self.svg_files.join(user, &link.file);
             let handler = ResourceHandler::boxed(
                 self.tx.clone(),
-                Some(user),
+                Some(user.node()),
                 self.shell_provider.clone(),
                 SvgFileHandler::new(link.file),
             );
@@ -121,11 +201,11 @@ impl BaseDocument {
 
     /// The file `url` came as `text`, or not at all
     pub(crate) fn svg_file_came(&mut self, url: &str, text: Option<String>) {
-        let Some(file) = self.svg_files.0.get_mut(url) else {
+        let Some(file) = self.svg_files.files.get_mut(url) else {
             return;
         };
         file.state = match text {
-            Some(text) if parse(&text).is_ok() => State::Loaded {
+            Some(text) if xml::parse(&text).is_ok() => State::Loaded {
                 text,
                 documents: HashMap::new(),
             },
@@ -137,7 +217,7 @@ impl BaseDocument {
     /// Takes the pictures that came for the files
     pub(crate) fn poll_svg_files(&mut self) -> bool {
         let mut changed = Vec::new();
-        for (url, file) in &mut self.svg_files.0 {
+        for (url, file) in &mut self.svg_files.files {
             if let State::Loaded { documents, .. } = &mut file.state
                 && (documents.values_mut()).fold(false, |any, d| d.handle_messages() | any)
             {
@@ -155,20 +235,25 @@ impl BaseDocument {
         if self.nodes[node].is_svg_content() {
             return;
         }
+        self.svg_files.leave(User::Box(node));
         loop {
             let links = super::build::links_of_box(self, node);
-            if links.is_empty() || !self.use_svg_files(node, links) {
+            if links.is_empty() || !self.use_svg_files(User::Box(node), links) {
                 break;
             }
         }
     }
 
     fn svg_file_changed(&mut self, url: &str) {
-        let Some(file) = self.svg_files.0.get_mut(url) else {
+        let Some(file) = self.svg_files.files.get_mut(url) else {
             return;
         };
-        // whoever still uses it says so when it is built again
-        for user in std::mem::take(&mut file.users) {
+        for user in file
+            .users
+            .iter()
+            .map(|user| user.node())
+            .collect::<Vec<_>>()
+        {
             let Some(node) = self.nodes.get_mut(user) else {
                 continue;
             };
@@ -185,18 +270,21 @@ impl BaseDocument {
     /// Makes the document `link` is to when its file came and it is not there yet; whether it did
     fn open_svg_file(&mut self, link: &Link) -> bool {
         let Some(State::Loaded { text, documents }) =
-            self.svg_files.0.get(&link.file).map(|file| &file.state)
+            self.svg_files.files.get(&link.file).map(|file| &file.state)
         else {
             return false;
         };
-        let target = State::document(text, link);
+        let mut target = State::document(text, link);
+        if !documents.contains_key(&target) && !State::has_room(text, documents.len()) {
+            target = None;
+        }
         if documents.contains_key(&target) {
             return false;
         }
         let Some(document) = self.svg_file_document(&link.file, text, target.as_deref()) else {
             return false;
         };
-        if let Some(file) = self.svg_files.0.get_mut(&link.file)
+        if let Some(file) = self.svg_files.files.get_mut(&link.file)
             && let State::Loaded { documents, .. } = &mut file.state
         {
             documents.insert(target, document);
@@ -219,7 +307,7 @@ impl BaseDocument {
         if self.subdocument_depth >= MAX_SUBDOCUMENT_DEPTH {
             return None;
         }
-        let file = parse(text).ok()?;
+        let file = xml::parse(text).ok()?;
         let mut document = BaseDocument::new(DocumentConfig {
             viewport: Some(Viewport::new(0, 0, 1.0, ColorScheme::Light)),
             ua_styles: Some(SHEETS.clone()),
@@ -247,14 +335,6 @@ impl BaseDocument {
         document.resolve_styles();
         Some(Box::new(document))
     }
-}
-
-fn parse(text: &str) -> Result<roxmltree::Document<'_>, roxmltree::Error> {
-    let options = roxmltree::ParsingOptions {
-        allow_dtd: true,
-        ..Default::default()
-    };
-    roxmltree::Document::parse_with_options(text, options)
 }
 
 /// The element a fragment `id` (without the `#`) names in `doc`

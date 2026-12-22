@@ -228,7 +228,7 @@ impl<'d> Builder<'d> {
         let Target { doc, node } = self.target(link)?;
         let element = svg_element(doc, node)?;
         (&*element.name.local == "marker").then_some(())?;
-        let style = doc.svg_style(node)?;
+        let style = self.within(doc, |this| this.own_style(node))?;
         Some(Definition {
             doc,
             node,

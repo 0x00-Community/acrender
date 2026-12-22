@@ -1,6 +1,7 @@
 //! The walk from an `<svg>` down: which elements are rendered, in what coordinate system, and what
 //! wraps their pictures
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -18,8 +19,8 @@ use super::filter::ANYWHERE;
 use super::text::{Decorating, MAX_MARKS, with_lines};
 use super::units::{Along, Length, Metrics};
 use super::{
-    AspectRatio, Effects, Group, Item, Kind, Paint, Placement, SvgTree, external, style, union,
-    view_box,
+    AspectRatio, Effects, Group, Item, Kind, Paint, Placement, SvgTree, Uses, external, style,
+    union, view_box,
 };
 use crate::acss_to_kurbo::transform_about;
 use crate::node::ElementData;
@@ -115,6 +116,8 @@ pub(super) struct Builder<'d> {
     pub marks: usize,
     /// the `<svg>` the tree is of, when it is of one
     pub root: Option<NodeId>,
+    /// what of `page` that is drawn with
+    uses: RefCell<Uses>,
     /// the `<foreignObject>`s built, wherever they are used
     pub foreign: Vec<Placement>,
 }
@@ -172,28 +175,33 @@ impl Group {
     }
 }
 
-/// The tree of the `<svg>` element `svg` in a content box of `content` (CSS px, zoomed), and what in
-/// files it refers to
-pub(crate) fn build(
-    doc: &BaseDocument,
-    svg: NodeId,
-    content: (f32, f32),
-) -> (SvgTree, Vec<external::Link>) {
+/// What an `<svg>` is drawn with that may change without it
+#[derive(Default)]
+pub(crate) struct Needs {
+    /// in files
+    pub links: Vec<external::Link>,
+    /// in the page
+    pub uses: Uses,
+}
+
+/// The tree of the `<svg>` element `svg` in a content box of `content` (CSS px, zoomed), and what it is
+/// drawn with
+pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> (SvgTree, Needs) {
     let (w, h) = (f64::from(content.0), f64::from(content.1));
     let node = &doc.nodes[svg];
     let (Some(element), Some(style)) = (node.element_data(), node.style()) else {
-        return (SvgTree::empty(), Vec::new());
+        return (SvgTree::empty(), Needs::default());
     };
     let zoom = f64::from(style.effective_zoom());
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && zoom > 0.0) {
-        return (SvgTree::empty(), Vec::new());
+        return (SvgTree::empty(), Needs::default());
     }
     let mut builder = Builder::new(doc);
     builder.zoom = zoom;
     builder.root = Some(svg);
     let viewport = Rect::new(0.0, 0.0, w / zoom, h / zoom);
     let Ok(view_box) = view_box(element.attr(LocalName::from("viewBox"))) else {
-        return (SvgTree::empty(), Vec::new());
+        return (SvgTree::empty(), Needs::default());
     };
     let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
     let is_root = || doc.try_root_element().is_some_and(|root| root.id == svg);
@@ -212,7 +220,7 @@ pub(crate) fn build(
         ),
     };
     if !(shown.width() > 0.0 && shown.height() > 0.0) {
-        return (SvgTree::empty(), Vec::new());
+        return (SvgTree::empty(), Needs::default());
     }
     let transform = Affine::scale(zoom) * fit;
     let cx = Cx {
@@ -226,7 +234,11 @@ pub(crate) fn build(
         items,
         foreign,
     };
-    (tree, builder.links)
+    let needs = Needs {
+        links: builder.links,
+        uses: builder.uses.into_inner(),
+    };
+    (tree, needs)
 }
 
 /// Whether `url`, a mask image's, is to a `<mask>`
@@ -334,6 +346,7 @@ impl<'d> Builder<'d> {
             text: None,
             marks: MAX_MARKS,
             root: None,
+            uses: RefCell::default(),
             foreign: Vec::new(),
         }
     }
@@ -372,6 +385,9 @@ impl<'d> Builder<'d> {
     /// The style of `node` where it is in the DOM, displayed or not (a gradient, a sprite sheet that
     /// is `display: none`)
     pub fn own_style(&self, node: NodeId) -> Option<Arc<ComputedStyle>> {
+        if self.root.is_some() && !self.is_abroad() {
+            self.uses.borrow_mut().read(self.doc, node);
+        }
         self.doc.svg_style(node)
     }
 
@@ -418,7 +434,7 @@ impl<'d> Builder<'d> {
         url.set_fragment(None);
         for doc in [self.doc, self.page] {
             if url.as_str() == without_fragment(doc.url.as_str()) {
-                let node = external::element(doc, id)?;
+                let node = self.find(doc, id)?;
                 return Some(Target { doc, node });
             }
         }
@@ -462,7 +478,16 @@ impl<'d> Builder<'d> {
                 id
             }
         };
-        external::element(self.doc, id)
+        self.find(self.doc, id)
+    }
+
+    /// The element the fragment `id` names in `doc`
+    fn find(&self, doc: &'d BaseDocument, id: &str) -> Option<NodeId> {
+        let node = external::element(doc, id);
+        if let Some(root) = self.root.filter(|_| std::ptr::eq(doc, self.page)) {
+            self.uses.borrow_mut().refer(doc, root, id, node);
+        }
+        node
     }
 
     /// Whether what is being built is in a file, not in the document the tree is for

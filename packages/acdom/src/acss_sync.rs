@@ -429,6 +429,11 @@ impl BaseDocument {
     /// A node left the slab (`remove_node_from_tree`).
     pub(crate) fn acss_destroyed(&mut self, node: NodeId, removed: &Node) {
         self.acss_standalone_changed(Some(node));
+        #[cfg(feature = "svg")]
+        {
+            self.svg_refs.forget(node);
+            self.svg_files.forget(node);
+        }
         if removed.is_element() {
             self.acss.feed.changed(node);
             let result = self.acss.engine.get_mut().destroy(id(node));
@@ -442,6 +447,8 @@ impl BaseDocument {
         let Some(parent) = self.nodes.get(child).and_then(|n| n.parent) else {
             return;
         };
+        #[cfg(feature = "svg")]
+        self.svg_changed(parent);
         let parent_is_element = self.acss_is_element(parent);
         if self.acss_is_element(child) {
             let result = if parent_is_element {
@@ -535,6 +542,8 @@ impl BaseDocument {
         if let Some(n) = self.nodes.get_mut(child) {
             n.flags.remove(crate::node::NodeFlags::IS_SHADOW_CHILD);
         }
+        #[cfg(feature = "svg")]
+        self.svg_changed(old_parent);
         let parent_is_element = self.acss_is_element(old_parent);
         if self.acss_is_element(child) {
             let result = if parent_is_element {
@@ -569,6 +578,8 @@ impl BaseDocument {
     /// The text children of `parent` changed (added, removed, or one of them was edited).
     pub(crate) fn acss_text_changed_in(&mut self, parent: NodeId) {
         self.acss_standalone_changed(None);
+        #[cfg(feature = "svg")]
+        self.svg_changed(parent);
         if !self.acss_is_element(parent) {
             return;
         }
@@ -596,6 +607,11 @@ impl BaseDocument {
             return;
         };
         let Some(data) = n.element_data() else { return };
+        // what an inline style changes in what is not SVG is seen in its style
+        #[cfg(feature = "svg")]
+        if data.name.ns == ns!(svg) || name.local != local_name!("style") {
+            self.svg_refs.touch(node);
+        }
         let value = data
             .attrs()
             .iter()
@@ -636,6 +652,8 @@ impl BaseDocument {
             return;
         };
         let result = self.acss.engine.get_mut().replace_state(id(node), s);
+        #[cfg(feature = "svg")]
+        self.svg_refs.touch(node);
         self.acss_result(result, "state", node);
     }
 

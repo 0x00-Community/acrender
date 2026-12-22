@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::svg::{SvgDocument, SvgTree};
+use crate::svg::{SvgDocument, SvgTree, User};
 use crate::traits::node_id::NodeId;
 use kurbo::Rect;
 
@@ -82,10 +82,13 @@ pub struct InlineSvg {
 
 impl InlineSvg {
     pub(crate) fn build(doc: &mut crate::BaseDocument, svg: NodeId, content: (f32, f32)) -> Self {
+        let user = User::Content(svg);
+        doc.svg_files.leave(user);
         loop {
-            let (tree, links) = crate::svg::build(doc, svg, content);
+            let (tree, needs) = crate::svg::build(doc, svg, content);
             // a file that is there may have to be opened first; each only once
-            if links.is_empty() || !doc.use_svg_files(svg, links) {
+            if needs.links.is_empty() || !doc.use_svg_files(user, needs.links) {
+                doc.svg_refs.set(svg, needs.uses);
                 return Self {
                     tree,
                     made_for: content,

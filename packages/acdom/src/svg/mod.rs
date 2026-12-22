@@ -16,6 +16,7 @@ mod hit;
 mod image;
 mod marker;
 mod paint;
+mod refs;
 mod shape;
 mod style;
 #[cfg(test)]
@@ -33,12 +34,13 @@ use kurbo::{Affine, BezPath, Rect, Shape as _, Stroke};
 pub(crate) use build::build;
 pub(crate) use document::View;
 pub use document::{Look, Painted, SvgDocument};
-pub(crate) use external::Files;
+pub(crate) use external::{Files, User};
 pub use filter::{Filter, Op, Step};
 pub use foreign::Foreign;
 pub(crate) use foreign::{Placement, laid_out_by};
 pub(crate) use hit::bounds_of;
 pub use image::Picture;
+pub(crate) use refs::{Refs, Uses};
 pub use text::{Face, Glyphs, Text, synthetic_bold};
 pub(crate) use units::{AspectRatio, view_box};
 

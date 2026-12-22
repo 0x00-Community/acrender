@@ -81,6 +81,12 @@ impl BaseDocument {
         self.acss.engine.borrow().rule_info(id, path)
     }
 
+    /// The engine, for an edit of the rules of a sheet
+    fn rules_to_edit(&mut self) -> &mut acss::Engine {
+        self.rule_edits += 1;
+        self.acss.engine.get_mut()
+    }
+
     /// Insert a rule parsed from `rule` at `index` in the rule list at `path`
     /// (`CSSStyleSheet.insertRule` / `CSSGroupingRule.insertRule` /
     /// `CSSKeyframesRule.appendRule`). Returns the index of the inserted rule.
@@ -92,11 +98,7 @@ impl BaseDocument {
         index: usize,
     ) -> Result<usize, CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
-        let index = self
-            .acss
-            .engine
-            .get_mut()
-            .insert_rule(id, path, rule, index)?;
+        let index = self.rules_to_edit().insert_rule(id, path, rule, index)?;
         // an inserted `@import` loads its sheet, an `@font-face` its fonts
         self.request_imports(node_id, None);
         self.fetch_node_font_faces(node_id);
@@ -113,7 +115,7 @@ impl BaseDocument {
         index: usize,
     ) -> Result<(), CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
-        self.acss.engine.get_mut().delete_rule(id, path, index)
+        self.rules_to_edit().delete_rule(id, path, index)
     }
 
     /// The serialized declarations of the rule at `path` (`CSSRule.style.cssText`)
@@ -169,9 +171,7 @@ impl BaseDocument {
         important: bool,
     ) -> Result<(), CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
-        self.acss
-            .engine
-            .get_mut()
+        self.rules_to_edit()
             .rule_style_set_property(id, path, property, value, important)
     }
 
@@ -185,9 +185,7 @@ impl BaseDocument {
         property: &str,
     ) -> Result<String, CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
-        self.acss
-            .engine
-            .get_mut()
+        self.rules_to_edit()
             .rule_style_remove_property(id, path, property)
     }
 
@@ -201,9 +199,7 @@ impl BaseDocument {
         selectors: &str,
     ) -> Result<(), CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
-        self.acss
-            .engine
-            .get_mut()
+        self.rules_to_edit()
             .rule_set_selector_text(id, path, selectors)
     }
 
@@ -216,10 +212,7 @@ impl BaseDocument {
         css: &str,
     ) -> Result<(), CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
-        self.acss
-            .engine
-            .get_mut()
-            .rule_style_set_css_text(id, path, css)
+        self.rules_to_edit().rule_style_set_css_text(id, path, css)
     }
 
     /// Set the key of the keyframe at `path` (`CSSKeyframeRule.keyText` setter)
@@ -230,10 +223,7 @@ impl BaseDocument {
         key: &str,
     ) -> Result<(), CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
-        self.acss
-            .engine
-            .get_mut()
-            .keyframe_set_key_text(id, path, key)
+        self.rules_to_edit().keyframe_set_key_text(id, path, key)
     }
 
     /// Rename the `@keyframes` rule at `path` (`CSSKeyframesRule.name` setter)
@@ -244,10 +234,7 @@ impl BaseDocument {
         name: &str,
     ) -> Result<(), CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
-        self.acss
-            .engine
-            .get_mut()
-            .keyframes_set_name(id, path, name)
+        self.rules_to_edit().keyframes_set_name(id, path, name)
     }
 
     /// The index of the keyframe in the `@keyframes` rule at `path` whose key is `key`
