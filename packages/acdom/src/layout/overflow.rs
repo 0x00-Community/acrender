@@ -44,6 +44,11 @@ impl BaseDocument {
 
     /// The element whose `overflow` applies to the viewport (see the module documentation)
     fn find_viewport_overflow_element(&self) -> Option<NodeId> {
+        // the root of an SVG image clips what is in it itself (Chrome 159: to its rounded corners, and
+        // before its transform)
+        if self.is_svg_image() {
+            return None;
+        }
         let root = self.try_root_element()?;
         let root_style = root.style()?;
         if root_style.is_display_none() {
@@ -89,6 +94,12 @@ impl BaseDocument {
             Overflow::Clip => Overflow::Hidden,
             overflow => overflow,
         };
+        if self.is_svg_image() {
+            return taffy::Point {
+                x: Overflow::Hidden,
+                y: Overflow::Hidden,
+            };
+        }
         self.nodes
             .viewport_overflow_element()
             .and_then(|id| self.nodes.get(id)?.style())

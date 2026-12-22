@@ -20,7 +20,7 @@ default = [
     "complex-scripts",
 ]
 tracing = ["dep:tracing"]
-svg = ["dep:usvg", "dep:svgtypes", "dep:simplecss", "dep:cssparser", "dep:flate2", "dep:base64"]
+svg = ["dep:usvg", "dep:svgtypes", "dep:simplecss", "dep:cssparser", "dep:flate2", "dep:base64", "dep:data-url"]
 # WOFF decoding (using the "wuff" crate which is pure Rust)
 woff = ["dep:wuff"]
 system-fonts = ["parley/system", "dep:objc2-core-foundation", "dep:objc2-core-text"]
@@ -89,6 +89,8 @@ base64 = { workspace = true, optional = true }
 # acrender: SVGZ is inflated through a bounded reader (util.rs SvgzBudget); the same flate2 usvg uses
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"], optional = true }
 # acrender: an SVG image's :target and light-dark() are resolved before usvg parses it (node/svg_image_css.rs)
+# acrender: the `data:` URLs in an SVG image (svg/document.rs), read as usvg reads them
+data-url = { version = "=0.3.2", optional = true }
 simplecss = { workspace = true, optional = true }
 cssparser = { workspace = true, optional = true }
 wuff = { workspace = true, optional = true }

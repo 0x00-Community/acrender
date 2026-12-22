@@ -120,12 +120,26 @@ impl Snap {
 }
 
 impl LayoutPassState<'_> {
+    /// acrender: an SVG image is painted once and shown at any place and scale: its boxes keep the
+    /// fractions a LayoutUnit has
+    fn snap(&self) -> Snap {
+        if self.is_svg_image() {
+            return Snap::new(64.0);
+        }
+        Snap::new(self.viewport.scale())
+    }
+
     /// Round the `unrounded_layout` of `root` and every box below it into `final_layout` (see the
     /// module docs)
     pub(crate) fn round_layout(&mut self, root: NodeId) {
-        let snap = Snap::new(self.viewport.scale());
+        let snap = self.snap();
         let placer = self.root_placer(root);
         self.round_inner(root, placer, snap, Point::ZERO, Point::ZERO);
+        if self.is_svg_image() {
+            // its edges are those of the image, which may be shown many times as large
+            let root = &mut self.nodes[dom_node_id(root)];
+            root.final_layout_mut().size = root.unrounded_layout().size;
+        }
     }
 
     fn round_inner(

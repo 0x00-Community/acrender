@@ -8,6 +8,7 @@
 
 mod build;
 mod clip;
+mod document;
 mod filter;
 mod foreign;
 mod hit;
@@ -20,6 +21,7 @@ mod style;
 mod tests;
 mod text;
 mod units;
+mod xml;
 
 use std::sync::Arc;
 
@@ -28,6 +30,8 @@ use acss::properties::keywords::PointerEvents;
 use kurbo::{Affine, BezPath, Rect, Shape as _, Stroke};
 
 pub(crate) use build::build;
+pub(crate) use document::View;
+pub use document::{Look, Painted, SvgDocument};
 pub use filter::Filter;
 pub use foreign::Foreign;
 pub(crate) use foreign::{Placement, laid_out_by};

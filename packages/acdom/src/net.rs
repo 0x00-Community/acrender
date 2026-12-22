@@ -684,10 +684,10 @@ pub struct ImageHandler {
     /// acrender: what the image's document depends on if it is an SVG (see node/svg_image_css.rs)
     #[cfg(feature = "svg")]
     svg: crate::node::svg_image_css::SvgImageContext,
-    /// acrender: the parsed SVGs of the document it loads for (see util::SvgCache; a cache of its own until
+    /// acrender: how the document it loads for reads SVGs (see util::SvgImages; a cache of its own until
     /// `parsing_into`)
     #[cfg(feature = "svg")]
-    svg_cache: crate::util::SvgCache,
+    images: crate::util::SvgImages,
 }
 impl ImageHandler {
     /// acrender: `url` is the image's URL (its fragment applies to an SVG); `cors`: the request's CORS mode
@@ -701,19 +701,35 @@ impl ImageHandler {
             #[cfg(feature = "svg")]
             svg: crate::node::svg_image_css::SvgImageContext::new(url, dark),
             #[cfg(feature = "svg")]
-            svg_cache: Default::default(),
+            images: Default::default(),
         }
     }
 
-    /// acrender: an SVG this loads is parsed into (and may be taken from) `cache`, its document's
-    pub(crate) fn parsing_into(self, cache: &crate::util::SvgCache) -> Self {
+    /// acrender: an SVG this loads is read as `images` says, which is its document's
+    pub(crate) fn parsing_into(self, images: crate::util::SvgImages) -> Self {
         #[cfg(not(feature = "svg"))]
-        let _ = cache;
+        let _ = images;
         Self {
             #[cfg(feature = "svg")]
-            svg_cache: cache.clone(),
+            images,
             ..self
         }
+    }
+
+    /// acrender: the document of an SVG image
+    #[cfg(feature = "svg")]
+    fn open_svg(
+        &self,
+        bytes: &[u8],
+        svgz: &crate::util::SvgzBudget,
+    ) -> Result<crate::node::SvgImageData, String> {
+        let inflated = match bytes.starts_with(&[0x1f, 0x8b]) {
+            true => Some(svgz.inflate(bytes).map_err(|error| error.to_string())?),
+            false => None,
+        };
+        let text = std::str::from_utf8(inflated.as_deref().unwrap_or(bytes))
+            .map_err(|error| error.to_string())?;
+        (self.images).open(text, self.svg.fragment.as_deref(), svgz)
     }
 
     /// acrender: the SVG source as this image's document means it, inflated if it is SVGZ (`None`: the
@@ -775,10 +791,18 @@ impl ImageHandler {
         #[cfg(feature = "svg")]
         let svg_err = {
             use crate::util::{SvgzBudget, parse_svg_image_within};
-            let svgz = SvgzBudget::new();
+            let svgz = self.images.svgz.clone().unwrap_or_else(SvgzBudget::new);
+            if self.images.native {
+                return self.open_svg(&bytes, &svgz).map(ImageData::Svg).map_err(|svg_err| {
+                    format!(
+                        "Could not parse image ({} bytes): image-crate error: {image_err}; as SVG: {svg_err}",
+                        bytes.len()
+                    )
+                });
+            }
             let parsed = self.svg_source(&bytes, &svgz).and_then(|prepared| {
                 let source = prepared.as_deref().unwrap_or(&bytes);
-                parse_svg_image_within(source, None, &self.svg_cache, &svgz)
+                parse_svg_image_within(source, None, &self.images.cache, &svgz)
             });
             match parsed {
                 Ok(svg) => return Ok(ImageData::Svg(svg)),

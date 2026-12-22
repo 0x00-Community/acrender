@@ -64,6 +64,7 @@ fn shown(doc: &BaseDocument, node: NodeId) -> bool {
 
 impl Builder<'_> {
     /// The `<foreignObject>` element `node`; none when it is not among the boxes of this `<svg>`
+    #[inline(never)]
     pub(super) fn foreign(
         &mut self,
         node: NodeId,

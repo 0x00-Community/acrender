@@ -1,0 +1,209 @@
+//! acrender: SVG images drawn from documents of their own (`DocumentConfig::svg_native`) where a
+//! page shows them: the sizes, clips and color schemes are Chrome 159's
+
+#![cfg(feature = "svg")]
+
+mod support;
+
+use std::sync::Arc;
+
+use acde_scene::{Paint, RenderCommand, Scene};
+use acdom::traits::net::{Bytes, NetHandler, NetProvider, Request};
+use acdom::traits::shell::{ColorScheme, Viewport};
+use acdom::{BaseDocument, DocumentConfig};
+use kurbo::{Affine, Rect, Shape as _};
+
+/// Answers `data:` URLs that are text, and nothing else
+struct Data;
+
+impl NetProvider for Data {
+    fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let url = request.url.to_string();
+        match url.split_once(',').filter(|_| url.starts_with("data:")) {
+            Some((_, text)) => {
+                let bytes: Vec<u8> = percent_encoding::percent_decode_str(text).collect();
+                handler.bytes(url.clone(), Bytes::from(bytes));
+            }
+            None => handler.failed(url),
+        }
+    }
+}
+
+fn page_in(html: &str, scale: f32, scheme: ColorScheme) -> BaseDocument {
+    let config = DocumentConfig {
+        viewport: Some(Viewport::new(800, 800, scale, scheme)),
+        net_provider: Some(Arc::new(Data)),
+        base_url: Some("http://page.invalid/".into()),
+        svg_native: true,
+        ..DocumentConfig::default()
+    };
+    let style = "<style>body { margin: 0 } img { display: block }</style>";
+    let mut doc = support::load(&format!("<!DOCTYPE html>{style}{html}"), config);
+    for _ in 0..3 {
+        doc.resolve(0.0);
+    }
+    doc
+}
+
+fn svg(root: &str, content: &str) -> String {
+    let text = format!("<svg xmlns='http://www.w3.org/2000/svg' {root}>{content}</svg>");
+    let escaped = percent_encoding::utf8_percent_encode(&text, percent_encoding::NON_ALPHANUMERIC);
+    format!("data:image/svg+xml,{escaped}")
+}
+
+/// What a page paints: where each fill is, in device px, its colour, and how many clips are round it
+fn fills(doc: &mut BaseDocument) -> Vec<([f64; 4], [u8; 3], usize)> {
+    let scale = doc.viewport().scale_f64();
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, doc, scale, 800, 800, 0, 0);
+    let (mut out, mut clips) = (Vec::new(), 0);
+    for command in &scene.commands {
+        match command {
+            RenderCommand::PushClipLayer(_) => clips += 1,
+            RenderCommand::PushLayer(_) => clips += 1,
+            RenderCommand::PopLayer => clips -= 1,
+            RenderCommand::Fill(fill) => {
+                let Paint::Solid(color) = &fill.brush else {
+                    continue;
+                };
+                let Rect { x0, y0, x1, y1 } =
+                    (fill.transform * fill.shape.to_path(0.01)).bounding_box();
+                let [r, g, b, _] = color.to_rgba8().to_u8_array();
+                let place = [x0, y0, x1, y1].map(|v| (v * 100.0).round() / 100.0);
+                out.push((place, [r, g, b], clips));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(clips, 0);
+    out
+}
+
+fn painted(html: &str) -> Vec<([f64; 4], [u8; 3], usize)> {
+    fills(&mut page_in(html, 1.0, ColorScheme::Light))
+}
+
+const LIME: [u8; 3] = [0, 255, 0];
+const RED: [u8; 3] = [255, 0, 0];
+const SHAPE: &str = "<rect x='10' y='10' width='20' height='20' fill='lime'/>";
+
+#[test]
+fn an_image_that_stays_in_its_box_takes_no_clip() {
+    let square = svg("viewBox='0 0 100 100'", SHAPE);
+    let page = format!("<img src='{square}' style='width: 200px; height: 100px'>");
+    assert_eq!(painted(&page), [([60.0, 10.0, 80.0, 30.0], LIME, 0)]);
+    // what is past its view box shows, but not past its box
+    let spilling = svg(
+        "viewBox='0 0 100 100'",
+        "<rect x='-999' y='10' width='9999' height='20' fill='lime'/>",
+    );
+    let page = format!("<img src='{spilling}' style='width: 200px; height: 100px'>");
+    let fills = painted(&page);
+    assert_eq!(fills.len(), 1);
+    assert!(fills[0].2 > 0, "{fills:?}");
+}
+
+#[test]
+fn an_image_is_stretched_as_its_box_is_rounded() {
+    // forty frames of a sprite sheet, 20.1px each: each is a fortieth of the box as painted
+    let sheet = svg(
+        "viewBox='0 0 800 20'",
+        "<rect x='20' width='20' height='20' fill='lime'/>",
+    );
+    let page = format!("<img src='{sheet}' style='width: 804px; height: 20.1px'>");
+    assert_eq!(painted(&page), [([20.1, 0.0, 40.2, 20.0], LIME, 0)]);
+}
+
+#[test]
+fn backgrounds_are_tiles_of_one_picture() {
+    let tile = svg("width='100' height='100'", SHAPE);
+    let page = |size: &str| {
+        format!(
+            "<div style=\"width: 200px; height: 100px; background: url({tile}); \
+             background-size: {size}\"></div>"
+        )
+    };
+    let places: Vec<_> = painted(&page("auto")).into_iter().map(|f| f.0).collect();
+    assert_eq!(
+        places,
+        [[10.0, 10.0, 30.0, 30.0], [110.0, 10.0, 130.0, 30.0]]
+    );
+    let places: Vec<_> = painted(&page("200px 100px"))
+        .into_iter()
+        .map(|f| f.0)
+        .collect();
+    assert_eq!(places, [[20.0, 10.0, 60.0, 30.0]]);
+}
+
+#[test]
+fn an_image_is_made_for_unzoomed_px() {
+    let stroke = svg(
+        "viewBox='0 0 50 50'",
+        "<style>rect { fill: red } @media (max-width: 50px) { rect { fill: lime } }</style>
+         <rect width='50' height='50'/>",
+    );
+    for style in ["width: 50px; zoom: 2", "width: 100px"] {
+        let page = format!("<img src='{stroke}' style='{style}'>");
+        let colour = if style.contains("zoom") { LIME } else { RED };
+        assert_eq!(painted(&page), [([0.0, 0.0, 100.0, 100.0], colour, 0)]);
+    }
+    let page = format!("<img src='{stroke}' style='width: 50px'>");
+    let fills = fills(&mut page_in(&page, 2.0, ColorScheme::Light));
+    assert_eq!(fills, [([0.0, 0.0, 100.0, 100.0], LIME, 0)]);
+}
+
+#[test]
+fn an_image_has_the_color_scheme_of_what_shows_it() {
+    let image = svg(
+        "width='9' height='9'",
+        "<style>rect { fill: red } @media (prefers-color-scheme: dark) { rect { fill: lime } }</style>
+         <rect width='9' height='9'/>",
+    );
+    let of = |style: &str, page: ColorScheme| {
+        let html = format!("<img src='{image}' style='{style}'>");
+        fills(&mut page_in(&html, 1.0, page))[0].1 == LIME
+    };
+    use ColorScheme::{Dark, Light};
+    assert!(!of("", Light));
+    assert!(of("", Dark));
+    assert!(of("color-scheme: dark", Light));
+    assert!(!of("color-scheme: light", Dark));
+    assert!(of("color-scheme: light dark", Dark));
+}
+
+#[test]
+fn html_in_an_image_is_painted() {
+    let image = svg(
+        "width='100' height='50'",
+        "<foreignObject x='10' y='5' width='50' height='20'>
+         <div xmlns='http://www.w3.org/1999/xhtml' style='height: 20px; background: lime'></div>
+         </foreignObject>",
+    );
+    let page = format!("<img src='{image}' style='width: 200px; height: 100px'>");
+    let fills = painted(&page);
+    assert_eq!(fills.len(), 1, "{fills:?}");
+    assert_eq!((fills[0].0, fills[0].1), ([20.0, 10.0, 120.0, 50.0], LIME));
+}
+
+#[test]
+fn a_canvas_gets_the_picture_at_its_size() {
+    let doc = page_in(
+        &format!("<img src='{}'>", svg("width='100' height='100'", SHAPE)),
+        1.0,
+        ColorScheme::Light,
+    );
+    let img = doc.query_selector("img").ok().flatten().expect("an <img>");
+    let element = doc.get_node(img).and_then(|n| n.element_data());
+    let Some(acdom::node::ImageData::Svg(svg)) = element.and_then(|e| e.image_data()) else {
+        panic!("no SVG");
+    };
+    let picture = acrender::svg_picture(svg, 50.0, 200.0);
+    let [RenderCommand::Fill(fill)] = &picture.commands[..] else {
+        panic!("{picture:?}");
+    };
+    let place = fill
+        .transform
+        .transform_rect_bbox(fill.shape.to_path(0.01).bounding_box());
+    assert_eq!(place, Rect::new(5.0, 20.0, 15.0, 60.0));
+    assert_ne!(fill.transform, Affine::IDENTITY);
+}

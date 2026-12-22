@@ -685,7 +685,7 @@ impl LayoutPassState<'_> {
                             }
                             // acrender: only what CSS gives an <svg>: a ratio when it has a viewBox or both sizes
                             #[cfg(feature = "svg")]
-                            ImageData::Svg(svg) if svg.native.is_some() => {
+                            ImageData::Svg(svg) if svg.has_own_dimensions() => {
                                 let (width, height) =
                                     (svg.intrinsic_width(), svg.intrinsic_height());
                                 let of_sides =

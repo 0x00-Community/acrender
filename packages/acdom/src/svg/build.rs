@@ -164,11 +164,28 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> Svg
         return SvgTree::empty();
     };
     let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
-    let fit = view_box.map_or(Affine::IDENTITY, |v| aspect.fit(v, viewport));
+    let is_root = || doc.try_root_element().is_some_and(|root| root.id == svg);
+    let (shown, fit) = match doc.svg_image.as_deref().filter(|_| is_root()) {
+        Some(view) => {
+            let metrics = builder.metrics(viewport);
+            let side = |name: &str, along| {
+                let length = Length::parse(element.attr(LocalName::from(name))?)?;
+                Some(length.resolve(metrics.basis(along), &metrics, style))
+            };
+            view.frame((view_box, aspect), viewport, side)
+        }
+        None => (
+            view_box.unwrap_or(viewport),
+            view_box.map_or(Affine::IDENTITY, |v| aspect.fit(v, viewport)),
+        ),
+    };
+    if !(shown.width() > 0.0 && shown.height() > 0.0) {
+        return SvgTree::empty();
+    }
     let transform = Affine::scale(zoom) * fit;
     let cx = Cx {
         ctm: transform,
-        ..Cx::plain(builder.metrics(view_box.unwrap_or(viewport)))
+        ..Cx::plain(builder.metrics(shown))
     };
     let mut items = builder.children(svg, style, &cx);
     let foreign = builder.placements(&mut items, transform);
@@ -528,6 +545,7 @@ impl<'d> Builder<'d> {
     }
 
     /// What wraps the picture of an element styled `style`
+    #[inline(never)]
     pub fn effects(
         &mut self,
         style: &Arc<ComputedStyle>,
@@ -594,6 +612,7 @@ impl<'d> Builder<'d> {
         }
     }
 
+    #[inline(never)]
     fn switch(&mut self, node: NodeId, style: &Arc<ComputedStyle>, cx: &Cx<'_>) -> Option<Drawn> {
         let doc = self.doc;
         let chosen = doc.nodes[node].children.iter().copied().find(|&child| {
@@ -637,6 +656,7 @@ impl<'d> Builder<'d> {
     }
 
     /// The viewport a `<svg>` or `<symbol>` makes for its content; `size` is what a `<use>` gives it
+    #[inline(never)]
     fn nested(
         &mut self,
         node: NodeId,
@@ -707,6 +727,7 @@ impl<'d> Builder<'d> {
     }
 
     /// What a `<use>` shows
+    #[inline(never)]
     fn instance(
         &mut self,
         node: NodeId,

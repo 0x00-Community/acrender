@@ -24,6 +24,7 @@ dependencies = [
  "bytes",
  "color",
  "cssparser",
+ "data-url",
  "debug_timer",
  "flate2",
  "html-escape",

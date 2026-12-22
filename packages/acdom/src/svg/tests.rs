@@ -428,10 +428,11 @@ fn an_image_is_loaded_and_fitted() {
     assert_eq!((transform, clip), ([1.0, 0.0, 0.0, 1.0, 10.0, 20.0], None));
     // the other side by its ratio
     assert_eq!(of("width=10").0, Some(Rect::new(0.0, 0.0, 10.0, 5.0)));
+    // an SVG is made for the size it gets
     let (_, transform, clip) = of("width=10 height=10");
-    assert_eq!((transform, clip), ([5.0, 0.0, 0.0, 5.0, 0.0, 2.5], None));
-    let (_, transform, clip) = of("width=10 height=10 preserveAspectRatio='xMinYMid slice'");
-    assert_eq!(transform, [10.0, 0.0, 0.0, 10.0, 0.0, 0.0]);
+    assert_eq!((transform, clip), ([1.0, 0.0, 0.0, 1.0, 0.0, 2.5], None));
+    let (_, transform, clip) = of("width=10 height=10 preserveAspectRatio='xMidYMid slice'");
+    assert_eq!(transform, [1.0, 0.0, 0.0, 1.0, -5.0, 0.0]);
     assert_eq!(clip, Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
 }
 

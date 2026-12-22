@@ -14,9 +14,7 @@ use acdom::svg::{
 use kurbo::{Affine, BezPath, Rect, Shape as _};
 use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
 
-use crate::render::{
-    ALMOST_OPAQUE, draw_svg_image, svg_viewport_affine, to_image_quality, to_peniko_image,
-};
+use crate::render::{ALMOST_OPAQUE, ShownSvg, draw_svg_image, to_image_quality, to_peniko_image};
 use crate::tiles::{Budget, span};
 
 /// Pattern tiles are painted inside pattern tiles at most this deep
@@ -354,8 +352,13 @@ impl Painter<'_> {
             }
             ImageData::Svg(svg) => {
                 let size = picture.size;
-                let fit = svg_viewport_affine(svg, size.width as f32, size.height as f32);
-                draw_svg_image(self.scene, svg, at * fit);
+                let shown = ShownSvg {
+                    size: (size.width as f32, size.height as f32),
+                    px: (size.width as f32, size.height as f32),
+                    dark: picture.dark,
+                    fitted: true,
+                };
+                draw_svg_image(self.scene, svg, shown, at);
             }
             ImageData::None => {}
         }

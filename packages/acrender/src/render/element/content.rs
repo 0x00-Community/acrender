@@ -883,6 +883,24 @@ impl ElementCx<'_, '_> {
         })
     }
 
+    /// acrender: how many device px a CSS px of an image it shows is
+    #[cfg(feature = "svg")]
+    pub(in crate::render) fn scale_of_images(&self) -> f64 {
+        self.scale * f64::from(self.style.effective_zoom())
+    }
+
+    /// acrender: whether the images it shows are for a dark color scheme: its own, or what the system
+    /// prefers when it says none (Chrome 159)
+    #[cfg(feature = "svg")]
+    pub(in crate::render) fn images_are_dark(&self) -> bool {
+        let prefers =
+            self.context.dom.viewport().color_scheme == acdom::traits::shell::ColorScheme::Dark;
+        match self.style.groups.color_scheme() {
+            acdom::acss::values::ui::ColorScheme::Normal => prefers,
+            scheme => scheme.is_dark(prefers),
+        }
+    }
+
     #[cfg(feature = "svg")]
     pub(in crate::render) fn draw_svg(&self, scene: &mut impl PaintScene) {
         use acdom::acss::values::ui::ObjectFit;
@@ -894,6 +912,10 @@ impl ElementCx<'_, '_> {
         // acrender: see `draw_svg_items`
         if svg.native.is_some() {
             return;
+        }
+
+        if svg.document.is_some() {
+            return self.draw_svg_document(scene, svg);
         }
 
         // acrender: an inline <svg> without a viewBox is not fitted to its box: its user units are CSS px from the
@@ -967,6 +989,49 @@ impl ElementCx<'_, '_> {
         );
     }
 
+    /// acrender: an SVG image with a document of its own in the content box
+    #[cfg(feature = "svg")]
+    fn draw_svg_document(&self, scene: &mut impl PaintScene, svg: &acdom::node::SvgImageData) {
+        let zoom = self.style.effective_zoom();
+        let Some(layout) = self.context.dom.physical_unrounded_layout(self.node.id) else {
+            return;
+        };
+        // the box in CSS px as laid out, for which the image is made, and in whole device px, which
+        // it is stretched to: rounding does not change its ratio
+        let edges = layout.border + layout.padding;
+        let px = layout.size - edges.sum_axes();
+        let content = self.frame.content_box;
+        let device = taffy::Size {
+            width: content.width() as f32,
+            height: content.height() as f32,
+        };
+        if !(px.width > 0.0 && px.height > 0.0) {
+            return;
+        }
+        let (width, height) = svg.natural_size_in((px.width / zoom, px.height / zoom));
+        let natural = taffy::Size { width, height }.map(|side| side * zoom);
+        let fitted = compute_object_fit(px, Some(natural), *self.style.groups.object_fit());
+        let size = taffy::Size {
+            width: fitted.width * device.width / px.width,
+            height: fitted.height * device.height / px.height,
+        };
+        let (x_offset, y_offset) = self.object_position(device, size);
+        let shown = ShownSvg {
+            size: (size.width, size.height),
+            px: (fitted.width / zoom, fitted.height / zoom),
+            dark: self.images_are_dark(),
+            fitted: false,
+        };
+        let inner = Affine::translate(
+            content.origin().to_vec2() + Vec2::new(x_offset.into(), y_offset.into()),
+        );
+        self.with_replaced_content_clip(scene, device, size, x_offset, y_offset, |scene| {
+            let mut local = Scene::new();
+            draw_svg_image(&mut local, svg, shown, inner);
+            scene.append_scene(local, self.transform);
+        });
+    }
+
     /// The offset (device px) of replaced content of `paint_size` in a content box of
     /// `container_size` (device px) by `object-position`
     pub(in crate::render) fn object_position(
@@ -994,10 +1059,12 @@ impl ElementCx<'_, '_> {
         y_offset: f32,
         paint: impl FnOnce(&mut S),
     ) {
-        let overflows = x_offset < 0.0
-            || y_offset < 0.0
-            || x_offset + paint_size.width > container_size.width
-            || y_offset + paint_size.height > container_size.height;
+        // acrender: a hair past it is rounding, not worth a clip
+        const HAIR: f32 = 0.01;
+        let overflows = x_offset < -HAIR
+            || y_offset < -HAIR
+            || x_offset + paint_size.width > container_size.width + HAIR
+            || y_offset + paint_size.height > container_size.height + HAIR;
         layers::maybe_with_layer(
             scene,
             overflows.then(|| self.frame.content_box_path()).as_ref(),

@@ -155,9 +155,9 @@ mod inline {
                     fitted.native = Some(std::sync::Arc::new(native));
                     fitted
                 }
-                None => match data.clone().fitted(Some(content)) {
-                    Ok(fitted) => fitted,
-                    Err(_) => return,
+                None => match data.fitted(Some(content)) {
+                    Some(fitted) => fitted,
+                    None => return,
                 },
             };
             let element = self.nodes[dom_node_id(svg)].element_data_mut().unwrap();

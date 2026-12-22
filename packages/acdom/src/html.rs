@@ -1,7 +1,8 @@
 use crate::traits::node_id::NodeId;
 use crate::{BaseDocument, Document, DocumentConfig, DocumentMutator, PlainDocument};
 
-pub trait HtmlParserProvider {
+// acrender: `Send + Sync`, as the other providers are, so that a document may be moved to a thread
+pub trait HtmlParserProvider: Send + Sync {
     fn parse_inner_html<'m, 'doc>(
         &self,
         mutr: &'m mut DocumentMutator<'doc>,

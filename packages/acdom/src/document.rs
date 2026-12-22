@@ -355,6 +355,12 @@ pub struct BaseDocument {
     pub(crate) svg_fonts: Option<(u64, Arc<usvg::fontdb::Database>)>,
     /// acrender: this document's parsed SVGs (see util::SvgCache)
     pub(crate) svg_cache: crate::util::SvgCache,
+    /// acrender: how it is shown, when it is the document of an SVG image (see [`crate::svg::SvgDocument`])
+    #[cfg(feature = "svg")]
+    pub(crate) svg_image: Option<Box<crate::svg::View>>,
+    /// acrender: what is left to inflate of the SVG image it is the document of
+    #[cfg(feature = "svg")]
+    pub(crate) svgz: Option<crate::util::SvgzBudget>,
     /// acrender: bumped whenever the document's own faces change (an @font-face or a CSS Font Loading
     /// face registered or unregistered)
     pub(crate) font_generation: u64,
@@ -509,6 +515,10 @@ impl BaseDocument {
             #[cfg(feature = "svg")]
             svg_fonts: None,
             svg_cache: Default::default(),
+            #[cfg(feature = "svg")]
+            svg_image: None,
+            #[cfg(feature = "svg")]
+            svgz: None,
             font_generation: 0,
             font_faces: Default::default(),
             script_faces: Default::default(),
@@ -536,7 +546,7 @@ impl BaseDocument {
             text_selection: TextSelection::default(),
         };
 
-        let device = crate::device::acss_device(&doc.viewport, doc.media_type);
+        let device = doc.css_device();
         doc.acss.engine.get_mut().set_device(device);
 
         // Initialise document with root Document node
@@ -1755,17 +1765,21 @@ impl BaseDocument {
         }
     }
 
-    pub fn handle_messages(&mut self) {
+    /// acrender: whether there were any
+    pub fn handle_messages(&mut self) -> bool {
         // Remove event Reciever from the Document so that we can process events
         // without holding a borrow to the Document
         let rx = self.rx.take().unwrap();
 
+        let mut any = false;
         while let Ok(msg) = rx.try_recv() {
             self.handle_message(msg);
+            any = true;
         }
 
         // Put Reciever back
         self.rx = Some(rx);
+        any
     }
 
     pub fn handle_message(&mut self, msg: DocumentEvent) {
@@ -2771,6 +2785,29 @@ impl BaseDocument {
         self.shell_provider.request_redraw();
     }
 
+    /// acrender: whether it is the document of an SVG image ([`crate::svg::SvgDocument`])
+    pub(crate) fn is_svg_image(&self) -> bool {
+        #[cfg(feature = "svg")]
+        return self.svg_image.is_some();
+        #[cfg(not(feature = "svg"))]
+        false
+    }
+
+    /// acrender: the device its media queries see; an SVG image's viewport is not of whole px
+    fn css_device(&self) -> acss::Device {
+        let device = crate::device::acss_device(&self.viewport, self.media_type);
+        #[cfg(feature = "svg")]
+        if let Some(view) = &self.svg_image {
+            let (width, height) = view.size;
+            return acss::Device {
+                width,
+                height,
+                ..device
+            };
+        }
+        device
+    }
+
     /// Apply any pending device changes to acss, coalescing all changes since the last flush
     /// into a single device change (acss restyles what depends on it: media queries, viewport
     /// units, `light-dark()` and system colours)
@@ -2780,7 +2817,7 @@ impl BaseDocument {
             return;
         }
 
-        let device = crate::device::acss_device(&self.viewport, self.media_type);
+        let device = self.css_device();
         let rules_changed = self.acss.engine.get_mut().set_device(device);
         self.scroll_viewport_by(0.0, 0.0); // Clamp scroll offset
 

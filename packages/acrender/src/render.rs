@@ -759,9 +759,9 @@ fn create_css_box(
 }
 
 #[cfg(feature = "svg")]
-pub(crate) use element::svg_image::draw_svg_image;
-#[cfg(feature = "svg")]
 pub use element::svg_image::svg_picture;
+#[cfg(feature = "svg")]
+pub(crate) use element::svg_image::{ShownSvg, draw_svg_image};
 #[cfg(feature = "svg")]
 use element::svg_image::{SvgBoxes, draw_simple_svg, draw_svg_tree};
 #[cfg(feature = "svg")]

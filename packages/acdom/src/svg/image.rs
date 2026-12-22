@@ -2,6 +2,7 @@
 
 use acss::properties::keywords::{ImageRendering, PointerEvents, Visibility};
 use acss::values::length::SizeOf;
+use acss::values::ui::ColorScheme;
 use kurbo::{Affine, Rect, Size};
 use markup5ever::LocalName;
 
@@ -21,30 +22,20 @@ pub struct Picture {
     /// what of it shows, when that is not all
     pub clip: Option<Rect>,
     pub rendering: ImageRendering,
+    /// an SVG is shown for a dark color scheme
+    pub dark: bool,
     pub visible: bool,
     pub pointer_events: PointerEvents,
 }
 
-/// The size an SVG has by itself in a viewport of `area` (css-images-3 §4.3): what it does not say
-/// comes from its ratio, then from the viewport
 fn natural_size(svg: &SvgImageData, area: Size) -> Size {
-    let (w, h) = (svg.intrinsic_width(), svg.intrinsic_height());
-    let (w, h) = (w.map(f64::from), h.map(f64::from));
-    let ratio = svg.viewbox_aspect_ratio().map(f64::from);
-    match (w, h, ratio) {
-        (Some(w), Some(h), _) => Size::new(w, h),
-        (Some(w), None, Some(ratio)) => Size::new(w, w / ratio),
-        (None, Some(h), Some(ratio)) => Size::new(h * ratio, h),
-        (None, None, Some(ratio)) => {
-            let w = area.width.min(area.height * ratio);
-            Size::new(w, w / ratio)
-        }
-        (w, h, None) => Size::new(w.unwrap_or(area.width), h.unwrap_or(area.height)),
-    }
+    let (w, h) = svg.natural_size_in((area.width as f32, area.height as f32));
+    Size::new(w.into(), h.into())
 }
 
 impl Builder<'_> {
     /// The `<image>` element `element`; none until its picture is there
+    #[inline(never)]
     pub(super) fn image(
         &mut self,
         element: &ElementData,
@@ -63,14 +54,26 @@ impl Builder<'_> {
             ImageData::None => None,
         };
         let own = natural(alone)?;
+        // the sides of an SVG may have no ratio
+        let ratio = match image {
+            ImageData::Svg(svg) if svg.document.is_some() => {
+                svg.viewbox_aspect_ratio().is_some()
+                    || (svg.intrinsic_width().is_some() && svg.intrinsic_height().is_some())
+            }
+            _ => true,
+        };
+        let other = |known: f64, own: f64, other: f64| match ratio {
+            true => known * other / own,
+            false => other,
+        };
         let side = |size: &acss::values::length::ComputedSize, basis: f64| match size {
             SizeOf::Lp(value) => Some(f64::from(value.resolve(basis as f32))),
             _ => None,
         };
         let size = match (side(groups.width(), vw), side(groups.height(), vh)) {
             (Some(w), Some(h)) => Size::new(w, h),
-            (Some(w), None) => Size::new(w, w * own.height / own.width),
-            (None, Some(h)) => Size::new(h * own.width / own.height, h),
+            (Some(w), None) => Size::new(w, other(w, own.width, own.height)),
+            (None, Some(h)) => Size::new(other(h, own.height, own.width), h),
             (None, None) => own,
         };
         if !(size.width > 0.0 && size.height > 0.0 && size.is_finite()) {
@@ -81,12 +84,27 @@ impl Builder<'_> {
             f64::from(groups.y().resolve(cx.metrics.basis(Along::Y) as f32)),
         );
         let viewport = Rect::from_origin_size(origin, size);
+        let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
         let own = natural(size)?;
         if !(own.width > 0.0 && own.height > 0.0) {
             return None;
         }
-        let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
-        let transform = aspect.fit(own.to_rect(), viewport);
+        // an SVG is made for the size it gets, stretched to it: what is fitted is its ratio (SVG 2
+        // §9.6), when it has one
+        let made_for_size = matches!(image, ImageData::Svg(svg) if svg.document.is_some());
+        let (own, transform) = match made_for_size {
+            false => (own, aspect.fit(own.to_rect(), viewport)),
+            true => {
+                let placed = match ratio {
+                    true => aspect
+                        .fit(own.to_rect(), viewport)
+                        .transform_rect_bbox(own.to_rect()),
+                    false => viewport,
+                };
+                let to = Affine::translate(placed.origin().to_vec2());
+                (placed.size(), to)
+            }
+        };
         let shown = transform.transform_rect_bbox(own.to_rect());
         // a hair past it is rounding, not something to clip
         let hair = 1e-6 * (size.width + size.height);
@@ -101,6 +119,10 @@ impl Builder<'_> {
                 transform,
                 clip,
                 rendering: *groups.image_rendering(),
+                dark: match groups.color_scheme() {
+                    ColorScheme::Normal => self.doc.prefers_dark(),
+                    scheme => scheme.is_dark(self.doc.prefers_dark()),
+                },
                 visible: *groups.visibility() == Visibility::Visible,
                 pointer_events: *groups.pointer_events(),
             })),

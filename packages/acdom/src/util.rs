@@ -83,6 +83,69 @@ impl SvgCache {
     }
 }
 
+/// acrender: what the SVG images of a document are read with
+#[cfg(feature = "svg")]
+#[derive(Clone, Default)]
+pub(crate) struct SvgImages {
+    pub(crate) cache: SvgCache,
+    /// they are documents of their own ([`crate::svg::SvgDocument`]), not usvg trees
+    pub(crate) native: bool,
+    /// what is left to inflate, when the document is an SVG image itself
+    pub(crate) svgz: Option<SvgzBudget>,
+    /// how deep the document is in others
+    pub(crate) depth: usize,
+    /// the language of what does not say one
+    pub(crate) lang: Option<String>,
+}
+
+#[cfg(feature = "svg")]
+impl SvgImages {
+    /// The image whose source is `text`, shown as `fragment` of its URL says
+    pub(crate) fn open(
+        &self,
+        text: &str,
+        fragment: Option<&str>,
+        svgz: &SvgzBudget,
+    ) -> Result<crate::node::SvgImageData, String> {
+        let mut key = b"document\0".to_vec();
+        key.extend(fragment.unwrap_or_default().bytes());
+        key.push(0);
+        key.extend(text.bytes());
+        if let Some(known) = self.cache.get(&key) {
+            return Ok(known);
+        }
+        let document = crate::svg::SvgDocument::open(text, fragment, self, svgz)?;
+        let image = crate::node::SvgImageData::of_document(document);
+        self.cache.insert(key, &image);
+        Ok(image)
+    }
+}
+
+#[cfg(feature = "svg")]
+impl crate::BaseDocument {
+    pub(crate) fn svg_images(&self) -> SvgImages {
+        SvgImages {
+            cache: self.svg_cache.clone(),
+            native: self.svg_native,
+            svgz: self.svgz.clone(),
+            depth: self.subdocument_depth,
+            lang: self.nodes.default_lang.clone(),
+        }
+    }
+}
+
+/// acrender: without SVG support there is nothing to read them with
+#[cfg(not(feature = "svg"))]
+#[derive(Clone, Default)]
+pub(crate) struct SvgImages;
+
+#[cfg(not(feature = "svg"))]
+impl crate::BaseDocument {
+    pub(crate) fn svg_images(&self) -> SvgImages {
+        SvgImages
+    }
+}
+
 /// acrender: without SVG support there is nothing to cache
 #[cfg(not(feature = "svg"))]
 #[derive(Clone, Debug, Default)]
@@ -259,7 +322,8 @@ fn svg_bytes(svg: &crate::node::SvgImageData) -> usize {
             })
             .sum()
     }
-    group(svg.tree.root()) + svg.simple.as_ref().map_or(0, |s| s.ops.len() * 128)
+    let document = svg.document.as_ref().map_or(0, |d| d.bytes());
+    document + group(svg.tree.root()) + svg.simple.as_ref().map_or(0, |s| s.ops.len() * 128)
 }
 
 /// usvg parse, cached by source text in `cache` (see SvgCache)

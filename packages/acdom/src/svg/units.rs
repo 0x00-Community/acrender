@@ -198,6 +198,23 @@ impl Length {
         self.unit == Unit::Percent
     }
 
+    pub(crate) fn as_percent(self) -> Option<f64> {
+        self.is_percent().then_some(self.value)
+    }
+
+    /// In px, when nothing has to be known for that
+    pub(crate) fn absolute(self) -> Option<f64> {
+        match self.unit {
+            Unit::Px(px) => Some(self.value * px),
+            _ => None,
+        }
+    }
+
+    /// Whether it depends on a font
+    pub(crate) fn is_of_font(self) -> bool {
+        matches!(self.unit, Unit::Em | Unit::Ex | Unit::Ch | Unit::Rem)
+    }
+
     pub(crate) const fn px(value: f64) -> Self {
         Self {
             value,
@@ -293,6 +310,12 @@ impl Default for AspectRatio {
 }
 
 impl AspectRatio {
+    /// `none`
+    pub(crate) const STRETCH: Self = Self {
+        align: None,
+        slice: false,
+    };
+
     /// The attribute, the default when it is missing or invalid
     pub(crate) fn parse(text: Option<&str>) -> Self {
         text.and_then(Self::parsed).unwrap_or_default()

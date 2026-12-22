@@ -608,15 +608,24 @@ impl ElementCx<'_, '_> {
             bg_pos.y,
             bg_size.height,
         );
-        let viewport = super::svg_viewport_affine(svg, bg_size.width as f32, bg_size.height as f32);
+        let px = bg_size / self.scale_of_images();
+        let shown = super::ShownSvg {
+            size: (bg_size.width as f32, bg_size.height as f32),
+            px: (px.width as f32, px.height as f32),
+            dark: self.images_are_dark(),
+            fitted: false,
+        };
         let mut tile = acde_scene::Scene::new();
-        tile.push_clip_layer(
-            Fill::NonZero,
-            Affine::IDENTITY,
-            &Rect::from_origin_size(Point::ZERO, bg_size),
-        );
-        super::draw_svg_image(&mut tile, svg, viewport);
-        tile.pop_layer();
+        // one with a document of its own is clipped when it has to be
+        let clips = svg.document.is_none();
+        if clips {
+            let rect = Rect::from_origin_size(Point::ZERO, bg_size);
+            tile.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect);
+        }
+        super::draw_svg_image(&mut tile, svg, shown, Affine::IDENTITY);
+        if clips {
+            tile.pop_layer();
+        }
         let tiles = u64::from(x.count) * u64::from(y.count);
         if !crate::tiles::Budget::new().spend("SVG image layer", tiles, &tile) {
             return;

@@ -296,6 +296,7 @@ pub(super) fn reach(stroke: &Stroke) -> f64 {
 }
 
 impl Builder<'_> {
+    #[inline(never)]
     pub(super) fn shape(
         &mut self,
         node: NodeId,

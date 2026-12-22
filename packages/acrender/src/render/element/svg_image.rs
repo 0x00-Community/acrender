@@ -23,22 +23,82 @@ pub(in crate::render) fn draw_svg_tree(
 #[cfg(feature = "svg")]
 pub fn svg_picture(svg: &acdom::node::SvgImageData, width: f32, height: f32) -> acde_scene::Scene {
     let mut scene = acde_scene::Scene::new();
-    let viewport = svg_viewport_affine(svg, width, height);
-    match svg.simple.as_deref() {
-        Some(simple) => draw_simple_svg(&mut scene, simple, viewport),
-        None => draw_svg_tree(&mut scene, &svg.tree, Affine::IDENTITY, viewport),
-    }
+    let shown = ShownSvg {
+        size: (width, height),
+        px: (width, height),
+        dark: false,
+        fitted: false,
+    };
+    draw_svg_image(&mut scene, svg, shown, Affine::IDENTITY);
     scene
 }
 
-/// acrender: an SVG image (a background or mask layer) under `transform`: its simple drawing commands when it has them
-/// (images load simple SVGs without a usvg tree, see blitz-dom's parse_svg_image), else its usvg tree
+/// acrender: how an SVG image is shown
+#[cfg(feature = "svg")]
+#[derive(Clone, Copy)]
+pub(crate) struct ShownSvg {
+    /// how large
+    pub(crate) size: (f32, f32),
+    /// how large that is in CSS px, before any rounding
+    pub(crate) px: (f32, f32),
+    /// what shows it has a dark color scheme
+    pub(crate) dark: bool,
+    /// see [`acdom::svg::Look::fitted`]
+    pub(crate) fitted: bool,
+}
+
+/// acrender: the document of an SVG image, and whether it paints past its viewport
+#[cfg(feature = "svg")]
+fn paint_svg_document(doc: &BaseDocument) -> (Scene, bool) {
+    let mut scene = Scene::new();
+    let (width, height) = doc.viewport().window_size;
+    DocumentPainter::new(doc, 1.0, width, height, 0.0, 0.0).paint_scene(&mut scene);
+    // its root clips what is in it
+    let fits = doc.try_root_element().is_none_or(|root| {
+        let size = root.final_layout().size;
+        // a hair past it is rounding
+        let room = Rect::new(0.0, 0.0, size.width.into(), size.height.into()).inflate(1e-3, 1e-3);
+        root.final_layout().location == taffy::Point::ZERO
+            && root.transform().is_none()
+            && (root.style()).is_none_or(|style| style.groups.filter().0.is_empty())
+            && room.contains_rect(*root.ink_overflow())
+    });
+    (scene, !fits)
+}
+
+/// acrender: an SVG image from the origin of `transform`: from its document when it has one, its simple drawing
+/// commands when it has them (images load simple SVGs without a usvg tree, see blitz-dom's parse_svg_image), else its
+/// usvg tree
 #[cfg(feature = "svg")]
 pub(crate) fn draw_svg_image(
     scene: &mut impl PaintScene,
     svg: &acdom::node::SvgImageData,
+    shown: ShownSvg,
     transform: Affine,
 ) {
+    let (width, height) = shown.size;
+    if let Some(document) = &svg.document {
+        let look = acdom::svg::Look {
+            size: shown.px,
+            dark: shown.dark,
+            fitted: shown.fitted,
+        };
+        let Some(painted) = document.painted(look, paint_svg_document) else {
+            return;
+        };
+        let own = painted.size;
+        let (x, y) = (f64::from(width) / own.width, f64::from(height) / own.height);
+        let at = transform * Affine::scale_non_uniform(x, y);
+        if painted.spills {
+            scene.push_clip_layer(Fill::NonZero, at, &own.to_rect());
+        }
+        scene.append_scene(painted.scene.clone(), at);
+        if painted.spills {
+            scene.pop_layer();
+        }
+        return;
+    }
+    let transform = transform * svg_viewport_affine(svg, width, height);
     match svg.simple.as_deref() {
         Some(simple) => draw_simple_svg(scene, simple, transform),
         None => crate::svg::SvgPainter::draw(scene, &svg.tree, transform),

@@ -305,6 +305,7 @@ fn aligned(name: AlignmentBaseline) -> Option<DominantBaseline> {
 
 impl<'d> Builder<'d> {
     /// The `<text>` element `node`
+    #[inline(never)]
     pub(super) fn text(
         &mut self,
         node: NodeId,

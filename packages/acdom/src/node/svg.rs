@@ -88,6 +88,9 @@ pub struct SvgImageData {
     /// acrender: an inline `<svg>` built from its DOM and acss styles (see [`crate::svg`]), painted instead of `tree`,
     /// which is then empty
     pub native: Option<Arc<NativeSvg>>,
+    /// acrender: an image drawn from a document of its own, painted instead of `tree`, which is then empty (but for
+    /// its size)
+    pub document: Option<Arc<crate::svg::SvgDocument>>,
     /// The dimensions declared on the root `<svg>` element.
     pub intrinsic_dimensions: SvgIntrinsicDimensions,
     pub foreign_objects: Vec<ForeignObject>, // acrender
@@ -247,6 +250,7 @@ impl SvgImageData {
             tree: Arc::new(tree),
             simple: None,
             native: None,
+            document: None,
             intrinsic_dimensions: SvgIntrinsicDimensions::from_xmltree(&doc),
             foreign_objects,
             fit: None,
@@ -291,41 +295,32 @@ impl SvgImageData {
             natural: self.tree.size(),
             made_for: None,
         };
-        Self {
+        let unfitted = Self {
             fit: Some(Arc::new(fit)),
             ..self
-        }
-        .fitted(content)
-        .unwrap_or_else(|unfitted| unfitted)
+        };
+        unfitted.fitted(content).unwrap_or(unfitted)
     }
 
-    /// acrender: the same `<svg>` made for the content box `content`; `Err(self)` when nothing changes (no fit, the
+    /// acrender: the same `<svg>` made for the content box `content`; `None` when nothing changes (no fit, the
     /// tree was already made for that box, the box is empty)
-    pub(crate) fn fitted(self, content: Option<(f32, f32)>) -> Result<Self, Self> {
-        let Some(fit) = self.fit.clone() else {
-            return Err(self);
-        };
-        let Some((w, h)) =
-            content.filter(|&(w, h)| w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite())
-        else {
-            return Err(self);
-        };
+    pub(crate) fn fitted(&self, content: Option<(f32, f32)>) -> Option<Self> {
+        let fit = self.fit.as_ref()?;
+        let (w, h) =
+            content.filter(|&(w, h)| w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite())?;
         if fit
             .made_for
             .is_some_and(|(mw, mh)| (mw - w).abs() < 0.01 && (mh - h).abs() < 0.01)
         {
-            return Err(self);
+            return None;
         }
         let source = format!(
             "{} width=\"{w}\" height=\"{h}\"{}",
             &fit.source[..fit.at],
             &fit.source[fit.at..]
         );
-        let Ok(parsed) =
-            crate::util::parse_svg_with(source.as_bytes(), fit.fonts.clone(), &fit.cache)
-        else {
-            return Err(self);
-        };
+        let parsed =
+            crate::util::parse_svg_with(source.as_bytes(), fit.fonts.clone(), &fit.cache).ok()?;
         let fit = SvgFit {
             source: fit.source.clone(),
             at: fit.at,
@@ -335,7 +330,7 @@ impl SvgImageData {
             natural: fit.natural,
             made_for: Some((w, h)),
         };
-        Ok(Self {
+        Some(Self {
             intrinsic_dimensions: fit.declared,
             fit: Some(Arc::new(fit)),
             ..parsed
@@ -422,25 +417,58 @@ impl SvgImageData {
 
     /// acrender: an inline `<svg>` drawn by [`crate::svg`], from its element
     pub(crate) fn native(element: &super::ElementData, native: NativeSvg) -> Self {
-        static EMPTY: std::sync::LazyLock<Option<Arc<usvg::Tree>>> =
-            std::sync::LazyLock::new(|| {
-                let text =
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"300\" height=\"150\"/>";
-                let tree = usvg::Tree::from_str(text, &usvg::Options::default()).ok()?;
-                Some(Arc::new(tree))
-            });
         let dimensions = SvgIntrinsicDimensions::from_attributes(|name| {
             element.attr(markup5ever::LocalName::from(name))
         });
         Self {
-            tree: EMPTY.clone().expect("the text above is an SVG"),
+            tree: empty_tree(300.0, 150.0),
             simple: None,
             native: Some(Arc::new(native)),
+            document: None,
             intrinsic_dimensions: dimensions,
             foreign_objects: Vec::new(),
             fit: None,
             origin_clean: true,
         }
+    }
+
+    /// acrender: an image drawn from `document`
+    pub(crate) fn of_document(document: crate::svg::SvgDocument) -> Self {
+        let dimensions = document.dimensions();
+        let mut image = Self {
+            tree: empty_tree(300.0, 150.0),
+            simple: None,
+            native: None,
+            document: Some(Arc::new(document)),
+            intrinsic_dimensions: dimensions,
+            foreign_objects: Vec::new(),
+            fit: None,
+            origin_clean: true,
+        };
+        let (w, h) = image.natural_size_in((300.0, 150.0));
+        image.tree = empty_tree(w, h);
+        image
+    }
+
+    /// acrender: the size it has where it may be `area` large (css-images-3 §4.3, "default sizing"): what it does not
+    /// say comes from its ratio, then from the area
+    pub fn natural_size_in(&self, area: (f32, f32)) -> (f32, f32) {
+        let ratio = self.viewbox_aspect_ratio();
+        match (self.intrinsic_width(), self.intrinsic_height(), ratio) {
+            (Some(w), Some(h), _) => (w, h),
+            (Some(w), None, Some(ratio)) => (w, w / ratio),
+            (None, Some(h), Some(ratio)) => (h * ratio, h),
+            (None, None, Some(ratio)) => {
+                let w = area.0.min(area.1 * ratio);
+                (w, w / ratio)
+            }
+            (w, h, None) => (w.unwrap_or(area.0), h.unwrap_or(area.1)),
+        }
+    }
+
+    /// acrender: whether its sizes are only what it says of them
+    pub(crate) fn has_own_dimensions(&self) -> bool {
+        self.native.is_some() || self.document.is_some()
     }
 
     /// acrender: [`Self::natural_size`] as (width, height), for layout's fallback size
@@ -457,9 +485,9 @@ impl SvgImageData {
             .intrinsic_dimensions
             .width
             .is_some_and(|len| len.unit != LengthUnit::Percent);
-        declared.then(|| match &self.native {
-            Some(_) => absolute_px(self.intrinsic_dimensions.width),
-            None => self.tree.size().width(),
+        declared.then(|| match self.has_own_dimensions() {
+            true => absolute_px(self.intrinsic_dimensions.width),
+            false => self.tree.size().width(),
         })
     }
 
@@ -471,9 +499,9 @@ impl SvgImageData {
             .intrinsic_dimensions
             .height
             .is_some_and(|len| len.unit != LengthUnit::Percent);
-        declared.then(|| match &self.native {
-            Some(_) => absolute_px(self.intrinsic_dimensions.height),
-            None => self.tree.size().height(),
+        declared.then(|| match self.has_own_dimensions() {
+            true => absolute_px(self.intrinsic_dimensions.height),
+            false => self.tree.size().height(),
         })
     }
 
@@ -561,6 +589,9 @@ impl SvgImageData {
     /// intrinsic aspect ratio; if neither is declared, the resolved
     /// [`usvg::Tree::size`] is used as a fallback.
     pub fn intrinsic_size(&self) -> (f32, f32) {
+        if self.document.is_some() {
+            return self.natural_size_in((300.0, 150.0));
+        }
         let aspect_ratio = self.aspect_ratio();
         match (self.intrinsic_width(), self.intrinsic_height()) {
             (Some(w), Some(h)) => (w, h),
@@ -579,6 +610,24 @@ impl SvgImageData {
                 }
             }
         }
+    }
+}
+
+/// acrender: a tree of this size with nothing in it; 300x150 for no size
+fn empty_tree(width: f32, height: f32) -> Arc<usvg::Tree> {
+    static DEFAULT: std::sync::LazyLock<Option<Arc<usvg::Tree>>> =
+        std::sync::LazyLock::new(|| sized(300.0, 150.0));
+    fn sized(width: f32, height: f32) -> Option<Arc<usvg::Tree>> {
+        let text = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\"/>"
+        );
+        let tree = usvg::Tree::from_str(&text, &usvg::Options::default()).ok()?;
+        Some(Arc::new(tree))
+    }
+    let default = || DEFAULT.clone().expect("an empty <svg> is an SVG");
+    match (width, height) {
+        (300.0, 150.0) => default(),
+        _ => sized(width, height).unwrap_or_else(default),
     }
 }
 
@@ -1390,8 +1439,8 @@ mod fit_tests {
             "50% is no intrinsic width"
         );
         let again = fitted.fitted(Some((22.0, 22.0)));
-        assert!(again.is_err(), "the same box: nothing to do");
-        let grown = again.unwrap_err().fitted(Some((40.0, 30.0))).unwrap();
+        assert!(again.is_none(), "the same box: nothing to do");
+        let grown = fitted.fitted(Some((40.0, 30.0))).unwrap();
         assert_eq!(
             (grown.tree.size().width(), grown.tree.size().height()),
             (40.0, 30.0)
