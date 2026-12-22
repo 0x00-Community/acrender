@@ -103,6 +103,8 @@ pub(super) struct Builder<'d> {
     came_round: usize,
     /// something built used `Cx::ctm`
     pub used_ctm: bool,
+    /// what is built is only for its box, and built again after
+    measuring: bool,
     /// something built used `Cx::context`
     pub used_context: bool,
     /// what [`Self::shared_content`] built, by element and viewport (percentages are of it)
@@ -326,6 +328,7 @@ impl<'d> Builder<'d> {
             filtering: Vec::new(),
             came_round: usize::MAX,
             used_ctm: false,
+            measuring: false,
             used_context: false,
             shared: HashMap::new(),
             text: None,
@@ -666,8 +669,11 @@ impl<'d> Builder<'d> {
             // the box is only known once the content is there
             Some(reference) => {
                 let used = std::mem::take(&mut self.used_ctm);
+                let measuring = std::mem::replace(&mut self.measuring, true);
                 let drawn = draw(self, cx);
-                let depends = self.used_ctm;
+                self.measuring = measuring;
+                // were it drawn again for a box around it too, what is in n boxes would be drawn 2^n times
+                let again = self.used_ctm && !measuring;
                 self.used_ctm |= used;
                 let drawn = drawn?;
                 let reference = match reference {
@@ -679,7 +685,7 @@ impl<'d> Builder<'d> {
                 if !invertible(transform) {
                     return None;
                 }
-                match depends {
+                match again {
                     true => (transform, draw(self, &within(transform))?),
                     false => (transform, drawn),
                 }

@@ -365,6 +365,29 @@ fn many_elements_in_a_text_take_time_by_their_number() {
 }
 
 #[test]
+fn what_is_in_many_boxes_is_drawn_for_each_once_more() {
+    let path = "<path d='M 0 0 h 100 v 100 z' stroke=red stroke-width=8 vector-effect=non-scaling-stroke />";
+    let stroke = |content: &str| {
+        let tree = tree(content);
+        let (item, at) = *all(&tree).last().expect("the path");
+        let Kind::Shape(shape) = &item.kind else {
+            panic!("a shape")
+        };
+        at.transform_rect_bbox(shape.stroke_box(item.bounds).expect("a stroke box"))
+    };
+    let half = "<g style='transform-box: fill-box; transform: scale(0.5)'>";
+    let two = stroke(&format!("{half}{half}{path}</g></g>"));
+    let same = "<g style='transform-box: fill-box; transform: translate(0px)'>";
+    let (open, close) = (same.repeat(60), "</g>".repeat(62));
+    let nested = stroke(&format!("{half}{open}{half}{path}{close}"));
+    assert_eq!(nested, two);
+    assert!(
+        (two.width() - 25.0).abs() > 8.0,
+        "the stroke keeps its width: {two:?}"
+    );
+}
+
+#[test]
 fn the_dots_of_decorations_are_counted_over_the_whole_tree() {
     let text = "<text textLength=900000 text-decoration='underline dotted 1px'>ab</text>";
     let tree = tree(&text.repeat(40));
