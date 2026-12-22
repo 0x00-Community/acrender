@@ -170,4 +170,32 @@ mod tests {
         ));
         assert_eq!(width(&mut doc), bullet);
     }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn svg_text_follows_every_face_change() {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let html = format!(
+            "<svg width=700 height=50><text id=t y=30 font-size=20 font-family='Scripted, serif'>{TEXT}</text></svg>"
+        );
+        let mut doc: BaseDocument = crate::test_html::load(&html, config);
+        let mut shown = |change: &dyn Fn(&mut BaseDocument)| {
+            change(&mut doc);
+            doc.resolve(0.0);
+            let text = doc.get_element_by_id("t").unwrap();
+            doc.svg_box(text).unwrap().1
+        };
+        let add = |doc: &mut BaseDocument| {
+            let face = FaceDescriptors::default();
+            assert!(doc.register_font_face(1, crate::BULLET_FONT, "Scripted", face));
+        };
+        let serif = shown(&|_| ());
+        let scripted = shown(&add);
+        assert_ne!(scripted, serif, "the text takes the registered face");
+        assert_eq!(shown(&|doc| doc.unregister_font_face(1)), serif);
+        assert_eq!(shown(&add), scripted);
+    }
 }

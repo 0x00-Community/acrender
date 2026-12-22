@@ -544,6 +544,14 @@ impl ElementData {
         self.name.ns == markup5ever::ns!(svg) && matches!(&*self.name.local, "image" | "feImage")
     }
 
+    /// acrender: whether it is an `<svg>` that is built and has a box
+    pub(crate) fn is_inline_svg(&self) -> bool {
+        #[cfg(feature = "svg")]
+        return matches!(self.image_data(), Some(ImageData::Svg(svg)) if svg.as_inline().is_some());
+        #[cfg(not(feature = "svg"))]
+        false
+    }
+
     pub fn image_data(&self) -> Option<&ImageData> {
         match &self.special_data {
             SpecialElementData::Image(data) => Some(&**data),

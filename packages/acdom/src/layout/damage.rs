@@ -652,6 +652,10 @@ impl BaseDocument {
                 } else {
                     node.insert_damage(ALL_DAMAGE);
                 }
+            } else if element.is_inline_svg() {
+                // acrender: its text is laid out when it is built
+                element.repaint();
+                node.insert_damage(CONSTRUCT_BOX);
             } else if let Some(input) = element.text_input_data_mut() {
                 input.editor.set_scale(scale);
                 let mut font_ctx = font_ctx.lock().unwrap();
