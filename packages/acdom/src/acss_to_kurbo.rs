@@ -10,7 +10,7 @@ use acss::values::angle::ComputedAngle;
 use acss::values::transform::{
     ComputedRotate, ComputedRotateAxis, ComputedScale, ComputedTranslate,
 };
-use kurbo::{Affine, Vec2};
+use kurbo::{Affine, Rect, Vec2};
 
 fn radians(angle: &ComputedAngle) -> Option<f64> {
     match angle {
@@ -22,14 +22,24 @@ fn radians(angle: &ComputedAngle) -> Option<f64> {
 /// The transform of a box `width` × `height` (layout px, zoomed) styled `style`, in CSS px about
 /// the box's border-box origin; `None` when it is the identity or not 2D
 pub fn resolve_2d_transform(style: &ComputedStyle, width: f32, height: f32) -> Option<Affine> {
-    let groups = &style.groups;
     let zoom = style.effective_zoom();
     let (w, h) = if zoom > 0.0 {
         (width / zoom, height / zoom)
     } else {
         (width, height)
     };
+    let resolved = transform_about(style, Rect::new(0.0, 0.0, w.into(), h.into()))?;
+    let [a, b, c, d, e, f] = resolved.as_coeffs();
+    let z = zoom as f64;
+    let resolved = Affine::new([a, b, c, d, e * z, f * z]);
+    (resolved != Affine::IDENTITY).then_some(resolved)
+}
 
+/// The transform `style` gives in the reference box `reference`, all in unzoomed px; `None` when it
+/// has none or it is not 2D
+pub(crate) fn transform_about(style: &ComputedStyle, reference: Rect) -> Option<Affine> {
+    let groups = &style.groups;
+    let (w, h) = (reference.width() as f32, reference.height() as f32);
     let translate = match groups.translate() {
         ComputedTranslate::None => None,
         ComputedTranslate::Offsets(x, y, _z) => {
@@ -64,8 +74,8 @@ pub fn resolve_2d_transform(style: &ComputedStyle, width: f32, height: f32) -> O
 
     let origin = groups.transform_origin();
     let origin = Affine::translate(Vec2::new(
-        origin.x.resolve(w) as f64,
-        origin.y.resolve(h) as f64,
+        reference.x0 + origin.x.resolve(w) as f64,
+        reference.y0 + origin.y.resolve(h) as f64,
     ));
     let mut resolved = Affine::IDENTITY;
     if let Some(t) = translate {
@@ -80,11 +90,7 @@ pub fn resolve_2d_transform(style: &ComputedStyle, width: f32, height: f32) -> O
     if let Some(t) = transform {
         resolved *= t;
     }
-    resolved = origin * resolved * origin.inverse();
-    let [a, b, c, d, e, f] = resolved.as_coeffs();
-    let z = zoom as f64;
-    let resolved = Affine::new([a, b, c, d, e * z, f * z]);
-    (resolved != Affine::IDENTITY).then_some(resolved)
+    Some(origin * resolved * origin.inverse())
 }
 
 /// A 4×4 matrix (row-major, translation in the last row) that only has 2D components

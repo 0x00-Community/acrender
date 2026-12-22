@@ -52,6 +52,8 @@ pub mod traits; // acrender // acrender
 pub use font_loading::{FaceDescriptors, font_face_bytes_valid};
 mod acss_to_kurbo; // acrender
 mod acss_to_parley; // acrender
+pub mod css_paths; // acrender
+pub mod css_values; // acrender
 mod hints; // acrender
 mod html;
 /// Loading of `<iframe>` elements into sub-documents.
