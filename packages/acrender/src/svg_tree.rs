@@ -15,7 +15,7 @@ use kurbo::{Affine, BezPath, Rect, Shape as _, Size};
 use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
 
 use crate::render::{ALMOST_OPAQUE, ShownSvg, draw_svg_image, to_image_quality, to_peniko_image};
-use crate::tiles::{Budget, span, threads};
+use crate::tiles::{Budget, span};
 
 /// Pattern tiles and filter images are painted inside others at most this deep
 const MAX_PATTERN_DEPTH: u8 = 8;
@@ -682,10 +682,12 @@ impl Painter<'_> {
         let first = at * to_area * origin(0, 0);
         let fits = paintable(first) && paintable(at * to_area * origin(columns, rows));
         let tolerance = Scene::TOLERANCE / first.determinant().abs().sqrt().max(f64::MIN_POSITIVE);
-        let threads = fits.then(|| threads(&tile, pattern.tile.size(), tolerance));
+        let size = pattern.tile.size();
+        let budget = &mut self.patterns.budget;
+        let threads = fits.then(|| budget.threads(&tile, size, tolerance, count));
         if let Some(threads) = threads.flatten() {
             for thread in threads {
-                let (rule, color, all) = thread.over((columns, rows), pattern.tile.size());
+                let (rule, color, all) = thread.over((columns, rows), size);
                 self.scene.fill(rule, first, color, None, &all);
             }
             self.scene.pop_layer();

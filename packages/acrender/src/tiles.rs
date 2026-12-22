@@ -2,6 +2,8 @@
 //! raster to repeat with an image brush, so every tile is replayed as vector commands; a [`Budget`] bounds the work of
 //! all replays it pays for, whatever the tile size and the picture's complexity.
 
+#[cfg(test)]
+use acde_scene::PaintScene as _;
 use acde_scene::peniko::{Color, Fill};
 use acde_scene::{Paint, RenderCommand, Scene};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _, Size, StrokeOpts};
@@ -66,6 +68,23 @@ impl Budget {
         self.0 -= work;
         true
     }
+
+    /// acrender: the colours of `tile` (see [`threads`]) to paint over `tiles` tiles, paid for by what they are as
+    /// shapes over all of them: outlines and cut curves have more elements than what was recorded. None when that is
+    /// too much; the tiles, paid for before, can still be replayed
+    pub(crate) fn threads(
+        &mut self,
+        tile: &Scene,
+        size: Size,
+        tolerance: f64,
+        tiles: u64,
+    ) -> Option<Vec<Thread>> {
+        let threads = threads(tile, size, tolerance, self.0 / tiles.max(1))?;
+        let elements = threads.iter().map(|t| t.path.elements().len() as u64);
+        let work = elements.sum::<u64>().saturating_mul(tiles);
+        self.0 = self.0.checked_sub(work)?;
+        Some(threads)
+    }
 }
 
 /// acrender: one colour of a tile, cut to it
@@ -92,8 +111,9 @@ impl Thread {
 }
 
 /// acrender: the colours of `tile`, a scene cut to `size` from the origin, in the order they are painted; none when
-/// there is more in it than shapes of one colour. Curves that are cut are lines no farther than `tolerance` from them
-pub(crate) fn threads(tile: &Scene, size: Size, tolerance: f64) -> Option<Vec<Thread>> {
+/// there is more in it than shapes of one colour, or making them could take more than `most` elements. Curves that
+/// are cut are lines no farther than `tolerance` from them
+fn threads(tile: &Scene, size: Size, tolerance: f64, most: u64) -> Option<Vec<Thread>> {
     let [
         RenderCommand::PushClipLayer(_),
         painted @ ..,
@@ -103,12 +123,24 @@ pub(crate) fn threads(tile: &Scene, size: Size, tolerance: f64) -> Option<Vec<Th
         return None;
     };
     let within = size.to_rect();
+    // about how many lines the curves of `path`, `reach` across, take
+    let lines = |path: &BezPath, reach: f64| {
+        path.elements().len() as f64 * (reach / tolerance).sqrt().max(1.0)
+    };
+    let affordable = |path: &BezPath, reach: f64| lines(path, reach) <= most as f64;
     let thread = |command: &RenderCommand| {
         let (rule, brush, path) = match command {
             RenderCommand::Fill(c) => (c.fill, &c.brush, c.transform * c.shape.clone()),
             RenderCommand::Stroke(c) => {
                 let [a, b, ..] = c.transform.as_coeffs();
-                let own = tolerance / a.hypot(b).max(f64::MIN_POSITIVE);
+                let scale = a.hypot(b);
+                let own = tolerance / scale.max(f64::MIN_POSITIVE);
+                let bounds = c.shape.bounding_box();
+                let reach = (bounds.width().max(bounds.height()) + c.style.width) * scale;
+                // a dash pattern makes as many shapes as it likes
+                if !c.style.dash_pattern.is_empty() || !affordable(&c.shape, reach) {
+                    return None;
+                }
                 let outline = kurbo::stroke(&c.shape, &c.style, &StrokeOpts::default(), own);
                 (Fill::NonZero, &c.brush, c.transform * outline)
             }
@@ -120,7 +152,9 @@ pub(crate) fn threads(tile: &Scene, size: Size, tolerance: f64) -> Option<Vec<Th
         let bounds = path.bounding_box();
         let path = match within.contains_rect(bounds) {
             true => path,
-            false if bounds.is_finite() => cut(&path, within, tolerance),
+            false if affordable(&path, bounds.width().max(bounds.height())) => {
+                cut(&path, within, tolerance)
+            }
             false => return None,
         };
         Some(Thread {
@@ -197,6 +231,36 @@ fn cut_polygon(mut corners: Vec<Point>, within: Rect) -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_budget_pays_for_what_a_tile_becomes() {
+        let size = Size::new(10.0, 10.0);
+        let tile = |stroke: kurbo::Stroke, path: &str| {
+            let mut scene = Scene::new();
+            scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &size.to_rect());
+            let path = BezPath::from_svg(path).unwrap();
+            scene.stroke(&stroke, Affine::IDENTITY, Color::BLACK, None, &path);
+            scene.pop_layer();
+            scene
+        };
+        let line = tile(kurbo::Stroke::new(1.0), "M0 5H10");
+        let mut budget = Budget::new();
+        let threads = budget.threads(&line, size, 0.1, 100).unwrap();
+        let elements = threads[0].path.elements().len() as u64;
+        assert_eq!(budget.0, MAX_TILED_WORK - 100 * elements);
+        assert!(budget.threads(&line, size, 0.1, MAX_TILED_WORK).is_none());
+        assert_eq!(budget.0, MAX_TILED_WORK - 100 * elements);
+
+        let dashed = kurbo::Stroke::new(1.0).with_dashes(0.0, [1e-5]);
+        for (stroke, path) in [
+            (dashed, "M0 5H10"),
+            (kurbo::Stroke::new(1.0), "M-1e30 0C1e30 0 0 1e30 5 5"),
+            (kurbo::Stroke::new(f64::INFINITY), "M0 5H10"),
+        ] {
+            let tile = tile(stroke, path);
+            assert!(budget.threads(&tile, size, 0.1, 1).is_none(), "{path}");
+        }
+    }
 
     #[test]
     fn what_is_cut_of_a_shape_fills_what_was_of_it_in_the_tile() {
