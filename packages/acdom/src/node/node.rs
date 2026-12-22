@@ -498,6 +498,13 @@ impl Node {
         match display.outside() {
             DisplayOutside::None => Some(false),
             DisplayOutside::Block => Some(true),
+            // acrender: what is in a replaced element (fallback content, the HTML in an `<svg>`) is not
+            // laid out around it
+            _ if (self.element_data())
+                .is_some_and(crate::layout::replaced::is_replaced_element) =>
+            {
+                Some(false)
+            }
             _ if display.inside() == DisplayInside::Flow => None,
             _ => Some(false),
         }

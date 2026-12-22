@@ -265,6 +265,30 @@ mod tests {
         assert_eq!(hit(5.0, 5.0), Some(by_id(&doc, "s")));
     }
 
+    #[test]
+    fn blocks_in_an_inline_replaced_element_leave_it_on_a_line() {
+        for (tag, inside) in [
+            (
+                "svg",
+                "<foreignObject width=9 height=9><p>x</p></foreignObject>",
+            ),
+            ("canvas", "<p>x</p>"),
+            ("video", "<p>x</p>"),
+        ] {
+            let top = |inside: &str| {
+                let html = format!(
+                    "<!DOCTYPE html><style>body {{ margin: 0 }}</style>\
+                    <{tag} width=90 height=50>{inside}</{tag}><div id=d>y</div>"
+                );
+                let doc = load(&html);
+                doc.nodes[by_id(&doc, "d")].final_layout().location.y
+            };
+            // the line has room for descenders under it
+            assert!(top("") > 50.0, "{tag}");
+            assert_eq!(top(inside), top(""), "{tag}");
+        }
+    }
+
     fn tree(doc: &BaseDocument, svg: NodeId) -> &std::sync::Arc<crate::node::InlineSvg> {
         match doc.nodes[svg].element_data().and_then(|e| e.image_data()) {
             Some(crate::node::ImageData::Svg(data)) => data.as_inline().unwrap(),
