@@ -698,7 +698,6 @@ impl BaseDocument {
     /// to dedicated storage on the node, fetching any images which are not yet loaded.
     fn flush_image_layers_from_style(&mut self, node_id: NodeId, kind: ImageLayerKind) {
         let doc_id = self.id();
-        let dark = self.prefers_dark(); // acrender
         let svg_images = self.svg_images(); // acrender
         let Some(node) = self.nodes.get_mut(node_id) else {
             return;
@@ -710,7 +709,7 @@ impl BaseDocument {
         };
         // acrender: inside an <svg> a mask is a <mask>, not a picture to load, but on a CSS box
         #[cfg(feature = "svg")]
-        let no_images = self.svg_native && node.is_svg_content() && !node.is_svg_foreign_object();
+        let no_images = node.is_svg_content() && !node.is_svg_foreign_object();
         #[cfg(not(feature = "svg"))]
         let no_images = false;
         let Some(elem) = node.data.downcast_element_mut() else {
@@ -777,8 +776,7 @@ impl BaseDocument {
                                 self.tx.clone(),
                                 None, // Don't pass node_id, we'll handle via pending_images
                                 self.shell_provider.clone(),
-                                ImageHandler::new(&new_url, "", dark)
-                                    .parsing_into(svg_images.clone()), // acrender
+                                ImageHandler::new(&new_url, "").parsing_into(svg_images.clone()), // acrender
                             ),
                         );
 

@@ -767,8 +767,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 Some(acdom::node::ImageData::Svg(svg)) => Some(svg),
                 _ => None,
             },
-            #[cfg(feature = "svg")]
-            svg_simple: element.svg_simple(),
             text_input: element.text_input_data(),
             list_item: element.list_item_data.as_deref(),
             canvas: None,
@@ -867,7 +865,7 @@ impl ElementCx<'_, '_> {
     fn draw_flow(&self, scene: &mut Scene, clip_rect: Rect, phase: Phase) {
         // acrender: the boxes in the tree of an <svg> are painted with its shapes
         #[cfg(feature = "svg")]
-        if self.svg.is_some_and(|svg| svg.native.is_some()) {
+        if self.svg.is_some_and(|svg| svg.as_inline().is_some()) {
             return;
         }
         let Some(children) = &*self.node.paint_children.borrow() else {

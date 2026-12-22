@@ -586,23 +586,6 @@ impl ElementData {
         }
     }
 
-    #[cfg(feature = "svg")]
-    pub fn svg_data(&self) -> Option<&usvg::Tree> {
-        match self.image_data()? {
-            ImageData::Svg(data) => Some(&data.tree),
-            _ => None,
-        }
-    }
-
-    /// acrender: the drawing commands of a simple inline SVG (painted instead of `svg_data`'s tree)
-    #[cfg(feature = "svg")]
-    pub fn svg_simple(&self) -> Option<&super::simple_svg::SimpleSvg> {
-        match self.image_data()? {
-            ImageData::Svg(data) => data.simple.as_deref(),
-            _ => None,
-        }
-    }
-
     pub fn text_input_data(&self) -> Option<&TextInputData> {
         match &self.special_data {
             SpecialElementData::TextInput(data) => Some(data),

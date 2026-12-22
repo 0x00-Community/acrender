@@ -1,4 +1,4 @@
-//! acrender: what an SVG refers to in other files (`DocumentConfig::svg_native`), as Chrome 159
+//! acrender: what an SVG refers to in other files, as Chrome 159
 //! shows it, and how the files are asked for
 
 #![cfg(feature = "svg")]
@@ -55,7 +55,6 @@ impl Page {
             viewport: Some(Viewport::new(400, 400, 1.0, ColorScheme::Light)),
             net_provider: Some(net.clone()),
             base_url: Some(format!("{AT}page.html")),
-            svg_native: true,
             ..DocumentConfig::default()
         };
         let style = "<style>body { margin: 0 } svg { display: block }</style>";

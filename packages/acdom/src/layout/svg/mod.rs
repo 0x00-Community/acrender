@@ -22,7 +22,7 @@ impl crate::BaseDocument {
     /// acrender: whether `node` is a `<foreignObject>` of a [`crate::svg::SvgTree`]: its place among
     /// the shapes, its opacity, clips, masks and filters are the tree's
     pub fn is_in_svg_tree(&self, node: &Node) -> bool {
-        self.svg_native && node.is_svg_foreign_object()
+        node.is_svg_foreign_object()
     }
 }
 
@@ -38,77 +38,23 @@ mod inline {
     use super::super::LayoutPassState;
     use super::super::construct::LayoutChildren;
     use super::super::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC};
-    use crate::node::{ImageData, NativeSvg, SpecialElementData, SvgImageData};
-    use crate::{BaseDocument, Node, dom_node_id, layout::resolve_calc_value, taffy_node_id};
+    use crate::node::{ImageData, InlineSvg, SpecialElementData, SvgImageData};
+    use crate::{BaseDocument, dom_node_id, layout::resolve_calc_value, taffy_node_id};
 
+    /// acrender: an inline `<svg>`, built for the box it was last laid out in; layout builds it again
+    /// when the box changes
     pub(crate) fn construct_inline_svg(
         doc: &mut BaseDocument,
         svg: NodeId,
         out: &mut LayoutChildren,
     ) {
-        if doc.svg_native {
-            return construct_native(doc, svg, out);
-        }
-        let fonts = doc.has_descendant(svg, "text").then(|| doc.svg_fonts());
-        let cache = doc.svg_cache.clone();
-        let parse = |s: &[u8]| crate::util::parse_svg_with(s, fonts.clone(), &cache);
-        let node = doc.get_node(svg).unwrap();
-        let simple = doc
-            .svg_from_dom
-            .then(|| SvgImageData::simple_dom(node, node.svg_viewport(), parse))
-            .flatten();
-        let parsed = match simple {
-            Some(simple) => {
-                if std::env::var_os("ACRENDER_SVG_PATH").is_some() {
-                    eprintln!("acrender svg path: dom");
-                }
-                Ok(simple)
-            }
-            None => {
-                let source = node.svg_source();
-                let source = doc.svg_with_sprites(svg, source);
-                // acrender: made for the box it was last laid out in; layout fits it again when the box changes
-                let content = crate::node::content_size(doc.get_node(svg).unwrap().final_layout());
-                crate::util::parse_svg_image(source.as_bytes(), fonts.clone(), &cache)
-                    .map(|data| data.for_inline(&source, fonts, &cache, Some(content)))
-            }
-        };
-        settle_damage(doc, svg);
-        match parsed {
-            Ok(data) => {
-                let foreign = data.foreign_objects.iter().map(|object| object.node);
-                out.children.extend(
-                    foreign
-                        .filter(|id| doc.nodes.get(*id).is_some_and(Node::is_svg_foreign_object)),
-                );
-                let element = doc.get_node_mut(svg).unwrap().element_data_mut().unwrap();
-                element.special_data = SpecialElementData::Image(Box::new(ImageData::Svg(data)));
-                element.repaint();
-            }
-            Err(err) => {
-                #[cfg(feature = "tracing")]
-                tracing::warn!(
-                    node_id = ?svg,
-                    html = doc.get_node(svg).unwrap().svg_source(),
-                    error = ?err,
-                    "SVG parse failed",
-                );
-                #[cfg(not(feature = "tracing"))]
-                let _ = err;
-            }
-        }
-    }
-
-    /// acrender: an inline `<svg>` drawn by [`crate::svg`], built for the box it was last laid out in; layout builds
-    /// it again when the box changes
-    fn construct_native(doc: &mut BaseDocument, svg: NodeId, out: &mut LayoutChildren) {
         // not those of the tree: there may be none for want of a content box yet
         out.children.extend(crate::svg::laid_out_by(doc, svg));
         let content = crate::node::content_size(doc.nodes[svg].final_layout());
-        let native = NativeSvg::build(doc, svg, content);
+        let built = InlineSvg::build(doc, svg, content);
         settle_damage(doc, svg);
         let element = doc.nodes[svg].element_data_mut().unwrap();
-        let data = SvgImageData::native(element, native);
+        let data = SvgImageData::inline(element, built);
         element.special_data = SpecialElementData::Image(Box::new(ImageData::Svg(data)));
         element.repaint();
     }
@@ -123,13 +69,9 @@ mod inline {
         }
     }
 
-    fn affine(t: usvg::Transform) -> Affine {
-        Affine::new([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from))
-    }
-
     impl LayoutPassState<'_> {
-        /// acrender: an inline `<svg>` whose tree depends on its viewport is made again for the content box it was
-        /// just given (see SvgFit), before its foreignObjects are placed from that tree
+        /// acrender: an inline `<svg>` is made again for the content box it was just given, before its
+        /// foreignObjects are placed from its tree
         pub(crate) fn fit_inline_svg(
             &mut self,
             svg: taffy::NodeId,
@@ -141,9 +83,9 @@ mod inline {
             else {
                 return;
             };
-            if data.fit.is_none() && data.native.is_none() {
+            let Some(built) = data.as_inline() else {
                 return;
-            }
+            };
             let style = self.layout_style_of(node);
             let edge = style
                 .padding()
@@ -156,28 +98,19 @@ mod inline {
                 size.width - edge.horizontal_axis_sum(),
                 size.height - edge.vertical_axis_sum(),
             );
-            let fitted = match &data.native {
-                Some(native) if native.is_for(content) => return,
-                Some(_) => {
-                    let mut fitted = data.clone();
-                    let native = NativeSvg::build(self, dom_node_id(svg), content);
-                    fitted.native = Some(std::sync::Arc::new(native));
-                    fitted
-                }
-                None => match data.fitted(Some(content)) {
-                    Some(fitted) => fitted,
-                    None => return,
-                },
-            };
+            if built.is_for(content) {
+                return;
+            }
+            let fitted = InlineSvg::build(self, dom_node_id(svg), content);
             let element = self.nodes[dom_node_id(svg)].element_data_mut().unwrap();
-            element.special_data = SpecialElementData::Image(Box::new(ImageData::Svg(fitted)));
+            let data = SvgImageData::inline(element, fitted);
+            element.special_data = SpecialElementData::Image(Box::new(ImageData::Svg(data)));
             element.repaint();
         }
 
         pub(crate) fn layout_foreign_objects(
             &mut self,
             svg: taffy::NodeId,
-            size: Size<f32>,
             parent_width: Option<f32>,
         ) {
             let node = &self.nodes[dom_node_id(svg)];
@@ -185,11 +118,10 @@ mod inline {
             else {
                 return;
             };
-            let none = match &data.native {
-                Some(_) => (node.layout_children.borrow().as_ref()).is_none_or(|c| c.is_empty()),
-                None => data.foreign_objects.is_empty(),
+            let Some(built) = data.as_inline() else {
+                return;
             };
-            if none {
+            if (node.layout_children.borrow().as_ref()).is_none_or(|boxes| boxes.is_empty()) {
                 return;
             }
             let style = self.layout_style_of(node);
@@ -199,31 +131,17 @@ mod inline {
                 + style
                     .border()
                     .resolve_or_zero(parent_width, resolve_calc_value);
-            let (width, height) = (
-                size.width - edge.horizontal_axis_sum(),
-                size.height - edge.vertical_axis_sum(),
-            );
             let content = Affine::translate((f64::from(edge.left), f64::from(edge.top)));
             // (the box, its size, from it to this one)
-            let objects: Vec<(NodeId, (f32, f32), Affine)> = match &data.native {
-                Some(native) => {
-                    let placed = native.tree.foreign.iter();
-                    let placed = placed.map(|p| (p.node, p.size, content * p.transform));
-                    let mut objects: Vec<_> = placed.collect();
-                    let known: std::collections::HashSet<_> = objects.iter().map(|o| o.0).collect();
-                    let boxes = node.layout_children.borrow();
-                    let others = boxes.iter().flatten().filter(|id| !known.contains(id));
-                    // shown nowhere: nothing in it is there to be hit
-                    objects.extend(others.map(|&id| (id, (0.0, 0.0), Affine::scale(0.0))));
-                    objects
-                }
-                None => {
-                    let content = content * affine(data.inline_viewport_transform(width, height));
-                    let objects = data.foreign_objects.iter();
-                    let objects = objects.map(|o| (o.node, o.size, content * affine(o.transform)));
-                    objects.collect()
-                }
-            };
+            let placed = built.tree.foreign.iter();
+            let placed = placed.map(|p| (p.node, p.size, content * p.transform));
+            let mut objects: Vec<(NodeId, (f32, f32), Affine)> = placed.collect();
+            let known: std::collections::HashSet<_> = objects.iter().map(|o| o.0).collect();
+            let boxes = node.layout_children.borrow();
+            let others = boxes.iter().flatten().filter(|id| !known.contains(id));
+            // shown nowhere: nothing in it is there to be hit
+            objects.extend(others.map(|&id| (id, (0.0, 0.0), Affine::scale(0.0))));
+            drop(boxes);
             drop(style);
             let scale = self.viewport.scale_f64();
             for (object, (width, height), transform) in objects {
@@ -347,34 +265,16 @@ mod tests {
         assert_eq!(hit(5.0, 5.0), Some(by_id(&doc, "s")));
     }
 
+    fn tree(doc: &BaseDocument, svg: NodeId) -> &std::sync::Arc<crate::node::InlineSvg> {
+        match doc.nodes[svg].element_data().and_then(|e| e.image_data()) {
+            Some(crate::node::ImageData::Svg(data)) => data.as_inline().unwrap(),
+            _ => panic!("the <svg> is not built"),
+        }
+    }
+
     fn drawn(doc: &BaseDocument, svg: NodeId) -> Option<(f64, f64)> {
-        use crate::node::{ImageData, SimpleOp};
-        use kurbo::Shape as _;
-        let Some(ImageData::Svg(data)) = doc.nodes[svg].element_data().and_then(|e| e.image_data())
-        else {
-            return None;
-        };
-        let bounds = match &data.simple {
-            Some(simple) => simple
-                .ops
-                .iter()
-                .filter_map(|op| match op {
-                    SimpleOp::Fill { path, .. } | SimpleOp::Stroke { path, .. } => {
-                        Some(path.bounding_box())
-                    }
-                    _ => None,
-                })
-                .reduce(|a, b| a.union(b))?,
-            None => {
-                let r = data.tree.root().abs_bounding_box()?;
-                kurbo::Rect::new(
-                    r.left().into(),
-                    r.top().into(),
-                    r.right().into(),
-                    r.bottom().into(),
-                )
-            }
-        };
+        let inks = tree(doc, svg).tree.items.iter().filter_map(|item| item.ink);
+        let bounds = inks.reduce(|a, b| a.union(b))?;
         Some((bounds.width(), bounds.height()))
     }
 
@@ -393,12 +293,8 @@ mod tests {
             .count()
     }
 
-    fn snapshot(doc: &BaseDocument, svg: NodeId) -> Option<*const usvg::Tree> {
-        use crate::node::ImageData;
-        match doc.nodes[svg].element_data().and_then(|e| e.image_data()) {
-            Some(ImageData::Svg(data)) => Some(std::sync::Arc::as_ptr(&data.tree)),
-            _ => None,
-        }
+    fn snapshot(doc: &BaseDocument, svg: NodeId) -> *const crate::node::InlineSvg {
+        std::sync::Arc::as_ptr(tree(doc, svg))
     }
 
     #[test]
@@ -417,7 +313,6 @@ mod tests {
         doc.resolve(0.0);
         assert_eq!(drawn(&doc, s), Some((50.0, 40.0)));
         let built = snapshot(&doc, s);
-        assert!(built.is_some());
         assert_eq!(anonymous_damage(&doc), 0);
         doc.resolve(0.0);
         assert_eq!(
@@ -440,7 +335,6 @@ mod tests {
         doc.resolve(0.0);
         assert_eq!(drawn(&doc, s), Some((50.0, 40.0)));
         let built = snapshot(&doc, s);
-        assert!(built.is_some());
         assert_eq!(anonymous_damage(&doc), 0);
         doc.resolve(0.0);
         assert_eq!(

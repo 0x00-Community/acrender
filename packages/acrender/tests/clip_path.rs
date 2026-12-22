@@ -15,7 +15,6 @@ const H: usize = 80;
 /// as a `<rect>`
 fn shown(clip: &str, html: bool) -> Vec<bool> {
     let config = DocumentConfig {
-        svg_native: true,
         ..support::config(W as u32, H as u32, 1.0, None)
     };
     let body = match html {

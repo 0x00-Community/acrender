@@ -8,7 +8,6 @@
 //!   looks like that picture (and `*.html`, at one px per CSS px, `*@2x.html` at two). `SVG_JUDGE_FONTS=dir`: the only fonts there are for those.
 //!   `SVG_JUDGE_BROWSER=dir`: the same pictures as a browser shows them, `<name>.png` for `<name>.svg` under
 //!   `SVG_JUDGE_PICTURES`, judged on their own (`browser.tsv`): where the two disagree, the browser is right.
-//! - `SVG_JUDGE_ENGINE=native`: draws with `acdom::svg` (`DocumentConfig::svg_native`), not usvg.
 //! - `SVG_JUDGE_ONLY=text`: only the tests whose name contains it.
 //! - `SVG_JUDGE_OUT=dir`: writes `<which>.tsv` (name, result, differing pixels, largest difference) there, and with
 //!   `SVG_JUDGE_SHOTS=1` the pictures of each failure.
@@ -73,7 +72,6 @@ fn open(root: &Path, file: &Path, window: &Window, fonts: Option<&Path>) -> Opti
         Some(xml::url_of(root, file)),
     );
     config.default_lang = Some("en".into());
-    config.svg_native = std::env::var("SVG_JUDGE_ENGINE").is_ok_and(|engine| engine == "native");
     config.net_provider = Some(xml::provider(root));
     config.ua_styles = Some(styles());
     config.font_ctx = fonts.map(own_fonts);

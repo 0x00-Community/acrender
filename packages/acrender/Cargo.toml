@@ -12,8 +12,7 @@ rust-version.workspace = true
 [features]
 default = ["svg"]
 tracing = ["dep:tracing"]
-# acrender: SVG painted by our svg.rs (was anyrender_svg): usvg with text, embedded raster images decoded by image
-svg = ["dep:usvg", "dep:image", "acdom/svg"]
+svg = ["acdom/svg"]
 font-embolden = []
 apple-font-embolden = []
 # Paint overlay scrollbar thumbs on scroll containers, and enable their
@@ -37,8 +36,6 @@ skrifa = { workspace = true }
 color = { workspace = true }
 peniko = { workspace = true }
 kurbo = { workspace = true }
-usvg = { workspace = true, optional = true, features = ["text", "memmap-fonts", "system-fonts"] }
-image = { workspace = true, optional = true, features = ["png", "gif", "jpeg", "webp"] }
 
 # Other dependencies
 bytemuck = { workspace = true }
@@ -50,7 +47,8 @@ tracing = { workspace = true, optional = true }
 html5ever = "=0.40.1"
 # and with the features acde-base builds acdom with (system fonts: without them text has no font)
 acdom = { workspace = true, features = ["default"] }
-# acrender: an SVG <image> in a wide colour space is made with a Display P3 profile (tests/svg_colour.rs)
+# acrender: the tests make their pictures (tests/svg_colour.rs: with a Display P3 profile)
+image = { workspace = true, features = ["png"] }
 moxcms = { workspace = true }
 # acrender: the SVG judge (tests/svg_judge.rs) draws scenes on the CPU and reads SVG pages and files
 vello_cpu = "=0.4.0"

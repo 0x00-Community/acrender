@@ -52,10 +52,8 @@ color = "=0.3.3"
 linebender_resource_handle = "=0.1.1"
 peniko = "=0.6.1"
 kurbo = "=0.13.1"
-usvg = "=0.50.0"
-svgtypes = "=0.16.2" # Should match usvg's version
-simplecss = "=0.2.2" # Should match usvg's version
-cssparser = "=0.38.0" # Should match acss's version
+svgtypes = "=0.16.2"
+roxmltree = "=0.21.2"
 
 # Input
 keyboard-types = "=0.8.3"
@@ -70,7 +68,6 @@ moxcms = "=0.8.2"
 wuff = "=0.2.10"
 html-escape = "=0.3.1"
 percent-encoding = "=2.3.2"
-base64 = "=0.23.1"
 serde = "=1.0.230"
 
 # WASM

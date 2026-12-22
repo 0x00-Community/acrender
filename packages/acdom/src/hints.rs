@@ -13,50 +13,32 @@ use markup5ever::{local_name, ns};
 
 use crate::node::ElementData;
 
-/// The SVG presentation attributes acss gets as hints (the ones blitz has mapped so far; SVG 2
-/// lists more)
-pub(crate) const SVG_PRESENTATION: &[&str] = &[
-    "fill",
-    "fill-opacity",
-    "fill-rule",
-    "stroke",
-    "stroke-width",
-    "stroke-opacity",
-    "stroke-linecap",
-    "stroke-linejoin",
-    "stroke-miterlimit",
-    "stroke-dasharray",
-    "stroke-dashoffset",
-    "opacity",
-    "visibility",
-    "color",
-    "font-family",
-    "font-size",
-    "font-weight",
-    "font-style",
-    "mask-type",
-    "pointer-events",
-];
-
-/// acrender: the other presentation attributes of SVG 2 (§6.6), which the usvg path reads by itself and
-/// only [`crate::svg`] needs as styles
-const SVG_PRESENTATION_NATIVE: &[&str] = &[
+/// acrender: the presentation attributes every SVG element has (SVG 2 §6.6)
+const SVG_PRESENTATION: &[&str] = &[
     "alignment-baseline",
     "baseline-shift",
     "clip-path",
     "clip-rule",
+    "color",
     "color-interpolation",
     "color-interpolation-filters",
     "cursor",
     "direction",
     "display",
     "dominant-baseline",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
     "filter",
     "flood-color",
     "flood-opacity",
+    "font-family",
+    "font-size",
     "font-size-adjust",
     "font-stretch",
+    "font-style",
     "font-variant",
+    "font-weight",
     "image-rendering",
     "letter-spacing",
     "lighting-color",
@@ -64,11 +46,22 @@ const SVG_PRESENTATION_NATIVE: &[&str] = &[
     "marker-mid",
     "marker-start",
     "mask",
+    "mask-type",
+    "opacity",
     "overflow",
     "paint-order",
+    "pointer-events",
     "shape-rendering",
     "stop-color",
     "stop-opacity",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
     "text-anchor",
     "text-decoration",
     "text-overflow",
@@ -76,6 +69,7 @@ const SVG_PRESENTATION_NATIVE: &[&str] = &[
     "transform-origin",
     "unicode-bidi",
     "vector-effect",
+    "visibility",
     "white-space",
     "word-spacing",
     "writing-mode",
@@ -354,28 +348,19 @@ impl Hints {
 
 /// The hints of `element`; `table` is the table a `<td>` / `<th>` is a cell of (its `cellpadding`
 /// maps to the cell's padding)
-/// (acrender: `native`: SVG is drawn by [`crate::svg`], see DocumentConfig::svg_native)
-pub(crate) fn presentational_hints(
-    element: &ElementData,
-    table: Option<&ElementData>,
-    native: bool,
-) -> Hints {
+pub(crate) fn presentational_hints(element: &ElementData, table: Option<&ElementData>) -> Hints {
     if element.name.ns == ns!(svg) {
-        Hints::Svg(match native {
-            true => svg_native_attributes(element),
-            false => svg_presentation_attributes(element),
-        })
+        Hints::Svg(svg_presentation_attributes(element))
     } else {
         Hints::Html(html_hints(element, table))
     }
 }
 
-/// acrender: the presentation attributes of SVG element `element` for [`crate::svg`]
-fn svg_native_attributes(element: &ElementData) -> Vec<(&'static str, String)> {
+/// acrender: the presentation attributes of SVG element `element`
+fn svg_presentation_attributes(element: &ElementData) -> Vec<(&'static str, String)> {
     let own = svg_geometry_attributes(&element.name.local);
     let named = |attr: &str| {
-        let shared = SVG_PRESENTATION.iter().chain(SVG_PRESENTATION_NATIVE);
-        let shared = shared.copied().find(|name| *name == attr);
+        let shared = SVG_PRESENTATION.iter().copied().find(|name| *name == attr);
         shared.or_else(|| {
             let mut own = own.iter();
             own.find(|(_, name)| *name == attr).map(|(css, _)| *css)
@@ -400,23 +385,6 @@ fn svg_space_attribute(element: &ElementData) -> Option<(&'static str, String)> 
         _ => "collapse",
     };
     Some(("white-space-collapse", value.to_string()))
-}
-
-/// The presentation attributes of SVG element `element`; on `<svg>` its `width` and `height` too
-fn svg_presentation_attributes(element: &ElementData) -> Vec<(&'static str, String)> {
-    let sizes: &[&'static str] = if &*element.name.local == "svg" {
-        &["width", "height"]
-    } else {
-        &[]
-    };
-    SVG_PRESENTATION
-        .iter()
-        .chain(sizes)
-        .filter_map(|&name| Some((name, element.attr(markup5ever::LocalName::from(name))?)))
-        // url() references are left to the serializer, which hands the attribute to usvg
-        .filter(|(_, value)| !value.contains("url("))
-        .map(|(name, value)| (name, value.to_owned()))
-        .collect()
 }
 
 /// The presentational hints of HTML element `element`, a cell of `table` if that is given

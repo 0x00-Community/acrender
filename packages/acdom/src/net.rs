@@ -96,14 +96,10 @@ pub enum Resource {
     Font(Bytes, FontFaceOverrides),
     /// HTML fetched for an `<iframe>` element's `src`
     DocumentSrc(String),
-    /// acrender: an SVG file an inline `<use>` points into (the requested URL, the text; `None`: the
-    /// fetch failed or its response is opaque, see SvgSpriteHandler)
+    /// acrender: an SVG file that something in the document refers to (the requested URL, the text; `None`: the
+    /// fetch failed or its response is opaque, see SvgFileHandler)
     #[cfg(feature = "svg")]
-    SvgSprite(String, Option<String>),
-    /// acrender: a picture an inline `<svg>`'s `<image>` links to (the requested URL, the CORS mode it was asked
-    /// in, the picture as a `data:` URL; `None`: the fetch failed, see SvgPictureHandler)
-    #[cfg(feature = "svg")]
-    SvgPicture(String, &'static str, Option<String>),
+    SvgFile(String, Option<String>),
     None,
 }
 
@@ -563,36 +559,27 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
     }
 }
 
-/// acrender: an SVG file that inline `<use>` elements point into. Its elements are copied into the page's
-/// own inline `<svg>`, which the page may read back (getBBox, elementFromPoint, its pixels), so only a
-/// response the page could read itself is used: the request is a CORS one without credentials to other
-/// origins (same-origin requests keep them), and a response reported opaque (another origin's without
-/// CORS approval, or a redirect that went there) is never copied in, whatever mode was asked for.
+/// acrender: an SVG file that something in a document refers to (a `<use>`, a `url()` with a fragment). What is
+/// shown of it becomes part of the page's own inline `<svg>`, which the page may read back (getBBox,
+/// elementFromPoint, its pixels), so only a response the page could read itself is used: the request is a CORS
+/// one without credentials to other origins (same-origin requests keep them), and a response reported opaque
+/// (another origin's without CORS approval, or a redirect that went there) is never used, whatever mode was
+/// asked for.
 #[cfg(feature = "svg")]
-pub(crate) struct SvgSpriteHandler {
+pub(crate) struct SvgFileHandler {
     url: String,
     opaque: bool,
 }
 
 #[cfg(feature = "svg")]
-impl SvgSpriteHandler {
+impl SvgFileHandler {
     pub(crate) fn new(url: String) -> Self {
         Self { url, opaque: false }
     }
 }
 
-/// acrender: what a document has of an SVG file inline `<use>`s point into (see SvgSpriteHandler)
 #[cfg(feature = "svg")]
-#[derive(Clone, Debug)]
-pub(crate) enum SvgSprite {
-    Loading,
-    Loaded(Arc<str>),
-    /// the fetch failed or its response was opaque: nothing is copied in, and it is not fetched again
-    Unusable,
-}
-
-#[cfg(feature = "svg")]
-impl NetHandler for ResourceHandler<SvgSpriteHandler> {
+impl NetHandler for ResourceHandler<SvgFileHandler> {
     fn destination(&self) -> &'static str {
         "image"
     }
@@ -607,72 +594,13 @@ impl NetHandler for ResourceHandler<SvgSpriteHandler> {
 
     fn failed(self: Box<Self>, resolved_url: String) {
         let url = self.data.url.clone();
-        self.respond(resolved_url, Ok(Resource::SvgSprite(url, None)));
+        self.respond(resolved_url, Ok(Resource::SvgFile(url, None)));
     }
 
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
         let text = (!self.data.opaque).then(|| String::from_utf8_lossy(&bytes).into_owned());
         let url = self.data.url.clone();
-        self.respond(resolved_url, Ok(Resource::SvgSprite(url, text)));
-    }
-}
-
-/// acrender: a picture an inline `<svg>`'s `<image>` links to. It is fetched as an `<img>` is: destination
-/// "image", a CORS request only when the element's `crossorigin` asks for one, and an opaque response is drawn
-/// all the same (the page cannot read an inline SVG's pixels). The bytes come back as a `data:` URL that
-/// takes the link's place in the SVG source, so usvg decodes them as an embedded image (within
-/// util::SVG_DATA_IMAGE_LIMIT, colour-managed by its profile like any SVG raster); a larger response is
-/// refused.
-#[cfg(feature = "svg")]
-pub(crate) struct SvgPictureHandler {
-    url: String,
-    cors: &'static str,
-}
-
-#[cfg(feature = "svg")]
-impl SvgPictureHandler {
-    pub(crate) fn new(url: String, cors: &'static str) -> Self {
-        Self { url, cors }
-    }
-}
-
-/// acrender: what a document has of a picture inline `<image>`s link to (see SvgPictureHandler)
-#[cfg(feature = "svg")]
-#[derive(Clone, Debug)]
-pub(crate) enum SvgPicture {
-    Loading,
-    /// the picture as a `data:` URL
-    Loaded(Arc<str>),
-    /// the fetch failed or the picture is too large: nothing is drawn, and it is not fetched again
-    Unusable,
-}
-
-#[cfg(feature = "svg")]
-impl NetHandler for ResourceHandler<SvgPictureHandler> {
-    fn destination(&self) -> &'static str {
-        "image"
-    }
-
-    fn cors(&self) -> &'static str {
-        self.data.cors
-    }
-
-    fn failed(self: Box<Self>, resolved_url: String) {
-        let (url, cors) = (self.data.url.clone(), self.data.cors);
-        self.respond(resolved_url, Ok(Resource::SvgPicture(url, cors, None)));
-    }
-
-    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        use base64::Engine as _;
-        let usable = !bytes.is_empty() && bytes.len() <= crate::util::SVG_DATA_IMAGE_LIMIT;
-        let data = usable.then(|| {
-            format!(
-                "data:text/plain;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(&bytes)
-            )
-        });
-        let (url, cors) = (self.data.url.clone(), self.data.cors);
-        self.respond(resolved_url, Ok(Resource::SvgPicture(url, cors, data)));
+        self.respond(resolved_url, Ok(Resource::SvgFile(url, text)));
     }
 }
 
@@ -681,9 +609,9 @@ pub struct ImageHandler {
     key: ImageKey,
     /// acrender: see NetHandler::opaque
     opaque: bool,
-    /// acrender: what the image's document depends on if it is an SVG (see node/svg_image_css.rs)
+    /// acrender: the fragment of the image's URL, percent-decoded, which says what an SVG shows
     #[cfg(feature = "svg")]
-    svg: crate::node::svg_image_css::SvgImageContext,
+    fragment: Option<String>,
     /// acrender: how the document it loads for reads SVGs (see util::SvgImages; a cache of its own until
     /// `parsing_into`)
     #[cfg(feature = "svg")]
@@ -691,15 +619,16 @@ pub struct ImageHandler {
 }
 impl ImageHandler {
     /// acrender: `url` is the image's URL (its fragment applies to an SVG); `cors`: the request's CORS mode
-    /// (see ImageKey); `dark`: the document prefers a dark color scheme
-    pub fn new(url: &Url, cors: &'static str, dark: bool) -> Self {
-        #[cfg(not(feature = "svg"))]
-        let _ = dark;
+    /// (see ImageKey)
+    pub fn new(url: &Url, cors: &'static str) -> Self {
         Self {
             key: ImageKey::new(url.as_str(), cors),
             opaque: false,
             #[cfg(feature = "svg")]
-            svg: crate::node::svg_image_css::SvgImageContext::new(url, dark),
+            fragment: (url.fragment().filter(|fragment| !fragment.is_empty())).map(|fragment| {
+                let decoded = percent_encoding::percent_decode_str(fragment);
+                decoded.decode_utf8_lossy().into_owned()
+            }),
             #[cfg(feature = "svg")]
             images: Default::default(),
         }
@@ -724,32 +653,12 @@ impl ImageHandler {
         svgz: &crate::util::SvgzBudget,
     ) -> Result<crate::node::SvgImageData, String> {
         let inflated = match bytes.starts_with(&[0x1f, 0x8b]) {
-            true => Some(svgz.inflate(bytes).map_err(|error| error.to_string())?),
+            true => Some(svgz.inflate(bytes)?),
             false => None,
         };
         let text = std::str::from_utf8(inflated.as_deref().unwrap_or(bytes))
             .map_err(|error| error.to_string())?;
-        (self.images).open(text, self.svg.fragment.as_deref(), svgz)
-    }
-
-    /// acrender: the SVG source as this image's document means it, inflated if it is SVGZ (`None`: the
-    /// bytes as they are), spending `svgz` (see util.rs SvgzBudget)
-    #[cfg(feature = "svg")]
-    fn svg_source(
-        &self,
-        bytes: &[u8],
-        svgz: &crate::util::SvgzBudget,
-    ) -> Result<Option<Vec<u8>>, usvg::Error> {
-        let inflated = match bytes.starts_with(&[0x1f, 0x8b]) {
-            true => Some(svgz.inflate(bytes)?),
-            false => None,
-        };
-        let text = inflated.as_deref().unwrap_or(bytes);
-        let prepared = std::str::from_utf8(text)
-            .ok()
-            .and_then(|text| self.svg.prepare(text))
-            .map(String::into_bytes);
-        Ok(prepared.or(inflated))
+        (self.images).open(text, self.fragment.as_deref(), svgz)
     }
 }
 
@@ -790,23 +699,10 @@ impl ImageHandler {
 
         #[cfg(feature = "svg")]
         let svg_err = {
-            use crate::util::{SvgzBudget, parse_svg_image_within};
-            let svgz = self.images.svgz.clone().unwrap_or_else(SvgzBudget::new);
-            if self.images.native {
-                return self.open_svg(&bytes, &svgz).map(ImageData::Svg).map_err(|svg_err| {
-                    format!(
-                        "Could not parse image ({} bytes): image-crate error: {image_err}; as SVG: {svg_err}",
-                        bytes.len()
-                    )
-                });
-            }
-            let parsed = self.svg_source(&bytes, &svgz).and_then(|prepared| {
-                let source = prepared.as_deref().unwrap_or(&bytes);
-                parse_svg_image_within(source, None, &self.images.cache, &svgz)
-            });
-            match parsed {
+            let svgz = (self.images.svgz.clone()).unwrap_or_else(crate::util::SvgzBudget::new);
+            match self.open_svg(&bytes, &svgz) {
                 Ok(svg) => return Ok(ImageData::Svg(svg)),
-                Err(e) => e.to_string(),
+                Err(error) => error,
             }
         };
         #[cfg(not(feature = "svg"))]
@@ -1081,120 +977,10 @@ mod image_origin_tests {
 }
 
 #[cfg(all(test, feature = "svg"))]
-mod sprite_origin_tests {
-    use crate::traits::net::{Bytes, NetHandler, NetProvider, Request};
-    use crate::{BaseDocument, DocumentConfig, qual_name};
-    use std::sync::{Arc, Mutex};
-
-    const SPRITE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg"><symbol id="s" viewBox="0 0 8 8"><rect id="hidden-shape" width="8" height="8" fill="#123456"/></symbol></svg>"##;
-
-    type Asked = (String, &'static str, Box<dyn NetHandler>);
-
-    #[derive(Default)]
-    struct Held(Mutex<Vec<Asked>>);
-    impl NetProvider for Held {
-        fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
-            let cors = handler.cors();
-            self.0
-                .lock()
-                .unwrap()
-                .push((request.url.to_string(), cors, handler));
-        }
-    }
-
-    impl Held {
-        fn asked(&self) -> Vec<(String, &'static str)> {
-            let asked = self.0.lock().unwrap();
-            asked.iter().map(|(u, c, _)| (u.clone(), *c)).collect()
-        }
-
-        fn answer(&self, opaque: bool) {
-            let (url, _, mut handler) = self.0.lock().unwrap().remove(0);
-            if opaque {
-                handler.opaque();
-            }
-            handler.bytes(url, Bytes::from_static(SPRITE.as_bytes()));
-        }
-    }
-
-    fn document() -> (BaseDocument, Arc<Held>) {
-        let net = Arc::new(Held::default());
-        let document = BaseDocument::new(DocumentConfig {
-            net_provider: Some(net.clone()),
-            base_url: Some("https://page.example/".into()),
-            ..Default::default()
-        });
-        (document, net)
-    }
-
-    fn inline_svg(
-        document: &mut BaseDocument,
-        href: &str,
-    ) -> (crate::traits::node_id::NodeId, String) {
-        let root = document.root_node().id;
-        let mut mutator = document.mutate();
-        let svg = mutator.create_element(qual_name!("svg", svg), vec![]);
-        mutator.append_children(root, &[svg]);
-        drop(mutator);
-        let source = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><use href="{href}"/></svg>"#
-        );
-        (svg, source)
-    }
-
-    fn loaded(
-        href: &str,
-        opaque: bool,
-    ) -> (String, Vec<(String, &'static str)>, Arc<Held>, BaseDocument) {
-        let (mut document, net) = document();
-        let (svg, source) = inline_svg(&mut document, href);
-        document.svg_with_sprites(svg, source.clone());
-        let asked = net.asked();
-        net.answer(opaque);
-        document.handle_messages();
-        let built = document.svg_with_sprites(svg, source);
-        (built, asked, net, document)
-    }
-
-    #[test]
-    fn a_sprite_is_fetched_as_a_cors_request_without_credentials_to_other_origins() {
-        let (_, asked, ..) = loaded("https://other.example/sprite.svg#s", false);
-        assert_eq!(
-            asked,
-            [("https://other.example/sprite.svg".to_owned(), "anonymous")]
-        );
-    }
-
-    #[test]
-    fn an_opaque_sprite_response_is_never_copied_into_the_page() {
-        let (built, _, net, mut document) = loaded("https://other.example/sprite.svg#s", true);
-        assert!(!built.contains("hidden-shape"), "{built}");
-        assert!(!built.contains("#123456"), "{built}");
-        let (svg, source) = inline_svg(&mut document, "https://other.example/sprite.svg#s");
-        let again = document.svg_with_sprites(svg, source);
-        assert!(!again.contains("#123456"), "{again}");
-        assert!(
-            net.asked().is_empty(),
-            "a refused sprite is not fetched again on every rebuild"
-        );
-    }
-
-    #[test]
-    fn a_same_origin_or_cors_approved_sprite_is_copied_in() {
-        let (same, ..) = loaded("/sprite.svg#s", false);
-        assert!(same.contains("#123456"), "{same}");
-        let (approved, ..) = loaded("https://other.example/sprite.svg#s", false);
-        assert!(approved.contains("#123456"), "{approved}");
-    }
-}
-
-#[cfg(all(test, feature = "svg"))]
 mod svgz_limit_tests {
     use super::ImageHandler;
     use crate::traits::net::Bytes;
-    use std::io::Write;
-
-    const MIB: usize = 1 << 20;
+    use std::io::Write as _;
 
     fn gzip(bytes: &[u8]) -> Vec<u8> {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -1202,108 +988,28 @@ mod svgz_limit_tests {
         encoder.finish().unwrap()
     }
 
-    fn svg_of(size: usize, fill: &str) -> Vec<u8> {
-        let head = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="{fill}"/>"#
-        );
-        let mut svg = head.into_bytes();
-        svg.resize(size.saturating_sub(6).max(svg.len()), b' ');
-        svg.extend_from_slice(b"</svg>");
-        svg
+    fn parsed(bytes: Vec<u8>) -> Result<(), String> {
+        let url = url::Url::parse("https://page.example/a.svgz").unwrap();
+        let handler = ImageHandler::new(&url, "");
+        handler.parse(Bytes::from(bytes)).map(|_| ())
     }
 
-    fn data_url(bytes: &[u8]) -> String {
-        let mut url = String::from("data:image/svg+xml,");
-        for byte in bytes {
-            url.push_str(&format!("%{byte:02X}"));
-        }
-        url
-    }
-
-    fn nesting(images: &[Vec<u8>]) -> Vec<u8> {
-        let mut svg =
-            String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">"#);
-        for (n, image) in images.iter().enumerate() {
-            svg.push_str(&format!(
-                r#"<image id="i{n}" width="8" height="8" href="{}"/>"#,
-                data_url(image)
-            ));
-        }
-        svg.push_str("</svg>");
-        svg.into_bytes()
-    }
-
-    fn images_in(group: &usvg::Group) -> usize {
-        group
-            .children()
-            .iter()
-            .map(|node| match node {
-                usvg::Node::Group(g) => images_in(g),
-                usvg::Node::Image(_) => 1,
-                _ => 0,
-            })
-            .sum()
-    }
-
-    fn handler() -> ImageHandler {
-        ImageHandler::new(
-            &url::Url::parse("https://page.example/a.svgz").unwrap(),
-            "",
-            false,
-        )
-    }
-
+    // (what is embedded in an image shares its limit: svg/document/tests.rs)
     #[test]
-    fn a_small_svgz_image_still_decodes() {
-        let small = gzip(&svg_of(4096, "#00ff00"));
-        assert!(handler().parse(Bytes::from(small.clone())).is_ok());
-        let nested =
-            crate::util::parse_svg_image(&nesting(&[small]), None, &Default::default()).unwrap();
-        assert_eq!(images_in(nested.tree.root()), 1);
-    }
-
-    #[test]
-    fn an_svgz_image_that_inflates_past_the_limit_fails() {
-        let bomb = gzip(&svg_of(40 * MIB, "#ff0000"));
-        assert!(bomb.len() < MIB, "{} compressed bytes", bomb.len());
-        assert!(handler().parse(Bytes::from(bomb.clone())).is_err());
-        let options = usvg::Options::default();
-        assert!(crate::node::SvgImageData::from_data(&bomb, &options).is_err());
-    }
-
-    #[test]
-    fn a_nested_svgz_image_that_inflates_past_the_limit_is_left_out() {
-        let bomb = gzip(&svg_of(40 * MIB, "#ff0000"));
-        let outer = crate::util::parse_svg_image(
-            &nesting(std::slice::from_ref(&bomb)),
-            None,
-            &Default::default(),
-        )
-        .unwrap();
-        assert_eq!(images_in(outer.tree.root()), 0);
-        let twice = gzip(&bomb);
-        let outer =
-            crate::util::parse_svg_image(&nesting(&[twice]), None, &Default::default()).unwrap();
-        assert_eq!(
-            images_in(outer.tree.root()),
-            0,
-            "gzip inside gzip is not inflated again"
-        );
-    }
-
-    #[test]
-    fn nested_svgz_images_share_one_inflation_budget_per_parse() {
-        let parts: Vec<Vec<u8>> = ["#ff0000", "#00ff00", "#0000ff"]
-            .iter()
-            .map(|fill| gzip(&svg_of(12 * MIB, fill)))
-            .collect();
-        let outer =
-            crate::util::parse_svg_image(&nesting(&parts), None, &Default::default()).unwrap();
-        assert_eq!(
-            images_in(outer.tree.root()),
-            2,
-            "36 MiB inflated in one parse is past the limit"
-        );
+    fn an_svgz_image_inflates_to_a_limit_and_once() {
+        let svg = |size: usize| {
+            let mut svg = br#"<svg xmlns="http://www.w3.org/2000/svg">"#.to_vec();
+            svg.resize(size - 6, b' ');
+            svg.extend_from_slice(b"</svg>");
+            gzip(&svg)
+        };
+        let limit = crate::util::SVGZ_INFLATED_LIMIT;
+        assert_eq!(parsed(svg(4096)), Ok(()));
+        assert_eq!(parsed(svg(limit)), Ok(()));
+        let bomb = svg(limit + 1);
+        assert!(bomb.len() < 1 << 20, "{} compressed bytes", bomb.len());
+        assert!(parsed(bomb).is_err());
+        assert!(parsed(gzip(&svg(4096))).is_err(), "gzip in gzip");
     }
 }
 
@@ -1327,7 +1033,7 @@ mod svg_cache_scope_tests {
         }
     }
 
-    fn tree_of(origin: &str, srcs: &[&str]) -> Vec<Arc<usvg::Tree>> {
+    fn images_of(origin: &str, srcs: &[&str]) -> Vec<Arc<crate::svg::SvgDocument>> {
         let net = Arc::new(Held::default());
         let mut document = BaseDocument::new(DocumentConfig {
             net_provider: Some(net.clone()),
@@ -1353,7 +1059,7 @@ mod svg_cache_scope_tests {
             .map(|img| {
                 let element = document.get_node(*img).unwrap().element_data().unwrap();
                 match element.image_data().unwrap() {
-                    crate::node::ImageData::Svg(svg) => svg.tree.clone(),
+                    crate::node::ImageData::Svg(svg) => svg.as_document().unwrap().clone(),
                     other => panic!("not an SVG: {other:?}"),
                 }
             })
@@ -1362,21 +1068,21 @@ mod svg_cache_scope_tests {
 
     #[test]
     fn documents_of_two_origins_do_not_share_a_parsed_svg() {
-        let a = tree_of("https://a.example/", &["https://a.example/one.svg"]);
-        let b = tree_of("https://b.example/", &["https://b.example/one.svg"]);
+        let a = images_of("https://a.example/", &["https://a.example/one.svg"]);
+        let b = images_of("https://b.example/", &["https://b.example/one.svg"]);
         assert!(
             !Arc::ptr_eq(&a[0], &b[0]),
-            "the second parse found the first one's tree"
+            "the second parse found the first one's document"
         );
     }
 
     #[test]
-    fn one_document_parsing_the_same_svg_again_reuses_its_tree() {
-        let trees = tree_of(
+    fn one_document_parsing_the_same_svg_again_reuses_its_document() {
+        let images = images_of(
             "https://a.example/",
             &["https://a.example/one.svg", "https://a.example/two.svg"],
         );
-        assert!(Arc::ptr_eq(&trees[0], &trees[1]));
+        assert!(Arc::ptr_eq(&images[0], &images[1]));
     }
 }
 
@@ -1401,11 +1107,8 @@ mod colour_profile_tests {
     }
 
     fn decoded(bytes: Bytes) -> crate::node::RasterImageData {
-        let handler = ImageHandler::new(
-            &url::Url::parse("https://page.example/p3.png").unwrap(),
-            "",
-            false,
-        );
+        let url = url::Url::parse("https://page.example/p3.png").unwrap();
+        let handler = ImageHandler::new(&url, "");
         match handler.parse(bytes).unwrap() {
             ImageData::Raster(raster) => raster,
             _ => panic!("a PNG decodes to a raster"),
@@ -1444,7 +1147,7 @@ mod colour_profile_tests {
 #[cfg(all(test, feature = "svg"))]
 mod svg_picture_tests {
     use crate::traits::net::{Bytes, NetHandler, NetProvider, Request};
-    use crate::{BaseDocument, DocumentConfig, qual_name};
+    use crate::{BaseDocument, DocumentConfig};
     use std::sync::{Arc, Mutex};
 
     type Asked = (String, &'static str, Box<dyn NetHandler>);
@@ -1453,11 +1156,9 @@ mod svg_picture_tests {
     struct Held(Mutex<Vec<Asked>>);
     impl NetProvider for Held {
         fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+            assert_eq!(handler.destination(), "image");
             let cors = handler.cors();
-            self.0
-                .lock()
-                .unwrap()
-                .push((request.url.to_string(), cors, handler));
+            (self.0.lock().unwrap()).push((request.url.to_string(), cors, handler));
         }
     }
 
@@ -1487,161 +1188,82 @@ mod svg_picture_tests {
         out.into_inner()
     }
 
-    fn page(
-        image: &str,
-    ) -> (
-        BaseDocument,
-        Arc<Held>,
-        crate::traits::node_id::NodeId,
-        String,
-    ) {
-        let net = Arc::new(Held::default());
-        let mut document = BaseDocument::new(DocumentConfig {
-            net_provider: Some(net.clone()),
-            base_url: Some("https://page.example/dir/".into()),
-            ..Default::default()
-        });
-        let root = document.root_node().id;
-        let mut mutator = document.mutate();
-        let svg = mutator.create_element(qual_name!("svg", svg), vec![]);
-        mutator.append_children(root, &[svg]);
-        drop(mutator);
-        let source = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 2 1">{image}</svg>"#
-        );
-        (document, net, svg, source)
+    struct Page {
+        doc: BaseDocument,
+        net: Arc<Held>,
     }
 
-    fn pictures(source: &str) -> Vec<Vec<u8>> {
-        fn walk(group: &usvg::Group, out: &mut Vec<Vec<u8>>) {
-            for node in group.children() {
-                match node {
-                    usvg::Node::Group(g) => walk(g, out),
-                    usvg::Node::Image(image) => match image.kind() {
-                        usvg::ImageKind::PNG(bytes) => out.push(bytes.to_vec()),
-                        _ => out.push(Vec::new()),
-                    },
-                    _ => {}
-                }
-            }
+    impl Page {
+        fn new(content: &str) -> Self {
+            let net = Arc::new(Held::default());
+            let config = DocumentConfig {
+                net_provider: Some(net.clone()),
+                base_url: Some("https://page.example/dir/".into()),
+                ..Default::default()
+            };
+            let html = format!("<svg width=100 height=100>{content}</svg>");
+            let mut doc = crate::test_html::load(&html, config);
+            doc.resolve(0.0);
+            Self { doc, net }
         }
-        let svg =
-            crate::util::parse_svg_image(source.as_bytes(), None, &Default::default()).unwrap();
-        let mut out = Vec::new();
-        walk(svg.tree.root(), &mut out);
-        out
+
+        /// How many pictures the `<svg>` shows, built again
+        fn shown(&mut self) -> usize {
+            let svg = self.doc.query_selector("svg").unwrap().unwrap();
+            let name = crate::qual_name!("width");
+            self.doc.mutate().set_attribute(svg, name, "90");
+            self.doc.resolve(0.0);
+            let image = self.doc.nodes[svg].element_data().unwrap().image_data();
+            let Some(crate::node::ImageData::Svg(data)) = image else {
+                panic!("the <svg> is not built");
+            };
+            let items = &data.as_inline().unwrap().tree.items;
+            let picture =
+                |item: &&crate::svg::Item| matches!(item.kind, crate::svg::Kind::Image(_));
+            items.iter().filter(picture).count()
+        }
     }
 
     #[test]
     fn a_linked_picture_is_fetched_as_an_img_is_and_drawn_once_it_arrives() {
-        let (mut document, net, svg, source) =
-            page(r#"<image href="p3.png" width="2" height="1"/>"#);
-        let first = document.svg_with_sprites(svg, source.clone());
-        assert!(
-            pictures(&first).is_empty(),
-            "nothing is drawn before it loads"
-        );
-        assert_eq!(
-            net.asked(),
-            [("https://page.example/dir/p3.png".to_owned(), "")]
-        );
-        net.answer(Some(png()), false);
-        document.handle_messages();
-        let built = document.svg_with_sprites(svg, source);
-        assert_eq!(
-            pictures(&built),
-            [png()],
-            "the picture's own bytes are drawn"
-        );
-        assert!(
-            net.asked().is_empty(),
-            "a loaded picture is not fetched again"
-        );
+        let mut page = Page::new("<image href='p.png' width=2 height=1 />");
+        assert_eq!(page.shown(), 0, "nothing is drawn before it loads");
+        let url = "https://page.example/dir/p.png".to_owned();
+        assert_eq!(page.net.asked(), [(url, "")]);
+        page.net.answer(Some(png()), false);
+        assert_eq!(page.shown(), 1);
+        assert!(page.net.asked().is_empty(), "it is not fetched again");
     }
 
     #[test]
     fn another_origins_picture_is_drawn_without_cors_unless_crossorigin_asks_for_it() {
-        let (mut document, net, svg, source) = page(
-            r#"<image xlink:href="https://cdn.example/a.png" width="2" height="1"/><image crossorigin="anonymous" href="https://cdn.example/b.png" width="2" height="1"/>"#,
+        let mut page = Page::new(
+            "<image xlink:href='https://cdn.example/a.png' width=2 height=1 />\
+             <image crossorigin=anonymous href='https://cdn.example/b.png' width=2 height=1 />",
         );
-        document.svg_with_sprites(svg, source.clone());
         assert_eq!(
-            net.asked(),
+            page.net.asked(),
             [
                 ("https://cdn.example/a.png".to_owned(), ""),
                 ("https://cdn.example/b.png".to_owned(), "anonymous"),
             ]
         );
-        net.answer(Some(png()), true);
-        net.answer(Some(png()), false);
-        document.handle_messages();
-        let built = document.svg_with_sprites(svg, source);
-        assert_eq!(
-            pictures(&built).len(),
-            2,
-            "an opaque picture is drawn, as an <img> draws it: {built}"
-        );
+        page.net.answer(Some(png()), true);
+        page.net.answer(Some(png()), false);
+        assert_eq!(page.shown(), 2, "an opaque one too, as an <img> draws it");
     }
 
     #[test]
     fn a_picture_that_fails_draws_nothing_and_is_not_fetched_again() {
-        let (mut document, net, svg, source) =
-            page(r#"<image href="/gone.png" width="2" height="1"/>"#);
-        document.svg_with_sprites(svg, source.clone());
-        net.answer(None, false);
-        document.handle_messages();
-        let built = document.svg_with_sprites(svg, source);
-        assert!(pictures(&built).is_empty(), "{built}");
-        assert!(net.asked().is_empty());
-    }
-
-    fn kinds(source: &str) -> Vec<&'static str> {
-        fn walk(group: &usvg::Group, out: &mut Vec<&'static str>) {
-            for node in group.children() {
-                match node {
-                    usvg::Node::Group(g) => walk(g, out),
-                    usvg::Node::Image(image) => out.push(match image.kind() {
-                        usvg::ImageKind::JPEG(_) => "jpeg",
-                        usvg::ImageKind::PNG(_) => "png",
-                        usvg::ImageKind::GIF(_) => "gif",
-                        usvg::ImageKind::WEBP(_) => "webp",
-                        usvg::ImageKind::SVG(_) => "svg",
-                    }),
-                    _ => {}
-                }
-            }
-        }
-        let svg =
-            crate::util::parse_svg_image(source.as_bytes(), None, &Default::default()).unwrap();
-        let mut out = Vec::new();
-        walk(svg.tree.root(), &mut out);
-        out
+        let mut page = Page::new("<image href='/gone.png' width=2 height=1 />");
+        page.net.answer(None, false);
+        assert_eq!(page.shown(), 0);
+        assert!(page.net.asked().is_empty());
     }
 
     #[test]
-    fn a_linked_jpeg_or_svg_picture_is_drawn_as_what_its_bytes_are() {
-        let (mut document, net, svg, source) = page(
-            r#"<image href="photo.jpg" width="2" height="1"/><image href="logo.svg" width="2" height="1"/>"#,
-        );
-        document.svg_with_sprites(svg, source.clone());
-        let jpeg = [
-            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x01, 0x00, 0x02, 0x03, 0x01, 0x22,
-            0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xD9,
-        ];
-        let logo = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="2" height="1" fill="lime"/></svg>"#;
-        net.answer(Some(jpeg.to_vec()), false);
-        net.answer(Some(logo.to_vec()), false);
-        document.handle_messages();
-        let built = document.svg_with_sprites(svg, source);
-        assert_eq!(kinds(&built), ["jpeg", "svg"], "{built}");
-    }
-
-    #[test]
-    fn data_and_fragment_links_are_not_fetched() {
-        let (mut document, net, svg, source) = page(
-            r##"<image href="#nothing" width="2" height="1"/><image href="data:image/png;base64,AAAA" width="2" height="1"/>"##,
-        );
-        document.svg_with_sprites(svg, source);
-        assert!(net.asked().is_empty(), "{:?}", net.asked());
+    fn a_link_to_a_fragment_is_not_fetched() {
+        let page = Page::new("<image id=i href='#i' width=2 height=1 />");
+        assert_eq!(page.net.asked(), []);
     }
 }

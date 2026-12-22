@@ -1,4 +1,4 @@
-//! acrender: the `<foreignObject>`s of an `<svg>` drawn from its DOM (`DocumentConfig::svg_native`)
+//! acrender: the `<foreignObject>`s of an `<svg>` drawn from its DOM
 //! are painted among its shapes, in the frame painted whole and in the cached one alike, and an
 //! `<svg>` whose content stays in its box takes no clip
 
@@ -18,7 +18,6 @@ const PAGE: (f64, u32, u32) = (1.0, 400, 400);
 fn page(svg: &str) -> BaseDocument {
     let config = DocumentConfig {
         viewport: Some(Viewport::new(400, 400, 1.0, ColorScheme::Light)),
-        svg_native: true,
         ..DocumentConfig::default()
     };
     let style =

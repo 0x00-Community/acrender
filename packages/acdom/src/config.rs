@@ -50,12 +50,6 @@ pub struct DocumentConfig {
     /// acrender: the language of content without a `lang` attribute (a BCP 47 tag, e.g. "zh-Hans"):
     /// given to the root element when it has none, it picks e.g. the CJK font variant.
     pub default_lang: Option<String>,
-    /// acrender: always build inline SVGs from their serialized text (tests compare it with building
-    /// simple ones straight from the DOM)
-    pub svg_text_only: bool,
-    /// acrender: draw inline SVGs from their DOM and acss styles ([`crate::svg`]) instead of through
-    /// usvg. Off until every kind of content it draws is at least as good
-    pub svg_native: bool,
     /// acrender: never load `<iframe>` content (`src` / `srcdoc`): the embedder shows something else
     /// in the frame's box (acde-base binds a native window there), so a sub-document would only be
     /// fetched, styled, laid out and painted underneath it every frame

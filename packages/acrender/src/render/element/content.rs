@@ -830,27 +830,27 @@ impl ElementCx<'_, '_> {
         true
     }
 
-    /// acrender: what is in an inline `<svg>` built from the DOM, which is made for its content box, in
-    /// CSS px. It is drawn relative to the element and appended, so that it is the same wherever a
-    /// fragment of it is placed (see draw_svg_tree), but not with boxes of CSS in it: a fragment being
-    /// recorded notes where in it they go. `clip_rect` is what they are culled against
+    /// acrender: what is in an inline `<svg>`, which is made for its content box, in CSS px. It is
+    /// drawn relative to the element and appended, so that it is the same wherever a fragment of it is
+    /// placed, but not with boxes of CSS in it: a fragment being recorded notes where in it they go.
+    /// `clip_rect` is what they are culled against
     #[cfg(feature = "svg")]
     pub(in crate::render) fn draw_svg_items(&self, scene: &mut Scene, clip_rect: Rect) {
-        let Some(native) = self.svg.and_then(|svg| svg.native.as_ref()) else {
+        let Some(inline) = self.svg.and_then(|svg| svg.as_inline()) else {
             return;
         };
         let inner = self.svg_tree_place();
-        if native.tree.holds_boxes() {
+        if inline.tree.holds_boxes() {
             let boxes = SvgBoxes {
                 cx: self,
                 clip_rect,
             };
             let at = self.transform * inner;
-            crate::svg_tree::draw(scene, &native.tree, at, Some(&boxes));
+            crate::svg_tree::draw(scene, &inline.tree, at, Some(&boxes));
             return;
         }
         let mut local = Scene::new();
-        crate::svg_tree::draw(&mut local, &native.tree, inner, None);
+        crate::svg_tree::draw(&mut local, &inline.tree, inner, None);
         scene.append_scene(local, self.transform);
     }
 
@@ -861,19 +861,19 @@ impl ElementCx<'_, '_> {
         Affine::translate(origin) * Affine::scale(self.scale)
     }
 
-    /// acrender: whether what is in an inline `<svg>` built from the DOM stays in its padding box, so
-    /// that clipping it to that changes nothing: most icons do, and a layer costs, and keeps what is in
-    /// it from blending with what is behind the `<svg>`
+    /// acrender: whether what is in an inline `<svg>` stays in its padding box, so that clipping it to
+    /// that changes nothing: most icons do, and a layer costs, and keeps what is in it from blending
+    /// with what is behind the `<svg>`
     #[cfg(feature = "svg")]
     pub(in crate::render) fn svg_fits(&self) -> bool {
-        let Some(native) = self.svg.and_then(|svg| svg.native.as_ref()) else {
+        let Some(inline) = self.svg.and_then(|svg| svg.as_inline()) else {
             return false;
         };
         let boxes = SvgBoxes {
             cx: self,
             clip_rect: Rect::ZERO,
         };
-        let ink = crate::svg_tree::ink(&native.tree, Some(&boxes));
+        let ink = crate::svg_tree::ink(&inline.tree, Some(&boxes));
         // a hair past it is rounding
         let hair = 1e-3 * self.scale;
         let room = self.frame.padding_box.inflate(hair, hair);
@@ -901,97 +901,12 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// acrender: an SVG image in the content box
     #[cfg(feature = "svg")]
     pub(in crate::render) fn draw_svg(&self, scene: &mut impl PaintScene) {
-        use acdom::acss::values::ui::ObjectFit;
-
-        let Some(svg) = self.svg else {
+        let Some(svg) = self.svg.filter(|svg| svg.as_document().is_some()) else {
             return;
         };
-
-        // acrender: see `draw_svg_items`
-        if svg.native.is_some() {
-            return;
-        }
-
-        if svg.document.is_some() {
-            return self.draw_svg_document(scene, svg);
-        }
-
-        // acrender: an inline <svg> without a viewBox is not fitted to its box: its user units are CSS px from the
-        // content
-        // box origin (its overflow clips it, see default.css)
-        if self.element.name.local == local_name!("svg")
-            && svg.intrinsic_dimensions.view_box.is_none()
-        {
-            let origin = self.frame.content_box.origin();
-            let inner = Affine::translate(Vec2 {
-                x: origin.x,
-                y: origin.y,
-            }) * Affine::scale(self.scale);
-            match self.svg_simple {
-                Some(simple) => draw_simple_svg(scene, simple, self.transform * inner),
-                None => draw_svg_tree(scene, &svg.tree, self.transform, inner),
-            }
-            return;
-        }
-
-        let width = self.frame.content_box.width() as f32;
-        let height = self.frame.content_box.height() as f32;
-        let svg_size = svg.tree.size();
-
-        let x = self.frame.content_box.origin().x;
-        let y = self.frame.content_box.origin().y;
-
-        // An SVG with an aspect ratio but no natural size is sized by the default sizing
-        // algorithm, which for `none` and `scale-down` contains it within the content box.
-        let object_fit = match *self.style.groups.object_fit() {
-            ObjectFit::None | ObjectFit::ScaleDown { .. }
-                if svg.intrinsic_width().is_none()
-                    && svg.intrinsic_height().is_none()
-                    && svg.viewbox_aspect_ratio().is_some() =>
-            {
-                ObjectFit::Contain
-            }
-            object_fit => object_fit,
-        };
-        // Apply object-fit algorithm
-        let container_size = taffy::Size { width, height };
-        let object_size = taffy::Size {
-            width: svg_size.width(),
-            height: svg_size.height(),
-        };
-        let paint_size = compute_object_fit(container_size, Some(object_size), object_fit);
-
-        // Compute object-position
-        let (x_offset, y_offset) = self.object_position(container_size, paint_size);
-        let x = x + x_offset as f64;
-        let y = y + y_offset as f64;
-
-        let viewport = svg_viewport_affine(svg, paint_size.width, paint_size.height);
-        // acrender: content box offset in the element's space (upstream translates in screen space,
-        // ignoring an ancestor's scale / rotation)
-        let inner = Affine::translate(Vec2 { x, y }) * viewport;
-
-        self.with_replaced_content_clip(
-            scene,
-            container_size,
-            paint_size,
-            x_offset,
-            y_offset,
-            |scene| {
-                // acrender: simple SVGs carry their own drawing commands (no usvg tree)
-                match self.svg_simple {
-                    Some(simple) => draw_simple_svg(scene, simple, self.transform * inner),
-                    None => draw_svg_tree(scene, &svg.tree, self.transform, inner),
-                }
-            },
-        );
-    }
-
-    /// acrender: an SVG image with a document of its own in the content box
-    #[cfg(feature = "svg")]
-    fn draw_svg_document(&self, scene: &mut impl PaintScene, svg: &acdom::node::SvgImageData) {
         let zoom = self.style.effective_zoom();
         let Some(layout) = self.context.dom.physical_unrounded_layout(self.node.id) else {
             return;

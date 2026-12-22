@@ -20,7 +20,7 @@ default = [
     "complex-scripts",
 ]
 tracing = ["dep:tracing"]
-svg = ["dep:usvg", "dep:svgtypes", "dep:simplecss", "dep:cssparser", "dep:flate2", "dep:base64", "dep:data-url"]
+svg = ["dep:svgtypes", "dep:roxmltree", "dep:flate2", "dep:data-url"]
 # WOFF decoding (using the "wuff" crate which is pure Rust)
 woff = ["dep:wuff"]
 system-fonts = ["parley/system", "dep:objc2-core-foundation", "dep:objc2-core-text"]
@@ -80,19 +80,15 @@ log = { workspace = true }
 
 # Media & Decoding
 # acrender: ico (with bmp) decodes favicons, PNG-in-ICO and BMP-in-ICO
-image = { workspace = true, features = ["ico"] }
+image = { workspace = true, features = ["ico", "png", "gif", "jpeg", "webp"] }
 moxcms = { workspace = true } # acrender: colour management of decoded images
-usvg = { workspace = true, optional = true }
 svgtypes = { workspace = true, optional = true }
-# acrender: a picture an inline SVG's <image> links to is put in its source as a data: URL (BaseDocument::svg_with_pictures)
-base64 = { workspace = true, optional = true }
-# acrender: SVGZ is inflated through a bounded reader (util.rs SvgzBudget); the same flate2 usvg uses
+# acrender: SVG images and files (svg/document.rs, svg/external.rs)
+roxmltree = { workspace = true, optional = true }
+# acrender: SVGZ is inflated through a bounded reader (util.rs SvgzBudget)
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"], optional = true }
-# acrender: an SVG image's :target and light-dark() are resolved before usvg parses it (node/svg_image_css.rs)
-# acrender: the `data:` URLs in an SVG image (svg/document.rs), read as usvg reads them
+# acrender: the `data:` URLs in an SVG image (svg/document.rs)
 data-url = { version = "=0.3.2", optional = true }
-simplecss = { workspace = true, optional = true }
-cssparser = { workspace = true, optional = true }
 wuff = { workspace = true, optional = true }
 html-escape = { workspace = true }
 percent-encoding = { workspace = true }
@@ -117,3 +113,4 @@ objc2-core-text = { version = "0.3.2", default-features = false, features = ["CT
 [dev-dependencies]
 # acrender: the tests and the acss page judge load HTML text into a document
 html5ever = "=0.40.1"
+base64 = "=0.23.1"

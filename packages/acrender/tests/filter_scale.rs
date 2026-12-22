@@ -33,7 +33,6 @@ impl NetProvider for Data {
 fn blur(body: &str, scale: f32) -> (f64, f64) {
     let config = DocumentConfig {
         net_provider: Some(Arc::new(Data)),
-        svg_native: true,
         ..support::config(400, 400, scale, Some("http://page.invalid/".into()))
     };
     let html = format!("<!DOCTYPE html><style>* {{ margin: 0 }}</style>{body}");

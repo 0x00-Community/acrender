@@ -34,7 +34,6 @@ impl NetProvider for Picture {
 fn extends(body: &str) -> (Extend, Extend) {
     let config = DocumentConfig {
         net_provider: Some(Arc::new(Picture)),
-        svg_native: true,
         ..support::config(100, 100, 1.0, Some("http://page.invalid/".into()))
     };
     let style = "* { margin: 0 } div { width: 60px; height: 30px }";

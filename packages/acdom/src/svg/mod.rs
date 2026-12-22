@@ -1,5 +1,5 @@
-//! acrender: SVG content as a tree to paint, built from the DOM and its acss styles (no XML text, no
-//! usvg). [`build`] makes the tree of an `<svg>` for the content box it is laid out in; the painter,
+//! acrender: SVG content as a tree to paint, built from the DOM and its acss styles (no XML text).
+//! [`build`] makes the tree of an `<svg>` for the content box it is laid out in; the painter,
 //! hit testing and the bounding boxes scripts ask for all walk the same tree.
 //!
 //! Every rendered element is one [`Item`] in the user space of the item around it. What an element
@@ -37,7 +37,7 @@ pub(crate) use external::Files;
 pub use filter::{Filter, Op, Step};
 pub use foreign::Foreign;
 pub(crate) use foreign::{Placement, laid_out_by};
-pub(crate) use hit::{Takes, bounds_of};
+pub(crate) use hit::bounds_of;
 pub use image::Picture;
 pub use text::{Face, Glyphs, Text, synthetic_bold};
 pub(crate) use units::{AspectRatio, view_box};
@@ -236,11 +236,10 @@ pub struct Markers {
 impl crate::BaseDocument {
     /// What the `<clipPath>`, `<mask>`s and `<filter>` in this document that the CSS box of `node`
     /// refers to do with its picture, in unzoomed CSS px from its border box; none when it refers to
-    /// none, or SVG is drawn by usvg
+    /// none
     pub fn svg_effects(&self, node: NodeId) -> Option<Box<Effects>> {
         let size = self.nodes[node].final_layout().size;
-        self.svg_native
-            .then(|| build::effects_of_box(self, node, (size.width, size.height)))?
+        build::effects_of_box(self, node, (size.width, size.height))
     }
 
     /// What the regions of a filter of the CSS box of `node` are of, in zoomed CSS px from its border
@@ -289,12 +288,7 @@ impl crate::BaseDocument {
 
     /// Whether the URL of a mask image is to a `<mask>`, which [`Self::svg_effects`] has, not a picture
     pub fn is_svg_mask(&self, url: &str) -> bool {
-        self.svg_native && build::is_mask(self, url)
-    }
-
-    /// Whether SVG content is painted from [`SvgTree`]s (`DocumentConfig::svg_native`)
-    pub fn svg_native(&self) -> bool {
-        self.svg_native
+        build::is_mask(self, url)
     }
 }
 

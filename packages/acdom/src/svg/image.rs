@@ -43,7 +43,7 @@ fn natural_size(image: &ImageData, area: Size) -> Option<Size> {
 /// The sides of an SVG may have no ratio
 fn has_ratio(image: &ImageData) -> bool {
     match image {
-        ImageData::Svg(svg) if svg.document.is_some() => {
+        ImageData::Svg(svg) => {
             svg.viewbox_aspect_ratio().is_some()
                 || (svg.intrinsic_width().is_some() && svg.intrinsic_height().is_some())
         }
@@ -114,7 +114,7 @@ impl Builder<'_> {
         }
         // an SVG is made for the size it gets, stretched to it: what is fitted is its ratio (SVG 2
         // §9.6), when it has one
-        let made_for_size = matches!(image, ImageData::Svg(svg) if svg.document.is_some());
+        let made_for_size = matches!(image, ImageData::Svg(_));
         let (own, transform) = match made_for_size {
             false => (own, aspect.fit(own.to_rect(), viewport)),
             true => {

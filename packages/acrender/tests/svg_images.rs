@@ -1,4 +1,4 @@
-//! acrender: SVG images drawn from documents of their own (`DocumentConfig::svg_native`) where a
+//! acrender: SVG images drawn from documents of their own where a
 //! page shows them: the sizes, clips and color schemes are Chrome 159's
 
 #![cfg(feature = "svg")]
@@ -34,7 +34,6 @@ fn page_in(html: &str, scale: f32, scheme: ColorScheme) -> BaseDocument {
         viewport: Some(Viewport::new(800, 800, scale, scheme)),
         net_provider: Some(Arc::new(Data)),
         base_url: Some("http://page.invalid/".into()),
-        svg_native: true,
         ..DocumentConfig::default()
     };
     let style = "<style>body { margin: 0 } img { display: block }</style>";

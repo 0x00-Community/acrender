@@ -11,7 +11,6 @@ use acdom::DocumentConfig;
 
 fn scene(body: &str) -> Scene {
     let config = DocumentConfig {
-        svg_native: true,
         ..support::config(100, 100, 1.0, Some("http://page.invalid/".into()))
     };
     let style = "<style>* { margin: 0 } svg { display: block }</style>";

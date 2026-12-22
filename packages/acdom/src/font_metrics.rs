@@ -154,6 +154,7 @@ pub(crate) fn acss_font_metrics(
     })
 }
 
+#[cfg(feature = "svg")]
 /// acrender: the vertical metrics of the first available font of an element, in px
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LineMetrics {
@@ -165,6 +166,7 @@ pub(crate) struct LineMetrics {
     pub underline: (f64, f64),
 }
 
+#[cfg(feature = "svg")]
 /// acrender: the fonts of text styled `style`, the first available one first
 fn query_for<'a>(font_ctx: &'a mut FontContext, style: &acss::ComputedStyle) -> Query<'a> {
     use crate::acss_to_parley as convert;
@@ -181,12 +183,14 @@ fn query_for<'a>(font_ctx: &'a mut FontContext, style: &acss::ComputedStyle) -> 
     query
 }
 
+#[cfg(feature = "svg")]
 /// acrender: `1ex` of an element styled `style`, in unzoomed px
 pub(crate) fn x_height(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyle) -> f64 {
     let mut fonts = (font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
     line_metrics(&mut fonts, style, style.font_size()).x_height
 }
 
+#[cfg(feature = "svg")]
 /// acrender: `1ch` of an element styled `style`, in unzoomed px
 pub(crate) fn zero_advance(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyle) -> f64 {
     let mut fonts = (font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -196,6 +200,7 @@ pub(crate) fn zero_advance(font_ctx: &Mutex<FontContext>, style: &acss::Computed
     f64::from(advance.unwrap_or(size * 0.5))
 }
 
+#[cfg(feature = "svg")]
 /// acrender: those of the text styled `style` at `font_size`
 pub(crate) fn line_metrics(
     font_ctx: &mut FontContext,

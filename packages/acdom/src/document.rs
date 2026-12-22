@@ -306,24 +306,9 @@ pub struct BaseDocument {
     pub(crate) canvas_pictures: HashMap<NodeId, Arc<acde_scene::Scene>>,
     /// acrender: each `<video>`'s intrinsic size (its current frame's), laid out like an image's
     pub(crate) video_sizes: HashMap<NodeId, (f32, f32)>,
-    /// acrender: simple inline SVGs built straight from the DOM (see DocumentConfig::svg_text_only)
-    pub(crate) svg_from_dom: bool,
-    /// acrender: see DocumentConfig::svg_native
-    pub(crate) svg_native: bool,
-    /// acrender: SVG files inline `<use>` elements point into, by URL, and the inline `<svg>` roots waiting for each
-    #[cfg(feature = "svg")]
-    pub(crate) svg_sprites: HashMap<String, crate::net::SvgSprite>,
     /// acrender: the SVG files that what is in it refers to
     #[cfg(feature = "svg")]
     pub(crate) svg_files: crate::svg::Files,
-    #[cfg(feature = "svg")]
-    pub(crate) svg_sprite_waiters: HashMap<String, Vec<NodeId>>,
-    /// acrender: pictures inline `<image>` elements link to, by URL and CORS mode, and the inline `<svg>` roots
-    /// waiting for each
-    #[cfg(feature = "svg")]
-    pub(crate) svg_pictures: HashMap<(String, &'static str), crate::net::SvgPicture>,
-    #[cfg(feature = "svg")]
-    pub(crate) svg_picture_waiters: HashMap<(String, &'static str), Vec<NodeId>>,
     /// acrender: `DocumentConfig::skip_iframe_content`
     pub(crate) skip_iframe_content: bool,
     /// Load state (abort controller and in-flight request id) for each
@@ -352,10 +337,6 @@ pub struct BaseDocument {
     pub(crate) script_faces: HashMap<u64, crate::font_loading::ScriptFace>,
     /// acrender: see `net::FontSources`
     pub(crate) font_sources: crate::net::FontSources,
-    /// acrender: the font database SVG `<text>` is laid out with (see svg_fonts), and the
-    /// `font_generation` it was made at
-    #[cfg(feature = "svg")]
-    pub(crate) svg_fonts: Option<(u64, Arc<usvg::fontdb::Database>)>,
     /// acrender: this document's parsed SVGs (see util::SvgCache)
     pub(crate) svg_cache: crate::util::SvgCache,
     /// acrender: how it is shown, when it is the document of an SVG image (see [`crate::svg::SvgDocument`])
@@ -497,18 +478,8 @@ impl BaseDocument {
             sub_document_nodes: HashSet::new(),
             canvas_pictures: HashMap::new(),
             video_sizes: HashMap::new(),
-            svg_from_dom: !config.svg_text_only,
-            svg_native: config.svg_native,
-            #[cfg(feature = "svg")]
-            svg_sprites: HashMap::new(),
             #[cfg(feature = "svg")]
             svg_files: Default::default(),
-            #[cfg(feature = "svg")]
-            svg_sprite_waiters: HashMap::new(),
-            #[cfg(feature = "svg")]
-            svg_pictures: HashMap::new(),
-            #[cfg(feature = "svg")]
-            svg_picture_waiters: HashMap::new(),
             skip_iframe_content: config.skip_iframe_content,
             iframe_loads: HashMap::new(),
 
@@ -517,8 +488,6 @@ impl BaseDocument {
             fonts_registered: (0, 0),
             laid_out_viewport: None,
             hover_geometry_generation: 0,
-            #[cfg(feature = "svg")]
-            svg_fonts: None,
             svg_cache: Default::default(),
             #[cfg(feature = "svg")]
             svg_image: None,
@@ -677,14 +646,12 @@ impl BaseDocument {
             })
     }
 
-    /// acrender: whether `node_id` is an SVG `<image>` that is loaded as an `<img>` is (with usvg the
-    /// `<svg>` around it loads it, see `svg_with_pictures`)
+    /// acrender: whether `node_id` is an SVG `<image>` or `<feImage>`, which is loaded as an `<img>` is
     pub(crate) fn shows_svg_picture(&self, node_id: NodeId) -> bool {
         #[cfg(feature = "svg")]
-        return self.svg_native
-            && self.nodes[node_id]
-                .element_data()
-                .is_some_and(crate::node::ElementData::is_svg_picture);
+        return self.nodes[node_id]
+            .element_data()
+            .is_some_and(crate::node::ElementData::is_svg_picture);
         #[cfg(not(feature = "svg"))]
         {
             let _ = node_id;
@@ -1573,97 +1540,10 @@ impl BaseDocument {
         }
     }
 
-    /// acrender: whether some element under `node` is a `<local>` (SVG `text`, say)
-    #[cfg(feature = "svg")]
-    pub(crate) fn has_descendant(&self, node: NodeId, local: &str) -> bool {
-        self.nodes[node].children.iter().any(|&child| {
-            self.nodes[child]
-                .element_data()
-                .is_some_and(|e| &*e.name.local == local)
-                || self.has_descendant(child, local)
-        })
-    }
-
     /// acrender: the document's preferred color scheme (`prefers-color-scheme`) is dark
+    #[cfg(feature = "svg")]
     pub(crate) fn prefers_dark(&self) -> bool {
         self.viewport.color_scheme == crate::traits::shell::ColorScheme::Dark
-    }
-
-    /// acrender: fonts for SVG `<text>` (usvg has its own font database): the document's @font-face faces,
-    /// then the system fonts fontique picks for monospace / sans-serif / serif and for Han text as
-    /// fallbacks. A few files instead of every system font (crate::util::FONT_DB). Made again when a
-    /// face is added.
-    #[cfg(feature = "svg")]
-    pub(crate) fn svg_fonts(&mut self) -> Arc<usvg::fontdb::Database> {
-        use parley::fontique::{FallbackKey, GenericFamily, Script, SourceKind};
-        use usvg::fontdb;
-        let faces = self.font_generation;
-        if let Some((n, db)) = &self.svg_fonts
-            && *n == faces
-        {
-            return db.clone();
-        }
-        let mut db = fontdb::Database::new();
-        let own_faces = self.font_faces.values().flatten().map(|(blob, _)| blob);
-        let script_faces = self.script_faces.values().map(|face| face.blob());
-        for blob in own_faces.chain(script_faces) {
-            // acrender: the page's fonts without their SVG glyphs (see util::without_svg_glyphs)
-            match crate::util::without_svg_glyphs(blob.as_ref()) {
-                Some(std::borrow::Cow::Borrowed(_)) => {
-                    db.load_font_source(fontdb::Source::Binary(Arc::new(blob.clone())));
-                }
-                Some(std::borrow::Cow::Owned(stripped)) => db.load_font_data(stripped),
-                None => {}
-            }
-        }
-        let lang = self
-            .nodes
-            .default_lang
-            .as_deref()
-            .and_then(|l| parley::Language::parse(l).ok());
-        let mut ctx = self.font_ctx.lock().unwrap();
-        let collection = &mut ctx.collection;
-        let han = collection
-            .fallback_families(FallbackKey::new(
-                Script::from_bytes(*b"Hani"),
-                lang.as_ref(),
-            ))
-            .next();
-        let generics = [
-            GenericFamily::Monospace,
-            GenericFamily::SansSerif,
-            GenericFamily::Serif,
-        ]
-        .map(|g| collection.generic_families(g).next());
-        for id in generics.iter().copied().chain([han]).flatten() {
-            for font in collection
-                .family(id)
-                .iter()
-                .flat_map(|f| f.fonts().to_vec())
-            {
-                if let SourceKind::Path(path) = font.source().kind() {
-                    _ = db.load_font_file(&**path);
-                }
-            }
-        }
-        let name = |id: Option<parley::fontique::FamilyId>| {
-            id.and_then(|id| collection.family_name(id))
-                .map(str::to_owned)
-        };
-        let [mono, sans, serif] = generics.map(name);
-        drop(ctx);
-        if let Some(f) = mono {
-            db.set_monospace_family(f);
-        }
-        if let Some(f) = sans {
-            db.set_sans_serif_family(f);
-        }
-        if let Some(f) = serif {
-            db.set_serif_family(f);
-        }
-        let db = Arc::new(db);
-        self.svg_fonts = Some((faces, db.clone()));
-        db
     }
 
     /// acrender: after a panic interrupted a mutation or a resolve, the tree may still refer to nodes
@@ -1946,210 +1826,10 @@ impl BaseDocument {
                 self.invalidate_inline_contexts();
             }
             #[cfg(feature = "svg")]
-            Resource::SvgSprite(url, text) if self.svg_native => self.svg_file_came(&url, text),
-            #[cfg(feature = "svg")]
-            Resource::SvgSprite(url, text) => {
-                let sprite = text.map_or(crate::net::SvgSprite::Unusable, |text| {
-                    crate::net::SvgSprite::Loaded(Arc::from(text))
-                });
-                self.svg_sprites.insert(url.clone(), sprite);
-                for node_id in self.svg_sprite_waiters.remove(&url).unwrap_or_default() {
-                    if let Some(node) = self.nodes.get_mut(node_id) {
-                        node.insert_damage(crate::layout::damage::CONSTRUCT_BOX);
-                    }
-                }
-            }
-            #[cfg(feature = "svg")]
-            Resource::SvgPicture(url, cors, data) => {
-                let picture = data.map_or(crate::net::SvgPicture::Unusable, |data| {
-                    crate::net::SvgPicture::Loaded(Arc::from(data))
-                });
-                let key = (url, cors);
-                for node_id in self.svg_picture_waiters.remove(&key).unwrap_or_default() {
-                    if let Some(node) = self.nodes.get_mut(node_id) {
-                        node.insert_damage(crate::layout::damage::CONSTRUCT_BOX);
-                    }
-                }
-                self.svg_pictures.insert(key, picture);
-            }
+            Resource::SvgFile(url, text) => self.svg_file_came(&url, text),
             Resource::None => {
                 // Do nothing
             }
-        }
-    }
-
-    /// acrender: `source` (an inline `<svg>` written out) with the elements its external `<use>`s point at
-    /// copied in and the pictures its `<image>`s link to put in (see svg_with_pictures); files not loaded yet
-    /// are fetched, and `node_id` is built again when they arrive
-    #[cfg(feature = "svg")]
-    pub(crate) fn svg_with_sprites(&mut self, node_id: NodeId, source: String) -> String {
-        let source = self.svg_with_document_refs(source);
-        let source = self.svg_with_external_uses(node_id, source);
-        self.svg_with_pictures(node_id, source)
-    }
-
-    /// acrender: `source` with each `<image>` link to a picture outside it (resolved against the document's URL,
-    /// as an `<img>`'s `src` is) replaced by the loaded picture as a `data:` URL, so usvg, which loads nothing
-    /// itself (util::image_svg_options), draws it; one not loaded yet is fetched (see SvgPictureHandler) and
-    /// draws nothing until it arrives
-    #[cfg(feature = "svg")]
-    fn svg_with_pictures(&mut self, node_id: NodeId, source: String) -> String {
-        let links = crate::node::external_images(&source);
-        if links.is_empty() {
-            return source;
-        }
-        let mut keys: HashMap<(String, &'static str), (String, &'static str)> = HashMap::new();
-        let mut wanted: Vec<(String, &'static str)> = Vec::new();
-        for (href, cors) in links {
-            let Some(mut url) = self.url.resolve_relative(&href) else {
-                continue;
-            };
-            url.set_fragment(None);
-            let key = (url.to_string(), cors);
-            if !wanted.contains(&key) {
-                wanted.push(key.clone());
-            }
-            keys.insert((href, cors), key);
-        }
-        for key in &wanted {
-            match self.svg_pictures.get(key) {
-                Some(crate::net::SvgPicture::Loaded(_) | crate::net::SvgPicture::Unusable) => {
-                    continue;
-                }
-                Some(crate::net::SvgPicture::Loading) => {
-                    let waiting = self.svg_picture_waiters.entry(key.clone()).or_default();
-                    if !waiting.contains(&node_id) {
-                        waiting.push(node_id);
-                    }
-                    continue;
-                }
-                None => {}
-            }
-            let Ok(parsed) = url::Url::parse(&key.0) else {
-                continue;
-            };
-            self.svg_pictures
-                .insert(key.clone(), crate::net::SvgPicture::Loading);
-            self.svg_picture_waiters.insert(key.clone(), vec![node_id]);
-            let handler = crate::net::SvgPictureHandler::new(key.0.clone(), key.1);
-            let boxed = crate::net::ResourceHandler::boxed(
-                self.tx.clone(),
-                Some(node_id),
-                self.shell_provider.clone(),
-                handler,
-            );
-            self.net_provider
-                .fetch(self.id(), self.build_request(parsed), boxed);
-        }
-        let pictures = &self.svg_pictures;
-        crate::node::inline_external_images(&source, |href, cors| {
-            match pictures.get(keys.get(&(href.to_owned(), cors))?)? {
-                crate::net::SvgPicture::Loaded(data) => Some(data.clone()),
-                crate::net::SvgPicture::Loading | crate::net::SvgPicture::Unusable => None,
-            }
-        })
-    }
-
-    /// acrender: `source` with the elements its external `<use>`s point at copied in (see svg_with_sprites)
-    #[cfg(feature = "svg")]
-    fn svg_with_external_uses(&mut self, node_id: NodeId, source: String) -> String {
-        let hrefs = crate::node::external_uses(&source);
-        if hrefs.is_empty() {
-            return source;
-        }
-        let mut urls: HashMap<String, String> = HashMap::new();
-        for href in &hrefs {
-            let path = href.split_once('#').map_or(href.as_str(), |(path, _)| path);
-            let Some(mut url) = self.url.resolve_relative(path) else {
-                continue;
-            };
-            url.set_fragment(None);
-            urls.insert(path.to_owned(), url.to_string());
-        }
-        for url in urls.values() {
-            match self.svg_sprites.get(url) {
-                Some(crate::net::SvgSprite::Loaded(_) | crate::net::SvgSprite::Unusable) => {
-                    continue;
-                }
-                Some(crate::net::SvgSprite::Loading) => {
-                    if let Some(waiting) = self.svg_sprite_waiters.get_mut(url) {
-                        waiting.push(node_id);
-                    }
-                    continue;
-                }
-                None => {}
-            }
-            let Ok(parsed) = url::Url::parse(url) else {
-                continue;
-            };
-            self.svg_sprites
-                .insert(url.clone(), crate::net::SvgSprite::Loading);
-            self.svg_sprite_waiters.insert(url.clone(), vec![node_id]);
-            let handler = crate::net::SvgSpriteHandler::new(url.clone());
-            let boxed = crate::net::ResourceHandler::boxed(
-                self.tx.clone(),
-                Some(node_id),
-                self.shell_provider.clone(),
-                handler,
-            );
-            self.net_provider
-                .fetch(self.id(), self.build_request(parsed), boxed);
-        }
-        let sprites = &self.svg_sprites;
-        crate::node::inline_external_uses(&source, |path| match sprites.get(urls.get(path)?)? {
-            crate::net::SvgSprite::Loaded(text) => Some(text.clone()),
-            crate::net::SvgSprite::Loading | crate::net::SvgSprite::Unusable => None,
-        })
-    }
-
-    /// acrender: usvg resolves `<use href="#id">` and `url(#id)` only inside the SVG it parses, while a page often keeps
-    /// its `<symbol>`s and gradients in another `<svg>` (a hidden sprite sheet): copy each element referred to but not
-    /// defined into a `<defs>`, and what those refer to in turn
-    #[cfg(feature = "svg")]
-    fn svg_with_document_refs(&self, source: String) -> String {
-        let mut defs = String::new();
-        let mut done: Vec<String> = Vec::new();
-        let mut pending = crate::node::missing_local_refs(&source);
-        while let Some(id) = pending.pop() {
-            if done.contains(&id) {
-                continue;
-            }
-            done.push(id.clone());
-            let Some(node) = self.get_element_by_id(&id).and_then(|n| self.get_node(n)) else {
-                continue;
-            };
-            if node
-                .element_data()
-                .is_none_or(|e| e.name.ns != markup5ever::ns!(svg))
-            {
-                continue;
-            }
-            let mut piece = String::new();
-            match node.style().is_some() {
-                true => {
-                    let mut svg = node.parent;
-                    while let Some(p) = svg.filter(|&p| {
-                        self.nodes[p]
-                            .element_data()
-                            .is_some_and(|e| e.name.local != local_name!("svg"))
-                    }) {
-                        svg = self.nodes[p].parent;
-                    }
-                    let viewport = svg.map_or((0.0, 0.0), |p| self.nodes[p].svg_viewport());
-                    node.write_svg(&mut piece, false, viewport);
-                }
-                false => node.write_svg_raw(&mut piece),
-            }
-            pending.extend(crate::node::missing_local_refs(&piece));
-            defs.push_str(&piece);
-        }
-        match (defs.is_empty(), source.rfind("</svg>")) {
-            (false, Some(end)) => {
-                let mut out = source;
-                out.insert_str(end, &format!("<defs>{defs}</defs>"));
-                out
-            }
-            _ => source,
         }
     }
 
@@ -4117,73 +3797,6 @@ mod font_face_override_tests {
         let bold = "@font-face { font-family: A; font-weight: 700; src: url(a.ttf); }";
         document.set_node_sheet(style, bold, url, None);
         assert_eq!(net.0.load(Ordering::Relaxed), 2);
-    }
-}
-
-#[cfg(feature = "svg")]
-impl BaseDocument {
-    /// acrender: an element inside an inline `<svg>` has no layout box: the outermost `<svg>` it is drawn in and its
-    /// bounding box there (usvg's, text included, placed as the paint places it), as fractions of that `<svg>`'s content box.
-    /// For getBoundingClientRect and, through it, getBBox.
-    pub fn svg_box(&mut self, node_id: NodeId) -> Option<(NodeId, [f32; 4])> {
-        let node = self.get_node(node_id)?;
-        if node.element_data()?.name.ns != markup5ever::ns!(svg) {
-            return None;
-        }
-        if self.svg_native {
-            return self.native_svg_box(node_id);
-        }
-        let mut root = None;
-        let mut current = node.parent;
-        while let Some(parent) = current {
-            let n = &self.nodes[parent];
-            match n.element_data() {
-                Some(e) if e.name.ns == markup5ever::ns!(svg) && !n.is_svg_foreign_object() => {
-                    if e.name.local == local_name!("svg") {
-                        root = Some(parent);
-                    }
-                    current = n.parent;
-                }
-                _ => break,
-            }
-        }
-        let root = root?;
-        let mut source = String::new();
-        let svg = &self.nodes[root];
-        let layout = svg.final_layout();
-        let w = layout.size.width
-            - layout.border.left
-            - layout.border.right
-            - layout.padding.left
-            - layout.padding.right;
-        let h = layout.size.height
-            - layout.border.top
-            - layout.border.bottom
-            - layout.padding.top
-            - layout.padding.bottom;
-        if w <= 0.0 || h <= 0.0 {
-            return None;
-        }
-        svg.write_svg_marked(&mut source, true, svg.svg_viewport(), Some(node_id));
-        let source = self.svg_with_sprites(root, source);
-        let fonts = self.has_descendant(root, "text").then(|| self.svg_fonts());
-        let parsed =
-            crate::util::parse_svg_with(source.as_bytes(), fonts.clone(), &self.svg_cache).ok()?;
-        let parsed = parsed.for_inline(&source, fonts, &self.svg_cache, Some((w, h)));
-        let rect = parsed
-            .tree
-            .node_by_id(crate::node::SVG_BOX_ID)?
-            .abs_bounding_box()?;
-        let rect = rect.transform(parsed.inline_viewport_transform(w, h))?;
-        Some((
-            root,
-            [
-                rect.x() / w,
-                rect.y() / h,
-                rect.width() / w,
-                rect.height() / h,
-            ],
-        ))
     }
 }
 

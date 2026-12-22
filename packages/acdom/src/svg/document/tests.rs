@@ -1,11 +1,13 @@
 //! What the document of an SVG image says of its size, and what it may load
 
 use std::io::Write as _;
+use std::sync::{Arc, Mutex};
 
 use acde_scene::Scene;
 
 use super::{Look, SvgDocument};
 use crate::node::{ImageData, SvgImageData};
+use crate::traits::net::{Bytes, NetHandler, NetProvider as _, Request};
 use crate::util::{SvgImages, SvgzBudget};
 use crate::{BaseDocument, NodeId};
 
@@ -34,7 +36,7 @@ fn look(size: (f32, f32)) -> Look {
 /// `read` from the document laid out at `size`
 fn at<T>(svg: &SvgImageData, look: Look, read: impl FnOnce(&BaseDocument) -> T) -> Option<T> {
     let mut out = None;
-    let document = svg.document.as_ref().expect("a document");
+    let document = svg.as_document().expect("a document");
     document.painted(look, |doc| {
         out = Some(read(doc));
         (Scene::new(), false)
@@ -52,7 +54,7 @@ fn place(svg: &SvgImageData, size: (f32, f32)) -> [f32; 4] {
 }
 
 fn box_at(svg: &SvgImageData, look: Look) -> [f32; 4] {
-    let read = |doc: &BaseDocument| doc.native_svg_box(by_id(doc, "a")).expect("a box").1;
+    let read = |doc: &BaseDocument| doc.svg_box(by_id(doc, "a")).expect("a box").1;
     let [x, y, w, h] = at(svg, look, read).expect("a picture");
     let (width, height) = look.size;
     [x * width, y * height, w * width, h * height].map(|v| (v * 100.0).round() / 100.0)
@@ -194,7 +196,7 @@ fn styles_see_the_size_the_scheme_and_the_target() {
 fn a_picture_is_kept_and_serves_every_size_of_its_ratio_when_it_only_grows() {
     let painted = |root: &str, content: &str, sizes: &[(f32, f32)]| {
         let svg = open(root, content, None);
-        let document = svg.document.as_ref().expect("a document");
+        let document = svg.as_document().expect("a document");
         let mut count = 0;
         for size in sizes {
             document.painted(look(*size), |_| {
@@ -262,8 +264,12 @@ fn picture(svg: &SvgImageData) -> Option<ImageData> {
 fn an_image_loads_what_is_in_it_and_nothing_else() {
     let inner = format!("<svg {XMLNS} width=\"7\" height=\"7\"/>").replace('<', "&lt;");
     let of = |href: &str| {
-        let content = format!("<image id='a' href='{href}'/>");
-        picture(&open("width='100' height='100'", &content, None))
+        let shown = ["image", "feImage"].map(|tag| {
+            let content = format!("<{tag} id='a' href='{href}'/>");
+            picture(&open("width='100' height='100'", &content, None))
+        });
+        assert_eq!(shown[0].is_some(), shown[1].is_some(), "{href}");
+        shown.into_iter().next().flatten()
     };
     let inner = inner.replace(['\'', '"'], "&quot;");
     let known = of(&format!("data:image/svg+xml,{inner}"));
@@ -290,6 +296,31 @@ fn an_image_loads_what_is_in_it_and_nothing_else() {
     std::fs::remove_file(&file).expect("the file");
 }
 
+/// Whether what `url` embeds is handed on
+fn served(url: &str) -> bool {
+    struct Seen(Arc<Mutex<bool>>);
+    impl NetHandler for Seen {
+        fn bytes(self: Box<Self>, _: String, _: Bytes) {
+            *self.0.lock().expect("no panic") = true;
+        }
+
+        fn failed(self: Box<Self>, _: String) {}
+    }
+    let seen = Arc::default();
+    let request = Request::get(url::Url::parse(url).expect("a URL"));
+    super::Embedded.fetch(0, request, Box::new(Seen(Arc::clone(&seen))));
+    *seen.lock().expect("no panic")
+}
+
+#[test]
+fn what_an_image_embeds_has_a_limit() {
+    let of = |size: usize| format!("data:image/png,{}", "a".repeat(size));
+    assert!(served(&of(crate::util::SVG_DATA_IMAGE_LIMIT)));
+    assert!(!served(&of(crate::util::SVG_DATA_IMAGE_LIMIT + 1)));
+    assert!(!served("https://page.example/a.png"));
+    assert!(!served("file:///etc/hosts"));
+}
+
 #[test]
 fn nested_images_share_what_may_be_inflated() {
     let gzip = |bytes: &[u8]| {
@@ -311,6 +342,15 @@ fn nested_images_share_what_may_be_inflated() {
     assert!(of("", &half));
     assert!(of(&half, &nested(10).replace("base64,", "base64, ")));
     assert!(!of(&half, &half.replace("base64,", "base64, ")));
+    // gzip in gzip is not inflated again
+    let text = format!("<svg {XMLNS}/>");
+    let url = |bytes: &[u8]| {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        format!("data:image/svg+xml;base64,{data}")
+    };
+    assert!(of("", &url(&gzip(text.as_bytes()))));
+    assert!(!of("", &url(&gzip(&gzip(text.as_bytes())))));
 }
 
 #[test]

@@ -685,7 +685,7 @@ impl LayoutPassState<'_> {
                             }
                             // acrender: only what CSS gives an <svg>: a ratio when it has a viewBox or both sizes
                             #[cfg(feature = "svg")]
-                            ImageData::Svg(svg) if svg.has_own_dimensions() => {
+                            ImageData::Svg(svg) => {
                                 let (width, height) =
                                     (svg.intrinsic_width(), svg.intrinsic_height());
                                 let of_sides =
@@ -696,31 +696,6 @@ impl LayoutPassState<'_> {
                                         width,
                                         height,
                                         ratio: ratio.or_else(|| svg.viewbox_aspect_ratio()),
-                                    },
-                                    DEFAULT_OBJECT_SIZE,
-                                )
-                            }
-                            #[cfg(feature = "svg")]
-                            ImageData::Svg(svg) => {
-                                let mut width = svg.intrinsic_width();
-                                let mut height = svg.intrinsic_height();
-                                // An SVG with no declared dimensions and no viewBox has no
-                                // intrinsic dimensions per CSS, but usvg still resolves a
-                                // concrete size; use it in place of the default object size.
-                                if width.is_none()
-                                    && height.is_none()
-                                    && svg.viewbox_aspect_ratio().is_none()
-                                {
-                                    // acrender: the size before any fit to its box (see SvgFit)
-                                    let (w, h) = svg.natural_wh();
-                                    width = Some(w);
-                                    height = Some(h);
-                                }
-                                (
-                                    IntrinsicSizes {
-                                        width,
-                                        height,
-                                        ratio: Some(svg.aspect_ratio()),
                                     },
                                     DEFAULT_OBJECT_SIZE,
                                 )
@@ -784,7 +759,7 @@ impl LayoutPassState<'_> {
                     #[cfg(feature = "svg")]
                     if inputs.run_mode == RunMode::PerformLayout {
                         self.fit_inline_svg(node_id, output.size, inputs.parent_size.width);
-                        self.layout_foreign_objects(node_id, output.size, inputs.parent_size.width);
+                        self.layout_foreign_objects(node_id, inputs.parent_size.width);
                     }
                     return output;
                 }

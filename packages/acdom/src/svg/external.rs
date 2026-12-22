@@ -7,12 +7,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use usvg::roxmltree;
-
 use super::xml;
 use crate::iframe::MAX_SUBDOCUMENT_DEPTH;
 use crate::layout::damage::CONSTRUCT_BOX;
-use crate::net::{ResourceHandler, SvgSpriteHandler};
+use crate::net::{ResourceHandler, SvgFileHandler};
 use crate::node::ElementState;
 use crate::traits::net::{NetHandler, NetProvider, Request};
 use crate::traits::shell::{ColorScheme, Viewport};
@@ -113,7 +111,7 @@ impl BaseDocument {
                 self.tx.clone(),
                 Some(user),
                 self.shell_provider.clone(),
-                SvgSpriteHandler::new(link.file),
+                SvgFileHandler::new(link.file),
             );
             let request = self.build_request(url);
             self.net_provider.fetch(self.id(), request, handler);
@@ -154,7 +152,7 @@ impl BaseDocument {
 
     /// Asks for the files that the `clip-path`, `mask` and `filter` of the CSS box of `node` are in
     pub(crate) fn use_svg_effects(&mut self, node: NodeId) {
-        if !self.svg_native || self.nodes[node].is_svg_content() {
+        if self.nodes[node].is_svg_content() {
             return;
         }
         loop {
@@ -234,7 +232,6 @@ impl BaseDocument {
             default_lang: self.nodes.default_lang.clone(),
             abort_signal: self.abort_signal.clone(),
             subdocument_depth: self.subdocument_depth + 1,
-            svg_native: true,
             skip_iframe_content: true,
             ..Default::default()
         });

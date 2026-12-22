@@ -11,7 +11,6 @@ const EM: f64 = 122_900.0 / 2048.0;
 fn page(svg: &str) -> BaseDocument {
     let config = DocumentConfig {
         font_ctx: Some(crate::test_html::go_mono_font_ctx()),
-        svg_native: true,
         ..DocumentConfig::default()
     };
     let style = "<style>text { font: 100px monospace }</style>";
@@ -378,7 +377,6 @@ fn the_dots_of_decorations_are_counted_over_the_whole_tree() {
 /// A page whose `<image>`s are two red px side by side
 fn with_picture(attributes: &str) -> BaseDocument {
     let config = DocumentConfig {
-        svg_native: true,
         net_provider: Some(std::sync::Arc::new(Data)),
         ..DocumentConfig::default()
     };
@@ -575,8 +573,8 @@ const SCENE: &str = "<style>body { margin: 0 } svg { display: block }\
 
 #[test]
 fn hits_are_on_what_chrome_says() {
-    let mut doc = page(SCENE);
-    let mut at = |x: f32, y: f32| {
+    let doc = page(SCENE);
+    let at = |x: f32, y: f32| {
         let mut node = doc.hit(x, y)?.node_id;
         if doc.nodes[node].element_data()?.name.local == markup5ever::local_name!("svg") {
             let layout = *doc.nodes[node].final_layout();
@@ -623,9 +621,9 @@ fn hits_are_on_what_chrome_says() {
 
 #[test]
 fn boxes_are_what_chrome_says() {
-    let mut doc = page(SCENE);
+    let doc = page(SCENE);
     let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02);
-    let mut check = |id: &str, bbox: [f32; 4], rect: Option<[f32; 4]>| {
+    let check = |id: &str, bbox: [f32; 4], rect: Option<[f32; 4]>| {
         let node = by_id(&doc, id);
         let got = doc
             .svg_bbox(node)
@@ -688,7 +686,7 @@ fn boxes_are_what_chrome_says() {
 
 #[test]
 fn boxes_do_not_need_a_box_of_the_svg() {
-    let mut doc = page(
+    let doc = page(
         "<svg id=s width=2 height=0><g id=g transform='translate(100 0)'>\
          <rect width=4 height=4 /><rect x=6 y=6 width=4 height=4 /></g></svg><p id=p>x</p>",
     );

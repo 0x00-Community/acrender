@@ -522,17 +522,6 @@ pub(crate) fn to_image_quality(image_rendering: ImageRendering) -> peniko::Image
     }
 }
 
-/// The transform from an SVG's rendered tree to a viewport of the given size.
-#[cfg(feature = "svg")]
-pub(crate) fn svg_viewport_affine(
-    svg: &acdom::node::SvgImageData,
-    width: f32,
-    height: f32,
-) -> Affine {
-    let t = svg.viewport_transform(width, height);
-    Affine::new([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from))
-}
-
 /// `image` to be drawn once: what is sampled past an edge is that edge, not the one across, which
 /// would show through at the edges of a scaled image
 pub(crate) fn to_peniko_image(
@@ -637,8 +626,6 @@ struct ElementCx<'dom, 'a> {
     transform: Affine,
     #[cfg(feature = "svg")]
     svg: Option<&'dom acdom::node::SvgImageData>,
-    #[cfg(feature = "svg")]
-    svg_simple: Option<&'dom acdom::node::SimpleSvg>,
     text_input: Option<&'dom TextInputData>,
     list_item: Option<&'dom ListItemLayout>,
     /// acrender: set when painting the canvas background: the whole canvas, which background layers
@@ -760,10 +747,10 @@ fn create_css_box(
 }
 
 #[cfg(feature = "svg")]
+use element::svg_image::SvgBoxes;
+#[cfg(feature = "svg")]
 pub use element::svg_image::svg_picture;
 #[cfg(feature = "svg")]
 pub(crate) use element::svg_image::{ShownSvg, draw_svg_image};
-#[cfg(feature = "svg")]
-use element::svg_image::{SvgBoxes, draw_simple_svg, draw_svg_tree};
 #[cfg(feature = "svg")]
 pub(crate) use mask::ALMOST_OPAQUE; // acrender

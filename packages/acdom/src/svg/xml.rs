@@ -1,7 +1,6 @@
 //! XML into a document
 
 use markup5ever::{LocalName, Namespace, Prefix, QualName, ns};
-use usvg::roxmltree;
 
 use crate::{Attribute, DocumentMutator, NodeId};
 

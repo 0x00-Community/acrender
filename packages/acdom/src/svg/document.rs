@@ -9,7 +9,6 @@ use acde_scene::Scene;
 use kurbo::{Affine, Rect, Size};
 use markup5ever::ns;
 use svgtypes::LengthUnit;
-use usvg::roxmltree;
 
 use super::units::{Along, Length};
 use super::{AspectRatio, view_box, xml};
@@ -332,7 +331,6 @@ impl Source {
             net_provider: Some(Arc::new(Embedded)),
             subdocument_depth: self.depth + 1,
             default_lang: self.lang.clone(),
-            svg_native: true,
             skip_iframe_content: true,
             ..Default::default()
         });
@@ -608,10 +606,7 @@ fn dimensions(
     SvgIntrinsicDimensions {
         width,
         height,
-        view_box: shown.filter(|_| !stretched).and_then(|r| {
-            let [x, y, w, h] = [r.x0, r.y0, r.width(), r.height()].map(|v| v as f32);
-            usvg::NonZeroRect::from_xywh(x, y, w, h)
-        }),
+        view_box: shown.filter(|r| !stretched && r.width() > 0.0 && r.height() > 0.0),
         preserve_aspect_ratio: Default::default(),
         degenerate_view_box: empty,
     }

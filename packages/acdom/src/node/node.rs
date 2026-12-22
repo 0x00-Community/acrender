@@ -1462,11 +1462,11 @@ impl Node {
         own_hit(x, y)
     }
 
-    /// acrender: the tree an inline `<svg>` is drawn from, when that is built from the DOM
+    /// acrender: the tree an inline `<svg>` is drawn from
     #[cfg(feature = "svg")]
     fn svg_tree(&self) -> Option<&crate::svg::SvgTree> {
         match self.element_data()?.image_data()? {
-            crate::node::ImageData::Svg(svg) => Some(&svg.native.as_ref()?.tree),
+            crate::node::ImageData::Svg(svg) => Some(&svg.as_inline()?.tree),
             _ => None,
         }
     }

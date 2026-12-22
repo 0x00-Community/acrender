@@ -560,8 +560,7 @@ impl ElementCx<'_, '_> {
         // Size the SVG per the CSS default sizing algorithm
         // (https://drafts.csswg.org/css-images/#default-sizing). An SVG image
         // may lack an intrinsic width, height, and/or aspect ratio, so each is
-        // passed separately (usvg's resolved `Tree::size` is only used as the
-        // source coordinate space of the rendered tree).
+        // passed separately.
         let intrinsic_width = svg.intrinsic_width().filter(|w| w.is_finite() && *w > 0.0);
         let intrinsic_height = svg.intrinsic_height().filter(|h| h.is_finite() && *h > 0.0);
         let aspect_ratio = match (intrinsic_width, intrinsic_height) {
@@ -616,16 +615,7 @@ impl ElementCx<'_, '_> {
             fitted: false,
         };
         let mut tile = acde_scene::Scene::new();
-        // one with a document of its own is clipped when it has to be
-        let clips = svg.document.is_none();
-        if clips {
-            let rect = Rect::from_origin_size(Point::ZERO, bg_size);
-            tile.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect);
-        }
         super::draw_svg_image(&mut tile, svg, shown, Affine::IDENTITY);
-        if clips {
-            tile.pop_layer();
-        }
         let tiles = u64::from(x.count) * u64::from(y.count);
         if !crate::tiles::Budget::new().spend("SVG image layer", tiles, &tile) {
             return;

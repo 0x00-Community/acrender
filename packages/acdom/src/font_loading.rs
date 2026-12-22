@@ -26,14 +26,8 @@ pub struct FaceDescriptors {
 /// (what `Collection::unregister_font` takes)
 pub(crate) struct ScriptFace {
     fonts: Vec<(FamilyId, FontWidth, FontStyle, FontWeight)>,
-    blob: Blob<u8>,
-}
-
-impl ScriptFace {
-    /// The decoded font file (also loaded into the SVG `<text>` font database)
-    pub(crate) fn blob(&self) -> &Blob<u8> {
-        &self.blob
-    }
+    /// of the decoded font file
+    bytes: usize,
 }
 
 /// The font file in `bytes` (TrueType, OpenType, a collection, WOFF or WOFF2), decoded; `None` when
@@ -89,7 +83,8 @@ impl BaseDocument {
                     .map(move |info| (family, info.width(), info.style(), info.weight()))
             })
             .collect();
-        self.script_faces.insert(key, ScriptFace { fonts, blob });
+        self.script_faces
+            .insert(key, ScriptFace { fonts, bytes: size });
         self.fonts_registered.0 += 1;
         self.fonts_registered.1 += size;
         self.font_generation += 1;
@@ -109,7 +104,7 @@ impl BaseDocument {
             }
         }
         self.fonts_registered.0 = self.fonts_registered.0.saturating_sub(1);
-        self.fonts_registered.1 = self.fonts_registered.1.saturating_sub(face.blob.len());
+        self.fonts_registered.1 = self.fonts_registered.1.saturating_sub(face.bytes);
         self.font_generation += 1;
         self.invalidate_inline_contexts();
     }
@@ -174,28 +169,5 @@ mod tests {
             FaceDescriptors::default()
         ));
         assert_eq!(width(&mut doc), bullet);
-    }
-
-    #[cfg(feature = "svg")]
-    #[test]
-    fn the_svg_font_database_follows_every_face_change() {
-        let mut doc = page();
-        let faces = |doc: &mut BaseDocument| doc.svg_fonts().len();
-        let before = faces(&mut doc);
-        let face = FaceDescriptors::default();
-        assert!(doc.register_font_face(1, crate::BULLET_FONT, "Scripted", face));
-        let with = faces(&mut doc);
-        assert!(with > before, "{with} faces, {before} before");
-        doc.unregister_font_face(1);
-        assert_eq!(faces(&mut doc), before);
-        // the database is keyed by a generation that only grows: a removal and an addition do not
-        // bring back a key an older database was made at
-        let mut seen = vec![doc.font_generation];
-        assert!(doc.register_font_face(2, crate::BULLET_FONT, "Scripted", face));
-        seen.push(doc.font_generation);
-        doc.unregister_font_face(2);
-        seen.push(doc.font_generation);
-        assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
-        assert_eq!(faces(&mut doc), before);
     }
 }
