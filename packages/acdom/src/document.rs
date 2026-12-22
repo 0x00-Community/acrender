@@ -1692,7 +1692,14 @@ impl BaseDocument {
 
     /// Give the `<style>` `node_id` the sheet its text says now
     pub fn upsert_stylesheet_for_node(&mut self, node_id: NodeId) {
-        let css = self.nodes[node_id].text_content();
+        // acrender: any other `type` than CSS's makes no style sheet (HTML "update a style block")
+        let is_css = self.nodes[node_id]
+            .attr(local_name!("type"))
+            .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css"));
+        let css = match is_css {
+            true => self.nodes[node_id].text_content(),
+            false => String::new(),
+        };
         let url = (*self.url).clone();
         self.set_node_sheet(node_id, &css, url, None);
     }
