@@ -1,10 +1,11 @@
 //! What is at a point of a tree, and the boxes scripts ask for
 
 use acss::properties::keywords::PointerEvents;
-use kurbo::{Affine, BezPath, ParamCurve as _, PathEl, Point, Rect, Shape as _};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _};
 use markup5ever::{LocalName, local_name};
 
 use super::build::{Builder, Cx};
+use super::near::is_on_stroke;
 use super::shape::reach;
 use super::{Clip, Group, Item, Kind, Shape, SvgTree, Text, union, view_box};
 use crate::{BaseDocument, NodeId};
@@ -112,30 +113,20 @@ impl Shape {
             return bounds.is_some_and(|r| r.contains(p));
         }
         on.takes(on.fill, self.fill.is_some()) && inside(&self.path, self.rule, p)
-            || on.takes(on.stroke, self.stroke.is_some()) && self.strokes(p)
+            || on.takes(on.stroke, self.stroke.is_some()) && self.strokes(p, bounds)
     }
 
     /// Whether `p` is on its stroke, painted or not
-    fn strokes(&self, p: Point) -> bool {
-        const TOLERANCE: f64 = 0.05;
+    fn strokes(&self, p: Point, bounds: Option<Rect>) -> bool {
         let Some(pen) = &self.pen else { return false };
-        let space = pen.space.unwrap_or_default();
-        let p = space * p;
-        let path = space * pen.path.as_ref().unwrap_or(&self.path).clone();
-        let reach = reach(&pen.stroke);
-        // the segments that come near, before the outline of the whole stroke is worked out
-        let near = path.segments().any(|segment| {
-            let (start, end) = (segment.start(), segment.end());
-            let area = match segment {
-                kurbo::PathSeg::Line(_) => Rect::from_points(start, end),
-                other => other.to_path(TOLERANCE).control_box(),
-            };
-            area.inflate(reach, reach).contains(p)
-        });
-        near && {
-            let options = kurbo::StrokeOpts::default();
-            kurbo::stroke(path, &pen.stroke, &options, TOLERANCE).winding(p) != 0
-        }
+        let path = pen.path.as_ref().unwrap_or(&self.path);
+        let Some(space) = pen.space else {
+            // (a little more than its reach, for what has no length)
+            let past = 1.01 * reach(&pen.stroke);
+            return bounds.is_none_or(|r| r.inflate(past, past).contains(p))
+                && is_on_stroke(path, &pen.stroke, p);
+        };
+        is_on_stroke(&(space * path.clone()), &pen.stroke, space * p)
     }
 }
 

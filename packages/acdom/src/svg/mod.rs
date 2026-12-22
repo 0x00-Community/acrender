@@ -15,6 +15,7 @@ mod foreign;
 mod hit;
 mod image;
 mod marker;
+mod near;
 mod paint;
 mod refs;
 mod shape;
@@ -181,6 +182,8 @@ pub struct Pen {
     /// what is stroked, when it is not the shape's path: subpaths without a length have one here, for
     /// their caps to be drawn
     pub path: Option<BezPath>,
+    /// about how many dashes and gaps it has
+    pub dashes: u32,
 }
 
 impl Shape {

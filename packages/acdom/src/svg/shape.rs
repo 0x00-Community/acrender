@@ -19,8 +19,9 @@ use crate::NodeId;
 use crate::css_paths::{ellipse, rounded_rect};
 use crate::node::ElementData;
 
-/// How many dashes one shape may be cut into; past it the stroke is solid (as Skia's limit)
-const MAX_DASHES: f64 = 1e6;
+/// How many dashes and gaps the strokes of one tree may have; those past it are solid (Skia's limit is as
+/// many for one path)
+pub(super) const MAX_DASHES: u32 = 1 << 20;
 
 /// How long a dash or subpath without a length is drawn, in stroke widths
 const SPECK: f64 = 1e-3;
@@ -141,7 +142,7 @@ pub(super) fn rule(rule: FillRule) -> Fill {
 
 /// The stroke `style` gives; `None` when it has no width. `length` is the outline's and `written`
 /// what the author says it is (`pathLength`), which scales the dashes
-pub(super) fn stroke(
+fn stroke(
     style: &ComputedStyle,
     metrics: &Metrics<'_>,
     written: Option<f64>,
@@ -188,8 +189,7 @@ pub(super) fn stroke(
         }
     }
     let sum: f64 = dashes.iter().sum();
-    let count = length() / sum * dashes.len() as f64;
-    if !(sum > 0.0 && sum.is_finite() && count < MAX_DASHES) {
+    if !(sum > 0.0 && sum.is_finite()) {
         return Some(stroke);
     }
     // kurbo steps through the pattern to a dash offset: start it within one
@@ -267,7 +267,7 @@ impl Builder<'_> {
     ) -> Option<Drawn> {
         let groups = &style.groups;
         let Outline { path, ends } = outline(element, style, &cx.metrics)?;
-        if !path.is_finite() || path.elements().len() < 2 {
+        if !path.is_finite() || path.elements().len() < 2 || !self.may_have(path.elements().len()) {
             return None;
         }
         let bounds = path.bounding_box();
@@ -275,10 +275,10 @@ impl Builder<'_> {
         let fill = self.fill_of(style, cx, Some(bounds));
         let stroke_paint = self.stroke_of(style, cx, Some(bounds));
         let written = written_length(style);
-        let pen = stroke(style, &cx.metrics, written, || path.perimeter(0.1)).map(|stroke| Pen {
-            path: with_specks(&path, &stroke),
-            stroke,
-            space: self.non_scaling(style, cx),
+        let pen = self.pen(style, cx, written, || path.perimeter(0.1));
+        let pen = pen.map(|pen| Pen {
+            path: with_specks(&path, &pen.stroke),
+            ..pen
         });
         let markers = self.markers(node, element, style, cx, &path, ends.as_deref());
         let mut ink = (fill.is_some() && visible).then_some(bounds);
@@ -315,6 +315,38 @@ impl Builder<'_> {
             })),
             bounds: Some(bounds),
             ink,
+        })
+    }
+
+    /// How an outline is stroked, which has `length` and is `written` to have another; none when it is
+    /// not
+    pub(super) fn pen(
+        &mut self,
+        style: &ComputedStyle,
+        cx: &Cx<'_>,
+        written: Option<f64>,
+        length: impl Fn() -> f64,
+    ) -> Option<Pen> {
+        let mut stroke = stroke(style, &cx.metrics, written, &length)?;
+        let space = self.non_scaling(style, cx);
+        let mut dashes = 0;
+        if !stroke.dash_pattern.is_empty() {
+            let [a, b, c, d, ..] = space.unwrap_or_default().as_coeffs();
+            let length = length() * a.hypot(b).max(c.hypot(d));
+            let period: f64 = stroke.dash_pattern.iter().sum();
+            let count = (length / period * stroke.dash_pattern.len() as f64).ceil();
+            if count <= f64::from(self.dashes) {
+                dashes = count as u32;
+                self.dashes -= dashes;
+            } else {
+                stroke.dash_pattern.clear();
+            }
+        }
+        Some(Pen {
+            stroke,
+            space,
+            path: None,
+            dashes,
         })
     }
 

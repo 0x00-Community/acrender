@@ -16,7 +16,9 @@ use kurbo::{Affine, Rect};
 use markup5ever::{LocalName, ns};
 
 use super::filter::ANYWHERE;
-use super::text::{Decorating, MAX_MARKS, with_lines};
+use super::paint::{Chain, Ramp, RampOf};
+use super::shape::MAX_DASHES;
+use super::text::{Decorating, MAX_MARKS, MAX_STRETCHES, with_lines};
 use super::units::{Along, Length, Metrics};
 use super::{
     AspectRatio, Effects, Group, Item, Kind, Paint, Placement, SvgTree, Uses, external, style,
@@ -29,6 +31,12 @@ use crate::{BaseDocument, NodeId};
 /// How many elements one tree may hold as copies (`<use>`, markers, pattern tiles, masks, clip
 /// paths): references to references multiply, so a few lines can ask for billions
 const MAX_COPIES: u32 = 1 << 17;
+
+/// How many path elements, and the same worth of characters and stops, those copies may have in all
+const MAX_COPIED_PARTS: usize = 1 << 21;
+
+/// What a character of a copied text is worth in path elements
+const PARTS_OF_CHAR: usize = 8;
 
 /// How deep elements and references may nest in one tree
 const MAX_DEPTH: u32 = 512;
@@ -95,6 +103,10 @@ pub(super) struct Builder<'d> {
     /// CSS px of the content box per CSS px of its `<svg>`'s lengths
     zoom: f64,
     copies: u32,
+    /// how many more parts copies may have
+    parts: usize,
+    /// whether it was logged that they have no more
+    told: bool,
     depth: u32,
     /// the references being followed, outermost first: one that comes round again is dropped
     open: Vec<(Link, Place)>,
@@ -110,10 +122,17 @@ pub(super) struct Builder<'d> {
     pub used_context: bool,
     /// what [`Self::shared_content`] built, by element and viewport (percentages are of it)
     shared: HashMap<(Place, [u64; 2]), Arc<[Item]>>,
+    /// the elements each paint server takes its attributes from
+    pub chains: HashMap<Place, Chain<'d>>,
+    pub ramps: HashMap<RampOf, Option<Ramp>>,
     /// what Parley lays out text with, made for the first
     pub text: Option<parley::LayoutContext<crate::node::TextBrush>>,
+    /// how many more dashes and gaps strokes may have
+    pub dashes: u32,
     /// how many more marks the lines of `text-decoration` may have
     pub marks: usize,
+    /// how many more stretches those lines may have
+    pub stretches: usize,
     /// the `<svg>` the tree is of, when it is of one
     pub root: Option<NodeId>,
     /// what of `page` that is drawn with
@@ -123,7 +142,7 @@ pub(super) struct Builder<'d> {
 }
 
 /// A node of any document, which are told apart by their ids
-type Place = (usize, NodeId);
+pub(super) type Place = (usize, NodeId);
 
 /// The element a link is to, and the document it is in
 #[derive(Clone, Copy)]
@@ -335,6 +354,8 @@ impl<'d> Builder<'d> {
             abroad: 0,
             zoom: 1.0,
             copies: 0,
+            parts: MAX_COPIED_PARTS,
+            told: false,
             depth: 0,
             open: Vec::new(),
             filtering: Vec::new(),
@@ -343,8 +364,12 @@ impl<'d> Builder<'d> {
             measuring: false,
             used_context: false,
             shared: HashMap::new(),
+            chains: HashMap::new(),
+            ramps: HashMap::new(),
             text: None,
+            dashes: MAX_DASHES,
             marks: MAX_MARKS,
+            stretches: MAX_STRETCHES,
             root: None,
             uses: RefCell::default(),
             foreign: Vec::new(),
@@ -568,6 +593,33 @@ impl<'d> Builder<'d> {
         self.copies < MAX_COPIES
     }
 
+    /// Whether what is being built is for something that refers to it
+    fn is_copy(&self) -> bool {
+        !(self.open.is_empty() && self.filtering.is_empty())
+    }
+
+    /// Whether there may be `parts` more path elements in what is being built: in a copy, only so
+    /// many, all copies together
+    pub fn may_have(&mut self, parts: usize) -> bool {
+        !self.is_copy() || self.pay(parts)
+    }
+
+    /// The same for what multiplies wherever it is
+    pub fn pay(&mut self, parts: usize) -> bool {
+        let left = self.parts.checked_sub(parts);
+        if let Some(left) = left {
+            self.parts = left;
+        } else if !std::mem::replace(&mut self.told, true) {
+            log::warn!("an SVG refers to too much too often: copies are left out");
+        }
+        left.is_some()
+    }
+
+    /// The same for `chars` characters of text
+    pub fn may_have_chars(&mut self, chars: usize) -> bool {
+        self.may_have(chars.saturating_mul(PARTS_OF_CHAR))
+    }
+
     /// The rendered children of `node`
     pub fn children(&mut self, node: NodeId, style: &Arc<ComputedStyle>, cx: &Cx<'_>) -> Vec<Item> {
         let doc = self.doc;
@@ -639,7 +691,7 @@ impl<'d> Builder<'d> {
         if !rendered || self.depth >= MAX_DEPTH || !self.passes_conditions(element) {
             return None;
         }
-        if !(self.open.is_empty() && self.filtering.is_empty()) && !self.may_copy() {
+        if self.is_copy() && !self.may_copy() {
             return None;
         }
         let style = self.style(node, parent, cx.copy)?;

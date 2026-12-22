@@ -173,7 +173,7 @@ impl Builder<'_> {
         // what is in text is visible or not by itself
         let is_text = &*element.name.local == "text";
         let hidden = !is_text && *groups.visibility() != Visibility::Visible;
-        if hidden || !outline.is_finite() {
+        if hidden || !outline.is_finite() || !self.may_have(outline.elements().len()) {
             return;
         }
         let clips = self

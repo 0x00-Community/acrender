@@ -23,6 +23,10 @@ const LINE_THROUGH: u8 = 4;
 /// How many dashes, dots and waves the lines of one tree may have; the lines past it are solid
 pub(in super::super) const MAX_MARKS: usize = 1 << 16;
 
+/// How many stretches the lines of one tree may have; those past it are left out. A text in n elements
+/// with lines has n of them, so they grow with the square of what is written
+pub(in super::super) const MAX_STRETCHES: usize = 1 << 16;
+
 /// A stretch of a line: from its coordinates to the user space, and from where to where along it
 struct Stretch {
     frame: Affine,
@@ -69,6 +73,7 @@ impl<'d> Builder<'d> {
         let inside = laid.content.around(index).map(|span| laid.style(span));
         let outside = std::iter::successors(cx.lines, |lines| lines.around).map(|l| &l.style);
         let decorating: Vec<_> = inside.chain(outside).collect();
+        let mut found = None;
         // the outermost first
         for &style in decorating.iter().rev() {
             let groups = &style.groups;
@@ -106,14 +111,22 @@ impl<'d> Builder<'d> {
                 (OVERLINE, -metrics.ascent - thickness / 2.0, -1.0),
                 (LINE_THROUGH, -metrics.ascent / 3.0, 1.0),
             ];
-            let stretches = stretches(laid, chars);
+            let stretches = &*found.get_or_insert_with(|| stretches(laid, chars));
             let mut paints = None;
             for (kind, y, away) in kinds {
                 if lines & kind == 0 {
                     continue;
                 }
+                let Some(left) = self.stretches.checked_sub(stretches.len().max(1)) else {
+                    if self.stretches > 0 {
+                        self.stretches = 0;
+                        log::warn!("an SVG has more than {MAX_STRETCHES} lines on its texts");
+                    }
+                    return (under, over);
+                };
+                self.stretches = left;
                 let mut path = BezPath::new();
-                for part in &stretches {
+                for part in stretches {
                     let line = Line {
                         from: part.from,
                         to: part.to,
@@ -128,7 +141,7 @@ impl<'d> Builder<'d> {
                 if path.is_empty() || !path.is_finite() {
                     continue;
                 }
-                let paints = paints.get_or_insert_with(|| self.text_paints(style, laid.bounds, cx));
+                let paints = paints.get_or_insert_with(|| self.text_paints(style, laid, cx));
                 let shape = Shape {
                     path,
                     rule: Fill::NonZero,

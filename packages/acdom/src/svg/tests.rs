@@ -397,6 +397,88 @@ fn the_dots_of_decorations_are_counted_over_the_whole_tree() {
     assert!(lines.iter().all(|n| *n > 0));
 }
 
+#[test]
+fn the_dashes_of_strokes_are_counted_over_the_whole_tree() {
+    let line = "<path d='M0 0H300000' stroke=red stroke-dasharray=1 />";
+    let tree = tree(&line.repeat(8));
+    let dashes: Vec<u32> = all(&tree)
+        .into_iter()
+        .map(|(item, _)| match &item.kind {
+            Kind::Shape(shape) => shape.pen.as_ref().expect("a pen"),
+            _ => panic!("a <path> is a shape"),
+        })
+        .inspect(|pen| assert_eq!(pen.stroke.dash_pattern.is_empty(), pen.dashes == 0))
+        .map(|pen| pen.dashes)
+        .collect();
+    assert_eq!(dashes.len(), 8);
+    assert!(dashes[0] >= 300_000, "{dashes:?}");
+    assert_eq!(dashes[7], 0, "a line past the limit is solid: {dashes:?}");
+    assert!(
+        dashes.iter().sum::<u32>() <= super::shape::MAX_DASHES,
+        "{dashes:?}"
+    );
+}
+
+#[test]
+fn the_lines_of_many_elements_around_many_chunks_come_to_an_end() {
+    let open = "<tspan text-decoration=underline>".repeat(400);
+    let chunks = "<tspan y=0>a</tspan>".repeat(400);
+    let tree = tree(&format!(
+        "<text>{open}{chunks}{}</text>",
+        "</tspan>".repeat(400)
+    ));
+    let texts = texts(&tree);
+    assert_eq!(texts.len(), 400, "the text is all there");
+    let lines: usize = texts.iter().map(|text| text.under.len()).sum();
+    assert!(lines > 400);
+    assert!(lines <= super::text::MAX_STRETCHES, "{lines}");
+}
+
+#[test]
+fn what_copies_are_made_of_is_counted_over_the_whole_tree() {
+    let long = "h1v1".repeat(5_000);
+    let copies = "<use href=#p />".repeat(600);
+    let tree = tree(&format!(
+        "<defs><path id=p d='M0 0{long}' /></defs>{copies}<rect width=5 height=5 />"
+    ));
+    let paths: Vec<usize> = all(&tree)
+        .into_iter()
+        .filter_map(|(item, _)| match &item.kind {
+            Kind::Shape(shape) => Some(shape.path.elements().len()),
+            _ => None,
+        })
+        .collect();
+    let sum: usize = paths.iter().sum();
+    assert!(paths[0] > 10_000);
+    assert!(sum < 1 << 22, "{sum}");
+    assert!(
+        *paths.last().expect("a shape") < 10,
+        "what is no copy is there"
+    );
+}
+
+#[test]
+fn a_gradient_takes_its_stops_from_far_and_not_from_itself() {
+    let mut gradients =
+        "<linearGradient id=g0><stop stop-color=red /><stop offset=1 /></linearGradient>\
+                         <linearGradient id=a href=#b /><linearGradient id=b href=#a />"
+            .to_string();
+    for n in 1..=100 {
+        gradients += &format!("<linearGradient id=g{n} href=#g{} />", n - 1);
+    }
+    let tree = tree(&format!(
+        "{gradients}<rect width=9 height=9 fill='url(#g100)' /><rect width=9 height=9 fill='url(#a)' />"
+    ));
+    let fills: Vec<_> = (tree.items.iter())
+        .map(|item| match &item.kind {
+            Kind::Shape(shape) => &shape.fill,
+            _ => panic!("a <rect> is a shape"),
+        })
+        .collect();
+    assert!(matches!(fills[0], Some(Paint::Gradient(..))));
+    assert!(fills[1].is_none());
+}
+
 /// A page whose `<image>`s are two red px side by side
 fn with_picture(attributes: &str) -> BaseDocument {
     let config = DocumentConfig {

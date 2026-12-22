@@ -19,12 +19,12 @@ use skrifa::MetadataProvider as _;
 
 use self::along::Along;
 use self::chars::{Content, Part};
-pub(super) use self::decoration::{Decorating, MAX_MARKS, with_lines};
+pub(super) use self::decoration::{Decorating, MAX_MARKS, MAX_STRETCHES, with_lines};
 use self::place::Place;
 pub use self::shape::Face;
 use self::shape::{ByChar, Cell, Flow};
 use super::build::{Builder, Cx, Drawn};
-use super::shape::{order, outline, reach, stroke, written_length};
+use super::shape::{order, outline, reach, written_length};
 use super::units::Length;
 use super::{Item, Kind, Layer, Paint, Pen, Shape, union};
 use crate::NodeId;
@@ -355,6 +355,9 @@ impl<'d> Builder<'d> {
         cx: &Cx<'_>,
     ) -> Option<Laid<'d>> {
         let content = self.characters(node, element, style, cx)?;
+        if !self.may_have_chars(content.chars.len()) {
+            return None;
+        }
         let flow = Flow::of(style);
         let cells = self.shape_text(&content);
         let paths = (0..content.spans.len()).map(|index| self.text_path(&content, index, cx));
@@ -453,7 +456,7 @@ impl<'d> Builder<'d> {
     /// What is in span `index` as items, in the user space of the `<text>`
     fn text_parts(&mut self, laid: &Laid<'d>, index: usize, cx: &Cx<'_>) -> Vec<Item> {
         let mut out = Vec::new();
-        let paints = self.text_paints(laid.style(index), laid.bounds, cx);
+        let paints = self.text_paints(laid.style(index), laid, cx);
         for part in &laid.content.spans[index].parts {
             match part {
                 Part::Chars(chars) => out.extend(self.text_piece(laid, index, chars, &paints, cx)),
@@ -485,17 +488,13 @@ impl<'d> Builder<'d> {
         out
     }
 
-    /// How text styled `style` is filled and stroked, `bounds` being the box of the whole `<text>`
-    fn text_paints(
-        &mut self,
-        style: &Arc<ComputedStyle>,
-        bounds: Option<Rect>,
-        cx: &Cx<'_>,
-    ) -> Paints {
-        let pen = stroke(style, &cx.metrics, None, || 0.0).map(|stroke| Pen {
-            stroke,
-            space: self.non_scaling(style, cx),
-            path: None,
+    /// How text in the `<text>` `laid` that is styled `style` is filled and stroked
+    fn text_paints(&mut self, style: &Arc<ComputedStyle>, laid: &Laid<'_>, cx: &Cx<'_>) -> Paints {
+        // the outline of a character is about this many times as long as it is high
+        const OUTLINE: f64 = 8.0;
+        let bounds = laid.bounds;
+        let pen = self.pen(style, cx, None, || {
+            OUTLINE * laid.content.chars.len() as f64 * f64::from(style.font_size())
         });
         Paints {
             fill: self.fill_of(style, cx, bounds),

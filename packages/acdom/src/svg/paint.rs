@@ -1,5 +1,7 @@
 //! Fills and strokes: colours, gradients, patterns, and the paints of a context element
 
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use acde_scene::peniko::color::{ColorSpaceTag, DynamicColor, HueDirection};
@@ -11,7 +13,7 @@ use acss::values::svg::{ComputedPaint, Fallback, PaintOf};
 use kurbo::{Affine, Point, Rect};
 use markup5ever::LocalName;
 
-use super::build::{Builder, ContextPaint, Cx, Named, invertible};
+use super::build::{Builder, ContextPaint, Cx, Named, Place, invertible};
 use super::units::{Along, Length, number};
 use super::{AspectRatio, Paint, Pattern, style, view_box};
 use crate::NodeId;
@@ -21,7 +23,29 @@ use crate::ramp::Mixing;
 
 /// The elements a paint server's `href`s lead through, itself first: an attribute (or the stops, the
 /// content) it does not have is the next one's
-type Chain<'d> = Vec<(NodeId, &'d ElementData, Arc<ComputedStyle>)>;
+pub(super) type Chain<'d> = Rc<[(NodeId, &'d ElementData, Arc<ComputedStyle>)]>;
+
+/// How many elements a chain may have: each is looked at for every attribute the others have not
+const MAX_CHAIN: usize = 512;
+
+/// A gradient as it is for whatever it paints
+#[derive(Clone)]
+pub(super) struct Ramp {
+    /// in the user space, not in fractions of a box
+    user_space: bool,
+    colors: Colors,
+    transform: Affine,
+}
+
+#[derive(Clone)]
+enum Colors {
+    /// all over
+    One(Color),
+    Many(Arc<Gradient>),
+}
+
+/// What a [`Ramp`] depends on: the element, the opacity, and the viewport percentages are of
+pub(super) type RampOf = (Place, u32, [u64; 2]);
 
 impl<'d> Builder<'d> {
     /// `paint` at `opacity` on something with the bounding box `bounds`; `None` paints nothing
@@ -131,8 +155,13 @@ impl<'d> Builder<'d> {
         }
     }
 
-    fn chain(&self, node: NodeId, tags: &[&str]) -> Chain<'d> {
-        let mut chain: Chain<'d> = Vec::new();
+    fn chain(&mut self, node: NodeId, tags: &[&str]) -> Chain<'d> {
+        let place = (self.doc.id(), node);
+        if let Some(chain) = self.chains.get(&place) {
+            return chain.clone();
+        }
+        let mut chain = Vec::new();
+        let mut known = HashSet::new();
         let mut next = Some(node);
         while let Some(node) = next {
             let Some(element) = self
@@ -141,7 +170,7 @@ impl<'d> Builder<'d> {
             else {
                 break;
             };
-            if chain.iter().any(|(known, ..)| *known == node) {
+            if chain.len() == MAX_CHAIN || !known.insert(node) {
                 break;
             }
             let Some(style) = self.own_style(node) else {
@@ -150,6 +179,8 @@ impl<'d> Builder<'d> {
             chain.push((node, element, style));
             next = super::href(element).and_then(|href| self.target_here(href));
         }
+        let chain: Chain<'d> = chain.into();
+        self.chains.insert(place, chain.clone());
         chain
     }
 
@@ -173,6 +204,37 @@ impl<'d> Builder<'d> {
         cx: &Cx<'_>,
         bounds: Option<Rect>,
     ) -> Option<Option<Paint>> {
+        let (w, h) = cx.metrics.viewport;
+        let key = (
+            (self.doc.id(), node),
+            opacity.to_bits(),
+            [w.to_bits(), h.to_bits()],
+        );
+        let ramp = match self.ramps.get(&key) {
+            Some(ramp) => ramp.clone(),
+            None => {
+                let ramp = self.ramp(node, opacity, cx);
+                self.ramps.insert(key, ramp.clone());
+                ramp
+            }
+        };
+        let Some(ramp) = ramp else {
+            return Some(None);
+        };
+        let units = match ramp.user_space {
+            true => Affine::IDENTITY,
+            false => bounds.and_then(box_units)?,
+        };
+        let gradient = match ramp.colors {
+            Colors::One(color) => return Some(Some(Paint::Solid(color))),
+            Colors::Many(gradient) => gradient,
+        };
+        let transform = units * ramp.transform;
+        invertible(transform).then_some(Some(Paint::Gradient(gradient, transform)))
+    }
+
+    /// The gradient `node` at `opacity`; none when it paints nothing
+    fn ramp(&mut self, node: NodeId, opacity: f32, cx: &Cx<'_>) -> Option<Ramp> {
         let chain = self.chain(node, &["linearGradient", "radialGradient"]);
         let (_, element, style) = chain.first()?;
         let attr = |name: &str| {
@@ -183,9 +245,11 @@ impl<'d> Builder<'d> {
             let stops = self.stops(*node, opacity);
             (!stops.is_empty()).then_some(stops)
         });
-        let Some(mut stops) = stops else {
-            return Some(None);
-        };
+        let mut stops = stops?;
+        // one for every opacity and viewport there is: as many stops as copies may have parts
+        if !self.pay(stops.len()) {
+            return None;
+        }
         // where it starts and ends is only in gradients of its kind
         let kind = &element.name.local;
         let place = |name: &str| {
@@ -194,9 +258,13 @@ impl<'d> Builder<'d> {
             alike.find_map(|(_, e, _)| e.attr(name.clone()))
         };
         let user_space = attr("gradientUnits") == Some("userSpaceOnUse");
-        let units = match user_space {
-            true => Affine::IDENTITY,
-            false => bounds.and_then(box_units)?,
+        let transform = Self::server_transform(&chain, cx);
+        let ramp = |colors| {
+            Some(Ramp {
+                user_space,
+                colors,
+                transform,
+            })
         };
         let metrics = &cx.metrics;
         let at = |name: &str, along, default: Length| {
@@ -207,8 +275,8 @@ impl<'d> Builder<'d> {
             }
         };
         let last = |stops: &[ColorStop]| {
-            let color = stops.last().map(|s| s.color.to_alpha_color());
-            Some(color.map(Paint::Solid))
+            let color = stops.last().map(|s| s.color.to_alpha_color())?;
+            ramp(Colors::One(color))
         };
         if stops.len() == 1 {
             return last(&stops);
@@ -280,12 +348,7 @@ impl<'d> Builder<'d> {
             .with_stops(mixing.in_srgb(stops).as_slice())
             .with_extend(extend)
             .with_interpolation_alpha_space(mixing.alpha);
-        let own = Self::server_transform(&chain, cx);
-        let transform = units * own;
-        if !invertible(transform) {
-            return None;
-        }
-        Some(Some(Paint::Gradient(Arc::new(gradient), transform)))
+        ramp(Colors::Many(Arc::new(gradient)))
     }
 
     /// The `<stop>`s of a gradient: offsets within 0 to 1 that never go back
