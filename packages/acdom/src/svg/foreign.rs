@@ -112,7 +112,7 @@ impl Builder<'_> {
 
     /// Whether `node` is among the [`laid_out_by`] of the `<svg>` the tree is of
     fn lays_out(&self, node: NodeId) -> bool {
-        let Some(root) = self.root else {
+        let Some(root) = self.root.filter(|_| !self.is_abroad()) else {
             return false;
         };
         let mut around = Some(node);

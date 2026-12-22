@@ -103,6 +103,29 @@ impl BaseDocument {
             .borrow_mut()
             .style_under(&super::Facts(self), id(node), parent, id(top))
     }
+
+    /// acrender: the same when the copy is shown in another document, `page`, whose style `parent` is
+    #[cfg(feature = "svg")]
+    pub(crate) fn svg_style_elsewhere(
+        &self,
+        node: NodeId,
+        parent: &Arc<ComputedStyle>,
+        top: NodeId,
+        page: &BaseDocument,
+    ) -> Option<Arc<ComputedStyle>> {
+        let device = *page.acss.engine.borrow().device();
+        let there = acss::Surroundings {
+            root: page.try_root_element().and_then(|root| root.style()),
+            device: &device,
+        };
+        self.acss.engine.borrow_mut().style_elsewhere(
+            &super::Facts(self),
+            id(node),
+            parent,
+            id(top),
+            there,
+        )
+    }
 }
 
 impl<'a> AcssInputs<'a> {

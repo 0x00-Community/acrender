@@ -143,7 +143,8 @@ impl Builder<'_> {
             .collect();
 
         let doc = self.doc;
-        let mut fonts = (doc.font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut fonts =
+            (self.page.font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         let fonts: &mut FontContext = &mut fonts;
         for span in spans {
             if let Some(lang) = doc.nodes[span.node].language() {

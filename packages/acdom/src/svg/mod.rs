@@ -9,6 +9,7 @@
 mod build;
 mod clip;
 mod document;
+mod external;
 mod filter;
 mod foreign;
 mod hit;
@@ -32,6 +33,7 @@ use kurbo::{Affine, BezPath, Rect, Shape as _, Stroke};
 pub(crate) use build::build;
 pub(crate) use document::View;
 pub use document::{Look, Painted, SvgDocument};
+pub(crate) use external::Files;
 pub use filter::Filter;
 pub use foreign::Foreign;
 pub(crate) use foreign::{Placement, laid_out_by};
@@ -239,6 +241,11 @@ impl crate::BaseDocument {
         let size = self.nodes[node].final_layout().size;
         self.svg_native
             .then(|| build::effects_of_box(self, node, (size.width, size.height)))?
+    }
+
+    /// Whether the URL of a mask image is to a `<mask>`, which [`Self::svg_effects`] has, not a picture
+    pub fn is_svg_mask(&self, url: &str) -> bool {
+        self.svg_native && build::is_mask(self, url)
     }
 
     /// Whether SVG content is painted from [`SvgTree`]s (`DocumentConfig::svg_native`)

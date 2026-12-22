@@ -313,6 +313,9 @@ pub struct BaseDocument {
     /// acrender: SVG files inline `<use>` elements point into, by URL, and the inline `<svg>` roots waiting for each
     #[cfg(feature = "svg")]
     pub(crate) svg_sprites: HashMap<String, crate::net::SvgSprite>,
+    /// acrender: the SVG files that what is in it refers to
+    #[cfg(feature = "svg")]
+    pub(crate) svg_files: crate::svg::Files,
     #[cfg(feature = "svg")]
     pub(crate) svg_sprite_waiters: HashMap<String, Vec<NodeId>>,
     /// acrender: pictures inline `<image>` elements link to, by URL and CORS mode, and the inline `<svg>` roots
@@ -498,6 +501,8 @@ impl BaseDocument {
             svg_native: config.svg_native,
             #[cfg(feature = "svg")]
             svg_sprites: HashMap::new(),
+            #[cfg(feature = "svg")]
+            svg_files: Default::default(),
             #[cfg(feature = "svg")]
             svg_sprite_waiters: HashMap::new(),
             #[cfg(feature = "svg")]
@@ -1779,6 +1784,10 @@ impl BaseDocument {
 
         // Put Reciever back
         self.rx = Some(rx);
+        #[cfg(feature = "svg")]
+        {
+            any |= self.poll_svg_files();
+        }
         any
     }
 
@@ -1936,6 +1945,8 @@ impl BaseDocument {
                 // TODO: see if we can only invalidate if resolved fonts may have changed
                 self.invalidate_inline_contexts();
             }
+            #[cfg(feature = "svg")]
+            Resource::SvgSprite(url, text) if self.svg_native => self.svg_file_came(&url, text),
             #[cfg(feature = "svg")]
             Resource::SvgSprite(url, text) => {
                 let sprite = text.map_or(crate::net::SvgSprite::Unusable, |text| {

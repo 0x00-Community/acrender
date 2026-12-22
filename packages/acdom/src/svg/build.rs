@@ -10,13 +10,15 @@ use acss::properties::keywords::{Isolation, Overflow, TransformBox, VectorEffect
 use acss::values::effects::ComputedFilterFunction;
 use acss::values::image::ImageOf;
 use acss::values::shape::ClipPathOf;
+use acss::values::svg::{PaintOf, UrlOrNone};
 use kurbo::{Affine, Rect};
 use markup5ever::{LocalName, ns};
 
 use super::text::{Decorating, MAX_MARKS, with_lines};
 use super::units::{Along, Length, Metrics};
 use super::{
-    AspectRatio, Effects, Group, Item, Kind, Paint, Placement, SvgTree, style, union, view_box,
+    AspectRatio, Effects, Group, Item, Kind, Paint, Placement, SvgTree, external, style, union,
+    view_box,
 };
 use crate::acss_to_kurbo::transform_about;
 use crate::node::ElementData;
@@ -28,6 +30,9 @@ const MAX_COPIES: u32 = 1 << 17;
 
 /// How deep elements and references may nest in one tree
 const MAX_DEPTH: u32 = 512;
+
+/// How many files may refer to one another in a row
+const MAX_FILES: usize = 10;
 
 /// What the user units and paints of an element depend on besides its style
 #[derive(Clone, Copy)]
@@ -75,15 +80,22 @@ pub(super) enum Named {
 }
 
 pub(super) struct Builder<'d> {
+    /// the document that what is being built is in: `page`, or a file it refers to
     pub doc: &'d BaseDocument,
-    page: (f64, f64),
+    /// the document the tree is for
+    pub page: &'d BaseDocument,
+    viewport: (f64, f64),
     root_font_size: f64,
+    /// what in files is referred to, there or not
+    pub links: Vec<external::Link>,
+    /// how many files lead to `doc`
+    abroad: usize,
     /// CSS px of the content box per CSS px of its `<svg>`'s lengths
     zoom: f64,
     copies: u32,
     depth: u32,
     /// the references being followed, outermost first: one that comes round again is dropped
-    open: Vec<(Link, NodeId)>,
+    open: Vec<(Link, Place)>,
     /// the outermost of `open` that something came round to since it was last reset
     came_round: usize,
     /// something built used `Cx::ctm`
@@ -91,7 +103,7 @@ pub(super) struct Builder<'d> {
     /// something built used `Cx::context`
     pub used_context: bool,
     /// what [`Self::shared_content`] built, by element and viewport (percentages are of it)
-    shared: HashMap<(NodeId, [u64; 2]), Arc<[Item]>>,
+    shared: HashMap<(Place, [u64; 2]), Arc<[Item]>>,
     /// what Parley lays out text with, made for the first
     pub text: Option<parley::LayoutContext<crate::node::TextBrush>>,
     /// how many more marks the lines of `text-decoration` may have
@@ -100,6 +112,16 @@ pub(super) struct Builder<'d> {
     pub root: Option<NodeId>,
     /// the `<foreignObject>`s built, wherever they are used
     pub foreign: Vec<Placement>,
+}
+
+/// A node of any document, which are told apart by their ids
+type Place = (usize, NodeId);
+
+/// The element a link is to, and the document it is in
+#[derive(Clone, Copy)]
+pub(super) struct Target<'d> {
+    pub doc: &'d BaseDocument,
+    pub node: NodeId,
 }
 
 /// What a reference is followed for
@@ -145,23 +167,28 @@ impl Group {
     }
 }
 
-/// The tree of the `<svg>` element `svg` in a content box of `content` (CSS px, zoomed)
-pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> SvgTree {
+/// The tree of the `<svg>` element `svg` in a content box of `content` (CSS px, zoomed), and what in
+/// files it refers to
+pub(crate) fn build(
+    doc: &BaseDocument,
+    svg: NodeId,
+    content: (f32, f32),
+) -> (SvgTree, Vec<external::Link>) {
     let (w, h) = (f64::from(content.0), f64::from(content.1));
     let node = &doc.nodes[svg];
     let (Some(element), Some(style)) = (node.element_data(), node.style()) else {
-        return SvgTree::empty();
+        return (SvgTree::empty(), Vec::new());
     };
     let zoom = f64::from(style.effective_zoom());
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && zoom > 0.0) {
-        return SvgTree::empty();
+        return (SvgTree::empty(), Vec::new());
     }
     let mut builder = Builder::new(doc);
     builder.zoom = zoom;
     builder.root = Some(svg);
     let viewport = Rect::new(0.0, 0.0, w / zoom, h / zoom);
     let Ok(view_box) = view_box(element.attr(LocalName::from("viewBox"))) else {
-        return SvgTree::empty();
+        return (SvgTree::empty(), Vec::new());
     };
     let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
     let is_root = || doc.try_root_element().is_some_and(|root| root.id == svg);
@@ -180,7 +207,7 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> Svg
         ),
     };
     if !(shown.width() > 0.0 && shown.height() > 0.0) {
-        return SvgTree::empty();
+        return (SvgTree::empty(), Vec::new());
     }
     let transform = Affine::scale(zoom) * fit;
     let cx = Cx {
@@ -189,11 +216,31 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> Svg
     };
     let mut items = builder.children(svg, style, &cx);
     let foreign = builder.placements(&mut items, transform);
-    SvgTree {
+    let tree = SvgTree {
         transform,
         items,
         foreign,
-    }
+    };
+    (tree, builder.links)
+}
+
+/// Whether `url`, a mask image's, is to a `<mask>`
+pub(crate) fn is_mask(doc: &BaseDocument, url: &str) -> bool {
+    refers(url) && Builder::new(doc).is_mask(url)
+}
+
+/// Whether `url` may be to an element: none is in a `data:` URL
+fn refers(url: &str) -> bool {
+    url.contains('#')
+        && !url
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+}
+
+/// What in files the CSS box of `node` refers to
+pub(crate) fn links_of_box(doc: &BaseDocument, node: NodeId) -> Vec<external::Link> {
+    // which they are does not depend on its size
+    effects(doc, node, (100.0, 100.0)).map_or(Vec::new(), |(_, links)| links)
 }
 
 /// What the `<clipPath>`, `<mask>`s and `<filter>` that the CSS box of `node` refers to do with its
@@ -203,14 +250,24 @@ pub(crate) fn effects_of_box(
     node: NodeId,
     size: (f32, f32),
 ) -> Option<Box<Effects>> {
+    let (effects, _) = effects(doc, node, size)?;
+    let none = effects.filter.is_none() && effects.clips.is_empty() && effects.masks.is_empty();
+    (!none).then(|| Box::new(effects))
+}
+
+fn effects(
+    doc: &BaseDocument,
+    node: NodeId,
+    size: (f32, f32),
+) -> Option<(Effects, Vec<external::Link>)> {
     let style = doc.nodes[node].style()?;
     let groups = &style.groups;
-    let refers = matches!(groups.clip_path(), ClipPathOf::Url(_))
+    let any = matches!(groups.clip_path(), ClipPathOf::Url(_))
         || (groups.mask_image().0.iter())
-            .any(|image| matches!(image, ImageOf::Url(url) if url.href.starts_with('#')))
+            .any(|image| matches!(image, ImageOf::Url(url) if refers(&url.href)))
         || (groups.filter().0.iter()).any(|f| matches!(f, ComputedFilterFunction::Url(_)));
     let zoom = f64::from(style.effective_zoom());
-    if !refers || zoom.is_nan() || zoom <= 0.0 {
+    if !any || zoom.is_nan() || zoom <= 0.0 {
         return None;
     }
     let mut builder = Builder::new(doc);
@@ -228,14 +285,15 @@ pub(crate) fn effects_of_box(
             true => builder.filter_of(style, &cx, Some(area), Some(area)),
             false => None,
         };
-    Some(Box::new(Effects {
+    let effects = Effects {
         filter,
         clips: clip.into_iter().collect(),
         masks: builder.masks_of(style, &cx, Some(area), true),
         opacity: 1.0,
         blend: BlendMode::default(),
         isolate: false,
-    }))
+    };
+    Some((effects, builder.links))
 }
 
 impl<'d> Builder<'d> {
@@ -247,8 +305,11 @@ impl<'d> Builder<'d> {
             .map_or(16.0, |style| f64::from(style.font_size()));
         Self {
             doc,
-            page: (w.into(), h.into()),
+            page: doc,
+            viewport: (w.into(), h.into()),
             root_font_size,
+            links: Vec::new(),
+            abroad: 0,
             zoom: 1.0,
             copies: 0,
             depth: 0,
@@ -267,16 +328,15 @@ impl<'d> Builder<'d> {
     pub fn metrics(&self, viewport: Rect) -> Metrics<'d> {
         Metrics {
             viewport: (viewport.width(), viewport.height()),
-            page: self.page,
+            page: self.viewport,
             root_font_size: self.root_font_size,
-            fonts: &self.doc.font_ctx,
+            fonts: &self.page.font_ctx,
         }
     }
 
     /// The SVG element `node` is, if it is one
     pub fn svg_element(&self, node: NodeId) -> Option<&'d ElementData> {
-        let element = self.doc.nodes.get(node)?.element_data()?;
-        (element.name.ns == ns!(svg)).then_some(element)
+        svg_element(self.doc, node)
     }
 
     /// The style of `node` under `parent` (its parent in the tree, which for a copy is not the one
@@ -288,6 +348,9 @@ impl<'d> Builder<'d> {
         copy: Option<NodeId>,
     ) -> Option<Arc<ComputedStyle>> {
         match copy {
+            Some(top) if self.is_abroad() => {
+                self.doc.svg_style_elsewhere(node, parent, top, self.page)
+            }
             Some(top) => self.doc.svg_style_under(node, parent, top),
             None => self.own_style(node),
         }
@@ -299,39 +362,117 @@ impl<'d> Builder<'d> {
         self.doc.svg_style(node)
     }
 
-    /// The element a `url()` or `href` in this document points at
-    pub fn target(&self, link: &str) -> Option<NodeId> {
+    /// Whether the mask image `url` is a `<mask>`, not a picture; one in this document that is not
+    /// there is one too
+    pub fn is_mask(&mut self, url: &str) -> bool {
+        url.starts_with('#')
+            || refers(url) && {
+                let target = self.target(url);
+                let element = target.and_then(|target| svg_element(target.doc, target.node));
+                element.is_some_and(|element| &*element.name.local == "mask")
+            }
+    }
+
+    /// The element a `url()` in this document points at, in it or in a file (Chrome 159: of a `href`,
+    /// only that of a `<use>` may be to a file)
+    pub fn target(&mut self, link: &str) -> Option<Target<'d>> {
+        let link = link.trim();
+        link.contains('#').then(|| self.shown_by(link))?
+    }
+
+    /// The same for the `href` of a `<use>`, which shows the root element of a file without a fragment
+    /// (SVG 2 §5.6)
+    pub fn shown_by(&mut self, link: &str) -> Option<Target<'d>> {
+        let link = link.trim();
+        if let Some(node) = self.target_here(link) {
+            return Some(Target {
+                doc: self.doc,
+                node,
+            });
+        }
+        let (path, id) = link.split_once('#').unwrap_or((link, ""));
+        if path.is_empty() || !refers(link) && link.contains('#') {
+            return None;
+        }
+        let mut url = match path == without_fragment(self.page.url.as_str()) {
+            true => (*self.page.url).clone(),
+            false => self.doc.url.resolve_relative(path)?,
+        };
+        url.set_fragment(None);
+        for doc in [self.doc, self.page] {
+            if url.as_str() == without_fragment(doc.url.as_str()) {
+                let node = external::element(doc, id)?;
+                return Some(Target { doc, node });
+            }
+        }
+        if url.scheme() == "data" || self.page.is_svg_image() || self.abroad >= MAX_FILES {
+            return None;
+        }
+        let link = external::Link {
+            file: url.into(),
+            fragment: (!id.is_empty()).then(|| id.to_owned()),
+        };
+        let doc = self.page.svg_files.document(&link);
+        let node = doc.and_then(|doc| match id {
+            "" => Some(doc.try_root_element()?.id),
+            _ => external::element(doc, id),
+        });
+        if !self.links.contains(&link) {
+            self.links.push(link);
+        }
+        Some(Target {
+            doc: doc?,
+            node: node?,
+        })
+    }
+
+    /// The element a `url()` or `href` points at when that is in this document
+    pub fn target_here(&self, link: &str) -> Option<NodeId> {
         let link = link.trim();
         let id = match link.strip_prefix('#') {
             Some(id) => id,
             None => {
                 let (path, id) = link.split_once('#')?;
-                let mut own = (*self.doc.url).clone();
-                own.set_fragment(None);
-                if self.doc.url.resolve_relative(path)? != own {
-                    return None;
+                let own = without_fragment(self.doc.url.as_str());
+                if path != own {
+                    let mut url = self.doc.url.resolve_relative(path)?;
+                    url.set_fragment(None);
+                    if url.as_str() != own {
+                        return None;
+                    }
                 }
                 id
             }
         };
-        if id.is_empty() {
-            return None;
+        external::element(self.doc, id)
+    }
+
+    /// Whether what is being built is in a file, not in the document the tree is for
+    pub fn is_abroad(&self) -> bool {
+        !std::ptr::eq(self.doc, self.page)
+    }
+
+    /// Runs `then` in the document `doc`
+    pub fn within<T>(&mut self, doc: &'d BaseDocument, then: impl FnOnce(&mut Self) -> T) -> T {
+        if std::ptr::eq(doc, self.doc) {
+            return then(self);
         }
-        self.doc.get_element_by_id(id).or_else(|| {
-            let decoded = percent_encoding::percent_decode_str(id)
-                .decode_utf8()
-                .ok()?;
-            self.doc.get_element_by_id(&decoded)
-        })
+        let here = std::mem::replace(&mut self.doc, doc);
+        self.abroad += 1;
+        let out = then(self);
+        self.abroad -= 1;
+        self.doc = here;
+        out
     }
 
     /// Whether following a reference to `node` would never end. Such a reference is as if it were not
     /// there, as browsers do
     pub fn comes_round(&mut self, link: Link, node: NodeId) -> bool {
+        let place = (self.doc.id(), node);
         let known = self
             .open
             .iter()
-            .rposition(|(kind, other)| *kind == link && *other == node);
+            .rposition(|(kind, other)| *kind == link && *other == place);
         let inside = |at: &usize| match link {
             Link::Resource => true,
             Link::Use => self.open[*at..].iter().all(|(kind, _)| *kind == Link::Use),
@@ -353,7 +494,7 @@ impl<'d> Builder<'d> {
         if self.depth >= MAX_DEPTH || self.comes_round(link, node) {
             return None;
         }
-        self.open.push((link, node));
+        self.open.push((link, (self.doc.id(), node)));
         self.depth += 1;
         let out = follow(self);
         self.depth -= 1;
@@ -405,7 +546,7 @@ impl<'d> Builder<'d> {
         cx: &Cx<'_>,
     ) -> Option<Arc<[Item]>> {
         let (w, h) = cx.metrics.viewport;
-        let key = (node, [w.to_bits(), h.to_bits()]);
+        let key = ((self.doc.id(), node), [w.to_bits(), h.to_bits()]);
         if let Some(items) = self.shared.get(&key) {
             return Some(items.clone());
         }
@@ -734,16 +875,17 @@ impl<'d> Builder<'d> {
         style: &Arc<ComputedStyle>,
         cx: &Cx<'_>,
     ) -> Option<Drawn> {
-        let target = self.target(super::href(element)?)?;
+        let Target { doc, node: target } = self.shown_by(super::href(element)?)?;
         // a `<use>` of an element around it would never end
-        let mut around = Some(node);
+        let is_here = std::ptr::eq(doc, self.doc);
+        let mut around = is_here.then_some(node);
         while let Some(ancestor) = around {
             if ancestor == target {
                 return None;
             }
             around = self.doc.nodes[ancestor].parent;
         }
-        let shown = self.svg_element(target)?;
+        let shown = svg_element(doc, target)?;
         let tag = &*shown.name.local;
         let groups = &style.groups;
         let (w, h) = cx.metrics.viewport;
@@ -761,8 +903,14 @@ impl<'d> Builder<'d> {
             ..*cx
         };
         let used = std::mem::take(&mut self.used_context);
-        let mut item = self.following(Link::Use, target, |this| {
-            this.copy(target, shown, tag, style, &inner, size)
+        let taken = match is_here {
+            true => style.clone(),
+            false => absolute(style, self.doc),
+        };
+        let mut item = self.within(doc, |this| {
+            this.following(Link::Use, target, |this| {
+                this.copy(target, shown, tag, &taken, &inner, size)
+            })
         });
         let depends = std::mem::replace(&mut self.used_context, used);
         let boxed;
@@ -772,8 +920,10 @@ impl<'d> Builder<'d> {
                 .and_then(|i| Some((place * i.transform).transform_rect_bbox(i.bounds?)));
             boxed = self.context_of(style, cx, bounds);
             inner.context = Some(&boxed);
-            item = self.following(Link::Use, target, |this| {
-                this.copy(target, shown, tag, style, &inner, size)
+            item = self.within(doc, |this| {
+                this.following(Link::Use, target, |this| {
+                    this.copy(target, shown, tag, &taken, &inner, size)
+                })
             });
         }
         Some(self.group(None, place, item.into_iter().collect()))
@@ -827,6 +977,57 @@ impl<'d> Builder<'d> {
         self.used_ctm |= fixed;
         fixed.then(|| Affine::scale(1.0 / self.zoom) * cx.ctm)
     }
+}
+
+/// `style` with its inherited links resolved against `doc`: they are to what they are to there,
+/// whatever document inherits them (css-scoping-1 §3.5)
+fn absolute(style: &Arc<ComputedStyle>, doc: &BaseDocument) -> Arc<ComputedStyle> {
+    let groups = &style.groups;
+    let paints = [groups.fill(), groups.stroke()];
+    let markers = [
+        groups.marker_start(),
+        groups.marker_mid(),
+        groups.marker_end(),
+    ];
+    if !paints.iter().any(|paint| matches!(paint, PaintOf::Url(..)))
+        && markers.iter().all(|marker| **marker == UrlOrNone::None)
+    {
+        return style.clone();
+    }
+    let resolve = |href: &mut String| {
+        if href.starts_with('#') {
+            href.insert_str(0, without_fragment(doc.url.as_str()));
+        } else if let Some(url) = doc.url.resolve_relative(href) {
+            *href = url.into();
+        }
+    };
+    let mut style = ComputedStyle::clone(style);
+    let own = Arc::make_mut(&mut style.groups.inherited_svg);
+    for paint in [&mut own.fill, &mut own.stroke] {
+        if let PaintOf::Url(url, _) = paint {
+            resolve(&mut url.href);
+        }
+    }
+    for marker in [
+        &mut own.marker_start,
+        &mut own.marker_mid,
+        &mut own.marker_end,
+    ] {
+        if let UrlOrNone::Url(url) = marker {
+            resolve(&mut url.href);
+        }
+    }
+    Arc::new(style)
+}
+
+fn without_fragment(url: &str) -> &str {
+    url.split_once('#').map_or(url, |(url, _)| url)
+}
+
+/// The SVG element `node` is in `doc`, if it is one
+pub(super) fn svg_element(doc: &BaseDocument, node: NodeId) -> Option<&ElementData> {
+    let element = doc.nodes.get(node)?.element_data()?;
+    (element.name.ns == ns!(svg)).then_some(element)
 }
 
 /// Whether what leaves the viewport of an element is cut off

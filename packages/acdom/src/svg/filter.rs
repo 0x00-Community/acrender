@@ -8,7 +8,7 @@ use acss::values::effects::{AmountKind, ComputedFilterFunction};
 use kurbo::Rect;
 use markup5ever::LocalName;
 
-use super::build::{Builder, Cx};
+use super::build::{Builder, Cx, svg_element};
 use super::paint::box_units;
 use super::style;
 use super::units::{Along, Length, number, numbers};
@@ -62,12 +62,15 @@ impl Builder<'_> {
                 effects.push(css_function(style, function)?);
                 continue;
             };
-            let node = self.target(&url.href)?;
-            let element = self.svg_element(node)?;
+            let target = self.target(&url.href)?;
+            let element = svg_element(target.doc, target.node)?;
             if &*element.name.local != "filter" {
                 return None;
             }
-            match self.graph(node, element, cx, bounds)? {
+            let graph = self.within(target.doc, |this| {
+                this.graph(target.node, element, cx, bounds)
+            });
+            match graph? {
                 None => shown = false,
                 Some((of, own)) => {
                     effects.extend(own);

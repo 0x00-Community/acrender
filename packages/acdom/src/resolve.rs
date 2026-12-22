@@ -197,6 +197,15 @@ impl BaseDocument {
         timer.print_times(&format!("Resolve({}): ", self.id()));
     }
 
+    /// acrender: the styles of its elements alone, for a document that is never laid out itself (an SVG
+    /// file whose elements others show)
+    #[cfg(feature = "svg")]
+    pub(crate) fn resolve_styles(&mut self) {
+        self.flush_pending_device_changes();
+        self.acss_restyle(0.0);
+        self.acss_take_damage();
+    }
+
     /// acrender: whether layout can change anything: something below the root needs relayout or
     /// reconstruction, the root's cached layout is gone, or the viewport changed. Otherwise taffy would
     /// return the root's cached layout and `round_layout` would walk the whole tree for the same result.

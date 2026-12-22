@@ -382,7 +382,7 @@ impl<'d> Builder<'d> {
 
     /// The metrics of each span and how far its baseline is below the line's
     fn baselines(&self, content: &Content<'_>) -> Vec<(LineMetrics, f64)> {
-        let fonts = &self.doc.font_ctx;
+        let fonts = &self.page.font_ctx;
         let mut fonts = fonts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -426,7 +426,7 @@ impl<'d> Builder<'d> {
             Some((crate::css_paths::svg_path(&commands)?.path, None))
         });
         let (path, written) = own.or_else(|| {
-            let target = self.target(super::href(span.element)?)?;
+            let target = self.target_here(super::href(span.element)?)?;
             let element = self.svg_element(target)?;
             let style = self.own_style(target)?;
             let path = outline(element, &style, &cx.metrics)?.path;

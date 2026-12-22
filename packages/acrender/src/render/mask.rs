@@ -43,9 +43,9 @@ impl ElementCx<'_, '_> {
             .iter()
             .any(|image| match image {
                 ImageOf::None => false,
-                // acrender: a `<mask>` in the document (see `svg_tree::with_effects`)
+                // acrender: a `<mask>` (see `svg_tree::with_effects`)
                 #[cfg(feature = "svg")]
-                ImageOf::Url(url) => !(self.context.dom.svg_native() && url.href.starts_with('#')),
+                ImageOf::Url(url) => !self.context.dom.is_svg_mask(&url.href),
                 _ => true,
             })
     }

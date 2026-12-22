@@ -7,11 +7,11 @@ use acss::values::svg::UrlOrNone;
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Vec2};
 use markup5ever::LocalName;
 
-use super::build::{Builder, ContextPaint, Cx, Link, invertible};
+use super::build::{Builder, ContextPaint, Cx, Link, Target, invertible, svg_element};
 use super::units::{Along, Length, number};
 use super::{AspectRatio, Item, Markers, view_box};
-use crate::NodeId;
 use crate::node::ElementData;
+use crate::{BaseDocument, NodeId};
 
 /// A point markers go on, with the directions the path comes in and leaves by (none where there is
 /// no segment that way)
@@ -142,6 +142,7 @@ fn vertices(path: &BezPath, ends: Option<&[usize]>) -> Vec<Vertex> {
 
 /// A `<marker>` before it is put anywhere
 struct Definition<'d> {
+    doc: &'d BaseDocument,
     node: NodeId,
     element: &'d ElementData,
     style: Arc<ComputedStyle>,
@@ -216,17 +217,20 @@ impl<'d> Builder<'d> {
                 })
                 .filter(|place| invertible(*place))
                 .collect();
-            self.place(node, &marker, places, cx, &context, &mut out);
+            self.within(marker.doc, |this| {
+                this.place(node, &marker, places, cx, &context, &mut out);
+            });
         }
         out
     }
 
-    fn definition(&self, link: &str) -> Option<Definition<'d>> {
-        let node = self.target(link)?;
-        let element = self.svg_element(node)?;
+    fn definition(&mut self, link: &str) -> Option<Definition<'d>> {
+        let Target { doc, node } = self.target(link)?;
+        let element = svg_element(doc, node)?;
         (&*element.name.local == "marker").then_some(())?;
-        let style = self.own_style(node)?;
+        let style = doc.svg_style(node)?;
         Some(Definition {
+            doc,
             node,
             element,
             style,
@@ -282,6 +286,7 @@ impl<'d> Builder<'d> {
             node: target,
             element,
             style,
+            ..
         } = marker;
         let metrics = &cx.metrics;
         let side =

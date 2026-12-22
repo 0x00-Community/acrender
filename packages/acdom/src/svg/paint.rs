@@ -41,9 +41,12 @@ impl<'d> Builder<'d> {
                 self.context_paint(style, cx, opacity, |context| &context.stroke)
             }
             PaintOf::Url(url, fallback) => {
-                let server = self
-                    .target(&url.href)
-                    .and_then(|node| self.server(node, opacity, cx, bounds));
+                let target = self.target(&url.href);
+                let server = target.and_then(|target| {
+                    self.within(target.doc, |this| {
+                        this.server(target.node, opacity, cx, bounds)
+                    })
+                });
                 match (server, fallback) {
                     (Some(server), _) => server,
                     (None, Some(Fallback::Color(color))) => {
@@ -144,7 +147,7 @@ impl<'d> Builder<'d> {
                 break;
             };
             chain.push((node, element, style));
-            next = super::href(element).and_then(|href| self.target(href));
+            next = super::href(element).and_then(|href| self.target_here(href));
         }
         chain
     }

@@ -689,6 +689,8 @@ impl BaseDocument {
             }
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Background);
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Mask);
+            #[cfg(feature = "svg")]
+            self.use_svg_effects(node_id);
         }
     }
 
@@ -706,6 +708,11 @@ impl BaseDocument {
         let Some(style) = node.style().cloned() else {
             return;
         };
+        // acrender: inside an <svg> a mask is a <mask>, not a picture to load
+        #[cfg(feature = "svg")]
+        let no_images = self.svg_native && node.is_svg_content();
+        #[cfg(not(feature = "svg"))]
+        let no_images = false;
         let Some(elem) = node.data.downcast_element_mut() else {
             return;
         };
@@ -718,13 +725,6 @@ impl BaseDocument {
             ImageLayerKind::Mask => (&style.groups.mask_image().0, &mut elem.mask_images),
         };
 
-        // acrender: inside an <svg> a mask is a <mask>, not a picture to load
-        #[cfg(feature = "svg")]
-        let no_images = self.svg_native
-            && elem.name.ns == markup5ever::ns!(svg)
-            && elem.name.local != local_name!("svg");
-        #[cfg(not(feature = "svg"))]
-        let no_images = false;
         let len = if no_images { 0 } else { style_images.len() };
         elem_images.resize(len, None);
         elem.paint_epoch += 1; // acrender: see ElementData::repaint

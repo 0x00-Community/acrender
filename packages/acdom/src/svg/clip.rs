@@ -12,7 +12,7 @@ use markup5ever::LocalName;
 
 use acde_scene::peniko::{Compose, Fill};
 
-use super::build::{Builder, Cx, Link, invertible};
+use super::build::{Builder, Cx, Link, Target, invertible, svg_element};
 use super::paint::box_units;
 use super::units::{Along, Length};
 use super::{Clip, ClipShape, Mask, shape};
@@ -32,7 +32,7 @@ impl Builder<'_> {
             ClipPathOf::None => None,
             ClipPathOf::Url(url) => {
                 let target = self.target(&url.href)?;
-                self.clip_path(target, cx, bounds)
+                self.within(target.doc, |this| this.clip_path(target.node, cx, bounds))
             }
             ClipPathOf::Shape(shape, reference) => {
                 let (w, h) = cx.metrics.viewport;
@@ -139,11 +139,13 @@ impl Builder<'_> {
         };
         let place = place * transform_about(&style, reference).unwrap_or_default();
         if &*element.name.local == "use" {
-            let Some(target) = super::href(element).and_then(|href| self.target(href)) else {
+            let Some(Target { doc, node: target }) =
+                super::href(element).and_then(|href| self.shown_by(href))
+            else {
                 return;
             };
             // only a shape or text may be shown here, not a group or another `<use>`
-            let shown = self.svg_element(target).map(|e| &*e.name.local);
+            let shown = svg_element(doc, target).map(|e| &*e.name.local);
             if copy.is_some()
                 || shown.is_none_or(|tag| matches!(tag, "use" | "g" | "svg" | "symbol"))
             {
@@ -155,7 +157,9 @@ impl Builder<'_> {
                     f64::from(groups.y().resolve(h as f32)),
                 ));
             let at = out.len();
-            self.clip_shapes(target, &style, cx, place, Some(target), out);
+            self.within(doc, |this| {
+                this.clip_shapes(target, &style, cx, place, Some(target), out);
+            });
             // the `<use>`'s own clip-path, about what it shows
             let shown = out[at..]
                 .iter()
@@ -209,14 +213,15 @@ impl Builder<'_> {
         let mut out = Vec::new();
         for (index, image) in images.iter().enumerate() {
             let ImageOf::Url(url) = image else { continue };
-            if of_box && !url.href.starts_with('#') {
+            if of_box && !self.is_mask(&url.href) {
                 continue;
             }
             let mode = modes.get(index % modes.len().max(1)).copied();
             let mode = mode.unwrap_or(MaskMode::MatchSource);
-            let mask = self
-                .target(&url.href)
-                .and_then(|target| self.mask(target, mode, cx, bounds));
+            let target = self.target(&url.href);
+            let mask = target.and_then(|target| {
+                self.within(target.doc, |this| this.mask(target.node, mode, cx, bounds))
+            });
             let mask = mask.or_else(|| of_box.then(|| Mask::nothing(false)));
             let compose = match composites.get(index % composites.len().max(1)) {
                 None | Some(Composite::Add) => Compose::SrcOver,

@@ -108,10 +108,16 @@ pub struct NativeSvg {
 }
 
 impl NativeSvg {
-    pub(crate) fn build(doc: &crate::BaseDocument, svg: NodeId, content: (f32, f32)) -> Self {
-        Self {
-            tree: crate::svg::build(doc, svg, content),
-            made_for: content,
+    pub(crate) fn build(doc: &mut crate::BaseDocument, svg: NodeId, content: (f32, f32)) -> Self {
+        loop {
+            let (tree, links) = crate::svg::build(doc, svg, content);
+            // a file that is there may have to be opened first; each only once
+            if links.is_empty() || !doc.use_svg_files(svg, links) {
+                return Self {
+                    tree,
+                    made_for: content,
+                };
+            }
         }
     }
 

@@ -30,7 +30,7 @@ fn tree(content: &str) -> SvgTree {
 fn tree_of(svg: &str) -> SvgTree {
     let doc = page(svg);
     let svg = doc.query_selector("svg").ok().flatten().expect("an <svg>");
-    build(&doc, svg, (1000.0, 1000.0))
+    build(&doc, svg, (1000.0, 1000.0)).0
 }
 
 /// Every item, those around first, with the transform to the content box
@@ -412,7 +412,7 @@ impl crate::traits::net::NetProvider for Data {
 
 fn picture_of(doc: &BaseDocument) -> Option<(Option<Rect>, [f64; 6], Option<Rect>)> {
     let svg = doc.query_selector("svg").ok().flatten().expect("an <svg>");
-    let tree = build(doc, svg, (100.0, 100.0));
+    let tree = build(doc, svg, (100.0, 100.0)).0;
     let item = tree.items.first()?;
     match &item.kind {
         Kind::Image(picture) => Some((item.bounds, picture.transform.as_coeffs(), picture.clip)),
@@ -522,7 +522,7 @@ fn a_foreign_object_of_another_svg_is_not_shown() {
         "<svg width=1 height=1><foreignObject id=f width=50 height=50></foreignObject></svg>\
          <svg id=s width=200 height=200><use href='#f' /></svg>",
     );
-    let tree = build(&doc, by_id(&doc, "s"), (200.0, 200.0));
+    let tree = build(&doc, by_id(&doc, "s"), (200.0, 200.0)).0;
     assert!(!tree.holds_boxes());
 }
 

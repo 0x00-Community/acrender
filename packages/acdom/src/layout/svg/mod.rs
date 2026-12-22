@@ -9,6 +9,15 @@ impl Node {
     }
 }
 
+impl Node {
+    /// acrender: whether it is an SVG element that is painted by the `<svg>` around it, not a CSS box
+    #[cfg(feature = "svg")]
+    pub(crate) fn is_svg_content(&self) -> bool {
+        self.element_data()
+            .is_some_and(|e| e.name.ns == ns!(svg) && e.name.local != local_name!("svg"))
+    }
+}
+
 impl crate::BaseDocument {
     /// acrender: whether `node` is a `<foreignObject>` of a [`crate::svg::SvgTree`]: its place among
     /// the shapes, its opacity, clips, masks and filters are the tree's
@@ -150,8 +159,8 @@ mod inline {
             let fitted = match &data.native {
                 Some(native) if native.is_for(content) => return,
                 Some(_) => {
-                    let native = NativeSvg::build(self, dom_node_id(svg), content);
                     let mut fitted = data.clone();
+                    let native = NativeSvg::build(self, dom_node_id(svg), content);
                     fitted.native = Some(std::sync::Arc::new(native));
                     fitted
                 }
