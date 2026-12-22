@@ -232,7 +232,7 @@ pub(crate) fn is_mask(doc: &BaseDocument, url: &str) -> bool {
     refers(url) && Builder::new(doc).is_mask(url)
 }
 
-/// Whether `url` may be to an element: none is in a `data:` URL
+/// Whether the `url` of a mask image or a `<use>` may be to an element: none is in a `data:` URL
 fn refers(url: &str) -> bool {
     url.contains('#')
         && !url
@@ -381,12 +381,16 @@ impl<'d> Builder<'d> {
     /// only that of a `<use>` may be to a file)
     pub fn target(&mut self, link: &str) -> Option<Target<'d>> {
         let link = link.trim();
-        link.contains('#').then(|| self.shown_by(link))?
+        link.contains('#').then(|| self.follow(link, true))?
     }
 
     /// The same for the `href` of a `<use>`, which shows the root element of a file without a fragment
-    /// (SVG 2 §5.6)
+    /// (SVG 2 §5.6), and never one in the page's own text
     pub fn shown_by(&mut self, link: &str) -> Option<Target<'d>> {
+        self.follow(link, false)
+    }
+
+    fn follow(&mut self, link: &str, may_be_data: bool) -> Option<Target<'d>> {
         let link = link.trim();
         if let Some(node) = self.target_here(link) {
             return Some(Target {
@@ -395,7 +399,7 @@ impl<'d> Builder<'d> {
             });
         }
         let (path, id) = link.split_once('#').unwrap_or((link, ""));
-        if path.is_empty() || !refers(link) && link.contains('#') {
+        if path.is_empty() || !may_be_data && !refers(link) && link.contains('#') {
             return None;
         }
         let mut url = match path == without_fragment(self.page.url.as_str()) {
@@ -409,7 +413,8 @@ impl<'d> Builder<'d> {
                 return Some(Target { doc, node });
             }
         }
-        if url.scheme() == "data" || self.page.is_svg_image() || self.abroad >= MAX_FILES {
+        let is_data = url.scheme() == "data";
+        if is_data && !may_be_data || self.page.is_svg_image() || self.abroad >= MAX_FILES {
             return None;
         }
         let link = external::Link {

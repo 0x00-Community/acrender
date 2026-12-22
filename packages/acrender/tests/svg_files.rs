@@ -347,12 +347,22 @@ fn a_file_loads_its_pictures_for_the_page() {
 }
 
 #[test]
-fn a_data_url_is_no_file_and_an_image_has_none() {
+fn a_use_shows_no_data_url_and_an_image_has_no_files() {
     let mut page = Page::with(
         "<svg><use href=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><rect id='x' width='9' height='9'/></svg>#x\"/></svg>",
         &[],
     );
     assert_eq!((page.fills(), page.asked()), (vec![], vec![]));
+    // what `url()` is to may be in one
+    let gradient =
+        "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><linearGradient id='g'/></svg>";
+    let page = Page::with(
+        &format!(
+            "<svg><rect width='9' height='9' style=\"fill: url(&quot;{gradient}#g&quot;)\"/></svg>"
+        ),
+        &[],
+    );
+    assert_eq!(page.asked().len(), 1);
     let image = "<svg width='9' height='9'><use href='f.svg#x'/></svg>";
     let page = Page::with(
         "<img src='i.svg'>",

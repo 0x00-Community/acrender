@@ -2,7 +2,7 @@
 //! url(defs.svg#g)`. A file is a document of its own, which resolves the links and the rules in it;
 //! what is shown of it is built into the tree of the `<svg>` that refers to it, with styles inherited
 //! from there (SVG 2 §5.6). As in Chrome 159 its viewport is 0 x 0 and light, it loads pictures but
-//! neither style sheets nor fonts, and a `data:` URL is no such file
+//! neither style sheets nor fonts, and a `<use>` shows nothing of a `data:` URL
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
