@@ -5,6 +5,9 @@
 //!   it looks like its references say, within its `fuzzy` allowance.
 //! - `SVG_JUDGE_PICTURES=dir`: every `*.svg` under `dir` with a `*.png` beside it (resvg's test suite) passes when it
 //!   looks like that picture. `SVG_JUDGE_FONTS=dir`: the only fonts there are for those.
+//!   `SVG_JUDGE_BROWSER=dir`: the same pictures as a browser shows them, `<name>.png` for `<name>.svg` under
+//!   `SVG_JUDGE_PICTURES`, judged on their own (`browser.tsv`): where the two disagree, the browser is right.
+//! - `SVG_JUDGE_ENGINE=native`: draws with `acdom::svg` (`DocumentConfig::svg_native`), not usvg.
 //! - `SVG_JUDGE_ONLY=text`: only the tests whose name contains it.
 //! - `SVG_JUDGE_OUT=dir`: writes `<which>.tsv` (name, result, differing pixels, largest difference) there, and with
 //!   `SVG_JUDGE_SHOTS=1` the pictures of each failure.
@@ -69,6 +72,7 @@ fn open(root: &Path, file: &Path, window: &Window, fonts: Option<&Path>) -> Opti
         Some(xml::url_of(root, file)),
     );
     config.default_lang = Some("en".into());
+    config.svg_native = std::env::var("SVG_JUDGE_ENGINE").is_ok_and(|engine| engine == "native");
     config.net_provider = Some(xml::provider(root));
     config.ua_styles = Some(styles());
     config.font_ctx = fonts.map(own_fonts);
@@ -424,28 +428,35 @@ fn wpt_reference_tests() {
 
 #[test]
 fn pictures() {
-    let Some(root) = env("SVG_JUDGE_PICTURES") else {
-        return;
+    if let Some(root) = env("SVG_JUDGE_PICTURES") {
+        let root = root.canonicalize().unwrap();
+        compare_pictures("pictures", &root, &root);
+        if let Some(browser) = env("SVG_JUDGE_BROWSER") {
+            compare_pictures("browser", &root, &browser);
+        }
+    }
+}
+
+/// Judges the `*.svg` under `root` by the pictures of the same names under `expected`
+fn compare_pictures(which: &str, root: &Path, expected: &Path) {
+    let picture = |file: &Path| {
+        let name = file.strip_prefix(root).unwrap();
+        expected.join(name).with_extension("png")
     };
-    let root = root.canonicalize().unwrap();
     let fonts = env("SVG_JUDGE_FONTS");
     let mut all = Vec::new();
     files(&root, &mut all);
     all.sort();
     let cases: Vec<(String, PathBuf)> = all
         .into_iter()
-        .filter(|f| f.extension().is_some_and(|e| e == "svg") && f.with_extension("png").exists())
+        .filter(|f| f.extension().is_some_and(|e| e == "svg") && picture(f).exists())
         .map(|f| {
-            let name = f
-                .strip_prefix(&root)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
+            let name = f.strip_prefix(root).unwrap().to_string_lossy().into_owned();
             (name, f)
         })
         .collect();
-    let outcomes = judge("pictures", &cases, |file: &PathBuf| {
-        let want = image::open(file.with_extension("png")).unwrap().to_rgba8();
+    let outcomes = judge(which, &cases, |file: &PathBuf| {
+        let want = image::open(picture(file)).unwrap().to_rgba8();
         let (width, height) = want.dimensions();
         let want = Picture {
             width,
@@ -461,7 +472,7 @@ fn pictures() {
             ),
             scale,
         };
-        let Some(mut doc) = open(&root, file, &window, fonts.as_deref()) else {
+        let Some(mut doc) = open(root, file, &window, fonts.as_deref()) else {
             let outcome = Outcome {
                 result: "UNREADABLE",
                 pixels: 0,
@@ -479,7 +490,7 @@ fn pictures() {
         };
         (outcome, vec![("got".into(), got), ("want".into(), want)])
     });
-    report("pictures", &outcomes);
+    report(which, &outcomes);
 }
 
 /// Device px per CSS px for a picture `width` px wide of the SVG in `file`: its own width in CSS px is its `width`,
