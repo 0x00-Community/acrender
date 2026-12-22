@@ -1,7 +1,8 @@
 //! acrender: the SVG judge: paints SVG files and pages, draws the scenes on the CPU (`support/raster.rs`) and compares
 //! pictures. It takes what to judge from the environment, and does nothing without it:
 //!
-//! - `SVG_JUDGE_WPT=dir` (a WPT checkout): the reference tests under `svg/` that need no script. A test passes when
+//! - `SVG_JUDGE_WPT=dir` (a WPT checkout): the reference tests under `svg/`, or under the directories
+//!   in `SVG_JUDGE_WPT_DIRS`, that need no script. A test passes when
 //!   it looks like its references say, within its `fuzzy` allowance.
 //! - `SVG_JUDGE_PICTURES=dir`: every `*.svg` under `dir` with a `*.png` beside it (resvg's test suite) passes when it
 //!   looks like that picture (and `*.html`, at one px per CSS px, `*@2x.html` at two). `SVG_JUDGE_FONTS=dir`: the only fonts there are for those.
@@ -339,10 +340,13 @@ fn upper(range: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// The static reference tests among the WPT files under `svg/`
+/// The static reference tests among the WPT files under `svg/`, or the directories that are asked for
 fn reftests(root: &Path) -> Vec<(String, RefTest)> {
     let mut all = Vec::new();
-    files(&root.join("svg"), &mut all);
+    let dirs = std::env::var("SVG_JUDGE_WPT_DIRS").unwrap_or("svg".into());
+    for dir in dirs.split_ascii_whitespace() {
+        files(&root.join(dir), &mut all);
+    }
     all.sort();
     let mut tests = Vec::new();
     for file in all {
@@ -383,7 +387,8 @@ fn reftests(root: &Path) -> Vec<(String, RefTest)> {
             }
         }
         if !refs.is_empty() {
-            let name = file.strip_prefix(root.join("svg")).unwrap();
+            let name = (file.strip_prefix(root.join("svg"))).or_else(|_| file.strip_prefix(root));
+            let name = name.unwrap();
             let name = name.to_string_lossy().into_owned();
             tests.push((name, RefTest { file, refs, fuzzy }));
         }
