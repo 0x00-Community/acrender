@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use kurbo::{Affine, Rect};
 use peniko::color::{AlphaColor, Srgb};
@@ -46,11 +46,34 @@ pub enum FilterEffect {
     GaussianBlur(GaussianBlur),
     DropShadow(DropShadow),
     ColorMatrix(ColorMatrix),
+    AxisBlur(AxisBlur),
+    /// a matrix for the light of the components, not for their sRGB values: the picture is decoded for it, and
+    /// encoded again after the result is clamped to 0..=1
+    LinearColorMatrix(ColorMatrix),
+    Transfer(Arc<Transfer>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GaussianBlur {
     pub std_deviation: f32,
+}
+
+/// A blur with a deviation of its own along each axis of the layer. They are the layer's axes: when its transform
+/// turns or skews them, the picture is blurred along the lines they became
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisBlur {
+    pub x: f32,
+    pub y: f32,
+    /// it is the light that is spread, not the sRGB values
+    pub linear: bool,
+}
+
+/// What becomes of each value of a component. The colour is not premultiplied
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transfer {
+    /// for red, green, blue and alpha: what `i / 255` becomes. Values between two are mixed, those outside 0..=1 are
+    /// clamped to it first
+    pub tables: [[u8; 256]; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,6 +105,52 @@ impl From<ColorMatrix> for FilterEffect {
     }
 }
 
+impl From<AxisBlur> for FilterEffect {
+    fn from(blur: AxisBlur) -> Self {
+        Self::AxisBlur(blur)
+    }
+}
+
+impl From<Transfer> for FilterEffect {
+    fn from(transfer: Transfer) -> Self {
+        Self::Transfer(Arc::new(transfer))
+    }
+}
+
+impl Transfer {
+    /// From a function for each of red, green, blue and alpha
+    pub fn new(of: impl Fn(usize, f32) -> f32) -> Self {
+        let mut tables = [[0; 256]; 4];
+        for (component, table) in tables.iter_mut().enumerate() {
+            for (i, out) in table.iter_mut().enumerate() {
+                let value = of(component, i as f32 / 255.0);
+                *out = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+        Self { tables }
+    }
+
+    pub fn is_identity(&self) -> bool {
+        self.tables.iter().all(|table| table.iter().enumerate().all(|(i, out)| usize::from(*out) == i))
+    }
+}
+
+/// The light that a component of an sRGB colour stands for
+pub fn light(value: f32) -> f32 {
+    match value <= 0.04045 {
+        true => value / 12.92,
+        false => ((value + 0.055) / 1.055).powf(2.4),
+    }
+}
+
+/// The component of an sRGB colour for `light`
+pub fn of_light(light: f32) -> f32 {
+    match light <= 0.003_130_8 {
+        true => light * 12.92,
+        false => 1.055 * light.powf(1.0 / 2.4) - 0.055,
+    }
+}
+
 impl FilterEffect {
     pub fn expansion(&self) -> Rect {
         match self {
@@ -93,7 +162,11 @@ impl FilterEffect {
                 let (r, dx, dy) = (f64::from(s.std_deviation * 3.0), f64::from(s.dx), f64::from(s.dy));
                 Rect::new(-(r + (-dx).max(0.0)), -(r + (-dy).max(0.0)), r + dx.max(0.0), r + dy.max(0.0))
             }
-            Self::ColorMatrix(_) => Rect::ZERO,
+            Self::AxisBlur(b) => {
+                let (x, y) = (f64::from(b.x * 3.0), f64::from(b.y * 3.0));
+                Rect::new(-x, -y, x, y)
+            }
+            Self::ColorMatrix(_) | Self::LinearColorMatrix(_) | Self::Transfer(_) => Rect::ZERO,
         }
     }
 }
@@ -206,6 +279,23 @@ mod tests {
     fn saturated(rgb: [f32; 3], amount: f32) -> [f32; 3] {
         let luma = rgb.iter().zip(LUMA).map(|(c, l)| c * l).sum::<f32>();
         rgb.map(|c| luma + (c - luma) * amount)
+    }
+
+    #[test]
+    fn light_and_back_is_the_same_value() {
+        let through = Transfer::new(|component, v| if component == 3 { v } else { of_light(light(v)) });
+        assert!(through.is_identity());
+        assert!(!Transfer::new(|_, v| light(v)).is_identity());
+        assert_eq!(light(1.0), 1.0);
+        assert!((of_light(0.5) - 0.735_36).abs() < 1e-4);
+    }
+
+    #[test]
+    fn effects_in_a_row_reach_as_far_as_all_of_them() {
+        let blur = AxisBlur { x: 2.0, y: 0.0, linear: false };
+        let shadow = DropShadow { dx: 5.0, dy: 0.0, std_deviation: 1.0, color: AlphaColor::BLACK };
+        let filter: Filter = [blur.into(), shadow.into()].into_iter().collect();
+        assert_eq!(filter.expansion(), Rect::new(-9.0, -3.0, 14.0, 3.0));
     }
 
     #[test]

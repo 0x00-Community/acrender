@@ -3,8 +3,9 @@
 //! pictures; what the host shows is drawn by libacde.
 
 use acde_scene::{Filter, FilterEffect, LayerCommand, Paint, RenderCommand, Scene};
+use acde_scene::{light, of_light};
 use glifo::FontEmbolden;
-use kurbo::{Affine, Diagonal2, Rect};
+use kurbo::{Affine, Diagonal2, Rect, Vec2};
 use peniko::{BlendMode, Color, Fill, ImageAlphaType, ImageData, ImageFormat, Style};
 use vello_cpu::{Glyph, Image, ImageSource, PaintType, Pixmap, RenderContext};
 use vello_cpu::{RasterizerSettings, Resources, TargetInit};
@@ -213,51 +214,88 @@ impl Cpu {
 
 type Plane = Vec<[f32; 4]>;
 
-fn blurred(source: &Plane, (w, h): (usize, usize), sigma: (f64, f64)) -> Plane {
-    let kernel = |sigma: f64| -> Vec<f32> {
-        if sigma <= 0.0 {
-            return vec![1.0];
-        }
-        let reach = (sigma * 3.0).ceil() as i32;
-        let raw: Vec<f64> = (-reach..=reach)
-            .map(|x| (-f64::from(x * x) / (2.0 * sigma * sigma)).exp())
-            .collect();
-        let sum: f64 = raw.iter().sum();
-        raw.iter().map(|v| (v / sum) as f32).collect()
+/// `source` blurred along the line `along`, whose length is the deviation
+fn spread(source: &Plane, (w, h): (usize, usize), along: Vec2) -> Plane {
+    let sigma = along.hypot();
+    if sigma < 1e-3 {
+        return source.clone();
+    }
+    // a px at a time along the axis it is nearer to, so that a line on the axis is of whole ones
+    let step = along / along.x.abs().max(along.y.abs());
+    let sigma = sigma / step.hypot();
+    let reach = (sigma * 3.0).ceil() as i32;
+    let raw = (-reach..=reach).map(|i| (-f64::from(i * i) / (2.0 * sigma * sigma)).exp());
+    let raw: Vec<f64> = raw.collect();
+    let sum: f64 = raw.iter().sum();
+    let at = |x: i64, y: i64| match x >= 0 && y >= 0 && x < w as i64 && y < h as i64 {
+        true => source[y as usize * w + x as usize],
+        false => [0.0; 4],
     };
-    let pass = |source: &Plane, kernel: &[f32], across: bool| -> Plane {
-        let reach = (kernel.len() / 2) as i64;
-        let mut out = vec![[0.0; 4]; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                let sum = &mut out[y * w + x];
-                for (k, weight) in kernel.iter().enumerate() {
-                    let d = k as i64 - reach;
-                    let (sx, sy) = match across {
-                        true => (x as i64 + d, y as i64),
-                        false => (x as i64, y as i64 + d),
-                    };
-                    if sx < 0 || sy < 0 || sx >= w as i64 || sy >= h as i64 {
-                        continue;
-                    }
-                    let px = source[sy as usize * w + sx as usize];
-                    for c in 0..4 {
-                        sum[c] += px[c] * weight;
-                    }
+    let mut out = vec![[0.0; 4]; w * h];
+    for (k, weight) in raw.iter().enumerate() {
+        let to = step * (k as f64 - f64::from(reach));
+        let (left, top) = (to.x.floor(), to.y.floor());
+        let (fx, fy) = (to.x - left, to.y - top);
+        let near = [
+            (0, 0, (1.0 - fx) * (1.0 - fy)),
+            (1, 0, fx * (1.0 - fy)),
+            (0, 1, (1.0 - fx) * fy),
+            (1, 1, fx * fy),
+        ];
+        for (dx, dy, share) in near.into_iter().filter(|(.., share)| *share > 0.0) {
+            let weight = (weight / sum * share) as f32;
+            for y in 0..h {
+                for x in 0..w {
+                    let px = at(x as i64 + left as i64 + dx, y as i64 + top as i64 + dy);
+                    let sum = &mut out[y * w + x];
+                    (0..4).for_each(|c| sum[c] += px[c] * weight);
                 }
             }
         }
-        out
-    };
-    let across = pass(source, &kernel(sigma.0), true);
-    pass(&across, &kernel(sigma.1), false)
+    }
+    out
+}
+
+/// `source` blurred by `sigma` along the axes of `transform`
+fn blurred(source: &Plane, size: (usize, usize), transform: Affine, sigma: (f64, f64)) -> Plane {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let (mut x, mut y) = (Vec2::new(a, b) * sigma.0, Vec2::new(c, d) * sigma.1);
+    // the same along any two lines at right angles
+    if (x.hypot() - y.hypot()).abs() < 1e-6 && x.dot(y).abs() < 1e-6 {
+        (x, y) = (Vec2::new(x.hypot(), 0.0), Vec2::new(0.0, y.hypot()));
+    }
+    spread(&spread(source, size, x), size, y)
+}
+
+/// The colour components of premultiplied pixels made something else of
+fn recolored(plane: &mut Plane, of: impl Fn([f32; 4]) -> [f32; 4]) {
+    for px in plane {
+        let a = px[3];
+        let straight = match a > 0.0 {
+            true => [px[0] / a, px[1] / a, px[2] / a, a],
+            false => [0.0; 4],
+        };
+        let [r, g, b, a] = of(straight);
+        *px = [r * a, g * a, b * a, a];
+    }
+}
+
+fn each(of: fn(f32) -> f32) -> impl Fn([f32; 4]) -> [f32; 4] {
+    move |[r, g, b, a]| [of(r), of(g), of(b), a]
+}
+
+fn multiplied(m: &[f32; 20], c: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|r| {
+        let m = &m[r * 5..r * 5 + 5];
+        let sum: f32 = (0..4).map(|i| m[i] * c[i]).sum();
+        (sum + m[4]).clamp(0.0, 1.0)
+    })
 }
 
 /// The effects of a layer on its pixels, in turn
 fn apply(pixels: &mut Pixmap, filter: &Filter, transform: Affine) {
     let size = (pixels.width() as usize, pixels.height() as usize);
     let [a, b, c, d, _, _] = transform.as_coeffs();
-    let scale = (a.hypot(b), c.hypot(d));
     let mut plane: Plane = pixels
         .data_as_u8_slice()
         .as_chunks::<4>()
@@ -269,11 +307,11 @@ fn apply(pixels: &mut Pixmap, filter: &Filter, transform: Affine) {
         match effect {
             FilterEffect::GaussianBlur(blur) => {
                 let s = f64::from(blur.std_deviation);
-                plane = blurred(&plane, size, (s * scale.0, s * scale.1));
+                plane = blurred(&plane, size, transform, (s, s));
             }
             FilterEffect::DropShadow(shadow) => {
                 let s = f64::from(shadow.std_deviation);
-                let soft = blurred(&plane, size, (s * scale.0, s * scale.1));
+                let soft = blurred(&plane, size, transform, (s, s));
                 let (dx, dy) = (f64::from(shadow.dx), f64::from(shadow.dy));
                 let (ox, oy) = (
                     (a * dx + c * dy).round() as i64,
@@ -299,22 +337,28 @@ fn apply(pixels: &mut Pixmap, filter: &Filter, transform: Affine) {
                     }
                 }
             }
-            FilterEffect::ColorMatrix(m) => {
-                for px in &mut plane {
-                    let a = px[3];
-                    let straight = match a > 0.0 {
-                        true => [px[0] / a, px[1] / a, px[2] / a, a],
-                        false => [0.0; 4],
-                    };
-                    let row = |r: usize| {
-                        let m = &m.0[r * 5..r * 5 + 5];
-                        let sum: f32 = (0..4).map(|c| m[c] * straight[c]).sum();
-                        (sum + m[4]).clamp(0.0, 1.0)
-                    };
-                    let a = row(3);
-                    *px = [row(0) * a, row(1) * a, row(2) * a, a];
+            FilterEffect::ColorMatrix(m) => recolored(&mut plane, |c| multiplied(&m.0, c)),
+            FilterEffect::LinearColorMatrix(m) => recolored(&mut plane, |c| {
+                each(of_light)(multiplied(&m.0, each(light)(c)))
+            }),
+            FilterEffect::AxisBlur(blur) => {
+                let sigma = (f64::from(blur.x), f64::from(blur.y));
+                if blur.linear {
+                    recolored(&mut plane, each(light));
+                }
+                plane = blurred(&plane, size, transform, sigma);
+                if blur.linear {
+                    recolored(&mut plane, each(of_light));
                 }
             }
+            FilterEffect::Transfer(transfer) => recolored(&mut plane, |c| {
+                std::array::from_fn(|i| {
+                    let at = c[i].clamp(0.0, 1.0) * 255.0;
+                    let table = &transfer.tables[i];
+                    let [a, b] = [at.floor(), at.ceil()].map(|at| f32::from(table[at as usize]));
+                    (a + (b - a) * at.fract()) / 255.0
+                })
+            }),
         }
     }
     for (out, px) in pixels

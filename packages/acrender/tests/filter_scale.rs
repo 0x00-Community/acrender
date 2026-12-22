@@ -54,7 +54,7 @@ fn blur(body: &str, scale: f32) -> (f64, f64) {
             .find_map(|e| match e {
                 FilterEffect::GaussianBlur(b) => Some(b.std_deviation),
                 FilterEffect::DropShadow(s) => Some(s.std_deviation),
-                FilterEffect::ColorMatrix(_) => None,
+                _ => None,
             })?;
         let to_px = layer.transform.determinant().abs().sqrt() / scale;
         let area = (layer.transform * layer.clip.clone()).bounding_box();

@@ -95,6 +95,17 @@ pub(crate) fn numbers(text: &str) -> Vec<f64> {
     out
 }
 
+/// The numbers of a list of nothing else
+pub(crate) fn only_numbers(text: &str) -> Option<Vec<f64>> {
+    let mut scanner = Scanner::new(text);
+    let mut out = Vec::new();
+    while let Some(n) = scanner.number() {
+        out.push(n);
+        scanner.separator();
+    }
+    scanner.is_empty().then_some(out)
+}
+
 /// A whole attribute as one number
 pub(crate) fn number(text: &str) -> Option<f64> {
     let mut scanner = Scanner::new(text);
@@ -366,6 +377,8 @@ mod tests {
     fn numbers_are_read_as_svg_writes_them() {
         assert_eq!(numbers("1,2 -3.5e1,.5-1"), [1.0, 2.0, -35.0, 0.5, -1.0]);
         assert_eq!(numbers("10 20 x 30"), [10.0, 20.0]);
+        assert_eq!(only_numbers("10 20 x 30"), None);
+        assert_eq!(only_numbers(" 10,20 "), Some(vec![10.0, 20.0]));
         assert_eq!(number(" 4 "), Some(4.0));
         assert_eq!(number("4px"), None);
     }

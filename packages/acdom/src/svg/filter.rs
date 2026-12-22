@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use acde_scene::peniko::Color;
 use acde_scene::peniko::{BlendMode, Compose, Mix};
-use acde_scene::{ColorMatrix, DropShadow, FilterEffect, GaussianBlur};
+use acde_scene::{AxisBlur, ColorMatrix, DropShadow, FilterEffect, GaussianBlur, Transfer};
+use acde_scene::{light, of_light};
 use acss::ComputedStyle;
 use acss::properties::keywords::ColorInterpolationFilters;
 use acss::values::effects::{AmountKind, ComputedFilterFunction};
@@ -18,7 +19,7 @@ use super::Item;
 use super::build::{Builder, Cx, svg_element};
 use super::paint::box_units;
 use super::style;
-use super::units::{Along, Length, number, numbers};
+use super::units::{Along, Length, number, only_numbers};
 use crate::NodeId;
 use crate::node::ElementData;
 
@@ -27,6 +28,9 @@ pub(super) const ANYWHERE: Rect = Rect::new(-1e9, -1e9, 1e9, 1e9);
 
 /// How many steps painting a filter may take, one whose result is used twice counted twice
 const MOST_STEPS: u64 = 256;
+
+/// How many times feComposite's `arithmetic` lays a picture over itself
+const MOST_TIMES: f64 = 8.0;
 
 /// The opacity of a picture in black
 const ALPHA: ColorMatrix = ColorMatrix([
@@ -132,16 +136,41 @@ impl Filter {
 }
 
 /// Steps while they are added
-struct Steps(Vec<Step>);
+#[derive(Default)]
+struct Steps {
+    all: Vec<Step>,
+    /// for each, whether it has one colour, more or less of it
+    plain: Vec<bool>,
+}
 
 impl Steps {
     fn add(&mut self, op: Op, reach: Rect) -> usize {
-        self.0.push(Step { op, reach });
-        self.0.len() - 1
+        self.plain.push(self.is_plain(&op));
+        self.all.push(Step { op, reach });
+        self.all.len() - 1
     }
 
     fn reach(&self, of: usize) -> Rect {
-        self.0[of].reach
+        self.all[of].reach
+    }
+
+    fn is_plain(&self, op: &Op) -> bool {
+        match op {
+            Op::Nothing | Op::Flood(_) => true,
+            Op::Source | Op::Stack(_) | Op::Picture(..) => false,
+            Op::Moved(of, _) | Op::Cut(of) | Op::Tile(of, _) => self.plain[*of],
+            Op::Blend { top, blend, .. } => {
+                let inside = matches!(blend.compose, Compose::SrcIn | Compose::SrcOut);
+                inside && blend.mix == Mix::Normal && self.plain[*top]
+            }
+            Op::Effects(of, effects) => match effects.effects() {
+                [FilterEffect::ColorMatrix(m) | FilterEffect::LinearColorMatrix(m)] => {
+                    self.plain[*of] || is_one_color(m)
+                }
+                [FilterEffect::DropShadow(_)] => false,
+                _ => self.plain[*of],
+            },
+        }
     }
 
     fn nothing(&mut self) -> usize {
@@ -153,6 +182,44 @@ impl Steps {
         let (r, e) = (self.reach(of), filter.expansion());
         let reach = Rect::new(r.x0 + e.x0, r.y0 + e.y0, r.x1 + e.x1, r.y1 + e.y1);
         self.add(Op::Effects(of, Arc::new(filter)), reach)
+    }
+
+    /// `effect`, when it paints where there was nothing, all over `area`
+    fn recolor(&mut self, of: usize, effect: FilterEffect, area: Rect) -> usize {
+        let fills = match &effect {
+            FilterEffect::ColorMatrix(m) | FilterEffect::LinearColorMatrix(m) => m.0[19] > 0.0,
+            FilterEffect::Transfer(t) => t.tables[3][0] > 0,
+            _ => false,
+        };
+        let step = self.effect(of, effect);
+        if fills {
+            self.all[step].reach = area;
+        }
+        step
+    }
+
+    /// `blur` user units along each axis, of `linear` light
+    fn blur(&mut self, of: usize, (x, y): (f64, f64), linear: bool) -> usize {
+        // of one colour there is nothing to mix
+        let linear = linear && !self.plain[of];
+        let even = (x - y).abs() <= 1e-3 * x.max(y);
+        let (x, y) = (x as f32, y as f32);
+        match (x > 0.0 || y > 0.0, even && !linear) {
+            (false, _) => of,
+            (true, true) => self.effect(of, GaussianBlur { std_deviation: x }.into()),
+            (true, false) => self.effect(of, AxisBlur { x, y, linear }.into()),
+        }
+    }
+
+    /// The components of `of` as light
+    fn decoded(&mut self, of: usize) -> usize {
+        let to = Transfer::new(|c, v| if c == 3 { v } else { light(v) });
+        self.effect(of, to.into())
+    }
+
+    fn encoded(&mut self, of: usize) -> usize {
+        let from = Transfer::new(|c, v| if c == 3 { v } else { of_light(v) });
+        self.effect(of, from.into())
     }
 
     fn cut(&mut self, of: usize, to: Rect) -> usize {
@@ -192,20 +259,21 @@ impl Steps {
     /// Only the steps that `last` is made of, a chain of effects as one; none when there are too
     /// many
     fn made_of(mut self, last: usize) -> Option<Vec<Step>> {
-        self.0.truncate(last + 1);
-        let mut uses = vec![0_u32; self.0.len()];
+        let mut steps = std::mem::take(&mut self.all);
+        steps.truncate(last + 1);
+        let mut uses = vec![0_u32; steps.len()];
         uses[last] = 1;
-        for index in (0..self.0.len()).rev() {
+        for index in (0..steps.len()).rev() {
             if uses[index] == 0 {
                 continue;
             }
-            let of: Vec<usize> = self.0[index].op.inputs().collect();
+            let of: Vec<usize> = steps[index].op.inputs().collect();
             of.into_iter().for_each(|of| uses[of] += 1);
         }
         let mut out: Vec<Step> = Vec::new();
         let mut work: Vec<u64> = Vec::new();
-        let mut to = vec![0; self.0.len()];
-        for (index, mut step) in self.0.into_iter().enumerate() {
+        let mut to = vec![0; steps.len()];
+        for (index, mut step) in steps.into_iter().enumerate() {
             if uses[index] == 0 {
                 continue;
             }
@@ -305,7 +373,7 @@ impl<'d> Builder<'d> {
         if functions.is_empty() {
             return None;
         }
-        let mut steps = Steps(Vec::new());
+        let mut steps = Steps::default();
         let mut last = steps.add(Op::Source, ink.unwrap_or(Rect::ZERO));
         for function in functions {
             let ComputedFilterFunction::Url(url) = function else {
@@ -512,15 +580,13 @@ impl<'d> Graph<'_, 'd> {
             style::color(style, groups.flood_color(), opacity)
         };
         let deviation = |default: f64| {
-            let values = attr("stdDeviation").map(numbers).unwrap_or_default();
+            let values = (attr("stdDeviation").and_then(only_numbers)).unwrap_or_default();
             let (x, y) = match values[..] {
-                [] => (default, default),
                 [both] => (both, both),
-                [x, y, ..] => (x, y),
+                [x, y] => (x, y),
+                _ => (default, default),
             };
-            let (x, y) = (x.max(0.0) * sx, y.max(0.0) * sy);
-            // the compositor blurs the same both ways
-            ((x - y).abs() <= 1e-3 * x.max(y)).then_some(x as f32)
+            (x.max(0.0) * sx, y.max(0.0) * sy)
         };
         let offset = |default: f64| {
             let one = |name: &str| attr(name).and_then(number).unwrap_or(default);
@@ -537,24 +603,34 @@ impl<'d> Graph<'_, 'd> {
             },
             "feGaussianBlur" => {
                 let of = self.input(attr("in")).step;
-                match deviation(0.0)? {
-                    std_deviation if std_deviation > 0.0 => {
-                        let blur = GaussianBlur { std_deviation };
-                        self.steps.effect(of, blur.into())
-                    }
-                    _ => of,
-                }
+                self.steps.blur(of, deviation(0.0), linear)
             }
             "feDropShadow" => {
                 let of = self.input(attr("in")).step;
                 let by = offset(2.0);
-                let shadow = DropShadow {
-                    dx: by.x as f32,
-                    dy: by.y as f32,
-                    std_deviation: deviation(2.0)?,
-                    color: flood(),
-                };
-                self.steps.effect(of, shadow.into())
+                let (x, y) = deviation(2.0);
+                let color = flood();
+                if (x - y).abs() <= 1e-3 * x.max(y) {
+                    let shadow = DropShadow {
+                        dx: by.x as f32,
+                        dy: by.y as f32,
+                        std_deviation: x as f32,
+                        color,
+                    };
+                    self.steps.effect(of, shadow.into())
+                } else {
+                    let [r, g, b, a] = color.components;
+                    let mut matrix = ColorMatrix::opacity(a);
+                    for (row, value) in [r, g, b].into_iter().enumerate() {
+                        matrix.0[row * 6] = 0.0;
+                        matrix.0[row * 5 + 4] = value;
+                    }
+                    let shadow = self.steps.effect(of, matrix.into());
+                    let shadow = self.steps.blur(shadow, (x, y), false);
+                    let reach = self.steps.reach(shadow) + by;
+                    let shadow = self.steps.add(Op::Moved(shadow, by), reach);
+                    self.steps.stack(vec![shadow, of])
+                }
             }
             "feOffset" => {
                 let of = self.input(attr("in")).step;
@@ -568,13 +644,14 @@ impl<'d> Graph<'_, 'd> {
             }
             "feColorMatrix" => {
                 let of = self.input(attr("in")).step;
-                let matrix = color_matrix(attr("type"), attr("values"))?;
-                self.steps.effect(of, shown(matrix, linear).into())
+                let matrix = color_matrix(attr("type"), attr("values"));
+                let area = self.subregion(sides).intersect(self.region);
+                self.steps.recolor(of, multiplied(matrix, linear), area)
             }
             "feComponentTransfer" => {
                 let of = self.input(attr("in")).step;
-                let matrix = transfer(children)?;
-                self.steps.effect(of, shown(matrix, linear).into())
+                let area = self.subregion(sides).intersect(self.region);
+                self.steps.recolor(of, transfer(children, linear), area)
             }
             "feMerge" => {
                 let nodes = children.iter().filter(|e| &*e.name.local == "feMergeNode");
@@ -587,7 +664,12 @@ impl<'d> Graph<'_, 'd> {
                 let bottom = self.input(attr("in2")).step;
                 let mode = attr("mode").map_or(Mix::Normal, mix);
                 let blend = BlendMode::new(mode, Compose::SrcOver);
-                self.steps.blend(top, bottom, blend)
+                match linear && mode != Mix::Normal {
+                    true => self.of_light(top, bottom, |this, a, b| {
+                        Some(this.steps.blend(a, b, blend))
+                    })?,
+                    false => self.steps.blend(top, bottom, blend),
+                }
             }
             "feComposite" => {
                 let top = self.input(attr("in")).step;
@@ -601,14 +683,25 @@ impl<'d> Graph<'_, 'd> {
                     Some("arithmetic") => {
                         let k = ["k1", "k2", "k3", "k4"]
                             .map(|k| attr(k).and_then(number).unwrap_or(0.0));
-                        let step = self.arithmetic(top, bottom, k)?;
+                        let area = self.subregion(sides).intersect(self.region);
+                        let step = match linear && k[..3].iter().filter(|k| **k != 0.0).count() > 1
+                        {
+                            true => self
+                                .of_light(top, bottom, |this, a, b| this.arithmetic(a, b, k, area)),
+                            false => self.arithmetic(top, bottom, k, area),
+                        }?;
                         self.finish(primitive, step, sides);
                         return Some(());
                     }
                     _ => Compose::SrcOver,
                 };
                 let blend = BlendMode::new(Mix::Normal, compose);
-                self.steps.blend(top, bottom, blend)
+                match linear && compose == Compose::Plus {
+                    true => self.of_light(top, bottom, |this, a, b| {
+                        Some(this.steps.blend(a, b, blend))
+                    })?,
+                    false => self.steps.blend(top, bottom, blend),
+                }
             }
             "feTile" => {
                 let of = self.input(attr("in"));
@@ -624,6 +717,19 @@ impl<'d> Graph<'_, 'd> {
         };
         self.finish(primitive, step, sides);
         Some(())
+    }
+
+    /// What `mix` makes of the light of `a` and `b`. Only done where the values make a difference to
+    /// all of the picture: laid over one another they do where both are translucent
+    fn of_light(
+        &mut self,
+        a: usize,
+        b: usize,
+        mix: impl FnOnce(&mut Self, usize, usize) -> Option<usize>,
+    ) -> Option<usize> {
+        let (a, b) = (self.steps.decoded(a), self.steps.decoded(b));
+        let mixed = mix(self, a, b)?;
+        Some(self.steps.encoded(mixed))
     }
 
     /// Adds an `<feImage>` that shows `picture`
@@ -670,28 +776,40 @@ impl<'d> Graph<'_, 'd> {
     }
 
     /// `k1 * a * b + k2 * a + k3 * b + k4`, of premultiplied colours
-    fn arithmetic(&mut self, a: usize, b: usize, [k1, k2, k3, k4]: [f64; 4]) -> Option<usize> {
-        if k4 > 0.0 {
-            return None;
+    fn arithmetic(
+        &mut self,
+        a: usize,
+        b: usize,
+        [k1, k2, k3, k4]: [f64; 4],
+        area: Rect,
+    ) -> Option<usize> {
+        let white = |this: &mut Self, alpha: f64| {
+            let color = Color::WHITE.with_alpha(alpha as f32);
+            this.steps.add(Op::Flood(color), area)
+        };
+        // no input makes it less than all there is
+        if k4 + k1.min(0.0) + k2.min(0.0) + k3.min(0.0) >= 1.0 {
+            return Some(white(self, 1.0));
         }
         // what of one is outside the other: exact where that one is opaque or transparent, as what
         // an inner shadow is cut out of
         let out = BlendMode::new(Mix::Normal, Compose::SrcOut);
         match (k1, k2, k3) {
+            _ if k4 > 0.0 && k1 >= 0.0 && k2 >= 0.0 && k3 >= 0.0 => {}
+            _ if k4 != 0.0 => return None,
             (0.0, -1.0, 1.0) => return Some(self.steps.blend(b, a, out)),
             (0.0, 1.0, -1.0) => return Some(self.steps.blend(a, b, out)),
-            _ if k1 < 0.0 || k2 < 0.0 || k3 < 0.0 || k4 < 0.0 => return None,
+            _ if k1 < 0.0 || k2 < 0.0 || k3 < 0.0 => return None,
             _ => {}
         }
         let mut terms = Vec::new();
         let mut term = |steps: &mut Steps, of: usize, k: f64| {
-            if k > 0.0 {
-                let scaled = ColorMatrix::opacity(k as f32).into();
-                terms.push(if k == 1.0 {
-                    of
-                } else {
-                    steps.effect(of, scaled)
-                });
+            // more than all of it is it on top of itself: only that way colours get lighter
+            let whole = k.min(MOST_TIMES).floor();
+            terms.extend((0..whole as usize).map(|_| of));
+            if k - whole > 0.0 {
+                let scaled = ColorMatrix::opacity((k - whole).min(1.0) as f32);
+                terms.push(steps.effect(of, scaled.into()));
             }
         };
         if k1 > 0.0 {
@@ -701,6 +819,9 @@ impl<'d> Graph<'_, 'd> {
         }
         term(self.steps, a, k2);
         term(self.steps, b, k3);
+        if k4 > 0.0 {
+            terms.push(white(self, k4));
+        }
         let plus = BlendMode::new(Mix::Normal, Compose::Plus);
         let sum = terms
             .into_iter()
@@ -709,31 +830,42 @@ impl<'d> Graph<'_, 'd> {
     }
 }
 
-/// `matrix` for colours in sRGB, when its own are linear: exact for the components that it sets, not
-/// for those it mixes
-fn shown(mut matrix: ColorMatrix, linear: bool) -> ColorMatrix {
-    if linear {
-        for row in matrix.0.as_chunks_mut::<5>().0.iter_mut().take(3) {
-            if row[..4].iter().all(|k| *k == 0.0) {
-                let light = row[4].clamp(0.0, 1.0);
-                row[4] = match light <= 0.003_130_8 {
-                    true => light * 12.92,
-                    false => 1.055 * light.powf(1.0 / 2.4) - 0.055,
-                };
-            }
-        }
-    }
-    matrix
+/// Whether `matrix` makes one colour of all
+fn is_one_color(matrix: &ColorMatrix) -> bool {
+    let rows = matrix.0.as_chunks::<5>().0;
+    rows[..3].iter().all(|row| row[..4] == [0.0; 4])
 }
 
-fn color_matrix(kind: Option<&str>, values: Option<&str>) -> Option<ColorMatrix> {
-    let values = values.map(numbers);
+/// Multiplication by `matrix`, of light when the colours are `linear`: only when that matters
+fn multiplied(mut matrix: ColorMatrix, linear: bool) -> FilterEffect {
+    let rows = matrix.0.as_chunks_mut::<5>().0;
+    let alpha = rows[3];
+    let alone = |row: usize| {
+        let mut own = [0.0; 5];
+        own[row] = 1.0;
+        own
+    };
+    let simple = |(index, row): (usize, &[f32; 5])| row[..4] == [0.0; 4] || *row == alone(index);
+    if !linear {
+        return matrix.into();
+    }
+    if alpha[..3] != [0.0; 3] || !rows[..3].iter().enumerate().all(simple) {
+        return FilterEffect::LinearColorMatrix(matrix);
+    }
+    for row in &mut rows[..3] {
+        row[4] = of_light(row[4].clamp(0.0, 1.0));
+    }
+    matrix.into()
+}
+
+fn color_matrix(kind: Option<&str>, values: Option<&str>) -> ColorMatrix {
+    let values = values.and_then(only_numbers);
     let one = |default: f64| {
         let first = values.as_ref().and_then(|v| v.first().copied());
         first.unwrap_or(default) as f32
     };
-    Some(match kind.unwrap_or("matrix") {
-        "saturate" => ColorMatrix::saturate(one(1.0).max(0.0)),
+    match kind.unwrap_or("matrix") {
+        "saturate" => ColorMatrix::saturate(one(1.0)),
         "hueRotate" => ColorMatrix::hue_rotate(one(0.0).to_radians()),
         "luminanceToAlpha" => LUMINANCE_TO_ALPHA,
         _ => match &values {
@@ -744,47 +876,97 @@ fn color_matrix(kind: Option<&str>, values: Option<&str>) -> Option<ColorMatrix>
                 values.try_into().map_or(ColorMatrix::IDENTITY, ColorMatrix)
             }
         },
-    })
+    }
 }
 
-/// The functions of a `<feComponentTransfer>`; `None` when one is not a line
-fn transfer(functions: &[&ElementData]) -> Option<ColorMatrix> {
-    let mut matrix = ColorMatrix::IDENTITY;
-    for (row, name) in ["feFuncR", "feFuncG", "feFuncB", "feFuncA"]
-        .into_iter()
-        .enumerate()
-    {
-        let Some(function) = functions.iter().rev().find(|e| &*e.name.local == name) else {
-            continue;
-        };
-        let attr = |name: &str| function.attr(LocalName::from(name));
+/// An `<feFuncR>` and its like
+enum Function {
+    /// slope and intercept
+    Line(f64, f64),
+    /// amplitude, exponent and offset
+    Gamma(f64, f64, f64),
+    /// values at even distances, with lines between them
+    Table(Vec<f64>),
+    /// values that each hold for a part
+    Discrete(Vec<f64>),
+}
+
+impl Function {
+    fn of(element: &ElementData) -> Self {
+        let attr = |name: &str| element.attr(LocalName::from(name));
         let value = |name: &str, default: f64| attr(name).and_then(number).unwrap_or(default);
-        let (slope, intercept) = match attr("type") {
-            Some("linear") => (value("slope", 1.0), value("intercept", 0.0)),
+        let values = || (attr("tableValues").and_then(only_numbers)).unwrap_or_default();
+        match attr("type") {
+            Some("linear") => Self::Line(value("slope", 1.0), value("intercept", 0.0)),
             Some("gamma") => {
                 let (amplitude, offset) = (value("amplitude", 1.0), value("offset", 0.0));
                 match value("exponent", 1.0) {
-                    0.0 => (0.0, amplitude + offset),
-                    1.0 => (amplitude, offset),
-                    _ if amplitude == 0.0 => (0.0, offset),
-                    _ => return None,
+                    1.0 => Self::Line(amplitude, offset),
+                    exponent => Self::Gamma(amplitude, exponent, offset),
                 }
             }
-            Some(kind @ ("table" | "discrete")) => {
-                let values = attr("tableValues").map(numbers).unwrap_or_default();
-                match values[..] {
-                    [] => (1.0, 0.0),
-                    [first, ref rest @ ..] if rest.iter().all(|v| *v == first) => (0.0, first),
-                    [first, last] if kind == "table" => (last - first, first),
-                    _ => return None,
+            Some(kind @ ("table" | "discrete")) => match (values(), kind) {
+                (values, _) if values.is_empty() => Self::Line(1.0, 0.0),
+                (values, _) if values.len() == 1 => Self::Line(0.0, values[0]),
+                (values, "table") if values.len() == 2 => {
+                    Self::Line(values[1] - values[0], values[0])
                 }
+                (values, "table") => Self::Table(values),
+                (values, _) => Self::Discrete(values),
+            },
+            _ => Self::Line(1.0, 0.0),
+        }
+    }
+
+    fn at(&self, value: f64) -> f64 {
+        match self {
+            Self::Line(slope, intercept) => slope * value + intercept,
+            Self::Gamma(amplitude, exponent, offset) => amplitude * value.powf(*exponent) + offset,
+            Self::Table(values) => {
+                let last = values.len() - 1;
+                let at = value * last as f64;
+                let from = (at as usize).min(last);
+                let to = (from + 1).min(last);
+                values[from] + (at - from as f64) * (values[to] - values[from])
             }
-            _ => continue,
+            Self::Discrete(values) => {
+                let at = (value * values.len() as f64) as usize;
+                values[at.min(values.len() - 1)]
+            }
+        }
+    }
+}
+
+/// What an `<feComponentTransfer>` with these children does: a matrix when that is enough
+fn transfer(functions: &[&ElementData], linear: bool) -> FilterEffect {
+    let functions = ["feFuncR", "feFuncG", "feFuncB", "feFuncA"].map(|name| {
+        // the last of a kind counts
+        let own = functions.iter().rev().find(|e| &*e.name.local == name);
+        own.map_or(Function::Line(1.0, 0.0), |e| Function::of(e))
+    });
+    let mut matrix = ColorMatrix::IDENTITY;
+    let lines = functions.iter().enumerate().all(|(row, function)| {
+        let Function::Line(slope, intercept) = *function else {
+            return false;
         };
         matrix.0[row * 6] = slope as f32;
         matrix.0[row * 5 + 4] = intercept as f32;
+        true
+    });
+    if lines {
+        match multiplied(matrix, linear) {
+            FilterEffect::LinearColorMatrix(_) => {}
+            simple => return simple,
+        }
     }
-    Some(matrix)
+    let table = Transfer::new(|component, value| {
+        let function = |value: f32| functions[component].at(value.into()).clamp(0.0, 1.0) as f32;
+        match linear && component < 3 {
+            true => of_light(function(light(value))),
+            false => function(value),
+        }
+    });
+    table.into()
 }
 
 fn mix(mode: &str) -> Mix {
