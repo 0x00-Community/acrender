@@ -318,7 +318,7 @@ impl HoistedPaintChild {
         }
         let location = node.final_layout().location;
         let mut overflow = match ink {
-            true => *node.ink_overflow(),
+            true => *node.filtered_ink(),
             false => *node.scrollable_overflow(),
         };
         if let Some(transform) = node.transform().as_deref() {

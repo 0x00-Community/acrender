@@ -347,6 +347,14 @@ impl Node {
         &self.layout_data().ink_overflow
     }
 
+    /// [`ink_overflow`](Self::ink_overflow) as the box's own `filter` spreads it: what is seen of
+    /// the box from outside
+    #[inline]
+    pub fn filtered_ink(&self) -> &KurboRect {
+        let data = self.layout_data();
+        data.filtered_ink.as_deref().unwrap_or(&data.ink_overflow)
+    }
+
     /// The `damaged_descendants` flag, if this node kind carries it (element or
     /// document nodes). Returns `None` for text/comment nodes.
     #[inline]

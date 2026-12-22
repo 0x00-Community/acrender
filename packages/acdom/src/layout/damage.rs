@@ -599,11 +599,16 @@ pub(crate) fn style_damage(
 
 /// acrender: whether what `layout::ink` reads that acss counts as a repaint changed
 fn ink_changed(o: &acss::properties::Groups, n: &acss::properties::Groups) -> bool {
+    use super::ink;
     o.outline_style() != n.outline_style()
         || o.outline_width() != n.outline_width()
         || o.outline_offset() != n.outline_offset()
         || o.text_underline_offset() != n.text_underline_offset()
         || o.text_decoration_thickness() != n.text_decoration_thickness()
+        || (o.filter() != n.filter()
+            && (ink::refers_to_filter(o)
+                || ink::refers_to_filter(n)
+                || ink::filter_outsets(o, 1.0) != ink::filter_outsets(n, 1.0)))
 }
 
 /// acrender: whether what `resolve_2d_transform` reads changed

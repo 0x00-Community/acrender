@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use acss::ComputedStyle;
 use acss::properties::keywords::{BorderStyle, OutlineStyle};
 use acss::values::decoration::ThicknessOf;
+use acss::values::effects::ComputedFilterFunction;
 use acss::values::length::ComputedMargin;
 use acss::values::outline::ComputedOutlineOffset;
 use kurbo::Rect;
@@ -111,6 +112,27 @@ pub fn box_outsets(style: &ComputedStyle) -> Outsets {
         outsets = outsets.max(Outsets::all(reach.max(0.0)));
     }
     outsets
+}
+
+/// How far the functions of `filter` spread what they are given, `zoom` px to one of theirs
+/// (acde-scene `Filter::expansion`). What a `url()` does is not known here
+pub fn filter_outsets(style: &acss::properties::Groups, zoom: f64) -> Outsets {
+    let px = |length: f32| f64::from(length) * zoom;
+    let reach = |filter: &ComputedFilterFunction| match filter {
+        ComputedFilterFunction::Blur(deviation) => Outsets::all(3.0 * px(*deviation)),
+        ComputedFilterFunction::DropShadow(shadow) => {
+            Outsets::shadow(px(shadow.x), px(shadow.y), 3.0 * px(shadow.blur))
+        }
+        _ => Outsets::default(),
+    };
+    let filters = style.filter().0.iter().map(reach);
+    filters.fold(Outsets::default(), Outsets::add)
+}
+
+/// Whether `filter` refers to a `<filter>`
+pub fn refers_to_filter(style: &acss::properties::Groups) -> bool {
+    let mut filters = style.filter().0.iter();
+    filters.any(|f| matches!(f, ComputedFilterFunction::Url(_)))
 }
 
 /// Whether the ink of what `node` holds stops at its box: it clips its overflow (`overflow` other
@@ -372,6 +394,28 @@ mod tests {
         assert_eq!(ink(&doc, "o"), kurbo::Rect::new(-28.0, -28.0, 228.0, 68.0));
         assert_eq!(ink(&doc, "i"), kurbo::Rect::new(0.0, 0.0, 200.0, 40.0));
         assert_eq!(ink(&doc, "n"), kurbo::Rect::new(0.0, 0.0, 200.0, 40.0));
+    }
+
+    /// A box holds what the filters of its children spread: past them, in their own space, and as
+    /// far as the region of a `<filter>`
+    #[test]
+    fn a_boxs_ink_holds_what_its_childrens_filters_spread() {
+        let html = "<style>body { margin: 0 } div { width: 100px } p { margin: 0; height: 20px }</style>\
+            <div id=b><p id=c style='filter: blur(2px) drop-shadow(10px 0 1px red)'></p></div>\
+            <div id=t><p style='filter: blur(2px); transform: scale(2); transform-origin: 0 0'></p></div>\
+            <div id=u><p style='filter: url(#f)'></p></div>\
+            <svg width=0 height=0><filter id=f x=-1 y=-1 width=3 height=3><feGaussianBlur stdDeviation=1 /></filter></svg>";
+        let mut doc = load(html, 2.0);
+        assert_eq!(ink(&doc, "b"), kurbo::Rect::new(-12.0, -18.0, 238.0, 58.0));
+        assert_eq!(ink(&doc, "c"), kurbo::Rect::new(0.0, 0.0, 200.0, 40.0));
+        assert_eq!(ink(&doc, "t"), kurbo::Rect::new(-24.0, -24.0, 424.0, 104.0));
+        if cfg!(feature = "svg") {
+            assert_eq!(ink(&doc, "u"), kurbo::Rect::new(-200.0, -40.0, 400.0, 80.0));
+        }
+        let c = doc.get_element_by_id("c").unwrap();
+        doc.mutate().set_style_property(c, "filter", "blur(5px)");
+        doc.resolve(0.0);
+        assert_eq!(ink(&doc, "b"), kurbo::Rect::new(-30.0, -30.0, 230.0, 70.0));
     }
 
     /// A box holds its children's ink and its lines': its text grown by an em, and its text

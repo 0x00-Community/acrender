@@ -140,7 +140,7 @@ impl Dep {
             && self.viewport_scroll == self.root.then(|| viewport_scroll_of(doc))
             && self.children.as_deref() == node.paint_children.borrow().as_deref()
             && self.hoisted.iter().copied().eq(hoisted_of(doc, node))
-            && self.overflow.is_none_or(|o| o == *node.ink_overflow())
+            && self.overflow.is_none_or(|o| o == *node.filtered_ink())
     }
 }
 

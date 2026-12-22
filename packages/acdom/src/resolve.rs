@@ -254,7 +254,7 @@ impl BaseDocument {
             }
 
             let overflow = *node.scrollable_overflow();
-            let ink = *node.ink_overflow();
+            let ink = *node.filtered_ink();
             return (
                 transform.transform_rect_bbox(overflow),
                 transform.transform_rect_bbox(ink),
@@ -330,6 +330,9 @@ impl BaseDocument {
         data.overflow_of = laid_out;
         data.laid_out = false;
         *self.nodes[node_id].layout_children.get_mut() = layout_children;
+        let filtered = self.ink_through_filter(node_id, ink, scale);
+        self.nodes[node_id].layout_data_mut().filtered_ink = filtered.map(Box::new);
+        let ink = filtered.unwrap_or(ink);
 
         let scaled_x = self.nodes[node_id].final_layout().location.x as f64 * scale;
         let scaled_y = self.nodes[node_id].final_layout().location.y as f64 * scale;
@@ -344,6 +347,28 @@ impl BaseDocument {
             full.transform_rect_bbox(overflow),
             full.transform_rect_bbox(ink),
         )
+    }
+
+    /// `ink` (device px, `scale` of a CSS px) as the `filter` of the box `node_id` spreads it, when it does
+    fn ink_through_filter(&self, node_id: NodeId, ink: Rect, scale: f64) -> Option<Rect> {
+        use crate::layout::ink::{filter_outsets, refers_to_filter};
+        let style = self.nodes[node_id].style()?;
+        let groups = &style.groups;
+        if groups.filter().0.is_empty() {
+            return None;
+        }
+        let zoom = f64::from(style.effective_zoom());
+        let spread = match refers_to_filter(groups) {
+            #[cfg(feature = "svg")]
+            true => {
+                let region = self.svg_effects(node_id)?.filter?.region;
+                ink.union(region.scale_from_origin(scale * zoom))
+            }
+            #[cfg(not(feature = "svg"))]
+            true => ink,
+            false => filter_outsets(groups, zoom).grow(ink, scale),
+        };
+        (spread != ink).then_some(spread)
     }
 
     /// acrender: the ink of what the box `node_id` paints itself (see `layout::ink`): its border

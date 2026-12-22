@@ -784,7 +784,7 @@ impl ElementCx<'_, '_> {
             layout.size.width as f64 * scale,
             layout.size.height as f64 * scale,
         );
-        let overflow = *node.ink_overflow();
+        let overflow = *node.filtered_ink();
         let local = transform
             * Affine::translate(
                 Vec2::new(layout.location.x as f64, layout.location.y as f64) * scale,

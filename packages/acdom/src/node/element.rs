@@ -137,6 +137,8 @@ pub struct LayoutData {
     /// acrender: the area the box and what it holds may paint (see `layout::ink`), in the same
     /// space and device pixels as `scrollable_overflow`, which it contains
     pub ink_overflow: KurboRect,
+    /// `ink_overflow` as the box's own `filter` spreads it, when it does
+    pub filtered_ink: Option<Box<KurboRect>>,
     /// acrender: the box (`final_layout` but its location) and the scale its transform,
     /// `scrollable_overflow` and `ink_overflow` were worked out for: a box laid out again without
     /// damage of its own (its container narrower, the viewport smaller) works them out again when
@@ -169,6 +171,7 @@ impl LayoutData {
             scroll_offset: crate::Point::ZERO,
             scrollable_overflow: KurboRect::ZERO,
             ink_overflow: KurboRect::ZERO,
+            filtered_ink: None,
             overflow_of: (Layout::new(), 0.0),
             laid_out: false,
             disturbed: false,
