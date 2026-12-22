@@ -1626,6 +1626,10 @@ impl Node {
     pub fn painted_whole_in(&self, parent: &Node) -> Option<FlowPhase> {
         use acss::properties::keywords::Float;
         let style = self.style()?;
+        // acrender: with the shapes of the <svg> it is in
+        if self.is_svg_foreign_object() {
+            return Some(FlowPhase::InlineContent);
+        }
         if *style.groups.float() != Float::None {
             return Some(FlowPhase::Floats);
         }

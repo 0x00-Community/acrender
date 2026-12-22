@@ -101,10 +101,10 @@ pub(crate) type SvgEffects = (Box<acdom::svg::Effects>, Affine, kurbo::Rect);
 pub(crate) enum SvgEffects {}
 
 /// acrender: paints `paint` under `effects`, if any
-pub(crate) fn maybe_with_svg_effects<S: PaintScene>(
-    scene: &mut S,
+pub(crate) fn maybe_with_svg_effects(
+    scene: &mut acde_scene::Scene,
     effects: Option<&SvgEffects>,
-    paint: impl FnOnce(&mut S),
+    paint: impl FnOnce(&mut acde_scene::Scene),
 ) {
     match effects {
         None => paint(scene),

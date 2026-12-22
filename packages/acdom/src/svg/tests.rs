@@ -444,3 +444,96 @@ fn an_image_without_a_link_shows_nothing() {
     doc.resolve(0.0);
     assert!(picture_of(&doc).is_none());
 }
+
+fn by_id(doc: &BaseDocument, id: &str) -> crate::NodeId {
+    doc.get_element_by_id(id).expect("an element of that id")
+}
+
+/// The transform of the box of the `<foreignObject>` `#f` to its `<svg>`, and its size
+fn placed(doc: &BaseDocument) -> ([f64; 6], (f32, f32)) {
+    let node = &doc.nodes[by_id(doc, "f")];
+    let to = node.transform().as_deref().expect("a transform");
+    let size = node.final_layout().size;
+    (to.as_coeffs(), (size.width, size.height))
+}
+
+#[test]
+fn a_foreign_object_is_laid_out_where_the_tree_has_it() {
+    let doc = page(
+        "<svg width=200 height=200 viewBox='0 0 100 100'><g transform='translate(10 20)'>\
+         <foreignObject id=f x=5 y=5 width=40% height=30><div id=d>x</div></foreignObject>\
+         </g></svg>",
+    );
+    assert_eq!(
+        placed(&doc),
+        ([2.0, 0.0, 0.0, 2.0, 30.0, 50.0], (40.0, 30.0))
+    );
+    let width = doc.nodes[by_id(&doc, "d")].final_layout().size.width;
+    assert_eq!(width, 40.0);
+}
+
+#[test]
+fn a_zoomed_foreign_object_is_laid_out_in_zoomed_px() {
+    let doc = page(
+        "<svg width=100 height=100 style='zoom: 2'>\
+         <foreignObject id=f x=5 y=5 width=40 height=30><div>x</div></foreignObject></svg>",
+    );
+    assert_eq!(
+        placed(&doc),
+        ([1.0, 0.0, 0.0, 1.0, 10.0, 10.0], (80.0, 60.0))
+    );
+}
+
+#[test]
+fn a_foreign_object_shown_nowhere_takes_no_hits() {
+    let doc = page(
+        "<style>body { margin: 0 }</style><svg id=s width=200 height=200><defs>\
+         <foreignObject id=f width=50 height=50><div id=d>xxxxxxxxx</div></foreignObject>\
+         </defs></svg>",
+    );
+    assert_eq!(placed(&doc).1, (0.0, 0.0));
+    assert_eq!(doc.hit(5.0, 5.0).map(|h| h.node_id), Some(by_id(&doc, "s")));
+}
+
+#[test]
+fn a_copied_foreign_object_is_laid_out_for_its_first_place() {
+    let svg = "<svg width=200 height=200><defs><g id=g>\
+               <foreignObject id=f width=50 height=50><div>x</div></foreignObject></g></defs>\
+               <use href='#g' x=20 /><use href='#g' x=100 /></svg>";
+    let doc = page(svg);
+    assert_eq!(
+        placed(&doc),
+        ([1.0, 0.0, 0.0, 1.0, 20.0, 0.0], (50.0, 50.0))
+    );
+    let tree = tree_of(svg);
+    let marks = all(&tree)
+        .into_iter()
+        .filter_map(|(item, _)| match &item.kind {
+            Kind::Foreign(foreign) => Some(foreign.placed),
+            _ => None,
+        });
+    assert_eq!(marks.collect::<Vec<_>>(), [true, false]);
+}
+
+#[test]
+fn a_foreign_object_of_another_svg_is_not_shown() {
+    let doc = page(
+        "<svg width=1 height=1><foreignObject id=f width=50 height=50></foreignObject></svg>\
+         <svg id=s width=200 height=200><use href='#f' /></svg>",
+    );
+    let tree = build(&doc, by_id(&doc, "s"), (200.0, 200.0));
+    assert!(!tree.holds_boxes());
+}
+
+#[test]
+fn a_foreign_object_appears_with_the_box_of_its_svg() {
+    let mut doc = page(
+        "<svg id=s width=0 height=200><foreignObject id=f width=50 height=50>\
+         <div>x</div></foreignObject></svg>",
+    );
+    let width = crate::QualName::new(None, markup5ever::ns!(), "width".into());
+    let svg = by_id(&doc, "s");
+    doc.mutate().set_attribute(svg, width, "100");
+    doc.resolve(0.0);
+    assert_eq!(placed(&doc), ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], (50.0, 50.0)));
+}

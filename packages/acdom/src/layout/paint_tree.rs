@@ -604,7 +604,10 @@ impl BaseDocument {
                     false => None,
                 };
                 let is_sc_root = own_sc_root || part.is_some_and(|(_, sc_root)| sc_root);
-                if child.paints_as_layer(is_sc_root) || part.is_some() {
+                // acrender: a <foreignObject> paints with the shapes around it, not as a layer
+                if self.is_in_svg_tree(child) {
+                    paint_children.push(child_id);
+                } else if child.paints_as_layer(is_sc_root) || part.is_some() {
                     let z_index = match (own_sc_root, part) {
                         (true, _) => child.used_z_index(is_flex_or_grid),
                         (false, Some((z_index, _))) => z_index,

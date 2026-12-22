@@ -9,6 +9,7 @@
 mod build;
 mod clip;
 mod filter;
+mod foreign;
 mod image;
 mod marker;
 mod paint;
@@ -27,6 +28,8 @@ use kurbo::{Affine, BezPath, Rect, Shape as _, Stroke};
 
 pub(crate) use build::build;
 pub use filter::Filter;
+pub use foreign::Foreign;
+pub(crate) use foreign::{Placement, laid_out_by};
 pub use image::Picture;
 pub use text::{Face, Glyphs, Text, synthetic_bold};
 pub(crate) use units::{AspectRatio, view_box};
@@ -42,6 +45,8 @@ pub struct SvgTree {
     /// from the user space of the `<svg>`'s children to the content box
     pub transform: Affine,
     pub items: Vec<Item>,
+    /// its `<foreignObject>`s, each once
+    pub(crate) foreign: Vec<Placement>,
 }
 
 /// One rendered element
@@ -67,6 +72,18 @@ pub enum Kind {
     Shape(Box<Shape>),
     Text(Box<Text>),
     Image(Box<Picture>),
+    Foreign(Foreign),
+}
+
+impl Kind {
+    /// Whether there is a `<foreignObject>` in it: a box of CSS may paint past its item's ink
+    pub fn holds_boxes(&self) -> bool {
+        match self {
+            Kind::Foreign(_) => true,
+            Kind::Group(group) => group.holds_boxes,
+            _ => false,
+        }
+    }
 }
 
 /// Children in a coordinate system and viewport of their own (`<svg>`, `<symbol>`, a marker) or in
@@ -78,6 +95,8 @@ pub struct Group {
     /// from the children's coordinates to the element's user space
     pub transform: Affine,
     pub items: Vec<Item>,
+    /// see [`Kind::holds_boxes`]
+    pub holds_boxes: bool,
 }
 
 /// What is done with an element's picture as a whole: in order, filtered, clipped, masked, made
@@ -228,7 +247,13 @@ impl SvgTree {
         Self {
             transform: Affine::IDENTITY,
             items: Vec::new(),
+            foreign: Vec::new(),
         }
+    }
+
+    /// Whether there is a `<foreignObject>` in it
+    pub fn holds_boxes(&self) -> bool {
+        !self.foreign.is_empty()
     }
 }
 

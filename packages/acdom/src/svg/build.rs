@@ -15,7 +15,9 @@ use markup5ever::{LocalName, ns};
 
 use super::text::{Decorating, MAX_MARKS, with_lines};
 use super::units::{Along, Length, Metrics};
-use super::{AspectRatio, Effects, Group, Item, Kind, Paint, SvgTree, style, union, view_box};
+use super::{
+    AspectRatio, Effects, Group, Item, Kind, Paint, Placement, SvgTree, style, union, view_box,
+};
 use crate::acss_to_kurbo::transform_about;
 use crate::node::ElementData;
 use crate::{BaseDocument, NodeId};
@@ -80,6 +82,10 @@ pub(super) struct Builder<'d> {
     pub text: Option<parley::LayoutContext<crate::node::TextBrush>>,
     /// how many more marks the lines of `text-decoration` may have
     pub marks: usize,
+    /// the `<svg>` the tree is of, when it is of one
+    pub root: Option<NodeId>,
+    /// the `<foreignObject>`s built, wherever they are used
+    pub foreign: Vec<Placement>,
 }
 
 /// What a reference is followed for
@@ -105,7 +111,7 @@ impl Drawn {
             Kind::Group(group) => group.stroke_box(),
             Kind::Shape(shape) => shape.stroke_box(self.bounds),
             Kind::Text(text) => text.stroke_box(self.bounds),
-            Kind::Image(_) => self.bounds,
+            Kind::Image(_) | Kind::Foreign(_) => self.bounds,
         }
     }
 }
@@ -117,7 +123,7 @@ impl Group {
                 Kind::Group(group) => group.stroke_box(),
                 Kind::Shape(shape) => shape.stroke_box(item.bounds),
                 Kind::Text(text) => text.stroke_box(item.bounds),
-                Kind::Image(_) => item.bounds,
+                Kind::Image(_) | Kind::Foreign(_) => item.bounds,
             };
             let place = self.transform * item.transform;
             union(all, own.map(|r| place.transform_rect_bbox(r)))
@@ -138,6 +144,7 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> Svg
     }
     let mut builder = Builder::new(doc);
     builder.zoom = zoom;
+    builder.root = Some(svg);
     let viewport = Rect::new(0.0, 0.0, w / zoom, h / zoom);
     let Ok(view_box) = view_box(element.attr(LocalName::from("viewBox"))) else {
         return SvgTree::empty();
@@ -153,8 +160,13 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> Svg
         context: None,
         lines: None,
     };
-    let items = builder.children(svg, style, &cx);
-    SvgTree { transform, items }
+    let mut items = builder.children(svg, style, &cx);
+    let foreign = builder.placements(&mut items, transform);
+    SvgTree {
+        transform,
+        items,
+        foreign,
+    }
 }
 
 /// What the `<clipPath>`, `<mask>`s and `<filter>` that the CSS box of `node` refers to do with its
@@ -225,6 +237,8 @@ impl<'d> Builder<'d> {
             shared: HashMap::new(),
             text: None,
             marks: MAX_MARKS,
+            root: None,
+            foreign: Vec::new(),
         }
     }
 
@@ -414,6 +428,7 @@ impl<'d> Builder<'d> {
                 | "polygon"
                 | "text"
                 | "image"
+                | "foreignObject"
         );
         if !rendered || self.depth >= MAX_DEPTH || !self.passes_conditions(element) {
             return None;
@@ -436,6 +451,7 @@ impl<'d> Builder<'d> {
             "use" => this.instance(node, element, &style, cx),
             "text" => this.text(node, element, &style, cx),
             "image" => this.image(element, &style, cx),
+            "foreignObject" => this.foreign(node, &style, cx),
             _ => this.shape(node, element, &style, cx),
         });
         self.depth -= 1;
@@ -552,8 +568,10 @@ impl<'d> Builder<'d> {
         };
         let bounds = of(|item| item.bounds);
         let ink = of(|item| item.ink);
+        let holds_boxes = items.iter().any(|item| item.kind.holds_boxes());
         // one that cuts nothing off is not worth a layer
-        let clip = clip.filter(|clip| ink.is_some_and(|ink| !clip.contains_rect(ink)));
+        let clip =
+            clip.filter(|clip| holds_boxes || ink.is_some_and(|ink| !clip.contains_rect(ink)));
         let ink = match clip {
             Some(clip) => ink.map(|r| r.intersect(clip)),
             None => ink,
@@ -563,6 +581,7 @@ impl<'d> Builder<'d> {
                 clip,
                 transform,
                 items,
+                holds_boxes,
             }),
             bounds,
             ink,

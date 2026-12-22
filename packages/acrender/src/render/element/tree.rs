@@ -163,7 +163,13 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // apply to them
         let shown = *style.groups.visibility() == Visibility::Visible;
 
-        let opacity = style.groups.opacity().0;
+        // acrender: the opacity, filter, clip-path and mask of a <foreignObject> are those of its
+        // item of the <svg>'s tree (`crate::svg_tree`)
+        let in_svg_tree = self.dom.is_in_svg_tree(node);
+        let opacity = match in_svg_tree {
+            true => 1.0,
+            false => style.groups.opacity().0,
+        };
         if opacity == 0.0 {
             return;
         }
@@ -298,6 +304,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             return;
         };
 
+        #[cfg(feature = "svg")]
+        let should_clip = should_clip && !cx.svg_fits();
+
         // If this element clips its overflow it establishes a scrollport: narrow the clip
         // rectangle passed to descendants to the visible (clipped) region so that content
         // scrolled out of view is culled rather than drawn and clipped away. The box used
@@ -350,7 +359,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         y: -node.scroll_offset().y * self.scale,
                     });
                     if phase == Phase::Foreground {
-                        cx.draw_own_content(scene, shown, content_position);
+                        cx.draw_own_content(scene, shown, content_position, child_clip_rect);
                     }
                     cx.draw_flow(scene, child_clip_rect, phase);
                     if phase == Phase::Outline {
@@ -374,7 +383,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         }
 
         // Compute clip-path (if any) and wrap all rendering in a clip layer
-        let clip_path_for_layer = cx.clip_path_shape().map(|mut path| {
+        let clip_path = (!in_svg_tree).then(|| cx.clip_path_shape()).flatten();
+        let clip_path_for_layer = clip_path.map(|mut path| {
             path.apply_affine(Affine::scale(self.scale));
             path
         });
@@ -389,7 +399,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             layers::push_layer(scene, rect, 1.0, cx.transform, None, None);
         }
 
-        let filter = convert_filters(style, style.groups.filter()).map(Arc::new);
+        let filter = match in_svg_tree {
+            true => None,
+            false => convert_filters(style, style.groups.filter()).map(Arc::new),
+        };
         let backdrop_filter = convert_filters(style, style.groups.backdrop_filter()).map(Arc::new);
         // acrender: the box's shadows and outline are in its effect layer, faded and filtered with
         // what it holds and clipped by its clip-path and mask, as in Chrome; the layer covers the
@@ -402,7 +415,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             cx.draw_outset_box_shadow(scene);
         }
 
-        let svg_effects = self.svg_effects(node, cx.transform);
+        let svg_effects = match in_svg_tree {
+            true => None,
+            false => self.svg_effects(node, cx.transform),
+        };
         layers::maybe_with_svg_effects(scene, svg_effects.as_ref(), |scene| {
             // clip-path clip ayer
             layers::maybe_with_layer(
@@ -509,7 +525,12 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     );
                                     cx.draw_flow(scene, child_clip_rect, Phase::Background);
                                     cx.draw_flow(scene, child_clip_rect, Phase::Float);
-                                    cx.draw_own_content(scene, shown, content_position);
+                                    cx.draw_own_content(
+                                        scene,
+                                        shown,
+                                        content_position,
+                                        child_clip_rect,
+                                    );
                                     cx.draw_flow(scene, child_clip_rect, Phase::Foreground);
                                     cx.draw_flow(scene, child_clip_rect, Phase::Outline);
                                     cx.draw_inline_outlines(scene, content_position);
@@ -814,7 +835,16 @@ impl ElementCx<'_, '_> {
     /// acrender: what the box paints of its own over its descendants' backgrounds and floats: its
     /// replaced content, form control content, inline content and list marker (step 7), at its
     /// scrolled transform
-    fn draw_own_content(&self, scene: &mut Scene, shown: bool, content_position: Point) {
+    fn draw_own_content(
+        &self,
+        scene: &mut Scene,
+        shown: bool,
+        content_position: Point,
+        #[cfg_attr(not(feature = "svg"), allow(unused_variables))] clip_rect: Rect,
+    ) {
+        // acrender: what is in the tree of an <svg> has a `visibility` of its own
+        #[cfg(feature = "svg")]
+        self.draw_svg_items(scene, clip_rect);
         if shown {
             self.draw_image(scene);
             self.draw_canvas_picture(scene);
@@ -838,6 +868,11 @@ impl ElementCx<'_, '_> {
     /// paint order (blocks, then floats), at this box's scrolled transform: each that paints in
     /// phases paints that phase, each painted whole (`Node::painted_whole_in`) in its own phase only
     fn draw_flow(&self, scene: &mut Scene, clip_rect: Rect, phase: Phase) {
+        // acrender: the boxes in the tree of an <svg> are painted with its shapes
+        #[cfg(feature = "svg")]
+        if self.svg.is_some_and(|svg| svg.native.is_some()) {
+            return;
+        }
         let Some(children) = &*self.node.paint_children.borrow() else {
             return;
         };

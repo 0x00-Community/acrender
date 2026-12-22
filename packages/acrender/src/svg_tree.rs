@@ -5,10 +5,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use acde_scene::{ColorMatrix, Filter, FilterEffect, GaussianBlur, PaintScene, Scene};
+use acdom::NodeId;
 use acdom::node::ImageData;
 use acdom::svg::{
-    Clip, Effects, Filter as Filtered, Glyphs, Item, Kind, Layer, Mask, Paint, Pattern, Pen,
-    Picture, Shape, SvgTree, Text,
+    Clip, Effects, Filter as Filtered, Foreign, Glyphs, Item, Kind, Layer, Mask, Paint, Pattern,
+    Pen, Picture, Shape, SvgTree, Text,
 };
 use kurbo::{Affine, BezPath, Rect, Shape as _};
 use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
@@ -43,14 +44,23 @@ struct Patterns {
 /// A pattern's content, where it is in the tile and the tile's size
 type TileKey = (*const Item, [u64; 8]);
 
-struct Painter<'s, S: PaintScene> {
-    scene: &'s mut S,
+/// The boxes of CSS in a tree (`<foreignObject>`), which the document lays out and paints
+pub(crate) trait Boxes {
+    /// What the box of `node` and what is in it paint, in CSS px (zoomed) from its top left corner
+    fn ink(&self, node: NodeId) -> Rect;
+    /// Paints the box of `node`, which is `foreign`, in the user space that `at` maps to the canvas
+    fn paint(&self, scene: &mut Scene, node: NodeId, foreign: &Foreign, at: Affine);
+}
+
+struct Painter<'s> {
+    scene: &'s mut Scene,
     patterns: &'s mut Patterns,
+    boxes: Option<&'s dyn Boxes>,
     depth: u8,
 }
 
 /// Paints `tree` with the origin of its content box at the origin of `at`
-pub(crate) fn draw(scene: &mut impl PaintScene, tree: &SvgTree, at: Affine) {
+pub(crate) fn draw(scene: &mut Scene, tree: &SvgTree, at: Affine, boxes: Option<&dyn Boxes>) {
     let mut patterns = Patterns {
         tiles: HashMap::new(),
         budget: Budget::new(),
@@ -58,19 +68,52 @@ pub(crate) fn draw(scene: &mut impl PaintScene, tree: &SvgTree, at: Affine) {
     Painter {
         scene,
         patterns: &mut patterns,
+        boxes,
         depth: 0,
     }
     .items(&tree.items, at * tree.transform);
 }
 
+/// What `tree` can paint, in CSS px from the origin of its content box
+pub(crate) fn ink(tree: &SvgTree, boxes: Option<&dyn Boxes>) -> Option<Rect> {
+    ink_of_all(&tree.items, tree.transform, boxes)
+}
+
+fn ink_of_all(items: &[Item], at: Affine, boxes: Option<&dyn Boxes>) -> Option<Rect> {
+    let inks = items.iter().filter_map(|item| {
+        let ink = ink_of(item, boxes)?;
+        Some((at * item.transform).transform_rect_bbox(ink))
+    });
+    inks.reduce(|a, b| a.union(b))
+}
+
+/// What `item` can paint, in its user space: with boxes in it the tree does not know
+fn ink_of(item: &Item, boxes: Option<&dyn Boxes>) -> Option<Rect> {
+    let filtered = item.effects.as_ref().is_some_and(|e| e.filter.is_some());
+    let Some(boxes) = boxes.filter(|_| !filtered && item.kind.holds_boxes()) else {
+        return item.ink;
+    };
+    match &item.kind {
+        Kind::Foreign(foreign) => {
+            let ink = boxes.ink(item.node);
+            Some(foreign.transform.transform_rect_bbox(ink))
+        }
+        Kind::Group(group) => {
+            let ink = ink_of_all(&group.items, group.transform, Some(boxes))?;
+            Some(group.clip.map_or(ink, |clip| ink.intersect(clip)))
+        }
+        _ => item.ink,
+    }
+}
+
 /// What `paint` paints, filtered, clipped and masked as `effects` say; `at` maps their coordinates to
 /// the canvas, of which the picture covers `area` at most
-pub(crate) fn with_effects<S: PaintScene>(
-    scene: &mut S,
+pub(crate) fn with_effects(
+    scene: &mut Scene,
     effects: &Effects,
     at: Affine,
     area: Rect,
-    paint: impl FnOnce(&mut S),
+    paint: impl FnOnce(&mut Scene),
 ) {
     if effects.clips.iter().any(shows_nothing) {
         return;
@@ -86,6 +129,8 @@ pub(crate) fn with_effects<S: PaintScene>(
     Painter {
         scene,
         patterns: &mut patterns,
+        // a tree of an `<svg>` has them, not what a box refers to
+        boxes: None,
         depth: 0,
     }
     .cut(&effects.clips, &effects.masks, at, area, |this| {
@@ -93,7 +138,7 @@ pub(crate) fn with_effects<S: PaintScene>(
     });
 }
 
-impl<S: PaintScene> Painter<'_, S> {
+impl Painter<'_> {
     /// What `paint` paints, put through `filter`
     fn filtered(&mut self, filter: Option<&Filtered>, at: Affine, paint: impl FnOnce(&mut Self)) {
         let Some(filter) = filter else {
@@ -123,7 +168,9 @@ impl<S: PaintScene> Painter<'_, S> {
 
     /// `item`, in a user space that `around` maps to the canvas
     fn item(&mut self, item: &Item, around: Affine) {
-        let Some(ink) = item.ink else { return };
+        let Some(ink) = ink_of(item, self.boxes) else {
+            return;
+        };
         let at = around * item.transform;
         let Some(effects) = &item.effects else {
             return self.content(item, at);
@@ -285,6 +332,11 @@ impl<S: PaintScene> Painter<'_, S> {
             Kind::Shape(shape) if shape.visible => self.shape(shape, at),
             Kind::Text(text) if text.visible => self.text(text, at, item.ink.unwrap_or_default()),
             Kind::Image(picture) if picture.visible => self.picture(picture, at),
+            Kind::Foreign(foreign) => {
+                if let Some(boxes) = self.boxes {
+                    boxes.paint(self.scene, item.node, foreign, at);
+                }
+            }
             Kind::Shape(_) | Kind::Text(_) | Kind::Image(_) => {}
         }
     }
@@ -542,6 +594,7 @@ impl<S: PaintScene> Painter<'_, S> {
         Painter {
             scene: &mut tile,
             patterns: &mut *self.patterns,
+            boxes: self.boxes,
             depth: self.depth + 1,
         }
         .items(&pattern.items, pattern.content);

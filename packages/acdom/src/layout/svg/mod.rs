@@ -9,6 +9,14 @@ impl Node {
     }
 }
 
+impl crate::BaseDocument {
+    /// acrender: whether `node` is a `<foreignObject>` of a [`crate::svg::SvgTree`]: its place among
+    /// the shapes, its opacity, clips, masks and filters are the tree's
+    pub fn is_in_svg_tree(&self, node: &Node) -> bool {
+        self.svg_native && node.is_svg_foreign_object()
+    }
+}
+
 #[cfg(feature = "svg")]
 mod inline {
     use crate::traits::node_id::NodeId;
@@ -30,7 +38,7 @@ mod inline {
         out: &mut LayoutChildren,
     ) {
         if doc.svg_native {
-            return construct_native(doc, svg);
+            return construct_native(doc, svg, out);
         }
         let fonts = doc.has_descendant(svg, "text").then(|| doc.svg_fonts());
         let cache = doc.svg_cache.clone();
@@ -84,7 +92,9 @@ mod inline {
 
     /// acrender: an inline `<svg>` drawn by [`crate::svg`], built for the box it was last laid out in; layout builds
     /// it again when the box changes
-    fn construct_native(doc: &mut BaseDocument, svg: NodeId) {
+    fn construct_native(doc: &mut BaseDocument, svg: NodeId, out: &mut LayoutChildren) {
+        // not those of the tree: there may be none for want of a content box yet
+        out.children.extend(crate::svg::laid_out_by(doc, svg));
         let content = crate::node::content_size(doc.nodes[svg].final_layout());
         let native = NativeSvg::build(doc, svg, content);
         settle_damage(doc, svg);
@@ -166,7 +176,11 @@ mod inline {
             else {
                 return;
             };
-            if data.foreign_objects.is_empty() {
+            let none = match &data.native {
+                Some(_) => (node.layout_children.borrow().as_ref()).is_none_or(|c| c.is_empty()),
+                None => data.foreign_objects.is_empty(),
+            };
+            if none {
                 return;
             }
             let style = self.layout_style_of(node);
@@ -180,19 +194,34 @@ mod inline {
                 size.width - edge.horizontal_axis_sum(),
                 size.height - edge.vertical_axis_sum(),
             );
-            let fit = affine(data.inline_viewport_transform(width, height));
-            let content = Affine::translate((f64::from(edge.left), f64::from(edge.top))) * fit;
-            let objects = data.foreign_objects.clone();
+            let content = Affine::translate((f64::from(edge.left), f64::from(edge.top)));
+            // (the box, its size, from it to this one)
+            let objects: Vec<(NodeId, (f32, f32), Affine)> = match &data.native {
+                Some(native) => {
+                    let placed = native.tree.foreign.iter();
+                    let placed = placed.map(|p| (p.node, p.size, content * p.transform));
+                    let mut objects: Vec<_> = placed.collect();
+                    let known: std::collections::HashSet<_> = objects.iter().map(|o| o.0).collect();
+                    let boxes = node.layout_children.borrow();
+                    let others = boxes.iter().flatten().filter(|id| !known.contains(id));
+                    // shown nowhere: nothing in it is there to be hit
+                    objects.extend(others.map(|&id| (id, (0.0, 0.0), Affine::scale(0.0))));
+                    objects
+                }
+                None => {
+                    let content = content * affine(data.inline_viewport_transform(width, height));
+                    let objects = data.foreign_objects.iter();
+                    let objects = objects.map(|o| (o.node, o.size, content * affine(o.transform)));
+                    objects.collect()
+                }
+            };
             drop(style);
             let scale = self.viewport.scale_f64();
-            for object in objects {
-                let Some(node) = self.nodes.get(object.node) else {
+            for (object, (width, height), transform) in objects {
+                let Some(node) = self.nodes.get(object) else {
                     continue;
                 };
-                let size = Size {
-                    width: object.size.0,
-                    height: object.size.1,
-                };
+                let size = Size { width, height };
                 let style = self.layout_style_of(node);
                 let padding = style
                     .padding()
@@ -214,7 +243,7 @@ mod inline {
                     available_space: size.map(AvailableSpace::Definite),
                     vertical_margins_are_collapsible: Line::FALSE,
                 };
-                let output = self.compute_child_layout(taffy_node_id(object.node), inputs);
+                let output = self.compute_child_layout(taffy_node_id(object), inputs);
                 let layout = Layout {
                     order: 0,
                     location: Point::ZERO,
@@ -225,9 +254,9 @@ mod inline {
                     padding,
                     margin: Rect::ZERO,
                 };
-                self.set_unrounded_layout(taffy_node_id(object.node), &layout);
-                let [a, b, c, d, e, f] = (content * affine(object.transform)).as_coeffs();
-                *self.nodes[object.node].transform_mut() =
+                self.set_unrounded_layout(taffy_node_id(object), &layout);
+                let [a, b, c, d, e, f] = transform.as_coeffs();
+                *self.nodes[object].transform_mut() =
                     Some(Box::new(Affine::new([a, b, c, d, e * scale, f * scale])));
             }
         }

@@ -94,3 +94,88 @@ pub(in crate::render) fn draw_simple_svg(
         }
     }
 }
+
+/// acrender: how many elements and commands one paint may take for copies of `<foreignObject>`s: a copy
+/// may hold an `<svg>` with copies of its own, so a few lines can ask for billions
+#[cfg(feature = "svg")]
+const MOST_COPIED: usize = 1 << 20;
+
+/// acrender: how many nodes there are in and below `node`, up to `most`
+#[cfg(feature = "svg")]
+fn count(dom: &BaseDocument, node: NodeId, most: usize) -> usize {
+    let mut open = vec![node];
+    let mut count = 0;
+    while let Some(node) = open.pop().and_then(|id| dom.get_node(id)) {
+        count += 1;
+        if count >= most {
+            break;
+        }
+        open.extend(&node.children);
+    }
+    count
+}
+
+/// acrender: the `<foreignObject>`s of the `<svg>` that `cx` paints
+#[cfg(feature = "svg")]
+pub(in crate::render) struct SvgBoxes<'c, 'dom, 'a> {
+    pub(in crate::render) cx: &'c ElementCx<'dom, 'a>,
+    pub(in crate::render) clip_rect: Rect,
+}
+
+#[cfg(feature = "svg")]
+impl crate::svg_tree::Boxes for SvgBoxes<'_, '_, '_> {
+    fn ink(&self, node: NodeId) -> Rect {
+        let painter = self.cx.context;
+        let Some(node) = painter.dom.get_node(node) else {
+            return Rect::ZERO;
+        };
+        // a fragment being recorded depends on what it bounds its layers by
+        if let Some(builder) = painter.recording.borrow_mut().last_mut() {
+            builder.inks.push(crate::cache::InkDep::of_box(node));
+        }
+        Affine::scale(1.0 / painter.scale).transform_rect_bbox(*node.ink_overflow())
+    }
+
+    /// Where the document laid it out, the box is a boundary as any other: a fragment being recorded
+    /// refers to its fragment. A copy is painted whole, since a fragment is only right where it was
+    /// recorded, and what it depends on is not noted: what holds it is recorded every time
+    fn paint(&self, scene: &mut Scene, id: NodeId, foreign: &acdom::svg::Foreign, at: Affine) {
+        let painter = self.cx.context;
+        if foreign.placed {
+            painter.render_node(scene, id, self.cx.transform, self.clip_rect, Phase::All);
+            return;
+        }
+        let Some(node) = painter.dom.get_node(id) else {
+            return;
+        };
+        let own = node.transform().as_deref().copied().unwrap_or_default();
+        if own.determinant() == 0.0 {
+            return;
+        }
+        let spent = painter.copied.get();
+        let left = MOST_COPIED.saturating_sub(spent);
+        let cost = count(painter.dom, id, left.max(1));
+        if cost >= left {
+            if left > 0 {
+                log::warn!(
+                    "an SVG shows too many copies of a <foreignObject>: the rest is left out"
+                );
+                painter.copied.set(MOST_COPIED);
+            }
+            return;
+        }
+        painter.copied.set(spent + cost);
+        let before = scene.commands.len();
+        let to_canvas = at * foreign.transform * Affine::scale(1.0 / painter.scale);
+        let recording = std::mem::take(&mut *painter.recording.borrow_mut());
+        painter.paint_element(scene, id, to_canvas * own.inverse());
+        *painter.recording.borrow_mut() = recording;
+        let painted = scene.commands.len() - before;
+        painter
+            .copied
+            .set(painter.copied.get().saturating_add(painted));
+        if let Some(builder) = painter.recording.borrow_mut().last_mut() {
+            builder.volatile = true;
+        }
+    }
+}

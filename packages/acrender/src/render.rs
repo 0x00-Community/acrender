@@ -127,6 +127,10 @@ pub struct DocumentPainter<'dom, 'a> {
     /// acrender: the box whose in-flow child is painted next (set by `draw_flow`, taken by
     /// `render_phase`), for a reference to it (`Ref::flow`)
     pub(crate) flow_parent: std::cell::Cell<Option<NodeId>>,
+    /// acrender: what painting `<foreignObject>`s again for the copies of them has cost, in elements
+    /// and commands (see `SvgBoxes`)
+    #[cfg(feature = "svg")]
+    pub(crate) copied: std::cell::Cell<usize>,
 }
 
 impl<'dom, 'a> DocumentPainter<'dom, 'a> {
@@ -169,6 +173,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             entered: std::cell::Cell::new(0),
             open_clips: std::cell::Cell::new(0),
             flow_parent: std::cell::Cell::new(None),
+            #[cfg(feature = "svg")]
+            copied: std::cell::Cell::new(0),
         }
     }
 
@@ -757,6 +763,6 @@ pub(crate) use element::svg_image::draw_svg_image;
 #[cfg(feature = "svg")]
 pub use element::svg_image::svg_picture;
 #[cfg(feature = "svg")]
-use element::svg_image::{draw_simple_svg, draw_svg_tree};
+use element::svg_image::{SvgBoxes, draw_simple_svg, draw_svg_tree};
 #[cfg(feature = "svg")]
 pub(crate) use mask::ALMOST_OPAQUE; // acrender

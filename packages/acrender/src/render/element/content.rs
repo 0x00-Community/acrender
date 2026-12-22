@@ -830,6 +830,59 @@ impl ElementCx<'_, '_> {
         true
     }
 
+    /// acrender: what is in an inline `<svg>` built from the DOM, which is made for its content box, in
+    /// CSS px. It is drawn relative to the element and appended, so that it is the same wherever a
+    /// fragment of it is placed (see draw_svg_tree), but not with boxes of CSS in it: a fragment being
+    /// recorded notes where in it they go. `clip_rect` is what they are culled against
+    #[cfg(feature = "svg")]
+    pub(in crate::render) fn draw_svg_items(&self, scene: &mut Scene, clip_rect: Rect) {
+        let Some(native) = self.svg.and_then(|svg| svg.native.as_ref()) else {
+            return;
+        };
+        let inner = self.svg_tree_place();
+        if native.tree.holds_boxes() {
+            let boxes = SvgBoxes {
+                cx: self,
+                clip_rect,
+            };
+            let at = self.transform * inner;
+            crate::svg_tree::draw(scene, &native.tree, at, Some(&boxes));
+            return;
+        }
+        let mut local = Scene::new();
+        crate::svg_tree::draw(&mut local, &native.tree, inner, None);
+        scene.append_scene(local, self.transform);
+    }
+
+    /// acrender: from the CSS px of the content box to the element
+    #[cfg(feature = "svg")]
+    fn svg_tree_place(&self) -> Affine {
+        let origin = self.frame.content_box.origin().to_vec2();
+        Affine::translate(origin) * Affine::scale(self.scale)
+    }
+
+    /// acrender: whether what is in an inline `<svg>` built from the DOM stays in its padding box, so
+    /// that clipping it to that changes nothing: most icons do, and a layer costs, and keeps what is in
+    /// it from blending with what is behind the `<svg>`
+    #[cfg(feature = "svg")]
+    pub(in crate::render) fn svg_fits(&self) -> bool {
+        let Some(native) = self.svg.and_then(|svg| svg.native.as_ref()) else {
+            return false;
+        };
+        let boxes = SvgBoxes {
+            cx: self,
+            clip_rect: Rect::ZERO,
+        };
+        let ink = crate::svg_tree::ink(&native.tree, Some(&boxes));
+        // a hair past it is rounding
+        let hair = 1e-3 * self.scale;
+        let room = self.frame.padding_box.inflate(hair, hair);
+        ink.is_none_or(|ink| {
+            let ink = self.svg_tree_place().transform_rect_bbox(ink);
+            !self.frame.has_border_radius() && room.contains_rect(ink)
+        })
+    }
+
     #[cfg(feature = "svg")]
     pub(in crate::render) fn draw_svg(&self, scene: &mut impl PaintScene) {
         use acdom::acss::values::ui::ObjectFit;
@@ -838,14 +891,8 @@ impl ElementCx<'_, '_> {
             return;
         };
 
-        // acrender: an inline <svg> built from the DOM is made for its content box, in CSS px. It is drawn relative to
-        // the element and appended, so that it is the same wherever a fragment of it is placed (see draw_svg_tree)
-        if let Some(native) = &svg.native {
-            let origin = self.frame.content_box.origin().to_vec2();
-            let mut local = acde_scene::Scene::new();
-            let inner = Affine::translate(origin) * Affine::scale(self.scale);
-            crate::svg_tree::draw(&mut local, &native.tree, inner);
-            scene.append_scene(local, self.transform);
+        // acrender: see `draw_svg_items`
+        if svg.native.is_some() {
             return;
         }
 
