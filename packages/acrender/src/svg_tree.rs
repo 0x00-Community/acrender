@@ -185,10 +185,23 @@ impl<S: PaintScene> Painter<'_, S> {
         for clip in clips.iter().filter(|clip| !is_nested(clip)) {
             self.keep(area, |this| this.clip(clip, at, area));
         }
-        for mask in masks {
-            self.keep(area, |this| this.mask(mask, at, area));
+        if !masks.is_empty() {
+            self.keep(area, |this| this.masks(masks, at, area));
         }
         self.scene.pop_layer();
+    }
+
+    /// `masks` as one picture, each over those after it
+    fn masks(&mut self, masks: &[Mask], at: Affine, area: Rect) {
+        for (index, mask) in masks.iter().enumerate().rev() {
+            if index + 1 == masks.len() {
+                self.mask(mask, at, area);
+                continue;
+            }
+            self.layer(BlendMode::new(Mix::Normal, mask.compose), 1.0, area);
+            self.mask(mask, at, area);
+            self.scene.pop_layer();
+        }
     }
 
     /// Keeps of the layer being painted what `mask`'s alpha covers

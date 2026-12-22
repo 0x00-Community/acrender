@@ -5,12 +5,12 @@ use std::sync::Arc;
 use acss::ComputedStyle;
 use acss::properties::keywords::{ClipRule, MaskType, TransformBox, Visibility};
 use acss::values::image::ImageOf;
-use acss::values::mask::MaskMode;
+use acss::values::mask::{Composite, MaskMode};
 use acss::values::shape::{ClipPathOf, GeometryBox};
 use kurbo::{Affine, Rect, Shape as _};
 use markup5ever::LocalName;
 
-use acde_scene::peniko::Fill;
+use acde_scene::peniko::{Compose, Fill};
 
 use super::build::{Builder, Cx, Link, invertible};
 use super::paint::box_units;
@@ -193,23 +193,38 @@ impl Builder<'_> {
         });
     }
 
-    /// The `<mask>`s of an element styled `style`, in its user space
+    /// The `<mask>`s of an element styled `style`, in its user space, the topmost first. A reference
+    /// to none is as if it were not there, on a CSS box (`of_box`) it lets nothing show (as Chrome;
+    /// css-masking-1 §7.1 has the latter for both)
     pub(super) fn masks_of(
         &mut self,
         style: &Arc<ComputedStyle>,
         cx: &Cx<'_>,
         bounds: Option<Rect>,
+        of_box: bool,
     ) -> Vec<Mask> {
         let images = &style.groups.mask_image().0;
         let modes = &style.groups.mask_mode().0;
+        let composites = &style.groups.mask_composite().0;
         let mut out = Vec::new();
         for (index, image) in images.iter().enumerate() {
             let ImageOf::Url(url) = image else { continue };
-            let Some(target) = self.target(&url.href) else {
+            if of_box && !url.href.starts_with('#') {
                 continue;
-            };
+            }
             let mode = modes.get(index % modes.len().max(1)).copied();
-            out.extend(self.mask(target, mode.unwrap_or(MaskMode::MatchSource), cx, bounds));
+            let mode = mode.unwrap_or(MaskMode::MatchSource);
+            let mask = self
+                .target(&url.href)
+                .and_then(|target| self.mask(target, mode, cx, bounds));
+            let mask = mask.or_else(|| of_box.then(|| Mask::nothing(false)));
+            let compose = match composites.get(index % composites.len().max(1)) {
+                None | Some(Composite::Add) => Compose::SrcOver,
+                Some(Composite::Subtract) => Compose::SrcOut,
+                Some(Composite::Intersect) => Compose::SrcIn,
+                Some(Composite::Exclude) => Compose::Xor,
+            };
+            out.extend(mask.map(|mask| Mask { compose, ..mask }));
         }
         out
     }
@@ -226,14 +241,6 @@ impl Builder<'_> {
             return None;
         }
         let style = self.own_style(target)?;
-        let nothing = |luminance| Mask {
-            region: Rect::ZERO,
-            luminance,
-            transform: Affine::IDENTITY,
-            items: Arc::new([]),
-            clips: Vec::new(),
-            masks: Vec::new(),
-        };
         let luminance = match mode {
             MaskMode::MatchSource => *style.groups.mask_type() == MaskType::Luminance,
             MaskMode::Luminance => true,
@@ -262,10 +269,10 @@ impl Builder<'_> {
             _ => Some(Affine::IDENTITY),
         };
         let (Some(region), Some(transform)) = (region, transform) else {
-            return Some(nothing(luminance));
+            return Some(Mask::nothing(luminance));
         };
         if !(w > 0.0 && h > 0.0) {
-            return Some(nothing(luminance));
+            return Some(Mask::nothing(luminance));
         }
         let inner = Cx {
             ctm: cx.ctm * transform,
@@ -276,12 +283,12 @@ impl Builder<'_> {
             ..*cx
         };
         let Some(items) = self.shared_content(target, &style, &inner) else {
-            return Some(nothing(luminance));
+            return Some(Mask::nothing(luminance));
         };
         let (clips, masks) = self
             .following(Link::Resource, target, |this| {
                 let clip = this.clip_of(&style, cx, bounds, &|| bounds);
-                let masks = this.masks_of(&style, cx, bounds);
+                let masks = this.masks_of(&style, cx, bounds, false);
                 Some((clip.into_iter().collect(), masks))
             })
             .unwrap_or_default();
@@ -292,7 +299,23 @@ impl Builder<'_> {
             items,
             clips,
             masks,
+            compose: Compose::SrcOver,
         })
+    }
+}
+
+impl Mask {
+    /// One that lets nothing show
+    fn nothing(luminance: bool) -> Self {
+        Self {
+            region: Rect::ZERO,
+            luminance,
+            transform: Affine::IDENTITY,
+            items: Arc::new([]),
+            clips: Vec::new(),
+            masks: Vec::new(),
+            compose: Compose::SrcOver,
+        }
     }
 }
 

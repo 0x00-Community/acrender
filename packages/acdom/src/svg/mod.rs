@@ -21,7 +21,7 @@ mod units;
 
 use std::sync::Arc;
 
-use acde_scene::peniko::{BlendMode, Color, Fill, Gradient};
+use acde_scene::peniko::{BlendMode, Color, Compose, Fill, Gradient};
 use acss::properties::keywords::PointerEvents;
 use kurbo::{Affine, BezPath, Rect, Shape as _, Stroke};
 
@@ -87,6 +87,7 @@ pub struct Effects {
     pub filter: Option<Filter>,
     /// it shows inside all of these
     pub clips: Vec<Clip>,
+    /// layers of one mask, the topmost first
     pub masks: Vec<Mask>,
     pub opacity: f32,
     pub blend: BlendMode,
@@ -123,6 +124,8 @@ pub struct Mask {
     /// the mask's own `clip-path` and `mask`
     pub clips: Vec<Clip>,
     pub masks: Vec<Mask>,
+    /// how it goes with the masks under it (`mask-composite`)
+    pub compose: Compose,
 }
 
 #[derive(Debug)]

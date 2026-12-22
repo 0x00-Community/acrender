@@ -196,7 +196,7 @@ pub(crate) fn effects_of_box(
     Some(Box::new(Effects {
         filter,
         clips: clip.into_iter().collect(),
-        masks: builder.masks_of(style, &cx, Some(area)),
+        masks: builder.masks_of(style, &cx, Some(area), true),
         opacity: 1.0,
         blend: BlendMode::default(),
         isolate: false,
@@ -517,7 +517,7 @@ impl<'d> Builder<'d> {
             .clip_of(style, cx, drawn.bounds, &|| drawn.stroke_box())
             .into_iter()
             .collect();
-        let masks = self.masks_of(style, cx, drawn.bounds);
+        let masks = self.masks_of(style, cx, drawn.bounds, false);
         let filter = self.filter_of(style, cx, drawn.bounds, drawn.ink);
         let opacity = groups.opacity().0.clamp(0.0, 1.0);
         let blend = style::blend(*groups.mix_blend_mode());
