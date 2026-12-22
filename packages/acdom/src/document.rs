@@ -1206,13 +1206,14 @@ impl BaseDocument {
         node
     }
 
-    pub(crate) fn resolve_url(&self, raw: &str) -> url::Url {
-        self.url.resolve_relative(raw).unwrap_or_else(|| {
-            panic!(
-                "to be able to resolve {raw} with the base_url: {:?}",
-                *self.url
-            )
-        })
+    /// acrender: `None` when `raw` is not a URL (`http://[`), or is relative and the document has no
+    /// base for it: there is nothing to load, as when a fetch fails
+    pub(crate) fn resolve_url(&self, raw: &str) -> Option<url::Url> {
+        let url = self.url.resolve_relative(raw);
+        if url.is_none() {
+            log::warn!("not loaded: {raw} is not a URL from {}", self.url.as_str());
+        }
+        url
     }
 
     pub fn print_tree(&self) {
@@ -1275,7 +1276,11 @@ impl BaseDocument {
             parent_id = parent.parent;
         }
 
-        let url = self.resolve_url(node.attr(local_name!("href")).unwrap_or_default());
+        let Some(url) = self.resolve_url(node.attr(local_name!("href")).unwrap_or_default()) else {
+            self.unload_linked_stylesheet(node_id);
+            return;
+        };
+        let node = &self.nodes[node_id];
         let mut handler = ResourceHandler::new(
             self.tx.clone(),
             Some(node_id),

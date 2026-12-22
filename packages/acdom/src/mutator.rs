@@ -1188,10 +1188,13 @@ impl<'doc> DocumentMutator<'doc> {
                 let tried = raw_src.to_owned();
                 let cors = ImageKey::cors_of(node.attr(local_name!("crossorigin")));
                 let src = self.doc.resolve_url(raw_src);
-                let key = ImageKey::new(src.as_str(), cors);
                 if let Some(element) = self.doc.nodes[target_id].element_data_mut() {
                     element.image_tried = Some(tried);
                 }
+                let Some(src) = src else {
+                    return;
+                };
+                let key = ImageKey::new(src.as_str(), cors);
 
                 // Check cache first
                 if let Some(cached_image) = self.doc.image_cache.get(&key) {
