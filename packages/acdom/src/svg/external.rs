@@ -237,7 +237,8 @@ impl BaseDocument {
         }
         self.svg_files.leave(User::Box(node));
         loop {
-            let links = super::build::links_of_box(self, node);
+            let (links, work) = super::build::links_of_box(self, node);
+            self.svg_ledger.set(User::Box(node), work);
             if links.is_empty() || !self.use_svg_files(User::Box(node), links) {
                 break;
             }

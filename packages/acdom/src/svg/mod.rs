@@ -14,6 +14,7 @@ mod filter;
 mod foreign;
 mod hit;
 mod image;
+mod ledger;
 mod marker;
 mod near;
 mod paint;
@@ -41,6 +42,7 @@ pub use foreign::Foreign;
 pub(crate) use foreign::{Placement, laid_out_by};
 pub(crate) use hit::bounds_of;
 pub use image::Picture;
+pub(crate) use ledger::{Ledger, MOST_WORK};
 pub(crate) use refs::{Refs, Uses};
 pub use text::{Face, Glyphs, Text, synthetic_bold};
 pub(crate) use units::{AspectRatio, view_box};
@@ -245,6 +247,11 @@ impl crate::BaseDocument {
     pub fn svg_effects(&self, node: NodeId) -> Option<Box<Effects>> {
         let size = self.nodes[node].final_layout().size;
         build::effects_of_box(self, node, (size.width, size.height))
+    }
+
+    /// What the copies in its SVG take, as path elements
+    pub fn svg_work(&self) -> usize {
+        self.svg_ledger.total()
     }
 
     /// What the regions of a filter of the CSS box of `node` are of, in zoomed CSS px from its border

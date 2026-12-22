@@ -38,7 +38,7 @@ fn look(size: (f32, f32)) -> Look {
 fn at<T>(svg: &SvgImageData, look: Look, read: impl FnOnce(&BaseDocument) -> T) -> Option<T> {
     let mut out = None;
     let document = svg.as_document().expect("a document");
-    document.painted(look, |doc| {
+    document.painted(look, usize::MAX, |doc| {
         out = Some(read(doc));
         (Scene::new(), false)
     })?;
@@ -200,7 +200,7 @@ fn a_picture_is_kept_and_serves_every_size_of_its_ratio_when_it_only_grows() {
         let document = svg.as_document().expect("a document");
         let mut count = 0;
         for size in sizes {
-            document.painted(look(*size), |_| {
+            document.painted(look(*size), usize::MAX, |_| {
                 count += 1;
                 (Scene::new(), false)
             });

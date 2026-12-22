@@ -445,10 +445,12 @@ impl SvgDocument {
     }
 
     /// It painted for `look`, by `paint` (the scene, and whether it paints past the size) from its
-    /// document laid out for that; none for no size
+    /// document laid out for that; none for no size. When it is laid out for that, the copies in it may
+    /// take `room` ([`BaseDocument::svg_work`])
     pub fn painted(
         &self,
         look: Look,
+        room: usize,
         paint: impl FnOnce(&BaseDocument) -> (Scene, bool),
     ) -> Option<Arc<Painted>> {
         let (w, h) = look.size;
@@ -476,6 +478,7 @@ impl SvgDocument {
                 doc.insert(source.document().ok()?)
             }
         };
+        doc.svg_ledger.limit(room);
         doc.resolve_as_image(look);
         *scales &= root_scales(doc);
         let (scene, spills) = paint(doc);

@@ -444,7 +444,12 @@ impl<'d> Builder<'d> {
             scale: of_box.map_or((1.0, 1.0), |b| (b.width(), b.height())),
         };
         let mut any = false;
-        for &child in &self.doc.nodes[node].children {
+        // it is worked out for each element that has it
+        let children = &self.doc.nodes[node].children;
+        if !self.pay(children.len()) {
+            return Some(graph.steps.nothing());
+        }
+        for &child in children {
             let Some(primitive) = self.svg_element(child) else {
                 continue;
             };
@@ -452,6 +457,9 @@ impl<'d> Builder<'d> {
                 continue;
             }
             any = true;
+            if !self.pay(self.doc.nodes[child].children.len()) {
+                return Some(graph.steps.nothing());
+            }
             graph.used = None;
             let own = self.own_style(child)?;
             let side = |name: &str, along| {

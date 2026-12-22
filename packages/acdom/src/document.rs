@@ -314,6 +314,9 @@ pub struct BaseDocument {
     /// acrender: what its `<svg>`s are drawn with that is elsewhere in it
     #[cfg(feature = "svg")]
     pub(crate) svg_refs: crate::svg::Refs,
+    /// acrender: what the copies in what its SVG is drawn with take
+    #[cfg(feature = "svg")]
+    pub(crate) svg_ledger: crate::svg::Ledger,
     /// acrender: `DocumentConfig::skip_iframe_content`
     pub(crate) skip_iframe_content: bool,
     /// Load state (abort controller and in-flight request id) for each
@@ -488,6 +491,8 @@ impl BaseDocument {
             svg_files: Default::default(),
             #[cfg(feature = "svg")]
             svg_refs: Default::default(),
+            #[cfg(feature = "svg")]
+            svg_ledger: Default::default(),
             skip_iframe_content: config.skip_iframe_content,
             iframe_loads: HashMap::new(),
 

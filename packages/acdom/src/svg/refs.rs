@@ -181,6 +181,8 @@ impl BaseDocument {
 
     /// Damages the `<svg>`s that are drawn with something that changed
     pub(crate) fn settle_svg_refs(&mut self) {
+        let short = self.svg_ledger.take_short();
+        self.build_svgs_again(short);
         let sheets = (self.stylesheet_generation, self.rule_edits);
         let restyled = std::mem::replace(&mut self.svg_refs.sheets, sheets) != sheets;
         let touched = std::mem::take(&mut self.svg_refs.touched);
@@ -188,7 +190,11 @@ impl BaseDocument {
         if self.svg_refs.users.is_empty() || !restyled && touched.is_empty() && ids.is_empty() {
             return;
         }
-        for user in self.stale_svgs(restyled, &touched, &ids) {
+        self.build_svgs_again(self.stale_svgs(restyled, &touched, &ids));
+    }
+
+    fn build_svgs_again(&mut self, svgs: HashSet<NodeId>) {
+        for user in svgs {
             let Some(node) = self.nodes.get_mut(user) else {
                 self.svg_refs.forget(user);
                 continue;

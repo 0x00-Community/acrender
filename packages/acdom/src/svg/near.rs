@@ -184,14 +184,21 @@ impl Near<'_> {
         if run.path.is_empty() {
             return false;
         }
-        let mut stroke = self.stroke.clone();
-        let dashes = run.length * self.density;
-        if dashes > self.left {
-            stroke.dash_pattern.clear();
-        } else {
+        // (its pattern is gone through for where the first dash is)
+        let pattern = self.stroke.dash_pattern.len() as f64;
+        let dashes = run.length * self.density + pattern;
+        let stroke = if pattern > 0.0 && dashes <= self.left {
             self.left -= dashes;
-            stroke.dash_offset += run.from;
-        }
+            let from = self.stroke.dash_offset + run.from;
+            self.stroke
+                .clone()
+                .with_dashes(from, self.stroke.dash_pattern.clone())
+        } else {
+            Stroke {
+                dash_pattern: kurbo::Dashes::default(),
+                ..*self.stroke
+            }
+        };
         let options = kurbo::StrokeOpts::default();
         kurbo::stroke(&run.path, &stroke, &options, TOLERANCE).winding(self.p) != 0
     }
@@ -274,6 +281,17 @@ mod tests {
         assert!(on(499_999.5, 10.5));
         assert!(!on(499_998.5, 10.5));
         assert!(!on(500_000.5, 5.0));
+        // a long pattern is work for each part of the path that is near
+        let long = stroke.clone().with_dashes(0.0, vec![1.0; 200_000]);
+        let comb = BezPath::from_svg(&format!("M0 0{}", "h2v900h2v-900".repeat(2_000))).unwrap();
+        let start = std::time::Instant::now();
+        is_on_stroke(&comb, &long, Point::new(4_001.0, 450.0));
+        is_on_stroke(
+            &comb,
+            &long.clone().with_dashes(0.0, vec![1e-3; 200_000]),
+            Point::new(1.0, 0.5),
+        );
+        assert!(start.elapsed().as_secs() < 10);
         // so many that the gaps are not seen
         let dense = stroke.clone().with_dashes(0.0, [1e-5, 1e-5]);
         assert!(is_on_stroke(&path, &dense, Point::new(500_000.0, 0.5)));

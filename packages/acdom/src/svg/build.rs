@@ -21,8 +21,8 @@ use super::shape::MAX_DASHES;
 use super::text::{Decorating, MAX_MARKS, MAX_STRETCHES, with_lines};
 use super::units::{Along, Length, Metrics};
 use super::{
-    AspectRatio, Effects, Group, Item, Kind, Paint, Placement, SvgTree, Uses, external, style,
-    union, view_box,
+    AspectRatio, Effects, Group, Item, Kind, Paint, Placement, SvgTree, User, Uses, external,
+    style, union, view_box,
 };
 use crate::acss_to_kurbo::transform_about;
 use crate::node::ElementData;
@@ -30,13 +30,18 @@ use crate::{BaseDocument, NodeId};
 
 /// How many elements one tree may hold as copies (`<use>`, markers, pattern tiles, masks, clip
 /// paths): references to references multiply, so a few lines can ask for billions
-const MAX_COPIES: u32 = 1 << 17;
+const MAX_COPIES: usize = 1 << 17;
 
 /// How many path elements, and the same worth of characters and stops, those copies may have in all
 const MAX_COPIED_PARTS: usize = 1 << 21;
 
 /// What a character of a copied text is worth in path elements
 const PARTS_OF_CHAR: usize = 8;
+
+/// What a copied element, a mark on a line and a stretch of one take, in path elements
+const PARTS_OF_COPY: usize = 8;
+const PARTS_OF_MARK: usize = 4;
+const PARTS_OF_STRETCH: usize = 8;
 
 /// How deep elements and references may nest in one tree
 const MAX_DEPTH: u32 = 512;
@@ -102,11 +107,14 @@ pub(super) struct Builder<'d> {
     abroad: usize,
     /// CSS px of the content box per CSS px of its `<svg>`'s lengths
     zoom: f64,
-    copies: u32,
+    /// how many more elements may be copied
+    copies: usize,
     /// how many more parts copies may have
     parts: usize,
-    /// whether it was logged that they have no more
-    told: bool,
+    /// what of all that it had when it was made
+    room: usize,
+    /// something was left out as there was too much of it: no more is copied
+    full: bool,
     depth: u32,
     /// the references being followed, outermost first: one that comes round again is dropped
     open: Vec<(Link, Place)>,
@@ -201,6 +209,10 @@ pub(crate) struct Needs {
     pub links: Vec<external::Link>,
     /// in the page
     pub uses: Uses,
+    /// what the copies in it take, to be put in the page's [`super::Ledger`]
+    pub work: usize,
+    /// some were left out
+    pub short: bool,
 }
 
 /// The tree of the `<svg>` element `svg` in a content box of `content` (CSS px, zoomed), and what it is
@@ -215,7 +227,7 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> (Sv
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && zoom > 0.0) {
         return (SvgTree::empty(), Needs::default());
     }
-    let mut builder = Builder::new(doc);
+    let mut builder = Builder::with_room(doc, doc.svg_ledger.room(User::Content(svg)));
     builder.zoom = zoom;
     builder.root = Some(svg);
     let viewport = Rect::new(0.0, 0.0, w / zoom, h / zoom);
@@ -254,6 +266,8 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> (Sv
         foreign,
     };
     let needs = Needs {
+        work: builder.work(),
+        short: builder.full,
         links: builder.links,
         uses: builder.uses.into_inner(),
     };
@@ -273,10 +287,11 @@ fn refers(url: &str) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
 }
 
-/// What in files the CSS box of `node` refers to
-pub(crate) fn links_of_box(doc: &BaseDocument, node: NodeId) -> Vec<external::Link> {
+/// What in files the CSS box of `node` refers to, and what the copies in that take
+pub(crate) fn links_of_box(doc: &BaseDocument, node: NodeId) -> (Vec<external::Link>, usize) {
     // which they are does not depend on its size
-    effects(doc, node, (100.0, 100.0), &|| None).map_or(Vec::new(), |(_, links)| links)
+    let effects = effects(doc, node, (100.0, 100.0), &|| None);
+    effects.map_or((Vec::new(), 0), |(_, links, work)| (links, work))
 }
 
 /// What the `<clipPath>`, `<mask>`s and `<filter>` that the CSS box of `node` refers to do with its
@@ -287,7 +302,7 @@ pub(crate) fn effects_of_box(
     size: (f32, f32),
 ) -> Option<Box<Effects>> {
     let layers = || doc.box_of_layers(node);
-    let (effects, _) = effects(doc, node, size, &layers)?;
+    let (effects, ..) = effects(doc, node, size, &layers)?;
     let none = effects.filter.is_none() && effects.clips.is_empty() && effects.masks.is_empty();
     (!none).then(|| Box::new(effects))
 }
@@ -298,7 +313,7 @@ fn effects(
     node: NodeId,
     size: (f32, f32),
     layers: &dyn Fn() -> Option<Rect>,
-) -> Option<(Effects, Vec<external::Link>)> {
+) -> Option<(Effects, Vec<external::Link>, usize)> {
     let style = doc.nodes[node].style()?;
     let groups = &style.groups;
     let any = matches!(groups.clip_path(), ClipPathOf::Url(_))
@@ -309,7 +324,7 @@ fn effects(
     if !any || zoom.is_nan() || zoom <= 0.0 {
         return None;
     }
-    let mut builder = Builder::new(doc);
+    let mut builder = Builder::with_room(doc, doc.svg_ledger.room(User::Box(node)));
     let area = Rect::new(0.0, 0.0, f64::from(size.0) / zoom, f64::from(size.1) / zoom);
     let cx = Cx {
         ctm: Affine::scale(zoom),
@@ -335,11 +350,17 @@ fn effects(
         blend: BlendMode::default(),
         isolate: false,
     };
-    Some((effects, builder.links))
+    let work = builder.work();
+    Some((effects, builder.links, work))
 }
 
 impl<'d> Builder<'d> {
     pub fn new(doc: &'d BaseDocument) -> Self {
+        Self::with_room(doc, super::MOST_WORK)
+    }
+
+    /// One whose copies may take `room` (see [`super::Ledger`])
+    fn with_room(doc: &'d BaseDocument, room: usize) -> Self {
         let (w, h) = doc.css_viewport_size();
         let root_font_size = doc
             .try_root_element()
@@ -353,9 +374,10 @@ impl<'d> Builder<'d> {
             links: Vec::new(),
             abroad: 0,
             zoom: 1.0,
-            copies: 0,
-            parts: MAX_COPIED_PARTS,
-            told: false,
+            copies: MAX_COPIES.min(room / PARTS_OF_COPY),
+            parts: MAX_COPIED_PARTS.min(room),
+            room,
+            full: false,
             depth: 0,
             open: Vec::new(),
             filtering: Vec::new(),
@@ -368,12 +390,21 @@ impl<'d> Builder<'d> {
             ramps: HashMap::new(),
             text: None,
             dashes: MAX_DASHES,
-            marks: MAX_MARKS,
-            stretches: MAX_STRETCHES,
+            marks: MAX_MARKS.min(room / PARTS_OF_MARK),
+            stretches: MAX_STRETCHES.min(room / PARTS_OF_STRETCH),
             root: None,
             uses: RefCell::default(),
             foreign: Vec::new(),
         }
+    }
+
+    /// What the copies and lines built take of the room there was
+    fn work(&self) -> usize {
+        let of = |most: usize, left: usize, each: usize| (most.min(self.room / each) - left) * each;
+        of(MAX_COPIED_PARTS, self.parts, 1)
+            + of(MAX_COPIES, self.copies, PARTS_OF_COPY)
+            + of(MAX_MARKS, self.marks, PARTS_OF_MARK)
+            + of(MAX_STRETCHES, self.stretches, PARTS_OF_STRETCH)
     }
 
     pub fn metrics(&self, viewport: Rect) -> Metrics<'d> {
@@ -584,13 +615,21 @@ impl<'d> Builder<'d> {
 
     /// Whether another element may be copied
     pub fn may_copy(&mut self) -> bool {
-        self.copies += 1;
-        if self.copies == MAX_COPIES {
-            log::warn!(
-                "an SVG refers to more than {MAX_COPIES} copies of elements: the rest is left out"
-            );
+        match self.copies.checked_sub(1) {
+            Some(left) if !self.full => {
+                self.copies = left;
+                true
+            }
+            _ => self.is_full(),
         }
-        self.copies < MAX_COPIES
+    }
+
+    /// Notes that no more is copied: what is left out may take long to find out about, again and again
+    fn is_full(&mut self) -> bool {
+        if !std::mem::replace(&mut self.full, true) {
+            log::warn!("an SVG refers to too much too often: the rest is left out");
+        }
+        false
     }
 
     /// Whether what is being built is for something that refers to it
@@ -606,13 +645,29 @@ impl<'d> Builder<'d> {
 
     /// The same for what multiplies wherever it is
     pub fn pay(&mut self, parts: usize) -> bool {
-        let left = self.parts.checked_sub(parts);
-        if let Some(left) = left {
-            self.parts = left;
-        } else if !std::mem::replace(&mut self.told, true) {
-            log::warn!("an SVG refers to too much too often: copies are left out");
+        match self.parts.checked_sub(parts) {
+            Some(left) if !self.full => {
+                self.parts = left;
+                true
+            }
+            _ => self.is_full(),
         }
-        left.is_some()
+    }
+
+    /// The same for the text written in `node`, before it is gone through
+    pub fn may_have_written(&mut self, node: NodeId) -> bool {
+        if !self.is_copy() {
+            return true;
+        }
+        let mut open = vec![node];
+        let mut parts = 0_usize;
+        while let Some(node) = open.pop() {
+            let node = &self.doc.nodes[node];
+            let text = node.text_data().map_or(0, |text| text.content.len());
+            parts = parts.saturating_add(PARTS_OF_COPY + text / PARTS_OF_CHAR);
+            open.extend(&node.children);
+        }
+        self.pay(parts)
     }
 
     /// The same for `chars` characters of text
@@ -624,6 +679,9 @@ impl<'d> Builder<'d> {
     pub fn children(&mut self, node: NodeId, style: &Arc<ComputedStyle>, cx: &Cx<'_>) -> Vec<Item> {
         let doc = self.doc;
         let children = &doc.nodes[node].children;
+        if !self.may_have(children.len()) {
+            return Vec::new();
+        }
         let mut out = Vec::with_capacity(children.len());
         with_lines(style, cx, |cx| {
             for &child in children {
@@ -868,6 +926,9 @@ impl<'d> Builder<'d> {
     #[inline(never)]
     fn switch(&mut self, node: NodeId, style: &Arc<ComputedStyle>, cx: &Cx<'_>) -> Option<Drawn> {
         let doc = self.doc;
+        if !self.may_have(doc.nodes[node].children.len()) {
+            return None;
+        }
         let chosen = doc.nodes[node].children.iter().copied().find(|&child| {
             self.svg_element(child).is_some_and(|e| {
                 !matches!(&*e.name.local, "title" | "desc" | "metadata" | "defs")

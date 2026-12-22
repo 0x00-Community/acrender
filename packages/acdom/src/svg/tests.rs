@@ -457,6 +457,85 @@ fn what_copies_are_made_of_is_counted_over_the_whole_tree() {
     );
 }
 
+/// A map may be in one path (`acss::limits::PATH_COMMANDS`)
+#[test]
+fn a_path_of_very_many_commands_is_drawn() {
+    let tree = tree(&format!("<path d='M0 0{}' />", "h1v1".repeat(100_000)));
+    let Kind::Shape(shape) = &all(&tree)[0].0.kind else {
+        panic!("a <path> is a shape");
+    };
+    assert_eq!(shape.path.elements().len(), 200_001);
+}
+
+/// Each measures the path it is on
+#[test]
+fn the_paths_that_text_is_on_are_counted() {
+    let long = "h1v1".repeat(50_000);
+    let on = "<textPath href=#p>a</textPath>".repeat(100);
+    let tree = tree(&format!(
+        "<defs><path id=p d='M0 0{long}' /></defs><text>{on}</text>"
+    ));
+    let shown = texts(&tree).len();
+    assert!((10..30).contains(&shown), "{shown}");
+}
+
+#[test]
+fn the_dashes_of_lines_on_text_are_as_many_as_the_lines_are_long() {
+    let tree = tree(
+        "<text textLength=900000 lengthAdjust=spacingAndGlyphs stroke=red stroke-dasharray=1 text-decoration=underline>ab</text>",
+    );
+    let text = texts(&tree)[0];
+    let pen = text.pen.as_ref().expect("a pen");
+    assert!(
+        (1_000_000..).contains(&pen.dashes) || pen.stroke.dash_pattern.is_empty(),
+        "{}",
+        pen.dashes
+    );
+    // over a million: there may not be as many
+    let line = text.under[0].pen.as_ref().expect("a pen");
+    assert_eq!((line.dashes, line.stroke.dash_pattern.len()), (0, 0));
+}
+
+/// Each `<svg>`, and each box with a mask, has what it is limited to, but not when there are many
+#[test]
+fn copies_are_counted_over_the_whole_page() {
+    let mut bomb = "<g id=g0><rect width=1 height=1 /></g>".to_string();
+    for n in 1..=20 {
+        let last = n - 1;
+        bomb += &format!("<g id=g{n}><use href=#g{last} /><use href=#g{last} /></g>");
+    }
+    let bomb = format!("<svg><defs>{bomb}<mask id=m><use href=#g20 /></mask></defs></svg>");
+    let many = "<svg class=u width=9 height=9><use href=#g20 /></svg>".repeat(30);
+    let boxes = "<div class=b style='mask:url(#m);height:1px'></div>".repeat(30);
+    let mut doc = page(&format!(
+        "{bomb}{boxes}{many}<svg id=last width=9 height=9><use href=#g3 /></svg>"
+    ));
+    assert!(
+        doc.svg_work() < super::MOST_WORK * 3 / 2,
+        "{}",
+        doc.svg_work()
+    );
+    assert!(doc.svg_work() > super::MOST_WORK / 2);
+    let shapes = |doc: &BaseDocument, id: &str| {
+        let node = by_id(doc, id);
+        let element = doc.nodes[node].element_data().expect("an element");
+        match element.image_data() {
+            Some(crate::node::ImageData::Svg(data)) => {
+                all(&data.as_inline().expect("an <svg>").tree).len()
+            }
+            _ => 0,
+        }
+    };
+    assert!(shapes(&doc, "last") < 2);
+    // what is gone leaves its room to others
+    for node in doc.query_selector_all(".u, .b").expect("a selector") {
+        doc.mutate().remove_and_drop_node(node);
+    }
+    doc.resolve(0.0);
+    assert!(doc.svg_work() < 1000, "{}", doc.svg_work());
+    assert!(shapes(&doc, "last") > 8);
+}
+
 #[test]
 fn a_gradient_takes_its_stops_from_far_and_not_from_itself() {
     let mut gradients =

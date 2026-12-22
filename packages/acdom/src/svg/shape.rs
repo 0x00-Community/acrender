@@ -41,11 +41,7 @@ impl From<BezPath> for Outline {
 }
 
 /// The outline of the shape `element`; `None` when it is not rendered (no geometry)
-pub(super) fn outline(
-    element: &ElementData,
-    style: &ComputedStyle,
-    metrics: &Metrics<'_>,
-) -> Option<Outline> {
+fn outline(element: &ElementData, style: &ComputedStyle, metrics: &Metrics<'_>) -> Option<Outline> {
     let groups = &style.groups;
     let lp = |value: &ComputedLp, along| f64::from(value.resolve(metrics.basis(along) as f32));
     let side = |value: &ComputedSize, along| match value {
@@ -256,7 +252,50 @@ pub(super) fn reach(stroke: &Stroke) -> f64 {
     stroke.width / 2.0 * join.max(cap)
 }
 
+/// About how many elements the outline of `element` is written with
+fn written(element: &ElementData, style: &ComputedStyle) -> usize {
+    match &*element.name.local {
+        "path" => match style.groups.d() {
+            PathData::Path(commands) => commands.len(),
+            _ => 0,
+        },
+        "polyline" | "polygon" => {
+            (element.attr(LocalName::from("points"))).map_or(0, |points| points.len() / 4)
+        }
+        _ => 0,
+    }
+}
+
 impl Builder<'_> {
+    /// The outline of the shape `element`, which is paid for before it is made
+    pub(super) fn outline(
+        &mut self,
+        element: &ElementData,
+        style: &ComputedStyle,
+        metrics: &Metrics<'_>,
+    ) -> Option<Outline> {
+        let written = written(element, style);
+        if !self.may_have(written) {
+            return None;
+        }
+        let outline = outline(element, style, metrics)?;
+        let more = outline.path.elements().len().saturating_sub(written);
+        self.may_have(more).then_some(outline)
+    }
+
+    /// The same for what follows the outline of an element elsewhere
+    pub(super) fn outline_followed(
+        &mut self,
+        element: &ElementData,
+        style: &ComputedStyle,
+        metrics: &Metrics<'_>,
+    ) -> Option<BezPath> {
+        if !self.pay(written(element, style)) {
+            return None;
+        }
+        Some(outline(element, style, metrics)?.path)
+    }
+
     #[inline(never)]
     pub(super) fn shape(
         &mut self,
@@ -266,8 +305,8 @@ impl Builder<'_> {
         cx: &Cx<'_>,
     ) -> Option<Drawn> {
         let groups = &style.groups;
-        let Outline { path, ends } = outline(element, style, &cx.metrics)?;
-        if !path.is_finite() || path.elements().len() < 2 || !self.may_have(path.elements().len()) {
+        let Outline { path, ends } = self.outline(element, style, &cx.metrics)?;
+        if !path.is_finite() || path.elements().len() < 2 {
             return None;
         }
         let bounds = path.bounding_box();

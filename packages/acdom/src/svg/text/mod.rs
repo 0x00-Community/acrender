@@ -24,7 +24,7 @@ use self::place::Place;
 pub use self::shape::Face;
 use self::shape::{ByChar, Cell, Flow};
 use super::build::{Builder, Cx, Drawn};
-use super::shape::{order, outline, reach, written_length};
+use super::shape::{order, reach, written_length};
 use super::units::Length;
 use super::{Item, Kind, Layer, Paint, Pen, Shape, union};
 use crate::NodeId;
@@ -197,6 +197,19 @@ impl Laid<'_> {
         })
     }
 
+    /// About how long the outlines of the characters are that are span `index`'s own
+    fn outlined(&self, index: usize) -> f64 {
+        // that of a character is about this many times as long as it is high
+        const OUTLINE: f64 = 8.0;
+        let parts = self.content.spans[index].parts.iter();
+        let chars = parts.filter_map(|part| match part {
+            Part::Chars(chars) => Some(chars),
+            Part::Span(_) => None,
+        });
+        let wide = chars.flat_map(|chars| self.cells(chars).map(|(_, place, _)| place.stretch));
+        OUTLINE * f64::from(self.style(index).font_size()) * wide.map(|w| w.max(1.0)).sum::<f64>()
+    }
+
     /// From the coordinates of a cell of `span` (its origin at its start, on its baseline) to the
     /// user space
     fn frame(&self, place: &Place, span: usize) -> Affine {
@@ -340,7 +353,13 @@ impl<'d> Builder<'d> {
             for part in &span.parts {
                 if let Part::Chars(chars) = part {
                     let glyphs = laid.glyphs(chars);
-                    path.extend(glyphs.iter().flat_map(|glyphs| glyphs.outline()));
+                    for glyphs in &glyphs {
+                        let before = path.elements().len();
+                        path.extend(glyphs.outline());
+                        if !self.may_have(path.elements().len() - before) {
+                            return None;
+                        }
+                    }
                 }
             }
         }
@@ -354,6 +373,9 @@ impl<'d> Builder<'d> {
         style: &Arc<ComputedStyle>,
         cx: &Cx<'_>,
     ) -> Option<Laid<'d>> {
+        if !self.may_have_written(node) {
+            return None;
+        }
         let content = self.characters(node, element, style, cx)?;
         if !self.may_have_chars(content.chars.len()) {
             return None;
@@ -418,7 +440,7 @@ impl<'d> Builder<'d> {
     }
 
     /// The path of span `index` of `content`, when it is a `<textPath>` with one
-    fn text_path(&self, content: &Content<'d>, index: usize, cx: &Cx<'_>) -> Option<Along> {
+    fn text_path(&mut self, content: &Content<'d>, index: usize, cx: &Cx<'_>) -> Option<Along> {
         let span = &content.spans[index];
         if !span.is_path() {
             return None;
@@ -432,7 +454,7 @@ impl<'d> Builder<'d> {
             let target = self.target_here(super::href(span.element)?)?;
             let element = self.svg_element(target)?;
             let style = self.own_style(target)?;
-            let path = outline(element, &style, &cx.metrics)?.path;
+            let path = self.outline_followed(element, &style, &cx.metrics)?;
             let (w, h) = cx.metrics.viewport;
             let transform = transform_about(&style, Rect::new(0.0, 0.0, w, h));
             let path = transform.unwrap_or_default() * path;
@@ -456,10 +478,14 @@ impl<'d> Builder<'d> {
     /// What is in span `index` as items, in the user space of the `<text>`
     fn text_parts(&mut self, laid: &Laid<'d>, index: usize, cx: &Cx<'_>) -> Vec<Item> {
         let mut out = Vec::new();
-        let paints = self.text_paints(laid.style(index), laid, cx);
+        let style = laid.style(index);
+        let paints = self.text_paints(style, laid, cx);
+        let pen = self.pen(style, cx, None, || laid.outlined(index));
         for part in &laid.content.spans[index].parts {
             match part {
-                Part::Chars(chars) => out.extend(self.text_piece(laid, index, chars, &paints, cx)),
+                Part::Chars(chars) => {
+                    out.extend(self.text_piece(laid, index, chars, (&paints, pen.as_ref()), cx));
+                }
                 Part::Span(inner) => {
                     let items = self.text_parts(laid, *inner, cx);
                     if items.is_empty() {
@@ -488,18 +514,11 @@ impl<'d> Builder<'d> {
         out
     }
 
-    /// How text in the `<text>` `laid` that is styled `style` is filled and stroked
+    /// What text in the `<text>` `laid` that is styled `style` is filled and stroked with
     fn text_paints(&mut self, style: &Arc<ComputedStyle>, laid: &Laid<'_>, cx: &Cx<'_>) -> Paints {
-        // the outline of a character is about this many times as long as it is high
-        const OUTLINE: f64 = 8.0;
-        let bounds = laid.bounds;
-        let pen = self.pen(style, cx, None, || {
-            OUTLINE * laid.content.chars.len() as f64 * f64::from(style.font_size())
-        });
         Paints {
-            fill: self.fill_of(style, cx, bounds),
-            stroke: self.stroke_of(style, cx, bounds).filter(|_| pen.is_some()),
-            pen,
+            fill: self.fill_of(style, cx, laid.bounds),
+            stroke: self.stroke_of(style, cx, laid.bounds),
         }
     }
 
@@ -509,7 +528,7 @@ impl<'d> Builder<'d> {
         laid: &Laid<'d>,
         index: usize,
         chars: &std::ops::Range<usize>,
-        paints: &Paints,
+        (paints, pen): (&Paints, Option<&Pen>),
         cx: &Cx<'_>,
     ) -> Option<Item> {
         let span = &laid.content.spans[index];
@@ -530,7 +549,7 @@ impl<'d> Builder<'d> {
             false => (Vec::new(), Vec::new()),
         };
 
-        let past = match (&paints.pen, &paints.stroke) {
+        let past = match (pen, &paints.stroke) {
             (Some(pen), Some(_)) => {
                 let past = reach(&pen.stroke);
                 let around = Rect::ZERO.inflate(past, past);
@@ -581,8 +600,8 @@ impl<'d> Builder<'d> {
             kind: Kind::Text(Box::new(Text {
                 glyphs,
                 fill: paints.fill.clone(),
-                stroke: paints.stroke.clone(),
-                pen: paints.pen.clone(),
+                stroke: paints.stroke.clone().filter(|_| pen.is_some()),
+                pen: pen.cloned(),
                 order: order(groups.paint_order()),
                 under,
                 over,
@@ -604,10 +623,10 @@ fn shadows(style: &ComputedStyle) -> Vec<Shadow> {
     shadows.filter(|s| s.color.components[3] > 0.0).collect()
 }
 
+#[derive(Clone)]
 struct Paints {
     fill: Option<Paint>,
     stroke: Option<Paint>,
-    pen: Option<Pen>,
 }
 
 impl Text {

@@ -15,7 +15,7 @@ use acde_scene::peniko::{Compose, Fill};
 use super::build::{Builder, Cx, Link, Target, invertible, svg_element};
 use super::paint::box_units;
 use super::units::{Along, Length};
-use super::{Clip, ClipShape, Mask, shape};
+use super::{Clip, ClipShape, Mask};
 use crate::NodeId;
 use crate::acss_to_kurbo::transform_about;
 
@@ -88,6 +88,9 @@ impl Builder<'_> {
                 clip.clips.push(own);
             }
             let children = &this.doc.nodes[target].children;
+            if !this.pay(children.len()) {
+                return Some(clip);
+            }
             for &child in children {
                 this.clip_shapes(child, &style, cx, place, None, &mut clip.shapes);
             }
@@ -124,7 +127,7 @@ impl Builder<'_> {
                 None => return,
             },
             _ => {
-                let outline = shape::outline(element, &style, &cx.metrics).map(|o| o.path);
+                let outline = self.outline(element, &style, &cx.metrics).map(|o| o.path);
                 let bounds = outline.as_ref().map(kurbo::Shape::bounding_box);
                 (outline, bounds)
             }
@@ -173,7 +176,7 @@ impl Builder<'_> {
         // what is in text is visible or not by itself
         let is_text = &*element.name.local == "text";
         let hidden = !is_text && *groups.visibility() != Visibility::Visible;
-        if hidden || !outline.is_finite() || !self.may_have(outline.elements().len()) {
+        if hidden || !outline.is_finite() {
             return;
         }
         let clips = self

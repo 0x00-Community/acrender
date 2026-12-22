@@ -39,6 +39,8 @@ fn paint_svg_document(doc: &BaseDocument, again: &Allowance) -> (Scene, bool) {
     let mut scene = Scene::new();
     let (width, height) = doc.viewport().window_size;
     let mut painter = DocumentPainter::new(doc, 1.0, width, height, 0.0, 0.0);
+    // (it was not laid out with more than there is)
+    again.settle(doc.svg_work() as u64);
     painter.again = again.clone();
     painter.paint_scene(&mut scene);
     // its root clips what is in it
@@ -72,7 +74,8 @@ pub(crate) fn draw_svg_image(
     let Some(document) = svg.as_document() else {
         return;
     };
-    let painted = document.painted(look, |document| paint_svg_document(document, again));
+    let room = usize::try_from(again.left()).unwrap_or(usize::MAX);
+    let painted = document.painted(look, room, |document| paint_svg_document(document, again));
     let Some(painted) = painted else {
         return;
     };

@@ -13,7 +13,7 @@ use kurbo::{Affine, BezPath, Rect, Shape as _};
 use super::super::Shape;
 use super::super::build::{Builder, Cx};
 use super::super::shape::order;
-use super::Laid;
+use super::{Laid, Paints};
 
 /// acss's `text-decoration-line` bits
 const UNDERLINE: u8 = 1;
@@ -141,13 +141,16 @@ impl<'d> Builder<'d> {
                 if path.is_empty() || !path.is_finite() {
                     continue;
                 }
-                let paints = paints.get_or_insert_with(|| self.text_paints(style, laid, cx));
+                let pen = self.pen(style, cx, None, || path.perimeter(0.1));
+                let Paints { fill, stroke } = paints
+                    .get_or_insert_with(|| self.text_paints(style, laid, cx))
+                    .clone();
                 let shape = Shape {
                     path,
                     rule: Fill::NonZero,
-                    fill: paints.fill.clone(),
-                    stroke: paints.stroke.clone(),
-                    pen: paints.pen.clone(),
+                    fill,
+                    stroke: stroke.filter(|_| pen.is_some()),
+                    pen,
                     order: order(groups.paint_order()),
                     markers: Vec::new(),
                     visible: true,
