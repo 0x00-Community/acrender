@@ -146,6 +146,11 @@ pub struct LayoutData {
     /// transform, `scrollable_overflow` and `ink_overflow` were worked out: its lines may have
     /// moved in the same box (a container a fraction of a pixel wider)
     pub laid_out: bool,
+    /// acrender: whether measuring the box since its last layout changed what that layout left in
+    /// it: its lines, or the boxes in it, laid out at the measured size (for the baselines of a
+    /// flex container's items). The cached layout still says the right size, but taking it would
+    /// leave them so: the box is laid out again instead
+    pub disturbed: bool,
     /// acrender: how far `position: sticky` moves the box from its place in the flow, in physical
     /// CSS pixels; included in `final_layout`'s location, not in `unrounded_layout`'s
     pub sticky_offset: taffy::Point<f32>,
@@ -166,6 +171,7 @@ impl LayoutData {
             ink_overflow: KurboRect::ZERO,
             overflow_of: (Layout::new(), 0.0),
             laid_out: false,
+            disturbed: false,
             sticky_offset: taffy::Point { x: 0.0, y: 0.0 },
             #[cfg(feature = "writing-mode")]
             writing_mode: acss_taffy::Frame(acss::properties::WritingAxes {

@@ -116,6 +116,9 @@ pub(crate) struct LayoutPassState<'doc> {
     /// `layout::list`), by the font they are of, shaped once per font in this pass rather than
     /// once per list item
     pub(crate) struts: list::Struts,
+    /// acrender: how many times in this pass a box was laid out or its lines were broken: a box
+    /// whose measuring moved it is `LayoutData::disturbed`
+    pub(crate) disturbances: u64,
 }
 
 impl<'doc> LayoutPassState<'doc> {
@@ -154,6 +157,7 @@ impl<'doc> LayoutPassState<'doc> {
             fieldsets: Vec::new(),
             holds_a_line_box: std::collections::HashMap::new(),
             struts: list::Struts::default(),
+            disturbances: 0,
         }
     }
 }
@@ -193,15 +197,18 @@ impl LayoutPassState<'_> {
         // acrender: its overflow is worked out again (`resolve_transforms`)
         if inputs.run_mode == RunMode::PerformLayout {
             self.nodes[dom_node_id(node_id)].layout_data_mut().laid_out = true;
+            self.disturbances += 1;
         }
+        let disturbances = self.disturbances;
         #[cfg(feature = "writing-mode")]
-        {
-            self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
-        }
+        let output = self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx);
         #[cfg(not(feature = "writing-mode"))]
-        {
-            self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx)
+        let output = self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx);
+        // acrender: see `LayoutData::disturbed`
+        if inputs.run_mode == RunMode::ComputeSize && self.disturbances != disturbances {
+            self.nodes[dom_node_id(node_id)].layout_data_mut().disturbed = true;
         }
+        output
     }
 
     /// Lay out `node_id` in the writing mode of the currently running algorithm (its parent's)
@@ -1065,10 +1072,12 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: &taffy::LayoutInput,
     ) -> Option<taffy::LayoutOutput> {
-        self.node_from_id(node_id)
-            .try_layout_data()?
-            .cache
-            .get(inputs)
+        let data = self.node_from_id(node_id).try_layout_data()?;
+        // acrender: see `LayoutData::disturbed`
+        if data.disturbed && inputs.run_mode == RunMode::PerformLayout {
+            return None;
+        }
+        data.cache.get(inputs)
     }
 
     #[inline]
@@ -1078,9 +1087,11 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         inputs: &taffy::LayoutInput,
         layout_output: taffy::LayoutOutput,
     ) {
-        self.node_from_id_mut(node_id)
-            .cache_mut()
-            .store(inputs, layout_output);
+        let data = self.node_from_id_mut(node_id).layout_data_mut();
+        if inputs.run_mode == RunMode::PerformLayout {
+            data.disturbed = false; // acrender
+        }
+        data.cache.store(inputs, layout_output);
     }
 
     #[inline]

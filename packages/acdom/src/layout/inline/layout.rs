@@ -434,6 +434,9 @@ impl LayoutPassState<'_> {
             return LayoutOutput::from_outer_size(clamped_size);
         }
 
+        // acrender: measuring breaks the lines too (see `LayoutData::disturbed`)
+        self.disturbances += 1;
+
         let resolved_text_indent =
             text_indent.resolve((width / scale).max(0.0) / indent_zoom) * indent_zoom;
         inline_layout

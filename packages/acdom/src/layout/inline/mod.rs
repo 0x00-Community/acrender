@@ -68,6 +68,47 @@ mod tests {
         assert_eq!(clamped, 50.0);
     }
 
+    /// The items of a flex row aligned on their baselines are laid out to measure the row, at its
+    /// min-content width when that is what a box around it asks for. A box beside the row that
+    /// changes has the boxes around both measured again while the row's own layout stays cached:
+    /// its lines must not stay broken at the measured width (the "File name" label of Dopame's
+    /// save dialog, one character a line)
+    #[test]
+    fn measuring_a_box_leaves_its_lines_as_its_layout_broke_them() {
+        let html = "<style>body { margin: 0; font: 10px/10px monospace } \
+                    #dialog { display: flex; flex-direction: column; width: 400px; max-height: 300px } \
+                    #body { display: grid; gap: 4px } .input { width: 80px; height: 20px } #beside { min-width: 0 } \
+                    #form { display: grid; grid-template-columns: auto 1fr } \
+                    .field { display: flex; flex-direction: column; min-width: 0 } \
+                    .head { display: flex; align-items: baseline; min-width: 0 }</style>\
+                    <div id=dialog><div id=body><div id=form><div class=field><div class=head>\
+                    <div id=label>aaaa bbbb cccc</div></div><div class=input></div></div>\
+                    <div id=beside>x y</div></div></div></div>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        let label = |doc: &BaseDocument| {
+            let node = &doc.nodes[doc.get_element_by_id("label").unwrap()];
+            let lines = node.element_data().unwrap().inline_layout_data.as_deref();
+            (lines.unwrap().layout.len(), node.final_layout().size.height)
+        };
+        doc.resolve(0.0);
+        assert_eq!(label(&doc), (1, 10.0));
+        let beside = doc.get_element_by_id("beside").unwrap();
+        for style in ["height: 50px", "width: 100px", "font-size: 20px"] {
+            let name = markup5ever::QualName::new(
+                None,
+                markup5ever::ns!(),
+                markup5ever::local_name!("style"),
+            );
+            doc.mutate().set_attribute(beside, name, style);
+            doc.resolve(0.0);
+            assert_eq!(label(&doc), (1, 10.0), "beside: {style}");
+        }
+    }
+
     #[test]
     fn an_inline_block_narrower_than_its_only_box_keeps_that_box_baseline() {
         let html = "<style>body { margin: 0 } p { margin: 0; width: 200px; font: 10px/10px monospace } \
