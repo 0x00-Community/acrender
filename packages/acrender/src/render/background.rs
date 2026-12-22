@@ -712,6 +712,15 @@ impl ElementCx<'_, '_> {
             y: y.translate,
         });
         let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
+        // acrender: an axis that shows no more than one image is drawn as one, its edges not mixed
+        // with those across (as in Chrome)
+        let extend = |filled: f64, image: f64| match filled > image + 1e-6 {
+            true => peniko::Extend::Repeat,
+            false => peniko::Extend::Pad,
+        };
+        let mut brush = to_peniko_image(image_data, quality);
+        brush.sampler.x_extend = extend(x.rect_len, image_width);
+        brush.sampler.y_extend = extend(y.rect_len, image_height);
 
         for hc in 0..y.count {
             for wc in 0..x.count {
@@ -725,7 +734,7 @@ impl ElementCx<'_, '_> {
                 scene.fill(
                     peniko::Fill::NonZero,
                     transform,
-                    to_peniko_image(image_data, quality).as_ref(),
+                    brush.as_ref(),
                     None,
                     &tile_rect,
                 );

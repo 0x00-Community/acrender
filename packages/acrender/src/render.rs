@@ -533,7 +533,8 @@ pub(crate) fn svg_viewport_affine(
     Affine::new([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from))
 }
 
-/// Ensure that the `resized_image` field has a correctly sized image
+/// `image` to be drawn once: what is sampled past an edge is that edge, not the one across, which
+/// would show through at the edges of a scaled image
 pub(crate) fn to_peniko_image(
     image: &RasterImageData,
     quality: peniko::ImageQuality,
@@ -547,8 +548,8 @@ pub(crate) fn to_peniko_image(
             alpha_type: peniko::ImageAlphaType::Alpha,
         },
         sampler: ImageSampler {
-            x_extend: peniko::Extend::Repeat,
-            y_extend: peniko::Extend::Repeat,
+            x_extend: peniko::Extend::Pad,
+            y_extend: peniko::Extend::Pad,
             quality,
             alpha: 1.0,
         },
