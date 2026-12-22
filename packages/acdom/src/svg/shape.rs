@@ -18,9 +18,6 @@ use super::{Kind, Layer, Paint, Pen, Shape, style, union};
 use crate::NodeId;
 use crate::node::ElementData;
 
-/// How far a cubic's control points are along a quarter of an ellipse
-const QUARTER: f64 = 0.552_284_749_830_793_6;
-
 /// How many dashes one shape may be cut into; past it the stroke is solid (as Skia's limit)
 const MAX_DASHES: f64 = 1e6;
 
@@ -147,16 +144,20 @@ fn rect(r: Rect, rx: f64, ry: f64) -> BezPath {
         path.close_path();
         return path;
     }
-    let (cx, cy) = (rx * (1.0 - QUARTER), ry * (1.0 - QUARTER));
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let corners = [
+        ((x1 - rx, y0), (x1 - rx, y0 + ry)),
+        ((x1, y1 - ry), (x1 - rx, y1 - ry)),
+        ((x0 + rx, y1), (x0 + rx, y1 - ry)),
+        ((x0, y0 + ry), (x0 + rx, y0 + ry)),
+    ];
     path.move_to((x0 + rx, y0));
-    path.line_to((x1 - rx, y0));
-    path.curve_to((x1 - cx, y0), (x1, y0 + cy), (x1, y0 + ry));
-    path.line_to((x1, y1 - ry));
-    path.curve_to((x1, y1 - cy), (x1 - cx, y1), (x1 - rx, y1));
-    path.line_to((x0 + rx, y1));
-    path.curve_to((x0 + cx, y1), (x0, y1 - cy), (x0, y1 - ry));
-    path.line_to((x0, y0 + ry));
-    path.curve_to((x0, y0 + cy), (x0 + cx, y0), (x0 + rx, y0));
+    for (turn, (start, center)) in corners.into_iter().enumerate() {
+        path.line_to(start);
+        let from = quarter * (turn as f64 - 1.0);
+        let arc = kurbo::Arc::new(center, (rx, ry), from, quarter, 0.0);
+        crate::css_paths::add_arc(&mut path, &arc);
+    }
     path.close_path();
     path
 }
@@ -166,7 +167,7 @@ fn ellipse(cx: f64, cy: f64, rx: f64, ry: f64) -> BezPath {
     let mut path = BezPath::new();
     path.move_to((cx + rx, cy));
     let around = kurbo::Arc::new((cx, cy), (rx, ry), 0.0, std::f64::consts::TAU, 0.0);
-    path.extend(around.append_iter(0.01));
+    crate::css_paths::add_arc(&mut path, &around);
     path.close_path();
     path
 }

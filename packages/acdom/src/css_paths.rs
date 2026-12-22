@@ -11,6 +11,29 @@ use acss::values::shape::{
 use acss::values::svg::{PathCommand, Segment};
 use acss::values::transform::ComputedPositionPair;
 use kurbo::{Affine, BezPath, Circle, Ellipse, Point, Rect, Shape, SvgArc, Vec2};
+use std::f64::consts::FRAC_PI_4;
+
+/// Adds `arc`, from the point the path is at, a curve for each eighth of a turn: these are within
+/// 1 / 200 000 of the radius (an icon is drawn at any size), and an arc in parts is the whole one
+pub(crate) fn add_arc(path: &mut BezPath, arc: &kurbo::Arc) {
+    let count = (arc.sweep_angle.abs() / FRAC_PI_4 - 1e-6).ceil().max(1.0);
+    let step = arc.sweep_angle / count;
+    let handle = (step / 4.0).tan() * 4.0 / 3.0;
+    let place = Affine::translate(arc.center.to_vec2())
+        * Affine::rotate(arc.x_rotation)
+        * Affine::scale_non_uniform(arc.radii.x, arc.radii.y);
+    let on = |angle: f64| Vec2::from_angle(angle);
+    for part in 0..count as usize {
+        let start = arc.start_angle + step * part as f64;
+        let (a, b) = (on(start), on(start + step));
+        let (from, to) = (a + a.turn_90() * handle, b - b.turn_90() * handle);
+        path.curve_to(
+            place * from.to_point(),
+            place * to.to_point(),
+            place * b.to_point(),
+        );
+    }
+}
 
 use crate::css_values::{self, position_px};
 
@@ -306,9 +329,7 @@ impl PathBuilder {
         };
         self.reopen();
         let first = self.bez.elements().len();
-        for el in arc.append_iter(0.01) {
-            self.bez.push(el);
-        }
+        add_arc(&mut self.bez, &arc);
         // the arc is computed from its centre: end it exactly where it was asked to
         let last = self.bez.elements().len();
         if last > first
@@ -459,4 +480,30 @@ fn shape_to_bezpath(
         }
     }
     b.bez
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kurbo::{Arc, ParamCurve as _};
+    use std::f64::consts::PI;
+
+    #[test]
+    fn an_arc_is_round_at_any_size_and_the_same_in_parts() {
+        let arc = |start: f64, sweep: f64| Arc::new((3.0, 4.0), (200.0, 200.0), start, sweep, 0.0);
+        let (mut whole, mut halves) = (BezPath::new(), BezPath::new());
+        whole.move_to((203.0, 4.0));
+        halves.move_to((203.0, 4.0));
+        add_arc(&mut whole, &arc(0.0, 2.0 * PI));
+        add_arc(&mut halves, &arc(0.0, PI));
+        add_arc(&mut halves, &arc(PI, PI));
+        for (a, b) in whole.segments().zip(halves.segments()) {
+            assert!((a.end() - b.end()).hypot() < 1e-9);
+            for t in 0..=10 {
+                let radius = (a.eval(f64::from(t) / 10.0) - Point::new(3.0, 4.0)).hypot();
+                assert!((radius - 200.0).abs() < 1e-3, "{radius}");
+            }
+        }
+        assert_eq!(whole.segments().count(), halves.segments().count());
+    }
 }
