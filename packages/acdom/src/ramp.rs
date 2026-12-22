@@ -2,12 +2,15 @@
 //! stops there are as many more as it takes to look the same
 
 use acde_scene::peniko::color::{
-    ColorSpaceTag, DynamicColor, HueDirection, Srgb, gradient, gradient_unpremultiplied,
+    AlphaColor, ColorSpaceTag, DynamicColor, HueDirection, Oklab, Srgb,
 };
 use acde_scene::peniko::{ColorStop, InterpolationAlphaSpace};
 
 /// How far apart two colors may be (in Oklab) and still look the same
 const TOLERANCE: f32 = 0.004;
+
+/// How often what is between two stops may be halved, whatever their colors are
+const DEEPEST: u32 = 6;
 
 /// How the colors between two stops are found
 #[derive(Clone, Copy, Debug)]
@@ -34,25 +37,39 @@ impl Mixing {
     }
 
     fn between(self, from: ColorStop, to: ColorStop, out: &mut Vec<ColorStop>) {
-        let mut add = |t: f32, color: DynamicColor| {
-            if t > 0.0 && t < 1.0 {
-                out.push(ColorStop {
-                    offset: from.offset + (to.offset - from.offset) * t,
-                    color,
-                });
+        let (space, hue) = (self.space, self.hue);
+        let straight = self.alpha == InterpolationAlphaSpace::Unpremultiplied;
+        let mix = from.color.interpolate(to.color, space, hue);
+        let straight_mix = (from.color).interpolate_unpremultiplied(to.color, space, hue);
+        let at = |t: f32| -> AlphaColor<Srgb> {
+            match straight {
+                true => straight_mix.eval(t).to_alpha_color(),
+                false => mix.eval(t).to_alpha_color(),
             }
         };
-        let (a, b, space, hue) = (from.color, to.color, self.space, self.hue);
-        match self.alpha {
-            InterpolationAlphaSpace::Premultiplied => {
-                for (t, color) in gradient::<Srgb>(a, b, space, hue, TOLERANCE) {
-                    add(t, DynamicColor::from_alpha_color(color.un_premultiply()));
-                }
-            }
-            InterpolationAlphaSpace::Unpremultiplied => {
-                for (t, color) in gradient_unpremultiplied::<Srgb>(a, b, space, hue, TOLERANCE) {
-                    add(t, DynamicColor::from_alpha_color(color));
-                }
+        let halfway = |a: AlphaColor<Srgb>, b: AlphaColor<Srgb>| match straight {
+            true => a.lerp_rect(b, 0.5).premultiply(),
+            false => a.premultiply().lerp_rect(b.premultiply(), 0.5),
+        };
+        let parts = 1_u32 << DEEPEST;
+        let mut open = vec![(0_u32, parts, at(0.0), at(1.0))];
+        while let Some((start, end, a, b)) = open.pop() {
+            let middle = start.midpoint(end);
+            let color = at(middle as f32 / parts as f32);
+            let far = || {
+                let (color, halfway) = (color.premultiply(), halfway(a, b));
+                (color.convert::<Oklab>()).difference(halfway.convert()) > TOLERANCE
+            };
+            // a curve may cross the line in the middle; what is not a number is not far
+            if end - start > 1 && (end - start > parts / 4 || far()) {
+                open.push((middle, end, color, b));
+                open.push((start, middle, a, color));
+            } else if end < parts {
+                let part = end as f32 / parts as f32;
+                out.push(ColorStop {
+                    offset: from.offset + (to.offset - from.offset) * part,
+                    color: DynamicColor::from_alpha_color(b),
+                });
             }
         }
     }
@@ -103,5 +120,33 @@ mod tests {
         assert_eq!((linear[0], linear[linear.len() - 1]), (stops[0], stops[2]));
         let around = mix(ColorSpaceTag::Hsl, HueDirection::Longer).in_srgb(stops);
         assert!(at(&around, 0.4)[2] > 250, "{:?}", at(&around, 0.4));
+    }
+
+    #[test]
+    fn colors_that_are_no_colors_end() {
+        let wild = [f32::MAX, f32::INFINITY, f32::NAN, -1e38, 1e30];
+        for (a, b) in wild.iter().zip(wild.iter().cycle().skip(1)) {
+            for space in [
+                ColorSpaceTag::Oklab,
+                ColorSpaceTag::Hsl,
+                ColorSpaceTag::LinearSrgb,
+            ] {
+                for alpha in [
+                    InterpolationAlphaSpace::Premultiplied,
+                    InterpolationAlphaSpace::Unpremultiplied,
+                ] {
+                    let mixing = Mixing {
+                        space,
+                        hue: HueDirection::Longer,
+                        alpha,
+                    };
+                    let ends = [
+                        stop(0.0, Color::new([*a, 0.0, *b, 1.0])),
+                        stop(1.0, Color::new([0.0, *b, *a, 0.5])),
+                    ];
+                    assert!(mixing.in_srgb(ends).len() <= 65);
+                }
+            }
+        }
     }
 }

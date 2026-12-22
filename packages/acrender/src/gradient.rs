@@ -224,14 +224,15 @@ fn cut(stops: Vec<ColorStop>, from: f32, to: f32) -> Vec<ColorStop> {
 fn stops(style: &ComputedStyle, gradient: &ComputedGradient, length: f64) -> Vec<ColorStop> {
     let zoom = style.effective_zoom();
     let length = (length as f32).max(f32::MIN_POSITIVE);
-    let offset = |position: &ComputedStopPosition| match position {
-        ComputedStopPosition::Length(ComputedLp::Percent(percent))
-        | ComputedStopPosition::Angle(ComputedAngle::Percent(percent)) => percent / 100.0,
-        ComputedStopPosition::Length(lp) => {
-            // of nothing it is as far as can be
-            (values::resolve(lp, length, zoom) / length).clamp(-1e6, 1e6)
-        }
-        ComputedStopPosition::Angle(angle) => (values::degrees(angle) / 360.0) as f32,
+    let offset = |position: &ComputedStopPosition| {
+        let offset = match position {
+            ComputedStopPosition::Length(ComputedLp::Percent(percent))
+            | ComputedStopPosition::Angle(ComputedAngle::Percent(percent)) => percent / 100.0,
+            ComputedStopPosition::Length(lp) => values::resolve(lp, length, zoom) / length,
+            ComputedStopPosition::Angle(angle) => (values::degrees(angle) / 360.0) as f32,
+        };
+        // on a line without a length it is as far as can be
+        offset.clamp(-1e6, 1e6)
     };
     let items = &gradient.stops;
     let mut offsets: Vec<Option<f32>> = items

@@ -1034,7 +1034,8 @@ pub(super) fn svg_element(doc: &BaseDocument, node: NodeId) -> Option<&ElementDa
 pub(super) fn clips_overflow(element: &ElementData, style: &ComputedStyle) -> bool {
     let cut = |o: &Overflow| match o {
         Overflow::Visible => false,
-        // on what is not an `<svg>` it is `visible` (SVG 2 §3.7)
+        // on what is not an `<svg>` it is `visible` (SVG 2 §3.7, svgwg issue 1072; Chrome 159 cuts
+        // off no inner `<svg>` either)
         Overflow::Auto => &*element.name.local == "svg",
         Overflow::Hidden | Overflow::Clip | Overflow::Scroll => true,
     };
