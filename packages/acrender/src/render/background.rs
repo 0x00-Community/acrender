@@ -793,10 +793,9 @@ impl ElementCx<'_, '_> {
         }
 
         let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
-        let bounding_box = self.frame.border_box.bounding_box();
 
         let (gradient, gradient_transform) =
-            to_peniko_gradient(&self.style, gradient, tile_rect, bounding_box, self.scale);
+            to_peniko_gradient(&self.style, gradient, tile_rect, self.scale);
         let brush = acde_scene::Paint::Gradient(&gradient);
 
         // acrender: tile offsets in the element's space, as for raster layers

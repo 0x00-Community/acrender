@@ -64,6 +64,7 @@ mod layout;
 mod mutator;
 mod preload; // acrender
 mod query_selector;
+pub mod ramp; // acrender
 mod resolve;
 /// Computation of resolved CSS property values (`getComputedStyle()`)
 mod resolved_style;

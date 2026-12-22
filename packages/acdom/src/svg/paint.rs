@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use acde_scene::peniko::color::{ColorSpaceTag, DynamicColor};
+use acde_scene::peniko::color::{ColorSpaceTag, DynamicColor, HueDirection};
 use acde_scene::peniko::{Color, ColorStop, Extend, Gradient, InterpolationAlphaSpace};
 use acss::ComputedStyle;
 use acss::properties::keywords::ColorInterpolation;
@@ -17,6 +17,7 @@ use super::{AspectRatio, Paint, Pattern, style, view_box};
 use crate::NodeId;
 use crate::acss_to_kurbo::transform_about;
 use crate::node::ElementData;
+use crate::ramp::Mixing;
 
 /// The elements a paint server's `href`s lead through, itself first: an attribute (or the stops, the
 /// content) it does not have is the next one's
@@ -267,14 +268,18 @@ impl<'d> Builder<'d> {
                 }
             }
         };
-        let gradient = gradient
-            .with_stops(stops.as_slice())
-            .with_extend(extend)
-            .with_interpolation_cs(match style.groups.color_interpolation() {
+        let mixing = Mixing {
+            space: match style.groups.color_interpolation() {
                 ColorInterpolation::Linearrgb => ColorSpaceTag::LinearSrgb,
                 _ => ColorSpaceTag::Srgb,
-            })
-            .with_interpolation_alpha_space(InterpolationAlphaSpace::Unpremultiplied);
+            },
+            hue: HueDirection::Shorter,
+            alpha: InterpolationAlphaSpace::Unpremultiplied,
+        };
+        let gradient = gradient
+            .with_stops(mixing.in_srgb(stops).as_slice())
+            .with_extend(extend)
+            .with_interpolation_alpha_space(mixing.alpha);
         let own = Self::server_transform(&chain, cx);
         let transform = units * own;
         if !invertible(transform) {

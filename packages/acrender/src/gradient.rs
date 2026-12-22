@@ -1,579 +1,435 @@
 //! acrender: CSS gradients (acss's computed `ComputedGradient`) as peniko gradients. The geometry
 //! is in the device pixels of the tile being filled; acss lengths are unzoomed, so the gradient's
-//! lengths are times the box's effective zoom (as Stylo stored them).
-use crate::color::Color;
+//! lengths are times the box's effective zoom and the device's scale
 use crate::values::{self, ComputedStyle};
 use acdom::acss::values::angle::ComputedAngle;
 use acdom::acss::values::background::ComputedPosition;
 use acdom::acss::values::calc::ComputedLp;
-use acdom::acss::values::color::ComputedColor;
+use acdom::acss::values::color::{HueMethod, Space};
 use acdom::acss::values::gradient::{
     ComputedGradient, ComputedStopPosition, Direction, Extent, Horizontal, Kind, RadialSize, Shape,
     Stop, Vertical,
 };
-use color::DynamicColor;
-use kurbo::{self, Affine, Point, Rect, Vec2};
-use peniko::{self, ColorStop, Gradient, LinearGradientPosition, SweepGradientPosition};
+use acdom::ramp::Mixing;
+use color::{ColorSpaceTag, DynamicColor, HueDirection, Srgb};
+use kurbo::{Affine, Point, Rect, Vec2};
+use peniko::{ColorStop, Extend, Gradient, InterpolationAlphaSpace};
+use std::f32::consts::TAU;
 
-type Stops = [Stop<ComputedColor, ComputedStopPosition>];
 type Center = Option<(ComputedPosition, ComputedPosition)>;
 
-/// `gradient` of `style`'s box as a peniko gradient filling `origin_rect` (a tile, device px),
-/// and the transform of the gradient's own space into it (radial and conic gradients)
+/// `gradient` of `style`'s box as a peniko gradient filling `rect` (a tile, device px), and the
+/// transform of the gradient's own space into it (radial and conic gradients)
 pub(crate) fn to_peniko_gradient(
     style: &ComputedStyle,
     gradient: &ComputedGradient,
-    origin_rect: Rect,
-    bounding_box: Rect,
+    rect: Rect,
     scale: f64,
-) -> (peniko::Gradient, Option<Affine>) {
-    let repeating = gradient.repeating;
-    let stops = gradient.stops.as_slice();
+) -> (Gradient, Option<Affine>) {
     match &gradient.kind {
-        // https://developer.mozilla.org/en-US/docs/Web/CSS/gradient/linear-gradient
-        Kind::Linear(direction) => linear_gradient(
-            style,
-            (direction.as_ref(), stops, repeating),
-            origin_rect,
-            bounding_box,
-            scale,
-        ),
+        Kind::Linear(direction) => (linear(style, direction, gradient, rect, scale), None),
         Kind::Radial {
             shape,
             size,
             position,
-        } => radial_gradient(
-            style,
-            (*shape, size.as_ref(), position, stops, repeating),
-            origin_rect,
-        ),
-        Kind::Conic { from, position } => conic_gradient(
-            style,
-            (from.as_ref(), position, stops, repeating),
-            origin_rect,
-        ),
-    }
-}
-
-/// A linear gradient's direction: an angle, or towards a side or a corner
-enum LineDirection {
-    /// In degrees
-    Angle(f64),
-    Horizontal(Horizontal),
-    Vertical(Vertical),
-    Corner(Horizontal, Vertical),
-}
-
-fn line_direction(direction: Option<&Direction<ComputedAngle>>) -> LineDirection {
-    match direction {
-        Some(Direction::Angle(angle)) => LineDirection::Angle(values::degrees(angle)),
-        Some(Direction::Corner(Some(h), Some(v))) => LineDirection::Corner(*h, *v),
-        Some(Direction::Corner(Some(h), None)) => LineDirection::Horizontal(*h),
-        Some(Direction::Corner(None, Some(v))) => LineDirection::Vertical(*v),
-        // `to bottom`, the default
-        Some(Direction::Corner(None, None)) | None => LineDirection::Vertical(Vertical::Bottom),
-    }
-}
-
-fn linear_gradient(
-    style: &ComputedStyle,
-    (direction, items, repeating): (Option<&Direction<ComputedAngle>>, &Stops, bool),
-    rect: Rect,
-    bounding_box: Rect,
-    scale: f64,
-) -> (peniko::Gradient, Option<Affine>) {
-    let center = bounding_box.center();
-    let (start, end) = match line_direction(direction) {
-        LineDirection::Angle(degrees) => {
-            let angle = -degrees.to_radians() + std::f64::consts::PI;
-            let offset_length =
-                rect.width() / 2.0 * angle.sin().abs() + rect.height() / 2.0 * angle.cos().abs();
-            let offset_vec = Vec2::new(angle.sin(), angle.cos()) * offset_length;
-            (center - offset_vec, center + offset_vec)
-        }
-        LineDirection::Horizontal(horizontal) => {
-            let start = Point::new(rect.x0, rect.y0 + rect.height() / 2.0);
-            let end = Point::new(rect.x1, rect.y0 + rect.height() / 2.0);
-            match horizontal {
-                Horizontal::Right => (start, end),
-                Horizontal::Left => (end, start),
-            }
-        }
-        LineDirection::Vertical(vertical) => {
-            let start = Point::new(rect.x0 + rect.width() / 2.0, rect.y0);
-            let end = Point::new(rect.x0 + rect.width() / 2.0, rect.y1);
-            match vertical {
-                Vertical::Top => (end, start),
-                Vertical::Bottom => (start, end),
-            }
-        }
-        LineDirection::Corner(horizontal, vertical) => {
-            let (start_x, end_x) = match horizontal {
-                Horizontal::Right => (rect.x0, rect.x1),
-                Horizontal::Left => (rect.x1, rect.x0),
-            };
-            let (start_y, end_y) = match vertical {
-                Vertical::Top => (rect.y1, rect.y0),
-                Vertical::Bottom => (rect.y0, rect.y1),
-            };
-            (Point::new(start_x, start_y), Point::new(end_x, end_y))
-        }
-    };
-
-    // the gradient line's length in CSS px, the basis of the stops' percentages
-    let gradient_length = (start.distance(end) / scale) as f32;
-
-    let mut gradient = peniko::Gradient::new_linear(start, end).with_extend(if repeating {
-        peniko::Extend::Repeat
-    } else {
-        peniko::Extend::Pad
-    });
-
-    let (first_offset, last_offset) = resolve_length_color_stops(
-        style,
-        items,
-        gradient_length,
-        &mut gradient,
-        repeating,
-        true,
-    );
-    // acrender: also when stops reach outside the line (non-repeating, see resolve_color_stops)
-    if gradient.stops.len() > 1 && (first_offset, last_offset) != (0.0, 1.0) {
-        gradient.kind = peniko::GradientKind::Linear(LinearGradientPosition {
-            start: start + (end - start) * first_offset as f64,
-            end: end + (start - end) * (1.0 - last_offset) as f64,
-        });
-    }
-
-    (gradient, None)
-}
-
-fn radial_gradient(
-    style: &ComputedStyle,
-    (shape, size, position, items, repeating): (
-        Option<Shape>,
-        Option<&RadialSize<ComputedLp>>,
-        &Center,
-        &Stops,
-        bool,
-    ),
-    rect: Rect,
-) -> (peniko::Gradient, Option<Affine>) {
-    let zoom = style.effective_zoom();
-    let mut gradient = peniko::Gradient::new_radial((0.0, 0.0), 1.0).with_extend(if repeating {
-        peniko::Extend::Repeat
-    } else {
-        peniko::Extend::Pad
-    });
-
-    let (width_px, height_px) = center(style, position, rect);
-
-    // the ending shape: a circle when asked for, or when the size is one length; else an ellipse
-    let circle = match (shape, size) {
-        (Some(shape), _) => shape == Shape::Circle,
-        (None, size) => matches!(size, Some(RadialSize::Circle(_))),
-    };
-    let extent = |size: Option<&RadialSize<ComputedLp>>| match size {
-        Some(RadialSize::Extent(extent)) => Some(*extent),
-        None => Some(Extent::FarthestCorner),
-        _ => None,
-    };
-
-    let gradient_scale: Option<Vec2> = if circle {
-        let scale = match (extent(size), size) {
-            (Some(extent), _) => match extent {
-                Extent::FarthestSide => width_px
-                    .max(rect.width() - width_px)
-                    .max(height_px.max(rect.height() - height_px)),
-                Extent::ClosestSide => width_px
-                    .min(rect.width() - width_px)
-                    .min(height_px.min(rect.height() - height_px)),
-                Extent::FarthestCorner => {
-                    (width_px.max(rect.width() - width_px)
-                        + height_px.max(rect.height() - height_px))
-                        * 0.5_f64.sqrt()
-                }
-                Extent::ClosestCorner => {
-                    (width_px.min(rect.width() - width_px)
-                        + height_px.min(rect.height() - height_px))
-                        * 0.5_f64.sqrt()
-                }
-            },
-            (None, Some(RadialSize::Circle(radius))) => values::resolve(radius, 0.0, zoom) as f64,
-            (None, _) => 0.0,
-        };
-        Some(Vec2::new(scale, scale))
-    } else {
-        match (extent(size), size) {
-            (Some(extent @ (Extent::FarthestCorner | Extent::FarthestSide)), _) => {
-                let mut scale = Vec2::new(
-                    width_px.max(rect.width() - width_px),
-                    height_px.max(rect.height() - height_px),
-                );
-                if extent == Extent::FarthestCorner {
-                    scale *= 2.0_f64.sqrt();
-                }
-                Some(scale)
-            }
-            (Some(extent @ (Extent::ClosestCorner | Extent::ClosestSide)), _) => {
-                let mut scale = Vec2::new(
-                    width_px.min(rect.width() - width_px),
-                    height_px.min(rect.height() - height_px),
-                );
-                if extent == Extent::ClosestCorner {
-                    scale *= 2.0_f64.sqrt();
-                }
-                Some(scale)
-            }
-            (None, Some(RadialSize::Ellipse(x, y))) => Some(Vec2::new(
-                resolve_gradient_length(x, rect.width(), zoom),
-                resolve_gradient_length(y, rect.height(), zoom),
-            )),
-            (None, _) => None,
-        }
-    };
-
-    let gradient_transform = {
-        // If the gradient has no valid scale, we don't need to calculate the color stops
-        if let Some(gradient_scale) = gradient_scale {
-            let (first_offset, last_offset) = resolve_length_color_stops(
+        } => {
+            let center = center(style, position, rect, scale);
+            let radii = radii(
                 style,
-                items,
-                gradient_scale.x as f32,
-                &mut gradient,
-                repeating,
-                false,
+                *shape,
+                size.as_ref(),
+                rect.size().to_rect(),
+                center,
+                scale,
             );
-            let scale = if repeating && gradient.stops.len() >= 2 {
-                (last_offset - first_offset) as f64
-            } else {
-                1.0
-            };
-            Some(
-                Affine::scale_non_uniform(gradient_scale.x * scale, gradient_scale.y * scale)
-                    .then_translate(Vec2::new(rect.x0 + width_px, rect.y0 + height_px)),
-            )
-        } else {
-            None
+            let place = Affine::translate(rect.origin().to_vec2() + center.to_vec2());
+            // a shape without an inside is all outside (css-images-3 §3.2.3)
+            if !(radii.x > 0.0 && radii.y > 0.0) {
+                let stops = stops(style, gradient, 1.0);
+                return (solid(&stops), Some(place));
+            }
+            let own = Affine::scale_non_uniform(radii.x, radii.y);
+            let stops = stops(style, gradient, radii.x / scale);
+            (radial(stops, gradient.repeating), Some(place * own))
         }
-    };
-
-    (gradient, gradient_transform)
+        Kind::Conic { from, position } => {
+            let center = center(style, position, rect, scale);
+            let from = from.as_ref().map_or(0.0, values::degrees).to_radians();
+            let place = Affine::translate(rect.origin().to_vec2() + center.to_vec2());
+            let turned = place * Affine::rotate(from - std::f64::consts::FRAC_PI_2);
+            let stops = stops(style, gradient, 1.0);
+            (conic(stops, gradient.repeating), Some(turned))
+        }
+    }
 }
 
-fn conic_gradient(
+fn linear(
     style: &ComputedStyle,
-    (from, position, items, repeating): (Option<&ComputedAngle>, &Center, &Stops, bool),
+    direction: &Option<Direction<ComputedAngle>>,
+    gradient: &ComputedGradient,
     rect: Rect,
-) -> (peniko::Gradient, Option<Affine>) {
-    let mut gradient = peniko::Gradient::new_sweep((0.0, 0.0), 0.0, std::f32::consts::PI * 2.0)
-        .with_extend(if repeating {
-            peniko::Extend::Repeat
-        } else {
-            peniko::Extend::Pad
-        });
-
-    let (first_offset, last_offset) =
-        resolve_angle_color_stops(style, items, &mut gradient, repeating);
-    if repeating && gradient.stops.len() >= 2 {
-        gradient.kind = peniko::GradientKind::Sweep(SweepGradientPosition {
-            center: Point::new(0.0, 0.0),
-            start_angle: std::f32::consts::PI * 2.0 * first_offset,
-            end_angle: std::f32::consts::PI * 2.0 * last_offset,
-        });
+    scale: f64,
+) -> Gradient {
+    let (w, h) = (rect.width(), rect.height());
+    let along = match direction {
+        Some(Direction::Angle(angle)) => {
+            let (sin, cos) = values::degrees(angle).to_radians().sin_cos();
+            Vec2::new(sin, -cos)
+        }
+        Some(Direction::Corner(x, y)) => {
+            let x = x.map(|x| if x == Horizontal::Left { -1.0 } else { 1.0 });
+            let y = y.map(|y| if y == Vertical::Top { -1.0 } else { 1.0 });
+            match (x, y) {
+                // the middle goes through the two other corners
+                (Some(x), Some(y)) if w > 0.0 && h > 0.0 => Vec2::new(x * h, y * w).normalize(),
+                (Some(x), _) => Vec2::new(x, 0.0),
+                (None, y) => Vec2::new(0.0, y.unwrap_or(1.0)),
+            }
+        }
+        None => Vec2::new(0.0, 1.0),
+    };
+    let length = (w * along.x).abs() + (h * along.y).abs();
+    let start = rect.center() - along * (length / 2.0);
+    let at = |offset: f32| start + along * (length * f64::from(offset));
+    let stops = stops(style, gradient, length / scale);
+    let Some((first, last)) = ends(&stops) else {
+        return solid(&stops);
+    };
+    if gradient.repeating {
+        if first == last {
+            return solid(&stops);
+        }
+        let stops = within(stops, first, last);
+        return made(Gradient::new_linear(at(first), at(last)), &stops, true);
     }
-
-    let from = from.map_or(0.0, values::degrees).to_radians();
-    let (x, y) = center(style, position, rect);
-    let gradient_transform = Some(
-        Affine::rotate(from - std::f64::consts::PI / 2.0)
-            .then_translate(Vec2::new(rect.x0 + x, rect.y0 + y)),
-    );
-
-    (gradient, gradient_transform)
+    let (first, last) = (first.min(0.0), last.max(1.0));
+    let stops = within(stops, first, last);
+    made(Gradient::new_linear(at(first), at(last)), &stops, false)
 }
 
-/// The stops of a linear or radial gradient: their positions as fractions of the gradient line's
-/// length `gradient_length` (lengths zoomed; no position when the length is 0)
-#[inline]
-fn resolve_length_color_stops(
-    style: &ComputedStyle,
-    items: &Stops,
-    gradient_length: f32,
-    gradient: &mut Gradient,
-    repeating: bool,
-    fit_line: bool,
-) -> (f32, f32) {
-    let zoom = style.effective_zoom();
-    resolve_color_stops(
-        style,
-        items,
-        gradient_length,
-        gradient,
-        repeating,
-        fit_line,
-        |gradient_length: f32, position: &ComputedStopPosition| -> Option<f32> {
-            if gradient_length == 0.0 {
-                return None;
-            }
-            match position {
-                ComputedStopPosition::Length(ComputedLp::Percent(percent)) => Some(percent / 100.0),
-                ComputedStopPosition::Length(ComputedLp::Px(px)) => {
-                    Some(px * zoom / gradient_length)
-                }
-                ComputedStopPosition::Length(lp) => {
-                    Some(values::resolve(lp, gradient_length, zoom) / gradient_length)
-                }
-                ComputedStopPosition::Angle(_) => None,
-            }
-        },
-    )
+/// A radial gradient whose ending shape is the unit circle
+fn radial(stops: Vec<ColorStop>, repeating: bool) -> Gradient {
+    let Some((first, last)) = ends(&stops) else {
+        return solid(&stops);
+    };
+    let origin = Point::ORIGIN;
+    if repeating {
+        let period = last - first;
+        if period <= 0.0 {
+            return solid(&stops);
+        }
+        let inner = first.rem_euclid(period);
+        let circles = Gradient::new_two_point_radial(origin, inner, origin, inner + period);
+        return made(circles, &within(stops, first, last), true);
+    }
+    let last = last.max(1.0);
+    let stops = within(cut(stops, 0.0, last), 0.0, last);
+    made(Gradient::new_radial(origin, last), &stops, false)
 }
 
-#[inline]
-fn resolve_color_stops(
-    style: &ComputedStyle,
-    items: &Stops,
-    gradient_length: f32,
-    gradient: &mut Gradient,
-    repeating: bool,
-    fit_line: bool,
-    item_resolver: impl Fn(f32, &ComputedStopPosition) -> Option<f32>,
-) -> (f32, f32) {
-    let mut hint: Option<f32> = None;
-
-    let color_of =
-        |color: &ComputedColor| DynamicColor::from_alpha_color(values::color(style, color));
-    for (idx, item) in items.iter().enumerate() {
-        let (color, offset) = match item {
-            Stop::Color(color, positions) => match positions.first() {
-                // without a position: spread evenly (by index among all the items, hints too)
-                None => {
-                    let step = 1.0 / (items.len() as f32 - 1.0);
-                    (color_of(color), step * idx as f32)
-                }
-                Some(position) => match item_resolver(gradient_length, position) {
-                    Some(offset) => (color_of(color), offset),
-                    None => continue,
-                },
-            },
-            Stop::Hint(position) => {
-                hint = item_resolver(gradient_length, position);
-                continue;
-            }
-        };
-
-        // acrender: only before a first stop past the start (one before it, e.g. at -32px, would come
-        // out of order)
-        if idx == 0 && !repeating && offset > 0.0 {
-            gradient
-                .stops
-                .push(peniko::ColorStop { color, offset: 0.0 });
+/// A conic gradient that starts at three o'clock
+fn conic(stops: Vec<ColorStop>, repeating: bool) -> Gradient {
+    let Some((first, last)) = ends(&stops) else {
+        return solid(&stops);
+    };
+    if repeating {
+        let period = last - first;
+        if period <= 0.0 {
+            return solid(&stops);
         }
-
-        match hint {
-            None => gradient.stops.push(peniko::ColorStop { color, offset }),
-            Some(hint) => {
-                let &last_stop = gradient.stops.last().unwrap();
-
-                if hint <= last_stop.offset {
-                    // Upstream code has a bug here, so we're going to do something different
-                    match gradient.stops.len() {
-                        0 => (),
-                        1 => {
-                            gradient.stops.pop();
-                        }
-                        _ => {
-                            let prev_stop = gradient.stops[gradient.stops.len() - 2];
-                            if prev_stop.offset == hint {
-                                gradient.stops.pop();
-                            }
-                        }
-                    }
-                    gradient.stops.push(peniko::ColorStop {
-                        color,
-                        offset: hint,
-                    });
-                } else if hint >= offset {
-                    gradient.stops.push(peniko::ColorStop {
-                        color: last_stop.color,
-                        offset: hint,
-                    });
-                    gradient.stops.push(peniko::ColorStop {
-                        color,
-                        offset: last_stop.offset,
-                    });
-                } else if hint == (last_stop.offset + offset) / 2.0 {
-                    gradient.stops.push(peniko::ColorStop { color, offset });
-                } else {
-                    let mid_point = (hint - last_stop.offset) / (offset - last_stop.offset);
-                    let mut interpolate_stop = |cur_offset: f32| {
-                        let relative_offset =
-                            (cur_offset - last_stop.offset) / (offset - last_stop.offset);
-                        let multiplier = relative_offset.powf(0.5f32.log(mid_point));
-                        let [last_r, last_g, last_b, last_a] = last_stop.color.components;
-                        let [r, g, b, a] = color.components;
-
-                        let color = Color::new([
-                            (last_r + multiplier * (r - last_r)),
-                            (last_g + multiplier * (g - last_g)),
-                            (last_b + multiplier * (b - last_b)),
-                            (last_a + multiplier * (a - last_a)),
-                        ]);
-                        gradient.stops.push(peniko::ColorStop {
-                            color: DynamicColor::from_alpha_color(color),
-                            offset: cur_offset,
-                        });
-                    };
-                    if mid_point > 0.5 {
-                        for i in 0..7 {
-                            interpolate_stop(
-                                last_stop.offset
-                                    + (hint - last_stop.offset) * (7.0 + i as f32) / 13.0,
-                            );
-                        }
-                        interpolate_stop(hint + (offset - hint) / 3.0);
-                        interpolate_stop(hint + (offset - hint) * 2.0 / 3.0);
-                    } else {
-                        interpolate_stop(last_stop.offset + (hint - last_stop.offset) / 3.0);
-                        interpolate_stop(last_stop.offset + (hint - last_stop.offset) * 2.0 / 3.0);
-                        for i in 0..7 {
-                            interpolate_stop(hint + (offset - hint) * (i as f32) / 13.0);
-                        }
-                    }
-                    gradient.stops.push(peniko::ColorStop { color, offset });
-                }
-            }
-        }
+        let first_turn = first.rem_euclid(period);
+        let (start, end) = (first_turn * TAU, (first_turn + period) * TAU);
+        let sweep = Gradient::new_sweep(Point::ORIGIN, start, end);
+        return made(sweep, &within(stops, first, last), true);
     }
+    let sweep = Gradient::new_sweep(Point::ORIGIN, 0.0, TAU);
+    made(sweep, &cut(stops, 0.0, 1.0), false)
+}
 
-    // acrender: a stop before an earlier one moves up to it (spec: "fix up" color stop positions)
-    let mut max = f32::NEG_INFINITY;
-    for stop in &mut *gradient.stops {
-        stop.offset = stop.offset.max(max);
-        max = stop.offset;
-    }
-
-    // acrender: non-repeating stops outside the gradient line (`#000 calc(var(--edge) - 32px)` with --edge 0):
-    // a linear gradient (fit_line) is stretched to cover them and the caller moves the line ends (as for
-    // repeating ones); radial / conic ones are clamped into it
-    if !repeating && gradient.stops.len() > 1 {
-        let (first, last) = (
-            gradient.stops[0].offset,
-            gradient.stops[gradient.stops.len() - 1].offset,
-        );
-        if first < 0.0 || last > 1.0 {
-            if fit_line && last > first {
-                let (first, last) = (first.min(0.0), last.max(1.0));
-                for stop in &mut *gradient.stops {
-                    stop.offset = (stop.offset - first) / (last - first);
-                }
-                return (first, last);
-            }
-            for stop in &mut *gradient.stops {
-                stop.offset = stop.offset.clamp(0.0, 1.0);
-            }
-        }
-    }
-
-    // Post-process the stops for repeating gradients
-    if repeating && gradient.stops.len() > 1 {
-        let first_offset = gradient.stops.first().unwrap().offset;
-        let last_offset = gradient.stops.last().unwrap().offset;
-        if first_offset != 0.0 || last_offset != 1.0 {
-            let scale_inv = 1e-7_f32.max(1.0 / (last_offset - first_offset));
-            for stop in &mut *gradient.stops {
-                stop.offset = (stop.offset - first_offset) * scale_inv;
-            }
-        }
-        (first_offset, last_offset)
+fn made(gradient: Gradient, stops: &[ColorStop], repeating: bool) -> Gradient {
+    let extend = if repeating {
+        Extend::Repeat
     } else {
-        // Ensure that the gradient ends at offset 1.0
-        if gradient.stops.len() > 1 {
-            let last_stop = &gradient.stops.last().unwrap();
-            if last_stop.offset < 1.0 {
-                let last_stop = ColorStop {
-                    offset: 1.0,
-                    ..(**last_stop)
-                };
-                gradient.stops.push(last_stop);
-            }
+        Extend::Pad
+    };
+    gradient.with_stops(stops).with_extend(extend)
+}
+
+/// The color of the last stop everywhere
+fn solid(stops: &[ColorStop]) -> Gradient {
+    let gradient = Gradient::new_linear((0.0, 0.0), (1.0, 0.0));
+    match stops.last() {
+        Some(last) => {
+            let at = |offset| ColorStop { offset, ..*last };
+            gradient.with_stops([at(0.0), at(1.0)].as_slice())
         }
-        (0.0, 1.0)
+        None => gradient,
     }
 }
 
-/// The stops of a conic gradient: their angles as fractions of a turn
-#[inline]
-fn resolve_angle_color_stops(
-    style: &ComputedStyle,
-    items: &Stops,
-    gradient: &mut Gradient,
-    repeating: bool,
-) -> (f32, f32) {
-    resolve_color_stops(
-        style,
-        items,
-        1.0,
-        gradient,
-        repeating,
-        false,
-        |_gradient_length: f32, position: &ComputedStopPosition| -> Option<f32> {
-            match position {
-                ComputedStopPosition::Angle(ComputedAngle::Percent(percent)) => {
-                    Some(percent / 100.0)
-                }
-                ComputedStopPosition::Angle(angle) => Some((values::degrees(angle) / 360.0) as f32),
-                ComputedStopPosition::Length(ComputedLp::Percent(percent)) => Some(percent / 100.0),
-                ComputedStopPosition::Length(_) => None,
+fn ends(stops: &[ColorStop]) -> Option<(f32, f32)> {
+    Some((stops.first()?.offset, stops.last()?.offset))
+}
+
+/// `stops` with offsets counted from `first` to `last`, and one at each of these
+fn within(mut stops: Vec<ColorStop>, first: f32, last: f32) -> Vec<ColorStop> {
+    for stop in &mut stops {
+        stop.offset = ((stop.offset - first) / (last - first)).clamp(0.0, 1.0);
+    }
+    if let Some(stop) = stops.first().copied().filter(|stop| stop.offset > 0.0) {
+        stops.insert(
+            0,
+            ColorStop {
+                offset: 0.0,
+                ..stop
+            },
+        );
+    }
+    if let Some(stop) = stops.last().copied().filter(|stop| stop.offset < 1.0) {
+        stops.push(ColorStop {
+            offset: 1.0,
+            ..stop
+        });
+    }
+    stops
+}
+
+/// `stops` between two offsets, with the colors there are at these
+fn cut(stops: Vec<ColorStop>, from: f32, to: f32) -> Vec<ColorStop> {
+    let at = |offset: f32, stops: &[ColorStop]| {
+        let after = stops.iter().position(|stop| stop.offset > offset);
+        let color = match after {
+            Some(0) => stops[0].color,
+            Some(after) => {
+                let (a, b) = (stops[after - 1], stops[after]);
+                let t = (offset - a.offset) / (b.offset - a.offset);
+                let srgb = ColorSpaceTag::Srgb;
+                a.color
+                    .interpolate(b.color, srgb, HueDirection::Shorter)
+                    .eval(t)
             }
-        },
-    )
+            None => stops[stops.len() - 1].color,
+        };
+        ColorStop { offset, color }
+    };
+    let (start, end) = (at(from, &stops), at(to, &stops));
+    let inside = stops
+        .into_iter()
+        .filter(|stop| stop.offset > from && stop.offset < to);
+    std::iter::once(start).chain(inside).chain([end]).collect()
 }
 
-/// A length-percentage of a gradient (device px, lengths zoomed, percentages of `basis`)
-#[inline]
-fn resolve_gradient_length(value: &ComputedLp, basis: f64, zoom: f32) -> f64 {
-    // Percentage resolution can overflow even though computed lengths are finite.
-    (values::resolve(value, basis as f32, zoom).clamp(f32::MIN, f32::MAX)) as f64
-}
-
-/// The centre of a radial or conic gradient in `rect` (relative to its origin), `center` by default
-#[inline]
-fn center(style: &ComputedStyle, position: &Center, rect: Rect) -> (f64, f64) {
+/// The stops of `gradient`, in order, for mixing in sRGB (css-images-4 §3.5.1). Their offsets are
+/// fractions of `length`, the gradient line's in zoomed CSS px, or of a turn
+fn stops(style: &ComputedStyle, gradient: &ComputedGradient, length: f64) -> Vec<ColorStop> {
     let zoom = style.effective_zoom();
-    match position {
-        Some((x, y)) => (
-            resolve_gradient_length(&values::position(style, x), rect.width(), zoom),
-            resolve_gradient_length(&values::position(style, y), rect.height(), zoom),
-        ),
-        None => (rect.width() / 2.0, rect.height() / 2.0),
+    let length = (length as f32).max(f32::MIN_POSITIVE);
+    let offset = |position: &ComputedStopPosition| match position {
+        ComputedStopPosition::Length(ComputedLp::Percent(percent))
+        | ComputedStopPosition::Angle(ComputedAngle::Percent(percent)) => percent / 100.0,
+        ComputedStopPosition::Length(lp) => {
+            // of nothing it is as far as can be
+            (values::resolve(lp, length, zoom) / length).clamp(-1e6, 1e6)
+        }
+        ComputedStopPosition::Angle(angle) => (values::degrees(angle) / 360.0) as f32,
+    };
+    let items = &gradient.stops;
+    let mut offsets: Vec<Option<f32>> = items
+        .iter()
+        .map(|item| match item {
+            Stop::Color(_, positions) => positions.first().map(offset),
+            Stop::Hint(position) => Some(offset(position)),
+        })
+        .collect();
+    settle(&mut offsets);
+
+    let (space, hue) = gradient.interpolation();
+    let mixing = Mixing {
+        space: tag(space),
+        hue: match hue {
+            HueMethod::Shorter => HueDirection::Shorter,
+            HueMethod::Longer => HueDirection::Longer,
+            HueMethod::Increasing => HueDirection::Increasing,
+            HueMethod::Decreasing => HueDirection::Decreasing,
+        },
+        alpha: InterpolationAlphaSpace::Premultiplied,
+    };
+    let mut out: Vec<ColorStop> = Vec::new();
+    let mut hint = None;
+    for (item, offset) in items.iter().zip(offsets) {
+        let offset = offset.unwrap_or_default();
+        let Stop::Color(color, _) = item else {
+            hint = Some(offset);
+            continue;
+        };
+        let color = DynamicColor::from_alpha_color(values::color(style, color));
+        let stop = ColorStop { offset, color };
+        match (out.last().copied(), hint.take()) {
+            (Some(last), Some(hint)) => hinted(last, hint, stop, mixing, &mut out),
+            (Some(last), None) => out.extend(mixing.in_srgb([last, stop]).drain(1..)),
+            (None, _) => out.push(stop),
+        }
+    }
+    out
+}
+
+/// Places the stops that say not where they are: the first at the start, the last at the end, those
+/// between evenly between their neighbours. None is before an earlier one
+fn settle(offsets: &mut [Option<f32>]) {
+    let count = offsets.len();
+    if let Some(first) = offsets.first_mut() {
+        first.get_or_insert(0.0);
+    }
+    if let Some(last) = offsets.last_mut() {
+        last.get_or_insert(if count > 1 { 1.0 } else { 0.0 });
+    }
+    let mut known: Option<(usize, f32)> = None;
+    for at in 0..count {
+        let Some(own) = offsets[at] else { continue };
+        let own = known.map_or(own, |(_, before)| own.max(before));
+        offsets[at] = Some(own);
+        if let Some((from, before)) = known {
+            let step = (own - before) / (at - from) as f32;
+            for (steps, between) in offsets[from..at].iter_mut().enumerate().skip(1) {
+                *between = Some(before + step * steps as f32);
+            }
+        }
+        known = Some((at, own));
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The stops from `last` to `stop` when half of the change is at `hint`: they stand in for the
+/// curve through it as Blink's do
+fn hinted(last: ColorStop, hint: f32, stop: ColorStop, mixing: Mixing, out: &mut Vec<ColorStop>) {
+    let (left, right) = (hint - last.offset, stop.offset - hint);
+    if left <= 0.0 {
+        out.push(ColorStop {
+            offset: last.offset,
+            ..stop
+        });
+    } else if right <= 0.0 {
+        out.push(ColorStop {
+            offset: stop.offset,
+            ..last
+        });
+    } else if left == right {
+        out.extend(mixing.in_srgb([last, stop]).drain(1..));
+        return;
+    } else {
+        let mix = last.color.interpolate(stop.color, mixing.space, mixing.hue);
+        let middle = left / (left + right);
+        let offsets: [f32; 9] = std::array::from_fn(|i| {
+            let i = i as f32;
+            if left > right {
+                match i {
+                    0.0..7.0 => last.offset + left * (7.0 + i) / 13.0,
+                    _ => hint + right * (i - 6.0) / 3.0,
+                }
+            } else {
+                match i {
+                    0.0..2.0 => last.offset + left * (i + 1.0) / 3.0,
+                    _ => hint + right * (i - 2.0) / 13.0,
+                }
+            }
+        });
+        let curve = offsets.map(|offset| {
+            let part = (offset - last.offset) / (left + right);
+            let color = mix.eval(part.powf(0.5f32.log(middle)));
+            let color = DynamicColor::from_alpha_color(color.to_alpha_color::<Srgb>());
+            ColorStop { offset, color }
+        });
+        let points = std::iter::once(last).chain(curve).chain([stop]);
+        // the way round from each to the next would be a whole turn more
+        let step = match mixing.hue {
+            HueDirection::Longer => HueDirection::Shorter,
+            hue => hue,
+        };
+        let mixing = Mixing {
+            hue: step,
+            ..mixing
+        };
+        out.extend(mixing.in_srgb(points).drain(1..));
+        return;
+    }
+    out.push(stop);
+}
 
-    #[test]
-    fn gradient_percentage_overflow_is_clamped() {
-        for percentage in [f32::MAX, f32::MIN] {
-            let value = ComputedLp::Percent(percentage);
-            assert_eq!(
-                resolve_gradient_length(&value, 300.0, 1.0),
-                percentage as f64
-            );
+fn tag(space: Space) -> ColorSpaceTag {
+    match space {
+        Space::Legacy | Space::Srgb => ColorSpaceTag::Srgb,
+        Space::Hsl => ColorSpaceTag::Hsl,
+        Space::Hwb => ColorSpaceTag::Hwb,
+        // the mix of two lights is the same light in all of them
+        Space::SrgbLinear | Space::DisplayP3Linear | Space::XyzD50 | Space::XyzD65 => {
+            ColorSpaceTag::LinearSrgb
         }
+        Space::DisplayP3 => ColorSpaceTag::DisplayP3,
+        Space::A98Rgb => ColorSpaceTag::A98Rgb,
+        Space::ProphotoRgb => ColorSpaceTag::ProphotoRgb,
+        Space::Rec2020 => ColorSpaceTag::Rec2020,
+        Space::Lab => ColorSpaceTag::Lab,
+        Space::Lch => ColorSpaceTag::Lch,
+        Space::Oklab => ColorSpaceTag::Oklab,
+        Space::Oklch => ColorSpaceTag::Oklch,
     }
+}
 
-    #[test]
-    fn finite_gradient_lengths_are_preserved() {
-        let length = ComputedLp::Px(-12.0);
-        let percentage = ComputedLp::Percent(-50.0);
-        assert_eq!(resolve_gradient_length(&length, 300.0, 1.0), -12.0);
-        assert_eq!(resolve_gradient_length(&percentage, 300.0, 1.0), -150.0);
-        // lengths are zoomed, percentages are not
-        assert_eq!(resolve_gradient_length(&length, 300.0, 2.0), -24.0);
-        assert_eq!(resolve_gradient_length(&percentage, 300.0, 2.0), -150.0);
+/// The radii of a radial gradient's ending shape around `center`, in `rect` from the origin
+fn radii(
+    style: &ComputedStyle,
+    shape: Option<Shape>,
+    size: Option<&RadialSize<ComputedLp>>,
+    rect: Rect,
+    center: Point,
+    scale: f64,
+) -> Vec2 {
+    let length = |value: &ComputedLp, basis| length(style, value, basis, scale);
+    let extent = match size {
+        Some(RadialSize::Circle(radius)) => {
+            let radius = length(radius, 0.0);
+            return Vec2::new(radius, radius);
+        }
+        Some(RadialSize::Ellipse(x, y)) => {
+            return Vec2::new(length(x, rect.width()), length(y, rect.height()));
+        }
+        Some(RadialSize::Extent(extent)) => *extent,
+        None => Extent::FarthestCorner,
+    };
+    let (x0, x1) = (center.x.abs(), (rect.width() - center.x).abs());
+    let (y0, y1) = (center.y.abs(), (rect.height() - center.y).abs());
+    let (closest, corner) = match extent {
+        Extent::ClosestSide => (true, false),
+        Extent::ClosestCorner => (true, true),
+        Extent::FarthestSide => (false, false),
+        Extent::FarthestCorner => (false, true),
+    };
+    let side = |a: f64, b: f64| if closest { a.min(b) } else { a.max(b) };
+    let sides = Vec2::new(side(x0, x1), side(y0, y1));
+    match (shape, corner) {
+        (Some(Shape::Circle), true) => Vec2::new(sides.hypot(), sides.hypot()),
+        (Some(Shape::Circle), false) => {
+            let radius = side(sides.x, sides.y);
+            Vec2::new(radius, radius)
+        }
+        (_, true) => sides * std::f64::consts::SQRT_2,
+        (_, false) => sides,
     }
+}
+
+/// The centre of a radial or conic gradient from the origin of `rect`, its middle by default
+fn center(style: &ComputedStyle, position: &Center, rect: Rect, scale: f64) -> Point {
+    match position {
+        Some((x, y)) => Point::new(
+            length(style, &values::position(style, x), rect.width(), scale),
+            length(style, &values::position(style, y), rect.height(), scale),
+        ),
+        None => rect.size().to_vec2().to_point().midpoint(Point::ORIGIN),
+    }
+}
+
+/// A length-percentage of a gradient in device px, percentages of `basis`
+fn length(style: &ComputedStyle, value: &ComputedLp, basis: f64, scale: f64) -> f64 {
+    let length = values::resolve(value, (basis / scale) as f32, style.effective_zoom());
+    // Percentage resolution can overflow even though computed lengths are finite.
+    f64::from(length.clamp(f32::MIN, f32::MAX)) * scale
 }
