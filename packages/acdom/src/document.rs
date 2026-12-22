@@ -316,7 +316,7 @@ pub struct BaseDocument {
     pub(crate) svg_refs: crate::svg::Refs,
     /// acrender: what the copies in what its SVG is drawn with take
     #[cfg(feature = "svg")]
-    pub(crate) svg_ledger: crate::svg::Ledger,
+    pub(crate) svg_ledger: std::cell::RefCell<crate::svg::Ledger>,
     /// acrender: `DocumentConfig::skip_iframe_content`
     pub(crate) skip_iframe_content: bool,
     /// Load state (abort controller and in-flight request id) for each

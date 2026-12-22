@@ -40,7 +40,7 @@ fn at<T>(svg: &SvgImageData, look: Look, read: impl FnOnce(&BaseDocument) -> T) 
     let document = svg.as_document().expect("a document");
     document.painted(look, usize::MAX, |doc| {
         out = Some(read(doc));
-        (Scene::new(), false)
+        (Scene::new(), false, 0)
     })?;
     out
 }
@@ -202,7 +202,7 @@ fn a_picture_is_kept_and_serves_every_size_of_its_ratio_when_it_only_grows() {
         for size in sizes {
             document.painted(look(*size), usize::MAX, |_| {
                 count += 1;
-                (Scene::new(), false)
+                (Scene::new(), false, 0)
             });
         }
         count

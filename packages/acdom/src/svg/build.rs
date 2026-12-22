@@ -227,7 +227,7 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> (Sv
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() && zoom > 0.0) {
         return (SvgTree::empty(), Needs::default());
     }
-    let mut builder = Builder::with_room(doc, doc.svg_ledger.room(User::Content(svg)));
+    let mut builder = Builder::with_room(doc, doc.svg_ledger.borrow().room(User::Content(svg)));
     builder.zoom = zoom;
     builder.root = Some(svg);
     let viewport = Rect::new(0.0, 0.0, w / zoom, h / zoom);
@@ -287,11 +287,10 @@ fn refers(url: &str) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
 }
 
-/// What in files the CSS box of `node` refers to, and what the copies in that take
-pub(crate) fn links_of_box(doc: &BaseDocument, node: NodeId) -> (Vec<external::Link>, usize) {
+/// What in files the CSS box of `node` refers to
+pub(crate) fn links_of_box(doc: &BaseDocument, node: NodeId) -> Vec<external::Link> {
     // which they are does not depend on its size
-    let effects = effects(doc, node, (100.0, 100.0), &|| None);
-    effects.map_or((Vec::new(), 0), |(_, links, work)| (links, work))
+    effects(doc, node, (100.0, 100.0), &|| None).map_or(Vec::new(), |(_, links)| links)
 }
 
 /// What the `<clipPath>`, `<mask>`s and `<filter>` that the CSS box of `node` refers to do with its
@@ -302,18 +301,19 @@ pub(crate) fn effects_of_box(
     size: (f32, f32),
 ) -> Option<Box<Effects>> {
     let layers = || doc.box_of_layers(node);
-    let (effects, ..) = effects(doc, node, size, &layers)?;
+    let (effects, _) = effects(doc, node, size, &layers)?;
     let none = effects.filter.is_none() && effects.clips.is_empty() && effects.masks.is_empty();
     (!none).then(|| Box::new(effects))
 }
 
-/// `layers` is the box of [`BaseDocument::box_of_layers`]
+/// `layers` is the box of [`BaseDocument::box_of_layers`]. What the copies in them take, which depends on the size,
+/// is put in the page's [`super::Ledger`] each time
 fn effects(
     doc: &BaseDocument,
     node: NodeId,
     size: (f32, f32),
     layers: &dyn Fn() -> Option<Rect>,
-) -> Option<(Effects, Vec<external::Link>, usize)> {
+) -> Option<(Effects, Vec<external::Link>)> {
     let style = doc.nodes[node].style()?;
     let groups = &style.groups;
     let any = matches!(groups.clip_path(), ClipPathOf::Url(_))
@@ -321,10 +321,13 @@ fn effects(
             .any(|image| matches!(image, ImageOf::Url(url) if refers(&url.href)))
         || (groups.filter().0.iter()).any(|f| matches!(f, ComputedFilterFunction::Url(_)));
     let zoom = f64::from(style.effective_zoom());
+    let user = User::Box(node);
     if !any || zoom.is_nan() || zoom <= 0.0 {
+        doc.svg_ledger.borrow_mut().set(user, 0);
         return None;
     }
-    let mut builder = Builder::with_room(doc, doc.svg_ledger.room(User::Box(node)));
+    let room = doc.svg_ledger.borrow().room(user);
+    let mut builder = Builder::with_room(doc, room);
     let area = Rect::new(0.0, 0.0, f64::from(size.0) / zoom, f64::from(size.1) / zoom);
     let cx = Cx {
         ctm: Affine::scale(zoom),
@@ -350,8 +353,8 @@ fn effects(
         blend: BlendMode::default(),
         isolate: false,
     };
-    let work = builder.work();
-    Some((effects, builder.links, work))
+    doc.svg_ledger.borrow_mut().set(user, builder.work());
+    Some((effects, builder.links))
 }
 
 impl<'d> Builder<'d> {
@@ -624,8 +627,10 @@ impl<'d> Builder<'d> {
         }
     }
 
-    /// Notes that no more is copied: what is left out may take long to find out about, again and again
+    /// Notes that no more is copied: what is left out may take long to find out about, again and again, and is
+    /// counted as if it were there
     fn is_full(&mut self) -> bool {
+        self.parts = 0;
         if !std::mem::replace(&mut self.full, true) {
             log::warn!("an SVG refers to too much too often: the rest is left out");
         }
@@ -660,14 +665,19 @@ impl<'d> Builder<'d> {
             return true;
         }
         let mut open = vec![node];
-        let mut parts = 0_usize;
         while let Some(node) = open.pop() {
             let node = &self.doc.nodes[node];
             let text = node.text_data().map_or(0, |text| text.content.len());
-            parts = parts.saturating_add(PARTS_OF_COPY + text / PARTS_OF_CHAR);
+            // (where its characters are, and the path they are on)
+            let attributes = node.element_data().map_or(0, |element| {
+                element.attrs().iter().map(|a| a.value.len()).sum()
+            });
+            if !self.pay(PARTS_OF_COPY + (text + attributes) / PARTS_OF_CHAR) {
+                return false;
+            }
             open.extend(&node.children);
         }
-        self.pay(parts)
+        true
     }
 
     /// The same for `chars` characters of text

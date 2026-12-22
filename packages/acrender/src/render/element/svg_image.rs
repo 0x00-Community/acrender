@@ -32,17 +32,19 @@ pub(crate) struct ShownSvg {
     pub(crate) fitted: bool,
 }
 
-/// acrender: the document of an SVG image, and whether it paints past its viewport. What it paints more than once is
-/// paid from `again`, as in what shows it
+/// acrender: the document of an SVG image, whether it paints past its viewport, and what it takes to paint that again.
+/// What it paints more than once is paid from `again`, as in what shows it
 #[cfg(feature = "svg")]
-fn paint_svg_document(doc: &BaseDocument, again: &Allowance) -> (Scene, bool) {
+fn paint_svg_document(doc: &BaseDocument, again: &Allowance) -> (Scene, bool, u64) {
     let mut scene = Scene::new();
     let (width, height) = doc.viewport().window_size;
     let mut painter = DocumentPainter::new(doc, 1.0, width, height, 0.0, 0.0);
     // (it was not laid out with more than there is)
-    again.settle(doc.svg_work() as u64);
+    let laid_out = doc.svg_work();
+    again.settle(laid_out as u64);
     painter.again = again.clone();
     painter.paint_scene(&mut scene);
+    again.settle(doc.svg_work().saturating_sub(laid_out) as u64);
     // its root clips what is in it
     let fits = doc.try_root_element().is_none_or(|root| {
         let size = root.final_layout().size;
@@ -53,7 +55,8 @@ fn paint_svg_document(doc: &BaseDocument, again: &Allowance) -> (Scene, bool) {
             && (root.style()).is_none_or(|style| style.groups.filter().0.is_empty())
             && room.contains_rect(*root.ink_overflow())
     });
-    (scene, !fits)
+    let work = weight(&scene);
+    (scene, !fits, work)
 }
 
 /// acrender: an SVG image from the origin of `transform`, paid from `again` but for the first time: each use of one is
@@ -74,12 +77,15 @@ pub(crate) fn draw_svg_image(
     let Some(document) = svg.as_document() else {
         return;
     };
+    if again.is_over_for(document) {
+        return;
+    }
     let room = usize::try_from(again.left()).unwrap_or(usize::MAX);
     let painted = document.painted(look, room, |document| paint_svg_document(document, again));
     let Some(painted) = painted else {
         return;
     };
-    if !again.show(document, weight(&painted.scene)) {
+    if !again.show(document, painted.work) {
         return;
     }
     let (width, height) = shown.size;

@@ -50,6 +50,18 @@ impl Allowance {
         first || self.may(work)
     }
 
+    /// acrender: whether [`show`](Self::show) refuses `image` whatever it takes, so that it need not be painted to
+    /// know
+    #[cfg(feature = "svg")]
+    pub(crate) fn is_over_for(&self, image: &acdom::svg::SvgDocument) -> bool {
+        self.left() == 0
+            && self
+                .0
+                .shown
+                .borrow()
+                .contains(&(std::ptr::from_ref(image) as usize))
+    }
+
     /// acrender: how much is left
     pub(crate) fn left(&self) -> u64 {
         self.0.work.get()

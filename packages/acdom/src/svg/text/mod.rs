@@ -74,9 +74,16 @@ impl Glyphs {
     /// Their outlines in the user space
     pub fn outline(&self) -> BezPath {
         let mut out = BezPath::new();
+        self.add_outlines(&mut out, |_| true);
+        out
+    }
+
+    /// Adds their outlines in the user space to `out`, as long as there `may` be as many elements more as each has;
+    /// whether it did
+    fn add_outlines(&self, out: &mut BezPath, mut may: impl FnMut(usize) -> bool) -> bool {
         let FontData { data, index } = &self.face.font;
         let Ok(font) = skrifa::FontRef::from_index(data.as_ref(), *index) else {
-            return out;
+            return true;
         };
         let outlines = font.outline_glyphs();
         let coords: Vec<skrifa::raw::types::F2Dot14> = (self.face.coords.iter())
@@ -104,10 +111,13 @@ impl Glyphs {
             let place = Affine::translate((f64::from(glyph.x), f64::from(glyph.y)));
             // the skew is one of the font's coordinates, whose y axis points up
             let skew = self.face.skew.unwrap_or_default();
+            if !may(path.elements().len()) {
+                return false;
+            }
             path.apply_affine(self.transform * place * Affine::FLIP_Y * skew * Affine::FLIP_Y);
             out.extend(path);
         }
-        out
+        true
     }
 
     /// Those of them that are pictures or have colours of their own, which no outline shows
@@ -353,12 +363,9 @@ impl<'d> Builder<'d> {
             for part in &span.parts {
                 if let Part::Chars(chars) = part {
                     let glyphs = laid.glyphs(chars);
-                    for glyphs in &glyphs {
-                        let before = path.elements().len();
-                        path.extend(glyphs.outline());
-                        if !self.may_have(path.elements().len() - before) {
-                            return None;
-                        }
+                    let mut glyphs = glyphs.iter();
+                    if !glyphs.all(|g| g.add_outlines(&mut path, |more| self.may_have(more))) {
+                        return None;
                     }
                 }
             }

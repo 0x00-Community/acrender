@@ -433,7 +433,7 @@ impl BaseDocument {
         {
             self.svg_refs.forget(node);
             self.svg_files.forget(node);
-            self.svg_ledger.forget(node);
+            self.svg_ledger.get_mut().forget(node);
         }
         if removed.is_element() {
             self.acss.feed.changed(node);

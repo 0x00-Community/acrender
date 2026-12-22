@@ -251,7 +251,7 @@ impl crate::BaseDocument {
 
     /// What the copies in its SVG take, as path elements
     pub fn svg_work(&self) -> usize {
-        self.svg_ledger.total()
+        self.svg_ledger.borrow().total()
     }
 
     /// What the regions of a filter of the CSS box of `node` are of, in zoomed CSS px from its border

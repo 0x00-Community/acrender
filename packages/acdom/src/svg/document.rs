@@ -79,6 +79,8 @@ pub struct Painted {
     pub size: Size,
     /// it paints past that, where nothing is to show
     pub spills: bool,
+    /// what painting it again takes, by the measure of who painted it
+    pub work: u64,
 }
 
 /// How the document of an image is shown, instead of as its root says
@@ -444,14 +446,14 @@ impl SvgDocument {
         self.bytes
     }
 
-    /// It painted for `look`, by `paint` (the scene, and whether it paints past the size) from its
+    /// It painted for `look`, by `paint` (the scene, whether it paints past the size, and [`Painted::work`]) from its
     /// document laid out for that; none for no size. When it is laid out for that, the copies in it may
     /// take `room` ([`BaseDocument::svg_work`])
     pub fn painted(
         &self,
         look: Look,
         room: usize,
-        paint: impl FnOnce(&BaseDocument) -> (Scene, bool),
+        paint: impl FnOnce(&BaseDocument) -> (Scene, bool, u64),
     ) -> Option<Arc<Painted>> {
         let (w, h) = look.size;
         if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
@@ -478,14 +480,15 @@ impl SvgDocument {
                 doc.insert(source.document().ok()?)
             }
         };
-        doc.svg_ledger.limit(room);
+        doc.svg_ledger.get_mut().limit(room);
         doc.resolve_as_image(look);
         *scales &= root_scales(doc);
-        let (scene, spills) = paint(doc);
+        let (scene, spills, work) = paint(doc);
         let picture = Arc::new(Painted {
             scene,
             size: Size::new(w.into(), h.into()),
             spills,
+            work,
         });
         if painted.len() == KEPT {
             painted.remove(0);

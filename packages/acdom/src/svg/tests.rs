@@ -496,6 +496,55 @@ fn the_dashes_of_lines_on_text_are_as_many_as_the_lines_are_long() {
     assert_eq!((line.dashes, line.stroke.dash_pattern.len()), (0, 0));
 }
 
+/// The path and the places of a text are written in attributes
+#[test]
+fn what_is_in_the_attributes_of_copied_text_is_counted() {
+    let copies = "<use href=#p />".repeat(20_000);
+    for text in [
+        format!(
+            "<text id=p><textPath path='M0 0{}'>a</textPath></text>",
+            "h9v9".repeat(5_000)
+        ),
+        format!("<text id=p x='{}'>a</text>", "1 ".repeat(50_000)),
+    ] {
+        let tree = tree(&format!("{text}{copies}"));
+        let shown = texts(&tree).len();
+        assert!((10..2_000).contains(&shown), "{shown}");
+    }
+}
+
+/// How much is in a mask may depend on the size of what it is on, which is only known when that is laid out
+#[test]
+fn what_boxes_refer_to_is_counted_at_their_size() {
+    let long = "h1v1".repeat(5_000);
+    let copies = "<use href=#p />".repeat(100);
+    let boxes = "<div class=b style='width:900px;height:9px;mask:url(#m)'></div>".repeat(30);
+    let doc = page(&format!(
+        "<svg><defs><path id=p d='M0 0{long}' /><mask id=m><svg width='calc(100% - 100px)' height=9>{copies}</svg></mask></defs></svg>{boxes}"
+    ));
+    let boxes = doc.query_selector_all(".b").expect("a selector");
+    let shown = |node: &crate::NodeId| {
+        let effects = doc.svg_effects(*node).expect("a mask");
+        let mut elements = 0;
+        walk(&effects.masks[0].items, Affine::IDENTITY, &mut |item, _| {
+            if let Kind::Shape(shape) = &item.kind {
+                elements += shape.path.elements().len();
+            }
+        });
+        elements
+    };
+    // the same in each frame
+    for _ in 0..2 {
+        let shown: Vec<usize> = boxes.iter().map(shown).collect();
+        assert!(shown[0] > 1_000_000, "{shown:?}");
+        assert_eq!(shown[29], 0, "{shown:?}");
+        assert!(
+            shown.iter().sum::<usize>() < super::MOST_WORK * 3 / 2,
+            "{shown:?}"
+        );
+    }
+}
+
 /// Each `<svg>`, and each box with a mask, has what it is limited to, but not when there are many
 #[test]
 fn copies_are_counted_over_the_whole_page() {

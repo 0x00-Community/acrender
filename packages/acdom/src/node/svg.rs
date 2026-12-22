@@ -86,11 +86,11 @@ impl InlineSvg {
         doc.svg_files.leave(user);
         loop {
             let (tree, needs) = crate::svg::build(doc, svg, content);
-            doc.svg_ledger.set(user, needs.work);
+            doc.svg_ledger.get_mut().set(user, needs.work);
             // a file that is there may have to be opened first; each only once
             if needs.links.is_empty() || !doc.use_svg_files(user, needs.links) {
                 doc.svg_refs.set(svg, needs.uses);
-                doc.svg_ledger.set_short(svg, needs.short);
+                doc.svg_ledger.get_mut().set_short(svg, needs.short);
                 return Self {
                     tree,
                     made_for: content,

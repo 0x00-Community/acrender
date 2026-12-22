@@ -181,7 +181,7 @@ impl BaseDocument {
 
     /// Damages the `<svg>`s that are drawn with something that changed
     pub(crate) fn settle_svg_refs(&mut self) {
-        let short = self.svg_ledger.take_short();
+        let short = self.svg_ledger.get_mut().take_short();
         self.build_svgs_again(short);
         let sheets = (self.stylesheet_generation, self.rule_edits);
         let restyled = std::mem::replace(&mut self.svg_refs.sheets, sheets) != sheets;
