@@ -12,9 +12,12 @@ const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
 /// those there are in real files (Illustrator's namespaces, a repeated style) for some kilobytes
 const MOST_EXPANDED: usize = 1 << 20;
 
-/// How much the namespaces of one text may cost to resolve: the parser goes through those in scope for each name,
-/// and for each element that declares some once for every one of them
+/// How much the names of one text may cost to resolve: the parser goes through the namespaces in scope for each,
+/// for each element that declares some once for every one of them, and for each attribute through those before it
 const MOST_RESOLVED: usize = 1 << 28;
+
+/// What is a space to XML; the others may be in a name
+const SPACES: [char; 4] = [' ', '\t', '\r', '\n'];
 
 /// The XML document `text` is
 pub(super) fn parse(text: &str) -> Result<roxmltree::Document<'_>, String> {
@@ -25,7 +28,7 @@ pub(super) fn parse(text: &str) -> Result<roxmltree::Document<'_>, String> {
         ));
     }
     if resolved(text, expanded) > MOST_RESOLVED {
-        return Err("it declares too many namespaces".into());
+        return Err("it has too many namespaces or attributes".into());
     }
     let options = roxmltree::ParsingOptions {
         allow_dtd: true,
@@ -51,14 +54,14 @@ fn entities(text: &str) -> HashMap<&str, Vec<&str>> {
     let mut rest = text;
     while let Some((_, after)) = rest.split_once("<!ENTITY") {
         rest = after;
-        let after = after.trim_start();
-        let after = after.strip_prefix('%').unwrap_or(after).trim_start();
+        let after = after.trim_start_matches(SPACES);
+        let after = after.strip_prefix('%').unwrap_or(after);
+        let after = after.trim_start_matches(SPACES);
         // (the rest are in no name: what is not a declaration ends before the next one)
-        let end = after.find(|c: char| {
-            c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '&' | '%')
-        });
+        let end = after
+            .find(|c: char| SPACES.contains(&c) || matches!(c, '"' | '\'' | '<' | '>' | '&' | '%'));
         let (name, after) = after.split_at(end.unwrap_or(after.len()));
-        let after = after.trim_start();
+        let after = after.trim_start_matches(SPACES);
         // one without quotes is external, which nothing is read for
         let Some(quote) = after.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
             continue;
@@ -142,20 +145,31 @@ fn resolved(text: &str, expanded: usize) -> usize {
     const XMLNS: &str = "xmlns";
     let mut names = HashSet::new();
     let mut elements = expanded / XMLNS.len();
+    // an element may declare the default one again and again, and all of them are kept
+    let mut defaults = 0;
+    let (mut most_attributes, mut compared) = (0, 0_usize);
     for tag in text.split('<') {
+        let attributes = tag.bytes().filter(|b| *b == b'=').count();
+        most_attributes = attributes.max(most_attributes);
+        compared = compared.saturating_add(attributes.saturating_mul(attributes));
         let mut declared = tag.split(XMLNS).skip(1).peekable();
         elements += usize::from(declared.peek().is_some());
+        let mut own = 0;
         for after in declared {
             let end = after.find(|c: char| c == '=' || c.is_ascii_whitespace());
             names.insert(&after[..end.unwrap_or(after.len())]);
+            own += usize::from(!after.starts_with(':'));
         }
+        defaults = own.max(defaults);
     }
+    // (a tag in an entity is there as often as that is)
+    let compared = compared.saturating_add(expanded.saturating_mul(most_attributes));
+    let in_scope = names.len() + defaults;
     // every element has a name, and so may an attribute with a prefix
     let looked_up = text.bytes().filter(|b| matches!(b, b'<' | b':')).count() + expanded;
-    let declared = elements.saturating_mul(names.len());
-    names
-        .len()
-        .saturating_mul(declared.saturating_add(looked_up))
+    let declared = elements.saturating_mul(in_scope);
+    let resolved = in_scope.saturating_mul(declared.saturating_add(looked_up));
+    resolved.saturating_add(compared)
 }
 
 fn name(prefix: Option<&str>, namespace: Option<&str>, local: &str) -> QualName {
@@ -277,6 +291,16 @@ mod tests {
         ));
         assert!(expanded(&format!("{hidden}<svg>&a;&b;&b;</svg>")) > MOST_EXPANDED);
         assert!(parse(&format!("{hidden}<svg>&a;&b;&b;</svg>")).is_err());
+        // a name may start with what is a space elsewhere
+        let odd = doctype(&format!(
+            "<!ENTITY \u{1680}a '{long}'><!ENTITY b '{}'>",
+            "&\u{1680}a;".repeat(250)
+        ));
+        assert!(
+            parse(&format!("{odd}<svg>&b;&b;</svg>"))
+                .unwrap_err()
+                .contains("entities")
+        );
         // entities there are none of are the parser's to tell
         assert_eq!(expanded(&format!("{small}&none;")), expanded(&small));
     }
@@ -313,6 +337,25 @@ mod tests {
             ))
             .is_err()
         );
+        // the parser takes the default one many times over
+        let defaults = " xmlns='u'".repeat(20_000);
+        let text = format!(
+            "<svg{defaults} xmlns:a0='u' xmlns:a1='v'>{}</svg>",
+            named.repeat(20_000)
+        );
+        assert!(parse(&text).unwrap_err().contains("namespaces"));
+    }
+
+    #[test]
+    fn an_element_may_not_have_too_many_attributes() {
+        let element = |n: usize| {
+            let attributes: String = (0..n).map(|i| format!(" a{i}=''")).collect();
+            format!("<svg{attributes}/>")
+        };
+        assert!(parse(&element(2_000)).is_ok());
+        assert!(parse(&element(40_000)).unwrap_err().contains("attributes"));
+        let url = format!("<svg><path d='{}'/></svg>", "=".repeat(10_000));
+        assert!(parse(&url).is_ok());
     }
 
     const SVG: &str = "http://www.w3.org/2000/svg";
