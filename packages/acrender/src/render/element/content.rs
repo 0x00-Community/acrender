@@ -846,11 +846,11 @@ impl ElementCx<'_, '_> {
                 clip_rect,
             };
             let at = self.transform * inner;
-            crate::svg_tree::draw(scene, &inline.tree, at, Some(&boxes));
+            crate::svg_tree::draw(scene, &inline.tree, at, Some(&boxes), &self.context.again);
             return;
         }
         let mut local = Scene::new();
-        crate::svg_tree::draw(&mut local, &inline.tree, inner, None);
+        crate::svg_tree::draw(&mut local, &inline.tree, inner, None, &self.context.again);
         scene.append_scene(local, self.transform);
     }
 
@@ -942,7 +942,7 @@ impl ElementCx<'_, '_> {
         );
         self.with_replaced_content_clip(scene, device, size, x_offset, y_offset, |scene| {
             let mut local = Scene::new();
-            draw_svg_image(&mut local, svg, shown, inner);
+            draw_svg_image(&mut local, svg, shown, inner, &self.context.again);
             scene.append_scene(local, self.transform);
         });
     }

@@ -1,4 +1,6 @@
 use crate::render::*;
+#[cfg(feature = "svg")]
+use crate::tiles::{Allowance, weight};
 
 /// acrender: an SVG image drawn into its own scene at `width` x `height`, its viewport fitted as for an `<img>` of that
 /// size (a canvas's drawImage of an SVG `<img>`)
@@ -11,7 +13,8 @@ pub fn svg_picture(svg: &acdom::node::SvgImageData, width: f32, height: f32) -> 
         dark: false,
         fitted: false,
     };
-    draw_svg_image(&mut scene, svg, shown, Affine::IDENTITY);
+    let again = crate::tiles::Allowance::new();
+    draw_svg_image(&mut scene, svg, shown, Affine::IDENTITY, &again);
     scene
 }
 
@@ -29,12 +32,15 @@ pub(crate) struct ShownSvg {
     pub(crate) fitted: bool,
 }
 
-/// acrender: the document of an SVG image, and whether it paints past its viewport
+/// acrender: the document of an SVG image, and whether it paints past its viewport. What it paints more than once is
+/// paid from `again`, as in what shows it
 #[cfg(feature = "svg")]
-fn paint_svg_document(doc: &BaseDocument) -> (Scene, bool) {
+fn paint_svg_document(doc: &BaseDocument, again: &Allowance) -> (Scene, bool) {
     let mut scene = Scene::new();
     let (width, height) = doc.viewport().window_size;
-    DocumentPainter::new(doc, 1.0, width, height, 0.0, 0.0).paint_scene(&mut scene);
+    let mut painter = DocumentPainter::new(doc, 1.0, width, height, 0.0, 0.0);
+    painter.again = again.clone();
+    painter.paint_scene(&mut scene);
     // its root clips what is in it
     let fits = doc.try_root_element().is_none_or(|root| {
         let size = root.final_layout().size;
@@ -48,24 +54,31 @@ fn paint_svg_document(doc: &BaseDocument) -> (Scene, bool) {
     (scene, !fits)
 }
 
-/// acrender: an SVG image from the origin of `transform`
+/// acrender: an SVG image from the origin of `transform`, paid from `again` but for the first time: each use of one is
+/// all of its commands anew, and an image may be in another many times over
 #[cfg(feature = "svg")]
 pub(crate) fn draw_svg_image(
     scene: &mut impl PaintScene,
     svg: &acdom::node::SvgImageData,
     shown: ShownSvg,
     transform: Affine,
+    again: &Allowance,
 ) {
     let look = acdom::svg::Look {
         size: shown.px,
         dark: shown.dark,
         fitted: shown.fitted,
     };
-    let document = svg.as_document();
-    let Some(painted) = document.and_then(|document| document.painted(look, paint_svg_document))
-    else {
+    let Some(document) = svg.as_document() else {
         return;
     };
+    let painted = document.painted(look, |document| paint_svg_document(document, again));
+    let Some(painted) = painted else {
+        return;
+    };
+    if !again.show(document, weight(&painted.scene)) {
+        return;
+    }
     let (width, height) = shown.size;
     let own = painted.size;
     let (x, y) = (f64::from(width) / own.width, f64::from(height) / own.height);
@@ -79,14 +92,13 @@ pub(crate) fn draw_svg_image(
     }
 }
 
-/// acrender: how many elements and commands one paint may take for copies of `<foreignObject>`s: a copy
-/// may hold an `<svg>` with copies of its own, so a few lines can ask for billions
+/// acrender: what painting a node costs at least, as the work of an [`Allowance`]
 #[cfg(feature = "svg")]
-const MOST_COPIED: usize = 1 << 20;
+const WORK_OF_NODE: u64 = 4;
 
 /// acrender: how many nodes there are in and below `node`, up to `most`
 #[cfg(feature = "svg")]
-fn count(dom: &BaseDocument, node: NodeId, most: usize) -> usize {
+fn count(dom: &BaseDocument, node: NodeId, most: u64) -> u64 {
     let mut open = vec![node];
     let mut count = 0;
     while let Some(node) = open.pop().and_then(|id| dom.get_node(id)) {
@@ -136,28 +148,18 @@ impl crate::svg_tree::Boxes for SvgBoxes<'_, '_, '_> {
         if own.determinant() == 0.0 {
             return;
         }
-        let spent = painter.copied.get();
-        let left = MOST_COPIED.saturating_sub(spent);
-        let cost = count(painter.dom, id, left.max(1));
-        if cost >= left {
-            if left > 0 {
-                log::warn!(
-                    "an SVG shows too many copies of a <foreignObject>: the rest is left out"
-                );
-                painter.copied.set(MOST_COPIED);
-            }
+        // a copy may hold an `<svg>` with copies of its own
+        let most = painter.again.left() / WORK_OF_NODE + 1;
+        if !(painter.again).pay(count(painter.dom, id, most) * WORK_OF_NODE) {
             return;
         }
-        painter.copied.set(spent + cost);
         let before = scene.commands.len();
         let to_canvas = at * foreign.transform * Affine::scale(1.0 / painter.scale);
         let recording = std::mem::take(&mut *painter.recording.borrow_mut());
         painter.paint_element(scene, id, to_canvas * own.inverse());
         *painter.recording.borrow_mut() = recording;
         let painted = scene.commands.len() - before;
-        painter
-            .copied
-            .set(painter.copied.get().saturating_add(painted));
+        painter.again.settle(painted as u64);
         if let Some(builder) = painter.recording.borrow_mut().last_mut() {
             builder.volatile = true;
         }

@@ -6,10 +6,71 @@
 use acde_scene::PaintScene as _;
 use acde_scene::peniko::{Color, Fill};
 use acde_scene::{Paint, RenderCommand, Scene};
-use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _, Size, StrokeOpts};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _, Size, Stroke, StrokeOpts};
 
 /// acrender: the most work (see [`weight`]) one budget pays for
 pub(crate) const MAX_TILED_WORK: u64 = 1 << 18;
+
+/// acrender: the most work (see [`weight`]) one paint of a document takes for what it paints more than once
+const MOST_AGAIN: u64 = 1 << 21;
+
+/// acrender: what is left of [`MOST_AGAIN`] in one paint of a document, the SVG images in it included. Whatever is
+/// painted for something that refers to it (patterns, masks, markers, images, copies of boxes) is paid from this:
+/// references in what is referred to multiply, so a few lines can ask for billions of commands
+#[derive(Clone, Debug)]
+pub(crate) struct Allowance(Rc<Left>);
+
+#[derive(Debug)]
+struct Left {
+    work: Cell<u64>,
+    told: Cell<bool>,
+    /// where the documents of the SVG images shown so far are
+    #[cfg(feature = "svg")]
+    shown: std::cell::RefCell<std::collections::HashSet<usize>>,
+}
+
+impl Allowance {
+    pub(crate) fn new() -> Self {
+        Self(Rc::new(Left {
+            work: Cell::new(MOST_AGAIN),
+            told: Cell::new(false),
+            #[cfg(feature = "svg")]
+            shown: Default::default(),
+        }))
+    }
+
+    /// acrender: pays for `work`, what showing `image` takes. The first time is free: it is as much as there is in the
+    /// page, however many images that is
+    #[cfg(feature = "svg")]
+    pub(crate) fn show(&self, image: &acdom::svg::SvgDocument, work: u64) -> bool {
+        let first = (self.0.shown.borrow_mut()).insert(std::ptr::from_ref(image) as usize);
+        first || self.pay(work)
+    }
+
+    /// acrender: how much is left
+    pub(crate) fn left(&self) -> u64 {
+        self.0.work.get()
+    }
+
+    /// acrender: pays for `work`, or says that there is not as much left
+    pub(crate) fn pay(&self, work: u64) -> bool {
+        let left = self.left().checked_sub(work);
+        if let Some(left) = left {
+            self.0.work.set(left);
+        } else if !self.0.told.replace(true) {
+            log::warn!("SVG content is used too many times over: some of it is not painted");
+        }
+        left.is_some()
+    }
+
+    /// acrender: pays for `work` that was done, with what is left when that is less
+    pub(crate) fn settle(&self, work: u64) {
+        self.0.work.set(self.left().saturating_sub(work));
+    }
+}
 
 /// acrender: the farthest tile index a tiled area may reach from the origin of its tiling; past it the offsets lose
 /// precision and the tiles are not drawn
@@ -18,13 +79,23 @@ const MAX_TILE_INDEX: f64 = 1e9;
 /// acrender: how much of a tile is as good as none of it
 const NOTHING: f64 = 1e-7;
 
-/// acrender: what replaying `scene` once costs: the path elements of its shapes and clips, its glyphs, and one for
-/// every command
+/// acrender: the elements of `path` and the dashes and gaps `stroke` cuts it into
+fn elements(path: &BezPath, stroke: &Stroke) -> usize {
+    let period: f64 = stroke.dash_pattern.iter().sum();
+    let dashes = match stroke.dash_pattern.len() {
+        0 => 0.0,
+        n => path.perimeter(1.0) / period * n as f64,
+    };
+    path.elements().len().saturating_add(dashes as usize)
+}
+
+/// acrender: what replaying `scene` once costs: the path elements of its shapes and clips, its dashes and glyphs, and
+/// one for every command
 pub(crate) fn weight(scene: &Scene) -> u64 {
     let commands = scene.commands.iter().map(|command| match command {
         RenderCommand::PushLayer(c) => c.clip.elements().len(),
         RenderCommand::PushClipLayer(c) => c.clip.elements().len(),
-        RenderCommand::Stroke(c) => c.shape.elements().len(),
+        RenderCommand::Stroke(c) => elements(&c.shape, &c.style),
         RenderCommand::Fill(c) => c.shape.elements().len(),
         RenderCommand::GlyphRun(c) => c.glyphs.len(),
         RenderCommand::PopLayer | RenderCommand::BoxShadow(_) => 0,
@@ -51,20 +122,24 @@ pub(crate) struct Budget {
     /// as much again to make one shape of many tiles with. It is apart, so that tiles which are too much for that are
     /// still replayed, and so are the ones after them
     shapes: u64,
+    /// what the paint has left, which pays for all of it too
+    allowance: Allowance,
 }
 
 impl Budget {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(allowance: Allowance) -> Self {
         Self {
             replays: MAX_TILED_WORK,
             shapes: MAX_TILED_WORK,
+            allowance,
         }
     }
 
     /// acrender: pays for `tiles` replays of `tile` and says yes, or says no (logging `what`) when the work left
     /// does not cover them
     pub(crate) fn spend(&mut self, what: &str, tiles: u64, tile: &Scene) -> bool {
-        let work = tiles.saturating_mul(weight(tile));
+        // (a tile is work even with nothing in it)
+        let work = tiles.saturating_mul(weight(tile).max(1));
         if work > self.replays {
             log::warn!(
                 "{what} not painted: {tiles} tiles of {} commands (work {work}, {} left of {MAX_TILED_WORK})",
@@ -74,7 +149,7 @@ impl Budget {
             return false;
         }
         self.replays -= work;
-        true
+        self.allowance.pay(work)
     }
 
     /// acrender: the colours of `tile` (see [`threads`]) to paint over `tiles` tiles, paid for by the work of making
@@ -95,7 +170,7 @@ impl Budget {
         let elements = threads.iter().map(|t| t.path.elements().len() as u64);
         let work = elements.sum::<u64>().saturating_mul(tiles);
         self.shapes = self.shapes.checked_sub(work)?;
-        Some(threads)
+        self.allowance.pay(work).then_some(threads)
     }
 }
 
@@ -146,9 +221,9 @@ fn threads(tile: &Scene, size: Size, tolerance: f64, left: &mut u64) -> Option<V
         return None;
     }
     let within = size.to_rect();
-    // pays for about as many lines as the curves of `path`, `reach` across, take
-    let mut pay = |path: &BezPath, reach: f64| {
-        let lines = path.elements().len() as f64 * (reach / tolerance).sqrt().max(1.0);
+    // pays for about as many lines as the curves of a path of so many, `reach` across, take
+    let mut pay = |elements: usize, reach: f64| {
+        let lines = elements as f64 * (reach / tolerance).sqrt().max(1.0);
         let paid = reach.is_finite() && lines <= *left as f64;
         if paid {
             *left = left.saturating_sub(lines.ceil() as u64);
@@ -164,7 +239,7 @@ fn threads(tile: &Scene, size: Size, tolerance: f64, left: &mut u64) -> Option<V
                 let own = tolerance / scale.max(f64::MIN_POSITIVE);
                 let bounds = c.shape.bounding_box();
                 let reach = (bounds.width().max(bounds.height()) + c.style.width) * scale;
-                if !pay(&c.shape, reach) {
+                if !pay(elements(&c.shape, &c.style), reach) {
                     return None;
                 }
                 let outline = kurbo::stroke(&c.shape, &c.style, &StrokeOpts::default(), own);
@@ -178,7 +253,7 @@ fn threads(tile: &Scene, size: Size, tolerance: f64, left: &mut u64) -> Option<V
         let bounds = path.bounding_box();
         let path = match within.contains_rect(bounds) {
             true => path,
-            false if pay(&path, bounds.width().max(bounds.height())) => {
+            false if pay(path.elements().len(), bounds.width().max(bounds.height())) => {
                 cut(&path, within, tolerance)
             }
             false => return None,
@@ -273,7 +348,7 @@ mod tests {
         };
         let solid = kurbo::Stroke::new(1.0);
         let line = tile(&solid, "M0 5H10", 1);
-        let mut budget = Budget::new();
+        let mut budget = Budget::new(Allowance::new());
         let threads = budget.threads(&line, size, 0.1, 100).unwrap();
         let elements = threads[0].path.elements().len() as u64;
         assert!(budget.shapes < MAX_TILED_WORK - 100 * elements);
@@ -282,11 +357,11 @@ mod tests {
         // one is little enough, and all of them are paid for together
         let far = "M-1e6 0C1e6 0 0 1e6 5 5";
         assert!(
-            Budget::new()
+            Budget::new(Allowance::new())
                 .threads(&tile(&solid, far, 1), size, 0.1, 1)
                 .is_some()
         );
-        let mut budget = Budget::new();
+        let mut budget = Budget::new(Allowance::new());
         let many = tile(&solid, far, 1000);
         assert!(budget.threads(&many, size, 0.1, 1).is_none());
         let each = MAX_TILED_WORK / 1000;
@@ -299,7 +374,7 @@ mod tests {
         let mut mixed = tile(&solid, far, 1000);
         mixed.append_scene(tile(&dashed, "M0 5H10", 1), Affine::IDENTITY);
         for tile in [mixed, tile(&dashed, "M0 5H10", 1)] {
-            let mut budget = Budget::new();
+            let mut budget = Budget::new(Allowance::new());
             assert!(budget.threads(&tile, size, 0.1, 1).is_none());
             assert_eq!(budget.shapes, MAX_TILED_WORK);
         }
@@ -310,7 +385,9 @@ mod tests {
         ] {
             let tile = tile(&stroke, path, 1);
             assert!(
-                Budget::new().threads(&tile, size, 0.1, 1).is_none(),
+                Budget::new(Allowance::new())
+                    .threads(&tile, size, 0.1, 1)
+                    .is_none(),
                 "{path}"
             );
         }

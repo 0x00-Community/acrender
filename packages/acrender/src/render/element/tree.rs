@@ -24,7 +24,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         let zoom = node.style().map_or(1.0, |s| f64::from(s.effective_zoom()));
         let at = transform * Affine::scale(self.scale * zoom);
         let area = transform.transform_rect_bbox(node.layer_ink());
-        Some((effects, at, area))
+        Some((effects, at, area, self.again.clone()))
     }
 
     #[cfg(not(feature = "svg"))]

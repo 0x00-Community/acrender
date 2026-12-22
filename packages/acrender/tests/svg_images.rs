@@ -235,3 +235,41 @@ fn an_image_is_the_same_when_it_is_shown_otherwise() {
         assert_eq!(fills(&mut doc), [([0.0, 0.0, side, side], LIME, 0)]);
     }
 }
+
+fn commands(html: &str) -> usize {
+    let mut doc = page_in(html, 1.0, ColorScheme::Light);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 800, 0, 0);
+    scene.commands.len()
+}
+
+/// Pictures in pictures, thirty of each in the next: they are paid for together, or this would be
+/// 24 million rectangles
+#[test]
+fn pictures_in_pictures_come_to_an_end() {
+    let mut picture = svg("width='9' height='9'", "<rect width='9' height='9'/>");
+    for _ in 0..4 {
+        let copies = "<use href='#i'/>".repeat(29);
+        picture = svg(
+            "width='9' height='9'",
+            &format!("<image id='i' width='9' height='9' href='{picture}'/>{copies}"),
+        );
+    }
+    let count = commands(&format!("<img src=\"{picture}\">").repeat(30));
+    assert!((10_000..4_000_000).contains(&count), "{count}");
+}
+
+/// Large pictures, each shown once, are all shown: together they are more than what is shown again may be
+#[test]
+fn a_page_shows_each_of_its_pictures_whatever_they_take() {
+    let line = "h1v1".repeat(15_000);
+    let pictures: String = (0..80)
+        .map(|n| {
+            let path = format!("<path d='M{n} 0{line}'/>");
+            let picture = svg("width='9' height='9' viewBox='0 0 15000 15000'", &path);
+            format!("<img src=\"{picture}\">")
+        })
+        .collect();
+    let fills = commands(&pictures);
+    assert!(fills >= 80, "{fills}");
+}

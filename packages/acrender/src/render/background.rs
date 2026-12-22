@@ -615,9 +615,16 @@ impl ElementCx<'_, '_> {
             fitted: false,
         };
         let mut tile = acde_scene::Scene::new();
-        super::draw_svg_image(&mut tile, svg, shown, Affine::IDENTITY);
+        super::draw_svg_image(&mut tile, svg, shown, Affine::IDENTITY, &self.context.again);
+        if tile.commands.is_empty() {
+            return;
+        }
         let tiles = u64::from(x.count) * u64::from(y.count);
-        if !crate::tiles::Budget::new().spend("SVG image layer", tiles, &tile) {
+        if !crate::tiles::Budget::new(self.context.again.clone()).spend(
+            "SVG image layer",
+            tiles,
+            &tile,
+        ) {
             return;
         }
 

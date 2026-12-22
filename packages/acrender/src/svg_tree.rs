@@ -1,5 +1,6 @@
 //! acrender: acdom's SVG tree ([`acdom::svg`]) painted into a scene
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,17 +12,20 @@ use acdom::svg::{
     Clip, Effects, Filter as Filtered, Foreign, Glyphs, Item, Kind, Layer, Mask, Op, Paint,
     Pattern, Pen, Picture, Shape, Step, SvgTree, Text,
 };
-use kurbo::{Affine, BezPath, Rect, Shape as _, Size};
+use kurbo::{Affine, BezPath, Rect, Shape as _, Size, Stroke};
 use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
 
 use crate::render::{ALMOST_OPAQUE, ShownSvg, draw_svg_image, to_image_quality, to_peniko_image};
-use crate::tiles::{Budget, span};
+use crate::tiles::{Allowance, Budget, span};
 
 /// Pattern tiles and filter images are painted inside others at most this deep
 const MAX_PATTERN_DEPTH: u8 = 8;
 
 /// How far past what an item paints its layer reaches, so that the antialiased edge is not cut
 const MARGIN: f64 = 2.0;
+
+/// The commands that the layers of an item or a mask take at most
+const LAYERS: usize = 16;
 
 /// The luminance of a colour as its alpha, over an opaque black so that it is multiplied by the
 /// colour's own (CSS Masking 1 §7.10.1)
@@ -32,11 +36,23 @@ const LUMINANCE: ColorMatrix = ColorMatrix([
     0.2125, 0.7154, 0.0721, 0.0, 0.0,
 ]);
 
-/// What painting the patterns of one tree shares
-struct Patterns {
+/// What painting one tree shares
+struct Patterns<'s> {
     /// each tile and filter image, recorded at its first use
     tiles: HashMap<TileKey, Rc<Scene>>,
     budget: Budget,
+    /// what pays for whatever is painted for something that refers to it
+    again: &'s Allowance,
+}
+
+impl<'s> Patterns<'s> {
+    fn new(again: &'s Allowance) -> Self {
+        Self {
+            tiles: HashMap::new(),
+            budget: Budget::new(again.clone()),
+            again,
+        }
+    }
 }
 
 /// The content of a pattern or filter image, where it is in the tile and the tile's size
@@ -50,24 +66,32 @@ pub(crate) trait Boxes {
     fn paint(&self, scene: &mut Scene, node: NodeId, foreign: &Foreign, at: Affine);
 }
 
-struct Painter<'s> {
+struct Painter<'s, 'p> {
     scene: &'s mut Scene,
-    patterns: &'s mut Patterns,
+    patterns: &'s mut Patterns<'p>,
     boxes: Option<&'s dyn Boxes>,
     depth: u8,
+    /// it is not where it is in the document that is painted, but for something that refers to it: a
+    /// marker, a mask, a pattern
+    referred: bool,
 }
 
-/// Paints `tree` with the origin of its content box at the origin of `at`
-pub(crate) fn draw(scene: &mut Scene, tree: &SvgTree, at: Affine, boxes: Option<&dyn Boxes>) {
-    let mut patterns = Patterns {
-        tiles: HashMap::new(),
-        budget: Budget::new(),
-    };
+/// Paints `tree` with the origin of its content box at the origin of `at`; `again` pays for what in it
+/// is painted more than once
+pub(crate) fn draw(
+    scene: &mut Scene,
+    tree: &SvgTree,
+    at: Affine,
+    boxes: Option<&dyn Boxes>,
+    again: &Allowance,
+) {
+    let mut patterns = Patterns::new(again);
     Painter {
         scene,
         patterns: &mut patterns,
         boxes,
         depth: 0,
+        referred: false,
     }
     .items(&tree.items, at * tree.transform);
 }
@@ -111,15 +135,13 @@ pub(crate) fn with_effects(
     effects: &Effects,
     at: Affine,
     area: Rect,
+    again: &Allowance,
     paint: impl FnOnce(&mut Scene),
 ) {
     if effects.clips.iter().any(shows_nothing) {
         return;
     }
-    let mut patterns = Patterns {
-        tiles: HashMap::new(),
-        budget: Budget::new(),
-    };
+    let mut patterns = Patterns::new(again);
     let area = match &effects.filter {
         Some(filter) => area.union(at.transform_rect_bbox(filter.region)),
         None => area,
@@ -130,19 +152,56 @@ pub(crate) fn with_effects(
         // a tree of an `<svg>` has them, not what a box refers to
         boxes: None,
         depth: 0,
+        referred: false,
     }
     .cut(&effects.clips, &effects.masks, at, area, |this| {
         this.filtered(effects.filter.as_ref(), at, |this| paint(this.scene));
     });
 }
 
-impl Painter<'_> {
+/// How many elements the outline of a dash or gap has, on average
+const DASH: u64 = 4;
+
+/// What `clips` cost, as [`cost`]
+fn weight_of(clips: &[Clip]) -> usize {
+    let of = |clip: &Clip| {
+        let shapes = clip.shapes.iter();
+        let shapes = shapes.map(|s| s.path.elements().len() + weight_of(&s.clips));
+        1 + shapes.sum::<usize>() + weight_of(&clip.clips)
+    };
+    clips.iter().map(of).sum()
+}
+
+/// What painting `item` costs at least, but for what is in it: see [`crate::tiles::weight`]
+fn cost(item: &Item) -> u64 {
+    let shape = |shape: &Shape| shape.path.elements().len() + 1;
+    let own = match &item.kind {
+        Kind::Group(group) => group.items.len(),
+        Kind::Shape(own) => {
+            let places = own.markers.iter().map(|set| set.places.len());
+            shape(own) + places.sum::<usize>()
+        }
+        Kind::Text(text) => {
+            let glyphs = text.glyphs.iter().map(|run| run.glyphs.len() + 1);
+            let lines = text.under.iter().chain(&text.over).map(shape);
+            (glyphs.sum::<usize>() + lines.sum::<usize>()) * (text.shadows.len() + 1)
+        }
+        Kind::Image(_) | Kind::Foreign(_) => 0,
+    };
+    let effects = item.effects.as_ref().map_or(0, |effects| {
+        let steps = effects.filter.as_ref().map_or(0, |f| f.steps.len());
+        LAYERS + weight_of(&effects.clips) + steps
+    });
+    (1 + own + effects) as u64
+}
+
+impl<'p> Painter<'_, 'p> {
     /// What `paint` paints, put through `filter`
     fn filtered(
         &mut self,
         filter: Option<&Filtered>,
         at: Affine,
-        paint: impl FnOnce(&mut Painter<'_>),
+        paint: impl FnOnce(&mut Painter<'_, 'p>),
     ) {
         let Some(filter) = filter else {
             return paint(self);
@@ -166,13 +225,14 @@ impl Painter<'_> {
     }
 
     /// What `paint` paints, as a scene of its own
-    fn recorded(&mut self, paint: impl FnOnce(&mut Painter<'_>)) -> Scene {
+    fn recorded(&mut self, paint: impl FnOnce(&mut Painter<'_, 'p>)) -> Scene {
         let mut scene = Scene::new();
         paint(&mut Painter {
             scene: &mut scene,
             patterns: &mut *self.patterns,
             boxes: self.boxes,
             depth: self.depth,
+            referred: self.referred,
         });
         scene
     }
@@ -184,7 +244,7 @@ impl Painter<'_> {
         steps: &[Step],
         index: usize,
         at: Affine,
-        source: &mut dyn FnMut(&mut Painter<'_>, Affine),
+        source: &mut dyn FnMut(&mut Painter<'_, 'p>, Affine),
     ) {
         let Step { op, reach } = &steps[index];
         let area = at.transform_rect_bbox(*reach).inflate(MARGIN, MARGIN);
@@ -266,6 +326,13 @@ impl Painter<'_> {
         }
     }
 
+    /// Paints with `paint` what something refers to
+    fn for_others(&mut self, paint: impl FnOnce(&mut Self)) {
+        let referred = std::mem::replace(&mut self.referred, true);
+        paint(self);
+        self.referred = referred;
+    }
+
     fn items(&mut self, items: &[Item], at: Affine) {
         for item in items {
             self.item(item, at);
@@ -277,6 +344,9 @@ impl Painter<'_> {
         let Some(ink) = ink_of(item, self.boxes) else {
             return;
         };
+        if self.referred && !self.patterns.again.pay(cost(item)) {
+            return;
+        }
         let at = around * item.transform;
         let Some(effects) = &item.effects else {
             return self.content(item, at);
@@ -318,7 +388,7 @@ impl Painter<'_> {
         masks: &[Mask],
         at: Affine,
         area: Rect,
-        paint: impl FnOnce(&mut Painter<'_>),
+        paint: impl FnOnce(&mut Painter<'_, 'p>),
     ) {
         let isolated = !masks.is_empty() || !clips.iter().all(is_nested);
         if isolated {
@@ -400,6 +470,10 @@ impl Painter<'_> {
         if mask.region.area() <= 0.0 || mask.clips.iter().any(shows_nothing) {
             return;
         }
+        let cost = LAYERS + mask.items.len() + mask.masks.len();
+        if !self.patterns.again.pay(cost as u64) {
+            return;
+        }
         if mask.luminance {
             let filter: Filter = [FilterEffect::from(LUMINANCE)].into_iter().collect();
             self.scene.push_layer(
@@ -416,7 +490,7 @@ impl Painter<'_> {
         }
         self.scene.push_clip_layer(Fill::NonZero, at, &mask.region);
         self.cut(&mask.clips, &mask.masks, at, area, |this| {
-            this.items(&mask.items, at * mask.transform);
+            this.for_others(|this| this.items(&mask.items, at * mask.transform));
         });
         self.scene.pop_layer();
         if mask.luminance {
@@ -466,7 +540,7 @@ impl Painter<'_> {
                     dark: picture.dark,
                     fitted: true,
                 };
-                draw_svg_image(self.scene, svg, shown, at);
+                draw_svg_image(self.scene, svg, shown, at, self.patterns.again);
             }
             ImageData::None => {}
         }
@@ -516,11 +590,12 @@ impl Painter<'_> {
                 _ => continue,
             };
             let Some(paint) = paint else { continue };
-            let drawn = match pen {
-                None => StyleRef::from(Fill::NonZero),
-                Some(pen) => StyleRef::from(&pen.stroke),
-            };
             if let (Paint::Solid(color), None) = (paint, pen.and_then(|pen| pen.space)) {
+                let stroke = pen.map(|pen| self.dashed(pen, 1));
+                let drawn = match &stroke {
+                    None => StyleRef::from(Fill::NonZero),
+                    Some(stroke) => StyleRef::from(&**stroke),
+                };
                 for run in &text.glyphs {
                     self.glyphs(run, at, *color, drawn);
                 }
@@ -536,7 +611,7 @@ impl Painter<'_> {
                     self.fill_path(paint, Fill::NonZero, path, at);
                     let opacity = Color::BLACK.with_alpha(opacity_of(paint));
                     for run in text.glyphs.iter().filter_map(Glyphs::coloured) {
-                        self.glyphs(&run, at, opacity, drawn);
+                        self.glyphs(&run, at, opacity, Fill::NonZero.into());
                     }
                 }
                 Some(pen) => self.stroke_path(paint, pen, path, at),
@@ -576,13 +651,13 @@ impl Painter<'_> {
             match layer {
                 Layer::Fill => self.fill(shape, at),
                 Layer::Stroke => self.stroke(shape, at),
-                Layer::Markers => {
+                Layer::Markers => self.for_others(|this| {
                     for set in &shape.markers {
                         for place in &set.places {
-                            self.item(&set.marker, at * *place);
+                            this.item(&set.marker, at * *place);
                         }
                     }
-                }
+                }),
             }
         }
     }
@@ -615,6 +690,16 @@ impl Painter<'_> {
         }
     }
 
+    /// The stroke of `pen`, solid when the paint has nothing left for its dashes, `each` for one: they
+    /// are not written one by one
+    fn dashed<'a>(&self, pen: &'a Pen, each: u64) -> Cow<'a, Stroke> {
+        let mut stroke = Cow::Borrowed(&pen.stroke);
+        if pen.dashes > 0 && !self.patterns.again.pay(each * u64::from(pen.dashes)) {
+            stroke.to_mut().dash_pattern.clear();
+        }
+        stroke
+    }
+
     fn stroke_path(&mut self, paint: &Paint, pen: &Pen, path: &BezPath, at: Affine) {
         // a stroke that does not scale is drawn in the coordinates of the content box
         let moved;
@@ -628,16 +713,19 @@ impl Painter<'_> {
         match paint {
             Paint::Solid(color) => {
                 if color.components[3] > 0.0 {
-                    self.scene.stroke(&pen.stroke, at, *color, None, path);
+                    let stroke = self.dashed(pen, 1);
+                    self.scene.stroke(&stroke, at, *color, None, path);
                 }
             }
             Paint::Gradient(gradient, own) => {
-                self.scene
-                    .stroke(&pen.stroke, at, &**gradient, Some(space * *own), path);
+                let stroke = self.dashed(pen, 1);
+                let brush = Some(space * *own);
+                self.scene.stroke(&stroke, at, &**gradient, brush, path);
             }
             Paint::Pattern(pattern, opacity) => {
+                let stroke = self.dashed(pen, DASH);
                 let options = kurbo::StrokeOpts::default();
-                let outline = kurbo::stroke(path, &pen.stroke, &options, Scene::TOLERANCE);
+                let outline = kurbo::stroke(path, &stroke, &options, Scene::TOLERANCE);
                 self.pattern(pattern, *opacity, at, space, Fill::NonZero, &outline);
             }
         }
@@ -664,7 +752,7 @@ impl Painter<'_> {
         ) else {
             return;
         };
-        let Some(tile) = self.tile(pattern) else {
+        let Some(tile) = self.tile(pattern).filter(|tile| !tile.commands.is_empty()) else {
             return;
         };
         let count = columns.saturating_mul(rows);
@@ -730,6 +818,7 @@ impl Painter<'_> {
             patterns: &mut *self.patterns,
             boxes: self.boxes,
             depth: self.depth + 1,
+            referred: true,
         }
         .items(items, at);
         if size.is_some() {

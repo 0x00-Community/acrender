@@ -127,10 +127,9 @@ pub struct DocumentPainter<'dom, 'a> {
     /// acrender: the box whose in-flow child is painted next (set by `draw_flow`, taken by
     /// `render_phase`), for a reference to it (`Ref::flow`)
     pub(crate) flow_parent: std::cell::Cell<Option<NodeId>>,
-    /// acrender: what painting `<foreignObject>`s again for the copies of them has cost, in elements
-    /// and commands (see `SvgBoxes`)
+    /// acrender: what is left for SVG content that is painted more than once
     #[cfg(feature = "svg")]
-    pub(crate) copied: std::cell::Cell<usize>,
+    pub(crate) again: crate::tiles::Allowance,
 }
 
 impl<'dom, 'a> DocumentPainter<'dom, 'a> {
@@ -174,7 +173,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             open_clips: std::cell::Cell::new(0),
             flow_parent: std::cell::Cell::new(None),
             #[cfg(feature = "svg")]
-            copied: std::cell::Cell::new(0),
+            again: crate::tiles::Allowance::new(),
         }
     }
 
