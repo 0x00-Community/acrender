@@ -46,32 +46,40 @@ pub(crate) fn span(origin: f64, size: f64, from: f64, to: f64) -> Option<(i64, u
 /// acrender: the work left to replay tiles with: [`MAX_TILED_WORK`] for one background layer, or for one SVG tree
 /// with every pattern in it, nested pattern tiles included
 #[derive(Debug)]
-pub(crate) struct Budget(u64);
+pub(crate) struct Budget {
+    replays: u64,
+    /// as much again to make one shape of many tiles with. It is apart, so that tiles which are too much for that are
+    /// still replayed, and so are the ones after them
+    shapes: u64,
+}
 
 impl Budget {
     pub(crate) fn new() -> Self {
-        Self(MAX_TILED_WORK)
+        Self {
+            replays: MAX_TILED_WORK,
+            shapes: MAX_TILED_WORK,
+        }
     }
 
     /// acrender: pays for `tiles` replays of `tile` and says yes, or says no (logging `what`) when the work left
     /// does not cover them
     pub(crate) fn spend(&mut self, what: &str, tiles: u64, tile: &Scene) -> bool {
         let work = tiles.saturating_mul(weight(tile));
-        if work > self.0 {
+        if work > self.replays {
             log::warn!(
                 "{what} not painted: {tiles} tiles of {} commands (work {work}, {} left of {MAX_TILED_WORK})",
                 tile.commands.len(),
-                self.0
+                self.replays
             );
             return false;
         }
-        self.0 -= work;
+        self.replays -= work;
         true
     }
 
-    /// acrender: the colours of `tile` (see [`threads`]) to paint over `tiles` tiles, paid for by what they are as
-    /// shapes over all of them: outlines and cut curves have more elements than what was recorded. None when that is
-    /// too much; the tiles, paid for before, can still be replayed
+    /// acrender: the colours of `tile` (see [`threads`]) to paint over `tiles` tiles, paid for by the work of making
+    /// them, whether that comes to something or not, and by what they are as shapes over all the tiles: outlines and
+    /// cut curves have more elements than what was recorded. None when that is too much
     pub(crate) fn threads(
         &mut self,
         tile: &Scene,
@@ -79,10 +87,14 @@ impl Budget {
         tolerance: f64,
         tiles: u64,
     ) -> Option<Vec<Thread>> {
-        let threads = threads(tile, size, tolerance, self.0 / tiles.max(1))?;
+        let most = self.shapes / tiles.max(1);
+        let mut left = most;
+        let threads = threads(tile, size, tolerance, &mut left);
+        self.shapes -= most - left;
+        let threads = threads?;
         let elements = threads.iter().map(|t| t.path.elements().len() as u64);
         let work = elements.sum::<u64>().saturating_mul(tiles);
-        self.0 = self.0.checked_sub(work)?;
+        self.shapes = self.shapes.checked_sub(work)?;
         Some(threads)
     }
 }
@@ -111,9 +123,9 @@ impl Thread {
 }
 
 /// acrender: the colours of `tile`, a scene cut to `size` from the origin, in the order they are painted; none when
-/// there is more in it than shapes of one colour, or making them could take more than `most` elements. Curves that
-/// are cut are lines no farther than `tolerance` from them
-fn threads(tile: &Scene, size: Size, tolerance: f64, most: u64) -> Option<Vec<Thread>> {
+/// there is more in it than shapes of one colour, or making them all takes more elements than there are `left`, which
+/// pays for each before it is made. Curves that are cut are lines no farther than `tolerance` from them
+fn threads(tile: &Scene, size: Size, tolerance: f64, left: &mut u64) -> Option<Vec<Thread>> {
     let [
         RenderCommand::PushClipLayer(_),
         painted @ ..,
@@ -122,12 +134,27 @@ fn threads(tile: &Scene, size: Size, tolerance: f64, most: u64) -> Option<Vec<Th
     else {
         return None;
     };
+    // a dash pattern makes as many shapes as it likes
+    let plain = painted.iter().all(|command| match command {
+        RenderCommand::Fill(c) => matches!(c.brush, Paint::Solid(_)),
+        RenderCommand::Stroke(c) => {
+            matches!(c.brush, Paint::Solid(_)) && c.style.dash_pattern.is_empty()
+        }
+        _ => false,
+    });
+    if !plain {
+        return None;
+    }
     let within = size.to_rect();
-    // about how many lines the curves of `path`, `reach` across, take
-    let lines = |path: &BezPath, reach: f64| {
-        path.elements().len() as f64 * (reach / tolerance).sqrt().max(1.0)
+    // pays for about as many lines as the curves of `path`, `reach` across, take
+    let mut pay = |path: &BezPath, reach: f64| {
+        let lines = path.elements().len() as f64 * (reach / tolerance).sqrt().max(1.0);
+        let paid = reach.is_finite() && lines <= *left as f64;
+        if paid {
+            *left = left.saturating_sub(lines.ceil() as u64);
+        }
+        paid
     };
-    let affordable = |path: &BezPath, reach: f64| lines(path, reach) <= most as f64;
     let thread = |command: &RenderCommand| {
         let (rule, brush, path) = match command {
             RenderCommand::Fill(c) => (c.fill, &c.brush, c.transform * c.shape.clone()),
@@ -137,8 +164,7 @@ fn threads(tile: &Scene, size: Size, tolerance: f64, most: u64) -> Option<Vec<Th
                 let own = tolerance / scale.max(f64::MIN_POSITIVE);
                 let bounds = c.shape.bounding_box();
                 let reach = (bounds.width().max(bounds.height()) + c.style.width) * scale;
-                // a dash pattern makes as many shapes as it likes
-                if !c.style.dash_pattern.is_empty() || !affordable(&c.shape, reach) {
+                if !pay(&c.shape, reach) {
                     return None;
                 }
                 let outline = kurbo::stroke(&c.shape, &c.style, &StrokeOpts::default(), own);
@@ -152,7 +178,7 @@ fn threads(tile: &Scene, size: Size, tolerance: f64, most: u64) -> Option<Vec<Th
         let bounds = path.bounding_box();
         let path = match within.contains_rect(bounds) {
             true => path,
-            false if affordable(&path, bounds.width().max(bounds.height())) => {
+            false if pay(&path, bounds.width().max(bounds.height())) => {
                 cut(&path, within, tolerance)
             }
             false => return None,
@@ -235,30 +261,58 @@ mod tests {
     #[test]
     fn the_budget_pays_for_what_a_tile_becomes() {
         let size = Size::new(10.0, 10.0);
-        let tile = |stroke: kurbo::Stroke, path: &str| {
+        let tile = |stroke: &kurbo::Stroke, path: &str, times: usize| {
             let mut scene = Scene::new();
             scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &size.to_rect());
             let path = BezPath::from_svg(path).unwrap();
-            scene.stroke(&stroke, Affine::IDENTITY, Color::BLACK, None, &path);
+            for _ in 0..times {
+                scene.stroke(stroke, Affine::IDENTITY, Color::BLACK, None, &path);
+            }
             scene.pop_layer();
             scene
         };
-        let line = tile(kurbo::Stroke::new(1.0), "M0 5H10");
+        let solid = kurbo::Stroke::new(1.0);
+        let line = tile(&solid, "M0 5H10", 1);
         let mut budget = Budget::new();
         let threads = budget.threads(&line, size, 0.1, 100).unwrap();
         let elements = threads[0].path.elements().len() as u64;
-        assert_eq!(budget.0, MAX_TILED_WORK - 100 * elements);
+        assert!(budget.shapes < MAX_TILED_WORK - 100 * elements);
         assert!(budget.threads(&line, size, 0.1, MAX_TILED_WORK).is_none());
-        assert_eq!(budget.0, MAX_TILED_WORK - 100 * elements);
 
+        // one is little enough, and all of them are paid for together
+        let far = "M-1e6 0C1e6 0 0 1e6 5 5";
+        assert!(
+            Budget::new()
+                .threads(&tile(&solid, far, 1), size, 0.1, 1)
+                .is_some()
+        );
+        let mut budget = Budget::new();
+        let many = tile(&solid, far, 1000);
+        assert!(budget.threads(&many, size, 0.1, 1).is_none());
+        let each = MAX_TILED_WORK / 1000;
+        assert!(budget.shapes < 100 * each, "{}", budget.shapes);
+        // and the tiles are still replayed
+        assert!(budget.spend("tiles", 1, &many));
+
+        // what cannot be made is found out before anything is
         let dashed = kurbo::Stroke::new(1.0).with_dashes(0.0, [1e-5]);
+        let mut mixed = tile(&solid, far, 1000);
+        mixed.append_scene(tile(&dashed, "M0 5H10", 1), Affine::IDENTITY);
+        for tile in [mixed, tile(&dashed, "M0 5H10", 1)] {
+            let mut budget = Budget::new();
+            assert!(budget.threads(&tile, size, 0.1, 1).is_none());
+            assert_eq!(budget.shapes, MAX_TILED_WORK);
+        }
         for (stroke, path) in [
-            (dashed, "M0 5H10"),
-            (kurbo::Stroke::new(1.0), "M-1e30 0C1e30 0 0 1e30 5 5"),
+            (solid, "M-1e30 0C1e30 0 0 1e30 5 5"),
             (kurbo::Stroke::new(f64::INFINITY), "M0 5H10"),
+            (kurbo::Stroke::new(f64::NAN), "M0 5H10"),
         ] {
-            let tile = tile(stroke, path);
-            assert!(budget.threads(&tile, size, 0.1, 1).is_none(), "{path}");
+            let tile = tile(&stroke, path, 1);
+            assert!(
+                Budget::new().threads(&tile, size, 0.1, 1).is_none(),
+                "{path}"
+            );
         }
     }
 
