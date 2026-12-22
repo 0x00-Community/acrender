@@ -997,19 +997,23 @@ mod svgz_limit_tests {
     // (what is embedded in an image shares its limit: svg/document/tests.rs)
     #[test]
     fn an_svgz_image_inflates_to_a_limit_and_once() {
-        let svg = |size: usize| {
-            let mut svg = br#"<svg xmlns="http://www.w3.org/2000/svg">"#.to_vec();
-            svg.resize(size - 6, b' ');
-            svg.extend_from_slice(b"</svg>");
-            gzip(&svg)
+        let svg = |size: usize, filler: &dyn Fn(usize) -> String| {
+            let (open, close) = (r#"<svg xmlns="http://www.w3.org/2000/svg">"#, "</svg>");
+            let filler = filler(size - open.len() - close.len());
+            gzip(format!("{open}{filler}{close}").as_bytes())
         };
+        let spaces = |size: usize| " ".repeat(size);
+        let filler = &crate::util::filler;
         let limit = crate::util::SVGZ_INFLATED_LIMIT;
-        assert_eq!(parsed(svg(4096)), Ok(()));
-        assert_eq!(parsed(svg(limit)), Ok(()));
-        let bomb = svg(limit + 1);
-        assert!(bomb.len() < 1 << 20, "{} compressed bytes", bomb.len());
+        assert_eq!(parsed(svg(4096, filler)), Ok(()));
+        assert_eq!(parsed(svg(limit, filler)), Ok(()));
+        let bomb = svg(limit + 1, filler);
+        assert!(bomb.len() < 2 << 20, "{} compressed bytes", bomb.len());
         assert!(parsed(bomb).is_err());
-        assert!(parsed(gzip(&svg(4096))).is_err(), "gzip in gzip");
+        // and to no more than a hundred times its size, but for a small one
+        assert_eq!(parsed(svg(1 << 20, &spaces)), Ok(()));
+        assert!(parsed(svg(4 << 20, &spaces)).is_err());
+        assert!(parsed(gzip(&svg(4096, filler))).is_err(), "gzip in gzip");
     }
 }
 

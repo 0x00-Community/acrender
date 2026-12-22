@@ -10,6 +10,10 @@ use std::sync::Arc;
 #[cfg(feature = "svg")]
 const SVG_CACHE_LIMIT: usize = 512;
 
+/// acrender: the most bytes they may take, roughly; the same goes for that
+#[cfg(feature = "svg")]
+const SVG_CACHE_BYTES: usize = 64 << 20;
+
 /// acrender: a document's SVG images (BaseDocument::svg_cache) by their source and the fragment they are
 /// shown with, so that the same icon in many places is one document. It is never
 /// shared between documents: a process-wide cache let one origin time a parse and learn whether another
@@ -18,32 +22,40 @@ const SVG_CACHE_LIMIT: usize = 512;
 #[derive(Clone, Default)]
 pub(crate) struct SvgCache(Arc<std::sync::Mutex<SvgEntries>>);
 
-/// Fragment and source -> the image and its estimated bytes
+/// The source and the fragment of an image. The text is the one the image has, not another one
 #[cfg(feature = "svg")]
-type SvgEntries = std::collections::HashMap<Vec<u8>, (crate::node::SvgImageData, usize)>;
+type SvgKey = (Arc<str>, Option<Box<str>>);
+
+#[cfg(feature = "svg")]
+#[derive(Default)]
+struct SvgEntries {
+    /// the images and their estimated bytes
+    images: std::collections::HashMap<SvgKey, (crate::node::SvgImageData, usize)>,
+    /// all of those
+    bytes: usize,
+}
 
 #[cfg(feature = "svg")]
 impl SvgCache {
-    fn get(&self, key: &[u8]) -> Option<crate::node::SvgImageData> {
+    fn get(&self, key: &SvgKey) -> Option<crate::node::SvgImageData> {
         let cache = self.0.lock().ok()?;
-        cache.get(key).map(|(svg, _)| svg.clone())
+        cache.images.get(key).map(|(svg, _)| svg.clone())
     }
 
-    fn insert(&self, key: Vec<u8>, svg: &crate::node::SvgImageData) {
+    fn insert(&self, key: SvgKey, svg: &crate::node::SvgImageData) {
         if let Ok(mut cache) = self.0.lock() {
-            if cache.len() >= SVG_CACHE_LIMIT {
-                cache.clear();
-            }
             let bytes = svg.as_document().map_or(0, |document| document.bytes());
-            cache.insert(key, (svg.clone(), bytes));
+            if cache.images.len() >= SVG_CACHE_LIMIT || cache.bytes + bytes > SVG_CACHE_BYTES {
+                *cache = SvgEntries::default();
+            }
+            let before = cache.images.insert(key, (svg.clone(), bytes));
+            cache.bytes = cache.bytes + bytes - before.map_or(0, |(_, bytes)| bytes);
         }
     }
 
     /// entries and their estimated bytes (source text and document)
     pub(crate) fn stats(&self) -> (usize, usize) {
-        self.0.lock().map_or((0, 0), |c| {
-            (c.len(), c.iter().map(|(k, (_, b))| k.len() + b).sum())
-        })
+        self.0.lock().map_or((0, 0), |c| (c.images.len(), c.bytes))
     }
 }
 
@@ -69,9 +81,11 @@ impl SvgImages {
         fragment: Option<&str>,
         svgz: &SvgzBudget,
     ) -> Result<crate::node::SvgImageData, String> {
-        let mut key = fragment.unwrap_or_default().as_bytes().to_vec();
-        key.push(0);
-        key.extend(text.bytes());
+        let text: Arc<str> = text.into();
+        let key = (
+            text.clone(),
+            fragment.filter(|f| !f.is_empty()).map(Into::into),
+        );
         if let Some(known) = self.cache.get(&key) {
             return Ok(known);
         }
@@ -242,6 +256,13 @@ pub(crate) const SVGZ_INFLATED_LIMIT: usize = SVG_DATA_IMAGE_LIMIT;
 #[cfg(feature = "svg")]
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 
+/// acrender: how many times its size a gzip may inflate to, past what any small one may. SVG text is a tenth of its
+/// size or so as gzip; one written to be large is a thousandth, and pages can have many of those
+#[cfg(feature = "svg")]
+const SVGZ_RATIO: usize = 100;
+#[cfg(feature = "svg")]
+const SVGZ_SMALL: usize = 1 << 20;
+
 /// acrender: what is left of one parse's SVGZ_INFLATED_LIMIT. Every gzip acdom inflates goes through
 /// `inflate`, a bounded reader that stops one byte past what is left, so the output is never allocated
 /// in full first.
@@ -263,18 +284,17 @@ impl SvgzBudget {
     pub(crate) fn inflate(&self, gzip: &[u8]) -> Result<Vec<u8>, String> {
         use std::io::Read;
         use std::sync::atomic::Ordering;
-        let left = self.0.swap(0, Ordering::AcqRel);
+        let whole = self.0.swap(0, Ordering::AcqRel);
+        let left = whole.min(gzip.len().saturating_mul(SVGZ_RATIO) + SVGZ_SMALL);
         let mut out = Vec::with_capacity(gzip.len().saturating_mul(4).min(left));
         let read = flate2::read::GzDecoder::new(gzip)
             .take(left as u64 + 1)
             .read_to_end(&mut out);
         self.0
-            .fetch_add(left - out.len().min(left), Ordering::AcqRel);
+            .fetch_add(whole - out.len().min(left), Ordering::AcqRel);
         read.map_err(|error| format!("malformed gzip: {error}"))?;
         if out.len() > left {
-            let error = format!(
-                "SVGZ not decoded: it inflates past the {SVGZ_INFLATED_LIMIT} bytes one SVG may inflate"
-            );
+            let error = format!("SVGZ not decoded: it inflates past {left} bytes, the most it may");
             log::warn!("{error}");
             return Err(error);
         }
@@ -283,6 +303,19 @@ impl SvgzBudget {
         }
         Ok(out)
     }
+}
+
+/// Text of `size` bytes that is nothing in XML and gets some forty times smaller as gzip
+#[cfg(all(test, feature = "svg"))]
+pub(crate) fn filler(size: usize) -> String {
+    let mut state = 1u32;
+    let mut out = String::with_capacity(size + 200);
+    while out.len() < size {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        out.push_str(&format!("{:<200}", state >> 8));
+    }
+    out.truncate(size);
+    out
 }
 
 pub trait ToColorColor {

@@ -17,7 +17,8 @@ const LIME: &str = "c0: 0.0, c1: 1.0";
 const XMLNS: &str = "xmlns='http://www.w3.org/2000/svg'";
 
 fn open_in(images: &SvgImages, text: &str, fragment: Option<&str>) -> Result<SvgImageData, String> {
-    SvgDocument::open(text, fragment, images, &SvgzBudget::new()).map(SvgImageData::of_document)
+    SvgDocument::open(text.into(), fragment, images, &SvgzBudget::new())
+        .map(SvgImageData::of_document)
 }
 
 fn open(root: &str, content: &str, fragment: Option<&str>) -> SvgImageData {
@@ -330,7 +331,7 @@ fn nested_images_share_what_may_be_inflated() {
     };
     let nested = |spaces: usize| {
         use base64::Engine as _;
-        let text = format!("<svg {XMLNS}>{}</svg>", " ".repeat(spaces));
+        let text = format!("<svg {XMLNS}>{}</svg>", crate::util::filler(spaces));
         let data = base64::engine::general_purpose::STANDARD.encode(gzip(text.as_bytes()));
         format!("data:image/svg+xml;base64,{data}")
     };

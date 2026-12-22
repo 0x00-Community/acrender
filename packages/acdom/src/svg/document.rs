@@ -254,7 +254,7 @@ impl NetProvider for Embedded {
 
 /// What a document is made from
 struct Source {
-    text: Box<str>,
+    text: Arc<str>,
     fragment: Option<Box<str>>,
     /// how deep the document that shows it is in others
     depth: usize,
@@ -307,12 +307,7 @@ fn has_viewport_units(text: &str) -> bool {
 
 impl Source {
     fn xml(&self) -> Result<roxmltree::Document<'_>, String> {
-        let options = roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        };
-        roxmltree::Document::parse_with_options(&self.text, options)
-            .map_err(|error| error.to_string())
+        xml::parse(&self.text)
     }
 
     /// The document as the fragment says it is shown
@@ -391,13 +386,13 @@ impl SvgDocument {
     /// The document whose source is `text`, shown as `fragment` (of its URL, without the `#`) says;
     /// none when it is not an SVG document
     pub(crate) fn open(
-        text: &str,
+        text: Arc<str>,
         fragment: Option<&str>,
         images: &SvgImages,
         svgz: &SvgzBudget,
     ) -> Result<Self, String> {
         let source = Source {
-            text: text.into(),
+            text: text.clone(),
             fragment: fragment.filter(|f| !f.is_empty()).map(Into::into),
             depth: images.depth,
             lang: images.lang.clone(),
@@ -416,7 +411,7 @@ impl SvgDocument {
         let dimensions = dimensions(root, sides, shows);
         let fixed = ["@media", "non-scaling", "foreignObject"];
         let scales =
-            !fixed.iter().any(|word| text.contains(word)) && !has_viewport_units(text) && {
+            !fixed.iter().any(|word| text.contains(word)) && !has_viewport_units(&text) && {
                 let absolute = |side: Option<svgtypes::Length>| {
                     side.is_some_and(|l| l.unit != LengthUnit::Percent)
                 };
