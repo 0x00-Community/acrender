@@ -45,7 +45,7 @@ impl From<BezPath> for Outline {
 pub(super) fn outline(
     element: &ElementData,
     style: &ComputedStyle,
-    metrics: &Metrics,
+    metrics: &Metrics<'_>,
 ) -> Option<Outline> {
     let groups = &style.groups;
     let lp = |value: &ComputedLp, along| f64::from(value.resolve(metrics.basis(along) as f32));
@@ -117,7 +117,11 @@ pub(super) fn outline(
         }
         tag @ ("polyline" | "polygon") => {
             let points = numbers(attr("points")?);
-            let mut points = points.chunks_exact(2).map(|p| Point::new(p[0], p[1]));
+            let mut points = points
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| Point::new(p[0], p[1]));
             let mut path = BezPath::new();
             path.move_to(points.next()?);
             points.for_each(|p| path.line_to(p));
@@ -178,7 +182,7 @@ pub(super) fn rule(rule: FillRule) -> Fill {
 /// what the author says it is (`pathLength`), which scales the dashes
 pub(super) fn stroke(
     style: &ComputedStyle,
-    metrics: &Metrics,
+    metrics: &Metrics<'_>,
     written: Option<f64>,
     length: impl Fn() -> f64,
 ) -> Option<Stroke> {
@@ -214,7 +218,7 @@ pub(super) fn stroke(
         if dashes.iter().step_by(2).any(|d| *d <= 0.0) {
             offset -= width * SPECK / 2.0;
         }
-        for pair in dashes.chunks_exact_mut(2) {
+        for pair in dashes.as_chunks_mut::<2>().0 {
             let least = (width * SPECK).min(pair[1]);
             if pair[0] < least {
                 pair[1] -= least - pair[0];

@@ -454,6 +454,15 @@ fn spacing(value: &SpacingOf<ComputedLp>, font_size: f32, zoom: f32) -> f32 {
     }
 }
 
+/// The used `letter-spacing` in px
+pub(crate) fn letter_spacing(style: &ComputedStyle) -> f32 {
+    spacing(
+        style.groups.letter_spacing(),
+        font_size(style),
+        style.effective_zoom(),
+    )
+}
+
 pub(crate) fn style(
     span_id: NodeId,
     style: &ComputedStyle,
@@ -511,7 +520,7 @@ pub(crate) fn style(
         line_height,
         vertical_align: vertical_align(style),
         word_spacing: spacing(groups.word_spacing(), font_size, zoom),
-        letter_spacing: spacing(groups.letter_spacing(), font_size, zoom),
+        letter_spacing: letter_spacing(style),
         text_wrap_mode: text_wrap_mode(style),
         white_space_collapse: white_space_collapse(style),
         collapsed_space: Default::default(),

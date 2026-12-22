@@ -122,8 +122,17 @@ impl Builder<'_> {
         }
         let groups = &style.groups;
         let (w, h) = cx.metrics.viewport;
-        let outline = shape::outline(element, &style, &cx.metrics);
-        let bounds = outline.as_ref().map(|o| o.path.bounding_box());
+        let (outline, bounds) = match &*element.name.local {
+            "text" => match self.text_outline(node, element, &style, cx) {
+                Some((path, bounds)) => (Some(path), bounds),
+                None => return,
+            },
+            _ => {
+                let outline = shape::outline(element, &style, &cx.metrics).map(|o| o.path);
+                let bounds = outline.as_ref().map(kurbo::Shape::bounding_box);
+                (outline, bounds)
+            }
+        };
         let reference = match groups.transform_box() {
             TransformBox::ViewBox => Rect::new(0.0, 0.0, w, h),
             _ => bounds.unwrap_or(Rect::ZERO),
@@ -161,7 +170,10 @@ impl Builder<'_> {
             return;
         }
         let Some(outline) = outline else { return };
-        if *groups.visibility() != Visibility::Visible || !outline.path.is_finite() {
+        // what is in text is visible or not by itself
+        let is_text = &*element.name.local == "text";
+        let hidden = !is_text && *groups.visibility() != Visibility::Visible;
+        if hidden || !outline.is_finite() {
             return;
         }
         let clips = self
@@ -171,8 +183,9 @@ impl Builder<'_> {
                 clip
             });
         out.push(ClipShape {
-            path: place * outline.path,
+            path: place * outline,
             rule: match groups.clip_rule() {
+                _ if is_text => Fill::NonZero,
                 ClipRule::Nonzero => Fill::NonZero,
                 ClipRule::Evenodd => Fill::EvenOdd,
             },
@@ -259,6 +272,7 @@ impl Builder<'_> {
             owner: None,
             copy: None,
             context: None,
+            lines: None,
             ..*cx
         };
         let Some(items) = self.shared_content(target, &style, &inner) else {

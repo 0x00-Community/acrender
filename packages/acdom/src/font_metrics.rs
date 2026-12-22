@@ -154,6 +154,88 @@ pub(crate) fn acss_font_metrics(
     })
 }
 
+/// acrender: the vertical metrics of the first available font of an element, in px
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LineMetrics {
+    pub ascent: f64,
+    /// positive below the baseline
+    pub descent: f64,
+    pub x_height: f64,
+    /// how far the middle of an underline is below the baseline, and how thick the font wants it
+    pub underline: (f64, f64),
+}
+
+/// acrender: the fonts of text styled `style`, the first available one first
+fn query_for<'a>(font_ctx: &'a mut FontContext, style: &acss::ComputedStyle) -> Query<'a> {
+    use crate::acss_to_parley as convert;
+    let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
+    let families = &style.groups.font_family().0;
+    let fallback = parley::fontique::QueryFamily::Generic(parley::GenericFamily::Serif);
+    let families = families.iter().map(convert::query_font_family);
+    query.set_families(families.chain([fallback]));
+    query.set_attributes(parley::fontique::Attributes {
+        width: convert::font_width(style),
+        weight: convert::font_weight(style),
+        style: convert::font_style(style),
+    });
+    query
+}
+
+/// acrender: `1ex` of an element styled `style`, in unzoomed px
+pub(crate) fn x_height(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyle) -> f64 {
+    let mut fonts = (font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    line_metrics(&mut fonts, style, style.font_size()).x_height
+}
+
+/// acrender: `1ch` of an element styled `style`, in unzoomed px
+pub(crate) fn zero_advance(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyle) -> f64 {
+    let mut fonts = (font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    let size = style.font_size();
+    let variations = crate::acss_to_parley::font_variations(style);
+    let advance = advance_of(&mut query_for(&mut fonts, style), '0', size, &variations);
+    f64::from(advance.unwrap_or(size * 0.5))
+}
+
+/// acrender: those of the text styled `style` at `font_size`
+pub(crate) fn line_metrics(
+    font_ctx: &mut FontContext,
+    style: &acss::ComputedStyle,
+    font_size: f32,
+) -> LineMetrics {
+    let mut query = query_for(font_ctx, style);
+    let variations = crate::acss_to_parley::font_variations(style);
+    let font = find_font_for(&mut query, ' ');
+    let em = f64::from(font_size);
+    let metrics = font.as_ref().and_then(|font| {
+        let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+        let location = font.axes().location(
+            variations
+                .iter()
+                .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
+        );
+        Some(Metrics::new(&font, Size::new(font_size), &location))
+    });
+    let Some(metrics) = metrics else {
+        return LineMetrics {
+            ascent: em * 0.8,
+            descent: em * 0.2,
+            x_height: em * 0.5,
+            underline: (em * 0.1, em * 0.05),
+        };
+    };
+    let x_height = metrics.x_height.filter(|x| *x > 0.0);
+    let underline = metrics.underline.filter(|u| u.thickness > 0.0);
+    LineMetrics {
+        ascent: f64::from(metrics.ascent),
+        descent: f64::from(-metrics.descent),
+        x_height: x_height.map_or(em * 0.5, f64::from),
+        underline: underline.map_or((em * 0.1, em * 0.05), |u| {
+            let thickness = f64::from(u.thickness);
+            (thickness / 2.0 - f64::from(u.offset), thickness)
+        }),
+    }
+}
+
 /// acrender: the height of the primary font of `layout` (the font of its first glyph run) and its
 /// `normal` line spacing, as Blink's `FontMetrics` rounds them: ascent, descent and line gap each
 /// to whole device pixels (CSS px)

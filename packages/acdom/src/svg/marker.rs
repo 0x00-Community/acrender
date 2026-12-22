@@ -321,6 +321,7 @@ impl<'d> Builder<'d> {
             owner: Some(cx.owner.unwrap_or(node)),
             copy: None,
             context: Some(context),
+            lines: None,
             ..*cx
         };
         // a marker on something in a marker is not drawn (SVG 2 §13.7.1)

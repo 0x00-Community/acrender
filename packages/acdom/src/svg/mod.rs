@@ -13,6 +13,9 @@ mod marker;
 mod paint;
 mod shape;
 mod style;
+#[cfg(test)]
+mod tests;
+mod text;
 mod units;
 
 use std::sync::Arc;
@@ -23,6 +26,7 @@ use kurbo::{Affine, BezPath, Rect, Shape as _, Stroke};
 
 pub(crate) use build::build;
 pub use filter::Filter;
+pub use text::{Face, Glyphs, Text, synthetic_bold};
 pub(crate) use units::{AspectRatio, view_box};
 
 use crate::NodeId;
@@ -56,6 +60,7 @@ pub struct Item {
 pub enum Kind {
     Group(Group),
     Shape(Box<Shape>),
+    Text(Box<Text>),
 }
 
 /// Children in a coordinate system and viewport of their own (`<svg>`, `<symbol>`, a marker) or in

@@ -186,15 +186,25 @@ impl TextTransformer {
         if transform.text_transform.is_empty() {
             return text;
         }
-        self.transform_nonempty(text, transform, builder)
+        // Pending (collapsed) whitespace always ends the preceding word, so no context is needed.
+        let preceding = match builder.has_pending_whitespace() {
+            true => "",
+            false => &builder.text()[self.context_start..],
+        };
+        self.transform_after(text, transform, preceding)
     }
 
-    fn transform_nonempty<'a, B: Brush>(
+    /// acrender: transforms the content of a text node that comes after `preceding`, transformed
+    /// text, in the same word if it ends inside one
+    pub(crate) fn transform_after<'a>(
         &'a mut self,
         text: &'a str,
         transform: &CaseTransform,
-        builder: &TreeBuilder<'_, B>,
+        preceding: &str,
     ) -> &'a str {
+        if transform.text_transform.is_empty() {
+            return text;
+        }
         let case = transform.text_transform.case();
         if text.is_ascii()
             && !transform.has_turkic_casing()
@@ -231,18 +241,9 @@ impl TextTransformer {
             TextTransformCase::Lowercase => lowercase(text, &transform.lang, &mut output),
             TextTransformCase::MathAuto => math_auto(text, &mut output),
             TextTransformCase::Capitalize => {
-                // Pending (collapsed) whitespace always ends the preceding word, so no
-                // context is needed.
-                let context = if builder.has_pending_whitespace() {
-                    ""
-                } else {
-                    let preceding = &builder.text()[self.context_start..];
-                    let start = ceil_char_boundary(
-                        preceding,
-                        preceding.len().saturating_sub(MAX_CONTEXT_LEN),
-                    );
-                    &preceding[start..]
-                };
+                let start =
+                    ceil_char_boundary(preceding, preceding.len().saturating_sub(MAX_CONTEXT_LEN));
+                let context = &preceding[start..];
                 capitalize(
                     context,
                     text,

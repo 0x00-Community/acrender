@@ -385,6 +385,7 @@ impl<'d> Builder<'d> {
             owner: None,
             copy: None,
             context: None,
+            lines: None,
         };
         let Some(items) = self.shared_content(*source, source_style, &inner) else {
             return Some(None);

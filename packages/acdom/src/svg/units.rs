@@ -1,6 +1,8 @@
 //! Lengths, number lists, `viewBox` and `preserveAspectRatio` as SVG attributes write them. The ones
 //! acss reads as properties (`x`, `r`, `d`, `transform`...) come from the computed style instead.
 
+use std::sync::Mutex;
+
 use acss::ComputedStyle;
 use kurbo::{Affine, Rect};
 
@@ -163,15 +165,17 @@ pub(crate) enum Along {
 
 /// What the lengths of an element resolve against
 #[derive(Clone, Copy)]
-pub(crate) struct Metrics {
+pub(crate) struct Metrics<'a> {
     /// the nearest viewport's size in user units
     pub viewport: (f64, f64),
     /// the page's viewport, in CSS px
     pub page: (f64, f64),
     pub root_font_size: f64,
+    /// measured for `ex` and `ch`; not to be locked where lengths are resolved
+    pub fonts: &'a Mutex<parley::FontContext>,
 }
 
-impl Metrics {
+impl Metrics<'_> {
     pub(crate) fn basis(&self, along: Along) -> f64 {
         let (w, h) = self.viewport;
         match along {
@@ -188,6 +192,10 @@ impl Length {
             value,
             unit: Unit::Percent,
         }
+    }
+
+    pub(crate) fn is_percent(self) -> bool {
+        self.unit == Unit::Percent
     }
 
     pub(crate) const fn px(value: f64) -> Self {
@@ -219,14 +227,15 @@ impl Length {
     }
 
     /// In user units, a percentage being one of `basis`
-    pub(crate) fn resolve(self, basis: f64, metrics: &Metrics, style: &ComputedStyle) -> f64 {
+    pub(crate) fn resolve(self, basis: f64, metrics: &Metrics<'_>, style: &ComputedStyle) -> f64 {
         let font_size = f64::from(style.font_size());
         let (vw, vh) = metrics.page;
         let one = match self.unit {
             Unit::Px(px) => px,
             Unit::Percent => basis / 100.0,
             Unit::Em => font_size,
-            Unit::Ex | Unit::Ch => font_size / 2.0,
+            Unit::Ex => crate::font_metrics::x_height(metrics.fonts, style),
+            Unit::Ch => crate::font_metrics::zero_advance(metrics.fonts, style),
             Unit::Rem => metrics.root_font_size,
             Unit::Vw => vw / 100.0,
             Unit::Vh => vh / 100.0,
@@ -238,7 +247,7 @@ impl Length {
 
     /// As a fraction of a bounding box's side (`objectBoundingBox` units): `50%` and `0.5` are half,
     /// `1in` is 96 times the side
-    pub(crate) fn fraction(self, metrics: &Metrics, style: &ComputedStyle) -> f64 {
+    pub(crate) fn fraction(self, metrics: &Metrics<'_>, style: &ComputedStyle) -> f64 {
         self.resolve(1.0, metrics, style)
     }
 }

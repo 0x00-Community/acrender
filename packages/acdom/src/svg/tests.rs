@@ -1,0 +1,335 @@
+//! What the tree of an `<svg>` says: where things are, in the font Go Mono (0.6 em an advance)
+
+use kurbo::{Affine, Point, Rect};
+
+use super::{Item, Kind, Paint, SvgTree, Text, build};
+use crate::{BaseDocument, DocumentConfig};
+
+/// The advance of Go Mono at 100 px
+const EM: f64 = 122_900.0 / 2048.0;
+
+fn page(svg: &str) -> BaseDocument {
+    let config = DocumentConfig {
+        font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+        svg_native: true,
+        ..DocumentConfig::default()
+    };
+    let style = "<style>text { font: 100px monospace }</style>";
+    let mut doc = crate::test_html::load(&format!("<!DOCTYPE html>{style}{svg}"), config);
+    doc.resolve(0.0);
+    doc
+}
+
+/// The tree of an `<svg>` of 1000 by 1000 px with `content`
+fn tree(content: &str) -> SvgTree {
+    tree_of(&format!(
+        "<svg width=1000 height=1000 xmlns:xlink='http://www.w3.org/1999/xlink'>{content}</svg>"
+    ))
+}
+
+fn tree_of(svg: &str) -> SvgTree {
+    let doc = page(svg);
+    let svg = doc.query_selector("svg").ok().flatten().expect("an <svg>");
+    build(&doc, svg, (1000.0, 1000.0))
+}
+
+/// Every item, those around first, with the transform to the content box
+fn walk<'a>(items: &'a [Item], at: Affine, visit: &mut dyn FnMut(&'a Item, Affine)) {
+    for item in items {
+        let own = at * item.transform;
+        visit(item, own);
+        if let Kind::Group(group) = &item.kind {
+            walk(&group.items, own * group.transform, visit);
+        }
+    }
+}
+
+fn all(tree: &SvgTree) -> Vec<(&Item, Affine)> {
+    let mut out = Vec::new();
+    walk(&tree.items, tree.transform, &mut |item, at| {
+        out.push((item, at))
+    });
+    out
+}
+
+fn texts(tree: &SvgTree) -> Vec<&Text> {
+    let text = |(item, _): (&'_ Item, Affine)| match &item.kind {
+        Kind::Text(_) => Some(std::ptr::from_ref(item)),
+        _ => None,
+    };
+    let found: Vec<_> = all(tree).into_iter().filter_map(text).collect();
+    let mut out = Vec::new();
+    walk(&tree.items, tree.transform, &mut |item, _| {
+        if let Kind::Text(text) = &item.kind {
+            out.push(&**text);
+        }
+    });
+    assert_eq!(found.len(), out.len());
+    out
+}
+
+/// Where the characters start on their baselines, in the order they are on the line
+fn starts(tree: &SvgTree) -> Vec<(f64, f64)> {
+    let of = |text: &Text| {
+        let start = |(_, to): &(Rect, Affine)| {
+            let p = *to * Point::ORIGIN;
+            (p.x, p.y)
+        };
+        text.cells.iter().map(start).collect::<Vec<_>>()
+    };
+    texts(tree).into_iter().flat_map(of).collect()
+}
+
+#[track_caller]
+fn assert_starts(content: &str, expected: &[(f64, f64)]) {
+    let got = starts(&tree(content));
+    let near =
+        |(a, b): (&(f64, f64), &(f64, f64))| (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1;
+    assert!(
+        got.len() == expected.len() && got.iter().zip(expected).all(near),
+        "{content}: {got:?}, not {expected:?}"
+    );
+}
+
+#[track_caller]
+fn assert_rect(got: Option<Rect>, expected: Rect) {
+    let got = got.expect("a box");
+    let near = |a: f64, b: f64| (a - b).abs() < 0.1;
+    assert!(
+        near(got.x0, expected.x0)
+            && near(got.y0, expected.y0)
+            && near(got.x1, expected.x1)
+            && near(got.y1, expected.y1),
+        "{got:?}, not {expected:?}"
+    );
+}
+
+#[test]
+fn characters_follow_each_other() {
+    assert_starts(
+        "<text x=10 y=200>abc</text>",
+        &[(10.0, 200.0), (10.0 + EM, 200.0), (10.0 + 2.0 * EM, 200.0)],
+    );
+}
+
+#[test]
+fn white_space_collapses_across_elements_and_goes_at_both_ends() {
+    assert_starts(
+        "<text> a <tspan> b </tspan> </text>",
+        &[(0.0, 0.0), (EM, 0.0), (2.0 * EM, 0.0)],
+    );
+    assert_starts(
+        "<text xml:space=preserve> a</text>",
+        &[(0.0, 0.0), (EM, 0.0)],
+    );
+    assert_starts(
+        "<g xml:space=preserve><text> a</text></g>",
+        &[(0.0, 0.0), (EM, 0.0)],
+    );
+}
+
+#[test]
+fn lists_position_characters_and_those_after_follow() {
+    assert_starts(
+        "<text x='10 300' y='50 60'>abc</text>",
+        &[(10.0, 50.0), (300.0, 60.0), (300.0 + EM, 60.0)],
+    );
+    assert_starts(
+        "<text x=10 dx='0 5' dy='1 2'>abc</text>",
+        &[(10.0, 1.0), (15.0 + EM, 3.0), (15.0 + 2.0 * EM, 3.0)],
+    );
+}
+
+#[test]
+fn an_inner_position_wins_and_the_outer_list_counts_on() {
+    assert_starts(
+        "<text x='10 20 30 40'>a<tspan x=500>b</tspan>c</text>",
+        &[(10.0, 0.0), (500.0, 0.0), (30.0, 0.0)],
+    );
+}
+
+#[test]
+fn a_position_does_not_take_a_grapheme_apart() {
+    // the second position is the one of the mark
+    let got = starts(&tree("<text x='10 200 300'>a\u{301}b</text>"));
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!((got[1].0 - 300.0).abs() < 0.1, "{got:?}");
+}
+
+#[test]
+fn text_is_anchored_chunk_by_chunk() {
+    assert_starts(
+        "<text x=500 text-anchor=middle>ab</text>",
+        &[(500.0 - EM, 0.0), (500.0, 0.0)],
+    );
+    assert_starts(
+        "<text x=500 text-anchor=end>a<tspan x=300>b</tspan></text>",
+        &[(500.0 - EM, 0.0), (300.0 - EM, 0.0)],
+    );
+}
+
+#[test]
+fn text_length_spreads_what_is_in_it() {
+    let extra = (400.0 - 3.0 * EM) / 2.0;
+    assert_starts(
+        "<text textLength=400>abc</text>",
+        &[(0.0, 0.0), (EM + extra, 0.0), (400.0 - EM, 0.0)],
+    );
+    let scaled = 400.0 / 3.0;
+    assert_starts(
+        "<text textLength=400 lengthAdjust=spacingAndGlyphs>abc</text>",
+        &[(0.0, 0.0), (scaled, 0.0), (2.0 * scaled, 0.0)],
+    );
+    assert_starts("<text textLength=0>ab</text>", &[(0.0, 0.0), (EM, 0.0)]);
+}
+
+#[test]
+fn text_runs_along_a_path_and_what_is_past_it_is_not_there() {
+    let path = "<path id=p d='M 100 0 V 150'/>";
+    assert_starts(
+        &format!("{path}<text><textPath href=#p>abc</textPath></text>"),
+        &[(100.0, 0.0), (100.0, EM)],
+    );
+    assert_starts(
+        &format!("{path}<text><textPath href=#p startOffset=50%>a</textPath></text>"),
+        &[(100.0, 75.0)],
+    );
+    assert_starts(
+        &format!("{path}<text><textPath href=#none>a</textPath></text>"),
+        &[],
+    );
+}
+
+#[test]
+fn a_path_length_of_zero_pushes_any_offset_past_the_end() {
+    let path = "<path id=p pathLength=0 d='M 0 0 H 900'/>";
+    let at = |offset: &str| {
+        let text = format!("<text><textPath href=#p startOffset={offset}>a</textPath></text>");
+        starts(&tree(&format!("{path}{text}"))).len()
+    };
+    assert_eq!((at("0"), at("1"), at("10%")), (1, 0, 1));
+}
+
+#[test]
+fn vertical_text_runs_down() {
+    let got = starts(&tree(
+        "<text x=100 y=10 writing-mode=vertical-rl text-orientation=sideways>ab</text>",
+    ));
+    assert_eq!(got.len(), 2);
+    assert!((got[1].1 - got[0].1 - EM).abs() < 0.1, "{got:?}");
+    assert!((got[1].0 - got[0].0).abs() < 0.1, "{got:?}");
+}
+
+#[test]
+fn the_box_of_text_is_as_high_as_its_font() {
+    let tree = tree("<text x=10 y=200>ab</text>");
+    let (ascent, descent) = (193_500.0 / 2048.0, 43_200.0 / 2048.0);
+    assert_rect(
+        tree.items[0].bounds,
+        Rect::new(10.0, 200.0 - ascent, 10.0 + 2.0 * EM, 200.0 + descent),
+    );
+}
+
+fn solid(paint: Option<&Paint>) -> [u8; 4] {
+    match paint {
+        Some(Paint::Solid(color)) => color.to_rgba8().to_u8_array(),
+        other => panic!("{other:?} is no colour"),
+    }
+}
+
+#[test]
+fn decorations_are_painted_as_what_decorates() {
+    let tree = tree(
+        "<g text-decoration=underline fill=#f00>
+            <text fill=#0f0><tspan fill=#00f text-decoration=line-through>a</tspan></text></g>",
+    );
+    let text = texts(&tree)[0];
+    assert_eq!(text.under.len(), 1);
+    assert_eq!(text.over.len(), 1);
+    assert_eq!(solid(text.under[0].fill.as_ref()), [255, 0, 0, 255]);
+    assert_eq!(solid(text.over[0].fill.as_ref()), [0, 0, 255, 255]);
+    assert_eq!(solid(text.fill.as_ref()), [0, 0, 255, 255]);
+}
+
+#[test]
+fn a_shadow_widens_what_text_may_paint() {
+    let of = |style: &str| tree(&format!("<text style='{style}'>a</text>")).items[0].ink;
+    let (plain, shadowed) = (
+        of("").unwrap(),
+        of("text-shadow: 30px 40px 10px red").unwrap(),
+    );
+    assert!((shadowed.x1 - plain.x1 - 45.0).abs() < 0.1);
+    assert!((shadowed.y1 - plain.y1 - 55.0).abs() < 0.1);
+}
+
+#[test]
+fn ex_is_measured() {
+    let doc = page("<svg><text>a</text></svg>");
+    let text = doc.query_selector("text").ok().flatten().unwrap();
+    let ex = crate::font_metrics::x_height(&doc.font_ctx, doc.nodes[text].style().unwrap());
+    let ch = crate::font_metrics::zero_advance(&doc.font_ctx, doc.nodes[text].style().unwrap());
+    assert!(ex > 45.0 && ex < 60.0 && ex != 50.0, "{ex}");
+    // the subset has no zero
+    assert!(ch == 50.0 || (ch - EM).abs() < 0.1, "{ch}");
+    assert_starts("<text x=2ex>a</text>", &[(2.0 * ex, 0.0)]);
+}
+
+#[test]
+fn a_view_box_is_fitted_and_nested_viewports_clip() {
+    let tree = tree_of(
+        "<svg viewBox='0 0 10 20'><svg x=1 y=2 width=3 height=4><rect width=9 height=9 /></svg></svg>",
+    );
+    assert_eq!(
+        tree.transform.as_coeffs(),
+        [50.0, 0.0, 0.0, 50.0, 250.0, 0.0]
+    );
+    let Kind::Group(inner) = &tree.items[0].kind else {
+        panic!("a nested <svg> is a group");
+    };
+    assert_eq!(inner.clip, Some(Rect::new(1.0, 2.0, 4.0, 6.0)));
+}
+
+#[test]
+fn a_use_shows_a_copy_that_answers_for_it() {
+    let tree = tree(
+        "<defs><g id=a fill=#f00><rect width=5 height=5 /></g></defs><use href=#a x=10 y=20 />",
+    );
+    let all = all(&tree);
+    let (rect, at) = all.last().expect("the copy of the <rect>");
+    assert_eq!(*at * Point::ORIGIN, Point::new(10.0, 20.0));
+    assert_eq!(rect.owner, tree.items[0].node);
+    assert_ne!(rect.owner, rect.node);
+}
+
+#[test]
+fn references_that_never_end_are_not_followed() {
+    let items = |content: &str| all(&tree(content)).len();
+    assert_eq!(items("<g id=a><use href=#a /></g>"), 1);
+    // each shows the other
+    items("<g id=a><use href=#b /></g><g id=b><use href=#a /></g>");
+    // two to the power of thirty rectangles
+    let mut bomb = "<defs><g id=g0><rect width=1 height=1 /></g>".to_string();
+    for n in 1..=30 {
+        let last = n - 1;
+        bomb += &format!("<g id=g{n}><use href=#g{last} /><use href=#g{last} /></g>");
+    }
+    let count = items(&format!("{bomb}</defs><use href=#g30 />"));
+    assert!(count < 1 << 18, "{count}");
+}
+
+#[test]
+fn gradients_and_clip_paths_are_resolved() {
+    let tree = tree(
+        "<linearGradient id=g><stop stop-color=red /><stop offset=1 /></linearGradient>
+        <clipPath id=c clipPathUnits=objectBoundingBox><rect width=.5 height=1 /></clipPath>
+        <rect x=10 width=40 height=20 fill='url(#g)' clip-path='url(#c)' />",
+    );
+    let item = &tree.items[0];
+    let Kind::Shape(shape) = &item.kind else {
+        panic!("a <rect> is a shape");
+    };
+    assert!(matches!(shape.fill, Some(Paint::Gradient(..))));
+    let clips = &item.effects.as_ref().expect("a clip").clips;
+    let clip = kurbo::Shape::bounding_box(&clips[0].shapes[0].path);
+    assert_rect(Some(clip), Rect::new(10.0, 0.0, 30.0, 20.0));
+}

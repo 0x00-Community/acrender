@@ -13,6 +13,7 @@ use acss::values::shape::ClipPathOf;
 use kurbo::{Affine, Rect};
 use markup5ever::{LocalName, ns};
 
+use super::text::{Decorating, with_lines};
 use super::units::{Along, Length, Metrics};
 use super::{AspectRatio, Effects, Group, Item, Kind, Paint, SvgTree, style, union, view_box};
 use crate::acss_to_kurbo::transform_about;
@@ -29,7 +30,7 @@ const MAX_DEPTH: u32 = 512;
 /// What the user units and paints of an element depend on besides its style
 #[derive(Clone, Copy)]
 pub(super) struct Cx<'a> {
-    pub metrics: Metrics,
+    pub metrics: Metrics<'a>,
     /// from the user space the element is placed in to the content box of the outermost `<svg>`
     pub ctm: Affine,
     /// the `<use>` this is a copy for
@@ -38,6 +39,8 @@ pub(super) struct Cx<'a> {
     pub copy: Option<NodeId>,
     /// what `context-fill` and `context-stroke` are here
     pub context: Option<&'a ContextPaint>,
+    /// the elements around it whose `text-decoration` its text has
+    pub lines: Option<&'a Decorating<'a>>,
 }
 
 /// The paints of the element a marker is on, or of a `<use>`
@@ -73,6 +76,8 @@ pub(super) struct Builder<'d> {
     pub used_context: bool,
     /// what [`Self::shared_content`] built, by element and viewport (percentages are of it)
     shared: HashMap<(NodeId, [u64; 2]), Arc<[Item]>>,
+    /// what Parley lays out text with, made for the first
+    pub text: Option<parley::LayoutContext<crate::node::TextBrush>>,
 }
 
 /// What a reference is followed for
@@ -97,6 +102,7 @@ impl Drawn {
         match &self.kind {
             Kind::Group(group) => group.stroke_box(),
             Kind::Shape(shape) => shape.stroke_box(self.bounds),
+            Kind::Text(text) => text.stroke_box(self.bounds),
         }
     }
 }
@@ -107,6 +113,7 @@ impl Group {
             let own = match &item.kind {
                 Kind::Group(group) => group.stroke_box(),
                 Kind::Shape(shape) => shape.stroke_box(item.bounds),
+                Kind::Text(text) => text.stroke_box(item.bounds),
             };
             let place = self.transform * item.transform;
             union(all, own.map(|r| place.transform_rect_bbox(r)))
@@ -140,6 +147,7 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> Svg
         owner: None,
         copy: None,
         context: None,
+        lines: None,
     };
     let items = builder.children(svg, style, &cx);
     SvgTree { transform, items }
@@ -159,7 +167,7 @@ pub(crate) fn effects_of_box(
             .any(|image| matches!(image, ImageOf::Url(url) if url.href.starts_with('#')))
         || (groups.filter().0.iter()).any(|f| matches!(f, ComputedFilterFunction::Url(_)));
     let zoom = f64::from(style.effective_zoom());
-    if !refers || !(zoom > 0.0) {
+    if !refers || zoom.is_nan() || zoom <= 0.0 {
         return None;
     }
     let mut builder = Builder::new(doc);
@@ -170,6 +178,7 @@ pub(crate) fn effects_of_box(
         owner: None,
         copy: None,
         context: None,
+        lines: None,
     };
     let clip = match groups.clip_path() {
         ClipPathOf::Url(_) => builder.clip_of(style, &cx, Some(area), &|| Some(area)),
@@ -210,14 +219,16 @@ impl<'d> Builder<'d> {
             used_ctm: false,
             used_context: false,
             shared: HashMap::new(),
+            text: None,
         }
     }
 
-    fn metrics(&self, viewport: Rect) -> Metrics {
+    fn metrics(&self, viewport: Rect) -> Metrics<'d> {
         Metrics {
             viewport: (viewport.width(), viewport.height()),
             page: self.page,
             root_font_size: self.root_font_size,
+            fonts: &self.doc.font_ctx,
         }
     }
 
@@ -325,6 +336,18 @@ impl<'d> Builder<'d> {
         out
     }
 
+    pub fn may_go_deeper(&self) -> bool {
+        self.depth < MAX_DEPTH
+    }
+
+    /// Runs `within` one level further down
+    pub fn deeper<T>(&mut self, within: impl FnOnce(&mut Self) -> T) -> T {
+        self.depth += 1;
+        let out = within(self);
+        self.depth -= 1;
+        out
+    }
+
     /// Whether another element may be copied
     pub fn may_copy(&mut self) -> bool {
         self.copies += 1;
@@ -341,9 +364,11 @@ impl<'d> Builder<'d> {
         let doc = self.doc;
         let children = &doc.nodes[node].children;
         let mut out = Vec::with_capacity(children.len());
-        for &child in children {
-            out.extend(self.element(child, style, cx));
-        }
+        with_lines(style, cx, |cx| {
+            for &child in children {
+                out.extend(self.element(child, style, cx));
+            }
+        });
         out
     }
 
@@ -398,6 +423,7 @@ impl<'d> Builder<'d> {
                 | "line"
                 | "polyline"
                 | "polygon"
+                | "text"
         );
         if !rendered || self.depth >= MAX_DEPTH || !self.passes_conditions(element) {
             return None;
@@ -418,6 +444,7 @@ impl<'d> Builder<'d> {
             "switch" => this.switch(node, &style, cx),
             "svg" => this.nested(node, element, &style, cx, None),
             "use" => this.instance(node, element, &style, cx),
+            "text" => this.text(node, element, &style, cx),
             _ => this.shape(node, element, &style, cx),
         });
         self.depth -= 1;
@@ -559,7 +586,8 @@ impl<'d> Builder<'d> {
                     && self.passes_conditions(e)
             })
         })?;
-        let items = self.element(chosen, style, cx).into_iter().collect();
+        let shown = with_lines(style, cx, |cx| self.element(chosen, style, cx));
+        let items = shown.into_iter().collect();
         Some(self.group(None, Affine::IDENTITY, items))
     }
 
@@ -651,7 +679,7 @@ impl<'d> Builder<'d> {
     fn sides(
         element: &ElementData,
         style: &ComputedStyle,
-        metrics: &Metrics,
+        metrics: &Metrics<'_>,
     ) -> (Option<f64>, Option<f64>) {
         let side = |name: &str, along| {
             let length = element.attr(LocalName::from(name)).and_then(Length::parse);
@@ -725,7 +753,7 @@ impl<'d> Builder<'d> {
         size: (Option<f64>, Option<f64>),
     ) -> Option<Item> {
         if !matches!(tag, "symbol" | "svg") {
-            return self.element(target, style, cx);
+            return with_lines(style, cx, |cx| self.element(target, style, cx));
         }
         if !self.may_copy() {
             return None;
@@ -746,7 +774,7 @@ impl<'d> Builder<'d> {
         name: &str,
         along: Along,
         default: Length,
-        metrics: &Metrics,
+        metrics: &Metrics<'_>,
         style: &ComputedStyle,
     ) -> f64 {
         element

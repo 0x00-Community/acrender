@@ -382,9 +382,24 @@ fn svg_native_attributes(element: &ElementData) -> Vec<(&'static str, String)> {
         })
     };
     let attrs = element.attrs().iter().filter(|a| a.name.ns == ns!());
-    attrs
+    let mut out: Vec<_> = attrs
         .filter_map(|a| Some((named(&a.name.local)?, a.value.to_string())))
-        .collect()
+        .collect();
+    out.extend(svg_space_attribute(element));
+    out
+}
+
+/// What `xml:space` on an SVG element stands for (SVG 2 §6.6)
+fn svg_space_attribute(element: &ElementData) -> Option<(&'static str, String)> {
+    let attr = element.attrs().iter().find(|attr| {
+        (attr.name.ns == ns!(xml) && &*attr.name.local == "space")
+            || (attr.name.ns == ns!() && &*attr.name.local == "xml:space")
+    })?;
+    let value = match attr.value.as_str() {
+        "preserve" => "preserve-spaces",
+        _ => "collapse",
+    };
+    Some(("white-space-collapse", value.to_string()))
 }
 
 /// The presentation attributes of SVG element `element`; on `<svg>` its `width` and `height` too
