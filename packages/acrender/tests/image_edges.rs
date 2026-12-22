@@ -90,3 +90,11 @@ fn a_background_goes_on_along_the_axis_it_repeats_on() {
         (Extend::Repeat, Extend::Pad)
     );
 }
+
+/// Inside an `<svg>` a mask is a `<mask>`, but this is a CSS box
+#[test]
+fn a_picture_masks_a_foreign_object() {
+    let body = "<svg><foreignObject width='60' height='30' style='mask: url(a.png) no-repeat'>\
+                <p>x</p></foreignObject></svg>";
+    assert_eq!(extends(body), (Extend::Pad, Extend::Pad));
+}

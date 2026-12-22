@@ -708,9 +708,9 @@ impl BaseDocument {
         let Some(style) = node.style().cloned() else {
             return;
         };
-        // acrender: inside an <svg> a mask is a <mask>, not a picture to load
+        // acrender: inside an <svg> a mask is a <mask>, not a picture to load, but on a CSS box
         #[cfg(feature = "svg")]
-        let no_images = self.svg_native && node.is_svg_content();
+        let no_images = self.svg_native && node.is_svg_content() && !node.is_svg_foreign_object();
         #[cfg(not(feature = "svg"))]
         let no_images = false;
         let Some(elem) = node.data.downcast_element_mut() else {
