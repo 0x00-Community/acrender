@@ -284,6 +284,12 @@ fn font_variant_east_asian(input: &FontVariantEastAsian, out: &mut Vec<parley::F
     }
 }
 
+fn font_kerning(input: keywords::FontKerning, out: &mut Vec<parley::FontFeature>) {
+    if input == keywords::FontKerning::None {
+        out.extend([feature(b"kern", 0), feature(b"vkrn", 0)]);
+    }
+}
+
 /// The full list of OpenType font features for a computed font style. css-fonts-4 feature
 /// precedence: the `font-variant-*` features first, `font-feature-settings` last so it wins. The
 /// list is sorted by tag keeping, for a tag given more than once, the last (highest precedence)
@@ -291,6 +297,7 @@ fn font_variant_east_asian(input: &FontVariantEastAsian, out: &mut Vec<parley::F
 pub(crate) fn font_features(style: &ComputedStyle) -> Vec<parley::FontFeature> {
     let mut features = Vec::new();
     let groups = &style.groups;
+    font_kerning(*groups.font_kerning(), &mut features);
     font_variant_ligatures(groups.font_variant_ligatures(), &mut features);
     font_variant_caps(*groups.font_variant_caps(), &mut features);
     font_variant_numeric(style, &mut features);
