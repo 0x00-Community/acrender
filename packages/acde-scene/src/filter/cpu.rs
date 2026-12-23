@@ -12,6 +12,10 @@ const MOST_SIGMA: f64 = 4096.0;
 /// A deviation under this moves nothing by a step of 8 bits
 const LEAST_SIGMA: f64 = 0.05;
 
+/// A blur of twice this deviation or more is worked on a smaller picture, on which it still has this one: there is
+/// nothing in it that the pixels between would show
+const SMALL_SIGMA: f64 = 8.0;
+
 /// The picture of a layer: premultiplied colours, row by row
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
@@ -84,8 +88,56 @@ impl Picture {
     }
 
     fn blur(&mut self, units: Affine, deviations: [f32; 2]) {
-        for (step, sigma) in lines(units, deviations) {
+        let wide = Covariance::of(units, deviations);
+        let cell = wide.cell();
+        if cell == [1, 1] {
+            return self.blur_by(wide);
+        }
+        let wide = wide.on(cell);
+        let around = [wide.xx, wide.yy].map(|v| (v.max(0.0).sqrt() * 3.0).ceil() as usize + 1);
+        let mut small = self.shrunk(cell, around);
+        small.blur_by(wide);
+        self.fill_from(&small, cell, around);
+    }
+
+    fn blur_by(&mut self, wide: Covariance) {
+        for (step, sigma) in wide.lines() {
             self.spread(step, sigma);
+        }
+    }
+
+    /// The picture on cells of `cell` pixels, each pixel shared by the middles of those around it, so that it stays where
+    /// it is. `around` more cells on every side take what a blur brings there, some of which it brings back
+    fn shrunk(&self, cell: [usize; 2], around: [usize; 2]) -> Self {
+        let size = (self.size.0.div_ceil(cell[0]) + 2 * around[0], self.size.1.div_ceil(cell[1]) + 2 * around[1]);
+        let mut small = Self { size, pixels: vec![[0.0; 4]; size.0 * size.1] };
+        let columns = cells(self.size.0, cell[0], around[0]);
+        let rows = cells(self.size.1, cell[1], around[1]);
+        let share = 1.0 / (cell[0] * cell[1]) as f32;
+        let mut line = vec![[0.0f32; 4]; size.0];
+        for (row, (top, part)) in self.pixels.chunks_exact(self.size.0.max(1)).zip(rows) {
+            line.fill([0.0; 4]);
+            for (px, (left, part)) in row.iter().zip(&columns) {
+                add(&mut line[*left], px, 1.0 - part);
+                add(&mut line[left + 1], px, *part);
+            }
+            let (above, below) = small.pixels[top * size.0..][..2 * size.0].split_at_mut(size.0);
+            above.iter_mut().zip(&line).for_each(|(sum, px)| add(sum, px, (1.0 - part) * share));
+            below.iter_mut().zip(&line).for_each(|(sum, px)| add(sum, px, part * share));
+        }
+        small
+    }
+
+    /// Makes this what `small` shows, each pixel between the middles of the cells around it (see [`Self::shrunk`])
+    fn fill_from(&mut self, small: &Self, cell: [usize; 2], around: [usize; 2]) {
+        let columns = cells(self.size.0, cell[0], around[0]);
+        let rows = cells(self.size.1, cell[1], around[1]);
+        let mixed = |a: &[f32; 4], b: &[f32; 4], part: f32| std::array::from_fn(|c| a[c] + (b[c] - a[c]) * part);
+        let mut line = vec![[0.0f32; 4]; small.size.0];
+        for (row, (top, part)) in self.pixels.chunks_exact_mut(self.size.0.max(1)).zip(rows) {
+            let (above, below) = small.pixels[top * small.size.0..][..2 * small.size.0].split_at(small.size.0);
+            line.iter_mut().zip(above.iter().zip(below)).for_each(|(px, (a, b))| *px = mixed(a, b, part));
+            row.iter_mut().zip(&columns).for_each(|(px, (left, part))| *px = mixed(&line[*left], &line[left + 1], *part));
         }
     }
 
@@ -176,27 +228,69 @@ fn through(matrix: &[f32; 20], c: [f32; 4]) -> [f32; 4] {
     })
 }
 
-/// The lines to blur along, one after the other, for `deviations` along the axes that `units` maps to pixels: how each
-/// goes on, and the deviation in steps of that. Any two axes are blurred as a line along one side of the picture is and
-/// one across it, since blurs along lines add up by their covariance
-fn lines(units: Affine, deviations: [f32; 2]) -> [(Vec2, f64); 2] {
-    let [a, b, c, d, _, _] = units.as_coeffs();
-    let axis = |along: Vec2, deviation: f32| {
-        let deviation = f64::from(deviation).max(0.0);
-        along * ((MOST_SIGMA / (along.hypot() * deviation)).min(1.0) * deviation)
-    };
-    let (u, v) = (axis(Vec2::new(a, b), deviations[0]), axis(Vec2::new(c, d), deviations[1]));
-    let (xx, xy, yy) = (u.x * u.x + v.x * v.x, u.x * u.y + v.x * v.y, u.y * u.y + v.y * v.y);
-    let (long, short) = (xx.max(yy), xx.min(yy));
-    if !(xx + xy + yy).is_finite() || long <= 0.0 {
-        return [(Vec2::ZERO, 0.0); 2];
+fn add(sum: &mut [f32; 4], px: &[f32; 4], share: f32) {
+    (0..4).for_each(|c| sum[c] += px[c] * share);
+}
+
+/// The cell whose middle is before each of `length` pixels, and how far it is on the way to the middle of the next, with
+/// cells of `cell` pixels and `around` more before them
+fn cells(length: usize, cell: usize, around: usize) -> Vec<(usize, f32)> {
+    (0..length).map(|at| (at as f64 + 0.5) / cell as f64 - 0.5 + around as f64).map(|at| (at as usize, at.fract() as f32)).collect()
+}
+
+/// How far a blur spreads things, in pixels along the picture and across it. Blurs one after the other add up by it
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Covariance {
+    xx: f64,
+    xy: f64,
+    yy: f64,
+}
+
+impl Covariance {
+    /// Of a blur by `deviations` along the axes that `units` maps to pixels
+    fn of(units: Affine, deviations: [f32; 2]) -> Self {
+        let [a, b, c, d, _, _] = units.as_coeffs();
+        let axis = |along: Vec2, deviation: f32| {
+            let deviation = f64::from(deviation).max(0.0);
+            along * ((MOST_SIGMA / (along.hypot() * deviation)).min(1.0) * deviation)
+        };
+        let (u, v) = (axis(Vec2::new(a, b), deviations[0]), axis(Vec2::new(c, d), deviations[1]));
+        let (xx, xy, yy) = (u.x * u.x + v.x * v.x, u.x * u.y + v.x * v.y, u.y * u.y + v.y * v.y);
+        if !(xx + xy + yy).is_finite() {
+            return Self { xx: 0.0, xy: 0.0, yy: 0.0 };
+        }
+        // the axes are at right angles and as good as on the picture's
+        let xy = if xy.abs() <= xx.max(yy) * 1e-9 { 0.0 } else { xy };
+        Self { xx, xy, yy }
     }
-    // the axes are at right angles and as good as on the picture's
-    let xy = if xy.abs() <= long * 1e-9 { 0.0 } else { xy };
-    let (first, second) = (long.sqrt(), (short - xy * xy / long).max(0.0).sqrt());
-    match xx >= yy {
-        true => [(Vec2::new(1.0, xy / xx), first), (Vec2::new(0.0, 1.0), second)],
-        false => [(Vec2::new(xy / yy, 1.0), first), (Vec2::new(1.0, 0.0), second)],
+
+    /// The pixels, across and down, that one can stand for while the picture is blurred
+    fn cell(self) -> [usize; 2] {
+        // the blur along one side of the picture of what is all on one line along the other
+        let of = |this: f64, other: f64| if self.xy == 0.0 { this } else { this - self.xy * self.xy / other };
+        [of(self.xx, self.yy), of(self.yy, self.xx)].map(|left| 1 << (left.max(0.0).sqrt() / SMALL_SIGMA).max(1.0).log2() as usize)
+    }
+
+    /// This blur in cells of that size, less what going to them and back spreads (see [`Picture::shrunk`])
+    fn on(self, cell: [usize; 2]) -> Self {
+        let [across, down] = cell.map(|side| side as f64);
+        let along = |of: f64, by: f64| if by > 1.0 { (of - (by * by * 2.0 + 1.0) / 6.0) / (by * by) } else { of };
+        Self { xx: along(self.xx, across), xy: self.xy / (across * down), yy: along(self.yy, down) }
+    }
+
+    /// The lines to blur along, one after the other: how each goes on, and the deviation in steps of that. Any two axes
+    /// are blurred as a line along one side of the picture is and one across it
+    fn lines(self) -> [(Vec2, f64); 2] {
+        let Self { xx, xy, yy } = self;
+        let (long, short) = (xx.max(yy), xx.min(yy));
+        if long <= 0.0 {
+            return [(Vec2::ZERO, 0.0); 2];
+        }
+        let (first, second) = (long.sqrt(), (short - xy * xy / long).max(0.0).sqrt());
+        match xx >= yy {
+            true => [(Vec2::new(1.0, xy / xx), first), (Vec2::new(0.0, 1.0), second)],
+            false => [(Vec2::new(xy / yy, 1.0), first), (Vec2::new(1.0, 0.0), second)],
+        }
     }
 }
 
@@ -281,6 +375,45 @@ mod tests {
         let mut picture = dot(9);
         picture.apply(&filter(GaussianBlur { std_deviation: f32::MAX }), Affine::IDENTITY);
         assert!(picture.pixels.iter().flatten().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn a_wide_blur_worked_on_a_smaller_picture_is_the_blur_itself() {
+        // edges, thin lines, a checkerboard and colours, up to the very edge of the picture
+        let mut picture = blank(211, 173);
+        for (i, px) in picture.pixels.iter_mut().enumerate() {
+            let (x, y) = (i % 211, i / 211);
+            *px = match (x, y) {
+                (0..60, 0..80) => [1.0, 0.5, 0.0, 1.0],
+                (100..160, 40..120) if (x + y) % 2 == 0 => [1.0; 4],
+                (100..160, 40..120) => [0.0, 0.0, 0.0, 1.0],
+                (_, 150) | (190, _) => [0.0, 0.3, 0.6, 0.6],
+                _ => [0.0; 4],
+            };
+        }
+        // the blur itself, with room for what leaves the picture to come back
+        let room = 200;
+        let mut wide = blank(211 + 2 * room, 173 + 2 * room);
+        for (y, row) in picture.pixels.chunks(211).enumerate() {
+            wide.pixels[(y + room) * (211 + 2 * room) + room..][..211].copy_from_slice(row);
+        }
+        let units = [(Affine::IDENTITY, [4, 2]), (Affine::rotate(0.5), [2, 2]), (Affine::new([1.0, 0.4, -0.3, 1.4, 0.0, 0.0]), [4, 2])];
+        for (units, cell) in units {
+            let by = Covariance::of(units, [40.0, 20.0]);
+            assert_eq!(by.cell(), cell, "{units:?}");
+            let (mut small, mut whole) = (picture.clone(), wide.clone());
+            small.blur(units, [40.0, 20.0]);
+            whole.blur_by(by);
+            let off = |(i, px): (usize, &[f32; 4])| {
+                let want = whole.pixels[(i / 211 + room) * (211 + 2 * room) + room + i % 211];
+                (0..4).map(|c| (px[c] - want[c]).abs()).fold(0.0, f32::max)
+            };
+            let off = small.pixels.iter().enumerate().map(off).fold(0.0, f32::max);
+            assert!(off < 1.0 / 255.0, "{units:?}: off by {} of 255", off * 255.0);
+        }
+        assert_eq!(Covariance::of(Affine::IDENTITY, [1000.0, 0.0]).cell(), [64, 1], "only along what is blurred");
+        assert_eq!(Covariance::of(Affine::rotate(0.7), [1000.0, 0.0]).cell(), [1, 1], "a line askew stays as thin as it is");
+        assert_eq!(Covariance::of(Affine::IDENTITY, [15.9; 2]).cell(), [1, 1]);
     }
 
     #[test]
