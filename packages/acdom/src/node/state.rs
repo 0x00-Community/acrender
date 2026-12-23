@@ -27,7 +27,7 @@ bitflags::bitflags! {
         const DRAGOVER = 1 << 19;
         const INRANGE = 1 << 20;
         const OUTOFRANGE = 1 << 21;
-        const READONLY = 1 << 22;
+        // acrender: `:read-only` is every other HTML element (`acss_sync::element_state`)
         const READWRITE = 1 << 23;
         const DEFAULT = 1 << 24;
         const FOCUS_WITHIN = 1 << 25;

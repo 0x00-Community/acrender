@@ -477,6 +477,12 @@ impl ElementData {
             data.element_state.insert(ElementState::CHECKED);
         }
 
+        // acrender: what is not a custom element is defined from the start; a custom one once its
+        // definition is known, which the embedder says
+        if !data.has_custom_name() {
+            data.element_state.insert(ElementState::DEFINED);
+        }
+
         // The element state needs to be modified if the element can be disabled.
         if data.can_be_disabled() {
             data.element_state
@@ -510,6 +516,26 @@ impl ElementData {
 
     pub fn can_be_disabled(&self) -> bool {
         local_names!("button", "input", "select", "textarea").contains(&self.name.local)
+    }
+
+    /// acrender: whether this is an HTML element with a custom element's name
+    /// (https://html.spec.whatwg.org/#valid-custom-element-name)
+    pub fn has_custom_name(&self) -> bool {
+        let name = &*self.name.local;
+        self.name.ns == ns!(html)
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name.contains('-')
+            && !matches!(
+                name,
+                "annotation-xml"
+                    | "color-profile"
+                    | "font-face"
+                    | "font-face-src"
+                    | "font-face-uri"
+                    | "font-face-format"
+                    | "font-face-name"
+                    | "missing-glyph"
+            )
     }
 
     /// Whether this element is a link (an `<a>` or `<area>` element with an `href` attribute)

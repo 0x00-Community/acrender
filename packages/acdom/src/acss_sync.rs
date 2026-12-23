@@ -155,7 +155,6 @@ fn state(s: ElementState) -> acss::State {
         (ElementState::OPTIONAL_, A::OPTIONAL),
         (ElementState::VALID, A::VALID),
         (ElementState::INVALID, A::INVALID),
-        (ElementState::READONLY, A::READ_ONLY),
         (ElementState::READWRITE, A::READ_WRITE),
         (ElementState::DEFAULT, A::DEFAULT),
         (ElementState::AUTOFILL, A::AUTOFILL),
@@ -172,13 +171,21 @@ fn state(s: ElementState) -> acss::State {
 }
 
 /// acrender: the state acss sees for an element: its `ElementState` plus `:open` of `<details open>` and
-/// `<dialog open>`, which come from the attribute
+/// `<dialog open>`, which come from the attribute, and `:read-only` of an HTML element that is not
+/// `:read-write` (as in Chrome, other elements match neither)
 fn element_state(data: &ElementData) -> acss::State {
-    let open = data.name.ns == ns!(html)
-        && matches!(&*data.name.local, "details" | "dialog")
-        && data.attr(local_name!("open")).is_some();
-    let s = state(data.element_state);
-    if open { s.union(acss::State::OPEN) } else { s }
+    if data.name.ns != ns!(html) {
+        return state(data.element_state.difference(ElementState::READWRITE));
+    }
+    let mut s = state(data.element_state);
+    if !data.element_state.contains(ElementState::READWRITE) {
+        s = s.union(acss::State::READ_ONLY);
+    }
+    if matches!(&*data.name.local, "details" | "dialog") && data.attr(local_name!("open")).is_some()
+    {
+        s = s.union(acss::State::OPEN);
+    }
+    s
 }
 
 /// What part of an HTML table an element is, for the table attributes that map to its cells
@@ -969,6 +976,35 @@ mod tests {
             targets.push(target);
         }
         targets
+    }
+
+    /// acrender: an element is `:defined` unless it has a custom element's name; an HTML element
+    /// is `:read-only` until it is said to be `:read-write`, an SVG one neither (as in Chrome)
+    #[test]
+    fn elements_start_defined_and_read_only() {
+        let mut doc = crate::test_html::load(
+            "<body><p id=p></p><my-el></my-el><font-face></font-face><svg><rect></rect></svg>",
+            crate::DocumentConfig::default(),
+        );
+        let count = |doc: &crate::BaseDocument, selector: &str| {
+            doc.query_selector_all(selector).unwrap().len()
+        };
+        assert_eq!(count(&doc, "body :defined"), 4);
+        assert_eq!(count(&doc, "my-el:defined"), 0);
+        assert_eq!(count(&doc, "body :read-only"), 3);
+        let p = doc.query_selector("p").unwrap().unwrap();
+        doc.change_state(p, |node| {
+            let element = node.element_data_mut().unwrap();
+            element.element_state.insert(crate::ElementState::READWRITE);
+        });
+        assert_eq!(count(&doc, "p:read-only"), 0);
+        assert_eq!(count(&doc, "p:read-write"), 1);
+        let svg = doc.query_selector("svg").unwrap().unwrap();
+        doc.change_state(svg, |node| {
+            let element = node.element_data_mut().unwrap();
+            element.element_state.insert(crate::ElementState::READWRITE);
+        });
+        assert_eq!(count(&doc, "svg:read-write"), 0, "in an editing host");
     }
 
     #[test]
