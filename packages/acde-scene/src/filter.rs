@@ -1,3 +1,7 @@
+mod cpu;
+
+pub use cpu::Picture;
+
 use std::sync::{Arc, LazyLock};
 
 use kurbo::{Affine, Rect};
@@ -211,6 +215,11 @@ impl ColorMatrix {
             b[0], b[1], b[2], 0.0, 0.0,
             0.0, 0.0, 0.0, 1.0, 0.0,
         ])
+    }
+
+    /// What there is in one colour, its alpha times that of the colour
+    pub fn silhouette([r, g, b, a]: [f32; 4]) -> Self {
+        Self::diagonal(0.0, a, [r, g, b])
     }
 
     pub fn opacity(amount: f32) -> Self {
