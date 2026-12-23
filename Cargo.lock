@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acde-scene"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kurbo",
  "naga",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "acdom"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "acde-scene",
  "acss",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "acrender"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "acde-scene",
  "acdom",
