@@ -676,12 +676,12 @@ fn collect_layout_children_with_wrap(
                 classification.all_block = false;
                 classification.all_out_of_flow = false;
             }
-            // acrender: a button input keeps a line for its label even when the label is empty
-            // (Chrome's `-internal-empty-line-height: fabricated`): it stays an inline root
+            // acrender: an input's own parts are one line of inline content; a button input keeps
+            // it even for an empty label (Chrome's `-internal-empty-line-height: fabricated`)
             let fabricated_line = classification.all_out_of_flow
                 && doc.nodes[container_node_id]
                     .element_data()
-                    .is_some_and(|e| e.is_button_input());
+                    .is_some_and(|e| e.input_part(true).is_some());
 
             if classification.all_out_of_flow && !fabricated_line {
                 // Contents-transparent: a display:contents child may be
@@ -777,17 +777,36 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
         let node = &doc.nodes[node_id];
         (node.before(), node.after())
     };
-    let before_style = doc.acss_pseudo_style(node_id, true);
-    let after_style = doc.acss_pseudo_style(node_id, false);
+    // acrender: what a button or file input draws in itself takes these boxes
+    // (`ElementData::input_part`); its style is not acss's `::before` / `::after`
+    let wanted = |before| {
+        let part = doc.nodes[node_id]
+            .element_data()
+            .and_then(|e| e.input_part(before));
+        match part {
+            Some((_, text)) => Some(Some(text.to_owned())),
+            None => doc
+                .acss_pseudo_style(node_id, before)
+                .map(|style| pe_content_text(&style)),
+        }
+    };
+    let (before_text, after_text) = (wanted(true), wanted(false));
+
+    if doc.nodes[node_id]
+        .element_data()
+        .is_some_and(|e| e.is_file_input())
+    {
+        doc.file_inputs.insert(node_id);
+    }
 
     // Sync pseudo element
     // TODO: Make incremental
-    for (idx, pe_style, pe_node_id) in [
-        (1, before_style, before_node_id),
-        (0, after_style, after_node_id),
+    for (idx, pe_text, pe_node_id) in [
+        (1, before_text, before_node_id),
+        (0, after_text, after_node_id),
     ] {
         // Delete psuedo element if it exists but shouldn't
-        if let (Some(pe_node_id), None) = (pe_node_id, &pe_style) {
+        if let (Some(pe_node_id), None) = (pe_node_id, &pe_text) {
             doc.remove_and_drop_pe(pe_node_id);
             let node = &mut doc.nodes[node_id];
             node.set_pe_by_index(idx, None);
@@ -795,7 +814,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
         }
 
         // Create pseudo element if it should exist but doesn't
-        if let (None, Some(pe_style)) = (pe_node_id, &pe_style) {
+        if let (None, Some(pe_text)) = (pe_node_id, &pe_text) {
             let new_node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(
                 ElementData::new(DUMMY_NAME, Vec::new()),
             )));
@@ -807,8 +826,8 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
                     .insert(NodeFlags::IS_IN_DOCUMENT);
             }
 
-            if let Some(text) = pe_content_text(pe_style) {
-                let text_node_id = doc.create_text_node(&text);
+            if let Some(text) = pe_text {
+                let text_node_id = doc.create_text_node(text);
                 doc.nodes[text_node_id].parent = Some(new_node_id);
                 doc.nodes[new_node_id].children.push(text_node_id);
             }
@@ -822,12 +841,11 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
         }
 
         // Else: Update psuedo element
-        if let (Some(pe_node_id), Some(pe_style)) = (pe_node_id, pe_style) {
+        if let (Some(pe_node_id), Some(new_text)) = (pe_node_id, pe_text) {
             let old = doc.nodes[pe_node_id].style().cloned();
             doc.acss_refresh_box(pe_node_id);
             // Sync the pseudo-element's text node with its `content` style, which
             // may have changed (e.g. `details[open] summary::after { content: ... }`).
-            let new_text = pe_content_text(&pe_style);
             let existing_text_node_id = doc.nodes[pe_node_id]
                 .children
                 .first()

@@ -64,7 +64,6 @@ enum SpecialOp {
     LoadIframe(NodeId),
     LoadStylesheet(NodeId),
     UnloadStylesheet(NodeId),
-    ProcessButtonInput(NodeId),
     UnloadSubDocument(NodeId),
 }
 
@@ -300,10 +299,19 @@ impl DocumentMutator<'_> {
         self.doc.acss_attribute_changed(node_id, &changed);
     }
 
-    /// acrender: a button input's label follows its `value` and `type`
+    /// acrender: a button input's label follows its `value`, and what an input draws in itself its
+    /// `type` ([`InputPart`](crate::node::InputPart)): its boxes are built again
     fn label_attribute_changed(&mut self, node_id: NodeId, name: &QualName) {
-        if name.local == local_name!("value") || name.local == local_name!("type") {
-            self.sync_button_input_label(node_id);
+        if name.local != local_name!("value") && name.local != local_name!("type") {
+            return;
+        }
+        let node = &mut self.doc.nodes[node_id];
+        let draws_parts = node.element_data().is_some_and(|e| {
+            e.input_part(true).is_some()
+                || (e.name.local == local_name!("input") && e.before.is_some())
+        });
+        if draws_parts {
+            node.insert_damage(ALL_DAMAGE);
         }
     }
 
@@ -979,7 +987,6 @@ impl<'doc> DocumentMutator<'doc> {
                 SpecialOp::LoadIframe(node_id) => self.load_iframe(node_id),
                 SpecialOp::LoadStylesheet(node_id) => self.load_linked_stylesheet(node_id),
                 SpecialOp::UnloadStylesheet(node_id) => self.unload_stylesheet(node_id),
-                SpecialOp::ProcessButtonInput(node_id) => self.process_button_input(node_id),
                 SpecialOp::UnloadSubDocument(node_id) => self.remove_sub_document(node_id),
             }
         }
@@ -1026,10 +1033,6 @@ impl<'doc> DocumentMutator<'doc> {
                     self.eager_op_queue.push(SpecialOp::LoadImage(node_id));
                 }
                 "iframe" => self.eager_op_queue.push(SpecialOp::LoadIframe(node_id)),
-                "button" | "fieldset" | "input" | "select" | "textarea" | "object" | "output" => {
-                    self.eager_op_queue
-                        .push(SpecialOp::ProcessButtonInput(node_id));
-                }
                 _ => {}
             }
 
@@ -1285,81 +1288,6 @@ impl<'doc> DocumentMutator<'doc> {
         };
         self.doc.start_iframe_load(target_id, url);
     }
-
-    // acrender: the early return is only needless without file-input
-    #[cfg_attr(not(feature = "file-input"), allow(clippy::needless_return))]
-    /// acrender: gives a button input exactly one child, the text of its label (see
-    /// [`button_input_label`]), and takes a former button's label away; called on insertion and
-    /// when its `value` or `type` changes. A button input's children (it is void) are only ever
-    /// this label
-    fn sync_button_input_label(&mut self, input_id: NodeId) {
-        let Some(data) = self.doc.nodes[input_id].element_data() else {
-            return;
-        };
-        if data.name.local != local_name!("input") {
-            return;
-        }
-        let label = button_input_label(data).map(str::to_owned);
-        let children = self.child_ids(input_id);
-        let only_text = match children.as_slice() {
-            [only] => self.doc.nodes[*only].text_data().is_some().then_some(*only),
-            _ => None,
-        };
-        match (label, only_text) {
-            (Some(label), Some(text)) => self.set_node_text(text, &label),
-            (Some(label), None) => {
-                self.remove_and_drop_all_children(input_id);
-                let text = self.create_text_node(&label);
-                self.append_children(input_id, &[text]);
-            }
-            // acrender: a former button's label; a file input's own children are elements and stay
-            (None, _)
-                if !children.is_empty()
-                    && children
-                        .iter()
-                        .all(|child| self.doc.nodes[*child].text_data().is_some()) =>
-            {
-                self.remove_and_drop_all_children(input_id)
-            }
-            (None, _) => {}
-        }
-    }
-
-    fn process_button_input(&mut self, target_id: NodeId) {
-        let node = &self.doc.nodes[target_id];
-        let Some(data) = node.element_data() else {
-            return;
-        };
-
-        let tagname: &str = data.name.local.as_ref();
-
-        if tagname == "input" && button_input_label(data).is_some() {
-            self.sync_button_input_label(target_id);
-            return;
-        }
-        #[cfg(feature = "file-input")]
-        if let ("input", Some("file")) = (tagname, data.attr(local_name!("type"))) {
-            let button_id = self.create_element(
-                qual_name!("button", html),
-                vec![
-                    Attribute {
-                        name: qual_name!("type", html),
-                        value: "button".to_string(),
-                    },
-                    Attribute {
-                        name: qual_name!("tabindex", html),
-                        value: "-1".to_string(),
-                    },
-                ],
-            );
-            let label_id = self.create_element(qual_name!("label", html), vec![]);
-            let text_id = self.create_text_node("No File Selected");
-            let button_text_id = self.create_text_node("Browse");
-            self.append_children(target_id, &[button_id, label_id]);
-            self.append_children(label_id, &[text_id]);
-            self.append_children(button_id, &[button_text_id]);
-        }
-    }
 }
 
 /// Set 'checked' state on an input based on given attributevalue
@@ -1386,24 +1314,6 @@ fn set_input_checked_state(element: &mut ElementData, value: String) {
 pub struct ViewportMut<'doc> {
     doc: &'doc mut BaseDocument,
     initial_viewport: Viewport,
-}
-
-/// acrender: the label a button input shows: its `value`, else a submit or reset button's default
-/// label, as Chrome does (https://html.spec.whatwg.org/#submit-button-state-(type=submit)); `None`
-/// for an element that is not a button input. The label is there even when empty: the button
-/// keeps a line for it (inline layout)
-fn button_input_label(element: &ElementData) -> Option<&str> {
-    let kind = element.attr(local_name!("type")).and_then(|t| {
-        ["button", "submit", "reset"]
-            .into_iter()
-            .find(|kind| t.eq_ignore_ascii_case(kind))
-    })?;
-    Some(match (element.attr(local_name!("value")), kind) {
-        (Some(value), _) => value,
-        (None, "submit") => "Submit",
-        (None, "reset") => "Reset",
-        (None, _) => "",
-    })
 }
 
 impl ViewportMut<'_> {

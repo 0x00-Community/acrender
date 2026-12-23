@@ -720,12 +720,58 @@ impl ElementData {
     }
 
     pub(crate) fn is_button_input(&self) -> bool {
-        self.name.local == local_name!("input")
-            && self.attr(local_name!("type")).is_some_and(|t| {
-                ["button", "submit", "reset"]
-                    .iter()
-                    .any(|kind| t.eq_ignore_ascii_case(kind))
-            })
+        self.button_input_label().is_some()
+    }
+
+    /// acrender: the label a button input shows: its `value`, else a submit or reset button's
+    /// default label, as Chrome does
+    /// (https://html.spec.whatwg.org/#submit-button-state-(type=submit)); `None` for an element
+    /// that is not a button input. The label is there even when empty: the button keeps a line
+    /// for it (inline layout)
+    pub(crate) fn button_input_label(&self) -> Option<&str> {
+        if self.name.local != local_name!("input") {
+            return None;
+        }
+        let kind = self.attr(local_name!("type")).and_then(|t| {
+            ["button", "submit", "reset"]
+                .into_iter()
+                .find(|kind| t.eq_ignore_ascii_case(kind))
+        })?;
+        Some(match (self.attr(local_name!("value")), kind) {
+            (Some(value), _) => value,
+            (None, "submit") => "Submit",
+            (None, "reset") => "Reset",
+            (None, _) => "",
+        })
+    }
+
+    /// acrender: whether this is an `<input type=file>`
+    pub(crate) fn is_file_input(&self) -> bool {
+        cfg!(feature = "file-input")
+            && self.name.local == local_name!("input")
+            && self
+                .attr(local_name!("type"))
+                .is_some_and(|t| t.eq_ignore_ascii_case("file"))
+    }
+
+    /// acrender: what an input draws in the box of its `::before` (`before`) or `::after` slot, and
+    /// its text. The parts of a control are boxes of the layout only: no node of the tree, so
+    /// scripts do not see them (in browsers they are in a user agent shadow tree). A page's own
+    /// `::before` / `::after` rules make nothing in these inputs, as in Chrome
+    pub(crate) fn input_part(&self, before: bool) -> Option<(InputPart, &str)> {
+        if let Some(label) = self.button_input_label() {
+            return before.then_some((InputPart::Label, label));
+        }
+        self.is_file_input().then_some(match before {
+            true => (InputPart::FileButton, "Browse"),
+            false => (InputPart::Label, "No File Selected"),
+        })
+    }
+
+    /// acrender: the text of the button an input draws in itself: a button input's label, or that of
+    /// a file input's button. `None` for an element that draws none
+    pub fn input_button_text(&self) -> Option<&str> {
+        self.input_part(true).map(|(_, text)| text)
     }
 
     pub fn is_submit_button(&self) -> bool {
@@ -739,6 +785,15 @@ impl ElementData {
             && self.attr(LocalName::from("commandfor")).is_none();
         is_submit || is_auto_submit
     }
+}
+
+/// acrender: a box an `<input>` draws in itself (`ElementData::input_part`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputPart {
+    /// Text in the input's own style: a button's label, the name of a file input's file
+    Label,
+    /// The button of a file input, styled by `::file-selector-button`
+    FileButton,
 }
 
 #[derive(Debug, Clone, PartialEq)]

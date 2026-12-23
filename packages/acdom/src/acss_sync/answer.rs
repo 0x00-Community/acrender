@@ -33,6 +33,13 @@ impl BaseDocument {
             NodeData::AnonymousBlock(_) => {
                 let parent = node.parent?;
                 let element = self.nodes.get(parent)?.element_data()?;
+                // what an input draws in itself is no pseudo-element of the page's
+                if element
+                    .input_part(element.before == Some(node.id))
+                    .is_some()
+                {
+                    return node.style().cloned();
+                }
                 let pseudo = if element.before == Some(node.id) {
                     acss::Pseudo::Before
                 } else if element.after == Some(node.id) {

@@ -286,6 +286,7 @@ textarea:focus {
 }
 
 button,
+::file-selector-button,
 input[type="submit" i],
 input[type="reset" i],
 input[type="button" i] {
@@ -313,6 +314,7 @@ textarea:disabled {
 }
 
 button:disabled,
+input:disabled::file-selector-button,
 input:is([type="button" i], [type="submit" i], [type="reset" i], [type="color" i]):disabled {
     color: light-dark(rgba(16, 16, 16, 0.3), rgba(255, 255, 255, 0.3));
     background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(19, 1, 1, 0.3));
@@ -328,10 +330,23 @@ input:not([type=range i], [type=checkbox i], [type=radio i]) {
     overflow-clip-margin: 0 !important;
 }
 
-input[type="file"] {
+input[type="file" i] {
     border: none;
     padding: 0;
     background-color: transparent;
+}
+
+/* acrender: a file input's button starts from the font and spacing of a `button`, whatever the input's, but
+   as in Chrome has the input's font size */
+::file-selector-button {
+    appearance: auto;
+    font: 13.333333px Arial, "Liberation Sans", Arimo, sans-serif;
+    font-size: inherit;
+    letter-spacing: normal;
+    word-spacing: normal;
+    text-transform: none;
+    text-indent: 0;
+    text-shadow: none;
 }
 
 /* acrender: like Chrome, an image button is its image (or alt text) alone */

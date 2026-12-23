@@ -369,6 +369,10 @@ pub struct BaseDocument {
     /// the style traversal and by pseudo-element box construction).
     pub(crate) pending_style_image_nodes: Vec<NodeId>,
 
+    /// acrender: the file inputs that have a box for their button, whose style acss computes on
+    /// demand (`acss_refresh_file_buttons`)
+    pub(crate) file_inputs: std::collections::BTreeSet<NodeId>,
+
     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
     // keyed by request id
     pub(crate) pending_critical_resources: HashSet<usize>,
@@ -513,6 +517,7 @@ impl BaseDocument {
             image_order: Default::default(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
+            file_inputs: Default::default(),
             pending_critical_resources: HashSet::new(),
             sheet_loads: HashMap::new(),
             settled_sheets: Vec::new(),

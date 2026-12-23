@@ -278,7 +278,10 @@ impl ElementCx<'_, '_> {
         let is_type = |kinds: &[&str]| {
             input_type.is_some_and(|t| kinds.iter().any(|k| t.eq_ignore_ascii_case(k)))
         };
-        let kind = if *name == local_name!("button")
+        // acrender: a file input's button is a box of its own, disabled with the input
+        let file_button_of = self.node.file_button_of();
+        let kind = if file_button_of.is_some()
+            || *name == local_name!("button")
             || (*name == local_name!("input") && is_type(&["button", "submit", "reset"]))
         {
             NativeKind::Button
@@ -296,8 +299,8 @@ impl ElementCx<'_, '_> {
             return None;
         };
         // acrender: as `:disabled` matches, so the theme's colours follow the UA sheet's
-        let disabled = self
-            .node
+        let disabled = file_button_of
+            .unwrap_or(self.node)
             .element_state()
             .contains(acdom::ElementState::DISABLED);
         let theme = THEME_BOXES[usize::from(self.dark_scheme())][kind as usize];

@@ -40,6 +40,7 @@ impl BaseDocument {
             self.acss.relayout.counts.incomplete += 1;
         }
         self.acss_store_styles(&changes, complete);
+        self.acss_refresh_file_buttons();
         #[cfg(feature = "svg")]
         self.settle_svg_refs();
         // acrender: the viewport may take its overflow from another element after this restyle

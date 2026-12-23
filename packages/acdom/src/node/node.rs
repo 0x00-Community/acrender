@@ -1120,6 +1120,16 @@ impl Node {
             .is_none_or(|style| *style.groups.appearance() != keywords::Appearance::None)
     }
 
+    /// acrender: the file input whose button (its `::file-selector-button` box) this is
+    pub fn file_button_of(&self) -> Option<&Node> {
+        if !matches!(self.data, NodeData::AnonymousBlock(_)) {
+            return None;
+        }
+        let input = self.tree().get(self.parent?)?;
+        let data = input.element_data()?;
+        (data.is_file_input() && data.before == Some(self.id)).then_some(input)
+    }
+
     /// acrender: a checkbox or radio button drawn as a native widget, which has no padding or border:
     /// Chrome's theme resets them (`LayoutTheme::AdjustCheckboxStyle` / `AdjustRadioStyle`), so the
     /// widget fills the box whatever the page sets

@@ -15,13 +15,15 @@ use acss::properties::Affects;
 use super::id;
 use crate::BaseDocument;
 use crate::layout::damage::{ALL_DAMAGE, style_damage};
-use crate::node::{Node, NodeData, NodeFlags};
+use crate::node::{InputPart, Node, NodeData, NodeFlags};
 use crate::traits::node_id::NodeId;
 
 /// What kind of box a node is to acss
 enum BoxKind {
     Element,
     Pseudo(NodeId, acss::Pseudo),
+    /// What an input draws in itself (`ElementData::input_part`)
+    InputPart(NodeId, InputPart),
     Anonymous(NodeId),
     Unstyled,
 }
@@ -34,14 +36,14 @@ fn box_kind(doc: &BaseDocument, node: &Node) -> BoxKind {
                 return BoxKind::Unstyled;
             };
             let parent = doc.nodes.get(parent_id).and_then(|p| p.element_data());
-            match parent {
-                Some(p) if p.before == Some(node.id) => {
-                    BoxKind::Pseudo(parent_id, acss::Pseudo::Before)
-                }
-                Some(p) if p.after == Some(node.id) => {
-                    BoxKind::Pseudo(parent_id, acss::Pseudo::After)
-                }
-                _ => BoxKind::Anonymous(parent_id),
+            let (before, pseudo) = match parent {
+                Some(p) if p.before == Some(node.id) => (true, acss::Pseudo::Before),
+                Some(p) if p.after == Some(node.id) => (false, acss::Pseudo::After),
+                _ => return BoxKind::Anonymous(parent_id),
+            };
+            match parent.and_then(|p| p.input_part(before)) {
+                Some((part, _)) => BoxKind::InputPart(parent_id, part),
+                None => BoxKind::Pseudo(parent_id, pseudo),
             }
         }
         _ => BoxKind::Unstyled,
@@ -56,6 +58,19 @@ impl BaseDocument {
             BoxKind::Element => self.acss.engine.borrow().style(id(node_id)),
             BoxKind::Pseudo(element, pseudo) => {
                 self.acss.engine.borrow().pseudo_style(id(element), pseudo)
+            }
+            BoxKind::InputPart(input, InputPart::Label) => {
+                let parent = self.nodes.get(input)?.style()?.clone();
+                let engine = self.acss.engine.get_mut();
+                engine.anonymous_style(&parent, Display::INLINE)
+            }
+            BoxKind::InputPart(input, InputPart::FileButton) => {
+                self.nodes.get(input)?.style()?;
+                self.acss.engine.borrow_mut().pseudo_style_of(
+                    &super::Facts(self),
+                    id(input),
+                    acss::Pseudo::FileSelectorButton,
+                )
             }
             BoxKind::Anonymous(owner) => {
                 let display = if node.flags.is_anonymous_table() {
@@ -193,6 +208,38 @@ impl BaseDocument {
         }
     }
 
+    /// What an input draws in itself inherits its style: refresh those boxes
+    fn acss_refresh_input_parts(&mut self, input: NodeId) {
+        let Some(data) = self.nodes.get(input).and_then(|n| n.element_data()) else {
+            return;
+        };
+        if data.input_part(true).is_none() {
+            return;
+        }
+        for part in [data.before, data.after].into_iter().flatten() {
+            self.acss_refresh_box(part);
+        }
+    }
+
+    /// acss computes `::file-selector-button` on demand and does not list its changes (a rule such
+    /// as `input:hover::file-selector-button`): refresh the button of every file input
+    pub(super) fn acss_refresh_file_buttons(&mut self) {
+        if self.file_inputs.is_empty() {
+            return;
+        }
+        let mut inputs = std::mem::take(&mut self.file_inputs);
+        inputs.retain(|input| {
+            self.nodes
+                .get(*input)
+                .and_then(|n| n.element_data())
+                .is_some_and(|e| e.is_file_input() && e.before.is_some())
+        });
+        for input in &inputs {
+            self.acss_refresh_input_parts(*input);
+        }
+        self.file_inputs = inputs;
+    }
+
     /// `root` lost its style or became `display: none`: acss keeps no styles below it, so neither do
     /// its descendants' boxes (children, `::before` / `::after` boxes, anonymous blocks)
     fn acss_clear_styles_below(&mut self, root: NodeId) {
@@ -268,6 +315,7 @@ impl BaseDocument {
                         self.acss_clear_styles_below(element);
                     } else {
                         self.acss_refresh_anonymous_blocks(element, change.impact);
+                        self.acss_refresh_input_parts(element);
                     }
                 }
                 Some(pseudo) => {

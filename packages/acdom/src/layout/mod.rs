@@ -1528,12 +1528,13 @@ mod form_control_tests {
         );
         let label = |doc: &BaseDocument, name: &str| {
             let node = &doc.nodes[by_id(doc, name)];
-            (node.children.len(), node.text_content())
+            assert!(node.children.is_empty(), "the label is no node of the tree");
+            node.before().map(|label| doc.nodes[label].text_content())
         };
-        assert_eq!(label(&doc, "s"), (1, "Submit".to_string()));
-        assert_eq!(label(&doc, "r"), (1, "Reset".to_string()));
-        assert_eq!(label(&doc, "b"), (1, String::new()));
-        assert_eq!(label(&doc, "e"), (1, String::new()));
+        assert_eq!(label(&doc, "s"), Some("Submit".to_string()));
+        assert_eq!(label(&doc, "r"), Some("Reset".to_string()));
+        assert_eq!(label(&doc, "b"), Some(String::new()));
+        assert_eq!(label(&doc, "e"), Some(String::new()));
         let line = content_height(&doc, "g");
         assert!(line > 10.0, "{line}");
         for empty in ["b", "e"] {
@@ -1560,19 +1561,91 @@ mod form_control_tests {
         let mut mutator = doc.mutate();
         mutator.set_attribute(s, attr(local_name!("value")), "Save");
         drop(mutator);
-        assert_eq!(label(&doc, "s"), (1, "Save".to_string()));
+        doc.resolve(0.0);
+        assert_eq!(label(&doc, "s"), Some("Save".to_string()));
         let mut mutator = doc.mutate();
         mutator.clear_attribute(s, attr(local_name!("value")));
         drop(mutator);
-        assert_eq!(label(&doc, "s"), (1, "Submit".to_string()));
+        doc.resolve(0.0);
+        assert_eq!(label(&doc, "s"), Some("Submit".to_string()));
         let mut mutator = doc.mutate();
         mutator.set_attribute(s, attr(local_name!("type")), "text");
         drop(mutator);
-        assert_eq!(
-            label(&doc, "s"),
-            (0, String::new()),
-            "a text field has no label"
+        doc.resolve(0.0);
+        assert_eq!(label(&doc, "s"), None, "a text field has no label");
+    }
+
+    /// acrender: a file input's button and label are boxes, not nodes: nothing of them in the
+    /// tree or to selectors, the button styled by `::file-selector-button` only
+    #[test]
+    fn a_file_inputs_button_and_label_are_boxes_of_its_own() {
+        use markup5ever::{QualName, ns};
+        let mut doc = load(
+            "<style>body { margin: 0 } button { width: 300px } input::before { content: 'no' }\
+             #b::file-selector-button { width: 90px; color: red } #b.on::file-selector-button { width: 120px }\
+             </style><div><input type=FILE id=a></div><div><input type=file id=b></div>\
+             <div><input type=file id=c style='display: flex; font: bold 14px serif'></div>",
         );
+        let part = |doc: &BaseDocument, name: &str, before: bool| {
+            let node = &doc.nodes[by_id(doc, name)];
+            assert!(node.children.is_empty(), "{name}: no node of the tree");
+            let part = match before {
+                true => node.before(),
+                false => node.after(),
+            };
+            part.unwrap_or_else(|| panic!("{name}: no part"))
+        };
+        for name in ["a", "b", "c"] {
+            let button = part(&doc, name, true);
+            assert_eq!(doc.nodes[button].text_content(), "Browse");
+            assert_eq!(
+                doc.nodes[part(&doc, name, false)].text_content(),
+                "No File Selected"
+            );
+            let input = &doc.nodes[by_id(&doc, name)];
+            assert_eq!(
+                doc.nodes[button].file_button_of().map(|n| n.id),
+                Some(input.id)
+            );
+            // the button and the text beside it are on one line
+            let line = input.final_layout().size.height;
+            assert!(line < 30.0, "{name}: {line}");
+        }
+        assert_eq!(doc.query_selector_all("button, label").unwrap().len(), 0);
+        let width = |doc: &BaseDocument, name| {
+            let button = part(doc, name, true);
+            doc.nodes[button].final_layout().size.width
+        };
+        assert!(width(&doc, "a") < 90.0, "a `button` rule is not for it");
+        assert_eq!(width(&doc, "b"), 90.0);
+        let b = by_id(&doc, "b");
+        let color = doc.resolved_style_value(part(&doc, "b", true), "color");
+        assert_eq!(color, "rgb(255, 0, 0)");
+        let font = |property| doc.resolved_style_value(part(&doc, "c", true), property);
+        assert_eq!(
+            (font("font-size"), font("font-weight")),
+            ("14px".into(), "400".into()),
+            "of its input's font only the size, as in Chrome"
+        );
+
+        let attr = |name| QualName::new(None, ns!(), name);
+        doc.mutate()
+            .set_attribute(b, attr(local_name!("class")), "on");
+        doc.resolve(0.0);
+        assert_eq!(width(&doc, "b"), 120.0, "restyled with its input");
+
+        doc.mutate()
+            .set_attribute(b, attr(local_name!("type")), "checkbox");
+        doc.resolve(0.0);
+        let input = &doc.nodes[b];
+        assert!(input.after().is_none(), "no parts in another control");
+        doc.mutate()
+            .set_attribute(b, attr(local_name!("type")), "submit");
+        doc.resolve(0.0);
+        doc.mutate()
+            .set_attribute(b, attr(local_name!("type")), "file");
+        doc.resolve(0.0);
+        assert_eq!(width(&doc, "b"), 120.0);
     }
 
     /// acrender: a textarea is `cols` average characters wide plus the scrollbar Chrome keeps
