@@ -3,6 +3,8 @@
 
 #![cfg(feature = "svg")]
 
+#[path = "support/raster.rs"]
+mod raster;
 mod support;
 
 use std::sync::Arc;
@@ -272,4 +274,67 @@ fn a_page_shows_each_of_its_pictures_whatever_they_take() {
         .collect();
     let fills = commands(&pictures);
     assert!(fills >= 80, "{fills}");
+}
+
+/// The colour in the middle of what a page of 60 x 60 on orange shows
+fn on_orange(html: &str) -> [u8; 3] {
+    let html = format!("<style>html {{ background: rgb(255 128 0) }}</style>{html}");
+    let mut doc = page_in(&html, 1.0, ColorScheme::Light);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 60, 60, 0, 0);
+    let shot = raster::rasterize(&scene, (60, 60)).on_white();
+    let at = (30 * 60 + 30) * 4;
+    [shot.rgba[at], shot.rgba[at + 1], shot.rgba[at + 2]]
+}
+
+#[test]
+fn an_image_blends_with_itself_and_not_with_the_page() {
+    let blend =
+        "<rect width='60' height='60' fill='rgb(64 128 192)' style='mix-blend-mode:multiply'/>";
+    let (own, with_page) = ([64, 128, 192], [64, 64, 0]);
+    let alone = svg("width='60' height='60'", blend);
+    assert_eq!(on_orange(&format!("<img src='{alone}'>")), own);
+    let background = format!("<div style=\"height: 60px; background: url('{alone}')\"></div>");
+    assert_eq!(on_orange(&background), own);
+    // in a group, which blends with what is behind it as its parent does
+    let grouped = svg(
+        "width='60' height='60'",
+        &format!("<g transform='scale(2)'>{blend}</g>"),
+    );
+    assert_eq!(on_orange(&format!("<img src='{grouped}'>")), own);
+    // what is in the image is still behind it
+    let two = svg(
+        "width='60' height='60'",
+        &format!("<rect width='60' height='60' fill='rgb(255 128 0)'/>{blend}"),
+    );
+    assert_eq!(on_orange(&format!("<img src='{two}'>")), with_page);
+    // an image in an image, and an `<svg>` in the page, which does blend with it
+    let nested = svg(
+        "width='60' height='60'",
+        &format!("<image width='60' height='60' href='{alone}'/>"),
+    );
+    assert_eq!(on_orange(&format!("<img src='{nested}'>")), own);
+    assert_eq!(
+        on_orange(&format!("<svg width='60' height='60'>{blend}</svg>")),
+        with_page
+    );
+}
+
+#[test]
+fn only_an_image_that_blends_takes_a_layer_for_it() {
+    let layers = |content: &str| {
+        let image = svg("width='60' height='60'", content);
+        let mut doc = page_in(&format!("<img src='{image}'>"), 1.0, ColorScheme::Light);
+        let mut scene = Scene::new();
+        acrender::paint_scene(&mut scene, &mut doc, 1.0, 60, 60, 0, 0);
+        let count = |c: &&RenderCommand| matches!(c, RenderCommand::PushLayer(_));
+        scene.commands.iter().filter(count).count()
+    };
+    let rect = |style: &str| format!("<rect width='60' height='60' style='{style}'/>");
+    assert_eq!(layers(&rect("")), 0);
+    assert_eq!(layers(&rect("opacity:.5")), 1);
+    assert_eq!(layers(&rect("mix-blend-mode:screen")), 2);
+    // it is apart as it is
+    let faded = format!("<g opacity='.5'>{}</g>", rect("mix-blend-mode:screen"));
+    assert_eq!(layers(&faded), 2);
 }

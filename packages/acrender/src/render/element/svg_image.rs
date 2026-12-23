@@ -1,6 +1,8 @@
 use crate::render::*;
 #[cfg(feature = "svg")]
 use crate::tiles::{Allowance, weight, weight_of};
+#[cfg(feature = "svg")]
+use acde_scene::{RenderCommand, peniko::BlendMode};
 
 /// acrender: an SVG image drawn into its own scene at `width` x `height`, its viewport fitted as for an `<img>` of that
 /// size (a canvas's drawImage of an SVG `<img>`)
@@ -32,6 +34,34 @@ pub(crate) struct ShownSvg {
     pub(crate) fitted: bool,
 }
 
+/// acrender: whether something in `scene` blends with what `scene` is painted over: a layer with a blend mode that is in
+/// no layer of its own (one that only clips is none, nor is one that changes nothing, which a renderer may leave out)
+#[cfg(feature = "svg")]
+fn blends_with_what_is_behind(scene: &Scene) -> bool {
+    let mut open = Vec::new();
+    let mut apart = 0;
+    for command in &scene.commands {
+        let own = match command {
+            RenderCommand::PushLayer(layer) => {
+                let blends = layer.blend != BlendMode::default();
+                if blends && apart == 0 {
+                    return true;
+                }
+                blends || layer.alpha < 1.0 || layer.filter.is_some()
+            }
+            RenderCommand::PushClipLayer(_) => false,
+            RenderCommand::PopLayer => {
+                apart -= usize::from(open.pop().unwrap_or(false));
+                continue;
+            }
+            _ => continue,
+        };
+        apart += usize::from(own);
+        open.push(own);
+    }
+    false
+}
+
 /// acrender: the document of an SVG image, whether it paints past its viewport, and what it takes to paint that again.
 /// What it paints more than once is paid from `again`, as in what shows it
 #[cfg(feature = "svg")]
@@ -55,6 +85,22 @@ fn paint_svg_document(doc: &BaseDocument, again: &Allowance) -> (Scene, bool, u6
             && (root.style()).is_none_or(|style| style.groups.filter().0.is_empty())
             && room.contains_rect(*root.ink_overflow())
     });
+    // an image is a picture of its own: what is in it blends with the rest of it, not with the page (Compositing 1 §2.1)
+    if blends_with_what_is_behind(&scene) {
+        let picture = std::mem::take(&mut scene);
+        // past its edges, which are to be smoothed once
+        let area = Rect::new(0.0, 0.0, width.into(), height.into()).inflate(1.0, 1.0);
+        layers::push_layer(
+            &mut scene,
+            &area,
+            ALMOST_OPAQUE,
+            Affine::IDENTITY,
+            None,
+            None,
+        );
+        scene.append_scene(picture, Affine::IDENTITY);
+        scene.pop_layer();
+    }
     let work = weight(&scene);
     (scene, !fits, work)
 }
