@@ -16,6 +16,10 @@ const LEAST_SIGMA: f64 = 0.05;
 /// nothing in it that the pixels between would show
 const SMALL_SIGMA: f64 = 8.0;
 
+/// The room around the smaller picture for all that a blur of its size spreads. One askew can be far longer than it is
+/// wide, and gets no more room than this or half of the picture
+const ROOM: usize = 6 * SMALL_SIGMA as usize + 1;
+
 /// The picture of a layer: premultiplied colours, row by row
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
@@ -94,10 +98,16 @@ impl Picture {
             return self.blur_by(wide);
         }
         let wide = wide.on(cell);
-        let around = [wide.xx, wide.yy].map(|v| (v.max(0.0).sqrt() * 3.0).ceil() as usize + 1);
+        let around = self.around(wide, cell);
         let mut small = self.shrunk(cell, around);
         small.blur_by(wide);
         self.fill_from(&small, cell, around);
+    }
+
+    /// The cells that a blur by `wide` of them gets on every side of the picture
+    fn around(&self, wide: Covariance, cell: [usize; 2]) -> [usize; 2] {
+        let room = |along: f64, side: usize| ((along.max(0.0).sqrt() * 3.0).ceil() as usize + 1).min(ROOM.max(side / 2));
+        [room(wide.xx, self.size.0 / cell[0]), room(wide.yy, self.size.1 / cell[1])]
     }
 
     fn blur_by(&mut self, wide: Covariance) {
@@ -414,6 +424,23 @@ mod tests {
         assert_eq!(Covariance::of(Affine::IDENTITY, [1000.0, 0.0]).cell(), [64, 1], "only along what is blurred");
         assert_eq!(Covariance::of(Affine::rotate(0.7), [1000.0, 0.0]).cell(), [1, 1], "a line askew stays as thin as it is");
         assert_eq!(Covariance::of(Affine::IDENTITY, [15.9; 2]).cell(), [1, 1]);
+    }
+
+    #[test]
+    fn a_smaller_picture_stays_small_however_long_the_blur() {
+        for (width, height) in [(1, 1), (100, 80), (3000, 40), (900, 900)] {
+            for (deviations, turn) in [([4096.0, 16.0], 0.7), ([f32::MAX, 23.0], 0.01), ([4096.0; 2], 0.0), ([16.0, 4096.0], 1.5), ([4096.0, 0.0], 0.0)] {
+                let wide = Covariance::of(Affine::rotate(turn), deviations);
+                let (cell, picture) = (wide.cell(), Picture { size: (width, height), pixels: Vec::new() });
+                let around = picture.around(wide.on(cell), cell);
+                let cells = (width.div_ceil(cell[0]) + 2 * around[0]) * (height.div_ceil(cell[1]) + 2 * around[1]);
+                let most = (2 * width + 2 * ROOM) * (2 * height + 2 * ROOM);
+                assert!(cell == [1, 1] || cells <= most, "{width}x{height} by {deviations:?}: {cells} cells");
+            }
+        }
+        let mut picture = dot(41);
+        picture.apply(&filter(AxisBlur { x: 4096.0, y: 16.0, linear: true }), Affine::rotate(0.7));
+        assert!(picture.pixels.iter().flatten().all(|v| (0.0..=1.0).contains(v)));
     }
 
     #[test]
