@@ -1,7 +1,7 @@
 [package]
 name = "acde-scene"
 description = "The 2D scene that acrender paints into and the GPU backends draw: commands, filters, compose parts"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 repository = "https://github.com/0x00-Community/acrender"
 license = "AGPL-3.0-only"
