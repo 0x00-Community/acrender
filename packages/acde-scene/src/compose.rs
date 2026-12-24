@@ -161,13 +161,7 @@ pub struct Segment {
 }
 
 fn gpu_image(command: &RenderCommand) -> bool {
-    let brush = match command {
-        RenderCommand::Fill(c) => &c.brush,
-        RenderCommand::Stroke(c) => &c.brush,
-        RenderCommand::GlyphRun(c) => &c.brush,
-        _ => return false,
-    };
-    matches!(brush, crate::Paint::Image(i) if i.image.data.data().is_empty())
+    matches!(command.brush(), Some(crate::Paint::Image(i)) if i.image.data.data().is_empty())
 }
 
 impl Segment {

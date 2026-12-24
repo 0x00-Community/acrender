@@ -210,6 +210,23 @@ pub enum RenderCommand {
     BoxShadow(BoxShadowCommand),
 }
 
+impl RenderCommand {
+    /// What a fill, a stroke or a glyph run paints with
+    pub fn brush(&self) -> Option<&Paint> {
+        match self {
+            Self::Fill(FillCommand { brush, .. }) | Self::Stroke(StrokeCommand { brush, .. }) | Self::GlyphRun(GlyphRunCommand { brush, .. }) => Some(brush),
+            _ => None,
+        }
+    }
+
+    pub fn brush_mut(&mut self) -> Option<&mut Paint> {
+        match self {
+            Self::Fill(FillCommand { brush, .. }) | Self::Stroke(StrokeCommand { brush, .. }) | Self::GlyphRun(GlyphRunCommand { brush, .. }) => Some(brush),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerCommand {
     pub fill: Fill,
