@@ -371,7 +371,10 @@ impl LayoutPassState<'_> {
             vertical_margins_are_collapsible: taffy::Line::FALSE,
         };
         let node = crate::taffy_node_id(cell.node_id);
+        let outer = self.cell_of_height;
+        self.cell_of_height = cell.height_is_definite.then_some(cell.node_id);
         let contents = self.measure_contents(node, inputs).height;
+        self.cell_of_height = outer;
         let frame = self.layout_frame();
         let shift = frame.logical_rect(self.nodes[cell.node_id].baseline_shift());
         let contents = contents - shift.top;
@@ -401,15 +404,7 @@ impl LayoutPassState<'_> {
         let style = cell.style();
         let length = SpecifiedHeight::of(style.min_size.height.into()).length;
         let around = match style.box_sizing {
-            taffy::BoxSizing::ContentBox => {
-                let padding = style
-                    .padding
-                    .resolve_or_zero(Some(width), resolve_calc_value);
-                let border = style
-                    .border
-                    .resolve_or_zero(Some(width), resolve_calc_value);
-                (padding + border).vertical_axis_sum()
-            }
+            taffy::BoxSizing::ContentBox => cell.vertical_edges(width),
             taffy::BoxSizing::BorderBox => 0.0,
         };
         MeasuredCell {

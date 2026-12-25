@@ -143,7 +143,11 @@ pub fn config(width: u32, height: u32, scale: f32, base_url: Option<String>) -> 
 
 /// Parse `text` as an HTML document (not resolved)
 pub fn load(text: &str, config: DocumentConfig) -> BaseDocument {
-    let mut doc = BaseDocument::new(config);
+    load_into(BaseDocument::new(config), text)
+}
+
+/// Parse `text` into the empty document `doc`
+pub fn load_into(mut doc: BaseDocument, text: &str) -> BaseDocument {
     let document = doc.root_node().id;
     {
         let mut m = doc.mutate();

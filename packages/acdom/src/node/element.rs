@@ -868,6 +868,17 @@ impl ElementData {
         std::mem::take(&mut self.inline_layout_data)
     }
 
+    /// acrender: a replaced element or a form control, which a `display` of a table part makes inline
+    pub(crate) fn is_never_of_table(&self) -> bool {
+        matches!(
+            self.name.local,
+            local_name!("img")
+                | local_name!("input")
+                | local_name!("textarea")
+                | local_name!("select")
+        ) || crate::layout::replaced::is_replaced_element(self)
+    }
+
     pub(crate) fn is_button_input(&self) -> bool {
         self.button_input_label().is_some()
     }

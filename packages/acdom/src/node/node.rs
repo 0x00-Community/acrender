@@ -469,13 +469,16 @@ impl Node {
     /// atomic boxes); `None` for boxes without a style
     pub fn display_style(&self) -> Option<Display> {
         let display = Display::from_acss(*self.style()?.groups.display());
-        Some(
-            if self.element_data().is_some_and(|el| el.is_button_input()) {
-                display.for_button_input()
-            } else {
-                display
-            },
-        )
+        let element = self.element_data();
+        Some(match element {
+            Some(element) if element.is_button_input() => display.for_button_input(),
+            // acrender: a replaced element and a form control are no part of a table (CSS Display
+            // 3 §2.4)
+            Some(element) if display.is_of_table() && element.is_never_of_table() => {
+                Display::INLINE
+            }
+            _ => display,
+        })
     }
 
     /// acrender: the descendants are gone through with a stack of their own rather than

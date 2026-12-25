@@ -78,3 +78,22 @@ fn cells_are_aligned_by_their_baselines_again_after_a_change() {
         assert_eq!(tops(&doc), expected, "{style}");
     }
 }
+
+/// The `height` of a cell is that of its border box in quirks mode, whatever its `box-sizing`
+#[test]
+fn a_cell_is_as_high_as_its_height_says_in_quirks_mode() {
+    let table = "<style>body { margin: 0; font: 0/0 monospace } \
+                 td { padding: 20px; height: 100px; border: 1px solid }</style>\
+                 <table class=r cellspacing=8><tr><td class=r></table>\
+                 <table class=r style='border-collapse:collapse'><tr><td class=r></table>";
+    let heights = |doc: &BaseDocument| [1, 3].map(|box_| boxes(doc)[box_ * 4 + 3]);
+    let mut quirks = BaseDocument::new(support::config(800, 600, 1.0, None));
+    assert!(quirks.set_quirks_mode(true));
+    let mut quirks = support::load_into(quirks, table);
+    quirks.resolve(0.0);
+    let standards = support::resolved(table);
+    assert_eq!(
+        (heights(&quirks), heights(&standards)),
+        ([100.0; 2], [142.0, 141.0])
+    );
+}

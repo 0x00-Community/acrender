@@ -163,7 +163,7 @@ impl ColumnLayout {
         let mut content_max: Vec<f32> = vec![0.0; count];
         let mut spanning: Vec<usize> = Vec::new();
         for (index, (cell, spec)) in cells.iter().zip(&self.cells).enumerate() {
-            if cell.column_span != 1 {
+            if cell.has_column_span {
                 spanning.push(index);
                 continue;
             }

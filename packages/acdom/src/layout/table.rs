@@ -483,17 +483,28 @@ pub struct TableCell {
     /// acrender: how many rows and columns the cell spans (`rowspan`, `colspan`)
     pub row_span: u16,
     pub column_span: u16,
+    /// acrender: whether it has a `colspan`, of columns that may be left out ([`merge_columns`])
+    pub(super) has_column_span: bool,
     style: taffy::Style<String>,
     /// acrender: the cell's `width`, which sizes its column when it is in the first row
     pub(super) width: taffy::Dimension,
     /// acrender: whether percentages of its height are of one, rather than `auto` (as Chrome has
     /// it: with a `height` of the cell or the table)
-    height_is_definite: bool,
+    pub(super) height_is_definite: bool,
 }
 
 impl TableCell {
     pub(crate) fn style(&self) -> &taffy::Style<String> {
         &self.style
+    }
+
+    /// Its padding and border above and below, `width` wide
+    pub(super) fn vertical_edges(&self, width: f32) -> f32 {
+        let padding = self.style.padding;
+        let border = self.style.border;
+        let edges = padding.resolve_or_zero(Some(width), resolve_calc_value)
+            + border.resolve_or_zero(Some(width), resolve_calc_value);
+        edges.vertical_axis_sum()
     }
 }
 
@@ -745,16 +756,27 @@ pub(crate) fn build_table_context(
         }
         cell.height_is_definite |= table_height_is_given;
     }
-    // Trailing `<col>` columns which contain no cells and have no definite width
-    // (i.e. would be zero-width) are dropped, so they don't add border-spacing.
-    let is_auto = |spec: &WidthSpec| spec.length.is_none() && (!is_fixed || spec.percent.is_none());
-    while column_sizes.len() > cursor.num_columns as usize
-        && column_sizes.last().is_some_and(is_auto)
-    {
-        column_sizes.pop();
-        columns.pop();
+    let mut num_columns = cursor.num_columns.max(column_sizes.len() as u16);
+    // acrender: with collapsed borders there is no spacing, and a border knows its column
+    if !is_fixed && border_collapse == BorderCollapse::Separate {
+        num_columns = merge_columns(&mut cells, &mut columns, &mut column_sizes, num_columns);
+    } else if !is_fixed {
+        let is_auto = |spec: &WidthSpec| {
+            spec.length.is_none_or(|length| length <= 0.0) && spec.percent.is_none()
+        };
+        while num_columns > cursor.num_columns && column_sizes.last().is_some_and(is_auto) {
+            column_sizes.pop();
+            columns.pop();
+            num_columns -= 1;
+        }
+        // The others in which no cell starts take nothing of what the table is wider
+        let kept = kept_columns(&cells, &column_sizes, num_columns);
+        for (size, kept) in column_sizes.iter_mut().zip(kept) {
+            if !kept {
+                size.length = Some(0.0);
+            }
+        }
     }
-    let num_columns = cursor.num_columns.max(column_sizes.len() as u16);
 
     // acrender: with collapsed borders the cells hold half of the borders around them, and the
     // table half of the outer ones (the other half is its outer cells')
@@ -774,6 +796,17 @@ pub(crate) fn build_table_context(
         for cell in &mut cells {
             if let Some(border) = collapsed.cell(cell.node_id) {
                 cell.style.border = border.map(style_helpers::length);
+            }
+        }
+    }
+    // acrender: in quirks mode the `height` of a cell is that of its border box
+    // (https://quirks.spec.whatwg.org/#the-table-cell-height-box-sizing-quirk)
+    if doc.quirks_mode() {
+        for cell in &mut cells {
+            let height = SpecifiedHeight::of(cell.style.min_size.height.into()).length;
+            if let (Some(height), taffy::BoxSizing::ContentBox) = (height, cell.style.box_sizing) {
+                let around = cell.vertical_edges(0.0);
+                cell.style.min_size.height = style_helpers::length((height - around).max(0.0));
             }
         }
     }
@@ -852,6 +885,59 @@ pub(crate) fn build_table_context(
         },
         layout_children,
     )
+}
+
+/// acrender: by column of the `count` a table has, whether it has a width or a cell starts in it
+fn kept_columns(cells: &[TableCell], sizes: &[WidthSpec], count: u16) -> Vec<bool> {
+    let has_width =
+        |size: &WidthSpec| size.length.is_some_and(|length| length > 0.0) || size.percent.is_some();
+    let mut kept: Vec<bool> = sizes.iter().map(has_width).collect();
+    kept.resize(usize::from(count), false);
+    for cell in cells {
+        if let Some(kept) = kept.get_mut(usize::from(cell.column)) {
+            *kept = true;
+        }
+    }
+    kept
+}
+
+/// acrender: leaves out the columns without a width in which no cell starts. They take no width
+/// and no spacing
+/// (css-tables-3 "track merging", as Chrome does it).
+fn merge_columns(
+    cells: &mut [TableCell],
+    columns: &mut Vec<TableColumn>,
+    sizes: &mut Vec<WidthSpec>,
+    count: u16,
+) -> u16 {
+    let kept = kept_columns(cells, sizes, count);
+    let span = |cell: &TableCell| {
+        let start = usize::from(cell.column).min(usize::from(count));
+        start..(start + usize::from(cell.column_span)).min(usize::from(count))
+    };
+    if !kept.contains(&false) {
+        return count;
+    }
+    let mut before = Vec::with_capacity(kept.len() + 1);
+    let mut left = 0u16;
+    for kept in &kept {
+        before.push(left);
+        left += u16::from(*kept);
+    }
+    before.push(left);
+    for cell in cells {
+        let columns = span(cell);
+        (cell.column, cell.column_span) = (
+            before[columns.start],
+            before[columns.end] - before[columns.start],
+        );
+        cell.style.grid_column.end = style_helpers::span(cell.column_span);
+    }
+    let mut of_column = kept.iter();
+    columns.retain(|_| of_column.next().copied().unwrap_or(false));
+    let mut of_size = kept.iter();
+    sizes.retain(|_| of_size.next().copied().unwrap_or(false));
+    left
 }
 
 impl LayoutPassState<'_> {
@@ -1175,30 +1261,22 @@ fn collect_columns(
                 .unwrap_or(1);
             let column = match style.size.width.tag() {
                 taffy::CompactLength::LENGTH_TAG => {
-                    // A definite `max-width` clamps the column width; a zero width is treated as auto
+                    // `max-width` does nothing on a column, and `min-width` only with a width
                     let mut width = style.size.width.value();
-                    if style.max_size.width.into_raw().tag() == taffy::CompactLength::LENGTH_TAG {
-                        width = width.min(style.max_size.width.into_raw().value());
+                    if style.min_size.width.into_raw().tag() == taffy::CompactLength::LENGTH_TAG {
+                        width = width.max(style.min_size.width.into_raw().value());
                     }
                     WidthSpec {
-                        length: Some(width).filter(|width| *width > 0.0),
+                        length: Some(width),
                         ..WidthSpec::default()
                     }
                 }
                 taffy::CompactLength::PERCENT_TAG => WidthSpec {
-                    percent: Some(style.size.width.value()),
+                    percent: Some(style.size.width.value()).filter(|percent| *percent > 0.0),
                     ..WidthSpec::default()
                 },
                 // Browsers treat calc() widths on columns as auto
                 _ => WidthSpec::default(),
-            };
-            // A definite `min-width` on a column acts as a floor on its width
-            let column = match style.min_size.width.into_raw().tag() {
-                taffy::CompactLength::LENGTH_TAG if column == WidthSpec::default() => WidthSpec {
-                    length: Some(style.min_size.width.into_raw().value()),
-                    ..column
-                },
-                _ => column,
             };
             for _ in 0..span {
                 columns.push(TableColumn {
@@ -1418,6 +1496,7 @@ fn collect_table_cells(
                 column: col,
                 row_span: rowspan,
                 column_span: colspan,
+                has_column_span: colspan != 1,
                 style,
                 width,
                 height_is_definite: height.length.is_some(),
@@ -1782,6 +1861,7 @@ mod tests {
             column,
             row_span,
             column_span,
+            has_column_span: column_span != 1,
             style: taffy::Style::default(),
             width: taffy::Dimension::auto(),
             height_is_definite: false,
@@ -2034,7 +2114,7 @@ mod tests {
     #[test]
     fn spans_are_parsed_and_clamped_as_in_chrome() {
         let doc = load(
-            "<table id=t><tr><td colspan=\"5000\"></td><td rowspan=\" 2px\"></td>\
+            "<table id=t style=\"table-layout: fixed; width: 9px\"><tr><td colspan=\"5000\"></td><td rowspan=\" 2px\"></td>\
              <td colspan=\"0\"></td><td colspan=\"70000\"></td><td colspan=x></td></tr><tr></tr></table>",
         );
         let spans: Vec<_> = table(&doc, by_id(&doc, "t"))

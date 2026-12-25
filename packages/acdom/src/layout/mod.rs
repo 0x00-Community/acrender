@@ -92,6 +92,8 @@ pub(crate) struct LayoutPassState<'doc> {
     /// acrender: a box whose contents are being measured for its ratio, and the height of its
     /// content box by the ratio
     basis_of_height: Option<(crate::NodeId, f32)>,
+    /// acrender: a table cell being measured whose percentages of the height will be of one
+    pub(crate) cell_of_height: Option<crate::NodeId>,
     /// acrender: the box whose least width is being found, last
     in_least_width: Option<crate::NodeId>,
     /// acrender: the flex container that lays out its items, with the width of its content box
@@ -138,6 +140,7 @@ impl<'doc> LayoutPassState<'doc> {
             disturbances: 0,
             measuring_contents: None,
             basis_of_height: None,
+            cell_of_height: None,
             in_least_width: None,
             flex_room: None,
         }
@@ -383,6 +386,12 @@ impl LayoutPassState<'_> {
 
     /// The height that percentages of `node`, a child of a box that is no containing block, are of
     fn basis_of_height_of(&self, node: &Node) -> Option<f32> {
+        // What scrolls in a cell asks for no height of its own (css-tables-3 §3.9, as Chrome)
+        if self.cell_of_height.is_some() && node.layout_parent.get() == self.cell_of_height {
+            use acss::properties::keywords::Overflow::{Auto, Scroll};
+            let overflow = node.style().map(|style| *style.groups.overflow_y());
+            return matches!(overflow, Some(Auto | Scroll)).then_some(0.0);
+        }
         let (parent, height) = self.basis_of_height?;
         let child = node.layout_parent.get() == Some(parent) && !node.is_out_of_flow();
         (child && is_no_containing_block(&self.nodes[parent])).then_some(height)

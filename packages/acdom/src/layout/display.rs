@@ -150,6 +150,14 @@ impl Display {
 
     /// A button-like `<input>` (submit, reset, button, color…) is an atomic box: inline-block
     /// when inline-level, block otherwise
+    /// acrender: whether it is one of the parts of a table
+    pub fn is_of_table(self) -> bool {
+        matches!(
+            self.outside(),
+            DisplayOutside::InternalTable | DisplayOutside::TableCaption
+        )
+    }
+
     pub fn for_button_input(self) -> Display {
         match self.outside {
             DisplayOutside::None => self,
