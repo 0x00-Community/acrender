@@ -107,7 +107,7 @@ impl BaseDocument {
                 self.pick_source(&set, sizes.as_deref(), href.as_deref(), None)?
                     .0
             }
-            None => href?,
+            None => href.filter(|href| !href.is_empty())?,
         };
         let url = self.url.resolve_relative(&href)?;
         if media.is_some_and(|media| !self.media_matches_now(&media)) {

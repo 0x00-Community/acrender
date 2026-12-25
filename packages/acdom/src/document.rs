@@ -1275,11 +1275,14 @@ impl BaseDocument {
     }
 
     /// acrender: whether `node_id` is a `<link>` in the document whose `rel` has `stylesheet` and
-    /// that has an `href` (an external resource link that contributes to styling)
+    /// that has an `href` with something in it (an external resource link that contributes to styling; an
+    /// empty one is not the document's own URL but no link, as HTML's "create a link request" has it)
     pub(crate) fn links_stylesheet(&self, node_id: NodeId) -> bool {
         let node = &self.nodes[node_id];
         node.flags.is_in_document()
-            && node.attr(local_name!("href")).is_some()
+            && node
+                .attr(local_name!("href"))
+                .is_some_and(|href| !href.is_empty())
             && node.attr(local_name!("rel")).is_some_and(|rels| {
                 rels.split_ascii_whitespace()
                     .any(|rel| rel.eq_ignore_ascii_case("stylesheet"))

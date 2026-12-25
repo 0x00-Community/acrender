@@ -574,6 +574,23 @@ mod tests {
         doc.mutate().set_attribute(link, rel, "stylesheet");
         assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Loading));
         assert!(!doc.has_pending_critical_resources());
+
+        let href = crate::qual_name!("href");
+        doc.mutate().set_attribute(link, href.clone(), "");
+        assert_eq!(
+            doc.stylesheet_load(link),
+            None,
+            "an empty href links nothing"
+        );
+        doc.mutate().set_attribute(link, href.clone(), "b.css");
+        assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Loading));
+        let mut m = doc.mutate();
+        m.set_attribute(link, crate::qual_name!("rel"), "preload");
+        m.set_attribute(link, crate::qual_name!("as"), "style");
+        drop(m);
+        assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Loading));
+        doc.mutate().set_attribute(link, href, "");
+        assert_eq!(doc.stylesheet_load(link), None, "nor is anything preloaded");
     }
 
     #[test]
