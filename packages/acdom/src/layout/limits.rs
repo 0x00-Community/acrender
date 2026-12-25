@@ -10,10 +10,11 @@ use taffy::{
     ResolveOrZero as _, RunMode, Size, SizingMode,
 };
 
+use super::ratio::{Place, Ratio};
 use super::{LayoutPassState, dom_node_id, resolve_calc_value, taffy_node_id};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Keyword {
+pub(super) enum Keyword {
     MinContent,
     MaxContent,
     FitContent,
@@ -21,7 +22,7 @@ enum Keyword {
     Stretch,
 }
 
-fn keyword<L>(size: &SizeOf<L>) -> Option<Keyword> {
+pub(super) fn keyword<L>(size: &SizeOf<L>) -> Option<Keyword> {
     match size {
         SizeOf::MinContent => Some(Keyword::MinContent),
         SizeOf::MaxContent => Some(Keyword::MaxContent),
@@ -36,16 +37,17 @@ fn keyword<L>(size: &SizeOf<L>) -> Option<Keyword> {
 struct Keywords {
     min: Size<Option<Keyword>>,
     max: Size<Option<Keyword>>,
+    ratio: Option<(Ratio, Place)>,
 }
 
 /// What the contents of a box are measured in
 #[derive(Clone, Copy)]
-struct Room {
-    child: NodeId,
+pub(super) struct Room {
+    pub(super) child: NodeId,
     /// The width of the containing block's content box, when it is known
-    parent: Option<f32>,
+    pub(super) parent: Option<f32>,
     /// The same without the box's margins, or what its container is measured in
-    available: AvailableSpace,
+    pub(super) available: AvailableSpace,
 }
 
 impl LayoutPassState<'_> {
@@ -59,7 +61,7 @@ impl LayoutPassState<'_> {
         let mut unlimited: Vec<crate::NodeId> = Vec::new();
         let children = self.nodes[dom_node_id(node_id)].layout_children.borrow();
         for &child in children.as_deref().unwrap_or_default() {
-            match self.limit_keywords(child) {
+            match self.limit_keywords(node_id, child) {
                 Some(keywords) => limited.push((child, keywords)),
                 None if measured && self.content_limits.contains_key(&child) => {
                     unlimited.push(child);
@@ -82,14 +84,20 @@ impl LayoutPassState<'_> {
                 let limits = |keyword: &Keyword| *keyword != Keyword::Stretch;
                 keywords.max = keywords.max.map(|keyword| keyword.filter(limits));
             }
-            self.doc.content_limits.remove(&child);
+            // Its contents are measured without its ratio and limits
+            let measured = ContentLimits {
+                by_ratio: keywords.ratio.is_some(),
+                ..ContentLimits::default()
+            };
+            self.doc.content_limits.insert(child, measured);
             let limits = self.measure_limits_of(node_id, child, keywords, inner, inputs.axis);
             self.doc.content_limits.insert(child, limits);
         }
     }
 
-    fn limit_keywords(&self, child: crate::NodeId) -> Option<Keywords> {
+    fn limit_keywords(&self, parent: NodeId, child: crate::NodeId) -> Option<Keywords> {
         let node = &self.nodes[child];
+        let ratio = self.ratio_of(parent, child);
         let groups = &node.style()?.groups;
         let min = Size {
             width: keyword(groups.min_width()),
@@ -101,13 +109,15 @@ impl LayoutPassState<'_> {
         };
         let any = [min.width, min.height, max.width, max.height];
         // Chrome's table cells take the keywords for none
-        (any.iter().any(Option::is_some) && !node.is_table_cell()).then(|| Keywords {
+        let any = any.iter().any(Option::is_some) && !node.is_table_cell();
+        (any || ratio.is_some()).then(|| Keywords {
             min: self.layout_frame().logical_size(min),
             max: self.layout_frame().logical_size(max),
+            ratio,
         })
     }
 
-    fn layout_frame(&self) -> acss_taffy::Frame {
+    pub(super) fn layout_frame(&self) -> acss_taffy::Frame {
         #[cfg(feature = "writing-mode")]
         {
             self.layout_wm
@@ -229,8 +239,15 @@ impl LayoutPassState<'_> {
             let width = width
                 .maybe_clamp(limit(min_width.or(min)), limit(max_width.or(max)))
                 .max(around.width);
-            let known = AvailableSpace::Definite(width);
-            let height = self.content_size(room, Some(width), known).height;
+            let known = Size {
+                width: AvailableSpace::Definite(width),
+                height: AvailableSpace::MaxContent,
+            };
+            let given = Size {
+                width: Some(width),
+                height: None,
+            };
+            let height = self.content_size(room, given, known).height;
             (height - adjustment.height).max(0.0)
         });
 
@@ -239,21 +256,35 @@ impl LayoutPassState<'_> {
             _ => height,
         };
 
-        let frame = self.layout_frame();
-        ContentLimits {
-            min: frame.logical_size(Size {
+        let mut limits = ContentLimits {
+            min: Size {
                 width: min_width,
                 height: height_of(keywords.min.height),
-            }),
-            max: frame.logical_size(Size {
+            },
+            max: Size {
                 width: max_width,
                 height: height_of(keywords.max.height),
-            }),
+            },
+            ..ContentLimits::default()
+        };
+        if let Some((ratio, place)) = keywords.ratio {
+            self.size_by_ratio(parent, room, inner, ratio, place, &mut limits);
+        }
+        let frame = self.layout_frame();
+        ContentLimits {
+            min: frame.logical_size(limits.min),
+            max: frame.logical_size(limits.max),
+            size: frame.logical_size(limits.size),
+            ..limits
         }
     }
 
     /// Whether a child of `parent` with an `auto` width is as wide as there is room for
-    fn stretches(&self, parent: NodeId, child: &super::taffy_style::LayoutStyle<'_>) -> bool {
+    pub(super) fn stretches(
+        &self,
+        parent: NodeId,
+        child: &super::taffy_style::LayoutStyle<'_>,
+    ) -> bool {
         let node = &self.nodes[dom_node_id(parent)];
         if node.flags.is_inline_root()
             || child.position() == taffy::Position::Absolute
@@ -270,7 +301,10 @@ impl LayoutPassState<'_> {
                     style.flex_direction(),
                     taffy::FlexDirection::Column | taffy::FlexDirection::ColumnReverse
                 );
+                let margin = child.margin();
                 column
+                    && !margin.left.is_auto()
+                    && !margin.right.is_auto()
                     && matches!(
                         align,
                         taffy::AlignItems::NORMAL | taffy::AlignItems::STRETCH
@@ -281,8 +315,14 @@ impl LayoutPassState<'_> {
     }
 
     /// The width of the border box around the contents alone
-    fn content_width(&mut self, room: Room, keyword: Keyword) -> f32 {
-        let mut content = |available| self.content_size(room, None, available).width;
+    pub(super) fn content_width(&mut self, room: Room, keyword: Keyword) -> f32 {
+        let mut content = |available| {
+            let available = Size {
+                width: available,
+                height: AvailableSpace::MaxContent,
+            };
+            self.content_size(room, Size::NONE, available).width
+        };
         match (keyword, room.available) {
             (Keyword::MinContent, _) => content(AvailableSpace::MinContent),
             (Keyword::MaxContent, _) => content(AvailableSpace::MaxContent),
@@ -297,24 +337,22 @@ impl LayoutPassState<'_> {
         }
     }
 
-    /// The border box around the contents alone, in one axis: the height for a `known` width
-    fn content_size(
+    /// The border box around the contents alone, in one axis: the height for a `known` width, or the
+    /// width, for a `known` height if any
+    pub(super) fn content_size(
         &mut self,
         room: Room,
-        known: Option<f32>,
-        available: AvailableSpace,
+        known: Size<Option<f32>>,
+        available: Size<AvailableSpace>,
     ) -> Size<f32> {
         let inputs = LayoutInput {
             run_mode: RunMode::ComputeSize,
             sizing_mode: SizingMode::ContentSize,
-            axis: match known {
+            axis: match known.width {
                 Some(_) => RequestedAxis::Vertical,
                 None => RequestedAxis::Horizontal,
             },
-            known_dimensions: Size {
-                width: known,
-                height: None,
-            },
+            known_dimensions: known,
             known_dimensions_are_definite: Size {
                 width: true,
                 height: true,
@@ -323,10 +361,7 @@ impl LayoutPassState<'_> {
                 width: room.parent,
                 height: None,
             },
-            available_space: Size {
-                width: available,
-                height: AvailableSpace::MaxContent,
-            },
+            available_space: available,
             vertical_margins_are_collapsible: taffy::Line::FALSE,
         };
         let child = dom_node_id(room.child);
@@ -334,7 +369,9 @@ impl LayoutPassState<'_> {
         if let Some(output) = cache.and_then(|cache| cache.get(&inputs)) {
             return output.size;
         }
+        let outer = self.measuring_contents.replace(child);
         let output = self.compute_child_layout_internal(room.child, inputs, None);
+        self.measuring_contents = outer;
         let size = output.size;
         let data = self.nodes[child].layout_data_mut();
         let cache = data.content_cache.get_or_insert_default();

@@ -40,6 +40,9 @@ pub struct ReplacedContext {
     /// used to fill in dimensions the intrinsic sizes leave unresolved. 300x150
     /// for most replaced elements; zero for an image with no loaded resource.
     pub default_object_size: taffy::Size<f32>,
+    /// acrender: whether the least width of the box around the element is being found, in which
+    /// a percentage of that width is zero (https://drafts.csswg.org/css-sizing-3/#min-content-zero)
+    pub in_least_width: bool,
 }
 
 /// Whether a height/width value is violating it's min- and max- constraints
@@ -143,6 +146,20 @@ pub fn compute_replaced_layout(
                 height: height.max(pb_sum.height),
             });
         }
+    }
+
+    // acrender
+    let percentage = |width: taffy::Dimension| {
+        !width.is_auto()
+            && !width.is_sizing_keyword()
+            && width.maybe_resolve(None, &resolve_calc_value).is_none()
+    };
+    if context.in_least_width
+        && known_dimensions.width.is_none()
+        && requested_axis == RequestedAxis::Horizontal
+        && percentage(style.size().width)
+    {
+        return LayoutOutput::from_outer_size(pb_sum);
     }
 
     // Use aspect_ratio from style, fall back to inherent aspect ratio (if any).

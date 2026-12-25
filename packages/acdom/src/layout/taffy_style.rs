@@ -62,7 +62,7 @@ impl crate::BaseDocument {
     /// acrender: whether `node` is an `<img>` in a line that has no picture and is a phrasing element like
     /// any other, which `width` and `height` do not apply to (https://html.spec.whatwg.org/#images-3).
     /// One with both given keeps its place when it says nothing, or in quirks mode
-    fn is_image_as_text(&self, node: &Node, style: &ComputedStyle) -> bool {
+    pub(super) fn is_image_as_text(&self, node: &Node, style: &ComputedStyle) -> bool {
         use acss::values::length::SizeOf;
         let missing = node.element_data().and_then(|e| e.missing_image());
         missing.is_some_and(|missing| {

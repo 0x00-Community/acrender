@@ -30,6 +30,7 @@ pub(crate) mod limits; // acrender
 pub(crate) mod list;
 pub(crate) mod overflow; // acrender
 pub(crate) mod paint_tree;
+mod ratio; // acrender
 pub(crate) mod replaced;
 mod round; // acrender
 pub mod select; // acrender
@@ -122,6 +123,14 @@ pub(crate) struct LayoutPassState<'doc> {
     /// acrender: how many times in this pass a box was laid out or its lines were broken: a box
     /// whose measuring moved it is `LayoutData::disturbed`
     pub(crate) disturbances: u64,
+    /// acrender: the box whose contents are being measured for its limits or its ratio, which its
+    /// ratio does not size meanwhile (see `layout::ratio`)
+    measuring_contents: Option<crate::NodeId>,
+    /// acrender: a box whose contents are being measured for its ratio, and the height of its
+    /// content box by the ratio
+    basis_of_height: Option<(crate::NodeId, f32)>,
+    /// acrender: the box whose least width is being found, last
+    in_least_width: Option<crate::NodeId>,
 }
 
 impl<'doc> LayoutPassState<'doc> {
@@ -161,6 +170,9 @@ impl<'doc> LayoutPassState<'doc> {
             holds_a_line_box: std::collections::HashMap::new(),
             struts: list::Struts::default(),
             disturbances: 0,
+            measuring_contents: None,
+            basis_of_height: None,
+            in_least_width: None,
         }
     }
 }
@@ -224,9 +236,22 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
-        let inputs = self.size_contained_inputs(node_id, inputs);
+        let basis_of_height = self.basis_of_height; // acrender
+        let by_ratio = self.inputs_by_ratio(node_id, inputs); // acrender
+        let of_ratio = self.height_of_ratio(node_id, inputs, by_ratio); // acrender
+        let inputs = self.size_contained_inputs(node_id, by_ratio);
         self.measure_content_limits(node_id, inputs); // acrender
+        let least = inputs.known_dimensions.width.is_none()
+            && inputs.available_space.width == AvailableSpace::MinContent;
+        let in_least_width = self.in_least_width;
+        let replaced = self.nodes[dom_node_id(node_id)].data.downcast_element();
+        if !replaced.is_some_and(is_replaced_element) {
+            self.in_least_width = least.then_some(dom_node_id(node_id)); // acrender
+        }
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
+        self.in_least_width = in_least_width; // acrender
+        self.forget_height_of_ratio(node_id, of_ratio); // acrender
+        self.basis_of_height = basis_of_height; // acrender
         self.place_marker_without_line_box(node_id, inputs, &mut output); // acrender
         if inputs.run_mode == RunMode::PerformLayout {
             // acrender: a table's positioned rows and row groups, and an inline root's positioned
@@ -240,6 +265,7 @@ impl LayoutPassState<'_> {
                 (false, true) => self.lay_out_boxes_in_positioned_spans(node_id, &mut output),
                 (false, false) => Vec::new(),
             };
+            self.size_positioned_by_ratio(node_id, &output); // acrender
             compute_oof_layout(self, node_id, &mut output);
             if !in_parts.is_empty() {
                 self.add_hoisted_children(node_id, &in_parts);
@@ -774,12 +800,14 @@ impl LayoutPassState<'_> {
                             (intrinsic_sizes, default_object_size)
                         };
 
+                    let node = &self.doc.nodes[dom_node_id(node_id)];
+                    let around = node.layout_parent.get();
                     let replaced_context = ReplacedContext {
                         intrinsic_sizes,
                         default_object_size,
+                        in_least_width: around.is_some() && self.in_least_width == around,
                     };
 
-                    let node = &self.doc.nodes[dom_node_id(node_id)];
                     let mut style = self.layout_style_of(node);
                     style.set_percent_basis(orthogonal_percent_basis);
                     let output = compute_replaced_layout(
@@ -1038,6 +1066,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
+        let inputs = self.with_basis_of_height(node_id, inputs); // acrender
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, None)
         })
@@ -1151,6 +1180,7 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
+        let inputs = self.with_basis_of_height(node_id, inputs); // acrender
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, block_ctx)
         })

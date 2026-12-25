@@ -86,6 +86,15 @@ impl LegendBand {
 pub struct ContentLimits {
     pub min: taffy::Size<Option<f32>>,
     pub max: taffy::Size<Option<f32>>,
+    /// What an `auto` `width` or `height` comes to by `aspect-ratio`
+    pub size: taffy::Size<Option<f32>>,
+    /// What `flex-basis` comes to by `aspect-ratio`, where it is of the contents
+    pub basis: Option<f32>,
+    /// Whether the host sizes the box by its `aspect-ratio`, so that Taffy does not
+    pub by_ratio: bool,
+    /// Whether `align-self: normal` in a grid area is `start`, as it is for a box whose height
+    /// comes of its ratio
+    pub at_start: bool,
 }
 
 impl ContentLimits {
@@ -447,7 +456,12 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             true => taffy::Dimension::auto(),
             false => convert::dimension(g.width(), self.used()),
         };
-        self.size_in(taffy::Size { width, height })
+        let by_ratio = self.content_limits.size;
+        let over = |ratio: Option<f32>, styled| ratio.map_or(styled, taffy::Dimension::length);
+        self.size_in(taffy::Size {
+            width: over(by_ratio.width, width),
+            height: over(by_ratio.height, height),
+        })
     }
 
     #[inline]
@@ -504,6 +518,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         let ratio = self.style.groups.aspect_ratio();
         if self.flags.contains(StyleFlags::SIZED_BY_CONTENTS)
             || ratio.auto && self.flags.contains(StyleFlags::HAS_NATURAL_RATIO)
+            || self.content_limits.by_ratio
         {
             return None;
         }
@@ -723,6 +738,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxContainerStyle for TaffyAcs
 impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxItemStyle for TaffyAcssStyle<'_, T> {
     #[inline]
     fn flex_basis(&self) -> taffy::Dimension {
+        if let Some(basis) = self.content_limits.basis {
+            return taffy::Dimension::length(basis);
+        }
         convert::flex_basis(self.style.groups.flex_basis(), self.used())
     }
 
@@ -1107,6 +1125,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::GridItemStyle for TaffyAcssStyle<'
 
     #[inline]
     fn align_self(&self) -> Option<taffy::AlignSelf> {
+        if self.content_limits.at_start {
+            return Some(taffy::AlignSelf::START);
+        }
         self.self_alignment(
             *self.style.groups.align_self(),
             !self.align_axis_is_inline(),
