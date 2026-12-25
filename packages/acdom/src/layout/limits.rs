@@ -297,8 +297,7 @@ impl LayoutPassState<'_> {
         }
     }
 
-    /// The border box around the contents alone, in one axis: the height for a `known` width. It is
-    /// not asked of the box's cache, whose entries are of its size with its style's sizes
+    /// The border box around the contents alone, in one axis: the height for a `known` width
     fn content_size(
         &mut self,
         room: Room,
@@ -330,7 +329,16 @@ impl LayoutPassState<'_> {
             },
             vertical_margins_are_collapsible: taffy::Line::FALSE,
         };
-        self.compute_child_layout_internal(room.child, inputs, None)
-            .size
+        let child = dom_node_id(room.child);
+        let cache = self.nodes[child].layout_data_mut().content_cache.as_ref();
+        if let Some(output) = cache.and_then(|cache| cache.get(&inputs)) {
+            return output.size;
+        }
+        let output = self.compute_child_layout_internal(room.child, inputs, None);
+        let size = output.size;
+        let data = self.nodes[child].layout_data_mut();
+        let cache = data.content_cache.get_or_insert_default();
+        cache.store(&inputs, output);
+        size
     }
 }

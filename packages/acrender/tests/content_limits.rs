@@ -513,3 +513,32 @@ fn an_item_too_large_for_its_line_starts_with_it() {
         assert_eq!(rect(&html), *want, "{outer} | {style}");
     }
 }
+
+/// Each box is measured a few times, not twice as often as the one around it
+#[test]
+fn nested_limits_and_items_too_large_take_no_longer_with_each_level() {
+    let limits =
+        "min-width:min-content;max-width:max-content;min-height:fit-content;max-height:max-content";
+    for (display, margin) in [
+        ("block", "0"),
+        ("flex", "0"),
+        ("grid", "0"),
+        ("flex", "auto"),
+        ("flex;flex-direction:column", "auto"),
+    ] {
+        for style in [limits, "flex:none;height:1000px;width:1000px"] {
+            let boxes =
+                format!("<div style='display:{display};margin:{margin};{style}'>").repeat(60);
+            let html = format!(
+                "<div style='width:10px;height:10px;display:flex'>{boxes}<p id=box style='width:50px;height:30px;margin:0;flex:none'>"
+            );
+            let start = std::time::Instant::now();
+            rect(&html);
+            assert!(
+                start.elapsed().as_secs() < 20,
+                "{display} | {margin} | {style}: {:?}",
+                start.elapsed()
+            );
+        }
+    }
+}

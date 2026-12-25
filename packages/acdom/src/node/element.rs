@@ -148,6 +148,9 @@ pub struct ElementData {
 #[derive(Debug, Clone)]
 pub struct LayoutData {
     pub cache: Cache,
+    /// acrender: the sizes of its contents alone (`layout::limits`), which `cache` has no place for:
+    /// its entries are all of one sizing mode
+    pub content_cache: Option<Box<Cache>>,
     pub unrounded_layout: Layout,
     pub final_layout: Layout,
     pub scroll_offset: crate::Point<f64>,
@@ -187,6 +190,7 @@ impl LayoutData {
     pub const fn new() -> Self {
         Self {
             cache: Cache::new(),
+            content_cache: None,
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
             scroll_offset: crate::Point::ZERO,
