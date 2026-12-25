@@ -13,22 +13,11 @@ use std::sync::Arc;
 use acss::{ComputedStyle, Host};
 use markup5ever::{local_name, ns};
 
+use super::quirks::QUIRKS_CSS;
 use super::{Facts, element_state, id, plain_attr};
 use crate::hints::Hints;
 use crate::node::{NodeData, NodeFlags};
 use crate::{BaseDocument, NodeId};
-
-/// The user-agent sheet Chrome adds in quirks mode (`quirks.css`)
-const QUIRKS_CSS: &str = r#"@namespace "http://www.w3.org/1999/xhtml";
-img[align="left" i] { margin-right: 3px }
-img[align="right" i] { margin-left: 3px }
-table {
-  white-space: normal; line-height: normal; font-weight: normal; font-size: medium; font-variant: normal;
-  font-style: normal; color: -internal-quirk-inherit; text-align: start
-}
-input:not([type=image i]), textarea { box-sizing: border-box }
-form { margin-block-end: 1em }
-"#;
 
 /// acrender: how a standalone document is styled (see [`BaseDocument::set_standalone_document`])
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -270,6 +259,7 @@ impl BaseDocument {
             Some(ua) => acss::Engine::with_shared(ua.shared()),
             None => acss::Engine::new(),
         };
+        engine.set_quirks_mode(style.quirks);
         let shared = self.acss.ua.as_ref().map_or(&[][..], |ua| ua.sheets());
         for (sheet, _) in &self.ua_sheets {
             if !shared.contains(sheet) {

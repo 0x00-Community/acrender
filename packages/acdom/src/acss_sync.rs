@@ -19,6 +19,7 @@ pub(crate) use answer::AcssInputs;
 mod direction;
 mod feed;
 pub use feed::InlineEdit;
+mod quirks;
 mod relayout;
 mod standalone;
 pub use standalone::StandaloneStyle;

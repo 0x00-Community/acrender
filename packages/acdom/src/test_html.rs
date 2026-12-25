@@ -15,6 +15,7 @@ use crate::{BaseDocument, DocumentConfig, DocumentMutator, NodeId, QualName};
 struct Sink<'a, 'd> {
     m: RefCell<&'a mut DocumentMutator<'d>>,
     document: NodeId,
+    in_mode: bool,
 }
 
 fn attrs(attrs: Vec<html5ever::Attribute>) -> Vec<Attribute> {
@@ -109,7 +110,12 @@ impl<'a, 'd> TreeSink for Sink<'a, 'd> {
     fn same_node(&self, x: &NodeId, y: &NodeId) -> bool {
         x == y
     }
-    fn set_quirks_mode(&self, _mode: QuirksMode) {}
+    fn set_quirks_mode(&self, mode: QuirksMode) {
+        if self.in_mode {
+            let mut m = self.m.borrow_mut();
+            m.doc.set_quirks_mode(mode == QuirksMode::Quirks);
+        }
+    }
     fn add_attrs_if_missing(&self, target: &NodeId, a: Vec<html5ever::Attribute>) {
         self.m.borrow_mut().add_attrs_if_missing(*target, attrs(a));
     }
@@ -150,8 +156,17 @@ pub(crate) fn go_mono_font_ctx() -> parley::FontContext {
     font_ctx
 }
 
-/// Parse `text` as an HTML document
+/// Parse `text` as an HTML document, in no-quirks mode whatever its doctype
 pub(crate) fn load(text: &str, config: DocumentConfig) -> BaseDocument {
+    parse(text, config, false)
+}
+
+/// Parse `text` as an HTML document in the mode its doctype gives it
+pub(crate) fn load_in_mode(text: &str, config: DocumentConfig) -> BaseDocument {
+    parse(text, config, true)
+}
+
+fn parse(text: &str, config: DocumentConfig, in_mode: bool) -> BaseDocument {
     let mut doc = BaseDocument::new(config);
     let document = doc.root_node().id;
     {
@@ -159,6 +174,7 @@ pub(crate) fn load(text: &str, config: DocumentConfig) -> BaseDocument {
         let sink = Sink {
             m: RefCell::new(&mut m),
             document,
+            in_mode,
         };
         html5ever::parse_document(sink, Default::default()).one(text);
     }
@@ -176,6 +192,7 @@ pub(crate) fn load_detached(doc: &mut BaseDocument, text: &str) -> NodeId {
     let sink = Sink {
         m: RefCell::new(&mut m),
         document: holder,
+        in_mode: false,
     };
     html5ever::parse_document(sink, Default::default()).one(text);
     holder
