@@ -390,30 +390,10 @@ fn degrees(text: &str) -> Option<f32> {
 }
 
 fn color(text: &str) -> Option<[f32; 4]> {
-    if let Some(hex) = text.strip_prefix('#') {
-        let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok().map(|b| f32::from(b) / 255.0);
-        return match hex.len() {
-            3 | 4 => {
-                let digit = |i: usize| u8::from_str_radix(hex.get(i..i + 1)?, 16).ok().map(|d| f32::from(d * 17) / 255.0);
-                Some([digit(0)?, digit(1)?, digit(2)?, if hex.len() == 4 { digit(3)? } else { 1.0 }])
-            }
-            6 => Some([byte(0)?, byte(2)?, byte(4)?, 1.0]),
-            8 => Some([byte(0)?, byte(2)?, byte(4)?, byte(6)?]),
-            _ => None,
-        };
+    if !text.starts_with('#') && !text.starts_with("rgb(") {
+        return None;
     }
-    let inner = text.strip_prefix("rgb(")?.strip_suffix(')')?;
-    let (rgb, alpha) = inner.split_once('/').map_or((inner, None), |(c, a)| (c, Some(a.trim())));
-    let [r, g, b] = words::<3>(rgb.trim())?;
-    let channel = |t: &str| number(t).map(|v| (v / 255.0).clamp(0.0, 1.0));
-    let alpha = match alpha {
-        None => 1.0,
-        Some(a) => match a.strip_suffix('%') {
-            Some(p) => number(p)? / 100.0,
-            None => number(a)?,
-        },
-    };
-    Some([channel(r)?, channel(g)?, channel(b)?, alpha.clamp(0.0, 1.0)])
+    Some(peniko::color::parse_color(text).ok()?.to_alpha_color::<peniko::color::Srgb>().components)
 }
 
 mod preference;
