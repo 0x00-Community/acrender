@@ -58,6 +58,7 @@ acde-scene = { workspace = true }
 
 # Linebender/Fontations dependencies
 parley = { workspace = true }
+parley_engine = { workspace = true }
 skrifa = { workspace = true }
 linebender_resource_handle = { workspace = true }
 color = { workspace = true }

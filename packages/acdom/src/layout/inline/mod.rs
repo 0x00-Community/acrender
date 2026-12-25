@@ -1,4 +1,5 @@
 mod boxes;
+mod breaks; // acrender
 mod build;
 mod layout;
 
@@ -910,5 +911,260 @@ mod tests {
             .map(|(w, h)| (w.round(), h.round()))
             .collect();
         assert_eq!(got, chrome);
+    }
+
+    /// Chrome 159: a percentage in a box sized by its content does not count while the content is
+    /// measured, and is of the width that comes out then; a float in it does count. acdom took the
+    /// percentages of the space there was, 500px wide here, and left the floats out
+    #[test]
+    fn a_box_sized_by_its_content_measures_percentages_and_floats_in_it() {
+        let html = "<style>body { margin: 0; width: 500px; font: 10px/10px monospace } \
+                    b { display: inline-block; height: 10px } u { display: inline-block; width: 40px; height: 10px } \
+                    .f { float: left; width: 30px }</style>\
+                    <div><b id=a><b id=a1 style='width: 100%'><u></u></b></b></div>\
+                    <div><b id=c><b id=c1 style='width: 50%'></b><u></u></b></div>\
+                    <div><b id=d><b id=d1 style='width: calc(100% - 5px)'><u></u></b></b></div>\
+                    <div><b id=e><b class=f></b><u></u></b></div>\
+                    <div><b id=g><b id=g1 style='float: left; width: 50%'><u></u></b></b></div>\
+                    <div><b id=h><u style='margin-left: 50%'></u></b></div>\
+                    <div><b id=i style='min-width: 90px'><b id=i1 style='width: 100%'></b></b></div>\
+                    <div style='width: 60px'><b id=j><b id=j1 style='width: 100%'><u></u><u></u></b></b></div>\
+                    <div style='position: absolute'><b id=k1 style='width: 100%'><u></u></b></div>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let width = |id: &str| {
+            doc.nodes[doc.get_element_by_id(id).unwrap()]
+                .final_layout()
+                .size
+                .width
+        };
+        let got = [
+            "a", "a1", "c", "c1", "d", "d1", "e", "g", "g1", "h", "i", "i1", "j", "j1", "k1",
+        ]
+        .map(|id| (id, width(id)));
+        let chrome = [
+            ("a", 40.0),
+            ("a1", 40.0),
+            ("c", 40.0),
+            ("c1", 20.0),
+            ("d", 40.0),
+            ("d1", 35.0),
+            ("e", 70.0),
+            ("g", 40.0),
+            ("g1", 20.0),
+            ("h", 40.0),
+            ("i", 90.0),
+            ("i1", 90.0),
+            ("j", 60.0),
+            ("j1", 60.0),
+            ("k1", 40.0),
+        ];
+        assert_eq!(got, chrome);
+    }
+
+    /// The document of `rows`, each in a `div` of its own that is a bit wider than six digits
+    fn narrow(rows: &[&str]) -> BaseDocument {
+        let rows: String = rows
+            .iter()
+            .map(|row| format!("<div class=row>{row}</div>"))
+            .collect();
+        let html = format!(
+            "<style>body {{ margin: 0; font: 10px/10px monospace }} .row {{ width: 6.2ch }} \
+             i {{ font-style: normal; padding: 0 .4ch }} \
+             u {{ display: inline-block; width: 2ch; height: 5px }}</style>{rows}"
+        );
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(&html, config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    /// The text on each line of each row, `|` between lines, `[]` for the edges of the elements
+    /// with padding and `*` for the boxes
+    fn lines(rows: &[&str]) -> Vec<String> {
+        let doc = narrow(rows);
+        doc.query_selector_all(".row")
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                let text = doc.nodes[row]
+                    .element_data()
+                    .and_then(|data| data.inline_layout_data.as_ref())
+                    .unwrap();
+                let mut boxes = text.layout.inline_boxes();
+                let mut shown = |c: char| match c {
+                    '\u{FFFC}' => match crate::node::InlineEdge::of(boxes.next().unwrap().id) {
+                        Some(edge) if edge.end => ']',
+                        Some(_) => '[',
+                        None => '*',
+                    },
+                    '\u{A0}' => '_',
+                    c => c,
+                };
+                text.layout
+                    .lines()
+                    .map(|line| {
+                        text.text[line.text_range()]
+                            .chars()
+                            .map(&mut shown)
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    }
+
+    /// The edges of an inline element are no place to end a line at (Chrome 159). To Parley they
+    /// are boxes, and lines ended on both sides of them: `foo<code>bar</code>` broke in the word,
+    /// and the left padding of the element a line starts with stayed on the line before
+    #[test]
+    fn lines_end_at_the_edges_of_an_inline_element_only_where_they_could_without() {
+        let cases = [
+            ("foo<i>bar</i>baz", "foo[bar]baz"),
+            ("aaaa <i>bb</i>", "aaaa |[bb]"),
+            ("aaaa<i> bb</i>", "aaaa[ |bb]"),
+            ("<i>aaaa </i>bbb", "[aaaa ]|bbb"),
+            ("<i>aaaa</i> bbb", "[aaaa] |bbb"),
+            ("aaa <i>bb</i>, c", "aaa |[bb], c"),
+            ("aaa (<i>b</i>) c", "aaa |([b]) c"),
+            ("aaa-<i>bb</i>", "aaa-|[bb]"),
+            ("aaaa/<i>bbb</i>", "aaaa/[bbb]"),
+            ("aa 1,<i>234</i>5", "aa |1,[234]5"),
+            ("aaaa&nbsp;<i>bb</i>", "aaaa_[bb]"),
+            ("aa<br><i>bbbb</i>cccc", "aa\n|[bbbb]cccc"),
+            ("aaa <i><i>bb</i></i> c", "aaa |[[bb]] c"),
+            ("<i>aaa </i><i>bbb</i>", "[aaa ]|[bbb]"),
+            // an element with nothing in it stays with what is before it, not one around another
+            ("aaaa <i></i>bb", "aaaa []|bb"),
+            ("aa <i></i><i>bbb</i>", "aa []|[bbb]"),
+            ("aaa <i><i></i>bb</i>", "aaa |[[]bb]"),
+            // next to a box
+            ("aaaa<i><u></u>b</i>", "aaaa|[*b]"),
+            ("<u></u><u></u><i>bbb</i>", "**|[bbb]"),
+        ];
+        assert_eq!(
+            lines(&cases.map(|(row, _)| row)),
+            cases.map(|(_, want)| want)
+        );
+    }
+
+    /// `word-break` and `line-break` let lines end in words with such an element in them, too
+    #[test]
+    fn styles_that_break_words_do_so_around_the_edges_of_an_inline_element() {
+        let of = |css: &str, row: &str| {
+            lines(&[&format!("<!-- --><style>.row {{ {css} }}</style>{row}")])
+        };
+        assert_eq!(
+            of("word-break: break-all", "aaaaa<i>bbb</i>ccc"),
+            ["aaaaa|[bbb]cc|c"]
+        );
+        assert_eq!(
+            of("line-break: anywhere", "aaaaa<i>bbb</i>/cc"),
+            ["aaaaa|[bbb]/c|c"]
+        );
+        assert_eq!(
+            of("word-break: keep-all", "中文中<i>文中</i>中"),
+            ["中文中[文中]中"]
+        );
+        assert_eq!(
+            of("white-space: break-spaces", "aaaa  <i>b</i>"),
+            ["aaaa  |[b]"]
+        );
+    }
+
+    /// Between ASCII characters Chrome goes by a table of its own
+    #[test]
+    fn ascii_punctuation_ends_lines_as_in_chrome() {
+        let cases = [
+            ("aaaa/bbb", "aaaa/bbb"),
+            ("aaaa!bbb", "aaaa!bbb"),
+            ("aaaa}bbb", "aaaa}bbb"),
+            ("aaaa|bbb", "aaaa|bbb"),
+            ("aaaa-12", "aaaa-|12"),
+            ("aaaa -1", "aaaa |-1"),
+            ("aaaaa !b", "aaaaa |!b"),
+            ("aaaaa /b", "aaaaa |/b"),
+            ("a.com/bb?c=d&amp;e", "a.com/bb?|c=d&e"),
+            ("<u></u><u></u><u></u>&nbsp;aaa", "**|*_aaa"),
+            ("aaaa<u></u>.", "aaaa*|."),
+        ];
+        assert_eq!(
+            lines(&cases.map(|(row, _)| row)),
+            cases.map(|(_, want)| want)
+        );
+    }
+
+    /// An inline element's fragments leave its margins out, and one with nothing in it has a
+    /// fragment of no width where it is (Chrome 159)
+    #[test]
+    fn margins_and_empty_inline_elements_have_fragments_as_in_chrome() {
+        let doc = narrow(&[
+            "12<b style='margin: 0 1ch'>3</b>",
+            "12<b style='margin: 0 1ch; padding: 0 .5ch'>3</b>",
+            "12<b style='margin: 0 -1ch'>3</b><b>4</b>",
+            "12<b></b>34",
+            "12 <b> </b>34",
+            "<b></b>",
+            "12<br><b></b>",
+            "12<br><b></b><br>34",
+            "1234567 8<b></b> 90123",
+            "12<b style='display: contents'>3</b>",
+            "12<b style='position: relative; left: 1ch'></b>",
+        ]);
+        let ch = {
+            let first = doc.query_selector("b").unwrap().unwrap();
+            doc.node_client_rects(first)[0].width
+        };
+        let got: Vec<Vec<(f64, f64, bool)>> = doc
+            .query_selector_all(".row")
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                let top = doc.get_client_bounding_rect(row).unwrap().y;
+                let b = doc.nodes[row]
+                    .children
+                    .iter()
+                    .copied()
+                    .find(|&id| {
+                        doc.nodes[id]
+                            .data
+                            .is_element_with_tag_name(&markup5ever::local_name!("b"))
+                    })
+                    .unwrap();
+                let place = |x: f64| (x / ch * 10.0).round() / 10.0;
+                doc.node_client_rects(b)
+                    .into_iter()
+                    .map(|r| {
+                        (
+                            place(r.x),
+                            place(r.width),
+                            r.height > 0.0 && r.y - top < 12.0,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        let want = [
+            vec![(3.0, 1.0, true)],
+            vec![(3.0, 2.0, true)],
+            vec![(1.0, 1.0, true)],
+            vec![(2.0, 0.0, true)],
+            vec![(3.0, 0.0, true)],
+            vec![(0.0, 0.0, false)],
+            vec![(0.0, 0.0, false)],
+            vec![(0.0, 0.0, true)],
+            vec![(1.0, 0.0, true)],
+            vec![],
+            vec![(3.0, 0.0, true)],
+        ];
+        assert_eq!(got, want);
     }
 }

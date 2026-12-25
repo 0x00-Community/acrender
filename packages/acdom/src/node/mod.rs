@@ -35,7 +35,7 @@ pub use state::ElementState; // acrender
 pub(crate) use svg::content_size; // acrender
 #[cfg(feature = "svg")]
 pub use svg::{InlineSvg, SvgContent, SvgHits, SvgImageData, SvgIntrinsicDimensions};
-pub(crate) use text::LinePiece;
 #[cfg(test)]
 pub(crate) use text::shift_work;
+pub(crate) use text::{LinePiece, SpanStart};
 pub use text::{SpanLayers, TextBrush, TextInputData, TextLayout};

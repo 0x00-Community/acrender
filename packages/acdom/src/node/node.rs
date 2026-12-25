@@ -9,7 +9,7 @@ use crate::traits::events::{
 use crate::traits::node_id::NodeId;
 use crate::traits::shell::ShellProvider;
 use acss::properties::keywords;
-use acss::properties::keywords::{Position, WhiteSpaceCollapse};
+use acss::properties::keywords::{Direction, Position, WhiteSpaceCollapse};
 use acss::values::number::ComputedZIndex;
 use acss::values::transform::{ComputedRotate, ComputedScale, ComputedTranslate};
 use bitflags::bitflags;
@@ -491,6 +491,11 @@ impl Node {
     /// anything else (its children do not count)
     fn block_level_in_flow(&self) -> Option<bool> {
         let style = self.style();
+        let display = self.display_style().unwrap_or(Display::inline());
+        // it has no box to float or to take out of the flow
+        if display.is_contents() {
+            return None;
+        }
 
         // Ignore out-of-flow items
         let position = style
@@ -509,7 +514,6 @@ impl Node {
         if is_floating {
             return Some(false);
         }
-        let display = self.display_style().unwrap_or(Display::inline());
         match display.outside() {
             DisplayOutside::None => Some(false),
             DisplayOutside::Block => Some(true),
@@ -2348,7 +2352,64 @@ impl Node {
             y: content_box_inset.top + inline_layout.block_offset,
         };
         let basis = root_layout.size.width - content_box_inset.left - content_box_inset.right;
-        Some(self.inline_fragment_boxes_in(inline_root, inline_layout, origin, basis))
+        let mut boxes = self
+            .inline_fragment_boxes_in(inline_root, inline_layout, origin, basis)
+            .peekable();
+        let empty = match boxes.peek() {
+            Some(_) => None,
+            None => self.empty_fragment_box(inline_root, inline_layout, origin),
+        };
+        Some(boxes.chain(empty))
+    }
+
+    /// acrender: the box of an inline element that adds nothing to its lines (`<span></span>`), as
+    /// Chrome gives it one: no width, where it is in the text, as tall as its content area; no
+    /// height either where there is no line for it (a block with no text, after the last `<br>`)
+    fn empty_fragment_box(
+        &self,
+        inline_root: &Node,
+        text: &crate::node::TextLayout,
+        origin: taffy::Point<f32>,
+    ) -> Option<taffy::Rect<f32>> {
+        let start = text.empty_spans.get(&self.id)?;
+        let layout = &text.layout;
+        let shift = text.shift_of(self.id);
+        let spaced = start.space && text.text[start.text..].starts_with(' ');
+        let at = start.text + usize::from(spaced);
+        let before = text.text[..at].chars().next_back();
+        let on_no_line = at == text.text.len() && before.is_none_or(|c| c == '\n');
+        let place = |x: f32, top: f32, bottom: f32| {
+            let scale = layout.scale();
+            taffy::Rect {
+                left: origin.x + shift.x + x / scale,
+                right: origin.x + shift.x + x / scale,
+                top: origin.y + shift.y + top / scale,
+                bottom: origin.y + shift.y + bottom / scale,
+            }
+        };
+        if on_no_line {
+            let above = layout
+                .lines()
+                .take_while(|line| before.is_some() && line.text_range().start < at)
+                .last();
+            let (x, y) = above.map_or((0.0, 0.0), |line| {
+                let metrics = line.metrics();
+                (metrics.inline_min_coord, metrics.block_max_coord)
+            });
+            return Some(place(x, y, y));
+        }
+        let cursor = parley::Cursor::from_byte_index(layout, at, parley::Affinity::Downstream);
+        let x = cursor.geometry(layout, 0.0).x0 as f32;
+        let line = layout
+            .lines()
+            .take_while(|line| line.text_range().start <= at)
+            .last()?;
+        let metrics = line.metrics();
+        let (top, bottom) = match self.inline_content_metrics(layout, inline_root) {
+            Some((ascent, descent)) => (metrics.baseline - ascent, metrics.baseline + descent),
+            None => (metrics.block_min_coord, metrics.block_max_coord),
+        };
+        Some(place(x, top, bottom))
     }
 
     /// acrender: [`inline_fragment_boxes`](Self::inline_fragment_boxes) from the lines of `text`,
@@ -2386,8 +2447,11 @@ impl Node {
         // available font's ascent and descent around its baseline) and its vertical padding and
         // border, as in Chrome: not the line box, and not what it holds (libacde#92)
         let content = self.inline_content_metrics(layout, inline_root);
-        let (above, below) = self.inline_block_edges(basis);
-        let (above, below) = (above * scale, below * scale);
+        let edges = self.inline_padding_border(basis).map(|edge| edge * scale);
+        let (above, below) = (edges.top, edges.bottom);
+        let reversed = self
+            .style()
+            .is_some_and(|style| *style.groups.direction() == Direction::Rtl);
 
         let rtl = layout.is_rtl();
 
@@ -2448,7 +2512,19 @@ impl Node {
                         if !inside.contains_key(&id) {
                             continue;
                         }
-                        widen(inline_box.x, inline_box.x + inline_box.width);
+                        let (x0, x1) = (inline_box.x, inline_box.x + inline_box.width);
+                        // acrender: the element's own edges hold its margins too, on the outside,
+                        // and no fragment covers those
+                        match edge.filter(|_| id == self.id) {
+                            Some(edge) => {
+                                let own = if edge.end { edges.right } else { edges.left };
+                                match edge.end != reversed {
+                                    true => widen(x0, x0 + own),
+                                    false => widen(x1 - own, x1),
+                                }
+                            }
+                            None => widen(x0, x1),
+                        }
                         // an edge has no height and sits on the element's baseline; an atomic
                         // child on its baseline puts its own baseline (or its bottom) there
                         if edge.is_some() && id == self.id {
@@ -2537,13 +2613,13 @@ impl Node {
         })
     }
 
-    /// acrender: the top and bottom padding + border of this inline element (CSS px); percentages
-    /// of `basis`, its containing block's width
-    fn inline_block_edges(&self, basis: f32) -> (f32, f32) {
+    /// acrender: the padding + border of each side of this inline element (CSS px); percentages of
+    /// `basis`, its containing block's width
+    fn inline_padding_border(&self, basis: f32) -> taffy::Rect<f32> {
         use acss::properties::keywords::BorderStyle;
         use acss::values::calc::ComputedLp;
         let Some(style) = self.style() else {
-            return (0.0, 0.0);
+            return taffy::Rect::ZERO;
         };
         let g = &style.groups;
         let zoom = style.effective_zoom();
@@ -2557,11 +2633,15 @@ impl Node {
             BorderStyle::None | BorderStyle::Hidden => 0.0,
             _ => width * zoom,
         };
-        (
-            padding(g.padding_top()) + border(g.border_top_width().0, g.border_top_style()),
-            padding(g.padding_bottom())
+        taffy::Rect {
+            left: padding(g.padding_left())
+                + border(g.border_left_width().0, g.border_left_style()),
+            right: padding(g.padding_right())
+                + border(g.border_right_width().0, g.border_right_style()),
+            top: padding(g.padding_top()) + border(g.border_top_width().0, g.border_top_style()),
+            bottom: padding(g.padding_bottom())
                 + border(g.border_bottom_width().0, g.border_bottom_style()),
-        )
+        }
     }
 
     /// acrender: whether `id` is inside this element

@@ -55,6 +55,19 @@ pub struct TextLayout {
     /// so that the bounds of a span's layer and the ink of the lines (`layout::ink`), worked out
     /// later, do not go through the lines' glyph runs again; emptied when the text is rebuilt
     pub(crate) pieces: Vec<LinePiece>,
+    /// acrender: where in `text` the inline elements that add nothing to it are (`<span></span>`,
+    /// without edges): they are on no line, but have a place there (see
+    /// [`Node::inline_fragment_boxes`](crate::Node::inline_fragment_boxes))
+    pub(crate) empty_spans: std::collections::HashMap<NodeId, SpanStart>,
+}
+
+/// acrender: where in an inline root's text an inline element starts: after `text` bytes of it, and
+/// after the space there if `space` (white space that collapses into it is not in the text until
+/// more comes)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SpanStart {
+    pub text: usize,
+    pub space: bool,
 }
 
 /// acrender: what items of an inline root's lines that follow each other and are of one inline

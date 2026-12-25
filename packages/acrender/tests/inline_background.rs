@@ -378,3 +378,24 @@ fn an_inline_background_sits_about_its_own_baseline_over_a_raised_box() {
         }
     }
 }
+
+/// An element in a line that is `display: contents` has no box to paint: neither its background nor
+/// its outline or padding shows, and its text is in its own colour, as in Chrome 159
+#[test]
+fn an_element_without_a_box_paints_only_its_text() {
+    let page = "<style>body { margin: 0; font: 16px/20px sans-serif }</style>\
+         <p>a<span style='display: contents; background: rgb(255, 0, 0); padding: 4px; \
+         outline: 2px solid rgb(255, 0, 0); color: rgb(0, 0, 255)'>b<b>c</b></span>d</p>";
+    assert_eq!(fills(page, RED), []);
+    let mut doc = support::load(page, support::config(400, 300, 1.0, None));
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 400, 300, 0, 0);
+    let blue = |command: &&RenderCommand| match command {
+        RenderCommand::GlyphRun(run) => {
+            matches!(&run.brush, Paint::Solid(c) if c.to_rgba8().b == 255)
+        }
+        _ => false,
+    };
+    assert_eq!(scene.commands.iter().filter(blue).count(), 2);
+}

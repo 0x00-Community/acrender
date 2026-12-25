@@ -1,10 +1,11 @@
 use crate::traits::node_id::NodeId;
-use acss::properties::keywords::{Float, Position as PositionProperty};
+use acss::properties::keywords::{Float, LineBreak, Position as PositionProperty, WordBreak};
 use acss::values::text::OverflowSide;
 use markup5ever::local_name;
 use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, WhiteSpaceCollapse};
 use std::rc::Rc;
 
+use super::breaks::{Object, Sources, tailored};
 use crate::{
     NodeData, acss_to_parley,
     layout::display::{Display, DisplayInside, DisplayOutside},
@@ -80,11 +81,14 @@ pub(crate) fn build_inline_layout_into(
     // The marker is a separate box, so words in the content don't continue from it.
     let mut text_transformer = TextTransformer::default();
     text_transformer.word_break(&builder);
+    let mut breaks = Sources::default(); // acrender
+    let mut empty_spans = std::mem::take(&mut text_layout.empty_spans); // acrender
+    empty_spans.clear();
 
     if let Some(before_id) = root_node.before() {
         build_inline_layout_recursive(
             &mut builder,
-            &mut text_transformer,
+            (&mut text_transformer, &mut empty_spans, &mut breaks),
             nodes,
             before_id,
             &text_transform,
@@ -94,7 +98,7 @@ pub(crate) fn build_inline_layout_into(
     for child_id in root_node.children.iter().copied() {
         build_inline_layout_recursive(
             &mut builder,
-            &mut text_transformer,
+            (&mut text_transformer, &mut empty_spans, &mut breaks),
             nodes,
             child_id,
             &text_transform,
@@ -104,7 +108,7 @@ pub(crate) fn build_inline_layout_into(
     if let Some(after_id) = root_node.after() {
         build_inline_layout_recursive(
             &mut builder,
-            &mut text_transformer,
+            (&mut text_transformer, &mut empty_spans, &mut breaks),
             nodes,
             after_id,
             &text_transform,
@@ -112,9 +116,30 @@ pub(crate) fn build_inline_layout_into(
         );
     }
 
+    // acrender: where the lines may break, see `breaks`
+    let plan = breaks.plan(builder.text(), |id| {
+        let node = &nodes[id];
+        node.style()
+            .map(|style| {
+                (
+                    acss_to_parley::line_break_config(style, node.language()),
+                    acss_to_parley::white_space_collapse(style) == WhiteSpaceCollapse::BreakSpaces,
+                )
+            })
+            .unwrap_or_default()
+    });
+    let planned;
+    builder.set_line_break_override(Some(match plan {
+        Some(plan) => {
+            planned = move |pair| plan.answer(pair);
+            &planned
+        }
+        None => &tailored,
+    }));
     text_layout.text = builder.build_into(&mut text_layout.layout);
     text_layout.generation = nodes.next_text_generation(); // acrender
     text_layout.pieces.clear(); // acrender: of lines no longer there
+    text_layout.empty_spans = empty_spans; // acrender
 
     // acrender: `text-overflow: ellipsis` marker, see `TextLayout::ellipsis`
     // the end side (the second value, or the only one) of `text-overflow`
@@ -193,10 +218,12 @@ pub(crate) fn build_inline_layout_into(
     }
 
     /// acrender: one step of [`build_inline_layout_recursive`]: a node to add, with the text
-    /// transform of its parent, or the end of an element's span (and the box of its end edge)
+    /// transform of its parent, or the end of an element's span (and the box of its end edge, or
+    /// for an element without edges where in the text it starts)
     enum Step {
         Visit(NodeId, Rc<CaseTransform>),
         Close(Option<InlineBox>),
+        CloseAt(NodeId, crate::node::SpanStart),
     }
 
     /// acrender: adds `node_id` and what is in it to `builder` in document order, with a stack of
@@ -204,7 +231,11 @@ pub(crate) fn build_inline_layout_into(
     /// holds frames: an element's span is closed once its content is in
     fn build_inline_layout_recursive(
         builder: &mut TreeBuilder<TextBrush>,
-        text_transformer: &mut TextTransformer,
+        (text_transformer, empty_spans, breaks): (
+            &mut TextTransformer,
+            &mut std::collections::HashMap<NodeId, crate::node::SpanStart>,
+            &mut Sources<NodeId>,
+        ),
         nodes: &crate::NodeTree,
         node_id: NodeId,
         parent_text_transform: &CaseTransform,
@@ -221,6 +252,14 @@ pub(crate) fn build_inline_layout_into(
                 Step::Close(edge) => {
                     if let Some(edge) = edge {
                         builder.push_inline_box(edge);
+                        breaks.object(builder.text(), Object::EndEdge);
+                    }
+                    builder.pop_style_span();
+                    continue;
+                }
+                Step::CloseAt(node_id, start) => {
+                    if builder.text().len() == start.text {
+                        empty_spans.insert(node_id, start);
                     }
                     builder.pop_style_span();
                     continue;
@@ -261,21 +300,14 @@ pub(crate) fn build_inline_layout_into(
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                         }
                         (DisplayOutside::None, DisplayInside::Contents) => {
-                            let whitespace = style.map(|s| {
-                                [
-                                    parley::StyleProperty::WhiteSpaceCollapse(
-                                        acss_to_parley::white_space_collapse(s),
-                                    ),
-                                    parley::StyleProperty::TextWrapMode(
-                                        acss_to_parley::text_wrap_mode(s),
-                                    ),
-                                ]
-                            });
-                            builder.push_style_modification_span(
-                                whitespace
-                                    .as_ref()
-                                    .map_or(&[][..], |styles| styles.as_slice()),
-                            );
+                            // its text is its own, in the box around it
+                            let own = style
+                                .map(|s| parley::TextStyle {
+                                    vertical_align: Default::default(),
+                                    ..acss_to_parley::style(node.id, s, node.language())
+                                })
+                                .unwrap_or_default();
+                            builder.push_style_span(own);
                             pending.push(Step::Close(None));
                             let text_transform = Rc::new(text_transform);
                             pending.extend(
@@ -309,6 +341,7 @@ pub(crate) fn build_inline_layout_into(
                                             .map(|s| vertical_align(node, s))
                                             .unwrap_or_default(),
                                     });
+                                    breaks.object(builder.text(), Object::Atomic);
                                 }
                             } else if *tag_name == local_name!("br") {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -349,11 +382,20 @@ pub(crate) fn build_inline_layout_into(
                                     baseline: None,
                                     vertical_align: Default::default(),
                                 };
-                                if edges {
-                                    builder.push_inline_box(edge(false));
-                                }
-
-                                pending.push(Step::Close(edges.then(|| edge(true))));
+                                pending.push(match edges {
+                                    true => {
+                                        builder.push_inline_box(edge(false));
+                                        breaks.object(builder.text(), Object::StartEdge);
+                                        Step::Close(Some(edge(true)))
+                                    }
+                                    false => Step::CloseAt(
+                                        node_id,
+                                        crate::node::SpanStart {
+                                            text: builder.text().len(),
+                                            space: builder.has_pending_whitespace(),
+                                        },
+                                    ),
+                                });
                                 let text_transform = Rc::new(text_transform);
                                 let pseudo = |id: Option<NodeId>| id.into_iter();
                                 let inside = pseudo(node.before())
@@ -390,6 +432,7 @@ pub(crate) fn build_inline_layout_into(
                                         .map(|s| vertical_align(node, s))
                                         .unwrap_or_default(),
                                 });
+                                breaks.object(builder.text(), Object::Atomic);
                             }
                         }
                     };
@@ -400,7 +443,15 @@ pub(crate) fn build_inline_layout_into(
 
                     let text =
                         text_transformer.transform(&data.content, &parent_text_transform, builder);
+                    let start = builder.text().len();
                     builder.push_text(text);
+                    // acrender: the style the text has is its parent's
+                    let parent = node.parent.unwrap_or(node_id);
+                    let anywhere = nodes[parent].style().is_some_and(|style| {
+                        *style.groups.word_break() == WordBreak::BreakAll
+                            || *style.groups.line_break() == LineBreak::Anywhere
+                    });
+                    breaks.text(start..builder.text().len(), parent, anywhere);
                 }
                 NodeData::Comment { .. } => {
                     // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);

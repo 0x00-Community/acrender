@@ -41,6 +41,7 @@ taffy = { version = "=0.16.1", default-features = false, features = [
     "detailed_layout_info",
 ] }
 parley = { version = "=0.14.0", default-features = false, features = ["std"] }
+parley_engine = { version = "=0.14.0", default-features = false, features = ["std"] } # what parley uses
 skrifa = { version = "=0.50.0", default-features = false, features = [
     "std",
 ] } # Should match parley and vello versions

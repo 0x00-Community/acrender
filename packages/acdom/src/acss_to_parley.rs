@@ -463,6 +463,30 @@ pub(crate) fn letter_spacing(style: &ComputedStyle) -> f32 {
     )
 }
 
+/// Where the text of a style may break in general
+pub(crate) fn line_break_config(
+    style: &ComputedStyle,
+    lang: Option<&str>,
+) -> parley_engine::LineBreakConfig {
+    parley_engine::LineBreakConfig {
+        word_break: match style.groups.word_break() {
+            keywords::WordBreak::BreakAll => parley::WordBreak::BreakAll,
+            keywords::WordBreak::KeepAll => parley::WordBreak::KeepAll,
+            keywords::WordBreak::Normal
+            | keywords::WordBreak::Manual
+            | keywords::WordBreak::AutoPhrase
+            | keywords::WordBreak::BreakWord => parley::WordBreak::Normal,
+        },
+        line_break: match style.groups.line_break() {
+            keywords::LineBreak::Loose => parley::LineBreak::Loose,
+            keywords::LineBreak::Normal => parley::LineBreak::Normal,
+            keywords::LineBreak::Auto | keywords::LineBreak::Strict => parley::LineBreak::Strict,
+            keywords::LineBreak::Anywhere => parley::LineBreak::Anywhere,
+        },
+        language: lang.and_then(|l| parley::Language::parse(l).ok()),
+    }
+}
+
 pub(crate) fn style(
     span_id: NodeId,
     style: &ComputedStyle,
@@ -487,20 +511,11 @@ pub(crate) fn style(
 
     // css-text-3: `word-break: break-word` is `normal` with `overflow-wrap: anywhere`
     let break_word = *groups.word_break() == keywords::WordBreak::BreakWord;
-    let word_break = match groups.word_break() {
-        keywords::WordBreak::BreakAll => parley::WordBreak::BreakAll,
-        keywords::WordBreak::KeepAll => parley::WordBreak::KeepAll,
-        keywords::WordBreak::Normal
-        | keywords::WordBreak::Manual
-        | keywords::WordBreak::AutoPhrase
-        | keywords::WordBreak::BreakWord => parley::WordBreak::Normal,
-    };
-    let line_break = match groups.line_break() {
-        keywords::LineBreak::Loose => parley::LineBreak::Loose,
-        keywords::LineBreak::Normal => parley::LineBreak::Normal,
-        keywords::LineBreak::Auto | keywords::LineBreak::Strict => parley::LineBreak::Strict,
-        keywords::LineBreak::Anywhere => parley::LineBreak::Anywhere,
-    };
+    let parley_engine::LineBreakConfig {
+        word_break,
+        line_break,
+        language,
+    } = line_break_config(style, lang);
     let overflow_wrap = match groups.overflow_wrap() {
         _ if break_word => parley::OverflowWrap::Anywhere,
         keywords::OverflowWrap::Normal => parley::OverflowWrap::Normal,
@@ -516,7 +531,7 @@ pub(crate) fn style(
         font_weight: font_weight(style),
         font_variations: parley::FontVariations::List(Cow::Owned(font_variations(style))),
         font_features: parley::FontFeatures::List(Cow::Owned(font_features(style))),
-        locale: lang.and_then(|l| parley::Language::parse(l).ok()),
+        locale: language,
         line_height,
         vertical_align: vertical_align(style),
         word_spacing: spacing(groups.word_spacing(), font_size, zoom),

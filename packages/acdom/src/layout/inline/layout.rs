@@ -278,13 +278,23 @@ impl LayoutPassState<'_> {
                 }),
         };
 
+        // acrender: the width of a box sized by its content is not known to the percentages of what
+        // is in it while the content is measured (css-sizing-3 §5.2.1): `width: 100%` is `auto`
+        // then, and is of the width that comes out when the boxes are laid out
+        let by_content = known_dimensions.width.is_none()
+            && node_size.width.is_none()
+            && self.has_percentage_boxes(&inline_layout.layout);
+
         // Compute size of inline boxes
-        let child_inputs = taffy::tree::LayoutInput {
+        let mut child_inputs = taffy::tree::LayoutInput {
             known_dimensions: Size::NONE,
             available_space,
             sizing_mode: SizingMode::InherentSize,
             parent_size: Size {
-                width: available_space.width.into_option(),
+                width: match by_content {
+                    true => None,
+                    false => available_space.width.into_option(),
+                },
                 // Anonymous blocks do not establish the containing block for percentages.
                 height: if self.nodes[node_id].is_anonymous() {
                     parent_size.height
@@ -297,18 +307,7 @@ impl LayoutPassState<'_> {
             vertical_margins_are_collapsible: taffy::Line::FALSE,
             ..inputs
         };
-        #[cfg(feature = "floats")]
-        let float_child_inputs = taffy::tree::LayoutInput {
-            available_space: Size::MAX_CONTENT,
-            ..child_inputs
-        };
-
-        self.size_inline_boxes(
-            &mut inline_layout.layout,
-            inputs.parent_size,
-            child_inputs,
-            scale,
-        );
+        self.size_inline_boxes(&mut inline_layout.layout, child_inputs, scale);
 
         // the indent (unzoomed, resolved later against the line width) and its zoom
         let (text_indent, indent_zoom, indent_options) = self.nodes[node_id]
@@ -359,7 +358,7 @@ impl LayoutPassState<'_> {
                 let float_width = self.float_content_width(
                     &mut inline_layout.layout,
                     available_space.width,
-                    inputs.parent_size,
+                    child_inputs.parent_size,
                     child_inputs,
                     scale,
                 );
@@ -433,6 +432,20 @@ impl LayoutPassState<'_> {
 
             return LayoutOutput::from_outer_size(clamped_size);
         }
+
+        if by_content && available_space.width.into_option().is_some() {
+            let gutter = content_box_inset.horizontal_axis_sum()
+                - container_pb.horizontal_components().sum();
+            let content_width = (width / scale - gutter).max(0.0);
+            child_inputs.parent_size.width = Some(content_width);
+            child_inputs.available_space.width = AvailableSpace::Definite(content_width);
+            self.size_inline_boxes(&mut inline_layout.layout, child_inputs, scale);
+        }
+        #[cfg(feature = "floats")]
+        let float_child_inputs = taffy::tree::LayoutInput {
+            available_space: Size::MAX_CONTENT,
+            ..child_inputs
+        };
 
         // acrender: measuring breaks the lines too (see `LayoutData::disturbed`)
         self.disturbances += 1;
@@ -584,7 +597,7 @@ impl LayoutPassState<'_> {
                                 style.clear(),
                                 style
                                     .margin()
-                                    .resolve_or_zero(inputs.parent_size, resolve_calc_value),
+                                    .resolve_or_zero(child_inputs.parent_size, resolve_calc_value),
                             )
                         };
 

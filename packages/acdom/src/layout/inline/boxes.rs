@@ -429,13 +429,33 @@ impl LayoutPassState<'_> {
         output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, reversed);
     }
 
+    /// acrender: whether an atomic inline or a float in `layout` has a width or a side margin that
+    /// is a percentage of its containing block's width
+    pub(super) fn has_percentage_boxes(&self, layout: &parley::Layout<TextBrush>) -> bool {
+        let boxes = layout.inline_boxes().map(|ibox| ibox.id);
+        let floats = layout.floated_boxes().map(|ibox| ibox.id);
+        boxes
+            .chain(floats)
+            .filter(|&id| crate::node::InlineEdge::of(id).is_none())
+            .any(|id| {
+                let style = self.child_layout_style(&self.nodes[NodeId::from_u64(id)]);
+                let margin = style.margin();
+                style.size().width.into_raw().uses_percentage()
+                    || style.min_size().width.into_raw().uses_percentage()
+                    || style.max_size().width.into_raw().uses_percentage()
+                    || margin.left.into_raw().uses_percentage()
+                    || margin.right.into_raw().uses_percentage()
+            })
+    }
+
     pub(super) fn size_inline_boxes(
         &mut self,
         layout: &mut parley::Layout<TextBrush>,
-        parent_size: Size<Option<f32>>,
         child_inputs: LayoutInput,
         scale: f32,
     ) {
+        // percentages are of the containing block's width: this inline container's content box
+        let parent_size = child_inputs.parent_size;
         let box_count = layout.inline_boxes().len();
         for index in 0..box_count {
             layout.edit_inline_box(index, |ibox| {
@@ -448,7 +468,7 @@ impl LayoutPassState<'_> {
                     let width = side(style.margin().resolve_or_zero(basis, resolve_calc_value))
                         + side(style.border().resolve_or_zero(basis, resolve_calc_value))
                         + side(style.padding().resolve_or_zero(basis, resolve_calc_value));
-                    (ibox.width, ibox.height, ibox.baseline) = (width.max(0.0) * scale, 0.0, None);
+                    (ibox.width, ibox.height, ibox.baseline) = (width * scale, 0.0, None);
                     return;
                 }
                 let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
@@ -570,7 +590,19 @@ impl LayoutPassState<'_> {
         scale: f32,
     ) -> f32 {
         match available {
-            AvailableSpace::Definite(_) => 0.0,
+            // acrender: shrink-to-fit takes what the content wants, floats beside the text, up to
+            // the space there is
+            AvailableSpace::Definite(_) => {
+                let mut wanted = child_inputs;
+                wanted.available_space.width = AvailableSpace::MaxContent;
+                self.float_content_width(
+                    layout,
+                    AvailableSpace::MaxContent,
+                    parent_size,
+                    wanted,
+                    scale,
+                )
+            }
             AvailableSpace::MinContent => {
                 let mut width: f32 = 0.0;
                 for ibox in layout.floated_boxes() {
