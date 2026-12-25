@@ -339,13 +339,18 @@ impl BaseDocument {
 
 /// The element a fragment `id` (without the `#`) names in `doc`
 pub(super) fn element(doc: &BaseDocument, id: &str) -> Option<NodeId> {
+    element_near(doc, doc.root_node().id, id)
+}
+
+/// The same in the tree of `doc` that `near` is in
+pub(super) fn element_near(doc: &BaseDocument, near: NodeId, id: &str) -> Option<NodeId> {
     if id.is_empty() {
         return None;
     }
-    doc.get_element_by_id(id).or_else(|| {
+    doc.get_element_by_id_near(near, id).or_else(|| {
         let decoded = percent_encoding::percent_decode_str(id)
             .decode_utf8()
             .ok()?;
-        doc.get_element_by_id(&decoded)
+        doc.get_element_by_id_near(near, &decoded)
     })
 }

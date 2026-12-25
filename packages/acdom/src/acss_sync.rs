@@ -316,11 +316,11 @@ impl BaseDocument {
         let row = self
             .nodes
             .get(cell)?
-            .parent
+            .dom_parent()
             .filter(|&p| self.acss_table_part(p) == Some(TablePart::Row))?;
-        let mut up = self.nodes.get(row)?.parent?;
+        let mut up = self.nodes.get(row)?.dom_parent()?;
         if self.acss_table_part(up) == Some(TablePart::RowGroup) {
-            up = self.nodes.get(up)?.parent?;
+            up = self.nodes.get(up)?.dom_parent()?;
         }
         (self.acss_table_part(up) == Some(TablePart::Table))
             .then(|| self.nodes.get(up)?.element_data())
@@ -343,7 +343,7 @@ impl BaseDocument {
             let Some(n) = self.nodes.get(part) else {
                 continue;
             };
-            for &child in &n.children {
+            for &child in n.dom_children() {
                 let wanted = matches!(
                     (kind, self.acss_table_part(child)),
                     (TablePart::Table, Some(TablePart::RowGroup | TablePart::Row))
@@ -364,7 +364,7 @@ impl BaseDocument {
         let Some(n) = self.nodes.get(node) else {
             return 0;
         };
-        n.children
+        n.dom_children()
             .iter()
             .filter(|c| {
                 self.nodes
@@ -375,7 +375,7 @@ impl BaseDocument {
     }
 
     fn acss_next_element_sibling(&self, parent: NodeId, child: NodeId) -> Option<NodeId> {
-        let siblings = &self.nodes.get(parent)?.children;
+        let siblings = self.nodes.get(parent)?.dom_children();
         let at = siblings.iter().rposition(|c| *c == child)?;
         siblings[at + 1..]
             .iter()
@@ -401,6 +401,7 @@ impl BaseDocument {
             .attrs()
             .iter()
             .map(|a| (a.name.ns.to_string(), a.name.local.to_string()))
+            .chain(custom_states(data).map(|(ns, state)| (ns.to_owned(), state.to_owned())))
             .collect();
         let element_state = element_state(data);
         self.acss.feed.changed(node);
@@ -453,14 +454,21 @@ impl BaseDocument {
     /// `child` was appended or inserted: its `parent` is set and it is in the parent's `children`.
     pub(crate) fn acss_attached(&mut self, child: NodeId) {
         self.acss_standalone_changed(None);
-        let Some(parent) = self.nodes.get(child).and_then(|n| n.parent) else {
+        let Some(parent) = self.nodes.get(child).and_then(|n| n.dom_parent()) else {
             return;
         };
         #[cfg(feature = "svg")]
         self.svg_changed(parent);
         let parent_is_element = self.acss_is_element(parent);
         if self.acss_is_element(child) {
-            let result = if parent_is_element {
+            let host = self.nodes[parent].shadow_host();
+            let result = if let Some(host) = host {
+                let before = self.acss_next_element_sibling(parent, child);
+                self.acss
+                    .engine
+                    .borrow_mut()
+                    .insert_shadow(id(child), id(host), before.map(id))
+            } else if parent_is_element {
                 let before = self.acss_next_element_sibling(parent, child);
                 self.acss
                     .engine
@@ -486,71 +494,28 @@ impl BaseDocument {
         }
     }
 
-    /// acrender: `node` is (`on`) or stops being a child of its parent's shadow root. The page's
-    /// shadow DOM keeps a shadow root's children as children of the host, so this flag is what
-    /// tells them from the host's own (light) children; acss scopes the sheets of the shadow tree
-    /// to it (see acss `docs/cascade.md`「Shadow DOM」). The sheets of `<style>` / `<link>`
-    /// elements under `node` move to the tree they are in now
-    pub fn set_shadow_child(&mut self, node: NodeId, on: bool) {
+    /// acrender: `host` has a shadow root now
+    pub(crate) fn acss_shadow_attached(&mut self, host: NodeId) {
         self.acss_standalone_changed(None);
-        let Some(n) = self.nodes.get_mut(node) else {
-            return;
-        };
-        let flag = crate::node::NodeFlags::IS_SHADOW_CHILD;
-        if n.flags.contains(flag) == on || (on && n.parent.is_none()) {
-            return;
-        }
-        n.flags.set(flag, on);
-        let parent_is_element = n.parent.is_some_and(|p| self.acss_is_element(p));
-        if self.acss_is_element(node) && parent_is_element {
-            let result = self.acss.engine.get_mut().set_shadow_child(id(node), on);
-            self.acss_result(result, "set_shadow_child", node);
-        }
-        self.retarget_sheets_under(node);
+        let result = self.acss.engine.get_mut().attach_shadow(id(host));
+        self.acss_result(result, "attach_shadow", host);
     }
 
-    /// acrender: the host whose shadow tree `node` is in: the parent of the nearest shadow root
-    /// child at or above it; None in the document's own tree
-    pub(crate) fn shadow_host_of(&self, node: NodeId) -> Option<NodeId> {
-        let flag = crate::node::NodeFlags::IS_SHADOW_CHILD;
-        let mut cursor = Some(node);
-        while let Some(current) = cursor {
-            let n = self.nodes.get(current)?;
-            if n.flags.contains(flag) {
-                return n.parent;
-            }
-            cursor = n.parent;
-        }
-        None
-    }
-
-    fn retarget_sheets_under(&mut self, root: NodeId) {
-        if self.node_sheets.is_empty() {
-            return;
-        }
-        let mut stack = vec![root];
-        let mut moved = Vec::new();
-        while let Some(current) = stack.pop() {
-            let Some(n) = self.nodes.get(current) else {
-                continue;
-            };
-            if let Some(sheet) = self.node_sheets.get(&current) {
-                moved.push((sheet.id, self.shadow_host_of(current)));
-            }
-            stack.extend(n.children.iter().copied());
-        }
-        let engine = self.acss.engine.get_mut();
-        for (sheet, tree) in moved {
-            engine.set_sheet_tree(sheet, tree.map(id));
-        }
+    /// acrender: what `slot` was given changed
+    pub(crate) fn acss_slot_filled(&mut self, slot: NodeId) {
+        self.acss_standalone_changed(None);
+        let given = Facts(self).slot_elements(slot);
+        let result = self
+            .acss
+            .engine
+            .get_mut()
+            .set_assigned(id(slot), given.as_deref());
+        self.acss_result(result, "set_assigned", slot);
     }
 
     /// `child` was taken out of `old_parent`'s `children` (and its `parent` cleared).
     pub(crate) fn acss_detached(&mut self, child: NodeId, old_parent: NodeId) {
         self.acss_standalone_changed(None);
-        if let Some(n) = self.nodes.get_mut(child) {
-            n.flags.remove(crate::node::NodeFlags::IS_SHADOW_CHILD);
-        }
         #[cfg(feature = "svg")]
         self.svg_changed(old_parent);
         let parent_is_element = self.acss_is_element(old_parent);
@@ -604,9 +569,19 @@ impl BaseDocument {
 
     /// The text node `node` was edited.
     pub(crate) fn acss_text_edited(&mut self, node: NodeId) {
-        if let Some(parent) = self.nodes.get(node).and_then(|n| n.parent) {
+        if let Some(parent) = self.nodes.get(node).and_then(|n| n.dom_parent()) {
             self.acss_text_changed_in(parent);
         }
+    }
+
+    /// The custom element `node` took on or gave up the state `name`.
+    pub(crate) fn acss_custom_state_changed(&mut self, node: NodeId, name: &str, on: bool) {
+        self.acss_standalone_changed(None);
+        self.acss.feed.changed(node);
+        let engine = self.acss.engine.get_mut();
+        let result =
+            engine.attribute_changed(id(node), acss::CUSTOM_STATES, name, None, on.then_some(""));
+        self.acss_result(result, "custom state", node);
     }
 
     /// The attribute `name` of `node` was set or removed; it may have changed the element's state too.
@@ -840,11 +815,14 @@ impl acss::Host for Facts<'_> {
             .is_some_and(|n| n.flags.in_xml_document())
     }
 
-    fn shadow_child(&self, node: acss::NodeId) -> bool {
-        self.0
-            .nodes
-            .get(NodeId::from_u64(node.as_u64()))
-            .is_some_and(|n| n.flags.contains(crate::node::NodeFlags::IS_SHADOW_CHILD))
+    fn shadow_children(&self, host: acss::NodeId) -> Option<Vec<acss::NodeId>> {
+        let host = self.0.nodes.get(NodeId::from_u64(host.as_u64()))?;
+        let root = self.0.nodes.get(host.shadow_root()?)?;
+        Some(self.element_ids(root.dom_children()))
+    }
+
+    fn assigned(&self, slot: acss::NodeId) -> Option<Vec<acss::NodeId>> {
+        self.slot_elements(NodeId::from_u64(slot.as_u64()))
     }
 
     fn auto_direction(&self, node: acss::NodeId) -> Option<acss::properties::keywords::Direction> {
@@ -867,6 +845,7 @@ impl acss::Host for Facts<'_> {
                 .attrs()
                 .iter()
                 .map(|a| (&*a.name.ns, &*a.name.local))
+                .chain(custom_states(data))
                 .collect(),
             state: element_state(data),
             text_children: doc.acss_text_count(key),
@@ -879,6 +858,11 @@ impl acss::Host for Facts<'_> {
             .nodes
             .get(NodeId::from_u64(node.as_u64()))?
             .element_data()?;
+        if namespace == Some(acss::CUSTOM_STATES) {
+            return custom_states(data)
+                .any(|(_, state)| state == local)
+                .then_some("");
+        }
         data.attrs()
             .iter()
             .find(|a| &*a.name.local == local && namespace.is_none_or(|ns| &*a.name.ns == ns))
@@ -886,18 +870,36 @@ impl acss::Host for Facts<'_> {
     }
 
     fn children(&self, node: acss::NodeId) -> Vec<acss::NodeId> {
-        let doc = self.0;
-        doc.nodes
+        self.0
+            .nodes
             .get(NodeId::from_u64(node.as_u64()))
-            .map(|n| {
-                n.children
-                    .iter()
-                    .copied()
-                    .filter(|c| doc.acss_is_element(*c))
-                    .map(id)
-                    .collect()
-            })
+            .filter(|n| n.shadow_host().is_none())
+            .map(|n| self.element_ids(n.dom_children()))
             .unwrap_or_default()
+    }
+}
+
+/// The states a custom element gave itself, as acss has them: attributes in a namespace of their own
+fn custom_states(data: &ElementData) -> impl Iterator<Item = (&str, &str)> {
+    data.custom_states
+        .iter()
+        .map(|state| (acss::CUSTOM_STATES, &**state))
+}
+
+impl Facts<'_> {
+    fn element_ids(&self, nodes: &[NodeId]) -> Vec<acss::NodeId> {
+        nodes
+            .iter()
+            .copied()
+            .filter(|node| self.0.acss_is_element(*node))
+            .map(id)
+            .collect()
+    }
+
+    /// acrender: the elements `slot` was given; `None` while it shows its fallback content
+    fn slot_elements(&self, slot: NodeId) -> Option<Vec<acss::NodeId>> {
+        let given = self.0.nodes.get(slot)?.assigned_nodes()?;
+        Some(self.element_ids(given))
     }
 }
 
@@ -977,6 +979,36 @@ mod tests {
             targets.push(target);
         }
         targets
+    }
+
+    #[test]
+    fn custom_states_match_and_are_no_attributes() {
+        let (mut doc, _, body) = page();
+        let mut m = doc.mutate();
+        let style = m.create_element(qual_name!("style", html), vec![]);
+        let css = m.create_text_node(
+            "x-a:state(on) { font-size: 10px } [*|on] { font-size: 20px } x-a:has(+ p):state(off) + p { font-size: 30px }",
+        );
+        let host = m.create_element(QualName::new(None, ns!(html), "x-a".into()), vec![]);
+        let after = m.create_element(qual_name!("p", html), vec![]);
+        m.append_children(style, &[css]);
+        m.append_children(body, &[style, host, after]);
+        drop(m);
+        doc.resolve(0.0);
+        assert_eq!(font_px(&doc, host), 16.0);
+        doc.mutate().set_custom_state(host, "on", true);
+        doc.resolve(0.0);
+        assert_eq!(font_px(&doc, host), 10.0);
+        assert_eq!(font_px(&doc, after), 16.0);
+        let mut m = doc.mutate();
+        m.set_custom_state(host, "on", false);
+        m.set_custom_state(host, "off", true);
+        drop(m);
+        doc.resolve(0.0);
+        assert_eq!(font_px(&doc, host), 16.0);
+        assert_eq!(font_px(&doc, after), 30.0);
+        assert!(doc.nodes[host].element_data().unwrap().attrs().is_empty());
+        assert!(doc.matches_selector(host, ":state(off)").unwrap());
     }
 
     /// acrender: an element is `:defined` unless it has a custom element's name; an HTML element

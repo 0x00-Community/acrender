@@ -22,21 +22,37 @@ impl BaseDocument {
     /// Find the node with the specified id attribute (if one exists).
     /// If multiple nodes have the same id, the first in tree order is returned.
     pub fn get_element_by_id(&self, id: &str) -> Option<NodeId> {
-        match self.nodes_to_id.get(id)?.as_slice() {
+        self.get_element_by_id_near(self.root_node_id, id)
+    }
+
+    /// acrender: the first element with the id `id` in the tree `node` is in: the document's, or a
+    /// shadow tree in it
+    pub fn get_element_by_id_near(&self, node: NodeId, id: &str) -> Option<NodeId> {
+        self.first_in_tree_of(node, self.nodes_to_id.get(id)?)
+    }
+
+    /// acrender: the first of `candidates` that is in the tree `node` is in
+    fn first_in_tree_of(&self, node: NodeId, candidates: &[NodeId]) -> Option<NodeId> {
+        let near: SmallVec<[NodeId; 4]> = candidates
+            .iter()
+            .copied()
+            .filter(|&candidate| self.in_same_tree(candidate, node))
+            .collect();
+        match near.as_slice() {
             [] => None,
             [node_id] => Some(*node_id),
-            candidates => self.first_in_tree_order(candidates),
+            candidates => self.first_in_tree_order(self.tree_root(node), candidates),
         }
     }
 
     /// Find the first of `candidates` in tree order
-    fn first_in_tree_order(&self, candidates: &[NodeId]) -> Option<NodeId> {
-        let mut stack = vec![self.root_node_id];
+    fn first_in_tree_order(&self, top: NodeId, candidates: &[NodeId]) -> Option<NodeId> {
+        let mut stack = vec![top];
         while let Some(node_id) = stack.pop() {
             if candidates.contains(&node_id) {
                 return Some(node_id);
             }
-            stack.extend(self.nodes[node_id].children.iter().rev().copied());
+            stack.extend(self.nodes[node_id].dom_children().iter().rev().copied());
         }
         None
     }
@@ -83,14 +99,8 @@ impl BaseDocument {
             .get(name)
             .map(SmallVec::as_slice)
             .unwrap_or_default();
-        match (ids, names) {
-            ([], []) => None,
-            ([only], []) | ([], [only]) => Some(*only),
-            _ => {
-                let candidates: SmallVec<[NodeId; 4]> = ids.iter().chain(names).copied().collect();
-                self.first_in_tree_order(&candidates)
-            }
-        }
+        let candidates: SmallVec<[NodeId; 4]> = ids.iter().chain(names).copied().collect();
+        self.first_in_tree_of(self.root_node_id, &candidates)
     }
 
     /// acrender: add a node to the window-name map
@@ -188,12 +198,13 @@ impl BaseDocument {
             return (Vec::new(), None);
         };
         let roots = node
-            .children
+            .dom_children()
             .iter()
             .filter(|&&child| self.nodes[child].is_element())
             .map(|&child| acss_id(child))
             .collect();
-        (roots, node.is_element().then(|| acss_id(scope)))
+        let is_scope = node.is_element() && node.shadow_host().is_none();
+        (roots, is_scope.then(|| acss_id(scope)))
     }
 
     /// Test whether the node identified by `node_id` matches the selector

@@ -86,7 +86,7 @@ impl Node {
     fn write_outer_html_in_style(&self, writer: &mut String, opts: SerializeOpts, nesting: usize) {
         const INDENT: &str = "  ";
         let style = opts.style;
-        let has_children = !self.children.is_empty();
+        let has_children = !self.dom_children().is_empty();
 
         match &self.data {
             NodeData::Document(_) => {}
@@ -100,7 +100,7 @@ impl Node {
                     }
                 }
                 let in_raw_text_element = self
-                    .parent
+                    .dom_parent()
                     .and_then(|id| self.tree()[id].data.downcast_element())
                     .is_some_and(|el| {
                         // Documents are parsed with scripting disabled, so `<noscript>` is not raw text
@@ -150,7 +150,7 @@ impl Node {
                 }
 
                 if has_children {
-                    for &child_id in self.children.iter() {
+                    for &child_id in self.dom_children() {
                         let child = &self.tree()[child_id];
                         crate::with_stack(|| {
                             child.write_outer_html_in_style(writer, opts, nesting + 1)

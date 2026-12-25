@@ -71,6 +71,9 @@ impl BaseDocument {
         let mut laid_out = false;
         let mut root_damage = RestyleDamage::empty();
 
+        // acrender: what the slots of the shadow trees show (shadow.rs)
+        self.update_slots();
+
         // acrender: audit acss's element table (with ACSS_AUDIT), then its housekeeping
         self.acss_before_restyle();
         timer.record_time("acss");

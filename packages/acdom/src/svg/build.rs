@@ -542,10 +542,11 @@ impl<'d> Builder<'d> {
 
     /// The element the fragment `id` names in `doc`
     fn find(&self, doc: &'d BaseDocument, id: &str) -> Option<NodeId> {
-        let node = external::element(doc, id);
-        if let Some(root) = self.root.filter(|_| std::ptr::eq(doc, self.page)) {
-            self.uses.borrow_mut().refer(doc, root, id, node);
-        }
+        let Some(root) = self.root.filter(|_| std::ptr::eq(doc, self.page)) else {
+            return external::element(doc, id);
+        };
+        let node = external::element_near(doc, root, id);
+        self.uses.borrow_mut().refer(doc, root, id, node);
         node
     }
 

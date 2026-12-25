@@ -53,7 +53,9 @@ impl BaseDocument {
     }
 
     fn first_strong_direction(&self, node: NodeId) -> Option<Direction> {
-        self.nodes.get(node)?.children.iter().find_map(|&child| {
+        let node = self.nodes.get(node)?;
+        let given = node.assigned_nodes().unwrap_or(node.dom_children());
+        given.iter().find_map(|&child| {
             let child_node = self.nodes.get(child)?;
             if let Some(text) = child_node.text_data() {
                 return strong_direction(&text.content);
@@ -88,7 +90,7 @@ impl BaseDocument {
             if own {
                 return;
             }
-            cursor = self.nodes[current].parent;
+            cursor = self.nodes[current].dom_parent();
         }
     }
 }

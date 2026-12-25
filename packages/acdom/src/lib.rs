@@ -81,6 +81,7 @@ mod resolved_style;
 /// Scrolling of nodes and the viewport, and scroll animations.
 mod scrolling;
 mod selection;
+mod shadow; // acrender
 mod sheets; // acrender
 #[cfg(feature = "svg")]
 pub mod svg; // acrender

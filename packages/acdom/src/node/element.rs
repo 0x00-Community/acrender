@@ -62,6 +62,10 @@ pub struct ElementData {
     /// from the cache), so each one can fire its own load / error event
     pub image_loads: u32,
 
+    /// acrender: the states a custom element has given itself (`ElementInternals.states`), which
+    /// `:state()` matches. Set with [`DocumentMutator::set_custom_state`](crate::DocumentMutator::set_custom_state)
+    pub custom_states: ThinVec<LocalName>,
+
     /// acrender: an \<object\> that shows a document (a nested frame the host draws as its canvas
     /// picture) rather than its fallback content: it is then a replaced box whose children are not
     /// laid out or drawn. Set with [`BaseDocument::set_object_shows_document`](crate::BaseDocument::set_object_shows_document)
@@ -339,6 +343,7 @@ impl Clone for ElementData {
             template_contents: self.template_contents,
             image_tried: None,
             image_loads: 0,
+            custom_states: ThinVec::new(),
             shows_document: false,
             line_starts: Vec::new(),
             unplaced_marker_line: None,
@@ -448,6 +453,7 @@ impl ElementData {
             template_contents: None,
             image_tried: None,
             image_loads: 0,
+            custom_states: ThinVec::new(),
             shows_document: false,
             line_starts: Vec::new(),
             unplaced_marker_line: None,

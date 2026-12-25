@@ -306,6 +306,8 @@ pub struct BaseDocument {
     /// acrender: what each `<canvas>` has drawn (2D context commands, in its bitmap's pixels), painted
     /// into its content box
     pub(crate) canvas_pictures: HashMap<NodeId, Arc<acde_scene::Scene>>,
+    /// acrender: its shadow trees (see `shadow.rs`)
+    pub(crate) shadows: crate::shadow::ShadowTrees,
     /// acrender: each `<video>`'s intrinsic size (its current frame's), laid out like an image's
     pub(crate) video_sizes: HashMap<NodeId, (f32, f32)>,
     /// acrender: the SVG files that what is in it refers to
@@ -493,6 +495,7 @@ impl BaseDocument {
             subdoc_is_animating: false,
             sub_document_nodes: HashSet::new(),
             canvas_pictures: HashMap::new(),
+            shadows: Default::default(),
             video_sizes: HashMap::new(),
             #[cfg(feature = "svg")]
             svg_files: Default::default(),
@@ -654,7 +657,7 @@ impl BaseDocument {
             {
                 return false;
             }
-            at = node.parent;
+            at = node.parent_or_host();
         }
         true
     }
@@ -711,7 +714,7 @@ impl BaseDocument {
                         return None;
                     }
                     let id = element_data.attr(local_name!("id"))?;
-                    if id == target_element_dom_id {
+                    if id == target_element_dom_id && self.in_same_tree(node.id, label_node_id) {
                         Some(node)
                     } else {
                         None
@@ -899,6 +902,7 @@ impl BaseDocument {
         self.video_sizes.remove(&node_id);
         let node = self.nodes.remove(node_id)?;
         self.acss_destroyed(node_id, &node); // acrender
+        self.shadow_node_gone(node_id, &node); // acrender
         self.forget_layout_child(&node, node_id);
         // acrender: paint geometry memoised for the current generation (layer offsets, the
         // overflow clips between a layer and its stacking context) may name this node; hit
@@ -1029,6 +1033,7 @@ impl BaseDocument {
             let shell_provider = self.shell_provider.clone();
             self.nodes[node_id].blur(shell_provider);
             self.acss_state_changed(node_id); // acrender
+            self.focus_hosts(node_id, false); // acrender
             // Nothing on the chain contains the focus anymore. Only the surviving
             // ancestors need a snapshot for restyling: nodes in the removed subtree had
             // theirs dropped already and may be freed entirely.
@@ -1170,7 +1175,7 @@ impl BaseDocument {
     fn clone_one(&mut self, node_id: NodeId) -> CloneStep {
         let node = &self.nodes[node_id];
         let data = node.data.clone();
-        let from = node.children.clone();
+        let from = node.dom_children().clone();
         let copy = self.create_node(data);
         CloneStep {
             copies: ThinVec::with_capacity(from.len()),
@@ -1271,13 +1276,13 @@ impl BaseDocument {
         }
         let node = &self.nodes[node_id];
         let mut is_in_head = false;
-        let mut parent_id = node.parent;
+        let mut parent_id = node.dom_parent();
         while let Some(id) = parent_id
             && !is_in_head
         {
             let parent = &self.nodes[id];
             is_in_head |= parent.data.is_element_with_tag_name(&local_name!("head"));
-            parent_id = parent.parent;
+            parent_id = parent.dom_parent();
         }
 
         let Some(url) = self.resolve_url(node.attr(local_name!("href")).unwrap_or_default()) else {
@@ -1615,6 +1620,7 @@ impl BaseDocument {
         self.sheet_sources.retain(|id, _| alive(id));
         self.settled_sheets.retain(|id| alive(id));
         self.pending_style_image_nodes.retain(|id| alive(id));
+        self.repair_shadow_links(); // acrender
         self.acss_rebuild(); // acrender
     }
 
@@ -1648,7 +1654,7 @@ impl BaseDocument {
     pub(crate) fn tree_order(&self, a: NodeId, b: NodeId) -> std::cmp::Ordering {
         let path = |mut id: NodeId| {
             let mut path = vec![id];
-            while let Some(parent) = self.nodes.get(id).and_then(|n| n.parent) {
+            while let Some(parent) = self.nodes.get(id).and_then(|n| n.parent_or_host()) {
                 path.push(parent);
                 id = parent;
             }
@@ -1662,8 +1668,9 @@ impl BaseDocument {
         let common = pa.iter().zip(&pb).take_while(|(x, y)| x == y).count();
         match (pa.get(common), pb.get(common)) {
             (Some(&x), Some(&y)) => {
-                let children = &self.nodes[pa[common - 1]].children;
-                let at = |n: NodeId| children.iter().position(|&c| c == n);
+                // acrender: a shadow root comes before its host's own children
+                let parent = &self.nodes[pa[common - 1]];
+                let at = |n: NodeId| parent.index_of_child(n);
                 at(x).cmp(&at(y))
             }
             (None, Some(_)) => std::cmp::Ordering::Less,
@@ -2085,6 +2092,7 @@ impl BaseDocument {
         if let Some(id) = self.focus_node_id {
             let shell_provider = self.shell_provider.clone();
             self.change_state(id, |node| node.blur(shell_provider));
+            self.focus_hosts(id, false); // acrender
             for &ancestor in self.node_element_ancestors(id).iter() {
                 self.change_state(ancestor, |node| node.remove_focus_within());
             }
@@ -2116,10 +2124,12 @@ impl BaseDocument {
         // Remove focus from the old node
         if let Some(id) = self.focus_node_id {
             self.change_state(id, |node| node.blur(shell_provider.clone()));
+            self.focus_hosts(id, false); // acrender
         }
 
         // Focus the new node
         self.change_state(focus_node_id, |node| node.focus(shell_provider));
+        self.focus_hosts(focus_node_id, true); // acrender
 
         // Update :focus-within on the ancestor chains (shared prefix stays)
         let old_node_path = self.maybe_node_element_ancestors(self.focus_node_id);
@@ -4287,11 +4297,12 @@ impl DropStep {
             steps.push(DropStep::Anonymous(node.anonymous_blocks.clone()));
         }
         steps.extend(
-            node.children
+            node.dom_children()
                 .iter()
                 .rev()
                 .map(|&child| DropStep::Node(child)),
         );
+        steps.extend(node.shadow_root().map(DropStep::Node));
         if pseudos {
             steps.extend(node.after().map(DropStep::Node));
             steps.extend(node.before().map(DropStep::Node));

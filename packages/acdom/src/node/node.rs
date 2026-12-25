@@ -47,9 +47,6 @@ bitflags! {
         /// Whether the node is an anonymous table box wrapping table parts outside a table
         /// (CSS 2.1 §17.2.1) rather than an anonymous block box
         const IS_ANONYMOUS_TABLE = 0b00010000;
-        /// acrender: whether the node is a child of its parent's shadow root (the page put it
-        /// there through the `ShadowRoot`); its subtree is the parent's shadow tree for styling
-        const IS_SHADOW_CHILD = 0b00100000;
         /// acrender: whether the node is an anonymous table-row box wrapping children of a table or
         /// row group that are not rows (CSS Tables 3 §3.3 table fixup)
         const IS_ANONYMOUS_TABLE_ROW = 0b01000000;
@@ -123,10 +120,12 @@ pub struct Node {
 
     /// Our Id
     pub id: NodeId,
-    /// Our parent's ID
+    /// Our parent's ID (acrender: in the flat tree; see `shadow.rs` and [`Node::dom_parent`])
     pub parent: Option<NodeId>,
-    // What are our children?
+    /// What are our children? (acrender: in the flat tree; see [`Node::dom_children`])
     pub children: ThinVec<NodeId>,
+    /// acrender: the links of the DOM where they are not those of the flat tree
+    pub(crate) shadow: Option<Box<crate::shadow::ShadowLinks>>,
     /// Our parent in the layout hierachy: a separate list that includes anonymous collections of inline elements
     pub layout_parent: Cell<Option<NodeId>>,
     /// A separate child list that includes anonymous collections of inline elements
@@ -402,6 +401,7 @@ impl Node {
             id,
             parent: None,
             children: ThinVec::new(),
+            shadow: None,
             layout_parent: Cell::new(None),
             oof_containing_block: Cell::new(None),
             layout_children: RefCell::new(None),
@@ -973,22 +973,19 @@ impl Node {
 
     // Get the index of the current node in the parents child list
     pub fn index_of_child(&self, child_id: NodeId) -> Option<usize> {
-        self.children.iter().position(|id| *id == child_id)
+        self.dom_children().iter().position(|id| *id == child_id)
     }
 
     // Get the index of the current node in the parents child list
     pub fn child_index(&self) -> Option<usize> {
-        self.tree()[self.parent?]
-            .children
-            .iter()
-            .position(|id| *id == self.id)
+        self.tree()[self.dom_parent()?].index_of_child(self.id)
     }
 
     // Get the nth node in the parents child list
     pub fn forward(&self, n: usize) -> Option<&Node> {
         let child_idx = self.child_index().unwrap_or(0);
-        self.tree()[self.parent?]
-            .children
+        self.tree()[self.dom_parent()?]
+            .dom_children()
             .get(child_idx + n)
             .map(|id| self.with(*id))
     }
@@ -999,8 +996,8 @@ impl Node {
             return None;
         }
 
-        self.tree()[self.parent?]
-            .children
+        self.tree()[self.dom_parent()?]
+            .dom_children()
             .get(child_idx - n)
             .map(|id| self.with(*id))
     }
@@ -1249,7 +1246,7 @@ impl Node {
                 }
                 NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
                     stack.extend(
-                        node.children
+                        node.dom_children()
                             .iter()
                             .rev()
                             .map(|&child_id| self.with(child_id)),
@@ -1615,10 +1612,13 @@ impl Node {
         let y = y - ild.block_offset;
         let cluster = self.cluster_at(ild, x, y)?;
         let node_id = cluster.style().brush.id;
-        let text_pointer_events_none = self.with(node_id).style().is_some_and(|style| {
+        let element = self.with(node_id);
+        let text_pointer_events_none = element.style().is_some_and(|style| {
             *style.groups.pointer_events() == PointerEvents::None
                 || *style.groups.visibility() != Visibility::Visible
         });
+        // acrender: text a slot was given is that of the host
+        let node_id = element.host_of_given().unwrap_or(node_id);
         (!text_pointer_events_none).then_some(HitResult {
             node_id,
             x,

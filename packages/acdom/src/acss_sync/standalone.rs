@@ -16,7 +16,7 @@ use markup5ever::{local_name, ns};
 use super::quirks::QUIRKS_CSS;
 use super::{Facts, element_state, id, plain_attr};
 use crate::hints::Hints;
-use crate::node::{NodeData, NodeFlags};
+use crate::node::NodeData;
 use crate::{BaseDocument, NodeId};
 
 /// acrender: how a standalone document is styled (see [`BaseDocument::set_standalone_document`])
@@ -48,7 +48,7 @@ impl StandaloneFacts<'_> {
             .nodes
             .get(node)
             .into_iter()
-            .flat_map(|n| n.children.iter().copied())
+            .flat_map(|n| n.dom_children().iter().copied())
             .filter(|c| self.doc.acss_is_element(*c))
     }
 
@@ -60,6 +60,12 @@ impl StandaloneFacts<'_> {
         while let Some(node) = stack.pop() {
             out.push(node);
             let at = stack.len();
+            let shadow = self.doc.nodes.get(node).and_then(|n| n.shadow_root());
+            stack.extend(
+                shadow
+                    .into_iter()
+                    .flat_map(|root| self.element_children(root)),
+            );
             stack.extend(self.element_children(node));
             stack[at..].reverse();
         }
@@ -96,8 +102,12 @@ impl Host for StandaloneFacts<'_> {
         self.facts.in_xml_document(node)
     }
 
-    fn shadow_child(&self, node: acss::NodeId) -> bool {
-        self.facts.shadow_child(node)
+    fn shadow_children(&self, host: acss::NodeId) -> Option<Vec<acss::NodeId>> {
+        self.facts.shadow_children(host)
+    }
+
+    fn assigned(&self, slot: acss::NodeId) -> Option<Vec<acss::NodeId>> {
+        self.facts.assigned(slot)
     }
 
     fn auto_direction(&self, node: acss::NodeId) -> Option<acss::properties::keywords::Direction> {
@@ -143,7 +153,7 @@ impl BaseDocument {
             if documents.contains_key(&current) {
                 return Some(current);
             }
-            cursor = self.nodes.get(current)?.parent;
+            cursor = self.nodes.get(current)?.parent_or_host();
         }
         None
     }
@@ -290,6 +300,9 @@ impl BaseDocument {
             for a in data.attrs() {
                 let _ = engine.attribute_changed(key, &a.name.ns, &a.name.local, None, Some(""));
             }
+            for (ns, state) in super::custom_states(data) {
+                let _ = engine.attribute_changed(key, ns, state, None, Some(""));
+            }
             if n.flags.in_xml_document() {
                 let _ = engine.set_xml_document(key, true);
             }
@@ -317,13 +330,18 @@ impl BaseDocument {
         }
         let _ = engine.set_document_element(facts.document_element());
         for &node in &elements {
-            if let Some(parent) = self.nodes.get(node).and_then(|n| n.parent)
+            if let Some(parent) = self.nodes.get(node).and_then(|n| n.dom_parent())
                 && parent != facts.root
             {
-                let _ = engine.insert(id(node), id(parent), None);
-                if self.nodes[node].flags.contains(NodeFlags::IS_SHADOW_CHILD) {
-                    let _ = engine.set_shadow_child(id(node), true);
-                }
+                let _ = match self.nodes[parent].shadow_host() {
+                    Some(host) => engine.insert_shadow(id(node), id(host), None),
+                    None => engine.insert(id(node), id(parent), None),
+                };
+            }
+        }
+        for &node in &elements {
+            if let Some(given) = facts.assigned(id(node)) {
+                let _ = engine.set_assigned(id(node), Some(&given));
             }
         }
         for &node in &elements {
@@ -338,7 +356,11 @@ impl BaseDocument {
             }
             let setup = acss::SheetSetup {
                 base_url: None,
-                scope_root: n.parent.filter(|&p| p != facts.root).map(id),
+                scope_root: n
+                    .dom_parent()
+                    .map(|p| self.nodes[p].shadow_host().unwrap_or(p))
+                    .filter(|&p| p != facts.root)
+                    .map(id),
                 tree: self.shadow_host_of(node).map(id),
                 disabled: false,
             };

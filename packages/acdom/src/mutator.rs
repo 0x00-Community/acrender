@@ -113,7 +113,7 @@ impl DocumentMutator<'_> {
     // Query methods
 
     pub fn node_has_parent(&self, node_id: NodeId) -> bool {
-        self.doc.nodes[node_id].parent.is_some()
+        self.doc.nodes[node_id].dom_parent().is_some()
     }
 
     pub fn previous_sibling_id(&self, node_id: NodeId) -> Option<NodeId> {
@@ -125,15 +125,15 @@ impl DocumentMutator<'_> {
     }
 
     pub fn parent_id(&self, node_id: NodeId) -> Option<NodeId> {
-        self.doc.nodes[node_id].parent
+        self.doc.nodes[node_id].dom_parent()
     }
 
     pub fn last_child_id(&self, node_id: NodeId) -> Option<NodeId> {
-        self.doc.nodes[node_id].children.last().copied()
+        self.doc.nodes[node_id].dom_children().last().copied()
     }
 
     pub fn child_ids(&self, node_id: NodeId) -> ThinVec<NodeId> {
-        self.doc.nodes[node_id].children.clone()
+        self.doc.nodes[node_id].dom_children().clone()
     }
 
     pub fn element_name(&self, node_id: NodeId) -> Option<&QualName> {
@@ -143,7 +143,7 @@ impl DocumentMutator<'_> {
     pub fn node_at_path(&self, start_node_id: NodeId, path: &[u8]) -> NodeId {
         let mut current = &self.doc.nodes[start_node_id];
         for i in path {
-            let new_id = current.children[*i as usize];
+            let new_id = current.dom_children()[*i as usize];
             current = &self.doc.nodes[new_id];
         }
         current.id
@@ -201,6 +201,14 @@ impl DocumentMutator<'_> {
         contents_id
     }
 
+    /// acrender: gives the element `host` a shadow root, or finds the one it has; its slots are given
+    /// the host's children by name or, when `manual`, by [`BaseDocument::assign_slot`]. The root is a
+    /// node like a fragment's: its children are added and removed with the methods below
+    pub fn attach_shadow(&mut self, host: NodeId, manual: bool) -> NodeId {
+        self.mutations_occurred |= self.doc.nodes[host].flags.is_in_document();
+        self.doc.attach_shadow(host, manual)
+    }
+
     /// The "template contents" fragment node of a `<template>` element (if any)
     pub fn try_template_contents(&self, template_id: NodeId) -> Option<NodeId> {
         self.doc
@@ -227,7 +235,7 @@ impl DocumentMutator<'_> {
             text.content.clear();
             text.content.push_str(value);
             node.insert_damage(ALL_DAMAGE);
-            let parent_id = node.parent;
+            let parent_id = node.dom_parent();
 
             // Also insert damage on the parent element, since text content changes
             // affect the parent's layout (text may wrap differently, change size, etc.)
@@ -294,7 +302,9 @@ impl DocumentMutator<'_> {
         if name.local == local_name!("lang") {
             self.doc.note_language(value);
         }
+        self.doc.slot_attribute_changes(node_id, &changed, false); // acrender
         self.set_attribute_inner(node_id, name, value);
+        self.doc.slot_attribute_changes(node_id, &changed, true); // acrender
         self.label_attribute_changed(node_id, &changed);
         self.doc.acss_attribute_changed(node_id, &changed);
     }
@@ -470,7 +480,9 @@ impl DocumentMutator<'_> {
     pub fn clear_attribute(&mut self, node_id: NodeId, name: QualName) {
         // acrender: acss hears about it after the change
         let changed = name.clone();
+        self.doc.slot_attribute_changes(node_id, &changed, false); // acrender
         self.clear_attribute_inner(node_id, name);
+        self.doc.slot_attribute_changes(node_id, &changed, true); // acrender
         self.label_attribute_changed(node_id, &changed);
         self.doc.acss_attribute_changed(node_id, &changed);
     }
@@ -618,17 +630,9 @@ impl DocumentMutator<'_> {
         // nearest surviving ancestor.
         self.process_removed_subtree(node_id);
 
-        let node = &mut self.doc.nodes[node_id];
-
-        // Update child_idx values
-        if let Some(parent_id) = node.parent.take() {
+        // acrender: out of the flat tree too (see `shadow.rs`)
+        if let Some(parent_id) = self.doc.unlink_child(node_id) {
             self.mutations_occurred |= node_is_in_document;
-            // acrender: memoised paint geometry may follow the detached subtree (see
-            // `BaseDocument::remove_node_from_tree`)
-            self.doc.nodes.bump_geometry_generation();
-            let parent = &mut self.doc.nodes[parent_id];
-            parent.insert_damage(ALL_DAMAGE);
-            parent.children.retain(|id| *id != node_id);
             self.maybe_record_node(parent_id);
             self.doc.acss_detached(node_id, parent_id); // acrender
         }
@@ -648,14 +652,11 @@ impl DocumentMutator<'_> {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         self.process_removed_subtree(node_id);
 
+        let parent_id = self.doc.unlink_child(node_id); // acrender
         let node = self.doc.drop_node_ignoring_parent_with(node_id, on_drop);
         self.mutations_occurred |= node_is_in_document;
 
-        // Update child_idx values
-        if let Some(parent_id) = node.as_ref().and_then(|node| node.parent) {
-            let parent = &mut self.doc.nodes[parent_id];
-            parent.insert_damage(ALL_DAMAGE);
-            parent.children.retain(|id| *id != node_id);
+        if let Some(parent_id) = parent_id {
             self.maybe_record_node(parent_id);
             self.doc.acss_text_changed_in(parent_id); // acrender
         }
@@ -664,13 +665,18 @@ impl DocumentMutator<'_> {
     }
 
     pub fn remove_and_drop_all_children(&mut self, node_id: NodeId) {
+        self.doc.before_slots_change(node_id); // acrender
         let parent = &mut self.doc.nodes[node_id];
         let parent_is_in_doc = parent.flags.is_in_document();
 
-        let children = mem::take(&mut parent.children);
+        let children = mem::take(parent.dom_children_mut());
         self.mutations_occurred |= parent_is_in_doc && !children.is_empty();
         for child_id in children {
             self.process_removed_subtree(child_id);
+            // acrender: see `shadow.rs`
+            self.doc.before_child_leaves(child_id, node_id);
+            self.doc.child_changed(child_id, node_id);
+            self.doc.release_slots(child_id);
             let _ = self.doc.drop_node_ignoring_parent(child_id);
         }
         self.maybe_record_node(node_id);
@@ -690,7 +696,7 @@ impl DocumentMutator<'_> {
         on_drop: &mut dyn FnMut(NodeId),
     ) {
         if let Some(node) = self.doc.get_node(node_id) {
-            if node.parent.is_none() {
+            if node.dom_parent().is_none() && node.shadow_host().is_none() {
                 self.remove_and_drop_node_with(node_id, on_drop);
             }
         }
@@ -699,16 +705,16 @@ impl DocumentMutator<'_> {
     /// Remove all of the children from old_parent_id and append them to new_parent_id
     pub fn append_children(&mut self, parent_id: NodeId, child_ids: &[NodeId]) {
         self.add_children_to_parent(parent_id, child_ids, &|parent, child_ids| {
-            parent.children.extend_from_slice(child_ids);
+            parent.dom_children_mut().extend_from_slice(child_ids);
         });
     }
 
     pub fn insert_nodes_before(&mut self, anchor_node_id: NodeId, new_node_ids: &[NodeId]) {
-        let parent_id = self.doc.nodes[anchor_node_id].parent.unwrap();
+        let parent_id = self.doc.nodes[anchor_node_id].dom_parent().unwrap();
         self.add_children_to_parent(parent_id, new_node_ids, &|parent, child_ids| {
             let node_child_idx = parent.index_of_child(anchor_node_id).unwrap();
             parent
-                .children
+                .dom_children_mut()
                 .splice(node_child_idx..node_child_idx, child_ids.iter().copied());
         });
     }
@@ -736,23 +742,23 @@ impl DocumentMutator<'_> {
         for child_id in child_ids.iter().copied() {
             let child = &self.doc.nodes[child_id];
             if child.contains_focus() {
-                focus_within_old_chain = Some(self.doc.maybe_node_element_ancestors(child.parent));
+                if focus_within_old_chain.is_none() {
+                    focus_within_old_chain = Some(self.doc.focus_leaves()); // acrender
+                }
             }
 
-            let child = &mut self.doc.nodes[child_id];
+            let child = &self.doc.nodes[child_id];
             let child_was_in_doc = child.flags.is_in_document();
             self.mutations_occurred |= child_was_in_doc;
-            let Some(old_parent_id) = child.parent.take() else {
+            // acrender: out of the flat tree too (see `shadow.rs`)
+            let Some(old_parent_id) = self.doc.unlink_child(child_id) else {
                 continue;
             };
-
-            let old_parent = &mut self.doc.nodes[old_parent_id];
-            old_parent.insert_damage(ALL_DAMAGE);
-
-            old_parent.children.retain(|id| *id != child_id);
             self.maybe_record_node(old_parent_id);
             self.doc.acss_detached(child_id, old_parent_id); // acrender
         }
+
+        self.doc.before_children_arrive(parent_id, child_ids); // acrender
 
         let new_parent = &mut self.doc.nodes[parent_id];
         new_parent.insert_damage(ALL_DAMAGE);
@@ -760,9 +766,8 @@ impl DocumentMutator<'_> {
         insert_children_fn(new_parent, child_ids);
 
         for child_id in child_ids.iter().copied() {
-            let child = &mut self.doc.nodes[child_id];
-            let child_was_in_doc = child.flags.is_in_document();
-            child.parent = Some(parent_id);
+            let child_was_in_doc = self.doc.nodes[child_id].flags.is_in_document();
+            self.doc.link_child(child_id, parent_id); // acrender
 
             if new_parent_is_in_document && !child_was_in_doc {
                 self.process_added_subtree(child_id);
@@ -779,21 +784,7 @@ impl DocumentMutator<'_> {
         // shared prefix stays). If the subtree left the document, the focus was
         // cleared with it and only the old chain needs the state removed.
         if let Some(old_chain) = focus_within_old_chain {
-            let new_chain = match self.doc.focus_node_id {
-                Some(_) => self.doc.node_element_ancestors(parent_id),
-                None => Vec::new(),
-            };
-            let same_count = old_chain
-                .iter()
-                .zip(&new_chain)
-                .take_while(|(o, n)| o == n)
-                .count();
-            for &id in old_chain.iter().skip(same_count) {
-                self.doc.change_state(id, |node| node.remove_focus_within());
-            }
-            for &id in new_chain.iter().skip(same_count) {
-                self.doc.change_state(id, |node| node.add_focus_within());
-            }
+            self.doc.focus_moved(old_chain); // acrender
         }
 
         self.maybe_record_node(parent_id);
@@ -811,8 +802,7 @@ impl DocumentMutator<'_> {
     }
 
     pub fn reparent_children(&mut self, old_parent_id: NodeId, new_parent_id: NodeId) {
-        let child_ids = std::mem::take(&mut self.doc.nodes[old_parent_id].children);
-        self.maybe_record_node(old_parent_id);
+        let child_ids = self.child_ids(old_parent_id);
         self.append_children(new_parent_id, &child_ids);
     }
 
@@ -850,11 +840,11 @@ impl DocumentMutator<'_> {
         excluded: &[NodeId],
     ) -> Option<NodeId> {
         let node = self.doc.get_node(anchor_id)?;
-        let parent = self.doc.get_node(node.parent?)?;
+        let parent = self.doc.get_node(node.dom_parent()?)?;
         let mut index = parent.index_of_child(anchor_id)?;
         loop {
             index = index.checked_add_signed(offset)?;
-            let sibling_id = *parent.children.get(index)?;
+            let sibling_id = *parent.dom_children().get(index)?;
             if !excluded.contains(&sibling_id) {
                 return Some(sibling_id);
             }
@@ -996,7 +986,7 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn process_added_subtree(&mut self, node_id: NodeId) {
-        self.doc.iter_subtree_mut(node_id, |node_id, doc| {
+        self.doc.visit_with_shadows(node_id, |node_id, doc| {
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, true);
             node.insert_damage(ALL_DAMAGE);
@@ -1055,7 +1045,7 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn process_removed_subtree(&mut self, node_id: NodeId) {
-        self.doc.iter_subtree_mut(node_id, |node_id, doc| {
+        self.doc.visit_with_shadows(node_id, |node_id, doc| {
             doc.nodes[node_id]
                 .flags
                 .set(NodeFlags::IS_IN_DOCUMENT, false);
@@ -1149,6 +1139,25 @@ impl<'doc> DocumentMutator<'doc> {
 
     fn unload_stylesheet(&mut self, node_id: NodeId) {
         self.doc.unload_linked_stylesheet(node_id);
+    }
+
+    /// acrender: gives the custom element `node_id` the state `name` for `:state()`, or takes it
+    pub fn set_custom_state(&mut self, node_id: NodeId, name: &str, on: bool) {
+        let name = markup5ever::LocalName::from(name);
+        let element = self
+            .doc
+            .nodes
+            .get_mut(node_id)
+            .and_then(|n| n.element_data_mut());
+        let Some(element) = element else { return };
+        if element.custom_states.contains(&name) == on {
+            return;
+        }
+        match on {
+            true => element.custom_states.push(name.clone()),
+            false => element.custom_states.retain(|state| *state != name),
+        }
+        self.doc.acss_custom_state_changed(node_id, &name, on);
     }
 
     /// acrender: records whether `node_id`'s node document has no browsing context (see

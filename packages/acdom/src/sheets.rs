@@ -141,7 +141,8 @@ impl BaseDocument {
         // a <link disabled> loads its sheet disabled
         let disabled = is_link && node.attr(local_name!("disabled")).is_some();
         let scope_root = node
-            .parent
+            .dom_parent()
+            .map(|p| self.nodes[p].shadow_host().unwrap_or(p))
             .filter(|&p| is_style && self.nodes[p].is_element())
             .map(|p| acss::NodeId::from_u64(p.as_u64()));
         let media = self.sheet_media_text(node_id);
@@ -539,19 +540,20 @@ mod tests {
         );
         assert_eq!(value(&doc, "out", "z-index"), "2");
         assert_eq!(value(&doc, "host", "z-index"), "auto");
-        for id in ["s", "inner"] {
-            let node = doc.get_element_by_id(id).unwrap();
-            doc.set_shadow_child(node, true);
-        }
+        let id = |doc: &BaseDocument, id: &str| doc.get_element_by_id(id).unwrap();
+        let (host, style, inner) = (id(&doc, "host"), id(&doc, "s"), id(&doc, "inner"));
+        let mut m = doc.mutate();
+        let root = m.attach_shadow(host, false);
+        m.append_children(root, &[style, inner]);
+        drop(m);
         doc.resolve(0.0);
         assert_eq!(value(&doc, "out", "z-index"), "auto");
-        assert_eq!(value(&doc, "inner", "z-index"), "2");
+        assert_eq!(doc.resolved_style_value(inner, "z-index"), "2");
         assert_eq!(value(&doc, "host", "z-index"), "3");
-        let style = doc.get_element_by_id("s").unwrap();
-        doc.set_shadow_child(style, false);
+        doc.mutate().append_children(host, &[style]);
         doc.resolve(0.0);
         assert_eq!(value(&doc, "out", "z-index"), "2");
-        assert_eq!(value(&doc, "inner", "z-index"), "auto");
+        assert_eq!(doc.resolved_style_value(inner, "z-index"), "auto");
     }
 
     #[test]

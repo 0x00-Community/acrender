@@ -219,9 +219,11 @@ impl BaseDocument {
             stale.extend(of_rules.flatten());
         }
         for id in ids {
-            let now = external::element(self, id);
             let users = refs.by_id.get(id).into_iter().flatten();
-            stale.extend(users.filter(|user| refs.users[user].ids.get(id) != Some(&now)));
+            stale.extend(users.filter(|&&user| {
+                let now = external::element_near(self, user, id);
+                refs.users[&user].ids.get(id) != Some(&now)
+            }));
         }
         if touched.is_empty() {
             return stale;

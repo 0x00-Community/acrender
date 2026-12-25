@@ -91,9 +91,9 @@ dependencies = [
 
 [[package]]
 name = "acss"
-version = "0.1.10"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fbb78b2dcde936c3693c92481fb0ed90c3723623a25d055fcd04cc1b75ae9c2"
+checksum = "5cf2da76547f97e4ed0d236a7da795c29d247262ef74f5657e7fd4f6ce9adf5b"
 dependencies = [
  "cssparser",
  "log",
