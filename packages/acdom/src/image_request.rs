@@ -1,4 +1,5 @@
-//! acrender: which picture an `<img>` (or an SVG `<image>`) shows and when it is fetched: HTML
+//! acrender: which picture an `<img>` (or an SVG `<image>`, a `<video>` before it plays, an
+//! `<object>` or an `<embed>` of a picture) shows and when it is fetched: HTML
 //! "update the image data" and "reacting to environment changes". The picture is the one its source
 //! set gives for this screen (`srcset.rs`); a change to what the source set is made of, or a screen
 //! that another source suits better, asks for it again. A picture stays until the one asked for after
@@ -114,7 +115,7 @@ impl BaseDocument {
             .is_none_or(|srcset| srcset.trim().is_empty())
             && self.picture_of(node_id).is_none();
         let here = plain
-            && match node.attr(local_name!("src")) {
+            && match node.element_data().and_then(ElementData::image_source) {
                 None | Some("") => true,
                 Some(src) => self.url.resolve_relative(src).is_some_and(|url| {
                     let cors = ImageKey::cors_of(node.attr(local_name!("crossorigin")));
@@ -241,8 +242,7 @@ impl BaseDocument {
 
     /// HTML "update the source set" and "select an image source": the URL as written and its density
     fn select_image_source(&mut self, node_id: NodeId) -> Option<(String, f64)> {
-        #[cfg(feature = "svg")]
-        if self.shows_svg_picture(node_id) {
+        if self.shows_linked_picture(node_id) {
             let link = self.nodes[node_id].element_data()?.image_source()?;
             return (!link.is_empty()).then(|| (link.to_owned(), 1.0));
         }
@@ -450,7 +450,9 @@ impl BaseDocument {
                 return self.image_density_changed(node_id, *density);
             }
         }
-        let asks = source.is_some() || element.attr(local_name!("src")).is_some();
+        let asks = source.is_some()
+            || (element.name.local == local_name!("img")
+                && element.attr(local_name!("src")).is_some());
         let cors = ImageKey::cors_of(element.attr(local_name!("crossorigin")));
         // a picture that is shown follows the screen however far the page is from it
         let lazy = !matches!(why, ImageUpdate::Wanted | ImageUpdate::Eager)

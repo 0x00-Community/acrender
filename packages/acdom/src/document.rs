@@ -1,10 +1,12 @@
 use crate::NodeTree;
 use crate::device::DeviceChanges;
+use crate::image_request::ImageUpdate;
 use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::ALL_DAMAGE;
+use crate::layout::replaced::IntrinsicSizes;
 use crate::mutator::ViewportMut;
 use crate::net::{Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler};
-use crate::node::{ImageData, ImageKey, NodeFlags, Status, TextBrush};
+use crate::node::{ImageData, ImageKey, NodeFlags, SpecialElementData, Status, TextBrush};
 use crate::scrolling::ScrollAnimationState;
 use crate::selection::TextSelection;
 use crate::sheets::{NodeSheet, UserAgentStylesheet};
@@ -313,7 +315,7 @@ pub struct BaseDocument {
     /// acrender: its shadow trees (see `shadow.rs`)
     pub(crate) shadows: crate::shadow::ShadowTrees,
     /// acrender: each `<video>`'s intrinsic size (its current frame's), laid out like an image's
-    pub(crate) video_sizes: HashMap<NodeId, (f32, f32)>,
+    pub(crate) content_sizes: HashMap<NodeId, IntrinsicSizes>,
     /// acrender: the minimum and maximum sizes that are of a box's contents (`layout::limits`)
     pub(crate) content_limits: HashMap<NodeId, acss_taffy::ContentLimits>,
     /// acrender: the flex items too large for their line (`layout::flex`), by its cross axis
@@ -521,7 +523,7 @@ impl BaseDocument {
             sub_document_nodes: HashSet::new(),
             canvas_pictures: HashMap::new(),
             shadows: Default::default(),
-            video_sizes: HashMap::new(),
+            content_sizes: HashMap::new(),
             content_limits: HashMap::new(),
             too_large_across: HashMap::new(),
             #[cfg(feature = "svg")]
@@ -710,6 +712,14 @@ impl BaseDocument {
             let _ = node_id;
             false
         }
+    }
+
+    /// acrender: whether `node_id` shows a picture that a single attribute links to
+    /// ([`ElementData::has_linked_picture`](crate::node::ElementData::has_linked_picture))
+    pub(crate) fn shows_linked_picture(&self, node_id: NodeId) -> bool {
+        self.nodes[node_id]
+            .element_data()
+            .is_some_and(crate::node::ElementData::has_linked_picture)
     }
 
     pub fn get_focussed_node_id(&self) -> Option<NodeId> {
@@ -927,7 +937,7 @@ impl BaseDocument {
     pub(crate) fn remove_node_from_tree(&mut self, node_id: NodeId) -> Option<Node> {
         self.clear_interaction_state_for_removed_node(node_id);
         self.canvas_pictures.remove(&node_id);
-        self.video_sizes.remove(&node_id);
+        self.content_sizes.remove(&node_id);
         self.content_limits.remove(&node_id);
         self.too_large_across.remove(&node_id);
         let node = self.nodes.remove(node_id)?;
@@ -1456,29 +1466,117 @@ impl BaseDocument {
         self.canvas_pictures.get(&node_id)
     }
 
-    /// acrender: a `<video>`'s intrinsic size (`None`: no frame yet, the 300x150 default object size); a change lays it out again
+    /// acrender: a `<video>`'s intrinsic size (`None`: no frame yet, its poster's or the 300x150 default object size); a
+    /// change lays it out again
     pub fn set_video_size(&mut self, node_id: NodeId, size: Option<(f32, f32)>) {
-        if self.video_sizes.get(&node_id).copied() == size {
+        let sizes = size.map(|(width, height)| IntrinsicSizes {
+            width: Some(width),
+            height: Some(height),
+            ratio: (width > 0.0 && height > 0.0).then(|| width / height),
+        });
+        self.set_content_sizes(node_id, sizes);
+    }
+
+    /// acrender: the natural sizes of what the embedder draws in `node_id`: the frames of a `<video>`, or the document
+    /// of an `<object>` or an `<embed>` that is an SVG, which gives them to its box (CSS 2.2 §10.3.2). `None`: it has none
+    pub fn set_content_sizes(&mut self, node_id: NodeId, sizes: Option<IntrinsicSizes>) {
+        if self.content_sizes.get(&node_id).copied() == sizes {
             return;
         }
-        match size {
-            Some(size) => _ = self.video_sizes.insert(node_id, size),
-            None => _ = self.video_sizes.remove(&node_id),
+        match sizes {
+            Some(sizes) => _ = self.content_sizes.insert(node_id, sizes),
+            None => _ = self.content_sizes.remove(&node_id),
         }
         if let Some(node) = self.get_node_mut(node_id) {
             node.clear_layout_cache();
-            node.insert_damage(crate::layout::damage::ALL_DAMAGE);
+            node.insert_damage(ALL_DAMAGE);
         }
     }
 
-    /// acrender: whether an `<object>` shows a document (its nested frame, drawn as its canvas picture) or its
-    /// fallback content. The change lays out the object and its parent again: the object goes from a span of its
-    /// fallback in the parent's inline layout to a replaced box of its own, or back
-    pub fn set_object_shows_document(&mut self, node_id: NodeId, shows: bool) {
+    /// acrender: whether the `<object>` or `<embed>` `node_id` is the picture its `data` or `src` links to, which it asks
+    /// for as an `<img>` does. An `<object>` that is no longer one shows its fallback content
+    pub fn set_shows_image(&mut self, node_id: NodeId, shows: bool) {
+        let tags = [local_name!("object"), local_name!("embed")];
+        let Some(element) = self
+            .get_node_mut(node_id)
+            .and_then(|node| node.element_data_mut())
+            .filter(|e| tags.contains(&e.name.local) && e.shows_image != shows)
+        else {
+            return;
+        };
+        element.shows_image = shows;
+        if !shows {
+            element.image_request = None;
+            element.image_shown = None;
+            if element.image_data().is_some() {
+                element.special_data = SpecialElementData::None;
+            }
+        }
+        self.replaced_or_not(node_id);
+        if shows {
+            self.update_image(node_id, ImageUpdate::Element);
+        }
+    }
+
+    /// acrender: whether the `<video>` `node_id` shows its frames, or its poster still (HTML "show poster flag")
+    pub fn set_past_poster(&mut self, node_id: NodeId, past: bool) {
+        let Some(node) = self.get_node_mut(node_id) else {
+            return;
+        };
+        let Some(element) = node
+            .element_data_mut()
+            .filter(|element| element.is_past_poster != past)
+        else {
+            return;
+        };
+        element.is_past_poster = past;
+        element.repaint();
+        if element.image_data().is_some() {
+            node.clear_layout_cache();
+            node.insert_damage(ALL_DAMAGE);
+        }
+    }
+
+    /// acrender: whether what the `<video>` `node_id` shows is its poster, whose size it has then: until it plays or was
+    /// sought in, and after that as long as there is no frame (Chrome 159)
+    pub fn shows_poster(&self, node_id: NodeId) -> bool {
+        self.get_node(node_id)
+            .and_then(|node| node.element_data())
+            .is_some_and(|element| {
+                element.is_video()
+                    && element.image_data().is_some()
+                    && (!element.is_past_poster || !self.content_sizes.contains_key(&node_id))
+            })
+    }
+
+    /// acrender: whether the `<video>` `node_id` waits for the poster it is to show, and shows nothing meanwhile
+    pub fn waits_for_poster(&self, node_id: NodeId) -> bool {
+        self.get_node(node_id)
+            .and_then(|node| node.element_data())
+            .is_some_and(|element| element.is_video() && !element.is_past_poster)
+            && self.is_image_pending(node_id)
+    }
+
+    /// Lays `node_id` out again, and its parent: it goes from a span of its fallback in the parent's inline layout to a
+    /// replaced box of its own, or back
+    fn replaced_or_not(&mut self, node_id: NodeId) {
         let Some(node) = self.get_node_mut(node_id) else {
             return;
         };
         let parent = node.parent;
+        node.clear_layout_cache();
+        node.insert_damage(ALL_DAMAGE);
+        if let Some(parent) = parent.and_then(|id| self.get_node_mut(id)) {
+            parent.insert_damage(ALL_DAMAGE);
+        }
+    }
+
+    /// acrender: whether an `<object>` shows a document (its nested frame, drawn as its canvas picture) or its
+    /// fallback content
+    pub fn set_object_shows_document(&mut self, node_id: NodeId, shows: bool) {
+        let Some(node) = self.get_node_mut(node_id) else {
+            return;
+        };
         let Some(element) = node
             .element_data_mut()
             .filter(|e| e.name.local == local_name!("object") && e.shows_document != shows)
@@ -1486,11 +1584,7 @@ impl BaseDocument {
             return;
         };
         element.shows_document = shows;
-        node.clear_layout_cache();
-        node.insert_damage(ALL_DAMAGE);
-        if let Some(parent) = parent.and_then(|id| self.get_node_mut(id)) {
-            parent.insert_damage(ALL_DAMAGE);
-        }
+        self.replaced_or_not(node_id);
     }
 
     /// acrender: makes lines of the inline root `node_id` (an element or anonymous block with an
@@ -1521,7 +1615,8 @@ impl BaseDocument {
     }
 
     pub fn video_size(&self, node_id: NodeId) -> Option<(f32, f32)> {
-        self.video_sizes.get(&node_id).copied()
+        let sizes = self.content_sizes.get(&node_id)?;
+        sizes.width.zip(sizes.height)
     }
 
     /// acrender: one line of text for a 2D canvas (`fillText` / `measureText`), with the document's fonts.

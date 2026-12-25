@@ -907,7 +907,10 @@ impl ElementCx<'_, '_> {
     /// acrender: an SVG image in the content box
     #[cfg(feature = "svg")]
     pub(in crate::render) fn draw_svg(&self, scene: &mut impl PaintScene) {
-        let Some(svg) = self.svg.filter(|svg| svg.as_document().is_some()) else {
+        let Some(svg) = self
+            .svg
+            .filter(|svg| svg.as_document().is_some() && self.shows_its_image())
+        else {
             return;
         };
         let zoom = self.style.effective_zoom();
@@ -1037,7 +1040,11 @@ impl ElementCx<'_, '_> {
     }
 
     pub(in crate::render) fn draw_image(&self, scene: &mut impl PaintScene) {
-        if let Some(image) = self.element.raster_image_data() {
+        if let Some(image) = self
+            .element
+            .raster_image_data()
+            .filter(|_| self.shows_its_image())
+        {
             let width = self.frame.content_box.width() as u32;
             let height = self.frame.content_box.height() as u32;
             let x = self.frame.content_box.origin().x;
@@ -1085,6 +1092,16 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// acrender: whether the picture it was given to show is what it shows: a `<video>` has a poster
+    fn shows_its_image(&self) -> bool {
+        let id = self.node.id;
+        !self
+            .node
+            .data
+            .is_element_with_tag_name(&local_name!("video"))
+            || self.context.dom.shows_poster(id)
+    }
+
     /// acrender: a 2D canvas: its picture (in bitmap pixels, `width` x `height` attributes) fitted into the
     /// content box like an image, in a layer of its own (clearRect / destination-* only touch the canvas);
     /// a <video>'s, an <iframe>'s and an <embed>'s picture the same way
@@ -1107,6 +1124,10 @@ impl ElementCx<'_, '_> {
                 .data
                 .is_element_with_tag_name(&local_name!("canvas"))
         {
+            return;
+        }
+        let dom = &self.context.dom;
+        if video && (dom.shows_poster(self.node.id) || dom.waits_for_poster(self.node.id)) {
             return;
         }
         let Some(picture) = self.context.dom.canvas_picture(self.node.id) else {

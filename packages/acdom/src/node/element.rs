@@ -85,6 +85,12 @@ pub struct ElementData {
     /// picture) rather than its fallback content: it is then a replaced box whose children are not
     /// laid out or drawn. Set with [`BaseDocument::set_object_shows_document`](crate::BaseDocument::set_object_shows_document)
     pub shows_document: bool,
+    /// acrender: whether an `<object>` or an `<embed>` is a picture, which is loaded and laid out as an `<img>`'s.
+    /// Set with [`BaseDocument::set_shows_image`](crate::BaseDocument::set_shows_image)
+    pub shows_image: bool,
+    /// acrender: whether a `<video>` shows its frames once it has some, no longer its `poster`. Set with
+    /// [`BaseDocument::set_past_poster`](crate::BaseDocument::set_past_poster)
+    pub is_past_poster: bool,
 
     /// acrender: byte offsets into this inline root's text at which a line must start, as when the
     /// text before one was laid out at another width (a page of another size in print). Set with
@@ -369,6 +375,8 @@ impl Clone for ElementData {
             image_loads: 0,
             custom_states: ThinVec::new(),
             shows_document: false,
+            shows_image: false,
+            is_past_poster: false,
             line_starts: Vec::new(),
             unplaced_marker_line: None,
             marker_strut: None,
@@ -484,6 +492,8 @@ impl ElementData {
             image_loads: 0,
             custom_states: ThinVec::new(),
             shows_document: false,
+            shows_image: false,
+            is_past_poster: false,
             line_starts: Vec::new(),
             unplaced_marker_line: None,
             marker_strut: None,
@@ -597,14 +607,37 @@ impl ElementData {
         }
     }
 
-    /// acrender: the URL of the picture an `<img>`, an SVG `<image>` or an `<feImage>` shows
+    fn is_html(&self, tag: LocalName) -> bool {
+        self.name.local == tag && self.name.ns == ns!(html)
+    }
+
+    pub(crate) fn is_video(&self) -> bool {
+        self.is_html(local_name!("video"))
+    }
+
+    /// acrender: whether it shows a picture as an `<img>` does that a single attribute links to: an SVG
+    /// `<image>` or `<feImage>`, the poster of a `<video>`, an `<object>` or `<embed>` of a picture
+    pub(crate) fn has_linked_picture(&self) -> bool {
+        #[cfg(feature = "svg")]
+        if self.is_svg_picture() {
+            return true;
+        }
+        self.shows_image || (self.is_video() && self.attr(LocalName::from("poster")).is_some())
+    }
+
+    /// acrender: the URL of the picture an `<img>`, an SVG `<image>` or an `<feImage>` shows, of the poster of a
+    /// `<video>`, and of the picture an `<object>` or an `<embed>` is
     pub(crate) fn image_source(&self) -> Option<&str> {
         #[cfg(feature = "svg")]
         if self.is_svg_picture() {
             // a fragment is no picture
             return crate::svg::href(self).filter(|link| !link.trim_start().starts_with('#'));
         }
-        self.attr(local_name!("src"))
+        match &*self.name.local {
+            "video" => self.attr(LocalName::from("poster")),
+            "object" => self.attr(local_name!("data")),
+            _ => self.attr(local_name!("src")),
+        }
     }
 
     /// acrender: whether it is an SVG `<image>` or `<feImage>`

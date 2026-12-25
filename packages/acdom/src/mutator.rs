@@ -362,6 +362,9 @@ impl DocumentMutator<'_> {
         name: &QualName,
         before: Option<&'static str>,
     ) {
+        if self.is_picture_link(node_id, name) {
+            return self.load_image(node_id);
+        }
         let same = before.is_some() && before == self.image_attribute_state(node_id, name);
         if name.ns != markup5ever::ns!() || same {
             return;
@@ -433,7 +436,6 @@ impl DocumentMutator<'_> {
             self.doc.add_to_name_map(value, node_id);
         }
 
-        let is_svg_link = self.is_svg_link(node_id, &name); // acrender
         let node = &mut self.doc.nodes[node_id];
 
         let NodeData::Element(ref mut element) = node.data else {
@@ -489,11 +491,6 @@ impl DocumentMutator<'_> {
         // If node if not in the document, then don't apply any special behaviours
         // and simply set the attribute value
         if !node.flags.is_in_document() {
-            // acrender: except an <img>'s source, which loads in or out of a document
-            // (`new Image()` with a src fires load / error without being inserted)
-            if is_svg_link {
-                self.load_image(node_id);
-            }
             return;
         }
 
@@ -503,8 +500,6 @@ impl DocumentMutator<'_> {
             set_input_checked_state(element, value.to_string());
         } else if (tag, attr) == tag_and_attr!("base", "href") {
             self.doc.update_base_url();
-        } else if is_svg_link {
-            self.load_image(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "href")
             || (tag, attr) == tag_and_attr!("link", "rel")
             || (tag, attr) == tag_and_attr!("link", "crossorigin")
@@ -1083,7 +1078,7 @@ impl<'doc> DocumentMutator<'doc> {
             // set while the element was out of the document; loaded, failed or still
             // pending) is not loaded again on insertion
             let image_known = doc.image_known(node_id);
-            let is_svg_picture = doc.shows_svg_picture(node_id);
+            let is_linked_picture = doc.shows_linked_picture(node_id);
 
             let node = &mut doc.nodes[node_id];
             let NodeData::Element(ref mut element) = node.data else {
@@ -1099,7 +1094,7 @@ impl<'doc> DocumentMutator<'doc> {
                 }
                 "link" => self.eager_op_queue.push(SpecialOp::LoadStylesheet(node_id)),
                 "img" if !image_known => self.eager_op_queue.push(SpecialOp::LoadImage(node_id)),
-                "image" | "feImage" if is_svg_picture && !image_known => {
+                _ if is_linked_picture && !image_known => {
                     self.eager_op_queue.push(SpecialOp::LoadImage(node_id));
                 }
                 "iframe" => self.eager_op_queue.push(SpecialOp::LoadIframe(node_id)),
@@ -1268,16 +1263,21 @@ impl<'doc> DocumentMutator<'doc> {
         let is_img = node
             .element_data()
             .is_some_and(|e| e.name.local == local_name!("img"));
-        let is_img = is_img || self.doc.shows_svg_picture(node_id);
+        let is_img = is_img || self.doc.shows_linked_picture(node_id);
         if !inert && is_img && !self.doc.image_known(node_id) {
             self.load_image(node_id);
         }
     }
 
-    /// acrender: whether attribute `name` of `node_id` says what picture an SVG `<image>` shows
-    fn is_svg_link(&self, node_id: NodeId, name: &QualName) -> bool {
-        matches!(&*name.local, "href" | "xlink:href" | "crossorigin")
-            && self.doc.shows_svg_picture(node_id)
+    /// acrender: whether attribute `name` of `node_id` says what picture an SVG `<image>` or a `<video>` shows
+    fn is_picture_link(&self, node_id: NodeId, name: &QualName) -> bool {
+        match &*name.local {
+            "href" | "xlink:href" | "crossorigin" => self.doc.shows_svg_picture(node_id),
+            "poster" => self.doc.nodes[node_id]
+                .element_data()
+                .is_some_and(|element| element.is_video()),
+            _ => false,
+        }
     }
 
     fn load_image(&mut self, target_id: NodeId) {

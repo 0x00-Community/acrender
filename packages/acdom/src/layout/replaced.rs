@@ -14,7 +14,7 @@ use taffy::{
 /// cannot show its picture is a box with its text ([`ElementData::missing_image`]).
 pub(crate) fn is_replaced_element(element: &ElementData) -> bool {
     let tag_name = &element.name.local;
-    (*tag_name == local_name!("object") && element.shows_document)
+    (*tag_name == local_name!("object") && (element.shows_document || element.shows_image))
         || (*tag_name == local_name!("img") && element.image_text().is_none())
         || *tag_name == local_name!("svg")
         || *tag_name == local_name!("canvas")
@@ -27,7 +27,7 @@ pub(crate) fn is_replaced_element(element: &ElementData) -> bool {
 /// (https://drafts.csswg.org/css-images/#intrinsic-dimensions): an intrinsic
 /// width, an intrinsic height, and an intrinsic aspect ratio, each of which
 /// may independently be absent.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct IntrinsicSizes {
     pub width: Option<f32>,
     pub height: Option<f32>,
@@ -412,7 +412,12 @@ impl LayoutPassState<'_> {
         let Some(element_data) = node.element_data() else {
             return (IntrinsicSizes::default(), Size::ZERO);
         };
-        let video_size = self.video_sizes.get(&node.id).copied(); // acrender
+        // acrender: a <video> is as big as its frames, unless it shows its poster
+        let content_sizes = self
+            .content_sizes
+            .get(&node.id)
+            .copied()
+            .filter(|_| !self.shows_poster(node.id));
         // Width/height attributes are presentational hints mapped to the CSS
         // width/height properties by
         // `synthesize_presentational_hints_for_legacy_attributes`, so they
@@ -430,6 +435,13 @@ impl LayoutPassState<'_> {
 
         // Get the element's intrinsic dimensions and default object size
         let (intrinsic_sizes, default_object_size) = match &element_data.special_data {
+            _ if content_sizes.is_some() => {
+                (content_sizes.unwrap_or_default(), DEFAULT_OBJECT_SIZE)
+            }
+            // acrender: an <object> or an <embed> has no size until its picture is here
+            SpecialElementData::None if element_data.shows_image => {
+                (IntrinsicSizes::default(), taffy::Size::ZERO)
+            }
             SpecialElementData::Image(image_data) => match &**image_data {
                 ImageData::Raster(image) => {
                     let (width, height) = (image.width as f32, image.height as f32);
@@ -477,26 +489,7 @@ impl LayoutPassState<'_> {
             }
             // acrender: an <img> or a <video> may also hold what it was laid out with before it was replaced
             // (a table context)
-            _ => {
-                // acrender: a <video> with a frame is as big as its frames
-                match video_size {
-                    Some((width, height))
-                        if element_data.name.local == local_name!("video")
-                            && width > 0.0
-                            && height > 0.0 =>
-                    {
-                        (
-                            IntrinsicSizes {
-                                width: Some(width),
-                                height: Some(height),
-                                ratio: Some(width / height),
-                            },
-                            DEFAULT_OBJECT_SIZE,
-                        )
-                    }
-                    _ => tag_intrinsic_sizes(&element_data.name.local, attr_size),
-                }
-            }
+            _ => tag_intrinsic_sizes(&element_data.name.local, attr_size),
         };
 
         #[cfg(feature = "writing-mode")]
