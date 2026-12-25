@@ -1631,6 +1631,9 @@ fn tabular_children(doc: &mut BaseDocument, container_id: NodeId, out: &mut Vec<
         .collect();
     for child_id in child_ids {
         let child = &mut doc.nodes[child_id];
+        if child.is_in_top_layer() {
+            continue;
+        }
         match child.data.kind() {
             NodeKind::Comment | NodeKind::Document => continue,
             NodeKind::Text => {

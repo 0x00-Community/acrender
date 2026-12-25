@@ -105,6 +105,8 @@ pub struct ElementData {
 
     // Pseudo element nodes
     pub before: Option<NodeId>,
+    /// acrender: its `::backdrop` box while it is in the top layer
+    pub backdrop: Option<NodeId>,
     pub after: Option<NodeId>,
 
     /// Detailed layout information from the most recent layout (currently
@@ -346,9 +348,11 @@ impl Clone for ElementData {
             style: None,
             damage: crate::layout::damage::ALL_DAMAGE,
             paint_epoch: self.paint_epoch,
-            element_state: self.element_state,
+            // (a copy is not shown in the top layer)
+            element_state: self.element_state.difference(ElementState::TOP_LAYER),
             damaged_descendants: AtomicBool::new(true),
             before: None,
+            backdrop: None,
             after: None,
             detailed_layout_info: taffy::DetailedLayoutInfo::None,
             display_constructed_as: crate::layout::display::Display::BLOCK,
@@ -457,6 +461,7 @@ impl ElementData {
             element_state: ElementState::empty(),
             damaged_descendants: AtomicBool::new(true),
             before: None,
+            backdrop: None,
             after: None,
             detailed_layout_info: taffy::DetailedLayoutInfo::None,
             display_constructed_as: crate::layout::display::Display::BLOCK,

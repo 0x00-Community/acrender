@@ -238,7 +238,7 @@ fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node)
     }
     layout_children.extend(node.children.iter().copied().filter(|child_id| {
         let child_node = node.with(*child_id);
-        child_node.data.kind() != NodeKind::Comment
+        child_node.data.kind() != NodeKind::Comment && !child_node.is_in_top_layer()
     }));
     if let Some(after) = node.after() {
         layout_children.push(after);
@@ -329,7 +329,10 @@ fn push_hoisted_children_and_pseudos(
     let children = std::mem::take(&mut doc.nodes[container_node_id].children);
     for child_id in children.iter().copied() {
         let child = &doc.nodes[child_id];
-        if child.data.kind() == NodeKind::Comment || child.is_collapsible_whitespace_node() {
+        if child.data.kind() == NodeKind::Comment
+            || child.is_collapsible_whitespace_node()
+            || child.is_in_top_layer()
+        {
             continue;
         }
         push_hoisted_child(doc, child_id, out, wrap);
@@ -346,7 +349,9 @@ fn push_non_whitespace_children_and_pseudos(layout_children: &mut ThinVec<NodeId
     }
     layout_children.extend(node.children.iter().copied().filter(|child_id| {
         let child_node = node.with(*child_id);
-        !child_node.is_whitespace_node() && child_node.data.kind() != NodeKind::Comment
+        !child_node.is_whitespace_node()
+            && child_node.data.kind() != NodeKind::Comment
+            && !child_node.is_in_top_layer()
     }));
     if let Some(after) = node.after() {
         layout_children.push(after);
@@ -406,6 +411,9 @@ fn classify_flow_children(
     let legend = super::fieldset::legend_candidate(doc, container_node_id);
     for child_id in child_ids {
         let child = &doc.nodes[child_id];
+        if child.is_in_top_layer() {
+            continue;
+        }
         if Some(child_id) == legend {
             classification.all_out_of_flow = false;
             classification.all_inline = false;
@@ -676,6 +684,10 @@ fn collect_layout_children_with_wrap(
                 classification.all_block = false;
                 classification.all_out_of_flow = false;
             }
+            // acrender: the top layer's boxes are children of the root element, which no line holds
+            if doc.holds_top_layer(container_node_id) {
+                classification.all_inline = false;
+            }
             // acrender: an input's own parts are one line of inline content; a button input keeps
             // it even for an empty label (Chrome's `-internal-empty-line-height: fabricated`)
             let fabricated_line = classification.all_out_of_flow
@@ -904,6 +916,10 @@ fn collect_complex_layout_children(
     // acrender: a fieldset's rendered legend is block-level whatever its display
     let legend = super::fieldset::legend_candidate(doc, container_node_id);
     doc.iter_children_and_pseudos_mut(container_node_id, |child_id, doc| {
+        // acrender: its box is in the root element (layout::top_layer)
+        if doc.nodes[child_id].is_in_top_layer() {
+            return;
+        }
         if Some(child_id) == legend {
             out.push(child_id, doc);
             return;
@@ -1280,6 +1296,9 @@ pub(crate) fn find_inline_layout_embedded_boxes(
         let mut pending = vec![(parent_id, node_id)];
         while let Some((parent_id, node_id)) = pending.pop() {
             let node = &mut doc.nodes[node_id];
+            if node.is_in_top_layer() {
+                continue;
+            }
 
             // Set layout_parent for node.
             node.layout_parent.set(Some(parent_id));

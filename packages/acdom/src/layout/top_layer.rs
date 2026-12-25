@@ -1,0 +1,359 @@
+//! acrender: the top layer (css-position-4 "The Top Layer"): the modal dialogs, open popovers and
+//! fullscreen elements ([`ElementState::TOP_LAYER`]), in the order they were shown.
+//!
+//! The box of such an element, and the box of its `::backdrop` right before it, is laid out as a
+//! child of the root element, after its own boxes, and its parent in the document leaves it out:
+//! no ancestor clips, moves, fades or contains it. It is a stacking context above every z-index
+//! ([`Node::used_z_index`](crate::Node::used_z_index)), so painting and hit testing need no case of
+//! their own. In the document, to styling and to events, both stay where they are.
+
+use crate::layout::construct::create_anonymous_box_node;
+use crate::layout::damage::ALL_DAMAGE;
+use crate::node::NodeFlags;
+use crate::traits::node_id::NodeId;
+use crate::{BaseDocument, ElementState};
+use thin_vec::ThinVec;
+
+impl BaseDocument {
+    /// The states of `node_id` were `old`: puts it on top of the top layer when it got one that
+    /// shows it there, takes it out when it has none left
+    pub(crate) fn top_layer_state_changed(&mut self, node_id: NodeId, old: ElementState) {
+        let Some(new) = self.nodes[node_id].element_data().map(|e| e.element_state) else {
+            return;
+        };
+        if new.difference(old).intersects(ElementState::TOP_LAYER) {
+            self.enter_top_layer(node_id);
+        } else if old.intersects(ElementState::TOP_LAYER)
+            && !new.intersects(ElementState::TOP_LAYER)
+        {
+            self.leave_top_layer(node_id);
+        }
+    }
+
+    fn enter_top_layer(&mut self, node_id: NodeId) {
+        // the root element is under everything whatever it shows; a shape has no box
+        let is_root = self
+            .root_node()
+            .first_element_child()
+            .is_some_and(|root| root.id == node_id);
+        #[cfg(feature = "svg")]
+        let is_shape = self.nodes[node_id]
+            .element_data()
+            .is_some_and(|e| e.name.ns == markup5ever::ns!(svg))
+            && !self.is_outer_svg(node_id);
+        #[cfg(not(feature = "svg"))]
+        let is_shape = false;
+        if is_root || is_shape {
+            return;
+        }
+        self.top_layer.retain(|&id| id != node_id);
+        self.top_layer.push(node_id);
+        self.nodes[node_id].flags.insert(NodeFlags::IN_TOP_LAYER);
+        self.moved_to_other_layer(node_id);
+    }
+
+    fn leave_top_layer(&mut self, node_id: NodeId) {
+        let count = self.top_layer.len();
+        self.top_layer.retain(|&id| id != node_id);
+        if self.top_layer.len() == count {
+            return;
+        }
+        self.nodes[node_id].flags.remove(NodeFlags::IN_TOP_LAYER);
+        self.drop_backdrop(node_id);
+        self.moved_to_other_layer(node_id);
+    }
+
+    /// The boxes of its parent and of the root element are built again, with it or without it
+    fn moved_to_other_layer(&mut self, node_id: NodeId) {
+        let parent = self.nodes[node_id].parent;
+        let root = self.root_node().first_element_child().map(|root| root.id);
+        for id in [Some(node_id), parent, root].into_iter().flatten() {
+            self.nodes[id].insert_damage(ALL_DAMAGE);
+        }
+    }
+
+    fn drop_backdrop(&mut self, node_id: NodeId) {
+        let backdrop = self.nodes[node_id]
+            .element_data_mut()
+            .and_then(|e| e.backdrop.take());
+        if let Some(backdrop) = backdrop {
+            self.remove_and_drop_pe(backdrop);
+        }
+    }
+
+    /// Whether `node_id` is the root element, with boxes of the top layer in it
+    pub(crate) fn holds_top_layer(&self, node_id: NodeId) -> bool {
+        !self.top_layer.is_empty()
+            && self
+                .root_node()
+                .first_element_child()
+                .is_some_and(|root| root.id == node_id)
+    }
+
+    fn has_box(&self, node_id: NodeId) -> bool {
+        let node = &self.nodes[node_id];
+        node.flags.is_in_document() && node.style().is_some_and(|s| !s.is_display_none())
+    }
+
+    fn wants_backdrop(&self, node_id: NodeId) -> bool {
+        self.has_box(node_id)
+            && self
+                .acss_backdrop_style(node_id)
+                .is_some_and(|s| !s.is_display_none())
+    }
+
+    /// Box construction of `container_id`: when it is the root element, the boxes of the top layer
+    /// go after its own, lowest first
+    pub(crate) fn collect_top_layer(
+        &mut self,
+        container_id: NodeId,
+        layout_children: &mut ThinVec<NodeId>,
+    ) {
+        if !self.holds_top_layer(container_id) || !self.has_box(container_id) {
+            return;
+        }
+        let nodes = &self.nodes;
+        self.top_layer.retain(|&id| nodes.contains_key(id));
+        for at in 0..self.top_layer.len() {
+            let element = self.top_layer[at];
+            if !self.wants_backdrop(element) {
+                self.drop_backdrop(element);
+            } else if self.nodes[element].backdrop().is_none() {
+                let backdrop = create_anonymous_box_node(self, element, NodeFlags::IN_TOP_LAYER);
+                if let Some(data) = self.nodes[element].element_data_mut() {
+                    data.backdrop = Some(backdrop);
+                }
+                self.acss_refresh_box(backdrop);
+            }
+            layout_children.extend(self.nodes[element].backdrop());
+            if self.has_box(element) {
+                layout_children.push(element);
+            }
+        }
+    }
+
+    /// acss computes `::backdrop` on demand and does not list its changes: refresh the ones there
+    /// are after a restyle, and build the root element's boxes again when one comes or goes
+    pub(crate) fn acss_refresh_backdrops(&mut self) {
+        for at in 0..self.top_layer.len() {
+            let element = self.top_layer[at];
+            if !self.nodes.contains_key(element) {
+                continue;
+            }
+            match (self.nodes[element].backdrop(), self.wants_backdrop(element)) {
+                (Some(backdrop), true) => self.acss_refresh_box(backdrop),
+                (None, false) => {}
+                _ => {
+                    let root = self.root_element().id;
+                    self.nodes[root].insert_damage(ALL_DAMAGE);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, ElementState, NodeId};
+    use markup5ever::{QualName, local_name, ns};
+
+    fn load(html: &str) -> BaseDocument {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    fn by_id(doc: &BaseDocument, name: &str) -> NodeId {
+        doc.nodes
+            .iter()
+            .find(|(_, n)| {
+                n.element_data()
+                    .is_some_and(|e| e.attr(local_name!("id")) == Some(name))
+            })
+            .map(|(key, _)| key)
+            .unwrap()
+    }
+
+    fn set(doc: &mut BaseDocument, id: &str, state: ElementState, on: bool) {
+        let node = by_id(doc, id);
+        doc.change_state(node, |n| {
+            n.element_data_mut().unwrap().element_state.set(state, on)
+        });
+        doc.resolve(0.0);
+    }
+
+    fn style(doc: &mut BaseDocument, id: &str, css: &str) {
+        let node = by_id(doc, id);
+        let name = QualName::new(None, ns!(), local_name!("style"));
+        doc.mutate().set_attribute(node, name, css);
+        doc.resolve(0.0);
+    }
+
+    fn rect(doc: &BaseDocument, id: &str) -> (f32, f32, f32, f32) {
+        let node = &doc.nodes[by_id(doc, id)];
+        let at = node.absolute_position(0.0, 0.0);
+        let size = node.final_layout().size;
+        (at.x, at.y, size.width, size.height)
+    }
+
+    fn at(doc: &BaseDocument, x: f32, y: f32) -> String {
+        let hit = doc.element_from_point(x, y).unwrap();
+        let element = doc.nodes[hit].element_data().unwrap();
+        (element.attr(local_name!("id")))
+            .unwrap_or(&element.name.local)
+            .to_owned()
+    }
+
+    const PAGE: &str = "<style>
+        body { margin: 0 }
+        #clip { transform: translate(8px, 64px); overflow: hidden; width: 50px; height: 50px; opacity: .5 }
+        #top { position: fixed; z-index: 2147483647; left: 0; top: 0; width: 800px; height: 40px }
+        dialog { width: 300px; height: 100px; padding: 0; border: 0 }
+    </style><div id=top></div>
+    <div id=clip>text <span id=s>before <dialog open id=d><b id=b>x</b></dialog> after</span></div>";
+
+    #[test]
+    fn a_modal_dialog_is_clipped_and_moved_by_no_ancestor_and_covers_the_page() {
+        let mut doc = load(PAGE);
+        assert_eq!(at(&doc, 400.0, 20.0), "top");
+        let line = rect(&doc, "clip");
+        set(&mut doc, "d", ElementState::MODAL, true);
+        assert_eq!(rect(&doc, "d"), (250.0, 250.0, 300.0, 100.0));
+        assert_eq!(rect(&doc, "clip"), line);
+        assert_eq!(at(&doc, 252.0, 252.0), "b");
+        assert_eq!(at(&doc, 500.0, 330.0), "d");
+        // the backdrop is over everything else, and is the dialog's
+        assert_eq!(at(&doc, 400.0, 20.0), "d");
+        assert_eq!(at(&doc, 20.0, 80.0), "d");
+        let backdrop = doc.nodes[by_id(&doc, "d")].backdrop().unwrap();
+        let size = doc.nodes[backdrop].final_layout().size;
+        assert_eq!((size.width, size.height), (800.0, 600.0));
+
+        set(&mut doc, "d", ElementState::MODAL, false);
+        assert!(!doc.nodes.contains_key(backdrop));
+        assert_eq!(at(&doc, 400.0, 20.0), "top");
+        assert_ne!(at(&doc, 400.0, 300.0), "d");
+    }
+
+    #[test]
+    fn the_last_one_shown_is_on_top() {
+        let mut doc = load(
+            "<style>p { inset: 0; width: 100px; height: 100px; margin: 0 }
+             #b { z-index: 5 }</style><p id=a popover></p><div><p id=b popover></p></div>",
+        );
+        set(&mut doc, "b", ElementState::POPOVER_OPEN, true);
+        set(&mut doc, "a", ElementState::POPOVER_OPEN, true);
+        assert_eq!(at(&doc, 50.0, 50.0), "a");
+        set(&mut doc, "b", ElementState::POPOVER_OPEN, false);
+        set(&mut doc, "b", ElementState::POPOVER_OPEN, true);
+        assert_eq!(at(&doc, 50.0, 50.0), "b");
+        // the backdrop of a popover lets the pointer through
+        assert_ne!(at(&doc, 300.0, 300.0), "b");
+    }
+
+    #[test]
+    fn the_backdrop_follows_its_rules() {
+        let mut doc = load(
+            "<style>.red::backdrop { background: rgb(255, 0, 0) }
+             .none::backdrop { display: none }</style><dialog open id=d>x</dialog>",
+        );
+        set(&mut doc, "d", ElementState::MODAL, true);
+        let d = by_id(&doc, "d");
+        let color = |doc: &BaseDocument| {
+            let backdrop = doc.nodes[d].backdrop()?;
+            doc.nodes[backdrop].style()?.value("background-color")
+        };
+        let class = |doc: &mut BaseDocument, class: &str| {
+            let name = QualName::new(None, ns!(), local_name!("class"));
+            doc.mutate().set_attribute(d, name, class);
+            doc.resolve(0.0);
+        };
+        assert_eq!(color(&doc).as_deref(), Some("rgba(0, 0, 0, 0.1)"));
+        class(&mut doc, "red");
+        assert_eq!(color(&doc).as_deref(), Some("rgb(255, 0, 0)"));
+        class(&mut doc, "none");
+        doc.resolve(0.0);
+        assert_eq!(color(&doc), None);
+        class(&mut doc, "");
+        doc.resolve(0.0);
+        assert_eq!(color(&doc).as_deref(), Some("rgba(0, 0, 0, 0.1)"));
+    }
+
+    #[test]
+    fn an_element_without_a_box_shows_nothing_there() {
+        let mut doc = load(PAGE);
+        set(&mut doc, "d", ElementState::MODAL, true);
+        style(&mut doc, "clip", "display: none");
+        assert_eq!(at(&doc, 400.0, 20.0), "top");
+        style(&mut doc, "clip", "");
+        assert_eq!(at(&doc, 400.0, 300.0), "d");
+        let clip = by_id(&doc, "clip");
+        doc.mutate().remove_and_drop_node(clip);
+        assert_ne!(at(&doc, 400.0, 20.0), "d");
+        doc.resolve(0.0);
+        assert_eq!(at(&doc, 400.0, 20.0), "top");
+        assert!(doc.top_layer.is_empty());
+    }
+
+    #[test]
+    fn every_kind_of_parent_leaves_it_out() {
+        for parent in [
+            "<div style=\"display: flex\"><i>a</i>@</div>",
+            "<div style=\"display: grid\">a @ b</div>",
+            "<div style=\"display: contents\">a @ b</div>",
+            "<table><tr>@<td>a</td></tr></table>",
+            "<div><p>a</p>@ b</div>",
+            "<fieldset><legend>a</legend>@</fieldset>",
+            "<ul><li>@ b</li></ul>",
+            "@",
+        ] {
+            let dialog = "<div popover id=d style=\"width: 100px; height: 60px; padding: 0; border: 0\"><b>x</b></div>";
+            // (a table takes only its own parts from the parser: the element goes into its row)
+            let html = format!("<html style=\"display: block\"><body>{parent}");
+            let mut doc = load(&html.replace(
+                '@',
+                if parent.starts_with("<table") {
+                    ""
+                } else {
+                    dialog
+                },
+            ));
+            if parent.starts_with("<table") {
+                let mut mutator = doc.mutate();
+                let cell = mutator
+                    .create_element(QualName::new(None, ns!(html), local_name!("div")), vec![]);
+                for (name, value) in [
+                    ("id", "d"),
+                    ("popover", ""),
+                    ("style", "width: 100px; height: 60px; padding: 0; border: 0"),
+                ] {
+                    mutator.set_attribute(cell, QualName::new(None, ns!(), name.into()), value);
+                }
+                drop(mutator);
+                let row = doc
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| {
+                        n.element_data()
+                            .is_some_and(|e| e.name.local == local_name!("tr"))
+                    })
+                    .map(|(key, _)| key)
+                    .unwrap();
+                doc.mutate().append_children(row, &[cell]);
+                doc.resolve(0.0);
+            }
+            for _ in 0..2 {
+                set(&mut doc, "d", ElementState::POPOVER_OPEN, true);
+                assert_eq!(rect(&doc, "d"), (350.0, 270.0, 100.0, 60.0), "{parent}");
+                assert_eq!(at(&doc, 440.0, 320.0), "d", "{parent}");
+                set(&mut doc, "d", ElementState::POPOVER_OPEN, false);
+                assert_ne!(at(&doc, 440.0, 320.0), "d", "{parent}");
+            }
+        }
+    }
+}

@@ -24,6 +24,8 @@ enum BoxKind {
     Pseudo(NodeId, acss::Pseudo),
     /// What an input draws in itself (`ElementData::input_part`)
     InputPart(NodeId, InputPart),
+    /// The `::backdrop` of an element in the top layer
+    Backdrop(NodeId),
     Anonymous(NodeId),
     Unstyled,
 }
@@ -36,6 +38,9 @@ fn box_kind(doc: &BaseDocument, node: &Node) -> BoxKind {
                 return BoxKind::Unstyled;
             };
             let parent = doc.nodes.get(parent_id).and_then(|p| p.element_data());
+            if parent.is_some_and(|p| p.backdrop == Some(node.id)) {
+                return BoxKind::Backdrop(parent_id);
+            }
             let (before, pseudo) = match parent {
                 Some(p) if p.before == Some(node.id) => (true, acss::Pseudo::Before),
                 Some(p) if p.after == Some(node.id) => (false, acss::Pseudo::After),
@@ -72,6 +77,7 @@ impl BaseDocument {
                     acss::Pseudo::FileSelectorButton,
                 )
             }
+            BoxKind::Backdrop(element) => self.acss_backdrop_style(element),
             BoxKind::Anonymous(owner) => {
                 let display = if node.flags.is_anonymous_table() {
                     Display::Pair {
@@ -132,6 +138,15 @@ impl BaseDocument {
             acss::Pseudo::After
         };
         self.acss.engine.borrow().pseudo_style(id(element), pseudo)
+    }
+
+    /// acss's style for `element`'s `::backdrop`, computed on demand; `None` when nothing styles it
+    /// or the element has no box
+    pub(crate) fn acss_backdrop_style(&self, element: NodeId) -> Option<Arc<ComputedStyle>> {
+        let facts = super::Facts(self);
+        let mut engine = self.acss.engine.borrow_mut();
+        engine.style(id(element)).filter(|s| !s.is_display_none())?;
+        engine.pseudo_style_of(&facts, id(element), acss::Pseudo::Backdrop)
     }
 
     /// Give box `node_id` the style acss has for it now, keeping the old `Arc` when equal
@@ -250,6 +265,7 @@ impl BaseDocument {
             if let Some(data) = node.element_data() {
                 stack.extend(data.before);
                 stack.extend(data.after);
+                stack.extend(data.backdrop);
             }
         };
         if let Some(node) = self.nodes.get(root) {

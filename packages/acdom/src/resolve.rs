@@ -445,7 +445,8 @@ impl BaseDocument {
 
                 let mut collected = LayoutChildren::default();
                 collect_layout_children(doc, node_id, &mut collected);
-                let layout_children = collected.children;
+                let mut layout_children = collected.children;
+                doc.collect_top_layer(node_id, &mut layout_children);
                 doc.nodes[node_id].anonymous_blocks = collected.anonymous_blocks;
 
                 // Recurse into newly collected layout children

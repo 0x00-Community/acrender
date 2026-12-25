@@ -161,6 +161,9 @@ impl LayoutPassState<'_> {
             #[cfg(test)]
             crate::node::shift_work::step();
             let node = &self.nodes[id];
+            if node.is_in_top_layer() {
+                continue;
+            }
             let span = node.is_non_atomic_inline();
             let contents = node
                 .display_style()

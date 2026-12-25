@@ -63,6 +63,9 @@ bitflags! {
         /// acrender: whether the node is a `<template>`'s contents fragment, whose node document
         /// is the template's inert template contents owner document
         const IS_TEMPLATE_CONTENTS = 0b10_00000000;
+        /// acrender: whether the node's box is in the top layer (an element shown there, or its
+        /// `::backdrop`): laid out in the root element and painted above everything in it
+        const IN_TOP_LAYER = 0b100_00000000;
     }
 }
 
@@ -376,6 +379,18 @@ impl Node {
     #[inline]
     pub fn after(&self) -> Option<NodeId> {
         self.element_data().and_then(|data| data.after)
+    }
+
+    /// acrender: the `::backdrop` box of an element in the top layer
+    #[inline]
+    pub fn backdrop(&self) -> Option<NodeId> {
+        self.element_data().and_then(|data| data.backdrop)
+    }
+
+    /// acrender: whether its box is in the top layer (see `layout::top_layer`), not in its parent
+    #[inline]
+    pub fn is_in_top_layer(&self) -> bool {
+        self.flags.contains(NodeFlags::IN_TOP_LAYER)
     }
 }
 
@@ -1273,7 +1288,7 @@ impl Node {
         let position = *style.groups.position();
         let has_z_index = *style.groups.z_index() != ComputedZIndex::Auto;
 
-        if self.is_svg_foreign_object() {
+        if self.is_svg_foreign_object() || self.is_in_top_layer() {
             return true;
         }
 
@@ -1300,6 +1315,10 @@ impl Node {
     /// boxes, flex and grid items), else `0` (a stacking context made by opacity, a transform ...
     /// stacks like `z-index: 0`).
     pub fn used_z_index(&self, is_flex_or_grid_item: bool) -> i32 {
+        // the top layer is above every z-index; the root element lays its boxes out last, in order
+        if self.is_in_top_layer() {
+            return i32::MAX;
+        }
         let applies = is_flex_or_grid_item
             || self
                 .style()

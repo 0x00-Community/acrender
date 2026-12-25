@@ -58,7 +58,7 @@ svg|foreignObject {
     display: none;
 }
 
-/* acrender: the popover rules below Gecko's pref, and a z-index for the top layer, which this engine does not have */
+/* acrender: the popover rules below Gecko's pref */
 dialog:popover-open {
     display: block;
 }
@@ -76,16 +76,15 @@ dialog:popover-open {
     background-color: Canvas;
 }
 
-:popover-open,
-dialog:modal {
-    z-index: 2147483647;
+/* https://drafts.csswg.org/css-position-4/#backdrop */
+::backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
 }
 
 :popover-open::backdrop {
-    position: fixed;
-    inset: 0;
     pointer-events: none !important;
-    background-color: transparent;
 }
 
 /* https://html.spec.whatwg.org/#phrasing-content-3: only links are styled */

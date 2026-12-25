@@ -41,6 +41,7 @@ impl BaseDocument {
         }
         self.acss_store_styles(&changes, complete);
         self.acss_refresh_file_buttons();
+        self.acss_refresh_backdrops();
         #[cfg(feature = "svg")]
         self.settle_svg_refs();
         // acrender: the viewport may take its overflow from another element after this restyle

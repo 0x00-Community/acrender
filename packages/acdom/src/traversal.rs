@@ -114,6 +114,12 @@ impl BaseDocument {
                 return node.id;
             }
 
+            // acrender: a `::backdrop` is its element's, whose box it is laid out beside
+            if let Some(element) = node.parent.filter(|_| node.is_in_top_layer()) {
+                node_id = element;
+                continue;
+            }
+
             let Some(parent_id) = node.layout_parent.get() else {
                 // Shouldn't be reachable unless invalid node_id is passed
                 // as root node is always non-anonymous

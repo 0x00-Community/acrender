@@ -36,5 +36,7 @@ bitflags::bitflags! {
         const POPOVER_OPEN = 1 << 28;
         const OPEN = 1 << 29;
         const AUTOFILL = 1 << 30;
+        /// An element with one of these is in the top layer
+        const TOP_LAYER = Self::FULLSCREEN.bits() | Self::MODAL.bits() | Self::POPOVER_OPEN.bits();
     }
 }

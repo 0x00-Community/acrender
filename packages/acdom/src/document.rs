@@ -373,6 +373,9 @@ pub struct BaseDocument {
     /// demand (`acss_refresh_file_buttons`)
     pub(crate) file_inputs: std::collections::BTreeSet<NodeId>,
 
+    /// acrender: the elements in the top layer, in the order they were shown (`layout::top_layer`)
+    pub(crate) top_layer: Vec<NodeId>,
+
     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
     // keyed by request id
     pub(crate) pending_critical_resources: HashSet<usize>,
@@ -518,6 +521,7 @@ impl BaseDocument {
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             file_inputs: Default::default(),
+            top_layer: Vec::new(),
             pending_critical_resources: HashSet::new(),
             sheet_loads: HashMap::new(),
             settled_sheets: Vec::new(),
@@ -1931,8 +1935,13 @@ impl BaseDocument {
     /// hover, focus, active…) to a node; acss hears about it (it invalidates what depends on the
     /// state, `:has()` anchors included)
     pub fn change_state(&mut self, node_id: NodeId, cb: impl FnOnce(&mut Node)) {
+        let old = self.nodes[node_id]
+            .element_data()
+            .map(|e| e.element_state)
+            .unwrap_or_default();
         cb(&mut self.nodes[node_id]);
         self.acss_state_changed(node_id); // acrender
+        self.top_layer_state_changed(node_id, old); // acrender
     }
 
     /// acrender: rebuild a `<select>`'s rows (layout::select) after a change its style does not
@@ -4281,6 +4290,7 @@ impl DropStep {
         if pseudos {
             steps.extend(node.after().map(DropStep::Node));
             steps.extend(node.before().map(DropStep::Node));
+            steps.extend(node.backdrop().map(DropStep::Node));
         }
     }
 }

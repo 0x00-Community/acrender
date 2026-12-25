@@ -227,6 +227,9 @@ pub(crate) fn build_inline_layout_into(
                 }
             };
             let node = &nodes[node_id];
+            if node.is_in_top_layer() {
+                continue;
+            }
 
             let style = node.style();
 
