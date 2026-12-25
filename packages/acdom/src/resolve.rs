@@ -606,6 +606,7 @@ impl BaseDocument {
             }
         };
         taffy::compute_root_layout(&mut state, root_element_id, available_space);
+        state.add_absolute_boxes_to_root_overflow(root_element_id);
         state.round_layout(root_element_id);
         self.order_sticky_nodes();
         self.update_sticky_offsets();

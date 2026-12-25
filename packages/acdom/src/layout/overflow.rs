@@ -13,15 +13,68 @@
 use acss::properties::keywords::Overflow;
 use markup5ever::{local_name, ns};
 
-use crate::BaseDocument;
+use taffy::{CoreStyle as _, LayoutPartialTree as _, RoundTree as _};
+
+use crate::layout::LayoutPassState;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::node::Node;
 use crate::traits::node_id::NodeId;
+use crate::{BaseDocument, dom_node_id};
 
 const VISIBLE: taffy::Point<Overflow> = taffy::Point {
     x: Overflow::Visible,
     y: Overflow::Visible,
 };
+
+impl LayoutPassState<'_> {
+    /// acrender: the absolutely positioned boxes with no containing block but the initial one are in
+    /// what the page scrolls over, as in Chrome: taffy lays them out with the root and leaves them
+    /// out of its overflow. A `position: fixed` box is not, nor one all before the page's start.
+    /// `root` was laid out and is not rounded yet.
+    pub(crate) fn add_absolute_boxes_to_root_overflow(&mut self, root: taffy::NodeId) {
+        let of_root = self.nodes[dom_node_id(root)].unrounded_layout();
+        let (border, before) = (of_root.border, of_root.scrollable_overflow_rect);
+        let mut overflow = before.rect();
+        for index in 0..self.hoisted_child_count(root) {
+            let child = self.get_hoisted_child_id(root, index);
+            let style = self.get_core_container_style(child);
+            if style.position() != taffy::Position::Absolute {
+                continue;
+            }
+            let own = style.overflow();
+            let contained = own.x.is_scroll_container()
+                || own.y.is_scroll_container()
+                || style.contain().contains_scrollable_overflow();
+            drop(style);
+            let layout = self.nodes[dom_node_id(child)].unrounded_layout();
+            let content = layout.scrollable_overflow_rect;
+            let end = |own, size: f32, content: f32| match own == taffy::Overflow::Visible {
+                true if !contained => size.max(content),
+                _ => size,
+            };
+            let width = end(
+                own.x,
+                layout.size.width,
+                layout.border.left + content.right(),
+            );
+            let height = end(
+                own.y,
+                layout.size.height,
+                layout.border.top + content.bottom(),
+            );
+            let right = layout.location.x - border.left + width;
+            let bottom = layout.location.y - border.top + height;
+            if width > 0.0 && height > 0.0 && right > 0.0 && bottom > 0.0 {
+                overflow.right = overflow.right.max(right);
+                overflow.bottom = overflow.bottom.max(bottom);
+            }
+        }
+        self.nodes[dom_node_id(root)]
+            .unrounded_layout_mut()
+            .scrollable_overflow_rect =
+            taffy::ScrollableOverflow::new(overflow, before.is_reversed());
+    }
+}
 
 impl BaseDocument {
     /// acrender: find the element whose `overflow` the viewport takes after a restyle, and damage
@@ -282,6 +335,56 @@ mod tests {
         doc.resolve(0.0);
         assert_eq!(element(&doc), Some("body"));
         assert!(!doc.nodes[body].is_scroll_container());
+    }
+
+    #[test]
+    fn the_page_scrolls_to_what_is_placed_absolutely_in_it_as_in_chrome() {
+        // (Chrome 159, an 800x600 viewport): scrollWidth and scrollHeight of the root
+        let cases = [
+            (
+                "position:absolute;top:900px;width:10px;height:10px",
+                [800.0, 910.0],
+            ),
+            (
+                "position:absolute;left:900px;width:10px;height:10px",
+                [910.0, 600.0],
+            ),
+            (
+                "position:absolute;top:900px;width:10px;height:10px;transform:none;overflow:hidden",
+                [800.0, 910.0],
+            ),
+            (
+                "position:fixed;top:900px;width:10px;height:10px",
+                [800.0, 600.0],
+            ),
+            (
+                "position:absolute;top:900px;left:-50px;width:10px;height:10px",
+                [800.0, 600.0],
+            ),
+            (
+                "position:absolute;top:900px;width:10px;height:0",
+                [800.0, 600.0],
+            ),
+            (
+                "position:absolute;top:10px;width:10px;height:10px;border:5px solid",
+                [800.0, 2015.0],
+            ),
+            (
+                "position:absolute;top:10px;width:10px;height:10px;overflow:hidden",
+                [800.0, 600.0],
+            ),
+        ];
+        for (style, expected) in cases {
+            let inner = match expected[1] == 2015.0 || style.ends_with("overflow:hidden") {
+                true => "<p style=\"margin:0;height:2000px\"></p>",
+                false => "",
+            };
+            let doc = load(&format!(
+                "<!doctype html><html><head></head><body><div style=\"{style}\">{inner}</div></body></html>"
+            ));
+            let max = doc.scroll_state(ScrollTarget::Viewport, true).1;
+            assert_eq!([max.x + 800.0, max.y + 600.0], expected, "{style}");
+        }
     }
 
     #[test]
