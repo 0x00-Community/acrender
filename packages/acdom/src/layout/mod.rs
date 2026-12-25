@@ -14,8 +14,8 @@ use taffy::{
     AxisStaticEdge, AxisStaticPosition, BlockContext, CoreStyle as _, DetailedLayoutInfo,
     LayoutContainingBlock, LayoutPartialTree, MaybeMath as _, MaybeResolve as _, NodeId,
     OofCandidate, ResolveOrZero, RoundTree, RunMode, TraversePartialTree, TraverseTree,
-    compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
-    compute_leaf_layout, compute_oof_layout, prelude::*,
+    compute_block_layout, compute_cached_layout, compute_grid_layout, compute_leaf_layout,
+    compute_oof_layout, prelude::*,
 };
 
 pub(crate) mod collapsed_borders; // acrender
@@ -23,6 +23,7 @@ pub(crate) mod construct;
 pub(crate) mod damage;
 pub mod display; // acrender
 pub(crate) mod fieldset;
+pub(crate) mod flex; // acrender
 pub(crate) mod ink; // acrender
 pub(crate) mod inline;
 pub(crate) mod limits; // acrender
@@ -346,11 +347,21 @@ impl LayoutPassState<'_> {
         {
             let mut style = self.doc.layout_style_in(node, self.layout_wm);
             style.align_axis_is_inline = self.current_align_axis_is_inline;
+            style.too_large_across = self.too_large_across_of(node);
             style
         }
         #[cfg(not(feature = "writing-mode"))]
         {
-            self.doc.layout_style_of(node)
+            let mut style = self.doc.layout_style_of(node);
+            style.too_large_across = self.too_large_across_of(node);
+            style
+        }
+    }
+
+    fn too_large_across_of(&self, node: &Node) -> Option<taffy::AbsoluteAxis> {
+        match self.too_large_across.is_empty() {
+            true => None,
+            false => self.too_large_across.get(&node.id).copied(),
         }
     }
 
@@ -905,7 +916,7 @@ impl LayoutPassState<'_> {
                             {
                                 self.current_align_axis_is_inline = column_flex;
                             }
-                            |tree, id, inputs| compute_flexbox_layout(tree, id, inputs)
+                            |tree, id, inputs| tree.compute_flex_layout(id, inputs)
                         }
                         Display::Grid => |tree, id, inputs| compute_grid_layout(tree, id, inputs),
                         _ => |tree, id, inputs| compute_block_layout(tree, id, inputs, None),
@@ -922,7 +933,7 @@ impl LayoutPassState<'_> {
                         {
                             self.current_align_axis_is_inline = column_flex;
                         }
-                        compute_flexbox_layout(self, node_id, inputs)
+                        self.compute_flex_layout(node_id, inputs)
                     }
                     Display::Grid => compute_grid_layout(self, node_id, inputs),
                     Display::None => taffy::LayoutOutput::HIDDEN,

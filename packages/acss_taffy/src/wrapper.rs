@@ -116,6 +116,10 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     /// The used border (physical, px) of a table with collapsed borders or one of its cells: half
     /// of the collapsed borders around it, not its own `border-*` widths
     pub collapsed_border: Option<taffy::Rect<f32>>,
+    /// The cross axis (in `layout_wm`) of the single line of a flex container this item is too large
+    /// for: its `auto` margins are zero there and it is at the start of the line (css-flexbox-1
+    /// §9.6), where Taffy would make them negative
+    pub too_large_across: Option<taffy::AbsoluteAxis>,
     /// The limits on its size that are of its contents, measured
     pub content_limits: ContentLimits,
     /// The writing mode of the algorithm laying this box out
@@ -147,6 +151,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             flags,
             legend_band: None,
             collapsed_border: None,
+            too_large_across: None,
             content_limits: ContentLimits::default(),
             #[cfg(feature = "writing-mode")]
             layout_wm,
@@ -509,12 +514,25 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
     #[inline]
     fn margin(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
         let g = &self.style.groups;
-        self.rect(taffy::Rect {
+        let margin = self.rect(taffy::Rect {
             left: convert::margin(g.margin_left(), self.used()),
             right: convert::margin(g.margin_right(), self.used()),
             top: convert::margin(g.margin_top(), self.used()),
             bottom: convert::margin(g.margin_bottom(), self.used()),
-        })
+        });
+        let side = |across: bool, side: taffy::LengthPercentageAuto| match across && side.is_auto()
+        {
+            true => taffy::LengthPercentageAuto::length(0.0),
+            false => side,
+        };
+        let horizontal = self.too_large_across == Some(taffy::AbsoluteAxis::Horizontal);
+        let vertical = self.too_large_across == Some(taffy::AbsoluteAxis::Vertical);
+        taffy::Rect {
+            left: side(horizontal, margin.left),
+            right: side(horizontal, margin.right),
+            top: side(vertical, margin.top),
+            bottom: side(vertical, margin.bottom),
+        }
     }
 
     #[inline]
@@ -720,6 +738,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxItemStyle for TaffyAcssStyl
 
     #[inline]
     fn align_self(&self) -> Option<taffy::AlignSelf> {
+        if self.too_large_across.is_some() {
+            return Some(taffy::AlignSelf::START);
+        }
         self.self_alignment(
             *self.style.groups.align_self(),
             !self.align_axis_is_inline(),

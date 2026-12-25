@@ -316,6 +316,8 @@ pub struct BaseDocument {
     pub(crate) video_sizes: HashMap<NodeId, (f32, f32)>,
     /// acrender: the minimum and maximum sizes that are of a box's contents (`layout::limits`)
     pub(crate) content_limits: HashMap<NodeId, acss_taffy::ContentLimits>,
+    /// acrender: the flex items too large for their line (`layout::flex`), by its cross axis
+    pub(crate) too_large_across: HashMap<NodeId, taffy::AbsoluteAxis>,
     /// acrender: the SVG files that what is in it refers to
     #[cfg(feature = "svg")]
     pub(crate) svg_files: crate::svg::Files,
@@ -521,6 +523,7 @@ impl BaseDocument {
             shadows: Default::default(),
             video_sizes: HashMap::new(),
             content_limits: HashMap::new(),
+            too_large_across: HashMap::new(),
             #[cfg(feature = "svg")]
             svg_files: Default::default(),
             #[cfg(feature = "svg")]
@@ -926,6 +929,7 @@ impl BaseDocument {
         self.canvas_pictures.remove(&node_id);
         self.video_sizes.remove(&node_id);
         self.content_limits.remove(&node_id);
+        self.too_large_across.remove(&node_id);
         let node = self.nodes.remove(node_id)?;
         self.acss_destroyed(node_id, &node); // acrender
         self.shadow_node_gone(node_id, &node); // acrender

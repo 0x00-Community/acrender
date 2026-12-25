@@ -1,4 +1,5 @@
-//! acrender: `min-*` and `max-*` of the contents, which Taffy leaves to its host (`layout::limits`)
+//! acrender: sizes that Taffy leaves to its host: `min-*` and `max-*` of the contents
+//! (`layout::limits`), and the items a flex line is too small for (`layout::flex`)
 #[path = "support/mod.rs"]
 mod support;
 
@@ -340,3 +341,175 @@ fn a_limit_is_measured_again_when_the_contents_change() {
     assert_eq!(width(&doc), 10.0);
 }
 
+/// Chrome 159: an item larger than the line starts where the line does, its `auto` margins zero
+#[test]
+fn an_item_too_large_for_its_line_starts_with_it() {
+    let cases: &[(&str, &str, [f32; 4])] = &[
+        (
+            "flex-direction:column;",
+            "width:300px;height:80px;flex:none;margin:auto",
+            [3.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "flex-direction:column;",
+            "width:300px;height:80px;flex:none;margin:0 0 0 auto",
+            [3.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "flex-direction:column;",
+            "width:300px;height:80px;flex:none;margin:0 7px 0 auto",
+            [3.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "flex-direction:column;",
+            "width:300px;height:80px;flex:none;margin:5px auto auto 9px",
+            [12.0, 8.0, 300.0, 80.0],
+        ),
+        (
+            "flex-direction:column;direction:rtl;",
+            "width:300px;height:80px;flex:none;margin:auto",
+            [-103.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "flex-direction:column;direction:rtl;",
+            "width:300px;height:80px;flex:none;margin:0 0 0 auto",
+            [-103.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "flex-direction:column;direction:rtl;",
+            "width:300px;height:80px;flex:none;margin:0 7px 0 auto",
+            [-110.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "flex-direction:column;direction:rtl;",
+            "width:300px;height:80px;flex:none;margin:5px auto auto 9px",
+            [-103.0, 8.0, 300.0, 80.0],
+        ),
+        (
+            "",
+            "width:300px;height:80px;flex:none;margin:auto",
+            [3.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "",
+            "width:300px;height:80px;flex:none;margin:0 0 0 auto",
+            [3.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "",
+            "width:300px;height:80px;flex:none;margin:0 7px 0 auto",
+            [3.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "",
+            "width:300px;height:80px;flex:none;margin:5px auto auto 9px",
+            [12.0, 8.0, 300.0, 80.0],
+        ),
+        (
+            "direction:rtl;",
+            "width:300px;height:80px;flex:none;margin:auto",
+            [-103.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "direction:rtl;",
+            "width:300px;height:80px;flex:none;margin:0 0 0 auto",
+            [-103.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "direction:rtl;",
+            "width:300px;height:80px;flex:none;margin:0 7px 0 auto",
+            [-110.0, 3.0, 300.0, 80.0],
+        ),
+        (
+            "direction:rtl;",
+            "width:300px;height:80px;flex:none;margin:5px auto auto 9px",
+            [-103.0, 8.0, 300.0, 80.0],
+        ),
+        (
+            "flex-direction:column;",
+            "width:50px;height:20px;flex:none;margin:auto",
+            [75.0, 18.0, 50.0, 20.0],
+        ),
+        (
+            "flex-direction:column;",
+            "width:50px;height:20px;flex:none;margin:0 0 0 auto",
+            [147.0, 3.0, 50.0, 20.0],
+        ),
+        (
+            "flex-direction:column;",
+            "width:50px;height:20px;flex:none;margin:0 7px 0 auto",
+            [140.0, 3.0, 50.0, 20.0],
+        ),
+        (
+            "flex-direction:column;",
+            "width:50px;height:20px;flex:none;margin:5px auto auto 9px",
+            [12.0, 8.0, 50.0, 20.0],
+        ),
+        (
+            "flex-direction:column;direction:rtl;",
+            "width:50px;height:20px;flex:none;margin:auto",
+            [75.0, 18.0, 50.0, 20.0],
+        ),
+        (
+            "flex-direction:column;direction:rtl;",
+            "width:50px;height:20px;flex:none;margin:0 0 0 auto",
+            [147.0, 3.0, 50.0, 20.0],
+        ),
+        (
+            "flex-direction:column;direction:rtl;",
+            "width:50px;height:20px;flex:none;margin:0 7px 0 auto",
+            [140.0, 3.0, 50.0, 20.0],
+        ),
+        (
+            "flex-direction:column;direction:rtl;",
+            "width:50px;height:20px;flex:none;margin:5px auto auto 9px",
+            [12.0, 8.0, 50.0, 20.0],
+        ),
+        (
+            "",
+            "width:50px;height:20px;flex:none;margin:auto",
+            [75.0, 18.0, 50.0, 20.0],
+        ),
+        (
+            "",
+            "width:50px;height:20px;flex:none;margin:0 0 0 auto",
+            [147.0, 3.0, 50.0, 20.0],
+        ),
+        (
+            "",
+            "width:50px;height:20px;flex:none;margin:0 7px 0 auto",
+            [140.0, 3.0, 50.0, 20.0],
+        ),
+        (
+            "",
+            "width:50px;height:20px;flex:none;margin:5px auto auto 9px",
+            [12.0, 8.0, 50.0, 20.0],
+        ),
+        (
+            "direction:rtl;",
+            "width:50px;height:20px;flex:none;margin:auto",
+            [75.0, 18.0, 50.0, 20.0],
+        ),
+        (
+            "direction:rtl;",
+            "width:50px;height:20px;flex:none;margin:0 0 0 auto",
+            [147.0, 3.0, 50.0, 20.0],
+        ),
+        (
+            "direction:rtl;",
+            "width:50px;height:20px;flex:none;margin:0 7px 0 auto",
+            [140.0, 3.0, 50.0, 20.0],
+        ),
+        (
+            "direction:rtl;",
+            "width:50px;height:20px;flex:none;margin:5px auto auto 9px",
+            [12.0, 8.0, 50.0, 20.0],
+        ),
+    ];
+    for (outer, style, want) in cases {
+        let html = format!(
+            "<div id=outer style='box-sizing:border-box;display:flex;height:56px;padding:3px;overflow:hidden;{outer}'><div id=box style='{style}'></div></div>"
+        );
+        assert_eq!(rect(&html), *want, "{outer} | {style}");
+    }
+}
