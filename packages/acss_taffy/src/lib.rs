@@ -10,7 +10,7 @@ mod wrapper;
 pub use frame::Frame;
 #[cfg(feature = "grid")]
 pub use wrapper::{AutoTracks, LineNames, Repetition, TemplateTracks, Tracks};
-pub use wrapper::{LegendBand, StyleFlags, TaffyAcssStyle};
+pub use wrapper::{ContentLimits, LegendBand, StyleFlags, TaffyAcssStyle};
 
 pub mod convert;
 #[doc(inline)]

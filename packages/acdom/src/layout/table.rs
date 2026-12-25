@@ -1170,7 +1170,7 @@ impl TableTreeWrapper<'_, '_> {
     /// `inputs`, from the min-content and max-content widths of its cells (the grid then lays the
     /// cells out in the columns as they are). The table is as wide as its `width` says, or as its
     /// content within the space it has, but never narrower than its columns' minimums.
-    pub(crate) fn size_columns(&mut self, inputs: taffy::LayoutInput) {
+    pub(crate) fn size_columns(&mut self, table: crate::NodeId, inputs: taffy::LayoutInput) {
         let ctx = Arc::clone(&self.ctx);
         let Some(auto_layout) = &ctx.auto_layout else {
             return;
@@ -1218,8 +1218,12 @@ impl TableTreeWrapper<'_, '_> {
         let gaps = auto_layout.gap * columns.len().saturating_sub(1) as f32;
         let min: f32 = columns.iter().map(|column| column.min).sum();
         let border_box = |columns_width: f32| columns_width + gaps + frame;
+        // Its own sizes are not of a size asked of its contents alone
+        let limits = self.doc.content_limits.get(&table).copied();
+        let limits = limits.unwrap_or_default();
+        let own = inputs.sizing_mode == taffy::SizingMode::InherentSize;
         let border_box_of = |width: Option<f32>| {
-            width.map(|width| match style.box_sizing {
+            width.filter(|_| own).map(|width| match style.box_sizing {
                 taffy::BoxSizing::BorderBox => width,
                 taffy::BoxSizing::ContentBox => width + frame,
             })
@@ -1243,16 +1247,16 @@ impl TableTreeWrapper<'_, '_> {
             });
             width
                 .maybe_min(border_box_of(
-                    style
+                    limits.max.width.or(style
                         .max_size
                         .width
-                        .maybe_resolve(parent_width, resolve_calc_value),
+                        .maybe_resolve(parent_width, resolve_calc_value)),
                 ))
                 .maybe_max(border_box_of(
-                    style
+                    limits.min.width.or(style
                         .min_size
                         .width
-                        .maybe_resolve(parent_width, resolve_calc_value),
+                        .maybe_resolve(parent_width, resolve_calc_value)),
                 ))
         });
         let columns_width = (width - frame - gaps).max(min);

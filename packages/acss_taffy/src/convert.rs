@@ -250,7 +250,8 @@ fn size_free(calc: &CalcSize) -> Option<ComputedLp> {
         .map(|node| ComputedLp::from_node(node).within(Range::NonNegative))
 }
 
-/// `min-width`/`min-height`: Taffy supports no sizing keywords here, so they are `auto`.
+/// `min-width`/`min-height`: Taffy supports no sizing keywords here, so they are `auto`, unless the
+/// host measured the contents (`ContentLimits`).
 #[inline]
 pub fn min_size(val: &Size, used: Used<'_>) -> taffy::LengthPercentageAuto {
     match val {

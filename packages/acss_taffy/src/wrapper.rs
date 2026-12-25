@@ -79,6 +79,26 @@ impl LegendBand {
     }
 }
 
+/// What `min-width`, `min-height`, `max-width` and `max-height` (physical, in the terms of the box's
+/// `box-sizing`) come to where they are `min-content`, `max-content` or `fit-content`, which Taffy
+/// takes no such limit for: the host measures the contents before the box is laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ContentLimits {
+    pub min: taffy::Size<Option<f32>>,
+    pub max: taffy::Size<Option<f32>>,
+}
+
+impl ContentLimits {
+    fn over(
+        measured: taffy::Size<Option<f32>>,
+        styled: taffy::Size<taffy::LengthPercentageAuto>,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        measured.zip_map(styled, |measured, styled| {
+            measured.map_or(styled, taffy::LengthPercentageAuto::length)
+        })
+    }
+}
+
 /// Anything that derefs to an acss [`ComputedStyle`], wrapped to implement Taffy's style traits.
 ///
 /// The getters are expressed in the axes of the algorithm laying the box out (its [`Frame`]),
@@ -96,6 +116,8 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     /// The used border (physical, px) of a table with collapsed borders or one of its cells: half
     /// of the collapsed borders around it, not its own `border-*` widths
     pub collapsed_border: Option<taffy::Rect<f32>>,
+    /// The limits on its size that are of its contents, measured
+    pub content_limits: ContentLimits,
     /// The writing mode of the algorithm laying this box out
     #[cfg(feature = "writing-mode")]
     pub layout_wm: Frame,
@@ -125,6 +147,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             flags,
             legend_band: None,
             collapsed_border: None,
+            content_limits: ContentLimits::default(),
             #[cfg(feature = "writing-mode")]
             layout_wm,
             #[cfg(feature = "writing-mode")]
@@ -428,6 +451,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             return taffy::Size::auto();
         }
         let min = convert::used_min_size(&self.style, self.used(), self.flags);
+        let min = ContentLimits::over(self.content_limits.min, min);
         let mut height = match (
             self.flags.contains(StyleFlags::IS_TABLE_CELL),
             self.cell_min_height(),
@@ -455,11 +479,17 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             true => taffy::LengthPercentageAuto::auto(),
             false => convert::max_size(g.max_height(), self.used()),
         };
+        let max = taffy::Size {
+            width: convert::max_size(g.max_width(), self.used()),
+            height,
+        };
+        let max = ContentLimits::over(self.content_limits.max, max);
+        height = max.height;
         if let Some(band) = self.content_box_band() {
             height = band.shrink_limit(height);
         }
         self.size_in(taffy::Size {
-            width: convert::max_size(g.max_width(), self.used()),
+            width: max.width,
             height,
         })
     }

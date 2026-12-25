@@ -25,6 +25,7 @@ pub mod display; // acrender
 pub(crate) mod fieldset;
 pub(crate) mod ink; // acrender
 pub(crate) mod inline;
+pub(crate) mod limits; // acrender
 pub(crate) mod list;
 pub(crate) mod overflow; // acrender
 pub(crate) mod paint_tree;
@@ -223,6 +224,7 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
         let inputs = self.size_contained_inputs(node_id, inputs);
+        self.measure_content_limits(node_id, inputs); // acrender
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
         self.place_marker_without_line_box(node_id, inputs, &mut output); // acrender
         if inputs.run_mode == RunMode::PerformLayout {
@@ -818,7 +820,7 @@ impl LayoutPassState<'_> {
                         ctx: context,
                         style: None,
                     };
-                    table_wrapper.size_columns(inputs);
+                    table_wrapper.size_columns(dom_node_id(node_id), inputs);
                     let mut output = compute_grid_layout(&mut table_wrapper, node_id, inputs);
 
                     // Absolutely positioned children take no part in the table grid. Their
