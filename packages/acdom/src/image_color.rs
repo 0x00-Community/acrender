@@ -14,8 +14,9 @@ use linebender_resource_handle::{Blob, WeakBlob};
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 
 /// Decodes a raster image (any format the image crate was built with) into RGBA8 drawn by its embedded colour profile:
-/// `data` in sRGB and, when some pixel lies outside sRGB, `display_p3` (noted for [`take_wide_rasters`]). This is what
-/// `<img>`, CSS images and the rasters inside SVG images go through.
+/// `data` in sRGB and, when some pixel lies outside sRGB, `display_p3` (noted for [`take_wide_rasters`]), turned the way
+/// its EXIF orientation says (css-images-3 `image-orientation: from-image`). This is what `<img>`, CSS images and the
+/// rasters inside SVG images go through.
 pub fn decode_raster(bytes: &[u8]) -> image::ImageResult<RasterImageData> {
     let (image, icc) = decode_with_profile(bytes)?;
     let (width, height) = (image.width(), image.height());
@@ -32,8 +33,8 @@ pub fn decode_raster(bytes: &[u8]) -> image::ImageResult<RasterImageData> {
     Ok(raster)
 }
 
-/// Decodes a raster image and reads its embedded ICC profile, which the decoder only gives before the pixels are
-/// taken; the allocation check is `ImageReader::decode`'s.
+/// Decodes a raster image and reads its embedded ICC profile and its orientation, which the decoder only gives before
+/// the pixels are taken; the allocation check is `ImageReader::decode`'s.
 fn decode_with_profile(bytes: &[u8]) -> image::ImageResult<(image::DynamicImage, Option<Vec<u8>>)> {
     use image::ImageDecoder as _;
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -42,7 +43,12 @@ fn decode_with_profile(bytes: &[u8]) -> image::ImageResult<(image::DynamicImage,
         .into_decoder()?;
     image::Limits::default().reserve(decoder.total_bytes())?;
     let icc = decoder.icc_profile().ok().flatten();
-    Ok((image::DynamicImage::from_decoder(decoder)?, icc))
+    let orientation = decoder.orientation();
+    let mut image = image::DynamicImage::from_decoder(decoder)?;
+    if let Ok(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
+    Ok((image, icc))
 }
 
 /// RGBA8 pixels after colour management: `srgb` always, `display_p3` only when the image holds
@@ -220,6 +226,47 @@ mod tests {
             .iter()
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect()
+    }
+
+    #[test]
+    fn a_picture_is_turned_the_way_its_exif_says() {
+        use image::ImageEncoder as _;
+        let mut pixels = vec![255u8; 16 * 8 * 3];
+        pixels[..3 * 8].fill(0);
+        for row in pixels.chunks_mut(16 * 3) {
+            row[..8 * 3].fill(0);
+        }
+        let exif = |orientation: u8| {
+            let mut tiff = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+            tiff.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+            tiff
+        };
+        let encode = |encoder: &mut dyn FnMut(&mut Vec<u8>)| {
+            let mut out = Vec::new();
+            encoder(&mut out);
+            decode_raster(&out).unwrap()
+        };
+        let kind = image::ExtendedColorType::Rgb8;
+        // the left half is black; turned clockwise that is the top, turned back the bottom
+        for (orientation, size, black) in [(1, (16, 8), 0), (6, (8, 16), 0), (8, (8, 16), 15)] {
+            let png = encode(&mut |out| {
+                let mut encoder = image::codecs::png::PngEncoder::new(out);
+                encoder.set_exif_metadata(exif(orientation)).unwrap();
+                encoder.write_image(&pixels, 16, 8, kind).unwrap();
+            });
+            let jpeg = encode(&mut |out| {
+                let mut encoder = image::codecs::jpeg::JpegEncoder::new(out);
+                encoder.set_exif_metadata(exif(orientation)).unwrap();
+                encoder.write_image(&pixels, 16, 8, kind).unwrap();
+            });
+            for raster in [png, jpeg] {
+                assert_eq!((raster.width, raster.height), size, "{orientation}");
+                let at = black * size.0 as usize * 4;
+                let other = raster.data.as_ref().len() - 4 - at;
+                let dark = |at: usize| raster.data.as_ref()[at] < 40;
+                assert!(dark(at) && !dark(other), "{orientation}");
+            }
+        }
     }
 
     #[test]
