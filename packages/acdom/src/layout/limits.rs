@@ -2,6 +2,10 @@
 //! and `fit-content` (css-sizing-3 §3.2), and of `stretch` (css-sizing-4 §3). Taffy takes them for `width` and `height` only, so a box
 //! measures the contents of its children that have such a limit before it lays them out, and
 //! their styles give Taffy the lengths.
+//!
+//! A table is no smaller than its contents, whatever its limits (css-tables-3 §3.8.1), and its
+//! `height` is that of its grid, which its captions add to. A block container leaves both to the
+//! table; to flex and grid containers and a containing block they are limits of the kind above.
 use acss::values::length::SizeOf;
 use acss_taffy::ContentLimits;
 use taffy::{
@@ -38,6 +42,47 @@ struct Keywords {
     min: Size<Option<Keyword>>,
     max: Size<Option<Keyword>>,
     ratio: Option<(Ratio, Place)>,
+    /// Whether it is a table that its container sizes
+    table: bool,
+}
+
+/// The heights a table's style gives its grid
+#[derive(Clone, Copy)]
+struct Heights {
+    size: taffy::Dimension,
+    min: taffy::LengthPercentageAuto,
+    max: taffy::LengthPercentageAuto,
+    /// `flex-basis`, in a column
+    basis: taffy::Dimension,
+}
+
+impl Heights {
+    fn of(style: &super::taffy_style::LayoutStyle<'_>) -> Self {
+        Self {
+            size: style.size().height,
+            min: style.min_size().height,
+            max: style.max_size().height,
+            basis: taffy::Dimension::auto(),
+        }
+    }
+
+    /// Gives a table the heights of its grid and its captions, which its limits may have in them
+    fn with_captions(
+        self,
+        limits: &mut ContentLimits,
+        basis: Option<f32>,
+        captions: f32,
+        in_limits: f32,
+    ) {
+        let size = self.size.maybe_resolve(basis, resolve_calc_value);
+        let min = self.min.maybe_resolve(basis, resolve_calc_value);
+        let max = self.max.maybe_resolve(basis, resolve_calc_value);
+        let flex = self.basis.maybe_resolve(basis, resolve_calc_value);
+        limits.size.height = size.map(|height| height + captions);
+        limits.basis = flex.map(|height| height + captions);
+        limits.min.height = limits.min.height.or(min).map(|height| height + in_limits);
+        limits.max.height = limits.max.height.or(max).map(|height| height + in_limits);
+    }
 }
 
 /// What the contents of a box are measured in
@@ -110,10 +155,19 @@ impl LayoutPassState<'_> {
         let any = [min.width, min.height, max.width, max.height];
         // Chrome's table cells take the keywords for none
         let any = any.iter().any(Option::is_some) && !node.is_table_cell();
-        (any || ratio.is_some()).then(|| Keywords {
+        let table = node.flags.is_table_root()
+            && !node.is_out_of_flow()
+            && matches!(
+                self.nodes[dom_node_id(parent)].taffy_display(),
+                taffy::Display::Flex | taffy::Display::Grid
+            )
+            && !self.nodes[dom_node_id(parent)].flags.is_table_root()
+            && self.is_parallel(child);
+        (any || table || ratio.is_some()).then(|| Keywords {
             min: self.layout_frame().logical_size(min),
             max: self.layout_frame().logical_size(max),
             ratio,
+            table,
         })
     }
 
@@ -209,6 +263,11 @@ impl LayoutPassState<'_> {
         let max = max.maybe_resolve(basis, resolve_calc_value);
         let stretched = styled.is_auto() && self.stretches(parent, &style);
         let replaced = style.is_replaced();
+        let mut heights = Heights::of(&style);
+        let column = self.is_column(parent);
+        if column {
+            heights.basis = taffy::FlexboxItemStyle::flex_basis(&style);
+        }
         drop(style);
         let room = Room {
             child: taffy_node_id(child),
@@ -230,13 +289,17 @@ impl LayoutPassState<'_> {
             };
             Some((width - adjustment.width).max(0.0))
         };
-        let min_width = width_of(keywords.min.width);
+        let mut min_width = width_of(keywords.min.width);
         let max_width = match keywords.max.width == keywords.min.width {
             true => min_width,
             false => width_of(keywords.max.width),
         };
         // The content of a replaced element with no more than a ratio has no width to keep to
         let max_width = max_width.filter(|width| !replaced || *width > 0.0);
+        if keywords.table {
+            let least = self.content_width(room, Keyword::MinContent) - adjustment.width;
+            min_width = Some(least.max(min_width.or(min).unwrap_or(0.0)));
+        }
 
         let stretched_height = inner
             .height
@@ -244,21 +307,29 @@ impl LayoutPassState<'_> {
             .map(|height| (height - margin.vertical_axis_sum() - adjustment.height).max(0.0));
         let of_contents = |keyword: Option<Keyword>| keyword.is_some_and(|k| k != Keyword::Stretch);
         let of_height = of_contents(keywords.min.height) || of_contents(keywords.max.height);
-        // The height of the contents in the width the box is going to have
+        // The width the box is going to have
+        let used_width = |state: &mut Self| {
+            let width = match (given, room.available) {
+                (Some(width), _) => width + adjustment.width,
+                (None, AvailableSpace::Definite(width)) if stretched => width,
+                _ => state.content_width(room, Keyword::FitContent),
+            };
+            let limit = |limit: Option<f32>| limit.map(|width| width + adjustment.width);
+            width
+                .maybe_clamp(limit(min_width.or(min)), limit(max_width.or(max)))
+                .max(around.width)
+        };
+        let of_table = (keywords.table && axis != RequestedAxis::Horizontal).then(|| {
+            let width = used_width(self);
+            self.heights_of_table(child, room, width)
+        });
+        // The height of the contents in that width
         let height = (of_height && (axis != RequestedAxis::Horizontal || replaced)).then(|| {
             if replaced && !stretched {
                 let height = self.natural_height(room);
                 return (height - adjustment.height).max(0.0);
             }
-            let width = match (given, room.available) {
-                (Some(width), _) => width + adjustment.width,
-                (None, AvailableSpace::Definite(width)) if stretched => width,
-                _ => self.content_width(room, Keyword::FitContent),
-            };
-            let limit = |limit: Option<f32>| limit.map(|width| width + adjustment.width);
-            let width = width
-                .maybe_clamp(limit(min_width.or(min)), limit(max_width.or(max)))
-                .max(around.width);
+            let width = used_width(self);
             let known = Size {
                 width: AvailableSpace::Definite(width),
                 height: AvailableSpace::MaxContent,
@@ -287,6 +358,14 @@ impl LayoutPassState<'_> {
             },
             ..ContentLimits::default()
         };
+        if let Some((height, captions)) = of_table {
+            // Chrome's column takes the limits for those of the whole table
+            let in_limits = if column { 0.0 } else { captions };
+            let basis = inner.height.into_option();
+            heights.with_captions(&mut limits, basis, captions, in_limits);
+            let least = height - adjustment.height;
+            limits.min.height = Some(least.max(limits.min.height.unwrap_or(0.0)));
+        }
         if let Some((ratio, place)) = keywords.ratio {
             self.size_by_ratio(parent, room, inner, ratio, place, &mut limits);
         }
@@ -297,6 +376,157 @@ impl LayoutPassState<'_> {
             size: frame.logical_size(limits.size),
             ..limits
         }
+    }
+
+    /// The heights of the table `child`, `width` wide: of its contents, and of the captions in it
+    fn heights_of_table(&mut self, child: crate::NodeId, room: Room, width: f32) -> (f32, f32) {
+        let data = self.nodes[child].element_data().map(|e| &e.special_data);
+        let Some(crate::node::SpecialElementData::TableRoot(table)) = data else {
+            return (0.0, 0.0);
+        };
+        let table = std::sync::Arc::clone(table);
+        let captions = self.heights_of_captions(&table, width).sum();
+        let known = Size {
+            width: Some(width),
+            height: None,
+        };
+        let available = Size {
+            width: AvailableSpace::Definite(width),
+            height: AvailableSpace::MaxContent,
+        };
+        (self.content_size(room, known, available).height, captions)
+    }
+
+    /// Sizes, before Taffy places them, the positioned boxes of `output` that the box `node_id`
+    /// contains (as `claims` say) in `area`, where Taffy leaves that to its host.
+    pub(super) fn size_positioned_boxes(
+        &mut self,
+        node_id: NodeId,
+        output: &taffy::LayoutOutput,
+        area: taffy::OofPositioningArea,
+        claims: taffy::ContainingBlockClaims,
+    ) {
+        if output.oof_candidates.is_empty() {
+            return;
+        }
+        self.size_positioned_by_ratio(node_id, output, area, claims);
+        self.measure_positioned_tables(output, area, claims);
+    }
+
+    /// The same of the boxes that nothing in the page contains, left at its root `node_id`: Taffy
+    /// places them in the viewport (`compute_root_layout`).
+    pub(super) fn size_boxes_of_the_viewport(
+        &mut self,
+        node_id: NodeId,
+        output: &taffy::LayoutOutput,
+    ) {
+        let (width, height) = self.css_viewport_size();
+        let size = self.layout_frame().logical_size(Size { width, height });
+        let style = self.get_core_container_style(node_id);
+        let margin = style.margin();
+        let margin = margin.resolve_or_zero(Some(size.width), resolve_calc_value);
+        drop(style);
+        let area = taffy::OofPositioningArea {
+            size,
+            offset: taffy::Point {
+                x: -margin.left,
+                y: -margin.top,
+            },
+        };
+        self.size_positioned_boxes(node_id, output, area, taffy::ContainingBlockClaims::ALL);
+    }
+
+    /// The limits of the positioned tables that `node_id`, laid out as `output`, is the containing
+    /// block of
+    fn measure_positioned_tables(
+        &mut self,
+        output: &taffy::LayoutOutput,
+        area: taffy::OofPositioningArea,
+        claims: taffy::ContainingBlockClaims,
+    ) {
+        let candidates = output.oof_candidates.as_slice();
+        if candidates.is_empty() {
+            return;
+        }
+        for candidate in candidates {
+            let child = dom_node_id(candidate.node);
+            let node = &self.nodes[child];
+            if !node.flags.is_table_root() {
+                continue;
+            }
+            let style = self.child_layout_style(node);
+            let claimed = match style.position() {
+                taffy::Position::Fixed => claims.fixed,
+                _ => claims.absolute,
+            };
+            if !claimed || !self.is_parallel(child) {
+                continue;
+            }
+            let basis = Some(area.size.width);
+            let heights = Heights::of(&style);
+            let margin = style.margin().resolve_or_zero(basis, resolve_calc_value);
+            let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
+            let border = style.border().resolve_or_zero(basis, resolve_calc_value);
+            let adjustment = match style.box_sizing() {
+                taffy::BoxSizing::ContentBox => (padding + border).sum_axes(),
+                taffy::BoxSizing::BorderBox => Size::ZERO,
+            };
+            let min = style.min_size().width;
+            let min = min.maybe_resolve(basis, resolve_calc_value);
+            drop(style);
+            let width = (area.size.width - margin.horizontal_axis_sum()).max(0.0);
+            let room = Room {
+                child: candidate.node,
+                parent: basis,
+                available: AvailableSpace::Definite(width),
+            };
+            // Not those of its last place
+            let limits = self.doc.content_limits.entry(child).or_default();
+            (limits.size, limits.min, limits.max) = (Size::NONE, Size::NONE, Size::NONE);
+            let least = self.content_width(room, Keyword::MinContent) - adjustment.width;
+            let inputs = LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                sizing_mode: SizingMode::InherentSize,
+                axis: RequestedAxis::Horizontal,
+                known_dimensions: Size::NONE,
+                known_dimensions_are_definite: Size {
+                    width: true,
+                    height: true,
+                },
+                parent_size: Size {
+                    width: room.parent,
+                    height: None,
+                },
+                available_space: Size {
+                    width: room.available,
+                    height: AvailableSpace::MaxContent,
+                },
+                vertical_margins_are_collapsible: taffy::Line::FALSE,
+            };
+            let width = self.compute_child_layout(room.child, inputs).size.width;
+            let (height, captions) = self.heights_of_table(child, room, width);
+            let mut of_table = ContentLimits::default();
+            of_table.min.width = Some(least.max(min.unwrap_or(0.0)));
+            let area_height = Some(area.size.height);
+            heights.with_captions(&mut of_table, area_height, captions, captions);
+            let least = height - adjustment.height;
+            of_table.min.height = Some(least.max(of_table.min.height.unwrap_or(0.0)));
+
+            let frame = self.layout_frame();
+            let limits = self.doc.content_limits.entry(child).or_default();
+            limits.size = frame.logical_size(of_table.size);
+            limits.min = frame.logical_size(of_table.min);
+            limits.max = frame.logical_size(of_table.max);
+        }
+    }
+
+    fn is_column(&self, node_id: NodeId) -> bool {
+        let node = &self.nodes[dom_node_id(node_id)];
+        node.taffy_display() == taffy::Display::Flex
+            && matches!(
+                self.get_core_container_style(node_id).flex_direction(),
+                taffy::FlexDirection::Column | taffy::FlexDirection::ColumnReverse
+            )
     }
 
     /// Whether a child of `parent` with an `auto` width is as wide as there is room for

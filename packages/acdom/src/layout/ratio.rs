@@ -567,16 +567,18 @@ impl LayoutPassState<'_> {
 
     /// Sizes the positioned boxes with a ratio that `node_id`, laid out as `output`, is the
     /// containing block of (css-position-3 §4.2, css-sizing-4 §5.1)
-    pub(super) fn size_positioned_by_ratio(&mut self, node_id: NodeId, output: &LayoutOutput) {
-        let Some(area) = output.oof_positioning_area else {
-            return;
-        };
+    pub(super) fn size_positioned_by_ratio(
+        &mut self,
+        node_id: NodeId,
+        output: &LayoutOutput,
+        area: taffy::OofPositioningArea,
+        claims: taffy::ContainingBlockClaims,
+    ) {
         let candidates = output.oof_candidates.as_slice();
         if candidates.is_empty() {
             return;
         }
         let style = self.get_core_container_style(node_id);
-        let claims = style.is_containing_block();
         let rtl = style.direction().is_rtl();
         drop(style);
         // A grid gives its positioned boxes areas of their own

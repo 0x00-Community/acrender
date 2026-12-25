@@ -9,15 +9,14 @@ use crate::{document::BaseDocument, dom_node_id, node::Node, taffy_node_id};
 use markup5ever::local_name;
 use std::cell::Ref;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
 use taffy::{
-    AxisStaticEdge, AxisStaticPosition, BlockContext, CoreStyle as _, DetailedLayoutInfo,
-    LayoutContainingBlock, LayoutPartialTree, MaybeMath as _, MaybeResolve as _, NodeId,
-    OofCandidate, ResolveOrZero, RoundTree, RunMode, TraversePartialTree, TraverseTree,
-    compute_block_layout, compute_cached_layout, compute_grid_layout, compute_leaf_layout,
-    compute_oof_layout, prelude::*,
+    BlockContext, CoreStyle as _, DetailedLayoutInfo, LayoutContainingBlock, LayoutPartialTree,
+    MaybeMath as _, MaybeResolve as _, NodeId, ResolveOrZero, RoundTree, RunMode,
+    TraversePartialTree, TraverseTree, compute_block_layout, compute_cached_layout,
+    compute_grid_layout, compute_leaf_layout, compute_oof_layout, prelude::*,
 };
 
+pub(crate) mod caption; // acrender
 pub(crate) mod collapsed_borders; // acrender
 pub(crate) mod construct;
 pub(crate) mod damage;
@@ -44,7 +43,6 @@ pub(crate) mod top_layer; // acrender
 pub(crate) mod writing_mode;
 
 use self::replaced::{ReplacedContext, compute_replaced_layout, is_replaced_element};
-use self::table::TableTreeWrapper;
 
 /// acrender: every `calc()` Taffy holds is an acss handle (acss_taffy::CalcHandles)
 pub(crate) fn resolve_calc_value(calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
@@ -247,8 +245,14 @@ impl LayoutPassState<'_> {
                 (false, true) => self.lay_out_boxes_in_positioned_spans(node_id, &mut output),
                 (false, false) => Vec::new(),
             };
-            self.size_positioned_by_ratio(node_id, &output); // acrender
+            let claims = self.get_core_container_style(node_id).is_containing_block();
+            if let Some(area) = output.oof_positioning_area {
+                self.size_positioned_boxes(node_id, &output, area, claims); // acrender
+            }
             compute_oof_layout(self, node_id, &mut output);
+            if self.root_element().id == dom_node_id(node_id) {
+                self.size_boxes_of_the_viewport(node_id, &output); // acrender
+            }
             if !in_parts.is_empty() {
                 self.add_hoisted_children(node_id, &in_parts);
             }
@@ -747,103 +751,7 @@ impl LayoutPassState<'_> {
                 }
 
                 if node.flags.is_table_root() {
-                    // The space available to an absolutely positioned table never exceeds
-                    // the size of its containing block (less the table's margins), even
-                    // when negative insets would otherwise add to it
-                    // (https://drafts.csswg.org/css-tables-3/#abspos).
-                    let mut inputs = inputs;
-                    if self.nodes[dom_node_id(node_id)].is_out_of_flow() {
-                        let margin = self
-                            .layout_style_of(&self.nodes[dom_node_id(node_id)])
-                            .margin()
-                            .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-                        let max_available_space = inputs
-                            .parent_size
-                            .maybe_sub(margin.sum_axes())
-                            .maybe_max(taffy::Size::ZERO);
-                        inputs.available_space =
-                            inputs.available_space.maybe_min(max_available_space);
-                    }
-
-                    let SpecialElementData::TableRoot(context) = &self.nodes[dom_node_id(node_id)]
-                        .data
-                        .downcast_element()
-                        .unwrap()
-                        .special_data
-                    else {
-                        panic!("Node marked as table root but doesn't have TableContext");
-                    };
-                    let context = Arc::clone(context);
-
-                    let mut table_wrapper = TableTreeWrapper {
-                        doc: self,
-                        ctx: context,
-                        style: None,
-                    };
-                    table_wrapper.size_columns(dom_node_id(node_id), inputs);
-                    let mut output = compute_grid_layout(&mut table_wrapper, node_id, inputs);
-
-                    // Absolutely positioned children take no part in the table grid. Their
-                    // static position is the top-left of the table's content box.
-                    let context = table_wrapper.ctx;
-
-                    // acrender: the rows and row groups, which the grid does not place (see
-                    // `TableContext::part_layouts`); `layout::round` rounds them in page
-                    // coordinates with the cells
-                    if inputs.run_mode == RunMode::PerformLayout {
-                        let mut parts = context.part_layouts();
-                        self.offset_relative_table_parts(
-                            dom_node_id(node_id),
-                            &context,
-                            &mut parts,
-                            output.size,
-                            &inputs,
-                            &mut output.oof_candidates,
-                        );
-                        for (part, layout) in parts {
-                            let part = &mut self.nodes[part];
-                            *part.unrounded_layout_mut() = layout;
-                        }
-                    }
-                    if inputs.run_mode == RunMode::PerformLayout && !context.oof_children.is_empty()
-                    {
-                        let style = &context.style;
-                        let parent_width = inputs.parent_size.width;
-                        let padding = style
-                            .padding
-                            .resolve_or_zero(parent_width, resolve_calc_value);
-                        let border = style
-                            .border
-                            .resolve_or_zero(parent_width, resolve_calc_value);
-                        let static_position = taffy::Point {
-                            x: padding.left + border.left,
-                            y: padding.top + border.top,
-                        }
-                        .map(|pos| AxisStaticPosition::from_edge(pos, AxisStaticEdge::Start));
-                        let in_flow_count = context.cells.len();
-                        for (idx, (child_id, position)) in context.oof_children.iter().enumerate() {
-                            output.oof_candidates.push(OofCandidate {
-                                node: taffy_node_id(*child_id),
-                                order: (in_flow_count + idx) as u32,
-                                position: *position,
-                                static_position,
-                            });
-                        }
-                    }
-
-                    // HACK: Cap scrollable overflow at node size to prevent scrolling
-                    let overflow = output.scrollable_overflow_rect;
-                    output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
-                        taffy::Rect {
-                            left: 0.0,
-                            right: overflow.right().min(output.size.width),
-                            top: 0.0,
-                            bottom: overflow.bottom().min(output.size.height),
-                        },
-                        overflow.is_reversed(),
-                    );
-
-                    return output;
+                    return self.compute_table_layout(node_id, inputs);
                 }
 
                 if node.flags.is_inline_root() {

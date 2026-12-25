@@ -858,14 +858,17 @@ impl ElementCx<'_, '_> {
             )
         };
         let rows = &grid_info.rows;
+        let captions = self.context.dom.table_captions(self.node.id);
+        let below = captions.map_or(0.0, |captions| f64::from(captions.top));
         let row_line = |line: usize| {
-            grid_line(
+            let line = grid_line(
                 &rows.positions,
                 rows.negative_implicit_tracks as usize,
                 row_count,
                 false,
                 line,
-            )
+            );
+            line.map(|y| y + below)
         };
 
         let scale = self.scale;

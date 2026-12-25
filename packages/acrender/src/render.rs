@@ -660,6 +660,27 @@ fn create_css_rect(style: &ComputedStyle, layout: &Layout, scale: f64) -> CssBox
     create_css_box(style, border_box, layout.border, layout.padding, scale)
 }
 
+/// acrender: the box a table paints, which its captions are outside of
+fn table_frame(
+    style: &ComputedStyle,
+    layout: &Layout,
+    captions: Option<taffy::Rect<f32>>,
+    scale: f64,
+) -> CssBox {
+    let Some(captions) = captions.map(|captions| captions.map(f64::from)) else {
+        return create_css_rect(style, layout, scale);
+    };
+    let size = layout.size.map(f64::from);
+    let (left, top) = (captions.left, captions.top);
+    let grid = Rect::new(
+        left,
+        top,
+        (size.width - captions.right).max(left),
+        (size.height - captions.bottom).max(top),
+    );
+    create_css_box(style, grid, layout.border, layout.padding, scale)
+}
+
 /// acrender: the box a fieldset with a rendered legend paints, and the gap in its border
 /// (HTML's rendering of fieldset): the legend is centred on the block-start border (laid out by
 /// blitz-dom's `layout::fieldset`, which gives the border the legend's margin box when it is taller),

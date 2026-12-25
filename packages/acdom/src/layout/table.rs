@@ -39,6 +39,9 @@ pub struct TableContext {
     /// Absolutely positioned descendants of the table's row groups and rows (and of the
     /// table itself). They take no part in the table grid.
     pub oof_children: Vec<(NodeId, taffy::Position)>,
+    /// acrender: the captions, and what they take above and below the grid as last laid out
+    pub captions: Vec<NodeId>,
+    pub(crate) caption_sizes: std::cell::Cell<super::caption::Captions>,
     pub rows: Vec<TableRow>,
     pub columns: Vec<TableColumn>,
     pub computed_grid_info: AtomicRefCell<Option<DetailedGridInfo<String>>>,
@@ -630,6 +633,16 @@ pub(crate) fn build_table_context(
         spacing.vertical.resolve(0.0) * zoom,
     );
 
+    let is_caption = |doc: &BaseDocument, child: NodeId| {
+        let node = &doc.nodes[child];
+        let display = node.display_style();
+        display.is_some_and(|d| d.outside() == DisplayOutside::TableCaption)
+            && !node.is_out_of_flow()
+    };
+    let (captions, children): (Vec<_>, Vec<_>) = children
+        .into_iter()
+        .partition(|child| is_caption(doc, *child));
+
     let mut columns: Vec<TableColumn> = Vec::new();
     let mut column_sizes: Vec<taffy::TrackSizingFunction> = Vec::new();
     for child_id in children.iter().copied() {
@@ -800,6 +813,9 @@ pub(crate) fn build_table_context(
         BorderCollapse::Separate => {
             // In the separated borders model, `border-spacing` also applies between
             // the table border and the outermost cells, in addition to between cells.
+            // acrender: where there are none of those there is no spacing either
+            let spacing_x = if num_columns == 0 { 0.0 } else { spacing_x };
+            let spacing_y = if cells.is_empty() { 0.0 } else { spacing_y };
             let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
             style.padding = taffy::Rect {
                 left: style_helpers::length(padding.left + spacing_x),
@@ -829,6 +845,7 @@ pub(crate) fn build_table_context(
         .iter()
         .map(|cell| cell.node_id)
         .chain(oof_children.iter().map(|(node_id, _)| *node_id))
+        .chain(captions.iter().copied())
         .collect();
 
     (
@@ -836,6 +853,8 @@ pub(crate) fn build_table_context(
             style,
             cells,
             oof_children,
+            captions,
+            caption_sizes: std::cell::Cell::default(),
             rows,
             columns,
             computed_grid_info: AtomicRefCell::new(None),
@@ -1165,16 +1184,204 @@ fn distribute(target: f32, columns: &[AutoColumn]) -> Vec<f32> {
     widths
 }
 
+impl LayoutPassState<'_> {
+    pub(super) fn compute_table_layout(
+        &mut self,
+        node_id: taffy::NodeId,
+        mut inputs: taffy::LayoutInput,
+    ) -> taffy::LayoutOutput {
+        use taffy::CoreStyle as _;
+        let table = crate::dom_node_id(node_id);
+        // The space available to an absolutely positioned table never exceeds the size of its
+        // containing block (less the table's margins), even when negative insets would otherwise
+        // add to it (https://drafts.csswg.org/css-tables-3/#abspos).
+        if self.nodes[table].is_out_of_flow() {
+            let margin = self
+                .layout_style_of(&self.nodes[table])
+                .margin()
+                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+            let max_available_space = inputs
+                .parent_size
+                .maybe_sub(margin.sum_axes())
+                .maybe_max(taffy::Size::ZERO);
+            inputs.available_space = inputs.available_space.maybe_min(max_available_space);
+        }
+
+        let data = self.nodes[table].element_data().map(|e| &e.special_data);
+        let Some(crate::node::SpecialElementData::TableRoot(context)) = data else {
+            panic!("Node marked as table root but doesn't have TableContext");
+        };
+        let context = Arc::clone(context);
+
+        let least = self.least_width_of_captions(&context);
+        let mut grid = TableTreeWrapper {
+            doc: self,
+            ctx: Arc::clone(&context),
+            style: None,
+        };
+        let width = grid.size_columns(table, inputs, least);
+        let width = width.or_else(|| {
+            // The columns of a fixed table are of its width, which its captions may add to
+            if context.captions.is_empty() {
+                return None;
+            }
+            let given = inputs.known_dimensions.width.unwrap_or_else(|| {
+                let measured = taffy::LayoutInput {
+                    run_mode: taffy::RunMode::ComputeSize,
+                    axis: taffy::RequestedAxis::Horizontal,
+                    ..inputs
+                };
+                let output = taffy::compute_grid_layout(&mut grid, node_id, measured);
+                output.size.width
+            });
+            if given < least {
+                inputs.known_dimensions.width = Some(least);
+                inputs.known_dimensions_are_definite.width = true;
+            }
+            Some(given.max(least))
+        });
+        // acrender: a box around it that gives it less than its columns need does not get its way
+        let known = &mut inputs.known_dimensions.width;
+        *known = known.map(|known| width.map_or(known, |width| known.max(width)));
+
+        let mut style = grid.style.take();
+        if inputs.known_dimensions.height.is_some() && !context.captions.is_empty() {
+            // It is in the height that is known, with what is of the captions
+            let style = style.get_or_insert_with(|| context.style.clone());
+            style.min_size.height = taffy::LengthPercentageAuto::auto();
+            style.max_size.height = taffy::LengthPercentageAuto::auto();
+        }
+        let one_axis = inputs.run_mode == taffy::RunMode::ComputeSize
+            && inputs.axis == taffy::RequestedAxis::Horizontal;
+        match width.filter(|_| !context.captions.is_empty() && !one_axis) {
+            Some(width) => {
+                let run_mode = inputs.run_mode;
+                self.lay_out_around_grid(&context, width, run_mode, |state, captions| {
+                    let height = &mut inputs.known_dimensions.height;
+                    *height = height.map(|height| (height - captions.sum()).max(0.0));
+                    state.compute_table_grid(node_id, &context, style, inputs, captions.top)
+                })
+            }
+            None => self.compute_table_grid(node_id, &context, style, inputs, 0.0),
+        }
+    }
+
+    /// The baseline of a table whose first row has no cell aligned by its own: the lowest bottom of
+    /// the contents of those cells (css-tables-3 §3.10.1)
+    fn baseline_of_first_row(&self, context: &TableContext) -> Option<f32> {
+        let mut lowest: Option<f32> = None;
+        for cell in context.cells_in(0..1) {
+            let node = &self.nodes[cell.node_id];
+            acss_taffy::convert::table_cell_vertical_align(node.style()?)?;
+            let layout = node.unrounded_layout();
+            let around = layout.padding.bottom + layout.border.bottom;
+            let bottom = layout.location.y + layout.size.height - around;
+            lowest = Some(lowest.map_or(bottom, |lowest| lowest.max(bottom)));
+        }
+        lowest
+    }
+
+    /// The grid of a table, whose cells and other parts are `below` the top of its box
+    fn compute_table_grid(
+        &mut self,
+        node_id: taffy::NodeId,
+        context: &Arc<TableContext>,
+        style: Option<taffy::Style<String>>,
+        inputs: taffy::LayoutInput,
+        below: f32,
+    ) -> taffy::LayoutOutput {
+        let mut grid = TableTreeWrapper {
+            doc: self,
+            ctx: Arc::clone(context),
+            style,
+        };
+        let mut output = taffy::compute_grid_layout(&mut grid, node_id, inputs);
+        if inputs.run_mode == taffy::RunMode::PerformLayout {
+            if let Some(baseline) = self.baseline_of_first_row(context) {
+                output.baselines.first = Some(baseline);
+            }
+            // acrender: the rows and row groups, which the grid does not place (see
+            // `TableContext::part_layouts`); `layout::round` rounds them in page coordinates with
+            // the cells
+            let mut parts = context.part_layouts();
+            if below != 0.0 {
+                for (_, layout) in &mut parts {
+                    layout.location.y += below;
+                }
+                for cell in &context.cells {
+                    let layout = self.nodes[cell.node_id].unrounded_layout_mut();
+                    layout.location.y += below;
+                }
+                let offset = taffy::Point { x: 0.0, y: below };
+                output.oof_candidates.translate(offset);
+            }
+            self.offset_relative_table_parts(
+                crate::dom_node_id(node_id),
+                context,
+                &mut parts,
+                output.size,
+                &inputs,
+                &mut output.oof_candidates,
+            );
+            for (part, layout) in parts {
+                *self.nodes[part].unrounded_layout_mut() = layout;
+            }
+
+            // Absolutely positioned children take no part in the table grid. Their static position
+            // is the top-left of the table's content box.
+            let style = &context.style;
+            let parent_width = inputs.parent_size.width;
+            let padding = style
+                .padding
+                .resolve_or_zero(parent_width, resolve_calc_value);
+            let border = style
+                .border
+                .resolve_or_zero(parent_width, resolve_calc_value);
+            let static_position = taffy::Point {
+                x: padding.left + border.left,
+                y: padding.top + border.top + below,
+            }
+            .map(|pos| taffy::AxisStaticPosition::from_edge(pos, taffy::AxisStaticEdge::Start));
+            let in_flow_count = context.cells.len();
+            for (index, (child, position)) in context.oof_children.iter().enumerate() {
+                output.oof_candidates.push(taffy::OofCandidate {
+                    node: crate::taffy_node_id(*child),
+                    order: (in_flow_count + index) as u32,
+                    position: *position,
+                    static_position,
+                });
+            }
+        }
+
+        // HACK: Cap scrollable overflow at node size to prevent scrolling
+        let overflow = output.scrollable_overflow_rect;
+        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+            taffy::Rect {
+                left: 0.0,
+                right: overflow.right().min(output.size.width),
+                top: 0.0,
+                bottom: overflow.bottom().min(output.size.height),
+            },
+            overflow.is_reversed(),
+        );
+        output
+    }
+}
+
 impl TableTreeWrapper<'_, '_> {
     /// acrender: size the columns of a table in the automatic table layout for a layout with
     /// `inputs`, from the min-content and max-content widths of its cells (the grid then lays the
     /// cells out in the columns as they are). The table is as wide as its `width` says, or as its
-    /// content within the space it has, but never narrower than its columns' minimums.
-    pub(crate) fn size_columns(&mut self, table: crate::NodeId, inputs: taffy::LayoutInput) {
+    /// content within the space it has, but never narrower than its columns' minimums, nor than
+    /// `least`, which its captions need. Gives the width of its border box.
+    pub(crate) fn size_columns(
+        &mut self,
+        table: crate::NodeId,
+        inputs: taffy::LayoutInput,
+        least: f32,
+    ) -> Option<f32> {
         let ctx = Arc::clone(&self.ctx);
-        let Some(auto_layout) = &ctx.auto_layout else {
-            return;
-        };
+        let auto_layout = ctx.auto_layout.as_ref()?;
         let content: Vec<(f32, f32)> = (0..ctx.cells.len())
             .map(|index| {
                 let mut measure = |width: taffy::AvailableSpace| {
@@ -1259,7 +1466,7 @@ impl TableTreeWrapper<'_, '_> {
                         .maybe_resolve(parent_width, resolve_calc_value)),
                 ))
         });
-        let columns_width = (width - frame - gaps).max(min);
+        let columns_width = (width.max(least) - frame - gaps).max(min);
         let widths = distribute(columns_width, &columns);
 
         let mut style = style.clone();
@@ -1275,6 +1482,7 @@ impl TableTreeWrapper<'_, '_> {
         style.min_size.width = taffy::LengthPercentageAuto::auto();
         style.max_size.width = taffy::LengthPercentageAuto::auto();
         self.style = Some(style);
+        Some(width)
     }
 }
 
@@ -1573,8 +1781,8 @@ fn collect_table_cells(
 
             cursor.place(colspan, rowspan);
         }
-        // acrender: after the fixup only a table caption is none of the above: captions are not laid
-        // out yet
+        // acrender: after the fixup only a table caption is none of the above, which is laid out
+        // around the grid (`layout::caption`)
         DisplayInside::Flow
         | DisplayInside::FlowRoot
         | DisplayInside::Flex

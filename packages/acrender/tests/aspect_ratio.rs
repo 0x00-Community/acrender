@@ -20,6 +20,19 @@ const BIG: &str = "<div style='width:150px;height:70px'></div>";
 #[test]
 fn a_box_is_sized_by_its_ratio() {
     let cases: &[(&str, &str, &str, [f32; 4])] = &[
+        // (in the viewport, which nothing in the page stands between)
+        (
+            "",
+            "aspect-ratio:2/1;position:absolute;width:60px",
+            BIG,
+            [0.0, 0.0, 60.0, 70.0],
+        ),
+        (
+            "",
+            "aspect-ratio:2/1;position:fixed;width:60px;top:10px",
+            BIG,
+            [0.0, 10.0, 60.0, 70.0],
+        ),
         ("", "aspect-ratio:2/1", BIG, [0.0, 0.0, 200.0, 100.0]),
         ("", "aspect-ratio:auto 1/2", "", [0.0, 0.0, 200.0, 400.0]),
         (

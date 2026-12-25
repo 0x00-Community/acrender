@@ -747,7 +747,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // legend's middle, with a gap in the border behind the legend
         let (frame, legend_gap) = match self.dom.rendered_legend(node.id) {
             Some(legend) => fieldset_frame(&style, &layout, self.dom.get_node(legend), scale),
-            None => (create_css_rect(&style, &layout, scale), None),
+            None => {
+                let captions = self.dom.table_captions(node.id);
+                (table_frame(&style, &layout, captions, scale), None)
+            }
         };
 
         let element = node.element_data().unwrap();

@@ -360,6 +360,7 @@ impl Builder {
             .chain(table.rows.iter().flat_map(|r| [Some(r.node_id), r.group]))
             .flatten()
             .chain(table.cells.iter().map(|c| c.node_id))
+            .chain(table.captions.iter().copied())
             .collect();
         ids.sort_unstable();
         ids.dedup();

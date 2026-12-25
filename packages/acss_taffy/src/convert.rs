@@ -415,7 +415,10 @@ pub fn display(input: Display) -> taffy::Display {
             ..
         } => taffy::Display::FlowRoot,
         #[cfg(feature = "block")]
-        Display::Internal(Internal::TableCell | Internal::TableCaption) => taffy::Display::Block,
+        Display::Internal(Internal::TableCell) => taffy::Display::Block,
+        // It is a formatting context of its own, whose margins are too (css-tables-3 §2.1)
+        #[cfg(feature = "block")]
+        Display::Internal(Internal::TableCaption) => taffy::Display::FlowRoot,
         #[cfg(feature = "grid")]
         Display::Pair {
             inside: Inside::Table,

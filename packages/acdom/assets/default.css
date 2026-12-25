@@ -783,7 +783,16 @@ table[rules][rules="groups"]>tbody {
 /* caption inherits from table not table-outer */
 caption {
     display: table-caption;
-    text-align: center;
+    text-align: -moz-center;
+}
+
+/* acrender: a presentational hint in HTML */
+caption[align="bottom" i] {
+    caption-side: bottom;
+}
+
+caption[align="top" i] {
+    caption-side: top;
 }
 
 table[align="center"]>caption {
