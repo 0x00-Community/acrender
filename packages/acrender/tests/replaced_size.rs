@@ -59,3 +59,46 @@ fn a_limit_on_one_side_keeps_the_other_that_is_given() {
         [(200.0, 50.0), (20.0, 60.0), (200.0, 150.0), (40.0, 30.0)]
     );
 }
+
+/// Percentages of the height are of the block around the inline element, as in Chrome 159
+#[test]
+fn a_block_in_an_inline_element_knows_the_height_of_the_block_around() {
+    let block = |style: &str| format!("<div class=box style='{style}'></div>");
+    let blocks = [
+        block("height:50%"),
+        block("height:300px;max-height:25%"),
+        block("min-height:calc(50% + 3px)"),
+        "<canvas class=box width=200 height=200 style='display:block;max-height:50%'></canvas>"
+            .into(),
+        "<div style='height:50%'><div class=box style='height:50%'></div></div>".into(),
+    ];
+    let within = |start: &str, end: &str, height: &str| {
+        let page = blocks
+            .iter()
+            .map(|block| format!("<div style='{height}'>{start}{block}{end}</div>"));
+        sizes(&page.collect::<String>())
+    };
+    let known = [
+        (200.0, 50.0),
+        (200.0, 25.0),
+        (200.0, 53.0),
+        (50.0, 50.0),
+        (200.0, 25.0),
+    ];
+    let unknown = [
+        (200.0, 0.0),
+        (200.0, 300.0),
+        (200.0, 0.0),
+        (200.0, 200.0),
+        (200.0, 0.0),
+    ];
+    for (start, end) in [
+        ("<a>", "</a>"),
+        ("<a>x", "y</a>"),
+        ("<b><a>", "</a></b>"),
+        ("x", ""),
+    ] {
+        assert_eq!(within(start, end, "height:100px"), known, "{start}");
+        assert_eq!(within(start, end, ""), unknown, "{start}");
+    }
+}

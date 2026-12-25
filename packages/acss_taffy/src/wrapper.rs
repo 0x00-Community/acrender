@@ -128,6 +128,10 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     pub too_large_across: Option<taffy::AbsoluteAxis>,
     /// The limits on its size that are of its contents, measured
     pub content_limits: ContentLimits,
+    /// The height that percentages of `height` and its limits are of, where that is not of the box that
+    /// lays this one out: an anonymous block box, whose children's containing block is around it
+    /// (CSS2 §9.2.1.1)
+    pub basis_of_height: Option<f32>,
     /// The writing mode of the algorithm laying this box out
     #[cfg(feature = "writing-mode")]
     pub layout_wm: Frame,
@@ -159,12 +163,33 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             collapsed_border: None,
             too_large_across: None,
             content_limits: ContentLimits::default(),
+            basis_of_height: None,
             #[cfg(feature = "writing-mode")]
             layout_wm,
             #[cfg(feature = "writing-mode")]
             align_axis_is_inline: false,
             #[cfg(feature = "writing-mode")]
             percent_basis: None,
+        }
+    }
+
+    /// `height` or a limit on it, against [`Self::basis_of_height`]
+    fn of_basis(&self, height: impl taffy::MaybeResolve<Option<f32>, Option<f32>>) -> Option<f32> {
+        let basis = self.basis_of_height?;
+        height.maybe_resolve(Some(basis), crate::resolve_calc_value)
+    }
+
+    fn with_limit_of_basis(
+        &self,
+        limit: taffy::Size<taffy::LengthPercentageAuto>,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        let height = match limit.height.is_auto() {
+            true => None,
+            false => self.of_basis(limit.height),
+        };
+        taffy::Size {
+            width: limit.width,
+            height: height.map_or(limit.height, taffy::LengthPercentageAuto::length),
         }
     }
 
@@ -455,10 +480,15 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         };
         let by_ratio = self.content_limits.size;
         let over = |ratio: Option<f32>, styled| ratio.map_or(styled, taffy::Dimension::length);
-        self.size_in(taffy::Size {
+        let mut size = self.size_in(taffy::Size {
             width: over(by_ratio.width, width),
             height: over(by_ratio.height, height),
-        })
+        });
+        let known = !size.height.is_auto() && !size.height.is_sizing_keyword();
+        if let Some(height) = self.of_basis(size.height).filter(|_| known) {
+            size.height = taffy::Dimension::length(height);
+        }
+        size
     }
 
     #[inline]
@@ -479,10 +509,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         if let Some(band) = self.content_box_band() {
             height = band.shrink_limit(height);
         }
-        self.size_in(taffy::Size {
+        self.with_limit_of_basis(self.size_in(taffy::Size {
             width: min.width,
             height,
-        })
+        }))
     }
 
     #[inline]
@@ -504,10 +534,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         if let Some(band) = self.content_box_band() {
             height = band.shrink_limit(height);
         }
-        self.size_in(taffy::Size {
+        self.with_limit_of_basis(self.size_in(taffy::Size {
             width: max.width,
             height,
-        })
+        }))
     }
 
     /// None for a replaced element, whose own layout finds both sides from its content's ratio too

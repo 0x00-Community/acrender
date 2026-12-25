@@ -166,6 +166,15 @@ impl LayoutPassState<'_> {
     }
 }
 
+/// acrender: whether `node`, which lays out blocks, is an anonymous block or an inline element
+fn is_no_containing_block(node: &Node) -> bool {
+    node.is_anonymous()
+        || node.display_style().is_some_and(|display| {
+            display.outside() == display::DisplayOutside::Inline
+                && display.inside() == display::DisplayInside::Flow
+        })
+}
+
 impl LayoutPassState<'_> {
     /// Run the node's layout algorithm, then lay out the out-of-flow (absolute/fixed)
     /// boxes for which it is the containing block. Must be called inside the layout
@@ -219,6 +228,7 @@ impl LayoutPassState<'_> {
         if self.nodes[dom_node_id(node_id)].taffy_display() == Display::Flex {
             self.flex_room = self.room_of_flex(node_id, inputs);
         }
+        self.see_through_anonymous(node_id, inputs); // acrender
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
         self.flex_room = flex_room; // acrender
         self.in_least_width = in_least_width; // acrender
@@ -353,13 +363,42 @@ impl LayoutPassState<'_> {
             let mut style = self.doc.layout_style_in(node, self.layout_wm);
             style.align_axis_is_inline = self.current_align_axis_is_inline;
             style.too_large_across = self.too_large_across_of(node);
+            style.basis_of_height = self.basis_of_height_of(node);
             style
         }
         #[cfg(not(feature = "writing-mode"))]
         {
             let mut style = self.doc.layout_style_of(node);
             style.too_large_across = self.too_large_across_of(node);
+            style.basis_of_height = self.basis_of_height_of(node);
             style
+        }
+    }
+
+    /// The height that percentages of `node`, a child of a box that is no containing block, are of
+    fn basis_of_height_of(&self, node: &Node) -> Option<f32> {
+        let (parent, height) = self.basis_of_height?;
+        let child = node.layout_parent.get() == Some(parent) && !node.is_out_of_flow();
+        (child && is_no_containing_block(&self.nodes[parent])).then_some(height)
+    }
+
+    /// acrender: an anonymous block, or an inline element around blocks, is not the containing block of what
+    /// is in it: percentages of the height are of the block around it (CSS2 §9.2.1.1), whose height
+    /// it is laid out with
+    fn see_through_anonymous(&mut self, node_id: NodeId, inputs: taffy::tree::LayoutInput) {
+        let node = &self.nodes[dom_node_id(node_id)];
+        if !is_no_containing_block(node) {
+            return;
+        }
+        let block = |id| {
+            matches!(
+                self.nodes[id].taffy_display(),
+                Display::Block | Display::FlowRoot
+            )
+        };
+        let in_block = node.layout_parent.get().is_some_and(block) && block(node.id);
+        if let (true, Some(height)) = (in_block, inputs.parent_size.height) {
+            self.basis_of_height = Some((node.id, height));
         }
     }
 
