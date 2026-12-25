@@ -51,6 +51,7 @@ pub fn with_stack<R>(f: impl FnOnce() -> R) -> R {
 mod acss_sync; // acrender
 mod adopted; // acrender
 mod animation_events; // acrender
+mod base; // acrender
 mod config;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;

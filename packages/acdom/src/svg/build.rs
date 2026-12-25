@@ -486,13 +486,13 @@ impl<'d> Builder<'d> {
         if path.is_empty() || !may_be_data && !refers(link) && link.contains('#') {
             return None;
         }
-        let mut url = match path == without_fragment(self.page.url.as_str()) {
-            true => (*self.page.url).clone(),
+        let mut url = match path == without_fragment(self.page.document_url.as_str()) {
+            true => (*self.page.document_url).clone(),
             false => self.doc.url.resolve_relative(path)?,
         };
         url.set_fragment(None);
         for doc in [self.doc, self.page] {
-            if url.as_str() == without_fragment(doc.url.as_str()) {
+            if url.as_str() == without_fragment(doc.document_url.as_str()) {
                 let node = self.find(doc, id)?;
                 return Some(Target { doc, node });
             }
@@ -526,7 +526,7 @@ impl<'d> Builder<'d> {
             Some(id) => id,
             None => {
                 let (path, id) = link.split_once('#')?;
-                let own = without_fragment(self.doc.url.as_str());
+                let own = without_fragment(self.doc.document_url.as_str());
                 if path != own {
                     let mut url = self.doc.url.resolve_relative(path)?;
                     url.set_fragment(None);
@@ -1181,7 +1181,7 @@ fn absolute(style: &Arc<ComputedStyle>, doc: &BaseDocument) -> Arc<ComputedStyle
     }
     let resolve = |href: &mut String| {
         if href.starts_with('#') {
-            href.insert_str(0, without_fragment(doc.url.as_str()));
+            href.insert_str(0, without_fragment(doc.document_url.as_str()));
         } else if let Some(url) = doc.url.resolve_relative(href) {
             *href = url.into();
         }

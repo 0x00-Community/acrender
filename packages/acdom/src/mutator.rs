@@ -458,6 +458,8 @@ impl DocumentMutator<'_> {
         {
             // acrender: crossorigin too, the image is fetched again under the new CORS settings
             self.load_image(node_id);
+        } else if (tag, attr) == tag_and_attr!("base", "href") {
+            self.doc.update_base_url();
         } else if is_svg_link {
             self.load_image(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "href")
@@ -580,6 +582,8 @@ impl DocumentMutator<'_> {
 
         if (tag, attr) == tag_and_attr!("input", "checked") {
             element.set_checkbox_input_checked(false);
+        } else if (tag, attr) == tag_and_attr!("base", "href") {
+            self.doc.update_base_url();
         } else if (tag, attr) == tag_and_attr!("link", "href")
             || (tag, attr) == tag_and_attr!("link", "rel")
         {
@@ -1001,6 +1005,7 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn process_added_subtree(&mut self, node_id: NodeId) {
+        let mut has_base = false;
         self.doc.visit_with_shadows(node_id, |node_id, doc| {
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, true);
@@ -1012,6 +1017,11 @@ impl<'doc> DocumentMutator<'doc> {
             }
             if let Some(name) = crate::query_selector::window_name(&doc.nodes[node_id]) {
                 doc.add_to_name_map(&name, node_id);
+            }
+
+            if crate::base::is_base(&doc.nodes[node_id]) {
+                has_base = true;
+                doc.base_element_moved(node_id, true);
             }
 
             // acrender: an <img> that has already started loading its current src (it was
@@ -1056,10 +1066,14 @@ impl<'doc> DocumentMutator<'doc> {
             }
         });
 
+        if has_base {
+            self.doc.update_base_url();
+        }
         self.flush_eager_ops();
     }
 
     fn process_removed_subtree(&mut self, node_id: NodeId) {
+        let mut has_base = false;
         self.doc.visit_with_shadows(node_id, |node_id, doc| {
             doc.nodes[node_id]
                 .flags
@@ -1086,6 +1100,11 @@ impl<'doc> DocumentMutator<'doc> {
             }
             if let Some(name) = crate::query_selector::window_name(&doc.nodes[node_id]) {
                 doc.remove_from_name_map(&name, node_id);
+            }
+
+            if crate::base::is_base(&doc.nodes[node_id]) {
+                has_base = true;
+                doc.base_element_moved(node_id, false);
             }
 
             let node = &mut doc.nodes[node_id];
@@ -1122,6 +1141,9 @@ impl<'doc> DocumentMutator<'doc> {
             }
         });
 
+        if has_base {
+            self.doc.update_base_url();
+        }
         self.flush_eager_ops();
     }
 

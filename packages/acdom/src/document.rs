@@ -189,6 +189,10 @@ pub struct BaseDocument {
     // Config
     /// Base url for resolving linked resources (stylesheets, images, fonts, etc)
     pub(crate) url: DocumentUrl,
+    /// acrender: the document's address (`base`)
+    pub(crate) document_url: DocumentUrl,
+    /// acrender: the `<base>` elements in the document, in no order
+    pub(crate) base_elements: Vec<NodeId>,
     // Viewport details such as the dimensions, HiDPI scale, and zoom factor,
     pub(crate) viewport: Viewport,
     /// CSS media type used to evaluate `@media` rules.
@@ -482,6 +486,8 @@ impl BaseDocument {
             pending_device_changes: DeviceChanges::empty(),
             incremental_layout: config.incremental.unwrap_or(true),
             subdocument_depth: config.subdocument_depth,
+            document_url: base_url.clone(),
+            base_elements: Vec::new(),
             url: base_url,
             node_sheets: BTreeMap::new(),
             adopted: Default::default(),
@@ -591,8 +597,10 @@ impl BaseDocument {
     }
 
     /// Set base url for resolving linked resources (stylesheets, images, fonts, etc)
+    ///
+    /// acrender: it is the document's address, from which a `<base>` may lead elsewhere
     pub fn set_base_url(&mut self, url: &str) {
-        self.url = DocumentUrl::from(Url::parse(url).unwrap());
+        self.set_document_url(Url::parse(url).unwrap());
     }
 
     /// The base url used for resolving linked resources (stylesheets, images, fonts, etc)

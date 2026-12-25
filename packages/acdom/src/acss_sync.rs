@@ -37,7 +37,7 @@ pub(crate) struct AcssSync {
     compared: u64,
     mismatches: u64,
     errors: u64,
-    url: String,
+    pub(crate) url: String,
     /// acrender: what acss has been fed (hints, inline styles), to hand over only changes
     pub(crate) feed: feed::Feed,
     /// acrender: the acss `calc()` handles Taffy holds during a layout pass
