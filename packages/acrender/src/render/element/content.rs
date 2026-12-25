@@ -1,3 +1,6 @@
+use acdom::node::MissingImage;
+use kurbo::BezPath;
+
 use crate::render::*;
 
 impl ElementCx<'_, '_> {
@@ -992,6 +995,47 @@ impl ElementCx<'_, '_> {
         );
     }
 
+    /// acrender: the icon of an `<img>` whose picture could not be had, and the frame around the place it
+    /// keeps, as in Chrome; its text is its inline content
+    pub(in crate::render) fn draw_missing_image(&self, scene: &mut impl PaintScene) {
+        let Some(missing) = self.element.missing_image() else {
+            return;
+        };
+        let text = matches!(missing, MissingImage::Text(_));
+        // one without a source is a place a script fills later
+        if !text && self.element.attr(local_name!("src")).is_none() {
+            return;
+        }
+        let area = self.frame.content_box;
+        let px = self.scale * f64::from(self.style.effective_zoom());
+        if area.width() < px || area.height() < px {
+            return;
+        }
+        let framed = !text && (area.width() > 16.5 * px || area.height() > 16.5 * px);
+        if missing == MissingImage::Nothing && !framed {
+            return;
+        }
+        let inset = if framed { 2.0 * px } else { 0.0 };
+        let side = MissingImage::ICON * px;
+        let left = match *self.style.groups.direction() {
+            Direction::Rtl => area.x1 - inset - side,
+            _ => area.x0 + inset,
+        };
+        let clip = self.frame.content_box_path();
+        scene.push_clip_layer(Fill::NonZero, self.transform, &clip);
+        if framed {
+            let line = kurbo::Stroke::new(px);
+            let silver = Color::from_rgb8(0xc0, 0xc0, 0xc0);
+            scene.stroke(&line, self.transform, silver, None, &area.inset(-px / 2.0));
+        }
+        let at = self
+            .transform
+            .pre_translate(Vec2::new(left, area.y0 + inset))
+            .pre_scale(px);
+        draw_broken_picture(scene, at);
+        scene.pop_layer();
+    }
+
     pub(in crate::render) fn draw_image(&self, scene: &mut impl PaintScene) {
         if let Some(image) = self.element.raster_image_data() {
             let width = self.frame.content_box.width() as u32;
@@ -1176,4 +1220,28 @@ impl LayerClips {
         self.pushed = 0;
         self.open.clear();
     }
+}
+
+/// acrender: a torn picture, 16 by 16: a sheet with a folded corner, a hill under a sky, and the tear
+fn draw_broken_picture(scene: &mut impl PaintScene, at: Affine) {
+    let mut fill = |svg: &str, color: Color| {
+        if let Ok(path) = BezPath::from_svg(svg) {
+            scene.fill(Fill::EvenOdd, at, color, None, &path);
+        }
+    };
+    let rgb = Color::from_rgb8;
+    fill("M1 1H11.5L15 4.5V9.2L8.2 15H1Z", rgb(0xc9, 0xdb, 0xf7));
+    fill(
+        "M2 14V12.6C3.4 9.6 6.6 8.8 9.4 11L10.6 12L8.2 14Z",
+        rgb(0x5a, 0xa8, 0x3c),
+    );
+    fill(
+        "M3.4 6.6A1.4 1.4 0 0 1 4.6 4.6A1.9 1.9 0 0 1 8 4.9A1.1 1.1 0 0 1 8.2 7H3.8Z",
+        rgb(0xff, 0xff, 0xff),
+    );
+    fill("M11 1.4V5H14.6Z", rgb(0xff, 0xff, 0xff));
+    fill(
+        "M1 1H11.5L15 4.5V9.2L14 10V5.5H10.5V2H2V14H9.4L8.2 15H1Z M11.5 2.4V4.5H13.6Z M15 11.6V15H11Z",
+        rgb(0x9a, 0x9a, 0x9a),
+    );
 }

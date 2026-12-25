@@ -8,11 +8,12 @@ use taffy::{
 
 /// Whether an element is a replaced element laid out as a leaf box with an
 /// intrinsic size. acrender: an `<object>` is one only while it shows a document
-/// ([`ElementData::shows_document`]); otherwise its fallback children render.
+/// ([`ElementData::shows_document`]); otherwise its fallback children render, and an `<img>` that
+/// cannot show its picture is a box with its text ([`ElementData::missing_image`]).
 pub(crate) fn is_replaced_element(element: &ElementData) -> bool {
     let tag_name = &element.name.local;
     (*tag_name == local_name!("object") && element.shows_document)
-        || *tag_name == local_name!("img")
+        || (*tag_name == local_name!("img") && element.image_text().is_none())
         || *tag_name == local_name!("svg")
         || *tag_name == local_name!("canvas")
         || *tag_name == local_name!("video")
@@ -449,6 +450,8 @@ pub fn compute_replaced_layout(
 pub(crate) fn is_inline_box_element(element: &ElementData) -> bool {
     let tag_name = &element.name.local;
     is_replaced_element(element)
+        // acrender: an image that is laid out as its text is one box all the same
+        || *tag_name == local_name!("img")
         || *tag_name == local_name!("input")
         || *tag_name == local_name!("textarea")
         || *tag_name == local_name!("button")

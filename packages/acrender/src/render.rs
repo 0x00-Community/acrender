@@ -13,10 +13,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::kurbo_css::CssBox;
-use crate::cache::{Builder, PaintCache, Piece, Ref, Run};
-// acrender: the scrollbar thumbs (feature `scrollbars`, on in acde-base) need these
 use crate::SELECTION_COLOR;
-#[cfg(feature = "scrollbars")]
+use crate::cache::{Builder, PaintCache, Piece, Ref, Run};
 use crate::color::Color;
 use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;

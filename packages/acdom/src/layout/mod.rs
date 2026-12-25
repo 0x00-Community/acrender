@@ -4,7 +4,7 @@
 //! However, in Blitz, we do a style pass then a layout pass.
 //! This is slower, yes, but happens fast enough that it's not a huge issue.
 
-use crate::node::{ImageData, NodeData, SpecialElementData};
+use crate::node::{ImageData, MissingImage, NodeData, SpecialElementData};
 use crate::{document::BaseDocument, dom_node_id, node::Node, taffy_node_id};
 use markup5ever::{LocalName, local_name};
 use std::cell::Ref;
@@ -711,7 +711,19 @@ impl LayoutPassState<'_> {
                             }
                             ImageData::None => (IntrinsicSizes::default(), taffy::Size::ZERO),
                         },
-                        SpecialElementData::SubDocument(_) | SpecialElementData::None => {
+                        _ if element_data.missing_image() == Some(MissingImage::Icon) => {
+                            let side = MissingImage::ICON as f32;
+                            (
+                                IntrinsicSizes::default(),
+                                taffy::Size {
+                                    width: side,
+                                    height: side,
+                                },
+                            )
+                        }
+                        // acrender: an <img> or a <video> may also hold what it was laid out with before it was replaced
+                        // (a table context)
+                        _ => {
                             // acrender: a <video> with a frame is as big as its frames
                             match video_size {
                                 Some((width, height))
@@ -731,7 +743,6 @@ impl LayoutPassState<'_> {
                                 _ => tag_intrinsic_sizes(&element_data.name.local, attr_size),
                             }
                         }
-                        _ => unreachable!(),
                     };
 
                     #[cfg(feature = "writing-mode")]

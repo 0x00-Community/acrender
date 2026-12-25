@@ -328,9 +328,16 @@ impl LayoutPassState<'_> {
                     hanging: false,
                 },
             ));
+        // acrender: the first line of an image that is laid out as its text starts after the icon
+        let icon = match &self.nodes[node_id].element_data() {
+            Some(element) if element.image_text().is_some() => {
+                crate::node::MissingImage::ICON as f32 * indent_zoom
+            }
+            _ => 0.0,
+        };
         // Percentage indents do not contribute to intrinsic widths.
         inline_layout.layout.set_text_indent(
-            text_indent.resolve(0.0) * indent_zoom * scale,
+            (text_indent.resolve(0.0) * indent_zoom + icon) * scale,
             indent_options,
         );
 
@@ -451,7 +458,7 @@ impl LayoutPassState<'_> {
         self.disturbances += 1;
 
         let resolved_text_indent =
-            text_indent.resolve((width / scale).max(0.0) / indent_zoom) * indent_zoom;
+            text_indent.resolve((width / scale).max(0.0) / indent_zoom) * indent_zoom + icon;
         inline_layout
             .layout
             .set_text_indent(resolved_text_indent * scale, indent_options);

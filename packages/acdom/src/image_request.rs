@@ -6,7 +6,7 @@
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler};
-use crate::node::{ElementData, ImageData, ImageKey, SpecialElementData};
+use crate::node::{ElementData, ImageData, ImageKey, MissingImage, SpecialElementData};
 use crate::srcset::{parse_srcset, pick};
 use crate::traits::node_id::NodeId;
 use crate::util::ImageType;
@@ -388,6 +388,38 @@ impl BaseDocument {
     }
 
     pub(crate) fn update_image(&mut self, node_id: NodeId, why: ImageUpdate) {
+        let before = self.stand_in(node_id);
+        self.update_image_now(node_id, why);
+        self.stand_in_changed(node_id, before);
+    }
+
+    /// How image `node_id` is laid out without a picture
+    fn stand_in(&self, node_id: NodeId) -> Option<MissingImage<'static>> {
+        let missing = self.get_node(node_id)?.element_data()?.missing_image()?;
+        Some(match missing {
+            MissingImage::Text(_) => MissingImage::Text(""),
+            MissingImage::Icon => MissingImage::Icon,
+            MissingImage::Nothing => MissingImage::Nothing,
+        })
+    }
+
+    fn stand_in_changed(&mut self, node_id: NodeId, before: Option<MissingImage<'static>>) {
+        if self.stand_in(node_id) != before {
+            self.lay_out_image_again(node_id);
+        }
+    }
+
+    /// What stands in for the picture of `node_id` is another thing
+    pub(crate) fn lay_out_image_again(&mut self, node_id: NodeId) {
+        let node = &mut self.nodes[node_id];
+        if let Some(element) = node.element_data_mut() {
+            element.repaint();
+        }
+        node.clear_layout_cache();
+        node.insert_damage(ALL_DAMAGE);
+    }
+
+    fn update_image_now(&mut self, node_id: NodeId, why: ImageUpdate) {
         self.image_updates.remove(&node_id);
         // an image in a document without a browsing context is not fetched (HTML "update the image
         // data" step 1); it is once the element is adopted into one
@@ -500,7 +532,10 @@ impl BaseDocument {
         request.key = None;
         match image {
             Some(image) => self.show_picture(node_id, key.url.clone(), image),
-            None => self.picture_failed(node_id),
+            None => {
+                self.picture_failed(node_id);
+                self.lay_out_image_again(node_id);
+            }
         }
     }
 
@@ -630,7 +665,10 @@ mod tests {
                 )),
                 ..DocumentConfig::default()
             };
-            let doc = crate::test_html::load(html, config);
+            let doc = match html.starts_with("<!-- quirks -->") {
+                true => crate::test_html::load_in_mode(html, config),
+                false => crate::test_html::load(html, config),
+            };
             Self { doc, net }
         }
 
@@ -802,7 +840,7 @@ mod tests {
         page.set("i", "src", "broken");
         page.answer();
         assert_eq!(page.shown("i"), (Some("broken".into()), 1.0, 2));
-        assert_eq!(page.size("i"), (0.0, 0.0));
+        assert_eq!(page.size("i"), (16.0, 16.0), "the icon of a broken image");
         page.set("i", "src", "");
         assert_eq!(page.shown("i"), (None, 1.0, 3));
     }
@@ -851,5 +889,124 @@ mod tests {
             1.0,
         );
         assert_eq!(page.asked(), ["3x3.png"]);
+    }
+
+    /// Sizes measured in Chrome 159: the box is the icon and the text beside it
+    #[test]
+    fn an_image_that_cannot_be_shown_is_laid_out_as_its_text() {
+        let mut page = Page::new(
+            "<style>body { font: 16px/20px sans-serif; width: 600px } .t { display: inline-block }</style>\
+             <span class=t id=word>testing</span><span class=t id=tip>tip</span><br>\
+             <div id=row><img id=alt src=x alt=testing></div> <img id=none src=x> <img id=empty src=x alt=''>\
+             <img id=bare> <img id=title src=x title=tip> <img id=nosrc alt=testing>\
+             <img id=sized src=x width=200 height=100 alt=testing> <img id=place src=x width=200 height=100>\
+             <img id=block src=x alt=testing style='display: block; width: 200px; aspect-ratio: 2'>\
+             <div style='display: flex'><img id=flex src=x width=200 height=100 alt=testing></div>\
+             <div style='width: 60px'><img id=wrap src=x alt='testing words that wrap'></div>\
+             <img id=edges src=x alt=testing style='border: 3px solid; padding: 2px; min-width: 300px'>",
+            1.0,
+        );
+        assert_eq!(page.size("alt"), (0.0, 0.0), "nothing yet while it loads");
+        page.answer();
+        let (word, tip) = (page.size("word").0, page.size("tip").0);
+        let near = |got: (f32, f32), width: f32, height: f32| {
+            assert!(
+                (got.0 - width).abs() < 1.01 && got.1 == height,
+                "{got:?}, not {width}x{height}"
+            );
+        };
+        near(page.size("alt"), 16.0 + word, 20.0);
+        assert_eq!(
+            page.size("row").1,
+            20.0,
+            "its text is on the line's baseline"
+        );
+        assert_eq!(page.size("none"), (16.0, 16.0));
+        assert_eq!(page.size("empty"), (0.0, 0.0));
+        assert_eq!(page.size("bare"), (0.0, 0.0));
+        near(page.size("title"), 16.0 + tip, 20.0);
+        near(page.size("nosrc"), 16.0 + word, 20.0);
+        near(page.size("sized"), 16.0 + word, 20.0);
+        assert_eq!(page.size("place"), (200.0, 100.0));
+        assert_eq!(page.size("block"), (200.0, 100.0));
+        assert_eq!(page.size("flex"), (200.0, 100.0));
+        let wrapped = page.size("wrap");
+        assert!(wrapped.0 < 17.0 + word && wrapped.1 >= 60.0, "{wrapped:?}");
+        near(page.size("edges"), 26.0 + word, 30.0);
+
+        page.set("alt", "alt", "tip");
+        near(page.size("alt"), 16.0 + tip, 20.0);
+        page.set("alt", "alt", "");
+        assert_eq!(page.size("alt"), (0.0, 0.0));
+        page.set("alt", "alt", "testing");
+        page.set("alt", "src", "30x40.png");
+        page.doc.flush_image_updates();
+        assert_eq!(page.size("alt"), (0.0, 0.0), "another one is on its way");
+        page.answer();
+        assert_eq!(page.size("alt"), (30.0, 40.0));
+        page.set("alt", "src", "");
+        near(page.size("alt"), 16.0 + word, 20.0);
+    }
+
+    #[test]
+    fn an_image_with_a_size_keeps_it_with_its_text_in_quirks_mode() {
+        let html = "<!-- quirks --><img id=i src=x width=200 height=100 alt=testing>";
+        let mut page = Page::new(html, 1.0);
+        page.answer();
+        assert_eq!(page.size("i"), (200.0, 100.0));
+    }
+
+    #[test]
+    fn an_image_may_be_any_kind_of_box_whatever_it_shows() {
+        for display in [
+            "table",
+            "inline-table",
+            "table-cell",
+            "table-row",
+            "flex",
+            "inline-flex",
+            "grid",
+            "list-item",
+            "contents",
+            "flow-root",
+            "inline-block",
+            "table-caption",
+            "none",
+            "block",
+        ] {
+            let html =
+                format!("<div><img id=i src=x alt=testing style='display: {display}'>text</div>");
+            let mut page = Page::new(&html, 1.0);
+            page.size("i");
+            page.answer();
+            page.size("i");
+            for (name, value) in [
+                ("alt", ""),
+                ("alt", "words that wrap"),
+                ("src", "30x40.png"),
+                ("src", "y"),
+                ("alt", ""),
+                ("src", ""),
+                ("alt", "testing"),
+                ("src", "30x40.png"),
+                ("alt", "x"),
+                ("src", "z"),
+                ("style", "display: table"),
+                ("style", ""),
+                ("alt", ""),
+                ("style", "display: table"),
+                ("alt", "a"),
+                ("src", "10x10.png"),
+                ("style", ""),
+            ] {
+                page.set("i", name, value);
+                page.size("i");
+                page.doc.flush_image_updates();
+                page.size("i");
+                page.answer();
+                page.size("i");
+            }
+            assert_eq!(page.size("i"), (10.0, 10.0), "{display}");
+        }
     }
 }

@@ -327,6 +327,13 @@ impl DocumentMutator<'_> {
     /// acrender: a button input's label follows its `value`, and what an input draws in itself its
     /// `type` ([`InputPart`](crate::node::InputPart)): its boxes are built again
     fn label_attribute_changed(&mut self, node_id: NodeId, name: &QualName) {
+        if name.local == local_name!("alt") || name.local == local_name!("title") {
+            let shown = self.doc.nodes[node_id].element_data();
+            if shown.is_some_and(|e| e.missing_image().is_some()) {
+                self.doc.lay_out_image_again(node_id);
+            }
+            return;
+        }
         if name.local != local_name!("value") && name.local != local_name!("type") {
             return;
         }

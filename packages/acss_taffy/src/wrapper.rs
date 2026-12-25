@@ -46,6 +46,9 @@ bitflags! {
         /// root element, or the HTML body element when the root's is `visible`): its box lays out
         /// as `overflow: visible` (see [`convert::used_overflow`] and [`convert::used_min_size`])
         const VIEWPORT_OVERFLOW = 1 << 9;
+        /// The node is as large as its contents whatever `width`, `height` and their limits and
+        /// `aspect-ratio` say: an `<img>` in a line that has no picture to show, which is as text
+        const SIZED_BY_CONTENTS = 1 << 11;
     }
 }
 
@@ -401,6 +404,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn size(&self) -> taffy::Size<taffy::Dimension> {
+        if self.flags.contains(StyleFlags::SIZED_BY_CONTENTS) {
+            return taffy::Size::auto();
+        }
         let g = &self.style.groups;
         let mut height = match self.cell_min_height() {
             Some(_) => taffy::Dimension::auto(),
@@ -418,6 +424,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
+        if self.flags.contains(StyleFlags::SIZED_BY_CONTENTS) {
+            return taffy::Size::auto();
+        }
         let min = convert::used_min_size(&self.style, self.used(), self.flags);
         let mut height = match (
             self.flags.contains(StyleFlags::IS_TABLE_CELL),
@@ -438,6 +447,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
+        if self.flags.contains(StyleFlags::SIZED_BY_CONTENTS) {
+            return taffy::Size::auto();
+        }
         let g = &self.style.groups;
         let mut height = match self.flags.contains(StyleFlags::IS_TABLE_CELL) {
             true => taffy::LengthPercentageAuto::auto(),
@@ -455,7 +467,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
     #[inline]
     fn aspect_ratio(&self) -> Option<f32> {
         let ratio = self.style.groups.aspect_ratio();
-        if ratio.auto && self.flags.contains(StyleFlags::HAS_NATURAL_RATIO) {
+        if self.flags.contains(StyleFlags::SIZED_BY_CONTENTS)
+            || ratio.auto && self.flags.contains(StyleFlags::HAS_NATURAL_RATIO)
+        {
             return None;
         }
         self.layout_wm()

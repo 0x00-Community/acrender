@@ -841,6 +841,7 @@ impl ElementCx<'_, '_> {
         self.draw_svg_items(scene, clip_rect);
         if shown {
             self.draw_image(scene);
+            self.draw_missing_image(scene);
             self.draw_canvas_picture(scene);
             #[cfg(feature = "svg")]
             self.draw_svg(scene);

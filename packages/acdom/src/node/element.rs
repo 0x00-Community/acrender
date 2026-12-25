@@ -821,13 +821,50 @@ impl ElementData {
                 .is_some_and(|t| t.eq_ignore_ascii_case("file"))
     }
 
-    /// acrender: what an input draws in the box of its `::before` (`before`) or `::after` slot, and
+    /// acrender: what stands in for the picture of an `<img>` that has none to show and waits for none
+    /// (https://html.spec.whatwg.org/#images-3); `None` for every other element
+    pub fn missing_image(&self) -> Option<MissingImage<'_>> {
+        if self.name.local != local_name!("img")
+            || self.name.ns != ns!(html)
+            || matches!(self.special_data, SpecialElementData::Image(_))
+        {
+            return None;
+        }
+        let src = self.attr(local_name!("src"));
+        match &self.image_request {
+            Some(request) if !request.failed => return None,
+            // it is about to ask
+            None if src.is_some() || self.has_attr(local_name!("srcset")) => return None,
+            _ => {}
+        }
+        // Chrome says what `title` has when there is no `alt`
+        let alt = self.attr(local_name!("alt"));
+        let text = alt.or_else(|| self.attr(local_name!("title")));
+        Some(match text.filter(|text| !text.is_empty()) {
+            Some(text) => MissingImage::Text(text),
+            None if alt.is_none() && src.is_some_and(|src| !src.is_empty()) => MissingImage::Icon,
+            None => MissingImage::Nothing,
+        })
+    }
+
+    /// acrender: the text an `<img>` without a picture is laid out as
+    pub(crate) fn image_text(&self) -> Option<&str> {
+        match self.missing_image()? {
+            MissingImage::Text(text) => Some(text),
+            MissingImage::Icon | MissingImage::Nothing => None,
+        }
+    }
+
+    /// acrender: what an input or an image draws in the box of its `::before` (`before`) or `::after` slot, and
     /// its text. The parts of a control are boxes of the layout only: no node of the tree, so
     /// scripts do not see them (in browsers they are in a user agent shadow tree). A page's own
     /// `::before` / `::after` rules make nothing in these inputs, as in Chrome
     pub(crate) fn input_part(&self, before: bool) -> Option<(InputPart, &str)> {
         if let Some(label) = self.button_input_label() {
             return before.then_some((InputPart::Label, label));
+        }
+        if let Some(text) = self.image_text() {
+            return before.then_some((InputPart::Label, text));
         }
         self.is_file_input().then_some(match before {
             true => (InputPart::FileButton, "Browse"),
@@ -838,7 +875,16 @@ impl ElementData {
     /// acrender: the text of the button an input draws in itself: a button input's label, or that of
     /// a file input's button. `None` for an element that draws none
     pub fn input_button_text(&self) -> Option<&str> {
-        self.input_part(true).map(|(_, text)| text)
+        let input = self.name.local == local_name!("input");
+        self.input_part(true)
+            .filter(|_| input)
+            .map(|(_, text)| text)
+    }
+
+    /// acrender: whether the boxes of its `::before` and `::after` are its own (`input_part`), which no
+    /// rule of the page reaches
+    pub fn draws_parts(&self) -> bool {
+        self.input_part(true).is_some()
     }
 
     pub fn is_submit_button(&self) -> bool {
@@ -854,10 +900,26 @@ impl ElementData {
     }
 }
 
-/// acrender: a box an `<input>` draws in itself (`ElementData::input_part`)
+/// acrender: what stands in for the picture of an `<img>` ([`ElementData::missing_image`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingImage<'a> {
+    /// An icon and this text (`alt`)
+    Text(&'a str),
+    /// An icon alone: nothing says what the image is
+    Icon,
+    /// Nothing: `alt=""`, or an image that is not to show any
+    Nothing,
+}
+
+impl MissingImage<'_> {
+    /// The width and the height of the icon in CSS px
+    pub const ICON: f64 = 16.0;
+}
+
+/// acrender: a box an `<input>` draws in itself (`ElementData::input_part`), or an `<img>` its text
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputPart {
-    /// Text in the input's own style: a button's label, the name of a file input's file
+    /// Text in the element's own style: a button's label, the name of a file input's file, what an image says
     Label,
     /// The button of a file input, styled by `::file-selector-button`
     FileButton,

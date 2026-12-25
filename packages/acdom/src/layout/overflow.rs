@@ -192,6 +192,13 @@ impl Node {
     /// acrender: whether this box clips its overflow (its used `overflow` is other than `visible`
     /// in either axis)
     pub fn clips_overflow(&self) -> bool {
+        // an image that is laid out as its text shows none of it outside its box, as in Chrome
+        if self
+            .element_data()
+            .is_some_and(|e| e.image_text().is_some())
+        {
+            return true;
+        }
         let overflow = self.used_overflow();
         overflow.x != Overflow::Visible || overflow.y != Overflow::Visible
     }

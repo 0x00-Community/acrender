@@ -7,6 +7,7 @@ use std::sync::Arc;
 use acss::ComputedStyle;
 use markup5ever::local_name;
 
+use crate::layout::display::{DisplayInside, DisplayOutside};
 use crate::node::Node;
 
 /// A node's layout style
@@ -39,6 +40,9 @@ impl crate::BaseDocument {
         if ratio.auto && ratio.ratio.is_some() && self.has_natural_ratio(node) {
             flags |= acss_taffy::StyleFlags::HAS_NATURAL_RATIO;
         }
+        if self.is_image_as_text(node, &style) {
+            flags |= acss_taffy::StyleFlags::SIZED_BY_CONTENTS;
+        }
         #[cfg(feature = "writing-mode")]
         let mut layout_style =
             acss_taffy::TaffyAcssStyle::new_in(style, flags, &self.acss.calcs, frame);
@@ -49,6 +53,22 @@ impl crate::BaseDocument {
         };
         layout_style.collapsed_border = self.collapsed_border(node, flags);
         layout_style
+    }
+
+    /// acrender: whether `node` is an `<img>` in a line that has no picture and is a phrasing element like
+    /// any other, which `width` and `height` do not apply to (https://html.spec.whatwg.org/#images-3).
+    /// One with both given keeps its place when it says nothing, or in quirks mode
+    fn is_image_as_text(&self, node: &Node, style: &ComputedStyle) -> bool {
+        use acss::values::length::SizeOf;
+        let missing = node.element_data().and_then(|e| e.missing_image());
+        missing.is_some_and(|missing| {
+            let (width, height) = (style.groups.width(), style.groups.height());
+            let given = !matches!(width, SizeOf::Auto) && !matches!(height, SizeOf::Auto);
+            let says = matches!(missing, crate::node::MissingImage::Text(_));
+            node.display_style().is_some_and(|d| {
+                d.outside() == DisplayOutside::Inline && d.inside() == DisplayInside::Flow
+            }) && !(given && (!says || self.quirks_mode()))
+        })
     }
 
     /// acrender: whether `node` is an `<img>` or a `<video>` whose picture is here and has a ratio
