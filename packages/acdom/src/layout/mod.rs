@@ -4,9 +4,9 @@
 //! However, in Blitz, we do a style pass then a layout pass.
 //! This is slower, yes, but happens fast enough that it's not a huge issue.
 
-use crate::node::{ImageData, MissingImage, NodeData, SpecialElementData};
+use crate::node::{NodeData, SpecialElementData};
 use crate::{document::BaseDocument, dom_node_id, node::Node, taffy_node_id};
-use markup5ever::{LocalName, local_name};
+use markup5ever::local_name;
 use std::cell::Ref;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -43,45 +43,8 @@ pub(crate) mod top_layer; // acrender
 #[cfg(feature = "writing-mode")]
 pub(crate) mod writing_mode;
 
-use self::replaced::{
-    IntrinsicSizes, ReplacedContext, compute_replaced_layout, is_replaced_element,
-};
+use self::replaced::{ReplacedContext, compute_replaced_layout, is_replaced_element};
 use self::table::TableTreeWrapper;
-
-/// The default object size for replaced elements
-/// (https://drafts.csswg.org/css-images/#default-object-size).
-const DEFAULT_OBJECT_SIZE: taffy::Size<f32> = taffy::Size {
-    width: 300.0,
-    height: 150.0,
-};
-
-/// The intrinsic dimensions and default object size for a replaced element
-/// whose intrinsic dimensions are determined by its tag: an image with no
-/// loaded resource has no intrinsic dimensions and a zero default object size;
-/// a canvas has an intrinsic size and aspect ratio given by its width/height
-/// attributes (defaulting to 300x150); other replaced elements (video, iframe,
-/// embed) have no intrinsic dimensions and the 300x150 default object size.
-fn tag_intrinsic_sizes(
-    tag_name: &LocalName,
-    attr_size: taffy::Size<Option<f32>>,
-) -> (IntrinsicSizes, taffy::Size<f32>) {
-    if *tag_name == local_name!("img") || *tag_name == local_name!("svg") {
-        return (IntrinsicSizes::default(), taffy::Size::ZERO);
-    }
-    if *tag_name == local_name!("canvas") {
-        let width = attr_size.width.unwrap_or(300.0);
-        let height = attr_size.height.unwrap_or(150.0);
-        return (
-            IntrinsicSizes {
-                width: Some(width),
-                height: Some(height),
-                ratio: Some(width / height),
-            },
-            DEFAULT_OBJECT_SIZE,
-        );
-    }
-    (IntrinsicSizes::default(), DEFAULT_OBJECT_SIZE)
-}
 
 /// acrender: every `calc()` Taffy holds is an acss handle (acss_taffy::CalcHandles)
 pub(crate) fn resolve_calc_value(calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
@@ -131,6 +94,9 @@ pub(crate) struct LayoutPassState<'doc> {
     basis_of_height: Option<(crate::NodeId, f32)>,
     /// acrender: the box whose least width is being found, last
     in_least_width: Option<crate::NodeId>,
+    /// acrender: the flex container that lays out its items, with the width of its content box
+    /// where that is not of its contents (`ReplacedContext::flex_room`)
+    flex_room: Option<(crate::NodeId, f32)>,
 }
 
 impl<'doc> LayoutPassState<'doc> {
@@ -173,6 +139,7 @@ impl<'doc> LayoutPassState<'doc> {
             measuring_contents: None,
             basis_of_height: None,
             in_least_width: None,
+            flex_room: None,
         }
     }
 }
@@ -248,7 +215,12 @@ impl LayoutPassState<'_> {
         if !replaced.is_some_and(is_replaced_element) {
             self.in_least_width = least.then_some(dom_node_id(node_id)); // acrender
         }
+        let flex_room = self.flex_room; // acrender
+        if self.nodes[dom_node_id(node_id)].taffy_display() == Display::Flex {
+            self.flex_room = self.room_of_flex(node_id, inputs);
+        }
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
+        self.flex_room = flex_room; // acrender
         self.in_least_width = in_least_width; // acrender
         self.forget_height_of_ratio(node_id, of_ratio); // acrender
         self.basis_of_height = basis_of_height; // acrender
@@ -274,22 +246,11 @@ impl LayoutPassState<'_> {
         output
     }
 
-    /// acrender: css-contain-2 size containment (`contain: size`, `strict` or `inline-size`, or a
-    /// `container-type` of either size): in each contained axis whose size would come from the
-    /// contents, the box is as large as if it were empty, its contents `contain-intrinsic-width` /
-    /// `-height` large (0 for `none`), clamped by its min and max sizes. Its contents are laid out in
-    /// that size and overflow it. Chrome 159 sizes a 2px padded, 1px bordered `contain: size` box
-    /// around a 40x30 child 800x6 as a block, 6x6 as an inline-block or absolutely positioned, and
-    /// 6x36 as an `inline-size` inline-block
-    fn size_contained_inputs(
-        &self,
-        node_id: NodeId,
-        mut inputs: taffy::tree::LayoutInput,
-    ) -> taffy::tree::LayoutInput {
-        let node = &self.nodes[dom_node_id(node_id)];
-        let (Some(inline_only), Some(styles)) = (node.size_containment(), node.style()) else {
-            return inputs;
-        };
+    /// acrender: the size `contain-intrinsic-size` gives the contents of a box with size containment, and
+    /// whether that is of its width alone. The layout runs in the box's own writing mode, where
+    /// its inline size is the width
+    fn contained_size(&self, node: &crate::Node) -> Option<(bool, Size<f32>)> {
+        let (inline_only, styles) = (node.size_containment()?, node.style()?);
         let zoom = styles.effective_zoom();
         let intrinsic = |value: &acss::values::ui::ComputedContainIntrinsic| {
             value.length.as_ref().map_or(0.0, |px| px.0 * zoom)
@@ -298,11 +259,29 @@ impl LayoutPassState<'_> {
             width: intrinsic(styles.groups.contain_intrinsic_width()),
             height: intrinsic(styles.groups.contain_intrinsic_height()),
         };
-        // The layout runs in the box's own writing mode, where its inline size is the width
-        #[cfg(feature = "writing-mode")]
-        let contents = match self.layout_wm.is_vertical() {
-            true => contents.transpose(),
-            false => contents,
+        Some((inline_only, self.layout_frame().logical_size(contents)))
+    }
+
+    /// acrender: css-contain-2 size containment (`contain: size`, `strict` or `inline-size`, or a
+    /// `container-type` of either size): in each contained axis whose size would come from the
+    /// contents, the box is as large as if it were empty, its contents `contain-intrinsic-width` /
+    /// `-height` large (0 for `none`), clamped by its min and max sizes. Its contents are laid out in
+    /// that size and overflow it. Chrome 159 sizes a 2px padded, 1px bordered `contain: size` box
+    /// around a 40x30 child 800x6 as a block, 6x6 as an inline-block or absolutely positioned, and
+    /// 6x36 as an `inline-size` inline-block
+    /// Replaced elements take the size for their natural one ([`ReplacedContext`])
+    fn size_contained_inputs(
+        &self,
+        node_id: NodeId,
+        mut inputs: taffy::tree::LayoutInput,
+    ) -> taffy::tree::LayoutInput {
+        let node = &self.nodes[dom_node_id(node_id)];
+        let element = node.data.downcast_element();
+        if element.is_some_and(is_replaced_element) {
+            return inputs;
+        }
+        let Some((inline_only, contents)) = self.contained_size(node) else {
+            return inputs;
         };
         let style = self.child_layout_style(node);
         let parent = inputs.parent_size;
@@ -398,7 +377,6 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
-        let video_size = self.video_sizes.get(&dom_node_id(node_id)).copied(); // acrender
         let node = &mut self.nodes[dom_node_id(node_id)];
         let native_appearance = node.has_native_appearance(); // acrender
 
@@ -697,114 +675,18 @@ impl LayoutPassState<'_> {
                 }
 
                 if is_replaced_element(element_data) {
-                    // Width/height attributes are presentational hints mapped to the CSS
-                    // width/height properties by
-                    // `synthesize_presentational_hints_for_legacy_attributes`, so they
-                    // are already part of the style. They are only read here for the
-                    // elements whose attributes determine their *intrinsic* size
-                    // (canvas, and custom widgets on canvas tags).
-                    let attr_size = taffy::Size {
-                        width: element_data
-                            .attr(local_name!("width"))
-                            .and_then(|val| val.parse::<f32>().ok()),
-                        height: element_data
-                            .attr(local_name!("height"))
-                            .and_then(|val| val.parse::<f32>().ok()),
-                    };
-
-                    // Get the element's intrinsic dimensions and default object size
-                    let (intrinsic_sizes, default_object_size) = match &element_data.special_data {
-                        SpecialElementData::Image(image_data) => match &**image_data {
-                            ImageData::Raster(image) => {
-                                let (width, height) = (image.width as f32, image.height as f32);
-                                // acrender: `srcset`
-                                let density = element_data.image_density() as f32;
-                                (
-                                    IntrinsicSizes {
-                                        width: Some(width / density),
-                                        height: Some(height / density),
-                                        ratio: Some(width / height),
-                                    },
-                                    DEFAULT_OBJECT_SIZE,
-                                )
-                            }
-                            // acrender: only what CSS gives an <svg>: a ratio when it has a viewBox or both sizes
-                            #[cfg(feature = "svg")]
-                            ImageData::Svg(svg) => {
-                                let density = element_data.image_density() as f32;
-                                let (width, height) = (
-                                    svg.intrinsic_width().map(|width| width / density),
-                                    svg.intrinsic_height().map(|height| height / density),
-                                );
-                                let of_sides =
-                                    width.zip(height).filter(|(w, h)| *w > 0.0 && *h > 0.0);
-                                let ratio = of_sides.map(|(w, h)| w / h);
-                                (
-                                    IntrinsicSizes {
-                                        width,
-                                        height,
-                                        ratio: ratio.or_else(|| svg.viewbox_aspect_ratio()),
-                                    },
-                                    DEFAULT_OBJECT_SIZE,
-                                )
-                            }
-                            ImageData::None => (IntrinsicSizes::default(), taffy::Size::ZERO),
-                        },
-                        _ if element_data.missing_image() == Some(MissingImage::Icon) => {
-                            let side = MissingImage::ICON as f32;
-                            (
-                                IntrinsicSizes::default(),
-                                taffy::Size {
-                                    width: side,
-                                    height: side,
-                                },
-                            )
-                        }
-                        // acrender: an <img> or a <video> may also hold what it was laid out with before it was replaced
-                        // (a table context)
-                        _ => {
-                            // acrender: a <video> with a frame is as big as its frames
-                            match video_size {
-                                Some((width, height))
-                                    if element_data.name.local == local_name!("video")
-                                        && width > 0.0
-                                        && height > 0.0 =>
-                                {
-                                    (
-                                        IntrinsicSizes {
-                                            width: Some(width),
-                                            height: Some(height),
-                                            ratio: Some(width / height),
-                                        },
-                                        DEFAULT_OBJECT_SIZE,
-                                    )
-                                }
-                                _ => tag_intrinsic_sizes(&element_data.name.local, attr_size),
-                            }
-                        }
-                    };
-
-                    #[cfg(feature = "writing-mode")]
-                    let (intrinsic_sizes, default_object_size) =
-                        if node.writing_mode().is_vertical() {
-                            // Intrinsic sizes are physical; the element's algorithm runs in its own writing mode
-                            (
-                                crate::layout::replaced::IntrinsicSizes {
-                                    width: intrinsic_sizes.height,
-                                    height: intrinsic_sizes.width,
-                                    ratio: intrinsic_sizes.ratio.map(|ratio| 1.0 / ratio),
-                                },
-                                default_object_size.transpose(),
-                            )
-                        } else {
-                            (intrinsic_sizes, default_object_size)
-                        };
-
                     let node = &self.doc.nodes[dom_node_id(node_id)];
+                    let (intrinsic_sizes, default_object_size) = self.natural_sizes(node);
                     let around = node.layout_parent.get();
                     let replaced_context = ReplacedContext {
+                        ratio: self.ratio_of_replaced(node, intrinsic_sizes.ratio),
                         intrinsic_sizes,
                         default_object_size,
+                        flex_room: self
+                            .flex_room
+                            .filter(|(id, _)| Some(*id) == around)
+                            .map(|(_, width)| width),
+                        for_limit: self.measuring_contents == Some(dom_node_id(node_id)),
                         in_least_width: around.is_some() && self.in_least_width == around,
                     };
 
@@ -1141,7 +1023,17 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         inputs: &taffy::LayoutInput,
         layout_output: taffy::LayoutOutput,
     ) {
-        let data = self.node_from_id_mut(node_id).layout_data_mut();
+        let node = self.node_from_id_mut(node_id);
+        // acrender: a replaced element without a size of its own is measured by what is around it too
+        // (`ReplacedContext::flex_room`), and measuring one takes no time
+        let replaced = node
+            .data
+            .downcast_element()
+            .is_some_and(is_replaced_element);
+        if replaced && inputs.run_mode == RunMode::ComputeSize {
+            return;
+        }
+        let data = node.layout_data_mut();
         if inputs.run_mode == RunMode::PerformLayout {
             data.disturbed = false; // acrender
         }

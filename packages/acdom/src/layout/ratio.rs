@@ -4,8 +4,9 @@
 //! is given. These boxes are sized here: their parent (or their containing block, for positioned
 //! ones) finds what the ratio makes of the sides it can know before it lays them out
 //! (`size_by_ratio`, `size_positioned_by_ratio`), a box finds its height in the width it
-//! gets (`inputs_by_ratio`), and Taffy sees lengths and no ratio. Replaced elements, and grid
-//! items whose sides are of their grid area, are left to Taffy.
+//! gets (`inputs_by_ratio`), and Taffy sees lengths and no ratio. Replaced elements
+//! find both sides themselves (`layout::replaced`), and grid items whose sides are of their grid area
+//! are left to Taffy.
 use acss_taffy::ContentLimits;
 use taffy::{
     AvailableSpace, CoreStyle as _, FlexboxContainerStyle as _, FlexboxItemStyle, LayoutInput,
@@ -121,7 +122,7 @@ impl Ratio {
     }
 
     /// The height of the border box that is `width` wide
-    fn height_of(self, width: f32, around: Size<f32>) -> f32 {
+    pub(super) fn height_of(self, width: f32, around: Size<f32>) -> f32 {
         match self.of_content {
             true => (width - around.width).max(0.0) / self.ratio + around.height,
             false => (width / self.ratio).max(around.height),
@@ -130,6 +131,30 @@ impl Ratio {
 }
 
 impl LayoutPassState<'_> {
+    /// The ratio of the replaced element `node`, whose content has the `natural` one, both in the axes
+    /// of the running algorithm
+    pub(super) fn ratio_of_replaced(
+        &self,
+        node: &crate::Node,
+        natural: Option<f32>,
+    ) -> Option<Ratio> {
+        let groups = &node.style()?.groups;
+        let styled = groups.aspect_ratio();
+        let border_box = *groups.box_sizing() == acss::properties::keywords::BoxSizing::BorderBox;
+        let given = acss_taffy::convert::aspect_ratio(styled);
+        let given = self.layout_frame().logical_aspect_ratio(given);
+        let natural = natural.filter(|ratio| ratio.is_finite() && *ratio > 0.0);
+        let of_content = styled.auto || given.is_none();
+        let ratio = match of_content {
+            true => natural.or(given),
+            false => given,
+        };
+        Some(Ratio {
+            ratio: ratio?,
+            of_content: of_content || !border_box,
+        })
+    }
+
     /// Whether the lines of `child` run along those of the box being laid out
     pub(super) fn is_parallel(&self, child: crate::NodeId) -> bool {
         #[cfg(feature = "writing-mode")]

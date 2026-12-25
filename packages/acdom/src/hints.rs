@@ -428,7 +428,7 @@ fn html_hints(
     }
     // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images:
     // the ratio a picture has room kept in before it is here
-    if matches!(tag, "img" | "video") || is_image_input {
+    if matches!(tag, "img" | "video" | "canvas") || is_image_input {
         let side = |name| match parse_dimension(sides.attr(name)?, false)? {
             Dimension::Px(px) => Some(px),
             Dimension::Percent(_) => None,

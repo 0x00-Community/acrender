@@ -438,9 +438,12 @@ impl LayoutPassState<'_> {
             .chain(floats)
             .filter(|&id| crate::node::InlineEdge::of(id).is_none())
             .any(|id| {
-                let style = self.child_layout_style(&self.nodes[NodeId::from_u64(id)]);
+                let node = &self.nodes[NodeId::from_u64(id)];
+                let style = self.child_layout_style(node);
                 let margin = style.margin();
                 style.size().width.into_raw().uses_percentage()
+                    // Some of these are as wide as the containing block
+                    || style.is_replaced() && self.is_without_natural_width(node)
                     || style.min_size().width.into_raw().uses_percentage()
                     || style.max_size().width.into_raw().uses_percentage()
                     || margin.left.into_raw().uses_percentage()

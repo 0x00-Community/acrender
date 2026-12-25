@@ -1,6 +1,8 @@
-use markup5ever::local_name;
+use markup5ever::{LocalName, local_name};
 
-use crate::node::ElementData;
+use super::LayoutPassState;
+use super::ratio::Ratio;
+use crate::node::{ElementData, ImageData, MissingImage, Node, SpecialElementData};
 use taffy::{
     AvailableSpace, BoxSizing, CoreStyle, LayoutInput, LayoutOutput, MaybeMath, MaybeResolve,
     RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode,
@@ -33,31 +35,104 @@ pub struct IntrinsicSizes {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ReplacedContext {
+pub(super) struct ReplacedContext {
     /// The element's intrinsic dimensions, each possibly absent.
     pub intrinsic_sizes: IntrinsicSizes,
     /// The default object size (https://drafts.csswg.org/css-images/#default-object-size)
     /// used to fill in dimensions the intrinsic sizes leave unresolved. 300x150
     /// for most replaced elements; zero for an image with no loaded resource.
-    pub default_object_size: taffy::Size<f32>,
+    pub default_object_size: Size<f32>,
+    /// acrender: the ratio of `aspect-ratio`, and that of the content where the property leaves it
+    /// to that (css-sizing-4 §5.1)
+    pub ratio: Option<Ratio>,
     /// acrender: whether the least width of the box around the element is being found, in which
     /// a percentage of that width is zero (https://drafts.csswg.org/css-sizing-3/#min-content-zero)
     pub in_least_width: bool,
+    /// acrender: the width of the flex container around the element, which Taffy does not give while it finds
+    /// the main size of an item
+    pub flex_room: Option<f32>,
+    /// acrender: whether the element is measured for the content size that a limit on that side is of,
+    /// which the style's sizes of the side have no say in (`layout::limits`)
+    pub for_limit: bool,
 }
 
-/// Whether a height/width value is violating it's min- and max- constraints
-/// The min- and max- constraints cannot both be violated because the max
-/// constraint if floored by the min constraint (min constraint takes priority)
-enum Violation {
-    /// Constraints are not violated
-    None,
-    /// Min constraint is violated
-    Min,
-    /// Max constraint is violated
-    Max,
+/// acrender: what the style of a replaced element says of its border box
+struct Styled {
+    ratio: Option<Ratio>,
+    around: Size<f32>,
+    size: Size<Option<f32>>,
+    min: Size<Option<f32>>,
+    max: Size<Option<f32>>,
 }
 
-pub fn compute_replaced_layout(
+impl Styled {
+    fn clamp(&self, size: Size<f32>) -> Size<f32> {
+        size.maybe_clamp(self.min, self.max)
+            .maybe_max(self.around.map(Some))
+    }
+
+    /// The sides that `given` lacks: those the ratio makes of the given one, or else the
+    /// `natural` ones
+    fn complete(&self, given: Size<Option<f32>>, natural: Size<f32>) -> Size<f32> {
+        let clamped = self.clamp(given.unwrap_or(natural));
+        let of_ratio = match (self.ratio, given.width, given.height) {
+            (Some(ratio), Some(_), None) => Size {
+                width: clamped.width,
+                height: ratio.height_of(clamped.width, self.around),
+            },
+            (Some(ratio), None, Some(_)) => Size {
+                width: ratio.width_of(clamped.height, self.around),
+                height: clamped.height,
+            },
+            _ => return clamped,
+        };
+        self.clamp(of_ratio)
+    }
+
+    /// `size`, which is as the ratio says, within the limits: the table of
+    /// https://www.w3.org/TR/CSS22/visudet.html#min-max-widths
+    fn limit(&self, size: Size<f32>) -> Size<f32> {
+        let clamped = self.clamp(size);
+        let Some(ratio) = self.ratio else {
+            return clamped;
+        };
+        let by_width = Size {
+            width: clamped.width,
+            height: ratio.height_of(clamped.width, self.around),
+        };
+        let by_height = Size {
+            width: ratio.width_of(clamped.height, self.around),
+            height: clamped.height,
+        };
+        let less = |clamped: f32, size: f32| clamped < size;
+        let more = |clamped: f32, size: f32| clamped > size;
+        let across = (
+            less(clamped.width, size.width),
+            more(clamped.width, size.width),
+        );
+        let down = (
+            less(clamped.height, size.height),
+            more(clamped.height, size.height),
+        );
+        let limited = match (across, down) {
+            ((false, false), (false, false)) => size,
+            (_, (false, false)) => by_width,
+            ((false, false), _) => by_height,
+            ((true, _), (true, _)) => match by_width.height <= clamped.height {
+                true => by_width,
+                false => by_height,
+            },
+            ((_, true), (_, true)) => match by_width.height >= clamped.height {
+                true => by_width,
+                false => by_height,
+            },
+            _ => clamped,
+        };
+        self.clamp(limited)
+    }
+}
+
+pub(super) fn compute_replaced_layout(
     inputs: LayoutInput,
     style: &impl CoreStyle,
     resolve_calc_value: impl Fn(taffy::style::CalcHandle, f32) -> f32,
@@ -79,59 +154,10 @@ pub fn compute_replaced_layout(
     let border = style
         .border()
         .resolve_or_zero(parent_size.width, &resolve_calc_value);
-    let padding_border = padding + border;
-    let pb_sum = Size {
-        width: padding_border.left + padding_border.right,
-        height: padding_border.top + padding_border.bottom,
-    };
-    let box_sizing_adjustment = if style.box_sizing() == BoxSizing::BorderBox {
-        pb_sum
-    } else {
-        Size::ZERO
-    };
-
-    // The scrollable overflow rect is measured from the scroll origin at the
-    // padding-box corner: the content-box size offset by the start padding. A
-    // scroll container's own padding at the end of the content is part of its
-    // scrollable overflow region, so it is included. Boxes that are not scroll
-    // containers do not extend their overflow region by their own padding.
-    let is_scroll_container = {
-        let overflow = style.overflow();
-        overflow.x.is_scroll_container() || overflow.y.is_scroll_container()
-    };
-    let is_rtl = style.direction() == taffy::Direction::Rtl;
-    let overflow_rect_for = |content_box_size: Size<f32>| {
-        let start_padding = if is_rtl { padding.right } else { padding.left };
-        let end_padding = if is_rtl { padding.left } else { padding.right };
-        let client_width = content_box_size.width + padding.left + padding.right;
-        taffy::ScrollableOverflow::new(
-            taffy::Rect {
-                left: 0.0,
-                right: if is_rtl {
-                    client_width
-                } else {
-                    start_padding
-                        + content_box_size.width
-                        + if is_scroll_container {
-                            end_padding
-                        } else {
-                            0.0
-                        }
-                },
-                top: 0.0,
-                bottom: padding.top
-                    + content_box_size.height
-                    + if is_scroll_container {
-                        padding.bottom
-                    } else {
-                        0.0
-                    },
-            },
-            taffy::Point {
-                x: is_scroll_container && is_rtl,
-                y: false,
-            },
-        )
+    let around = (padding + border).sum_axes();
+    let adjustment = match style.box_sizing() {
+        BoxSizing::ContentBox => around,
+        BoxSizing::BorderBox => Size::ZERO,
     };
 
     // Return early if both width and height are known
@@ -142,8 +168,8 @@ pub fn compute_replaced_layout(
         } = known_dimensions
         {
             return LayoutOutput::from_outer_size(Size {
-                width: width.max(pb_sum.width),
-                height: height.max(pb_sum.height),
+                width: width.max(around.width),
+                height: height.max(around.height),
             });
         }
     }
@@ -159,80 +185,8 @@ pub fn compute_replaced_layout(
         && requested_axis == RequestedAxis::Horizontal
         && percentage(style.size().width)
     {
-        return LayoutOutput::from_outer_size(pb_sum);
+        return LayoutOutput::from_outer_size(around);
     }
-
-    // Use aspect_ratio from style, fall back to inherent aspect ratio (if any).
-    //
-    // A degenerate ratio -- zero, infinite, or NaN -- is discarded. Transferring
-    // such a ratio between axes computes `width / ratio` or `height * ratio`,
-    // which yields an infinite (ratio == 0) or NaN (ratio is NaN) size in the
-    // other axis. CSS Sizing 4 4.1 says a degenerate ratio behaves as `auto`,
-    // so each source is filtered *before* the fallback: a degenerate style
-    // ratio falls back to the inherent one (that is what `auto` means for a
-    // replaced element), and only if both are degenerate or absent does the
-    // element get no preferred aspect ratio at all.
-    let is_usable_ratio = |ratio: &f32| ratio.is_finite() && *ratio > 0.0;
-    let intrinsic = context.intrinsic_sizes;
-    let aspect_ratio: Option<f32> = style
-        .aspect_ratio()
-        .filter(is_usable_ratio)
-        .or(intrinsic.ratio.filter(is_usable_ratio));
-
-    // Concrete object size per the CSS default sizing algorithm with no
-    // specified size (https://drafts.csswg.org/css-images/#default-sizing):
-    // missing intrinsic dimensions are derived from the aspect ratio when
-    // possible, otherwise taken from the default object size. An element with
-    // only an intrinsic aspect ratio uses the stretch-fit width in normal flow
-    // (CSS2 §10.3.2) when the available width is definite; shrink-to-fit
-    // contexts (min/max-content) contain it within the default object size.
-    //
-    // Only the intrinsic ratio participates here: the `aspect-ratio` property
-    // affects the sizing of the box, not the natural dimensions of its content.
-    let intrinsic_ratio = intrinsic.ratio.filter(is_usable_ratio);
-    let default_size = context.default_object_size;
-    let inherent_size = match (intrinsic.width, intrinsic.height) {
-        (Some(w), Some(h)) => Size {
-            width: w,
-            height: h,
-        },
-        (Some(w), None) => Size {
-            width: w,
-            height: intrinsic_ratio
-                .map(|r| w / r)
-                .unwrap_or(default_size.height),
-        },
-        (None, Some(h)) => Size {
-            width: intrinsic_ratio.map(|r| h * r).unwrap_or(default_size.width),
-            height: h,
-        },
-        (None, None) => match intrinsic_ratio {
-            Some(ratio) => {
-                // A ratio-only replaced element stretches to fit the width it is laid out
-                // in: the available width if definite, else (under a max-content constraint)
-                // its containing block, per CSS2 §10.3.2.
-                let stretch_fit_width = match available_space.width {
-                    AvailableSpace::Definite(width) => Some(width),
-                    AvailableSpace::MaxContent => parent_size.width,
-                    AvailableSpace::MinContent => None,
-                };
-                if let Some(width) = stretch_fit_width {
-                    Size {
-                        width,
-                        height: width / ratio,
-                    }
-                } else {
-                    // Contain within the default object size
-                    let scale = (default_size.width / ratio).min(default_size.height);
-                    Size {
-                        width: scale * ratio,
-                        height: scale,
-                    }
-                }
-            }
-            None => default_size,
-        },
-    };
 
     // Percentages are only resolved against zero in the inline axis.
     // See https://www.w3.org/TR/css-sizing-3/#replaced-percentage-min-contribution
@@ -246,7 +200,7 @@ pub fn compute_replaced_layout(
     };
 
     // `stretch` fills the containing block (less margins) when its size is definite, and
-    // behaves as `auto` otherwise. The content size can't be negative.
+    // behaves as `auto` otherwise.
     // See https://drafts.csswg.org/css-sizing-4/#stretch-fit-sizing
     let margin = style
         .margin()
@@ -255,211 +209,324 @@ pub fn compute_replaced_layout(
         width: parent_size
             .width
             .filter(|_| available_space.width.is_definite())
-            .map(|width| (width - margin.horizontal_axis_sum() - pb_sum.width).max(0.0)),
+            .map(|width| width - margin.horizontal_axis_sum()),
         height: parent_size
             .height
-            .filter(|_| available_space.height.is_definite())
-            .map(|height| (height - margin.vertical_axis_sum() - pb_sum.height).max(0.0)),
+            .map(|height| height - margin.vertical_axis_sum()),
     };
-
-    // Resolve sizes
     let size_style = style.size();
-    let style_size = size_style
+    let size = size_style
         .maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value)
-        .maybe_sub(box_sizing_adjustment);
-    let style_size = Size {
-        width: if size_style.width.is_stretch() {
-            stretch_size.width
-        } else {
-            style_size.width
+        .maybe_add(adjustment);
+    let mut styled = Styled {
+        ratio: context.ratio,
+        around,
+        size: Size {
+            width: match size_style.width.is_stretch() {
+                true => stretch_size.width,
+                false => size.width,
+            },
+            height: match size_style.height.is_stretch() {
+                true => stretch_size.height,
+                false => size.height,
+            },
         },
-        height: if size_style.height.is_stretch() {
-            stretch_size.height
-        } else {
-            style_size.height
-        },
+        min: style
+            .min_size()
+            .maybe_resolve(parent_size, &resolve_calc_value)
+            .maybe_add(adjustment),
+        max: style
+            .max_size()
+            .maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value)
+            .maybe_add(adjustment),
     };
-    let mut min_size = style
-        .min_size()
-        .maybe_resolve(parent_size, &resolve_calc_value)
-        .maybe_sub(box_sizing_adjustment);
-    let max_size = style
-        .max_size()
-        .maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value)
-        .maybe_max(min_size)
-        .maybe_sub(box_sizing_adjustment);
 
     // For ContentSize mode, ignore preferred/min size styles in the axis being measured: the
     // parent layout algorithm applies them itself, and content-based measurement should return
     // the content size (the intrinsic size for replaced elements). Constraints in the opposite
     // axis are retained as they transfer through the aspect ratio (transferred size suggestion).
-    let mut style_size = style_size;
     if sizing_mode == SizingMode::ContentSize {
         match requested_axis {
             RequestedAxis::Horizontal => {
-                style_size.width = None;
-                min_size.width = None;
+                styled.size.width = None;
+                styled.min.width = None;
+                styled.max.width = styled.max.width.filter(|_| !context.for_limit);
             }
             RequestedAxis::Vertical => {
-                style_size.height = None;
-                min_size.height = None;
+                styled.size.height = None;
+                styled.min.height = None;
+                styled.max.height = styled.max.height.filter(|_| !context.for_limit);
             }
             RequestedAxis::Both => {}
         }
     }
 
-    // Known dimensions are the parent's current sizing inputs. Clamp them before transferring
-    // an aspect ratio so provisional cross-axis sizes do not bypass replaced-element limits.
-    if known_dimensions.width.is_some() | known_dimensions.height.is_some() {
-        // Style max sizes without the available-space fallback: available space must not
-        // constrain the aspect-ratio transfer of parent-resolved dimensions.
-        let style_max_size = style
-            .max_size()
-            .maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value)
-            .maybe_sub(box_sizing_adjustment)
-            .maybe_max(min_size);
+    // The size of the element by its content: a side that is missing is that of the ratio, and an
+    // element with no more than a ratio is as wide as there is room for (CSS2 §10.3.2), its
+    // content has no width of its own
+    let intrinsic = context.intrinsic_sizes;
+    let default_size = context.default_object_size;
+    let outer = |width: f32, height: f32| Size {
+        width: width + around.width,
+        height: height + around.height,
+    };
+    let natural = match (styled.ratio, intrinsic.width, intrinsic.height) {
+        (Some(ratio), Some(width), _) => {
+            let width = width + around.width;
+            Size {
+                width,
+                height: ratio.height_of(width, around),
+            }
+        }
+        (Some(ratio), None, Some(height)) => {
+            let height = height + around.height;
+            Size {
+                width: ratio.width_of(height, around),
+                height,
+            }
+        }
+        (Some(ratio), None, None) => {
+            // A box that is as wide as its contents does not know its width while it measures them
+            let inside = |width: f32| width - margin.horizontal_axis_sum();
+            let containing = parent_size.width.map(inside);
+            let in_flex = context.flex_room.map(inside);
+            let room = match available_space.width {
+                AvailableSpace::Definite(width) => containing.or(in_flex).map(|_| width),
+                AvailableSpace::MaxContent => containing.or(in_flex),
+                // The keywords of `width` are as `auto`
+                AvailableSpace::MinContent => containing
+                    .or(in_flex)
+                    .filter(|_| !context.for_limit && size_style.width.is_sizing_keyword()),
+            };
+            let none = match percentage(size_style.width) && !context.for_limit {
+                true => default_size.width + around.width,
+                false => around.width,
+            };
+            let width = room.unwrap_or(none).max(around.width);
+            Size {
+                width,
+                height: ratio.height_of(width, around),
+            }
+        }
+        (None, width, height) => outer(
+            width.unwrap_or(default_size.width),
+            height.unwrap_or(default_size.height),
+        ),
+    };
 
-        let content_box_known_dimensions = known_dimensions.maybe_sub(pb_sum);
-        let transferred = content_box_known_dimensions
-            .maybe_clamp(min_size, style_max_size)
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .unwrap_or(inherent_size);
+    // Known dimensions are the parent's and hold as they are; what comes of them is limited
+    let given = known_dimensions.or(styled.size);
+    let size = match given {
+        Size {
+            width: None,
+            height: None,
+        } => styled.limit(natural),
+        given => known_dimensions.unwrap_or(styled.complete(given, natural)),
+    };
+    let size = size.maybe_max(around.map(Some));
 
-        // Known axes are authoritative (already resolved by the parent); only the axis
-        // derived via aspect-ratio transfer (or falling back to the intrinsic size) is
-        // clamped by this element's min/max sizes.
-        let size = content_box_known_dimensions
-            .unwrap_or(transferred.maybe_clamp(min_size, style_max_size));
+    // The scrollable overflow rect is measured from the scroll origin at the
+    // padding-box corner: the content-box size offset by the start padding. A
+    // scroll container's own padding at the end of the content is part of its
+    // scrollable overflow region, so it is included. Boxes that are not scroll
+    // containers do not extend their overflow region by their own padding.
+    let is_scroll_container = {
+        let overflow = style.overflow();
+        overflow.x.is_scroll_container() || overflow.y.is_scroll_container()
+    };
+    let is_rtl = style.direction() == taffy::Direction::Rtl;
+    let content = size - around;
+    let of_scroller = |padding: f32| if is_scroll_container { padding } else { 0.0 };
+    let (start, end) = match is_rtl {
+        true => (padding.right, padding.left),
+        false => (padding.left, padding.right),
+    };
+    let overflow = taffy::ScrollableOverflow::new(
+        taffy::Rect {
+            left: 0.0,
+            right: match is_rtl {
+                true => content.width + padding.left + padding.right,
+                false => start + content.width + of_scroller(end),
+            },
+            top: 0.0,
+            bottom: padding.top + content.height + of_scroller(padding.bottom),
+        },
+        taffy::Point {
+            x: is_scroll_container && is_rtl,
+            y: false,
+        },
+    );
+    LayoutOutput::from_sizes(size, overflow)
+}
 
-        let size = size.map(|s| s.max(0.0));
-        return LayoutOutput::from_sizes(size + pb_sum, overflow_rect_for(size));
+/// The default object size for replaced elements
+/// (https://drafts.csswg.org/css-images/#default-object-size).
+const DEFAULT_OBJECT_SIZE: taffy::Size<f32> = taffy::Size {
+    width: 300.0,
+    height: 150.0,
+};
+
+/// The intrinsic dimensions and default object size for a replaced element
+/// whose intrinsic dimensions are determined by its tag: an image with no
+/// loaded resource has no intrinsic dimensions and a zero default object size;
+/// a canvas has an intrinsic size and aspect ratio given by its width/height
+/// attributes (defaulting to 300x150); other replaced elements (video, iframe,
+/// embed) have no intrinsic dimensions and the 300x150 default object size.
+fn tag_intrinsic_sizes(
+    tag_name: &LocalName,
+    attr_size: taffy::Size<Option<f32>>,
+) -> (IntrinsicSizes, taffy::Size<f32>) {
+    if *tag_name == local_name!("img") || *tag_name == local_name!("svg") {
+        return (IntrinsicSizes::default(), taffy::Size::ZERO);
+    }
+    if *tag_name == local_name!("canvas") {
+        let width = attr_size.width.unwrap_or(300.0);
+        let height = attr_size.height.unwrap_or(150.0);
+        return (
+            IntrinsicSizes {
+                width: Some(width),
+                height: Some(height),
+                ratio: Some(width / height),
+            },
+            DEFAULT_OBJECT_SIZE,
+        );
+    }
+    (IntrinsicSizes::default(), DEFAULT_OBJECT_SIZE)
+}
+
+impl LayoutPassState<'_> {
+    /// acrender: whether the replaced element `node` has no more than a ratio, so that it is as wide as
+    /// there is room for
+    pub(super) fn is_without_natural_width(&self, node: &Node) -> bool {
+        let sizes = self.natural_sizes(node).0;
+        sizes.width.is_none()
+            && sizes.height.is_none()
+            && self.ratio_of_replaced(node, sizes.ratio).is_some()
     }
 
-    let unclamped_size = if style_size.width.is_some() | style_size.height.is_some() {
-        style_size
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .unwrap_or(inherent_size)
-    } else {
-        inherent_size
-    };
+    /// The intrinsic dimensions of a replaced element, and its default object size, in the axes of
+    /// the running algorithm
+    pub(super) fn natural_sizes(&self, node: &Node) -> (IntrinsicSizes, Size<f32>) {
+        let Some(element_data) = node.element_data() else {
+            return (IntrinsicSizes::default(), Size::ZERO);
+        };
+        let video_size = self.video_sizes.get(&node.id).copied(); // acrender
+        // Width/height attributes are presentational hints mapped to the CSS
+        // width/height properties by
+        // `synthesize_presentational_hints_for_legacy_attributes`, so they
+        // are already part of the style. They are only read here for the
+        // elements whose attributes determine their *intrinsic* size
+        // (canvas, and custom widgets on canvas tags).
+        let attr_size = taffy::Size {
+            width: element_data
+                .attr(local_name!("width"))
+                .and_then(|val| val.parse::<f32>().ok()),
+            height: element_data
+                .attr(local_name!("height"))
+                .and_then(|val| val.parse::<f32>().ok()),
+        };
 
-    // Floor size at zero
-    let size = unclamped_size.map(|s| s.max(0.0));
-
-    // Violations
-    let width_violation = if size.width < min_size.width.unwrap_or(0.0) {
-        Violation::Min
-    } else if size.width > max_size.width.unwrap_or(f32::INFINITY) {
-        Violation::Max
-    } else {
-        Violation::None
-    };
-
-    let height_violation = if size.height < min_size.height.unwrap_or(0.0) {
-        Violation::Min
-    } else if size.height > max_size.height.unwrap_or(f32::INFINITY) {
-        Violation::Max
-    } else {
-        Violation::None
-    };
-
-    // Without an intrinsic aspect ratio, each axis is clamped independently
-    let Some(aspect_ratio) = aspect_ratio else {
-        let size = size.maybe_clamp(min_size, max_size);
-        return LayoutOutput::from_sizes(size + pb_sum, overflow_rect_for(size));
-    };
-    let inv_aspect_ratio = 1.0 / aspect_ratio;
-
-    // Clamp following rules in table at
-    // https://www.w3.org/TR/CSS22/visudet.html#min-max-widths
-    let size = match (width_violation, height_violation) {
-        // No constraint violation
-        (Violation::None, Violation::None) => size,
-        // w > max-width
-        (Violation::Max, Violation::None) => {
-            let max_width = max_size.width.unwrap();
-            Size {
-                width: max_width,
-                height: (max_width * inv_aspect_ratio).maybe_max(min_size.height),
-            }
-        }
-        // w < min-width
-        (Violation::Min, Violation::None) => {
-            let min_width = min_size.width.unwrap();
-            Size {
-                width: min_width,
-                height: (min_width * inv_aspect_ratio).maybe_min(max_size.height),
-            }
-        }
-        // h > max-height
-        (Violation::None, Violation::Max) => {
-            let max_height = max_size.height.unwrap();
-            Size {
-                width: (max_height * aspect_ratio).maybe_max(min_size.width),
-                height: max_height,
-            }
-        }
-        // h < min-height
-        (Violation::None, Violation::Min) => {
-            let min_height = min_size.height.unwrap();
-            Size {
-                width: (min_height * aspect_ratio).maybe_min(max_size.width),
-                height: min_height,
-            }
-        }
-        // (w > max-width) and (h > max-height)
-        (Violation::Max, Violation::Max) => {
-            let max_width = max_size.width.unwrap();
-            let max_height = max_size.height.unwrap();
-            if max_width / size.width <= max_height / size.height {
-                Size {
-                    width: max_width,
-                    height: (max_width * inv_aspect_ratio).maybe_max(min_size.height),
+        // Get the element's intrinsic dimensions and default object size
+        let (intrinsic_sizes, default_object_size) = match &element_data.special_data {
+            SpecialElementData::Image(image_data) => match &**image_data {
+                ImageData::Raster(image) => {
+                    let (width, height) = (image.width as f32, image.height as f32);
+                    // acrender: `srcset`
+                    let density = element_data.image_density() as f32;
+                    (
+                        IntrinsicSizes {
+                            width: Some(width / density),
+                            height: Some(height / density),
+                            ratio: Some(width / height),
+                        },
+                        DEFAULT_OBJECT_SIZE,
+                    )
                 }
-            } else {
-                Size {
-                    width: (max_height * aspect_ratio).maybe_max(min_size.width),
-                    height: max_height,
+                // acrender: only what CSS gives an <svg>: a ratio when it has a viewBox or both sizes
+                #[cfg(feature = "svg")]
+                ImageData::Svg(svg) => {
+                    let density = element_data.image_density() as f32;
+                    let (width, height) = (
+                        svg.intrinsic_width().map(|width| width / density),
+                        svg.intrinsic_height().map(|height| height / density),
+                    );
+                    let of_sides = width.zip(height).filter(|(w, h)| *w > 0.0 && *h > 0.0);
+                    let ratio = of_sides.map(|(w, h)| w / h);
+                    (
+                        IntrinsicSizes {
+                            width,
+                            height,
+                            ratio: ratio.or_else(|| svg.viewbox_aspect_ratio()),
+                        },
+                        DEFAULT_OBJECT_SIZE,
+                    )
                 }
+                ImageData::None => (IntrinsicSizes::default(), taffy::Size::ZERO),
+            },
+            _ if element_data.missing_image() == Some(MissingImage::Icon) => {
+                let side = MissingImage::ICON as f32;
+                (
+                    IntrinsicSizes::default(),
+                    taffy::Size {
+                        width: side,
+                        height: side,
+                    },
+                )
             }
-        }
-        // (w < min-width) and (h < min-height)
-        (Violation::Min, Violation::Min) => {
-            let min_width = min_size.width.unwrap();
-            let min_height = min_size.height.unwrap();
-            if min_width / size.width <= min_height / size.height {
-                Size {
-                    width: (min_height * aspect_ratio).maybe_min(max_size.width),
-                    height: min_height,
-                }
-            } else {
-                Size {
-                    width: min_width,
-                    height: (min_width * inv_aspect_ratio).maybe_min(max_size.height),
+            // acrender: an <img> or a <video> may also hold what it was laid out with before it was replaced
+            // (a table context)
+            _ => {
+                // acrender: a <video> with a frame is as big as its frames
+                match video_size {
+                    Some((width, height))
+                        if element_data.name.local == local_name!("video")
+                            && width > 0.0
+                            && height > 0.0 =>
+                    {
+                        (
+                            IntrinsicSizes {
+                                width: Some(width),
+                                height: Some(height),
+                                ratio: Some(width / height),
+                            },
+                            DEFAULT_OBJECT_SIZE,
+                        )
+                    }
+                    _ => tag_intrinsic_sizes(&element_data.name.local, attr_size),
                 }
             }
-        }
-        // (w < min-width) and (h > max-height)
-        (Violation::Min, Violation::Max) => {
-            let min_width = min_size.width.unwrap();
-            let max_height = max_size.height.unwrap();
-            Size {
-                width: min_width,
-                height: max_height,
-            }
-        }
-        // (w < min-width) and (h > max-height)
-        (Violation::Max, Violation::Min) => {
-            let max_width = max_size.width.unwrap();
-            let min_height = min_size.height.unwrap();
-            Size {
-                width: max_width,
-                height: min_height,
-            }
-        }
-    };
+        };
 
-    LayoutOutput::from_sizes(size + pb_sum, overflow_rect_for(size))
+        #[cfg(feature = "writing-mode")]
+        let (intrinsic_sizes, default_object_size) = if node.writing_mode().is_vertical() {
+            // Intrinsic sizes are physical; the element's algorithm runs in its own writing mode
+            (
+                crate::layout::replaced::IntrinsicSizes {
+                    width: intrinsic_sizes.height,
+                    height: intrinsic_sizes.width,
+                    ratio: intrinsic_sizes.ratio.map(|ratio| 1.0 / ratio),
+                },
+                default_object_size.transpose(),
+            )
+        } else {
+            (intrinsic_sizes, default_object_size)
+        };
+
+        match self.contained_size(node) {
+            Some((of_width, contents)) => (
+                IntrinsicSizes {
+                    width: Some(contents.width),
+                    height: match of_width {
+                        true => intrinsic_sizes.height,
+                        false => Some(contents.height),
+                    },
+                    ratio: None,
+                },
+                default_object_size,
+            ),
+            None => (intrinsic_sizes, default_object_size),
+        }
+    }
 }
 
 /// Inline-level elements that are laid out as atomic inline boxes (with their own

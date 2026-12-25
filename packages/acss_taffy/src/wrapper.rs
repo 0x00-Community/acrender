@@ -39,16 +39,13 @@ bitflags! {
         /// The node has no padding or border whatever its style says: a checkbox or radio button
         /// drawn as a native widget, whose padding and border Chrome's theme resets
         const NO_PADDING_OR_BORDER = 1 << 8;
-        /// The node is a replaced element whose contents have a ratio: `aspect-ratio: auto 4 / 3`
-        /// is then as `auto`
-        const HAS_NATURAL_RATIO = 1 << 10;
         /// The node is the element whose `overflow` the viewport takes (CSS Overflow 3 §3.3: the
         /// root element, or the HTML body element when the root's is `visible`): its box lays out
         /// as `overflow: visible` (see [`convert::used_overflow`] and [`convert::used_min_size`])
         const VIEWPORT_OVERFLOW = 1 << 9;
         /// The node is as large as its contents whatever `width`, `height` and their limits and
         /// `aspect-ratio` say: an `<img>` in a line that has no picture to show, which is as text
-        const SIZED_BY_CONTENTS = 1 << 11;
+        const SIZED_BY_CONTENTS = 1 << 10;
     }
 }
 
@@ -513,11 +510,12 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         })
     }
 
+    /// None for a replaced element, whose own layout finds both sides from its content's ratio too
     #[inline]
     fn aspect_ratio(&self) -> Option<f32> {
         let ratio = self.style.groups.aspect_ratio();
         if self.flags.contains(StyleFlags::SIZED_BY_CONTENTS)
-            || ratio.auto && self.flags.contains(StyleFlags::HAS_NATURAL_RATIO)
+            || self.flags.contains(StyleFlags::IS_REPLACED)
             || self.content_limits.by_ratio
         {
             return None;

@@ -128,6 +128,19 @@ impl LayoutPassState<'_> {
         }
     }
 
+    /// The flex container `node_id` and the width of its content box, unless its width is of its contents
+    pub(super) fn room_of_flex(
+        &self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+    ) -> Option<(crate::NodeId, f32)> {
+        let width = self.inner_size(node_id, inputs).width.into_option()?;
+        let measured = inputs.run_mode == RunMode::ComputeSize
+            && inputs.axis == RequestedAxis::Horizontal
+            && inputs.known_dimensions.width.is_none();
+        (!measured).then_some((dom_node_id(node_id), width))
+    }
+
     /// The content box of `node_id`, laid out in `inputs`; its height only where it is definite
     fn inner_size(&self, node_id: NodeId, inputs: LayoutInput) -> Size<AvailableSpace> {
         let style = self.get_core_container_style(node_id);
@@ -195,6 +208,7 @@ impl LayoutPassState<'_> {
         let max = style.max_size().width;
         let max = max.maybe_resolve(basis, resolve_calc_value);
         let stretched = styled.is_auto() && self.stretches(parent, &style);
+        let replaced = style.is_replaced();
         drop(style);
         let room = Room {
             child: taffy_node_id(child),
@@ -221,6 +235,8 @@ impl LayoutPassState<'_> {
             true => min_width,
             false => width_of(keywords.max.width),
         };
+        // The content of a replaced element with no more than a ratio has no width to keep to
+        let max_width = max_width.filter(|width| !replaced || *width > 0.0);
 
         let stretched_height = inner
             .height
@@ -229,7 +245,11 @@ impl LayoutPassState<'_> {
         let of_contents = |keyword: Option<Keyword>| keyword.is_some_and(|k| k != Keyword::Stretch);
         let of_height = of_contents(keywords.min.height) || of_contents(keywords.max.height);
         // The height of the contents in the width the box is going to have
-        let height = (of_height && axis != RequestedAxis::Horizontal).then(|| {
+        let height = (of_height && (axis != RequestedAxis::Horizontal || replaced)).then(|| {
+            if replaced && !stretched {
+                let height = self.natural_height(room);
+                return (height - adjustment.height).max(0.0);
+            }
             let width = match (given, room.available) {
                 (Some(width), _) => width + adjustment.width,
                 (None, AvailableSpace::Definite(width)) if stretched => width,
@@ -310,8 +330,32 @@ impl LayoutPassState<'_> {
                         taffy::AlignItems::NORMAL | taffy::AlignItems::STRETCH
                     )
             }
-            _ => true,
+            _ => !child.is_replaced(),
         }
+    }
+
+    /// The height of the border box of a replaced element in the width of its style, or else its own
+    fn natural_height(&mut self, room: Room) -> f32 {
+        let inputs = LayoutInput {
+            run_mode: RunMode::ComputeSize,
+            sizing_mode: SizingMode::ContentSize,
+            axis: RequestedAxis::Vertical,
+            known_dimensions: Size::NONE,
+            known_dimensions_are_definite: Size {
+                width: true,
+                height: true,
+            },
+            parent_size: Size {
+                width: room.parent,
+                height: None,
+            },
+            available_space: Size {
+                width: room.available,
+                height: AvailableSpace::MaxContent,
+            },
+            vertical_margins_are_collapsible: taffy::Line::FALSE,
+        };
+        self.measure_contents(room.child, inputs).height
     }
 
     /// The width of the border box around the contents alone
@@ -364,13 +408,17 @@ impl LayoutPassState<'_> {
             available_space: available,
             vertical_margins_are_collapsible: taffy::Line::FALSE,
         };
-        let child = dom_node_id(room.child);
+        self.measure_contents(room.child, inputs)
+    }
+
+    fn measure_contents(&mut self, node_id: NodeId, inputs: LayoutInput) -> Size<f32> {
+        let child = dom_node_id(node_id);
         let cache = self.nodes[child].layout_data_mut().content_cache.as_ref();
         if let Some(output) = cache.and_then(|cache| cache.get(&inputs)) {
             return output.size;
         }
         let outer = self.measuring_contents.replace(child);
-        let output = self.compute_child_layout_internal(room.child, inputs, None);
+        let output = self.compute_child_layout_internal(node_id, inputs, None);
         self.measuring_contents = outer;
         let size = output.size;
         let data = self.nodes[child].layout_data_mut();

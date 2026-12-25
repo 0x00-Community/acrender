@@ -1,0 +1,938 @@
+ | canvas width=60 height=30 | display:block;min-height:80px | 160 80
+ | canvas width=60 height=30 | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+ | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-width:50px;min-height:80px | 50 80
+ | canvas width=60 height=30 | display:block;box-sizing:border-box;height:60px;padding:5px 10px | 120 60
+ | canvas width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+ | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-height:50% | 60 30
+ | canvas width=60 height=30 | display:block;width:min-content | 60 30
+ | canvas width=60 height=30 | aspect-ratio:1;display:block;height:max-content | 60 60
+ | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:100px;max-height:min-content | 60 30
+ | canvas width=60 height=30 | display:block;contain:size;contain-intrinsic-size:40px 20px | 40 20
+ | canvas width=60 height=30 | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+ | svg width=60 height=30 | aspect-ratio:1;display:block;max-height:20px | 60 20
+ | svg width=60 height=30 | display:block;max-width:50px;min-height:80px | 50 80
+ | svg width=60 height=30 | aspect-ratio:1;display:block;padding:5px 10px | 80 40
+ | svg width=60 height=30 | display:block;max-height:50% | 60 30
+ | svg width=60 height=30 | aspect-ratio:1;display:block;width:max-content | 30 30
+ | svg width=60 height=30 | display:block;height:100px;max-height:min-content | 60 30
+ | svg width=60 height=30 | aspect-ratio:1;display:block;contain:inline-size | 60 30
+ | svg viewBox="0 0 2 1" | display:block;height:80px | 160 80
+ | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-width:120px | 200 200
+ | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:30px;min-width:100px | 100 30
+ | svg viewBox="0 0 2 1" | display:block;width:80px;padding:5px 10px;border:1px solid | 102 52
+ | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 200 200
+ | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 200 75
+ | svg viewBox="0 0 2 1" | display:block;min-width:80% | 200 100
+ | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 20 20
+ | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:stretch | 200 100
+ | svg viewBox="0 0 2 1" | display:block;contain:size;width:80px | 80 0
+ | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+ | svg width=60 | aspect-ratio:1;display:block;height:80px | 60 80
+ | svg width=60 | display:block;width:80px;max-height:10px | 80 10
+ | svg width=60 | aspect-ratio:1;display:block;width:80px;padding:5px 10px;border:1px solid | 102 92
+ | svg width=60 | display:block;padding:5px 10px;max-width:40px | 60 160
+ | svg width=60 | aspect-ratio:1;display:block;min-width:80% | 160 160
+ | svg width=60 | display:block;width:stretch | 200 150
+ | svg width=60 | aspect-ratio:1;display:block;contain:size;width:80px | 80 80
+ | svg | display:block | 300 150
+ | svg | aspect-ratio:1;display:block;min-width:120px | 200 200
+ | svg | display:block;max-width:30px;max-height:20px | 30 20
+ | svg | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 200 200
+ | svg | display:block;width:50% | 100 150
+ | svg | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 20 20
+ | svg | display:block;width:150px;max-width:max-content | 150 150
+ | svg | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+ | svg width=60 viewBox="0 0 2 1" | display:block;min-height:80px | 60 80
+ | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:30px;min-width:100px | 100 30
+ | svg width=60 viewBox="0 0 2 1" | display:block;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+ | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 60 60
+ | svg width=60 viewBox="0 0 2 1" | display:block;width:min-content | 60 30
+ | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:stretch | 60 60
+ | svg width=60 viewBox="0 0 2 1" | display:block;contain:size;contain-intrinsic-size:40px 20px | 60 20
+ | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px | 80 30
+ | svg height=30 viewBox="0 0 2 1" | display:block;width:80px;min-height:90px | 80 90
+ | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-width:100px;min-height:100px | 100 100
+ | svg height=30 viewBox="0 0 2 1" | display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 160 80
+ | svg height=30 viewBox="0 0 2 1" | display:block;min-width:80% | 160 30
+ | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:max-content | 30 30
+ | svg height=30 viewBox="0 0 2 1" | display:block;contain:size;width:80px | 80 30
+ | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+ | canvas width=60 height=30 | vertical-align:top;min-height:80px | 160 80
+ | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;width:80px;min-height:90px | 80 90
+ | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;max-width:50px;min-height:80px | 50 80
+ | canvas width=60 height=30 | vertical-align:top;box-sizing:border-box;height:60px;padding:5px 10px | 120 60
+ | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+ | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;max-height:50% | 60 30
+ | canvas width=60 height=30 | vertical-align:top;width:min-content | 60 30
+ | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;height:max-content | 60 60
+ | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;height:100px;max-height:min-content | 60 30
+ | canvas width=60 height=30 | vertical-align:top;contain:size;contain-intrinsic-size:40px 20px | 40 20
+ | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;margin:0 auto;height:30px | 30 30
+ | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;max-height:20px | 60 20
+ | svg width=60 height=30 | vertical-align:top;max-width:50px;min-height:80px | 50 80
+ | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;padding:5px 10px | 80 40
+ | svg width=60 height=30 | vertical-align:top;max-height:50% | 60 30
+ | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;width:max-content | 30 30
+ | svg width=60 height=30 | vertical-align:top;height:100px;max-height:min-content | 60 30
+ | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;contain:inline-size | 60 30
+ | svg viewBox="0 0 2 1" | vertical-align:top;height:80px | 160 80
+ | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;min-width:120px | 200 200
+ | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;height:30px;min-width:100px | 100 30
+ | svg viewBox="0 0 2 1" | vertical-align:top;width:80px;padding:5px 10px;border:1px solid | 102 52
+ | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px | 200 200
+ | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;box-sizing:border-box;padding-left:50px;height:min-content | 200 75
+ | svg viewBox="0 0 2 1" | vertical-align:top;min-width:80% | 200 100
+ | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;width:fit-content;max-height:20px | 20 20
+ | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;height:stretch | 200 100
+ | svg viewBox="0 0 2 1" | vertical-align:top;contain:size;width:80px | 80 0
+ | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+ | svg width=60 | aspect-ratio:1;vertical-align:top;height:80px | 60 80
+ | svg width=60 | vertical-align:top;width:80px;max-height:10px | 80 10
+ | svg width=60 | aspect-ratio:1;vertical-align:top;width:80px;padding:5px 10px;border:1px solid | 102 92
+ | svg width=60 | vertical-align:top;padding:5px 10px;max-width:40px | 60 160
+ | svg width=60 | aspect-ratio:1;vertical-align:top;min-width:80% | 160 160
+ | svg width=60 | vertical-align:top;width:stretch | 200 150
+ | svg width=60 | aspect-ratio:1;vertical-align:top;contain:size;width:80px | 80 80
+ | svg | vertical-align:top | 300 150
+ | svg | aspect-ratio:1;vertical-align:top;min-width:120px | 200 200
+ | svg | vertical-align:top;max-width:30px;max-height:20px | 30 20
+ | svg | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px | 200 200
+ | svg | vertical-align:top;width:50% | 100 150
+ | svg | aspect-ratio:1;vertical-align:top;width:fit-content;max-height:20px | 20 20
+ | svg | vertical-align:top;width:150px;max-width:max-content | 150 150
+ | svg | aspect-ratio:1;vertical-align:top;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+ | svg width=60 viewBox="0 0 2 1" | vertical-align:top;min-height:80px | 60 80
+ | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:30px;min-width:100px | 100 30
+ | svg width=60 viewBox="0 0 2 1" | vertical-align:top;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+ | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding-left:50px;height:min-content | 60 60
+ | svg width=60 viewBox="0 0 2 1" | vertical-align:top;width:min-content | 60 30
+ | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:stretch | 60 60
+ | svg width=60 viewBox="0 0 2 1" | vertical-align:top;contain:size;contain-intrinsic-size:40px 20px | 60 20
+ | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;width:80px | 80 30
+ | svg height=30 viewBox="0 0 2 1" | vertical-align:top;width:80px;min-height:90px | 80 90
+ | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;min-width:100px;min-height:100px | 100 100
+ | svg height=30 viewBox="0 0 2 1" | vertical-align:top;box-sizing:border-box;padding:5px 10px;min-height:80px | 160 80
+ | svg height=30 viewBox="0 0 2 1" | vertical-align:top;min-width:80% | 160 30
+ | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:max-content | 30 30
+ | svg height=30 viewBox="0 0 2 1" | vertical-align:top;contain:size;width:80px | 80 30
+ | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;margin:0 auto;height:30px | 30 30
+height:90px | canvas width=60 height=30 | display:block;min-height:80px | 160 80
+height:90px | canvas width=60 height=30 | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+height:90px | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-width:50px;min-height:80px | 50 80
+height:90px | canvas width=60 height=30 | display:block;box-sizing:border-box;height:60px;padding:5px 10px | 120 60
+height:90px | canvas width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+height:90px | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-height:50% | 60 30
+height:90px | canvas width=60 height=30 | display:block;width:min-content | 60 30
+height:90px | canvas width=60 height=30 | aspect-ratio:1;display:block;height:max-content | 60 60
+height:90px | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:100px;max-height:min-content | 60 30
+height:90px | canvas width=60 height=30 | display:block;contain:size;contain-intrinsic-size:40px 20px | 40 20
+height:90px | canvas width=60 height=30 | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+height:90px | svg width=60 height=30 | aspect-ratio:1;display:block;max-height:20px | 60 20
+height:90px | svg width=60 height=30 | display:block;max-width:50px;min-height:80px | 50 80
+height:90px | svg width=60 height=30 | aspect-ratio:1;display:block;padding:5px 10px | 80 40
+height:90px | svg width=60 height=30 | display:block;max-height:50% | 60 30
+height:90px | svg width=60 height=30 | aspect-ratio:1;display:block;width:max-content | 30 30
+height:90px | svg width=60 height=30 | display:block;height:100px;max-height:min-content | 60 30
+height:90px | svg width=60 height=30 | aspect-ratio:1;display:block;contain:inline-size | 60 30
+height:90px | svg viewBox="0 0 2 1" | display:block;height:80px | 160 80
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-width:120px | 200 200
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:30px;min-width:100px | 100 30
+height:90px | svg viewBox="0 0 2 1" | display:block;width:80px;padding:5px 10px;border:1px solid | 102 52
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 200 200
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 200 75
+height:90px | svg viewBox="0 0 2 1" | display:block;min-width:80% | 200 100
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 20 20
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:stretch | 180 90
+height:90px | svg viewBox="0 0 2 1" | display:block;contain:size;width:80px | 80 0
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+height:90px | svg width=60 | aspect-ratio:1;display:block;height:80px | 60 80
+height:90px | svg width=60 | display:block;width:80px;max-height:10px | 80 10
+height:90px | svg width=60 | aspect-ratio:1;display:block;width:80px;padding:5px 10px;border:1px solid | 102 92
+height:90px | svg width=60 | display:block;padding:5px 10px;max-width:40px | 60 160
+height:90px | svg width=60 | aspect-ratio:1;display:block;min-width:80% | 160 160
+height:90px | svg width=60 | display:block;width:stretch | 200 150
+height:90px | svg width=60 | aspect-ratio:1;display:block;contain:size;width:80px | 80 80
+height:90px | svg | display:block | 300 150
+height:90px | svg | aspect-ratio:1;display:block;min-width:120px | 200 200
+height:90px | svg | display:block;max-width:30px;max-height:20px | 30 20
+height:90px | svg | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 200 200
+height:90px | svg | display:block;width:50% | 100 150
+height:90px | svg | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 20 20
+height:90px | svg | display:block;width:150px;max-width:max-content | 150 150
+height:90px | svg | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+height:90px | svg width=60 viewBox="0 0 2 1" | display:block;min-height:80px | 60 80
+height:90px | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:30px;min-width:100px | 100 30
+height:90px | svg width=60 viewBox="0 0 2 1" | display:block;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+height:90px | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 60 60
+height:90px | svg width=60 viewBox="0 0 2 1" | display:block;width:min-content | 60 30
+height:90px | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:stretch | 60 90
+height:90px | svg width=60 viewBox="0 0 2 1" | display:block;contain:size;contain-intrinsic-size:40px 20px | 60 20
+height:90px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px | 80 30
+height:90px | svg height=30 viewBox="0 0 2 1" | display:block;width:80px;min-height:90px | 80 90
+height:90px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-width:100px;min-height:100px | 100 100
+height:90px | svg height=30 viewBox="0 0 2 1" | display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 160 80
+height:90px | svg height=30 viewBox="0 0 2 1" | display:block;min-width:80% | 160 30
+height:90px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:max-content | 30 30
+height:90px | svg height=30 viewBox="0 0 2 1" | display:block;contain:size;width:80px | 80 30
+height:90px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+height:90px | canvas width=60 height=30 | vertical-align:top;min-height:80px | 160 80
+height:90px | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;width:80px;min-height:90px | 80 90
+height:90px | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;max-width:50px;min-height:80px | 50 80
+height:90px | canvas width=60 height=30 | vertical-align:top;box-sizing:border-box;height:60px;padding:5px 10px | 120 60
+height:90px | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+height:90px | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;max-height:50% | 60 30
+height:90px | canvas width=60 height=30 | vertical-align:top;width:min-content | 60 30
+height:90px | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;height:max-content | 60 60
+height:90px | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;height:100px;max-height:min-content | 60 30
+height:90px | canvas width=60 height=30 | vertical-align:top;contain:size;contain-intrinsic-size:40px 20px | 40 20
+height:90px | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;margin:0 auto;height:30px | 30 30
+height:90px | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;max-height:20px | 60 20
+height:90px | svg width=60 height=30 | vertical-align:top;max-width:50px;min-height:80px | 50 80
+height:90px | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;padding:5px 10px | 80 40
+height:90px | svg width=60 height=30 | vertical-align:top;max-height:50% | 60 30
+height:90px | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;width:max-content | 30 30
+height:90px | svg width=60 height=30 | vertical-align:top;height:100px;max-height:min-content | 60 30
+height:90px | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;contain:inline-size | 60 30
+height:90px | svg viewBox="0 0 2 1" | vertical-align:top;height:80px | 160 80
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;min-width:120px | 200 200
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;height:30px;min-width:100px | 100 30
+height:90px | svg viewBox="0 0 2 1" | vertical-align:top;width:80px;padding:5px 10px;border:1px solid | 102 52
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px | 200 200
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;box-sizing:border-box;padding-left:50px;height:min-content | 200 75
+height:90px | svg viewBox="0 0 2 1" | vertical-align:top;min-width:80% | 200 100
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;width:fit-content;max-height:20px | 20 20
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;height:stretch | 180 90
+height:90px | svg viewBox="0 0 2 1" | vertical-align:top;contain:size;width:80px | 80 0
+height:90px | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+height:90px | svg width=60 | aspect-ratio:1;vertical-align:top;height:80px | 60 80
+height:90px | svg width=60 | vertical-align:top;width:80px;max-height:10px | 80 10
+height:90px | svg width=60 | aspect-ratio:1;vertical-align:top;width:80px;padding:5px 10px;border:1px solid | 102 92
+height:90px | svg width=60 | vertical-align:top;padding:5px 10px;max-width:40px | 60 160
+height:90px | svg width=60 | aspect-ratio:1;vertical-align:top;min-width:80% | 160 160
+height:90px | svg width=60 | vertical-align:top;width:stretch | 200 150
+height:90px | svg width=60 | aspect-ratio:1;vertical-align:top;contain:size;width:80px | 80 80
+height:90px | svg | vertical-align:top | 300 150
+height:90px | svg | aspect-ratio:1;vertical-align:top;min-width:120px | 200 200
+height:90px | svg | vertical-align:top;max-width:30px;max-height:20px | 30 20
+height:90px | svg | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px | 200 200
+height:90px | svg | vertical-align:top;width:50% | 100 150
+height:90px | svg | aspect-ratio:1;vertical-align:top;width:fit-content;max-height:20px | 20 20
+height:90px | svg | vertical-align:top;width:150px;max-width:max-content | 150 150
+height:90px | svg | aspect-ratio:1;vertical-align:top;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+height:90px | svg width=60 viewBox="0 0 2 1" | vertical-align:top;min-height:80px | 60 80
+height:90px | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:30px;min-width:100px | 100 30
+height:90px | svg width=60 viewBox="0 0 2 1" | vertical-align:top;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+height:90px | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding-left:50px;height:min-content | 60 60
+height:90px | svg width=60 viewBox="0 0 2 1" | vertical-align:top;width:min-content | 60 30
+height:90px | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:stretch | 60 90
+height:90px | svg width=60 viewBox="0 0 2 1" | vertical-align:top;contain:size;contain-intrinsic-size:40px 20px | 60 20
+height:90px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;width:80px | 80 30
+height:90px | svg height=30 viewBox="0 0 2 1" | vertical-align:top;width:80px;min-height:90px | 80 90
+height:90px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;min-width:100px;min-height:100px | 100 100
+height:90px | svg height=30 viewBox="0 0 2 1" | vertical-align:top;box-sizing:border-box;padding:5px 10px;min-height:80px | 160 80
+height:90px | svg height=30 viewBox="0 0 2 1" | vertical-align:top;min-width:80% | 160 30
+height:90px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:max-content | 30 30
+height:90px | svg height=30 viewBox="0 0 2 1" | vertical-align:top;contain:size;width:80px | 80 30
+height:90px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;margin:0 auto;height:30px | 30 30
+width:max-content | canvas width=60 height=30 | display:block;min-height:80px | 160 80
+width:max-content | canvas width=60 height=30 | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+width:max-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-width:50px;min-height:80px | 50 80
+width:max-content | canvas width=60 height=30 | display:block;box-sizing:border-box;height:60px;padding:5px 10px | 120 60
+width:max-content | canvas width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+width:max-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-height:50% | 60 30
+width:max-content | canvas width=60 height=30 | display:block;width:min-content | 60 30
+width:max-content | canvas width=60 height=30 | aspect-ratio:1;display:block;height:max-content | 60 60
+width:max-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:100px;max-height:min-content | 60 30
+width:max-content | canvas width=60 height=30 | display:block;contain:size;contain-intrinsic-size:40px 20px | 40 20
+width:max-content | canvas width=60 height=30 | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+width:max-content | svg width=60 height=30 | aspect-ratio:1;display:block;max-height:20px | 60 20
+width:max-content | svg width=60 height=30 | display:block;max-width:50px;min-height:80px | 50 80
+width:max-content | svg width=60 height=30 | aspect-ratio:1;display:block;padding:5px 10px | 80 40
+width:max-content | svg width=60 height=30 | display:block;max-height:50% | 60 30
+width:max-content | svg width=60 height=30 | aspect-ratio:1;display:block;width:max-content | 30 30
+width:max-content | svg width=60 height=30 | display:block;height:100px;max-height:min-content | 60 30
+width:max-content | svg width=60 height=30 | aspect-ratio:1;display:block;contain:inline-size | 60 30
+width:max-content | svg viewBox="0 0 2 1" | display:block;height:80px | 160 80
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-width:120px | 120 120
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:30px;min-width:100px | 100 30
+width:max-content | svg viewBox="0 0 2 1" | display:block;width:80px;padding:5px 10px;border:1px solid | 102 52
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 20 20
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 50 0
+width:max-content | svg viewBox="0 0 2 1" | display:block;min-width:80% | 0 0
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 0 0
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:stretch | 0 0
+width:max-content | svg viewBox="0 0 2 1" | display:block;contain:size;width:80px | 80 0
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+width:max-content | svg width=60 | aspect-ratio:1;display:block;height:80px | 60 80
+width:max-content | svg width=60 | display:block;width:80px;max-height:10px | 80 10
+width:max-content | svg width=60 | aspect-ratio:1;display:block;width:80px;padding:5px 10px;border:1px solid | 102 92
+width:max-content | svg width=60 | display:block;padding:5px 10px;max-width:40px | 60 160
+width:max-content | svg width=60 | aspect-ratio:1;display:block;min-width:80% | 60 60
+width:max-content | svg width=60 | display:block;width:stretch | 60 150
+width:max-content | svg width=60 | aspect-ratio:1;display:block;contain:size;width:80px | 80 80
+width:max-content | svg | display:block | 300 150
+width:max-content | svg | aspect-ratio:1;display:block;min-width:120px | 120 120
+width:max-content | svg | display:block;max-width:30px;max-height:20px | 30 20
+width:max-content | svg | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 20 20
+width:max-content | svg | display:block;width:50% | 150 150
+width:max-content | svg | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 0 0
+width:max-content | svg | display:block;width:150px;max-width:max-content | 150 150
+width:max-content | svg | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+width:max-content | svg width=60 viewBox="0 0 2 1" | display:block;min-height:80px | 60 80
+width:max-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:30px;min-width:100px | 100 30
+width:max-content | svg width=60 viewBox="0 0 2 1" | display:block;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+width:max-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 60 60
+width:max-content | svg width=60 viewBox="0 0 2 1" | display:block;width:min-content | 60 30
+width:max-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:stretch | 60 60
+width:max-content | svg width=60 viewBox="0 0 2 1" | display:block;contain:size;contain-intrinsic-size:40px 20px | 60 20
+width:max-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px | 80 30
+width:max-content | svg height=30 viewBox="0 0 2 1" | display:block;width:80px;min-height:90px | 80 90
+width:max-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-width:100px;min-height:100px | 100 100
+width:max-content | svg height=30 viewBox="0 0 2 1" | display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 160 80
+width:max-content | svg height=30 viewBox="0 0 2 1" | display:block;min-width:80% | 60 30
+width:max-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:max-content | 30 30
+width:max-content | svg height=30 viewBox="0 0 2 1" | display:block;contain:size;width:80px | 80 30
+width:max-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+width:max-content | canvas width=60 height=30 | vertical-align:top;min-height:80px | 160 80
+width:max-content | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;width:80px;min-height:90px | 80 90
+width:max-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;max-width:50px;min-height:80px | 50 80
+width:max-content | canvas width=60 height=30 | vertical-align:top;box-sizing:border-box;height:60px;padding:5px 10px | 120 60
+width:max-content | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+width:max-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;max-height:50% | 60 30
+width:max-content | canvas width=60 height=30 | vertical-align:top;width:min-content | 60 30
+width:max-content | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;height:max-content | 60 60
+width:max-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;height:100px;max-height:min-content | 60 30
+width:max-content | canvas width=60 height=30 | vertical-align:top;contain:size;contain-intrinsic-size:40px 20px | 40 20
+width:max-content | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;margin:0 auto;height:30px | 30 30
+width:max-content | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;max-height:20px | 60 20
+width:max-content | svg width=60 height=30 | vertical-align:top;max-width:50px;min-height:80px | 50 80
+width:max-content | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;padding:5px 10px | 80 40
+width:max-content | svg width=60 height=30 | vertical-align:top;max-height:50% | 60 30
+width:max-content | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;width:max-content | 30 30
+width:max-content | svg width=60 height=30 | vertical-align:top;height:100px;max-height:min-content | 60 30
+width:max-content | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;contain:inline-size | 60 30
+width:max-content | svg viewBox="0 0 2 1" | vertical-align:top;height:80px | 160 80
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;min-width:120px | 120 120
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;height:30px;min-width:100px | 100 30
+width:max-content | svg viewBox="0 0 2 1" | vertical-align:top;width:80px;padding:5px 10px;border:1px solid | 102 52
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px | 20 20
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;box-sizing:border-box;padding-left:50px;height:min-content | 50 0
+width:max-content | svg viewBox="0 0 2 1" | vertical-align:top;min-width:80% | 0 0
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;width:fit-content;max-height:20px | 0 0
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;height:stretch | 0 0
+width:max-content | svg viewBox="0 0 2 1" | vertical-align:top;contain:size;width:80px | 80 0
+width:max-content | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+width:max-content | svg width=60 | aspect-ratio:1;vertical-align:top;height:80px | 60 80
+width:max-content | svg width=60 | vertical-align:top;width:80px;max-height:10px | 80 10
+width:max-content | svg width=60 | aspect-ratio:1;vertical-align:top;width:80px;padding:5px 10px;border:1px solid | 102 92
+width:max-content | svg width=60 | vertical-align:top;padding:5px 10px;max-width:40px | 60 160
+width:max-content | svg width=60 | aspect-ratio:1;vertical-align:top;min-width:80% | 60 60
+width:max-content | svg width=60 | vertical-align:top;width:stretch | 60 150
+width:max-content | svg width=60 | aspect-ratio:1;vertical-align:top;contain:size;width:80px | 80 80
+width:max-content | svg | vertical-align:top | 300 150
+width:max-content | svg | aspect-ratio:1;vertical-align:top;min-width:120px | 120 120
+width:max-content | svg | vertical-align:top;max-width:30px;max-height:20px | 30 20
+width:max-content | svg | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px | 20 20
+width:max-content | svg | vertical-align:top;width:50% | 150 150
+width:max-content | svg | aspect-ratio:1;vertical-align:top;width:fit-content;max-height:20px | 0 0
+width:max-content | svg | vertical-align:top;width:150px;max-width:max-content | 150 150
+width:max-content | svg | aspect-ratio:1;vertical-align:top;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+width:max-content | svg width=60 viewBox="0 0 2 1" | vertical-align:top;min-height:80px | 60 80
+width:max-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:30px;min-width:100px | 100 30
+width:max-content | svg width=60 viewBox="0 0 2 1" | vertical-align:top;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+width:max-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding-left:50px;height:min-content | 60 60
+width:max-content | svg width=60 viewBox="0 0 2 1" | vertical-align:top;width:min-content | 60 30
+width:max-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:stretch | 60 60
+width:max-content | svg width=60 viewBox="0 0 2 1" | vertical-align:top;contain:size;contain-intrinsic-size:40px 20px | 60 20
+width:max-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;width:80px | 80 30
+width:max-content | svg height=30 viewBox="0 0 2 1" | vertical-align:top;width:80px;min-height:90px | 80 90
+width:max-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;min-width:100px;min-height:100px | 100 100
+width:max-content | svg height=30 viewBox="0 0 2 1" | vertical-align:top;box-sizing:border-box;padding:5px 10px;min-height:80px | 160 80
+width:max-content | svg height=30 viewBox="0 0 2 1" | vertical-align:top;min-width:80% | 60 30
+width:max-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:max-content | 30 30
+width:max-content | svg height=30 viewBox="0 0 2 1" | vertical-align:top;contain:size;width:80px | 80 30
+width:max-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;margin:0 auto;height:30px | 30 30
+width:min-content | canvas width=60 height=30 | display:block;min-height:80px | 160 80
+width:min-content | canvas width=60 height=30 | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+width:min-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-width:50px;min-height:80px | 50 80
+width:min-content | canvas width=60 height=30 | display:block;box-sizing:border-box;height:60px;padding:5px 10px | 120 60
+width:min-content | canvas width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+width:min-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-height:50% | 60 30
+width:min-content | canvas width=60 height=30 | display:block;width:min-content | 60 30
+width:min-content | canvas width=60 height=30 | aspect-ratio:1;display:block;height:max-content | 60 60
+width:min-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:100px;max-height:min-content | 60 30
+width:min-content | canvas width=60 height=30 | display:block;contain:size;contain-intrinsic-size:40px 20px | 40 20
+width:min-content | canvas width=60 height=30 | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+width:min-content | svg width=60 height=30 | aspect-ratio:1;display:block;max-height:20px | 60 20
+width:min-content | svg width=60 height=30 | display:block;max-width:50px;min-height:80px | 50 80
+width:min-content | svg width=60 height=30 | aspect-ratio:1;display:block;padding:5px 10px | 80 40
+width:min-content | svg width=60 height=30 | display:block;max-height:50% | 60 30
+width:min-content | svg width=60 height=30 | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 20 20
+width:min-content | svg width=60 height=30 | display:block;width:150px;max-width:max-content | 60 30
+width:min-content | svg width=60 height=30 | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 60 30
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:80px | 160 80
+width:min-content | svg viewBox="0 0 2 1" | display:block;max-width:50px | 0 0
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:60px;max-width:50px | 50 60
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;width:80px;padding:5px 10px;border:1px solid | 102 52
+width:min-content | svg viewBox="0 0 2 1" | display:block;box-sizing:border-box;padding:5px 10px;max-width:40px | 20 10
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:50% | 0 0
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;min-width:80% | 0 0
+width:min-content | svg viewBox="0 0 2 1" | display:block;width:80px;height:min-content | 80 40
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:10px;min-width:min-content | 10 10
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;contain:size;width:80px | 80 160
+width:min-content | svg viewBox="0 0 2 1" | display:block;width:0;height:0 | 0 0
+width:min-content | svg width=60 | aspect-ratio:1;display:block;width:80px;height:20px | 80 20
+width:min-content | svg width=60 | display:block;height:30px;min-width:100px | 100 30
+width:min-content | svg width=60 | aspect-ratio:1;display:block;box-sizing:border-box;width:80px;padding:5px 10px;border:1px solid | 80 80
+width:min-content | svg width=60 | display:block;box-sizing:border-box;padding-left:50px;height:min-content | 60 150
+width:min-content | svg width=60 | aspect-ratio:1;display:block;width:min-content | 60 60
+width:min-content | svg width=60 | display:block;width:10px;min-width:min-content | 60 150
+width:min-content | svg width=60 | aspect-ratio:1;display:block;contain:size;contain-intrinsic-size:40px 20px | 60 60
+width:min-content | svg | display:block;height:80px | 300 80
+width:min-content | svg | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+width:min-content | svg | display:block;width:80px;padding:5px 10px;border:1px solid | 102 162
+width:min-content | svg | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+width:min-content | svg | display:block;min-width:80% | 300 150
+width:min-content | svg | aspect-ratio:1;display:block;height:max-content | 0 0
+width:min-content | svg | display:block;contain:size;width:80px | 80 0
+width:min-content | svg | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+width:min-content | svg width=60 viewBox="0 0 2 1" | display:block;min-width:120px | 120 60
+width:min-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;max-width:50px;min-height:80px | 50 80
+width:min-content | svg width=60 viewBox="0 0 2 1" | display:block;box-sizing:border-box;padding:5px 10px | 60 30
+width:min-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;max-height:50% | 60 60
+width:min-content | svg width=60 viewBox="0 0 2 1" | display:block;width:80px;height:min-content | 80 40
+width:min-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:150px;max-width:max-content | 60 60
+width:min-content | svg width=60 viewBox="0 0 2 1" | display:block;width:0;height:0 | 0 0
+width:min-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-height:80px | 80 80
+width:min-content | svg height=30 viewBox="0 0 2 1" | display:block;height:60px;max-width:50px | 50 60
+width:min-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+width:min-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:50% | 30 30
+width:min-content | svg height=30 viewBox="0 0 2 1" | display:block;width:max-content | 60 30
+width:min-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:10px;min-width:min-content | 30 30
+width:min-content | svg height=30 viewBox="0 0 2 1" | display:block;contain:inline-size | 0 30
+width:min-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;width:80px | 80 40
+width:min-content | canvas width=60 height=30 | vertical-align:top;min-width:120px | 120 60
+width:min-content | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;height:30px;min-width:100px | 100 30
+width:min-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;min-width:100px;min-height:100px | 200 100
+width:min-content | canvas width=60 height=30 | vertical-align:top;box-sizing:border-box;padding:5px 10px | 80 40
+width:min-content | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding-left:50px;height:min-content | 110 110
+width:min-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;max-width:20% | 0 0
+width:min-content | canvas width=60 height=30 | vertical-align:top;width:fit-content;max-height:20px | 40 20
+width:min-content | canvas width=60 height=30 | aspect-ratio:1;vertical-align:top;height:stretch | 60 60
+width:min-content | canvas width=60 height=30 | aspect-ratio:auto 1/2;vertical-align:top;contain:size | 0 0
+width:min-content | canvas width=60 height=30 | vertical-align:top;contain:size;contain-intrinsic-width:40px;height:30px | 60 30
+width:min-content | svg width=60 height=30 | vertical-align:top;height:80px | 60 80
+width:min-content | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;width:80px;min-height:90px | 80 90
+width:min-content | svg width=60 height=30 | vertical-align:top;width:80px;padding:5px 10px;border:1px solid | 102 42
+width:min-content | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px;min-height:80px | 60 80
+width:min-content | svg width=60 height=30 | vertical-align:top;min-width:80% | 60 30
+width:min-content | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;height:max-content | 60 60
+width:min-content | svg width=60 height=30 | vertical-align:top;contain:size;width:80px | 80 30
+width:min-content | svg width=60 height=30 | aspect-ratio:1;vertical-align:top;margin:0 auto;height:30px | 60 30
+width:min-content | svg viewBox="0 0 2 1" | vertical-align:top;min-height:80px | 160 80
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;width:80px;min-height:90px | 80 90
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;max-width:50px;min-height:80px | 50 80
+width:min-content | svg viewBox="0 0 2 1" | vertical-align:top;box-sizing:border-box;height:60px;padding:5px 10px | 120 60
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;max-height:50% | 0 0
+width:min-content | svg viewBox="0 0 2 1" | vertical-align:top;width:min-content | 0 0
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:max-content | 0 0
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;vertical-align:top;height:100px;max-height:min-content | 0 0
+width:min-content | svg viewBox="0 0 2 1" | vertical-align:top;contain:size;contain-intrinsic-size:40px 20px | 40 20
+width:min-content | svg viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;margin:0 auto;height:30px | 30 30
+width:min-content | svg width=60 | aspect-ratio:1;vertical-align:top;max-height:20px | 60 20
+width:min-content | svg width=60 | vertical-align:top;max-width:50px;min-height:80px | 50 150
+width:min-content | svg width=60 | aspect-ratio:1;vertical-align:top;padding:5px 10px | 80 70
+width:min-content | svg width=60 | vertical-align:top;max-height:50% | 60 150
+width:min-content | svg width=60 | aspect-ratio:1;vertical-align:top;width:max-content | 60 60
+width:min-content | svg width=60 | vertical-align:top;height:100px;max-height:min-content | 60 100
+width:min-content | svg width=60 | aspect-ratio:1;vertical-align:top;contain:inline-size | 60 60
+width:min-content | svg | vertical-align:top;width:80px;height:20px | 80 20
+width:min-content | svg | aspect-ratio:1;vertical-align:top;width:80px;max-height:10px | 80 10
+width:min-content | svg | vertical-align:top;box-sizing:border-box;width:80px;padding:5px 10px;border:1px solid | 80 162
+width:min-content | svg | aspect-ratio:1;vertical-align:top;padding:5px 10px;max-width:40px | 20 10
+width:min-content | svg | vertical-align:top;min-height:80% | 300 150
+width:min-content | svg | aspect-ratio:1;vertical-align:top;width:stretch | 0 0
+width:min-content | svg | vertical-align:top;contain:size;height:80px | 0 80
+width:min-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top | 60 60
+width:min-content | svg width=60 viewBox="0 0 2 1" | vertical-align:top;max-width:50px | 50 25
+width:min-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;max-width:30px;max-height:20px | 30 20
+width:min-content | svg width=60 viewBox="0 0 2 1" | vertical-align:top;box-sizing:border-box;padding:5px 10px;max-width:40px | 40 20
+width:min-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;width:50% | 0 0
+width:min-content | svg width=60 viewBox="0 0 2 1" | vertical-align:top;width:80px;height:min-content | 80 40
+width:min-content | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;width:150px;max-width:max-content | 60 60
+width:min-content | svg width=60 viewBox="0 0 2 1" | vertical-align:top;width:0;height:0 | 0 0
+width:min-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;min-height:80px | 80 80
+width:min-content | svg height=30 viewBox="0 0 2 1" | vertical-align:top;height:60px;max-width:50px | 50 60
+width:min-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+width:min-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;height:50% | 30 30
+width:min-content | svg height=30 viewBox="0 0 2 1" | vertical-align:top;width:max-content | 60 30
+width:min-content | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;vertical-align:top;width:10px;min-width:min-content | 30 30
+width:min-content | svg height=30 viewBox="0 0 2 1" | vertical-align:top;contain:inline-size | 0 30
+display:flex | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;width:80px | 80 40
+display:flex | canvas width=60 height=30 | display:block;min-width:120px | 120 60
+display:flex | canvas width=60 height=30 | aspect-ratio:1;display:block;height:30px;min-width:100px | 100 30
+display:flex | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;min-width:100px;min-height:100px | 200 100
+display:flex | canvas width=60 height=30 | display:block;box-sizing:border-box;padding:5px 10px | 80 40
+display:flex | canvas width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 110 110
+display:flex | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-width:20% | 40 20
+display:flex | canvas width=60 height=30 | display:block;width:fit-content;max-height:20px | 40 20
+display:flex | canvas width=60 height=30 | aspect-ratio:1;display:block;height:stretch | 60 60
+display:flex | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;contain:size | 0 0
+display:flex | canvas width=60 height=30 | display:block;contain:size;contain-intrinsic-width:40px;height:30px | 60 30
+display:flex | svg width=60 height=30 | display:block;height:80px | 60 80
+display:flex | svg width=60 height=30 | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+display:flex | svg width=60 height=30 | display:block;width:80px;padding:5px 10px;border:1px solid | 102 42
+display:flex | svg width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 60 80
+display:flex | svg width=60 height=30 | display:block;min-width:80% | 160 30
+display:flex | svg width=60 height=30 | aspect-ratio:1;display:block;height:max-content | 60 60
+display:flex | svg width=60 height=30 | display:block;contain:size;width:80px | 80 30
+display:flex | svg width=60 height=30 | aspect-ratio:1;display:block;margin:0 auto;height:30px | 60 30
+display:flex | svg viewBox="0 0 2 1" | display:block;min-height:80px | 200 100
+display:flex | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+display:flex | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;max-width:50px;min-height:80px | 50 80
+display:flex | svg viewBox="0 0 2 1" | display:block;box-sizing:border-box;height:60px;padding:5px 10px | 120 60
+display:flex | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 200 200
+display:flex | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;max-height:50% | 200 100
+display:flex | svg viewBox="0 0 2 1" | display:block;width:max-content | 200 100
+display:flex | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:stretch | 200 200
+display:flex | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;contain:size | 0 0
+display:flex | svg viewBox="0 0 2 1" | display:block;contain:size;contain-intrinsic-width:40px;height:30px | 40 30
+display:flex | svg width=60 | display:block;height:80px | 60 80
+display:flex | svg width=60 | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+display:flex | svg width=60 | display:block;width:80px;padding:5px 10px;border:1px solid | 102 162
+display:flex | svg width=60 | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 60 80
+display:flex | svg width=60 | display:block;min-width:80% | 160 150
+display:flex | svg width=60 | aspect-ratio:1;display:block;height:max-content | 60 60
+display:flex | svg width=60 | display:block;contain:size;width:80px | 80 0
+display:flex | svg width=60 | aspect-ratio:1;display:block;margin:0 auto;height:30px | 60 30
+display:flex | svg | display:block;min-width:120px | 200 150
+display:flex | svg | aspect-ratio:1;display:block;max-width:50px;min-height:80px | 50 80
+display:flex | svg | display:block;box-sizing:border-box;padding:5px 10px | 200 160
+display:flex | svg | aspect-ratio:1;display:block;max-height:50% | 200 200
+display:flex | svg | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 20 20
+display:flex | svg | aspect-ratio:1;display:block;width:150px;max-width:max-content | 150 150
+display:flex | svg | display:block;width:0;height:0 | 0 0
+display:flex | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-height:80px | 60 80
+display:flex | svg width=60 viewBox="0 0 2 1" | display:block;height:60px;max-width:50px | 50 60
+display:flex | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+display:flex | svg width=60 viewBox="0 0 2 1" | display:block;height:50% | 60 30
+display:flex | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:min-content | 60 60
+display:flex | svg width=60 viewBox="0 0 2 1" | display:block;width:10px;min-width:min-content | 60 30
+display:flex | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size;contain-intrinsic-size:40px 20px | 60 60
+display:flex | svg height=30 viewBox="0 0 2 1" | display:block;height:80px | 160 80
+display:flex | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+display:flex | svg height=30 viewBox="0 0 2 1" | display:block;width:80px;padding:5px 10px;border:1px solid | 102 42
+display:flex | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+display:flex | svg height=30 viewBox="0 0 2 1" | display:block;min-width:80% | 160 30
+display:flex | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:max-content | 30 30
+display:flex | svg height=30 viewBox="0 0 2 1" | display:block;contain:size;width:80px | 80 30
+display:flex | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+display:flex;align-items:flex-start | canvas width=60 height=30 | display:block;min-height:80px | 160 80
+display:flex;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+display:flex;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-width:50px;min-height:80px | 50 80
+display:flex;align-items:flex-start | canvas width=60 height=30 | display:block;box-sizing:border-box;height:60px;padding:5px 10px | 120 60
+display:flex;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+display:flex;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-height:50% | 60 30
+display:flex;align-items:flex-start | canvas width=60 height=30 | display:block;width:min-content | 60 30
+display:flex;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;height:max-content | 60 60
+display:flex;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:100px;max-height:min-content | 60 30
+display:flex;align-items:flex-start | canvas width=60 height=30 | display:block;contain:size;contain-intrinsic-size:40px 20px | 40 20
+display:flex;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+display:flex;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;max-height:20px | 60 20
+display:flex;align-items:flex-start | svg width=60 height=30 | display:block;max-width:50px;min-height:80px | 50 80
+display:flex;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;padding:5px 10px | 80 40
+display:flex;align-items:flex-start | svg width=60 height=30 | display:block;max-height:50% | 60 30
+display:flex;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;width:max-content | 30 30
+display:flex;align-items:flex-start | svg width=60 height=30 | display:block;height:100px;max-height:min-content | 60 30
+display:flex;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;contain:inline-size | 60 30
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;height:80px | 160 80
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-width:120px | 200 200
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:30px;min-width:100px | 100 30
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;width:80px;padding:5px 10px;border:1px solid | 102 52
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 200 200
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 200 75
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;min-width:80% | 200 100
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px;height:min-content | 80 80
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:100px;max-height:min-content | 200 100
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;contain:size;contain-intrinsic-size:40px 20px | 40 20
+display:flex;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;margin:0 auto;height:30px | 30 30
+display:flex;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;max-height:20px | 60 20
+display:flex;align-items:flex-start | svg width=60 | display:block;max-width:50px;min-height:80px | 50 150
+display:flex;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;padding:5px 10px | 80 70
+display:flex;align-items:flex-start | svg width=60 | display:block;max-height:50% | 60 150
+display:flex;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;width:max-content | 60 60
+display:flex;align-items:flex-start | svg width=60 | display:block;height:100px;max-height:min-content | 60 100
+display:flex;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;contain:inline-size | 60 60
+display:flex;align-items:flex-start | svg | display:block;width:80px;height:20px | 80 20
+display:flex;align-items:flex-start | svg | aspect-ratio:1;display:block;width:80px;max-height:10px | 80 10
+display:flex;align-items:flex-start | svg | display:block;box-sizing:border-box;width:80px;padding:5px 10px;border:1px solid | 80 162
+display:flex;align-items:flex-start | svg | aspect-ratio:1;display:block;padding:5px 10px;max-width:40px | 60 50
+display:flex;align-items:flex-start | svg | display:block;min-height:80% | 200 150
+display:flex;align-items:flex-start | svg | display:block;height:stretch | 200 150
+display:flex;align-items:flex-start | svg | display:block;contain:size;contain-intrinsic-size:40px 20px | 40 20
+display:flex;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px | 80 80
+display:flex;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block;width:80px;min-height:90px | 80 90
+display:flex;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-width:100px;min-height:100px | 100 100
+display:flex;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 60 80
+display:flex;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;max-width:20% | 40 40
+display:flex;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block;height:max-content | 60 30
+display:flex;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size | 60 60
+display:flex;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block;margin:0 auto;height:30px | 60 30
+display:flex;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;max-height:20px | 20 20
+display:flex;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | display:block;max-width:50px;min-height:80px | 50 80
+display:flex;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;padding:5px 10px | 50 40
+display:flex;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | display:block;max-height:50% | 60 30
+display:flex;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:max-content | 30 30
+display:flex;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | display:block;height:100px;max-height:min-content | 60 30
+display:flex;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:inline-size | 30 30
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | display:block;height:80px | 160 80
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;min-width:120px | 120 120
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:30px;min-width:100px | 100 30
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | display:block;width:80px;padding:5px 10px;border:1px solid | 102 52
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 80 80
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 110 30
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | display:block;min-height:80% | 60 30
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;width:80px;height:min-content | 80 80
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;width:10px;min-width:min-content | 60 30
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | display:block;contain:size;height:80px | 160 80
+display:flex;flex-direction:column;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;width:0;height:0 | 0 0
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 height=30 | display:block;min-height:80px | 60 80
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;height:30px;min-width:100px | 100 30
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 height=30 | display:block;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 60 60
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 height=30 | display:block;width:min-content | 60 30
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;height:stretch | 60 60
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 height=30 | display:block;contain:size;contain-intrinsic-size:40px 20px | 60 30
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;width:80px | 80 40
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;max-height:20px | 20 20
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;width:80px;max-height:10px | 80 10
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;min-width:100px;min-height:100px | 200 100
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;padding:5px 10px | 200 190
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;padding:5px 10px;max-width:40px | 60 30
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;min-width:80% | 200 100
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 20 20
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:stretch | 200 100
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;contain:size;width:80px | 80 0
+display:flex;flex-direction:column;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;height:80px | 60 80
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 | display:block;width:80px;max-height:10px | 80 10
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;width:80px;padding:5px 10px;border:1px solid | 102 92
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 | display:block;padding:5px 10px;max-width:40px | 60 160
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;min-width:80% | 160 160
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 | display:block;width:stretch | 200 150
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;contain:size;width:80px | 80 80
+display:flex;flex-direction:column;align-items:flex-start | svg | display:block | 300 150
+display:flex;flex-direction:column;align-items:flex-start | svg | aspect-ratio:1;display:block;min-width:120px | 200 200
+display:flex;flex-direction:column;align-items:flex-start | svg | display:block;max-width:30px;max-height:20px | 30 20
+display:flex;flex-direction:column;align-items:flex-start | svg | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 200 200
+display:flex;flex-direction:column;align-items:flex-start | svg | aspect-ratio:1;display:block;width:50% | 100 100
+display:flex;flex-direction:column;align-items:flex-start | svg | display:block;width:80px;height:min-content | 80 150
+display:flex;flex-direction:column;align-items:flex-start | svg | aspect-ratio:1;display:block;width:150px;max-width:max-content | 150 150
+display:flex;flex-direction:column;align-items:flex-start | svg | display:block;width:0;height:0 | 0 0
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-height:80px | 60 80
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block;height:60px;max-width:50px | 50 60
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block;height:50% | 60 30
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:min-content | 60 60
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block;width:10px;min-width:min-content | 60 30
+display:flex;flex-direction:column;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size;contain-intrinsic-size:40px 20px | 60 60
+display:flex;flex-direction:column;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | display:block;height:80px | 160 80
+display:flex;flex-direction:column;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px;min-height:90px | 80 90
+display:flex;flex-direction:column;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | display:block;width:80px;padding:5px 10px;border:1px solid | 102 42
+display:flex;flex-direction:column;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 80 80
+display:flex;flex-direction:column;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-height:80% | 30 30
+display:flex;flex-direction:column;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | display:block;height:stretch | 60 30
+display:flex;flex-direction:column;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size;height:80px | 80 80
+display:flex;flex-direction:column | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block | 200 100
+display:flex;flex-direction:column | canvas width=60 height=30 | display:block;max-height:20px | 200 20
+display:flex;flex-direction:column | canvas width=60 height=30 | aspect-ratio:1;display:block;width:80px;max-height:10px | 80 10
+display:flex;flex-direction:column | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;max-width:30px;max-height:20px | 30 15
+display:flex;flex-direction:column | canvas width=60 height=30 | display:block;padding:5px 10px | 200 100
+display:flex;flex-direction:column | canvas width=60 height=30 | aspect-ratio:1;display:block;padding:5px 10px;max-width:40px | 60 50
+display:flex;flex-direction:column | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;width:50% | 100 50
+display:flex;flex-direction:column | canvas width=60 height=30 | display:block;width:80px;height:min-content | 80 40
+display:flex;flex-direction:column | canvas width=60 height=30 | aspect-ratio:1;display:block;width:10px;min-width:min-content | 60 60
+display:flex;flex-direction:column | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;contain:size;width:80px | 80 160
+display:flex;flex-direction:column | canvas width=60 height=30 | display:block;width:0;height:0 | 0 0
+display:flex;flex-direction:column | svg width=60 height=30 | aspect-ratio:1;display:block;width:80px;height:20px | 80 20
+display:flex;flex-direction:column | svg width=60 height=30 | display:block;height:30px;min-width:100px | 100 30
+display:flex;flex-direction:column | svg width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;width:80px;padding:5px 10px;border:1px solid | 80 30
+display:flex;flex-direction:column | svg width=60 height=30 | display:block;box-sizing:border-box;padding-left:50px;height:min-content | 60 5
+display:flex;flex-direction:column | svg width=60 height=30 | aspect-ratio:1;display:block;min-height:80% | 60 30
+display:flex;flex-direction:column | svg width=60 height=30 | display:block;height:stretch | 60 30
+display:flex;flex-direction:column | svg width=60 height=30 | aspect-ratio:1;display:block;contain:size;height:80px | 60 80
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block | 200 100
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | display:block;max-height:20px | 200 20
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px;max-height:10px | 80 10
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;max-width:30px;max-height:20px | 30 15
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | display:block;padding:5px 10px | 200 100
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;padding:5px 10px;max-width:40px | 60 50
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;width:50% | 100 50
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | display:block;width:max-content | 200 100
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:stretch | 200 200
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;width:150px;max-width:max-content | 150 75
+display:flex;flex-direction:column | svg viewBox="0 0 2 1" | display:block;contain:inline-size | 200 150
+display:flex;flex-direction:column | svg width=60 | aspect-ratio:1;display:block | 60 60
+display:flex;flex-direction:column | svg width=60 | display:block;max-width:50px | 50 150
+display:flex;flex-direction:column | svg width=60 | aspect-ratio:1;display:block;max-width:30px;max-height:20px | 30 20
+display:flex;flex-direction:column | svg width=60 | display:block;box-sizing:border-box;padding:5px 10px;max-width:40px | 40 160
+display:flex;flex-direction:column | svg width=60 | aspect-ratio:1;display:block;width:50% | 100 100
+display:flex;flex-direction:column | svg width=60 | display:block;height:max-content | 60 150
+display:flex;flex-direction:column | svg width=60 | aspect-ratio:1;display:block;contain:size | 60 60
+display:flex;flex-direction:column | svg width=60 | display:block;margin:0 auto;height:30px | 60 30
+display:flex;flex-direction:column | svg | aspect-ratio:1;display:block;max-height:20px | 200 20
+display:flex;flex-direction:column | svg | display:block;max-width:50px;min-height:80px | 50 150
+display:flex;flex-direction:column | svg | aspect-ratio:1;display:block;padding:5px 10px | 200 190
+display:flex;flex-direction:column | svg | display:block;max-height:50% | 200 150
+display:flex;flex-direction:column | svg | aspect-ratio:1;display:block;width:max-content | 200 200
+display:flex;flex-direction:column | svg | display:block;height:100px;max-height:min-content | 200 100
+display:flex;flex-direction:column | svg | aspect-ratio:1;display:block;contain:inline-size | 200 200
+display:flex;flex-direction:column | svg width=60 viewBox="0 0 2 1" | display:block;width:80px;height:20px | 80 20
+display:flex;flex-direction:column | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px;max-height:10px | 80 10
+display:flex;flex-direction:column | svg width=60 viewBox="0 0 2 1" | display:block;box-sizing:border-box;width:80px;padding:5px 10px;border:1px solid | 80 41
+display:flex;flex-direction:column | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;padding:5px 10px;max-width:40px | 60 50
+display:flex;flex-direction:column | svg width=60 viewBox="0 0 2 1" | display:block;min-height:80% | 60 30
+display:flex;flex-direction:column | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:10px;min-width:min-content | 60 60
+display:flex;flex-direction:column | svg width=60 viewBox="0 0 2 1" | display:block;contain:inline-size | 60 150
+display:flex;flex-direction:column | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:80px | 200 80
+display:flex;flex-direction:column | svg height=30 viewBox="0 0 2 1" | display:block;width:80px;max-height:10px | 80 10
+display:flex;flex-direction:column | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px;padding:5px 10px;border:1px solid | 102 42
+display:flex;flex-direction:column | svg height=30 viewBox="0 0 2 1" | display:block;padding:5px 10px;max-width:40px | 60 40
+display:flex;flex-direction:column | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-width:80% | 200 30
+display:flex;flex-direction:column | svg height=30 viewBox="0 0 2 1" | display:block;width:stretch | 200 30
+display:flex;flex-direction:column | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size;width:80px | 80 30
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | display:block | 60 30
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;min-height:80px | 80 80
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;width:80px;min-height:90px | 80 90
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | display:block;max-width:30px;max-height:20px | 30 15
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 160 80
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | display:block;width:50% | 20 10
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;width:min-content | 60 60
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:max-content | 60 30
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | display:block;contain:size | 0 0
+display:flex;width:40px;align-items:flex-start | canvas width=60 height=30 | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+display:flex;width:40px;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;height:80px | 40 80
+display:flex;width:40px;align-items:flex-start | svg width=60 height=30 | display:block;width:80px;max-height:10px | 40 10
+display:flex;width:40px;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;width:80px;padding:5px 10px;border:1px solid | 40 42
+display:flex;width:40px;align-items:flex-start | svg width=60 height=30 | display:block;padding:5px 10px;max-width:40px | 40 40
+display:flex;width:40px;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;min-width:80% | 40 30
+display:flex;width:40px;align-items:flex-start | svg width=60 height=30 | display:block;width:stretch | 40 30
+display:flex;width:40px;align-items:flex-start | svg width=60 height=30 | aspect-ratio:1;display:block;contain:size;height:80px | 40 80
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block | 40 20
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;max-height:20px | 40 20
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px;max-height:10px | 40 10
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;max-width:30px;max-height:20px | 30 15
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;padding:5px 10px | 40 20
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;padding:5px 10px;max-width:40px | 40 30
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;width:50% | 20 10
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;width:fit-content;max-height:20px | 40 20
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:stretch | 40 40
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;contain:size;width:80px | 40 80
+display:flex;width:40px;align-items:flex-start | svg viewBox="0 0 2 1" | display:block;width:0;height:0 | 0 0
+display:flex;width:40px;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;width:80px;height:20px | 40 20
+display:flex;width:40px;align-items:flex-start | svg width=60 | display:block;height:30px;min-width:100px | 100 30
+display:flex;width:40px;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;box-sizing:border-box;width:80px;padding:5px 10px;border:1px solid | 40 40
+display:flex;width:40px;align-items:flex-start | svg width=60 | display:block;box-sizing:border-box;padding-left:50px;height:min-content | 50 150
+display:flex;width:40px;align-items:flex-start | svg width=60 | aspect-ratio:1;display:block;min-height:80% | 40 40
+display:flex;width:40px;align-items:flex-start | svg width=60 | display:block;height:stretch | 40 150
+display:flex;width:40px;align-items:flex-start | svg width=60 | display:block;contain:size;contain-intrinsic-size:40px 20px | 40 20
+display:flex;width:40px;align-items:flex-start | svg | aspect-ratio:1;display:block;width:80px | 40 40
+display:flex;width:40px;align-items:flex-start | svg | display:block;width:80px;min-height:90px | 40 150
+display:flex;width:40px;align-items:flex-start | svg | aspect-ratio:1;display:block;min-width:100px;min-height:100px | 100 100
+display:flex;width:40px;align-items:flex-start | svg | display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 40 160
+display:flex;width:40px;align-items:flex-start | svg | aspect-ratio:1;display:block;max-width:20% | 8 8
+display:flex;width:40px;align-items:flex-start | svg | aspect-ratio:1;display:block;height:max-content | 40 40
+display:flex;width:40px;align-items:flex-start | svg | aspect-ratio:1;display:block;contain:size;width:80px | 40 40
+display:flex;width:40px;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block | 40 20
+display:flex;width:40px;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-width:120px | 120 120
+display:flex;width:40px;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block;max-width:30px;max-height:20px | 30 15
+display:flex;width:40px;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 40 40
+display:flex;width:40px;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block;width:50% | 20 10
+display:flex;width:40px;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 20 20
+display:flex;width:40px;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | display:block;contain:size | 40 0
+display:flex;width:40px;align-items:flex-start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:0;height:0 | 0 0
+display:flex;width:40px;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | display:block;max-height:20px | 40 20
+display:flex;width:40px;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:60px;max-width:50px | 40 60
+display:flex;width:40px;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | display:block;padding:5px 10px | 40 40
+display:flex;width:40px;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:50% | 30 30
+display:flex;width:40px;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | display:block;width:max-content | 40 30
+display:flex;width:40px;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:10px;min-width:min-content | 30 30
+display:flex;width:40px;align-items:flex-start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:inline-size | 30 30
+display:grid | canvas width=60 height=30 | display:block;height:80px | 160 80
+display:grid | canvas width=60 height=30 | aspect-ratio:1;display:block;min-width:120px | 120 120
+display:grid | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:30px;min-width:100px | 100 30
+display:grid | canvas width=60 height=30 | display:block;width:80px;padding:5px 10px;border:1px solid | 102 52
+display:grid | canvas width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 80 80
+display:grid | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 110 30
+display:grid | canvas width=60 height=30 | display:block;min-width:80% | 160 80
+display:grid | canvas width=60 height=30 | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 20 20
+display:grid | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:stretch | 60 30
+display:grid | canvas width=60 height=30 | display:block;contain:size;width:80px | 80 40
+display:grid | canvas width=60 height=30 | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+display:grid | svg width=60 height=30 | aspect-ratio:1;display:block;height:80px | 60 80
+display:grid | svg width=60 height=30 | display:block;width:80px;max-height:10px | 80 10
+display:grid | svg width=60 height=30 | aspect-ratio:1;display:block;width:80px;padding:5px 10px;border:1px solid | 102 42
+display:grid | svg width=60 height=30 | display:block;padding:5px 10px;max-width:40px | 60 40
+display:grid | svg width=60 height=30 | aspect-ratio:1;display:block;min-width:80% | 160 30
+display:grid | svg width=60 height=30 | display:block;width:stretch | 200 30
+display:grid | svg width=60 height=30 | aspect-ratio:1;display:block;contain:size;width:80px | 80 30
+display:grid | svg viewBox="0 0 2 1" | display:block | 200 100
+display:grid | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-height:80px | 200 200
+display:grid | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;width:80px;min-height:90px | 80 90
+display:grid | svg viewBox="0 0 2 1" | display:block;max-width:30px;max-height:20px | 30 15
+display:grid | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+display:grid | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 200 100
+display:grid | svg viewBox="0 0 2 1" | display:block;width:50% | 100 50
+display:grid | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:min-content | 200 200
+display:grid | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:max-content | 200 100
+display:grid | svg viewBox="0 0 2 1" | display:block;width:150px;max-width:max-content | 150 75
+display:grid | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size;contain-intrinsic-size:40px 20px | 40 40
+display:grid | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;margin:0 auto;height:30px | 60 30
+display:grid | svg width=60 | display:block;min-width:120px | 120 150
+display:grid | svg width=60 | aspect-ratio:1;display:block;max-width:50px;min-height:80px | 50 80
+display:grid | svg width=60 | display:block;box-sizing:border-box;padding:5px 10px | 60 160
+display:grid | svg width=60 | aspect-ratio:1;display:block;max-height:50% | 60 30
+display:grid | svg width=60 | display:block;width:fit-content;max-height:20px | 60 20
+display:grid | svg width=60 | aspect-ratio:1;display:block;height:100px;max-height:min-content | 60 60
+display:grid | svg width=60 | display:block;contain:size;contain-intrinsic-width:40px;height:30px | 60 30
+display:grid | svg | aspect-ratio:1;display:block;width:80px;height:20px | 80 20
+display:grid | svg | display:block;height:30px;min-width:100px | 300 30
+display:grid | svg | aspect-ratio:1;display:block;box-sizing:border-box;width:80px;padding:5px 10px;border:1px solid | 80 80
+display:grid | svg | display:block;box-sizing:border-box;padding-left:50px;height:min-content | 350 150
+display:grid | svg | aspect-ratio:1;display:block;min-height:80% | 200 200
+display:grid | svg | display:block;height:stretch | 300 150
+display:grid | svg | aspect-ratio:1;display:block;contain:size;height:80px | 80 80
+display:grid | svg width=60 viewBox="0 0 2 1" | display:block;width:80px | 80 40
+display:grid | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;max-width:50px | 50 50
+display:grid | svg width=60 viewBox="0 0 2 1" | display:block;min-width:100px;min-height:100px | 100 100
+display:grid | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;max-width:40px | 40 40
+display:grid | svg width=60 viewBox="0 0 2 1" | display:block;max-width:20% | 40 20
+display:grid | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px;height:min-content | 80 80
+display:grid | svg width=60 viewBox="0 0 2 1" | display:block;contain:size | 60 0
+display:grid | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:0;height:0 | 0 0
+display:grid | svg height=30 viewBox="0 0 2 1" | display:block;max-height:20px | 40 20
+display:grid | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:60px;max-width:50px | 50 60
+display:grid | svg height=30 viewBox="0 0 2 1" | display:block;padding:5px 10px | 80 40
+display:grid | svg height=30 viewBox="0 0 2 1" | display:block;max-height:50% | 30 15
+display:grid | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:max-content | 30 30
+display:grid | svg height=30 viewBox="0 0 2 1" | display:block;height:100px;max-height:min-content | 60 30
+display:grid | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:inline-size | 30 30
+display:grid;place-items:start | canvas width=60 height=30 | display:block;height:80px | 160 80
+display:grid;place-items:start | canvas width=60 height=30 | aspect-ratio:1;display:block;min-width:120px | 120 120
+display:grid;place-items:start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:30px;min-width:100px | 100 30
+display:grid;place-items:start | canvas width=60 height=30 | display:block;width:80px;padding:5px 10px;border:1px solid | 102 52
+display:grid;place-items:start | canvas width=60 height=30 | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px | 80 80
+display:grid;place-items:start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;box-sizing:border-box;padding-left:50px;height:min-content | 110 30
+display:grid;place-items:start | canvas width=60 height=30 | display:block;min-width:80% | 160 80
+display:grid;place-items:start | canvas width=60 height=30 | aspect-ratio:1;display:block;width:fit-content;max-height:20px | 20 20
+display:grid;place-items:start | canvas width=60 height=30 | aspect-ratio:auto 1/2;display:block;height:stretch | 60 30
+display:grid;place-items:start | canvas width=60 height=30 | display:block;contain:size;width:80px | 80 40
+display:grid;place-items:start | canvas width=60 height=30 | aspect-ratio:1;display:block;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+display:grid;place-items:start | svg width=60 height=30 | aspect-ratio:1;display:block;height:80px | 60 80
+display:grid;place-items:start | svg width=60 height=30 | display:block;width:80px;max-height:10px | 80 10
+display:grid;place-items:start | svg width=60 height=30 | aspect-ratio:1;display:block;width:80px;padding:5px 10px;border:1px solid | 102 42
+display:grid;place-items:start | svg width=60 height=30 | display:block;padding:5px 10px;max-width:40px | 60 40
+display:grid;place-items:start | svg width=60 height=30 | aspect-ratio:1;display:block;min-width:80% | 160 30
+display:grid;place-items:start | svg width=60 height=30 | display:block;width:stretch | 200 30
+display:grid;place-items:start | svg width=60 height=30 | aspect-ratio:1;display:block;contain:size;width:80px | 80 30
+display:grid;place-items:start | svg viewBox="0 0 2 1" | display:block | 200 100
+display:grid;place-items:start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;min-height:80px | 200 200
+display:grid;place-items:start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;width:80px;min-height:90px | 80 90
+display:grid;place-items:start | svg viewBox="0 0 2 1" | display:block;max-width:30px;max-height:20px | 30 15
+display:grid;place-items:start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+display:grid;place-items:start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;box-sizing:border-box;padding:5px 10px;min-height:80px | 200 100
+display:grid;place-items:start | svg viewBox="0 0 2 1" | display:block;width:50% | 100 50
+display:grid;place-items:start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:min-content | 200 200
+display:grid;place-items:start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;height:max-content | 200 100
+display:grid;place-items:start | svg viewBox="0 0 2 1" | display:block;width:150px;max-width:max-content | 150 75
+display:grid;place-items:start | svg viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:size;contain-intrinsic-size:40px 20px | 40 40
+display:grid;place-items:start | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;display:block;margin:0 auto;height:30px | 60 30
+display:grid;place-items:start | svg width=60 | display:block;min-width:120px | 120 150
+display:grid;place-items:start | svg width=60 | aspect-ratio:1;display:block;max-width:50px;min-height:80px | 50 80
+display:grid;place-items:start | svg width=60 | display:block;box-sizing:border-box;padding:5px 10px | 60 160
+display:grid;place-items:start | svg width=60 | aspect-ratio:1;display:block;max-height:50% | 60 30
+display:grid;place-items:start | svg width=60 | display:block;width:fit-content;max-height:20px | 60 20
+display:grid;place-items:start | svg width=60 | aspect-ratio:1;display:block;height:100px;max-height:min-content | 60 60
+display:grid;place-items:start | svg width=60 | display:block;contain:size;contain-intrinsic-width:40px;height:30px | 60 30
+display:grid;place-items:start | svg | aspect-ratio:1;display:block;width:80px;height:20px | 80 20
+display:grid;place-items:start | svg | display:block;height:30px;min-width:100px | 300 30
+display:grid;place-items:start | svg | aspect-ratio:1;display:block;box-sizing:border-box;width:80px;padding:5px 10px;border:1px solid | 80 80
+display:grid;place-items:start | svg | display:block;box-sizing:border-box;padding-left:50px;height:min-content | 350 150
+display:grid;place-items:start | svg | aspect-ratio:1;display:block;min-height:80% | 200 200
+display:grid;place-items:start | svg | display:block;height:stretch | 300 150
+display:grid;place-items:start | svg | aspect-ratio:1;display:block;contain:size;height:80px | 80 80
+display:grid;place-items:start | svg width=60 viewBox="0 0 2 1" | display:block;width:80px | 80 40
+display:grid;place-items:start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;max-width:50px | 50 50
+display:grid;place-items:start | svg width=60 viewBox="0 0 2 1" | display:block;min-width:100px;min-height:100px | 100 100
+display:grid;place-items:start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;box-sizing:border-box;padding:5px 10px;max-width:40px | 40 40
+display:grid;place-items:start | svg width=60 viewBox="0 0 2 1" | display:block;max-width:20% | 40 20
+display:grid;place-items:start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:80px;height:min-content | 80 80
+display:grid;place-items:start | svg width=60 viewBox="0 0 2 1" | display:block;contain:size | 60 0
+display:grid;place-items:start | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:0;height:0 | 0 0
+display:grid;place-items:start | svg height=30 viewBox="0 0 2 1" | display:block;max-height:20px | 40 20
+display:grid;place-items:start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;height:60px;max-width:50px | 50 60
+display:grid;place-items:start | svg height=30 viewBox="0 0 2 1" | display:block;padding:5px 10px | 80 40
+display:grid;place-items:start | svg height=30 viewBox="0 0 2 1" | display:block;max-height:50% | 30 15
+display:grid;place-items:start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;width:max-content | 30 30
+display:grid;place-items:start | svg height=30 viewBox="0 0 2 1" | display:block;height:100px;max-height:min-content | 60 30
+display:grid;place-items:start | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;display:block;contain:inline-size | 30 30
+position:relative;height:120px | canvas width=60 height=30 | position:absolute;inset:5px;height:80px | 160 80
+position:relative;height:120px | canvas width=60 height=30 | aspect-ratio:1;position:absolute;inset:5px;min-width:120px | 120 120
+position:relative;height:120px | canvas width=60 height=30 | aspect-ratio:auto 1/2;position:absolute;inset:5px;height:30px;min-width:100px | 100 30
+position:relative;height:120px | canvas width=60 height=30 | position:absolute;inset:5px;width:80px;padding:5px 10px;border:1px solid | 102 52
+position:relative;height:120px | canvas width=60 height=30 | aspect-ratio:1;position:absolute;inset:5px;box-sizing:border-box;padding:5px 10px | 80 80
+position:relative;height:120px | canvas width=60 height=30 | aspect-ratio:auto 1/2;position:absolute;inset:5px;box-sizing:border-box;padding-left:50px;height:min-content | 110 30
+position:relative;height:120px | canvas width=60 height=30 | position:absolute;inset:5px;min-width:80% | 160 80
+position:relative;height:120px | canvas width=60 height=30 | aspect-ratio:1;position:absolute;inset:5px;width:fit-content;max-height:20px | 20 20
+position:relative;height:120px | canvas width=60 height=30 | aspect-ratio:auto 1/2;position:absolute;inset:5px;height:stretch | 220 110
+position:relative;height:120px | canvas width=60 height=30 | position:absolute;inset:5px;contain:size;width:80px | 80 40
+position:relative;height:120px | canvas width=60 height=30 | aspect-ratio:1;position:absolute;inset:5px;contain:size;contain-intrinsic-width:40px;height:30px | 30 30
+position:relative;height:120px | svg width=60 height=30 | aspect-ratio:1;position:absolute;inset:5px;height:80px | 60 80
+position:relative;height:120px | svg width=60 height=30 | position:absolute;inset:5px;width:80px;max-height:10px | 80 10
+position:relative;height:120px | svg width=60 height=30 | aspect-ratio:1;position:absolute;inset:5px;width:80px;padding:5px 10px;border:1px solid | 102 42
+position:relative;height:120px | svg width=60 height=30 | position:absolute;inset:5px;padding:5px 10px;max-width:40px | 60 40
+position:relative;height:120px | svg width=60 height=30 | aspect-ratio:1;position:absolute;inset:5px;min-width:80% | 160 30
+position:relative;height:120px | svg width=60 height=30 | position:absolute;inset:5px;width:stretch | 190 30
+position:relative;height:120px | svg width=60 height=30 | aspect-ratio:1;position:absolute;inset:5px;contain:size;width:80px | 80 30
+position:relative;height:120px | svg viewBox="0 0 2 1" | position:absolute;inset:5px | 190 95
+position:relative;height:120px | svg viewBox="0 0 2 1" | aspect-ratio:1;position:absolute;inset:5px;min-height:80px | 190 190
+position:relative;height:120px | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;position:absolute;inset:5px;width:80px;min-height:90px | 80 90
+position:relative;height:120px | svg viewBox="0 0 2 1" | position:absolute;inset:5px;max-width:30px;max-height:20px | 30 15
+position:relative;height:120px | svg viewBox="0 0 2 1" | aspect-ratio:1;position:absolute;inset:5px;box-sizing:border-box;height:60px;padding:5px 10px | 60 60
+position:relative;height:120px | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;position:absolute;inset:5px;box-sizing:border-box;padding:5px 10px;min-height:80px | 190 95
+position:relative;height:120px | svg viewBox="0 0 2 1" | position:absolute;inset:5px;width:50% | 100 50
+position:relative;height:120px | svg viewBox="0 0 2 1" | aspect-ratio:1;position:absolute;inset:5px;width:fit-content;max-height:20px | 20 20
+position:relative;height:120px | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;position:absolute;inset:5px;height:stretch | 220 110
+position:relative;height:120px | svg viewBox="0 0 2 1" | aspect-ratio:auto 1/2;position:absolute;inset:5px;contain:size;width:80px | 80 160
+position:relative;height:120px | svg viewBox="0 0 2 1" | position:absolute;inset:5px;width:0;height:0 | 0 0
+position:relative;height:120px | svg width=60 | aspect-ratio:1;position:absolute;inset:5px;width:80px;height:20px | 80 20
+position:relative;height:120px | svg width=60 | position:absolute;inset:5px;height:30px;min-width:100px | 100 30
+position:relative;height:120px | svg width=60 | aspect-ratio:1;position:absolute;inset:5px;box-sizing:border-box;width:80px;padding:5px 10px;border:1px solid | 80 80
+position:relative;height:120px | svg width=60 | position:absolute;inset:5px;box-sizing:border-box;padding-left:50px;height:min-content | 60 150
+position:relative;height:120px | svg width=60 | aspect-ratio:1;position:absolute;inset:5px;min-height:80% | 60 96
+position:relative;height:120px | svg width=60 | position:absolute;inset:5px;height:stretch | 60 110
+position:relative;height:120px | svg width=60 | aspect-ratio:1;position:absolute;inset:5px;contain:size;height:80px | 60 80
+position:relative;height:120px | svg | position:absolute;inset:5px;width:80px | 80 150
+position:relative;height:120px | svg | aspect-ratio:1;position:absolute;inset:5px;max-width:50px | 50 50
+position:relative;height:120px | svg | position:absolute;inset:5px;min-width:100px;min-height:100px | 300 150
+position:relative;height:120px | svg | aspect-ratio:1;position:absolute;inset:5px;box-sizing:border-box;padding:5px 10px;max-width:40px | 40 40
+position:relative;height:120px | svg | position:absolute;inset:5px;max-width:20% | 40 150
+position:relative;height:120px | svg | aspect-ratio:1;position:absolute;inset:5px;height:max-content | 190 190
+position:relative;height:120px | svg | position:absolute;inset:5px;contain:size;width:80px | 80 0
+position:relative;height:120px | svg | aspect-ratio:1;position:absolute;inset:5px;margin:0 auto;height:30px | 30 30
+position:relative;height:120px | svg width=60 viewBox="0 0 2 1" | position:absolute;inset:5px;min-width:120px | 120 60
+position:relative;height:120px | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;position:absolute;inset:5px;max-width:50px;min-height:80px | 50 80
+position:relative;height:120px | svg width=60 viewBox="0 0 2 1" | position:absolute;inset:5px;box-sizing:border-box;padding:5px 10px | 60 30
+position:relative;height:120px | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;position:absolute;inset:5px;max-height:50% | 60 60
+position:relative;height:120px | svg width=60 viewBox="0 0 2 1" | position:absolute;inset:5px;width:fit-content;max-height:20px | 40 20
+position:relative;height:120px | svg width=60 viewBox="0 0 2 1" | aspect-ratio:1;position:absolute;inset:5px;height:100px;max-height:min-content | 60 60
+position:relative;height:120px | svg width=60 viewBox="0 0 2 1" | position:absolute;inset:5px;contain:size;contain-intrinsic-width:40px;height:30px | 60 30
+position:relative;height:120px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;position:absolute;inset:5px;width:80px;height:20px | 80 20
+position:relative;height:120px | svg height=30 viewBox="0 0 2 1" | position:absolute;inset:5px;height:30px;min-width:100px | 100 30
+position:relative;height:120px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;position:absolute;inset:5px;box-sizing:border-box;width:80px;padding:5px 10px;border:1px solid | 80 30
+position:relative;height:120px | svg height=30 viewBox="0 0 2 1" | position:absolute;inset:5px;box-sizing:border-box;padding-left:50px;height:min-content | 110 30
+position:relative;height:120px | svg height=30 viewBox="0 0 2 1" | position:absolute;inset:5px;width:min-content | 60 30
+position:relative;height:120px | svg height=30 viewBox="0 0 2 1" | aspect-ratio:1;position:absolute;inset:5px;height:stretch | 110 110
+position:relative;height:120px | svg height=30 viewBox="0 0 2 1" | position:absolute;inset:5px;contain:size;contain-intrinsic-size:40px 20px | 40 30
