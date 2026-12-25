@@ -1003,6 +1003,16 @@ mod image_origin_tests {
         net.answer("anonymous", false);
         document.handle_messages();
         assert_eq!(clean(&document, image), Some(true));
+
+        document
+            .mutate()
+            .clear_attribute(image, qual_name!("crossorigin"));
+        document.handle_messages();
+        assert_eq!(
+            clean(&document, image),
+            Some(false),
+            "and the one of before once it is gone"
+        );
     }
 }
 

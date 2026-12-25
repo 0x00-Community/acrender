@@ -585,8 +585,11 @@ impl DocumentMutator<'_> {
         {
             // acrender: rel too; nothing to unload is not a panic any more
             self.unload_stylesheet(node_id);
-        } else if (tag, attr) == tag_and_attr!("link", "crossorigin") {
+        } else if (tag, attr) == tag_and_attr!("img", "crossorigin") {
             // acrender: fetched again, as a request that is not a CORS one
+            self.load_image(node_id);
+        } else if (tag, attr) == tag_and_attr!("link", "crossorigin") {
+            // acrender: likewise
             self.load_linked_stylesheet(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "disabled") {
             // acrender
