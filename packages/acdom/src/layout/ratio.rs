@@ -113,6 +113,13 @@ pub(super) struct Ratio {
 }
 
 impl Ratio {
+    pub(super) fn of_content(ratio: f32) -> Self {
+        Self {
+            ratio,
+            of_content: true,
+        }
+    }
+
     /// The width of the border box that is `height` high
     pub(super) fn width_of(self, height: f32, around: Size<f32>) -> f32 {
         match self.of_content {

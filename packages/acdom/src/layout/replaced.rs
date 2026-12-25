@@ -270,7 +270,9 @@ pub(super) fn compute_replaced_layout(
         width: width + around.width,
         height: height + around.height,
     };
+    let own_ratio = context.ratio == intrinsic.ratio.map(Ratio::of_content);
     let natural = match (styled.ratio, intrinsic.width, intrinsic.height) {
+        (Some(_), Some(width), Some(height)) if own_ratio => outer(width, height),
         (Some(ratio), Some(width), _) => {
             let width = width + around.width;
             Size {
