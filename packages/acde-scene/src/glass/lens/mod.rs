@@ -18,14 +18,6 @@ impl Lens {
     pub fn bends(self) -> bool {
         self.thickness > 0.0 && self.index > 1.0
     }
-
-    pub fn source_depth(self, depth: f64, half_short_side: f64) -> f64 {
-        let bezel = f64::from(self.bezel).max(0.5).min(half_short_side.max(0.5));
-        if depth <= 0.0 || depth >= bezel || !self.bends() {
-            return depth;
-        }
-        bezel * lens_depth(depth / bezel, f64::from(self.thickness) / bezel, f64::from(self.index))
-    }
 }
 
 fn lens_depth(x: f64, ratio: f64, index: f64) -> f64 {
@@ -119,16 +111,24 @@ pub fn table_x(k: usize) -> f64 {
     (k as f64 / (TABLE_SIZE - 1) as f64).powi(SPACING_POWER)
 }
 
-pub fn table_depth(row: &[f32], x: f64) -> f64 {
-    let at = x.clamp(0.0, 1.0).powf(1.0 / f64::from(SPACING_POWER)) * (TABLE_SIZE - 1) as f64;
-    let k = (at.floor() as usize).min(TABLE_SIZE - 2);
-    let (a, b) = (f64::from(row[k]), f64::from(row[k + 1]));
-    a + (b - a) * (at - k as f64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn source_depth(lens: Lens, depth: f64, half_short_side: f64) -> f64 {
+        let bezel = f64::from(lens.bezel).max(0.5).min(half_short_side.max(0.5));
+        if depth <= 0.0 || depth >= bezel || !lens.bends() {
+            return depth;
+        }
+        bezel * lens_depth(depth / bezel, f64::from(lens.thickness) / bezel, f64::from(lens.index))
+    }
+
+    fn table_depth(row: &[f32], x: f64) -> f64 {
+        let at = x.clamp(0.0, 1.0).powf(1.0 / f64::from(SPACING_POWER)) * (TABLE_SIZE - 1) as f64;
+        let k = (at.floor() as usize).min(TABLE_SIZE - 2);
+        let (a, b) = (f64::from(row[k]), f64::from(row[k + 1]));
+        a + (b - a) * (at - k as f64)
+    }
 
     #[test]
     fn the_bezel_lens_mapping_never_folds_and_leaves_the_middle_still() {
@@ -139,7 +139,7 @@ mod tests {
                     let mut last = -1.0;
                     for i in 0..=2000 {
                         let depth = half * i as f64 / 2000.0;
-                        let source = lens.source_depth(depth, half);
+                        let source = source_depth(lens, depth, half);
                         assert!(source > last, "half={half} bezel={bezel} thickness={thickness} index={index}: {last} then {source} at {depth}");
                         assert!(source <= half + 1e-9, "never past the middle: {source} at {depth}");
                         last = source;
@@ -149,14 +149,14 @@ mod tests {
         }
         let lens = Lens { bezel: 34.0, thickness: 22.0, index: 1.5, dispersion: 0.01 };
         for depth in [34.0, 35.0, 60.0, 100.0] {
-            assert_eq!(lens.source_depth(depth, 100.0), depth, "the flat middle does not move at {depth}");
+            assert_eq!(source_depth(lens, depth, 100.0), depth, "the flat middle does not move at {depth}");
         }
-        let most = (0..=340).map(|i| f64::from(i) / 10.0).map(|e| lens.source_depth(e, 100.0) - e).fold(0.0, f64::max);
+        let most = (0..=340).map(|i| f64::from(i) / 10.0).map(|e| source_depth(lens, e, 100.0) - e).fold(0.0, f64::max);
         assert!(most > 2.0, "the default bezel bends visibly: {most}");
         let off = Lens { thickness: 0.0, ..lens };
-        assert!((0..=100).all(|i| off.source_depth(f64::from(i), 100.0) == f64::from(i)));
+        assert!((0..=100).all(|i| source_depth(off, f64::from(i), 100.0) == f64::from(i)));
         let flat = Lens { index: 1.0, ..lens };
-        assert!((0..=100).all(|i| flat.source_depth(f64::from(i), 100.0) == f64::from(i)));
+        assert!((0..=100).all(|i| source_depth(flat, f64::from(i), 100.0) == f64::from(i)));
     }
 
     #[test]

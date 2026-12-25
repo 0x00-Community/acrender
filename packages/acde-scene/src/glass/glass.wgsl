@@ -93,20 +93,6 @@ struct AcdeGlassBend {
     blue: vec2<f32>,
 }
 
-fn acde_glass_lens_rgb(n: vec2<f32>, d: f32, half_short: f32, lens: vec4<f32>, index: f32) -> AcdeGlassBend {
-    let green = acde_glass_lens(n, d, half_short, lens, index);
-    if lens.y <= 0.0 {
-        return AcdeGlassBend(green, green, green);
-    }
-    let red = acde_glass_lens(n, d, half_short, lens, index - lens.y);
-    let blue = acde_glass_lens(n, d, half_short, lens, index + lens.y);
-    return AcdeGlassBend(red, green, blue);
-}
-
-fn acde_glass_tone(rgb: vec3<f32>, white_point: f32, tint: vec4<f32>, shine: f32) -> vec3<f32> {
-    return acde_glass_tone_darkened(rgb, white_point, tint, shine, 0.0);
-}
-
 fn acde_glass_range(rgb: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(min(0.0, min(rgb.r, min(rgb.g, rgb.b))), max(1.0, max(rgb.r, max(rgb.g, rgb.b))));
 }

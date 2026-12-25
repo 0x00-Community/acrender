@@ -121,13 +121,6 @@ fn acde_glass_group_offset(f: AcdeGlassField) -> vec2<f32> {
     return acde_glass_offset_along(f.toward / max(length(f.toward), 0.000001), f.d, f.look.refraction);
 }
 
-fn acde_glass_group_lens(f: AcdeGlassField, p: vec2<f32>, count: u32, spacing: f32) -> AcdeGlassBend {
-    if f.look.lens.x <= 0.0 || f.d > 0.0 || -f.d >= f.look.lens.w {
-        return AcdeGlassBend(vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0));
-    }
-    return acde_glass_lens_rgb(acde_glass_group_gradient(p, count, spacing), f.d, f.bevel, f.look.lens, f.index);
-}
-
 fn acde_glass_group_shade(under: vec4<f32>, f: AcdeGlassField) -> vec4<f32> {
     let inside = acde_glass_inside(f.d, f.look.look.z);
     if inside <= 0.0 {
