@@ -11,7 +11,7 @@ use taffy::{
 #[cfg(feature = "floats")]
 use parley::YieldData;
 #[cfg(feature = "floats")]
-use taffy::{BlockItemStyle as _, Clear, Float, prelude::TaffyMaxContent};
+use taffy::{BlockItemStyle as _, Float};
 
 use crate::acss_to_parley;
 use crate::layout::LayoutPassState;
@@ -19,6 +19,8 @@ use crate::layout::display::{Display, DisplayOutside};
 use crate::layout::resolve_calc_value;
 
 use super::boxes::inline_box_inputs;
+#[cfg(feature = "floats")]
+use super::floats::LinesBesideFloats;
 
 impl LayoutPassState<'_> {
     pub(crate) fn compute_inline_layout(
@@ -186,6 +188,7 @@ impl LayoutPassState<'_> {
         content_box_inset.right += scrollbar_gutter.x;
         content_box_inset.bottom += scrollbar_gutter.y;
 
+        let container_direction = style.direction();
         let is_scroll_container =
             style.overflow().x.is_scroll_container() || style.overflow().y.is_scroll_container();
         let has_styles_preventing_being_collapsed_through = !style.is_block()
@@ -450,7 +453,14 @@ impl LayoutPassState<'_> {
         }
         #[cfg(feature = "floats")]
         let float_child_inputs = taffy::tree::LayoutInput {
-            available_space: Size::MAX_CONTENT,
+            available_space: Size {
+                width: AvailableSpace::Definite(width / scale),
+                height: AvailableSpace::MaxContent,
+            },
+            parent_size: Size {
+                width: Some(width / scale),
+                ..child_inputs.parent_size
+            },
             ..child_inputs
         };
 
@@ -518,35 +528,27 @@ impl LayoutPassState<'_> {
         // These are laid out by the out-of-flow positioning pass (`compute_oof_layout`).
         let mut oof_candidates = OofCandidates::new();
 
-        // Perform inline layout
         #[cfg(feature = "floats")]
-        loop {
+        let wraps = self.nodes[node_id].style().is_none_or(|style| {
+            acss_to_parley::text_wrap_mode(style) == parley::TextWrapMode::Wrap
+        });
+
+        // Perform inline layout
+        // acrender: the room left above lines that moved down past floats, and above the last line
+        #[cfg(feature = "floats")]
+        let (skipped, skipped_last) = loop {
             // acrender: a float is placed once, the first time the lines are broken; later times
             // (with forced lines, which come before any float) take the room it left
             let floats_placed = !forced_lines.is_empty();
+            let mut lines = LinesBesideFloats::new(width, scale, wraps);
             let mut breaker = inline_layout.layout.break_lines();
-            let initial_slot = block_ctx.find_content_slot(0.0, 0.0, Clear::None, None);
-            let mut has_active_floats = initial_slot.segment_id.is_some();
-            let state = breaker.state_mut();
-            // acrender: the same f32 slack as without floats (see `break_all_lines` below the cfg)
-            state.set_layout_max_advance(width + 0.01);
-            state.set_line_max_advance(match has_active_floats {
-                true => initial_slot.width * scale,
-                false => width + 0.01,
-            });
-            state.set_line_x(initial_slot.x * scale);
-            state.set_line_y((initial_slot.y * scale) as f64);
-
-            // TODO: revert state and retry layout if a line doesn't fit
-            //
-            // Save initial state. Saved state is used to revert the layout to a previous state if needed
-            // (e.g. to revert a line that doesn't fit in the space it was laid out into)
-            //
-            // let mut saved_state = breaker.state().clone();
+            breaker.state_mut().set_layout_max_advance(width + 0.01);
+            lines.start(&mut breaker, &block_ctx);
 
             let mut lines_done = 0;
             loop {
-                let yield_data = match forced_lines.iter().find(|(line, _)| *line == lines_done) {
+                let forced = forced_lines.iter().find(|(line, _)| *line == lines_done);
+                let yield_data = match forced {
                     Some(&(_, chars)) => match breaker.break_next_with_length(chars) {
                         Some(()) => None,
                         None => break,
@@ -556,121 +558,56 @@ impl LayoutPassState<'_> {
                         None => break,
                     },
                 };
-                match yield_data {
-                    None | Some(YieldData::LineBreak(_)) => {
-                        lines_done += 1;
-                        let state = breaker.state_mut();
-
-                        if has_active_floats {
-                            // TODO: revert state and retry layout if a line doesn't fit
-                            // saved_state = state.clone();
-
-                            let min_y = state.line_y() / scale as f64;
-                            let next_slot =
-                                block_ctx.find_content_slot(min_y as f32, 0.0, Clear::None, None);
-                            has_active_floats = next_slot.segment_id.is_some();
-
-                            state.set_line_max_advance(next_slot.width * scale);
-                            state.set_line_x(next_slot.x * scale);
-                            state.set_line_y((next_slot.y * scale) as f64);
-                        } else {
-                            state.set_line_x(0.0);
-                            state.set_line_max_advance(width + 0.01);
-                        }
-
-                        continue;
-                    }
-                    Some(YieldData::MaxHeightExceeded(_data)) => {
-                        // TODO
-                        continue;
-                    }
-                    Some(YieldData::FloatedBox(box_break_data)) => {
-                        let state = breaker.state_mut();
-                        let node_id = NodeId::from_u64(box_break_data.id);
-
-                        let (direction, clear, margin) = {
-                            let style = self.child_layout_style(&self.nodes[node_id]);
-                            // We can assume that the box is a float because we only set `break_on_box: true` for floats
-                            if style.position().is_out_of_flow() {
-                                continue;
-                            }
-                            let direction = match style.float() {
-                                Float::Left => taffy::FloatDirection::Left,
-                                Float::Right => taffy::FloatDirection::Right,
-                                Float::None => unreachable!(),
-                            };
-                            (
-                                direction,
-                                style.clear(),
-                                style
-                                    .margin()
-                                    .resolve_or_zero(child_inputs.parent_size, resolve_calc_value),
-                            )
-                        };
-
-                        if floats_placed {
-                            let min_y = state.line_y() / scale as f64;
-                            let next_slot =
-                                block_ctx.find_content_slot(min_y as f32, 0.0, Clear::None, None);
-                            has_active_floats = next_slot.segment_id.is_some();
-                            state.set_line_max_advance(next_slot.width * scale);
-                            state.set_line_x(next_slot.x * scale);
-                            state.set_line_y((next_slot.y * scale) as f64);
+                let line = match yield_data {
+                    Some(YieldData::MaxHeightExceeded(_)) => continue,
+                    Some(YieldData::FloatedBox(found)) => {
+                        let float = NodeId::from_u64(found.id);
+                        if floats_placed || lines.has_placed(found.index) {
                             continue;
                         }
-
-                        let margin_sum = margin.sum_axes();
-                        let mut output = self.compute_child_layout(
-                            crate::taffy_node_id(node_id),
-                            float_child_inputs,
-                        );
-                        let min_y = state.line_y() as f32 / scale;
-
-                        // Note: `pos` is content-box relative
-                        let pos = block_ctx.place_floated_box(
-                            crate::taffy_node_id(node_id).into(),
-                            output.size + margin_sum,
-                            min_y,
-                            direction,
-                            clear,
-                            false,
-                        );
-
-                        let min_y = state.line_y() / scale as f64; //.max(pos.y as f64);
-                        let next_slot =
-                            block_ctx.find_content_slot(min_y as f32, 0.0, Clear::None, None);
-                        has_active_floats = next_slot.segment_id.is_some();
-
-                        state.set_line_max_advance(next_slot.width * scale);
-                        state.set_line_x(next_slot.x * scale);
-                        state.set_line_y((next_slot.y * scale) as f64);
-
-                        let location = taffy::Point {
-                            x: pos.x + margin.left + container_pb.left,
-                            y: pos.y + margin.top + container_pb.top,
+                        let Some(float) =
+                            self.measure_float(float, float_child_inputs, container_direction)
+                        else {
+                            continue;
                         };
-                        let layout = self.nodes[node_id].unrounded_layout_mut();
-                        layout.size = output.size;
-                        layout.location = location;
-                        layout.margin = margin;
-
-                        // Translate anchors from item-relative to container-relative
-                        // coordinates and collect candidates bubbled from the float's subtree
-                        if !output.oof_candidates.is_empty() {
-                            output.oof_candidates.translate(location);
-                            oof_candidates.append(&mut output.oof_candidates);
+                        let indented = lines_done == 0 && !indent_options.hanging;
+                        let indent = if indented { resolved_text_indent } else { 0.0 };
+                        // A float met in a line that has no room left for it beside its text goes
+                        // below that line, and so do the ones after it (CSS2 §9.5.1, rules 5 and 6)
+                        if lines.waits(&breaker, found.advance, indent, &float) {
+                            lines.waiting.push((found.index, float));
+                            continue;
                         }
-
-                        // dbg!(&layout.size);
-                        // dbg!(&layout.location);
+                        let top = lines.slot.y;
+                        let candidates = &mut oof_candidates;
+                        self.place_float(float, top, container_pb, &mut block_ctx, candidates);
+                        lines.placed = found.index + 1;
+                        lines.look_again(&mut breaker, &block_ctx, found.advance);
+                        continue;
                     }
+                    Some(YieldData::LineBreak(line)) => Some(line),
+                    None => None,
+                };
+
+                if let Some(line) = &line
+                    && lines.moves_down(&mut breaker, &block_ctx, line)
+                {
+                    continue;
                 }
+                lines_done += 1;
+                let bottom = breaker.state().line_y() as f32 / scale;
+                for (index, float) in std::mem::take(&mut lines.waiting) {
+                    let candidates = &mut oof_candidates;
+                    self.place_float(float, bottom, container_pb, &mut block_ctx, candidates);
+                    lines.placed = index + 1;
+                }
+                lines.start(&mut breaker, &block_ctx);
             }
             breaker.finish();
             if !next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
-                break;
+                break (lines.skipped, lines.skipped_last);
             }
-        }
+        };
         self.nodes[node_id].element_data_mut().unwrap().line_starts = line_starts;
 
         // Propagate the height consumed by floats placed within this container to the
@@ -701,6 +638,10 @@ impl LayoutPassState<'_> {
         } else {
             0.0
         };
+        #[cfg(feature = "floats")]
+        if has_inline_content {
+            height += skipped;
+        }
 
         // A forced line break (e.g. `<br>` or a preserved newline) at the end of the inline
         // content ends the final line box without starting a new one. Parley still emits an
@@ -717,6 +658,10 @@ impl LayoutPassState<'_> {
             && last_line.items().next().is_none()
         {
             height -= last_line.metrics().line_height;
+            #[cfg(feature = "floats")]
+            {
+                height -= skipped_last;
+            }
         }
 
         #[cfg(feature = "floats")]
@@ -765,8 +710,6 @@ impl LayoutPassState<'_> {
             ),
         }
         .maybe_max(container_pb.sum_axes().map(Some));
-
-        let container_direction = self.layout_style_of(&self.nodes[node_id]).direction();
 
         // `align-content` aligns the line boxes (as a single unit) within the content box in
         // the block axis. Floats are positioned relative to the formatting context and are not
@@ -828,8 +771,20 @@ impl LayoutPassState<'_> {
 
         // Store sizes and positions of inline boxes
         let mut ibox_order: u32 = 0;
-        // acrender: what the atomic inline boxes reach in the root's scrollable overflow
-        let (border_of_root, mut boxes_overflow) = (border, None);
+        // acrender: what the atomic inline boxes and the floats reach in the root's scrollable
+        // overflow, as a block's children into its
+        let mut boxes_overflow: Option<taffy::Rect<f32>> = None;
+        let padding_box = Point {
+            x: border.left,
+            y: border.top,
+        };
+        let mut reaches = |layout: &taffy::Layout, clip| {
+            let reach =
+                super::boxes::overflow_reach(layout, padding_box, clip, is_scroll_container);
+            if let Some(reach) = reach {
+                boxes_overflow = Some(boxes_overflow.map_or(reach, |r| r.union(reach)));
+            }
+        };
         let extracted_boxes = inline_layout.layout.floated_boxes().map(|ibox| {
             let (line, x) = inline_layout
                 .layout
@@ -847,13 +802,13 @@ impl LayoutPassState<'_> {
             let style = self.child_layout_style(node);
             let padding = style
                 .padding()
-                .resolve_or_zero(child_inputs.parent_size, resolve_calc_value);
+                .resolve_or_zero(child_inputs.parent_size.width, resolve_calc_value);
             let border = style
                 .border()
-                .resolve_or_zero(child_inputs.parent_size, resolve_calc_value);
+                .resolve_or_zero(child_inputs.parent_size.width, resolve_calc_value);
             let margin = style
                 .margin()
-                .resolve_or_zero(child_inputs.parent_size, resolve_calc_value);
+                .resolve_or_zero(child_inputs.parent_size.width, resolve_calc_value);
 
             #[cfg(feature = "floats")]
             let is_floated = style.float() != Float::None;
@@ -970,6 +925,7 @@ impl LayoutPassState<'_> {
                 layout.padding = padding; //.map(|p| p / scale);
                 layout.border = border; //.map(|p| p / scale);
                 layout.margin = margin;
+                reaches(layout, clip);
             } else {
                 // Re-measure the box to get its border-box size (this hits the layout
                 // cache). The size cannot be recovered from `ibox` dimensions as the
@@ -1007,18 +963,7 @@ impl LayoutPassState<'_> {
                 layout.padding = padding; //.map(|p| p / scale);
                 layout.border = border; //.map(|p| p / scale);
                 layout.margin = margin;
-                // acrender: the box and what overflows it (a long word in a narrow inline block)
-                // reach into the root's scrollable overflow, as a block's children into its
-                let frame = Point {
-                    x: border_of_root.left,
-                    y: border_of_root.top,
-                };
-                if let Some(reach) =
-                    super::boxes::overflow_reach(layout, frame, clip, is_scroll_container)
-                {
-                    boxes_overflow =
-                        Some(boxes_overflow.map_or(reach, |r: taffy::Rect<f32>| r.union(reach)));
-                }
+                reaches(layout, clip);
 
                 // Translate anchors from item-relative to container-relative
                 // coordinates and collect candidates bubbled from the box's subtree

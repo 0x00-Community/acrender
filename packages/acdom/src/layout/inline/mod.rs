@@ -1,6 +1,8 @@
 mod boxes;
 mod breaks; // acrender
 mod build;
+#[cfg(feature = "floats")]
+mod floats; // acrender
 mod layout;
 
 pub(crate) use build::build_inline_layout_into;

@@ -467,7 +467,7 @@ impl LayoutPassState<'_> {
                     let style = self.child_layout_style(&self.nodes[edge.node]);
                     let side = |r: taffy::Rect<f32>| if edge.end { r.right } else { r.left };
                     // percentages: of the containing block's width (this inline container's content box)
-                    let basis = child_inputs.parent_size;
+                    let basis = child_inputs.parent_size.width;
                     let width = side(style.margin().resolve_or_zero(basis, resolve_calc_value))
                         + side(style.border().resolve_or_zero(basis, resolve_calc_value))
                         + side(style.padding().resolve_or_zero(basis, resolve_calc_value));
@@ -477,7 +477,7 @@ impl LayoutPassState<'_> {
                 let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
                 let margin = style
                     .margin()
-                    .resolve_or_zero(parent_size, resolve_calc_value);
+                    .resolve_or_zero(parent_size.width, resolve_calc_value);
 
                 #[cfg(feature = "floats")]
                 let is_floated = style.float().is_floated();
@@ -528,10 +528,10 @@ impl LayoutPassState<'_> {
                     .then(|| {
                         let padding = style
                             .padding()
-                            .resolve_or_zero(parent_size, resolve_calc_value);
+                            .resolve_or_zero(parent_size.width, resolve_calc_value);
                         let border = style
                             .border()
-                            .resolve_or_zero(parent_size, resolve_calc_value);
+                            .resolve_or_zero(parent_size.width, resolve_calc_value);
                         padding.bottom + border.bottom
                     });
                 let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
@@ -618,7 +618,7 @@ impl LayoutPassState<'_> {
                             style.float().is_floated(),
                             style
                                 .margin()
-                                .resolve_or_zero(parent_size, resolve_calc_value),
+                                .resolve_or_zero(parent_size.width, resolve_calc_value),
                         )
                     };
 
@@ -656,7 +656,7 @@ impl LayoutPassState<'_> {
                             style.clear(),
                             style
                                 .margin()
-                                .resolve_or_zero(parent_size, resolve_calc_value),
+                                .resolve_or_zero(parent_size.width, resolve_calc_value),
                         )
                     };
 
