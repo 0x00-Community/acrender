@@ -615,15 +615,32 @@ fn table_taffy_style(
     acss_taffy::to_taffy_style_in(style, acss_taffy::Used::new(style, calcs), flags, table_wm)
 }
 
-/// The height of the border box that the style of a table asks for, with the padding and
-/// border `edges`
-fn height_of_style(
+/// What the style of a table says of the height of its border box
+#[derive(Clone, Copy, Default)]
+pub(super) struct StyledHeight {
+    pub(super) size: Option<f32>,
+    pub(super) min: Option<f32>,
+    pub(super) max: Option<f32>,
+}
+
+impl StyledHeight {
+    /// The height the table has at least, where its `aspect-ratio` makes it `by_ratio` high
+    fn given(self, by_ratio: Option<f32>) -> Option<f32> {
+        match self.size.or(by_ratio) {
+            Some(height) => Some(height.maybe_clamp(self.min, self.max)),
+            None => self.min,
+        }
+    }
+}
+
+/// The height that the style of a table asks for, with the padding and border `edges`
+pub(super) fn height_of_style(
     style: &taffy::Style<String>,
     edges: f32,
     inputs: &taffy::LayoutInput,
-) -> Option<f32> {
+) -> StyledHeight {
     if inputs.sizing_mode != taffy::SizingMode::InherentSize {
-        return None;
+        return StyledHeight::default();
     }
     let parent = inputs.parent_size.height;
     let around = match style.box_sizing {
@@ -635,11 +652,11 @@ fn height_of_style(
     let min = min.maybe_resolve(parent, resolve_calc_value);
     let max = style.max_size.height;
     let max = max.maybe_resolve(parent, resolve_calc_value);
-    let given = match height {
-        Some(height) => Some(height.maybe_clamp(min, max)),
-        None => min,
-    };
-    given.map(|height| height + around)
+    StyledHeight {
+        size: height.maybe_add(around),
+        min: min.maybe_add(around),
+        max: max.maybe_add(around),
+    }
 }
 
 /// Build the table context of `table_root_node_id`. The anonymous rows and cells its table fixup
@@ -1090,7 +1107,20 @@ impl LayoutPassState<'_> {
         };
         let known = inputs.known_dimensions.height;
         let edges = frame.vertical_axis_sum() - shown;
-        let given = known.or_else(|| height_of_style(style, edges, &inputs));
+        let own = inputs.sizing_mode == taffy::SizingMode::InherentSize;
+        let ratio = self
+            .ratio_of_table(crate::dom_node_id(node_id))
+            .filter(|_| own);
+        let by_ratio = ratio
+            .zip(inputs.known_dimensions.width)
+            .map(|(ratio, width)| {
+                let around = taffy::Size {
+                    width: frame.horizontal_axis_sum() - shown,
+                    height: edges,
+                };
+                ratio.height_of(width, around)
+            });
+        let given = known.or_else(|| height_of_style(style, edges, &inputs).given(by_ratio));
         // The spacing around the rows takes room of theirs even where it is not shown
         let inner = given.map(|given| (given - frame.vertical_axis_sum() - hidden).max(0.0));
         let heights = self.heights_of_rows(context, columns, gap, inner);

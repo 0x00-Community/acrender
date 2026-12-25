@@ -5,7 +5,7 @@
 //! ones) finds what the ratio makes of the sides it can know before it lays them out
 //! (`size_by_ratio`, `size_positioned_by_ratio`), a box finds its height in the width it
 //! gets (`inputs_by_ratio`), and Taffy sees lengths and no ratio. Replaced elements
-//! find both sides themselves (`layout::replaced`), and grid items whose sides are of their grid area
+//! find both sides themselves (`layout::replaced`), as tables in the flow do (`layout::columns`, `layout::table`), and grid items whose sides are of their grid area
 //! are left to Taffy.
 use acss_taffy::ContentLimits;
 use taffy::{
@@ -178,7 +178,7 @@ impl LayoutPassState<'_> {
     /// The ratio of `node`, in the axes of the running algorithm, if it is a box with contents
     fn ratio_of_box(&self, node: &crate::Node) -> Option<Ratio> {
         let style = node.style()?;
-        let ratio = acss_taffy::convert::aspect_ratio(style.groups.aspect_ratio())?;
+        let ratio = self.styled_ratio(style)?;
         let element = node.data.downcast_element()?;
         let table = node
             .display_style()
@@ -191,12 +191,24 @@ impl LayoutPassState<'_> {
         {
             return None;
         }
+        Some(ratio)
+    }
+
+    /// The `aspect-ratio` of `style`, in the axes of the running algorithm
+    pub(super) fn styled_ratio(&self, style: &acss::ComputedStyle) -> Option<Ratio> {
+        let styled = style.groups.aspect_ratio();
+        let ratio = acss_taffy::convert::aspect_ratio(styled)?;
         let border_box =
             *style.groups.box_sizing() == acss::properties::keywords::BoxSizing::BorderBox;
         Some(Ratio {
             ratio: self.layout_frame().logical_aspect_ratio(Some(ratio))?,
-            of_content: style.groups.aspect_ratio().auto || !border_box,
+            of_content: styled.auto || !border_box,
         })
+    }
+
+    /// The ratio of `table`, whose algorithm is running
+    pub(super) fn ratio_of_table(&self, table: crate::NodeId) -> Option<Ratio> {
+        self.styled_ratio(self.nodes[table].style()?)
     }
 
     /// The ratio `child` of `parent` is sized by, and what lays it out

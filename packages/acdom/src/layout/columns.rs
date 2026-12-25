@@ -5,7 +5,7 @@ use taffy::{
     prelude::*,
 };
 
-use super::table::{TableCell, TableContext};
+use super::table::{TableCell, TableContext, height_of_style};
 use super::{LayoutPassState, resolve_calc_value};
 use crate::NodeId;
 
@@ -412,6 +412,21 @@ impl LayoutPassState<'_> {
         };
         let known = inputs.known_dimensions.width;
         let given = known.or_else(|| border_box_of(resolve(style.size.width)));
+        // The height gives the width by the ratio, and its limits those on the width
+        let fills = style.size.width.tag() == taffy::CompactLength::STRETCH_TAG;
+        let ratio = self.ratio_of_table(table);
+        let ratio = ratio.filter(|_| own && given.is_none() && !fills);
+        let edges = (padding + border).vertical_axis_sum() - 2.0 * context.spacing;
+        let height = height_of_style(style, edges, &inputs);
+        let by_ratio = |height: Option<f32>| {
+            let around = Size {
+                width: frame - spacing,
+                height: edges,
+            };
+            Some(ratio?.width_of(height?, around))
+        };
+        let of_height = by_ratio(height.size.maybe_clamp(height.min, height.max));
+        let given = given.or(of_height);
 
         let columns = match layout.is_fixed {
             true => {
@@ -437,19 +452,23 @@ impl LayoutPassState<'_> {
         let gaps = layout.gap * columns.len().saturating_sub(1) as f32;
         let min: f32 = columns.iter().map(|column| column.min).sum();
         let border_box = |columns_width: f32| columns_width + gaps + frame;
+        let margin = style
+            .margin
+            .resolve_or_zero(parent_width, resolve_calc_value);
+        let room = inputs.available_space.width.into_option();
+        let room = room.map(|space| space - margin.horizontal_axis_sum());
         let width = known.unwrap_or_else(|| {
             let of_contents = |available| match available {
                 AvailableSpace::MinContent => border_box(min),
                 AvailableSpace::MaxContent => border_box(max_columns_width(&columns)),
-                AvailableSpace::Definite(space) => {
-                    let margin = style
-                        .margin
-                        .resolve_or_zero(parent_width, resolve_calc_value);
-                    border_box(max_columns_width(&columns))
-                        .min(space - margin.horizontal_axis_sum())
+                AvailableSpace::Definite(_) => {
+                    border_box(max_columns_width(&columns)).maybe_min(room)
                 }
             };
             let width = given.unwrap_or_else(|| match style.size.width.tag() {
+                taffy::CompactLength::STRETCH_TAG if own && room.is_some() => {
+                    room.unwrap_or_default()
+                }
                 taffy::CompactLength::MIN_CONTENT_TAG if own => border_box(min),
                 // Chrome takes no percentages for a width of the contents
                 taffy::CompactLength::MAX_CONTENT_TAG if own => {
@@ -459,9 +478,15 @@ impl LayoutPassState<'_> {
             });
             let max = limits.max.width.or(resolve(style.max_size.width.into()));
             let min = limits.min.width.or(resolve(style.min_size.width.into()));
-            width
-                .maybe_min(border_box_of(max))
-                .maybe_max(border_box_of(min))
+            let (mut min, mut max) = (border_box_of(min), border_box_of(max));
+            if of_height.is_none() {
+                let least = by_ratio(height.min).maybe_min(max);
+                let floor = min.unwrap_or(0.0).max(least.unwrap_or(0.0));
+                let most = by_ratio(height.max).map(|width| width.max(floor));
+                min = min.into_iter().chain(least).reduce(f32::max);
+                max = max.into_iter().chain(most).reduce(f32::min);
+            }
+            width.maybe_min(max).maybe_max(min)
         });
         let columns_width = (width.max(least) - frame - gaps).max(min);
         let mut columns = columns;
