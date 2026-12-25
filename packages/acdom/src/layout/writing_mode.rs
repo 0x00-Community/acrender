@@ -334,7 +334,8 @@ impl BaseDocument {
         };
 
         let placer = &self.nodes[placer_id];
-        let (mut pos, grand_wm, grand_size) = self.placer_geometry(placer, placer_id, root_id);
+        let (mut pos, grand_wm, grand_size) =
+            crate::with_stack(|| self.placer_geometry(placer, placer_id, root_id));
         let logical = placer.unrounded_layout();
         let (location, size) = if grand_wm.is_vertical() {
             let physical = physical_layout(*logical, grand_wm, grand_size);

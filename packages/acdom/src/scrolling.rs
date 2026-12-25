@@ -177,7 +177,8 @@ impl BaseDocument {
                         amount: ScrollAmount::By(remainder),
                         ..request
                     };
-                    return has_changed | self.scroll(request, dispatch_event);
+                    return has_changed
+                        | crate::with_stack(|| self.scroll(request, dispatch_event));
                 }
             }
         }
@@ -238,7 +239,9 @@ impl BaseDocument {
                     amount: ScrollAmount::By(remainder),
                     ..request
                 };
-                return Some(has_changed | self.scroll(request, dispatch_event));
+                return Some(
+                    has_changed | crate::with_stack(|| self.scroll(request, dispatch_event)),
+                );
             }
         }
 

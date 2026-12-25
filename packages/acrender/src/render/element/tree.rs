@@ -40,13 +40,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         parent_style_transform: Affine,
         clip_rect: Rect,
     ) {
-        self.render_phase(
-            scene,
-            node_id,
-            parent_style_transform,
-            clip_rect,
-            Phase::All,
-        );
+        let phase = Phase::All;
+        acdom::with_stack(|| {
+            self.render_phase(scene, node_id, parent_style_transform, clip_rect, phase);
+        });
     }
 
     /// acrender: what [`render_element`](Self::render_element) paints of the element in `phase`
@@ -624,7 +621,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 
         match &node.data {
             NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
-                self.render_phase(scene, node_id, parent_style_transform, clip_rect, phase)
+                acdom::with_stack(|| {
+                    self.render_phase(scene, node_id, parent_style_transform, clip_rect, phase);
+                });
             }
             NodeData::Text(TextNodeData { .. }) => {
                 // Text nodes should never be rendered directly

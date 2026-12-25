@@ -23,6 +23,9 @@ log = "=0.4.35"
 # HTML5ever dependencies
 markup5ever = "=0.40.0"
 
+# acrender: room for the walks that go a call deep per element (`acdom::with_stack`)
+stacker = "=0.1.25"
+
 # Other dependencies from Servo
 atomic_refcell = "=0.1.14"
 smallvec = "=1.16.6"

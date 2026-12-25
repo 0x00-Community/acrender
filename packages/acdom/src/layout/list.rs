@@ -35,7 +35,7 @@ pub(super) fn collect_list_item_children(
             }
             element.list_item_data = Some(Box::new(layout));
             *index += 1;
-            collect_list_item_children(doc, index, reversed, child);
+            crate::with_stack(|| collect_list_item_children(doc, index, reversed, child));
         } else {
             // Unset marker in case it was previously set
             let node = &mut doc.nodes[child];

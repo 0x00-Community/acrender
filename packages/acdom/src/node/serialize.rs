@@ -150,8 +150,11 @@ impl Node {
                 }
 
                 if has_children {
-                    for &child_id in &self.children {
-                        self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
+                    for &child_id in self.children.iter() {
+                        let child = &self.tree()[child_id];
+                        crate::with_stack(|| {
+                            child.write_outer_html_in_style(writer, opts, nesting + 1)
+                        });
                     }
 
                     if matches!(style, OutputStyle::Pretty) {

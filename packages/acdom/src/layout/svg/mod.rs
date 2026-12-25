@@ -78,7 +78,7 @@ mod inline {
         for i in 0..doc.nodes[id].children.len() {
             let child = doc.nodes[id].children[i];
             if !doc.nodes[child].is_svg_foreign_object() {
-                settle_damage(doc, child);
+                crate::with_stack(|| settle_damage(doc, child));
             }
         }
     }

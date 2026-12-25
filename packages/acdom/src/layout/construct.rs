@@ -335,7 +335,7 @@ fn push_hoisted_children_and_pseudos(
         {
             continue;
         }
-        push_hoisted_child(doc, child_id, out, wrap);
+        crate::with_stack(|| push_hoisted_child(doc, child_id, out, wrap));
     }
     doc.nodes[container_node_id].children = children;
     if let Some(after) = doc.nodes[container_node_id].after() {
@@ -437,7 +437,7 @@ fn classify_flow_children(
             // Transparent for box generation: the contents node casts
             // no vote itself — its children decide.
             classification.has_contents = true;
-            classify_flow_children(doc, child_id, classification);
+            crate::with_stack(|| classify_flow_children(doc, child_id, classification));
         } else if matches!(display.inside(), DisplayInside::None) {
             // display:none children generate no boxes and cast no vote.
             continue;

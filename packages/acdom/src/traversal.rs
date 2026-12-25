@@ -540,7 +540,7 @@ impl BaseDocument {
                 result.push(child_id);
             } else {
                 // Recurse into block children
-                self.collect_all_inline_roots_in_subtree(child_id, result);
+                crate::with_stack(|| self.collect_all_inline_roots_in_subtree(child_id, result));
             }
         }
     }

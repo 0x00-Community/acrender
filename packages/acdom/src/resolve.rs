@@ -287,7 +287,8 @@ impl BaseDocument {
                 if self.nodes[child_id].is_out_of_flow() {
                     continue;
                 }
-                let (child_rect_in_self, child_ink) = self.resolve_transforms(child_id);
+                let (child_rect_in_self, child_ink) =
+                    crate::with_stack(|| self.resolve_transforms(child_id));
                 overflow = overflow.union(child_rect_in_self);
                 ink = ink.union(child_ink);
             }
@@ -298,7 +299,8 @@ impl BaseDocument {
             if !self.nodes.contains_key(child_id) {
                 continue;
             }
-            let (child_rect_in_self, child_ink) = self.resolve_transforms(child_id);
+            let (child_rect_in_self, child_ink) =
+                crate::with_stack(|| self.resolve_transforms(child_id));
             overflow = overflow.union(child_rect_in_self);
             ink = ink.union(child_ink);
         }
@@ -308,7 +310,8 @@ impl BaseDocument {
             if self.nodes[pseudo].is_out_of_flow() {
                 continue;
             }
-            let (child_rect_in_self, child_ink) = self.resolve_transforms(pseudo);
+            let (child_rect_in_self, child_ink) =
+                crate::with_stack(|| self.resolve_transforms(pseudo));
             overflow = overflow.union(child_rect_in_self);
             ink = ink.union(child_ink);
         }
@@ -451,7 +454,7 @@ impl BaseDocument {
 
                 // Recurse into newly collected layout children
                 for child_id in layout_children.iter().copied() {
-                    resolve_layout_children_recursive(doc, child_id);
+                    crate::with_stack(|| resolve_layout_children_recursive(doc, child_id));
                     doc.nodes[child_id].layout_parent.set(Some(node_id));
                     doc.nodes[child_id]
                         .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -476,7 +479,7 @@ impl BaseDocument {
                     // them for taffy, which indexes every layout child).
                     layout_children.retain(|child_id| doc.nodes.contains_key(*child_id));
                     for child_id in layout_children.iter().copied() {
-                        resolve_layout_children_recursive(doc, child_id);
+                        crate::with_stack(|| resolve_layout_children_recursive(doc, child_id));
                         doc.nodes[child_id].layout_parent.set(Some(node_id));
                     }
 

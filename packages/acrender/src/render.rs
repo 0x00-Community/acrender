@@ -397,11 +397,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 continue;
             }
             if let Some(child) = self.dom.get_node(r.node) {
-                self.ensure(
-                    cache,
-                    r.node,
-                    placement * PaintCache::place(child, r.transform, self.scale),
-                );
+                let place = placement * PaintCache::place(child, r.transform, self.scale);
+                acdom::with_stack(|| self.ensure(cache, r.node, place));
             }
         }
     }
@@ -468,15 +465,17 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 let place = transform * PaintCache::place(child, r.transform, scale);
                 match pinned.contains(&r.node) {
                     true => deferred.push((r.node, place)),
-                    false => Self::flatten(
-                        cache,
-                        dom,
-                        (pieces, at),
-                        (runs, (pinned, deferred)),
-                        (r.node, r.phase),
-                        place,
-                        scale,
-                    ),
+                    false => acdom::with_stack(|| {
+                        Self::flatten(
+                            cache,
+                            dom,
+                            (pieces, at),
+                            (runs, (pinned, deferred)),
+                            (r.node, r.phase),
+                            place,
+                            scale,
+                        );
+                    }),
                 }
             }
         }

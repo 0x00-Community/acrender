@@ -158,7 +158,9 @@ fn mark(items: &mut [Item], at: Affine, seen: &mut HashSet<NodeId>, places: &mut
                     transform: own * foreign.transform,
                 });
             }
-            Kind::Group(group) => mark(&mut group.items, own * group.transform, seen, places),
+            Kind::Group(group) => crate::with_stack(|| {
+                mark(&mut group.items, own * group.transform, seen, places);
+            }),
             _ => {}
         }
     }

@@ -38,6 +38,16 @@ mod document;
 /// The nodes themsleves, and their data.
 pub mod node;
 
+/// acrender: calls `f`, on more stack when the thread has little left. For the walks that go a call
+/// deep for each element: a page can nest elements deeper than a thread's stack holds frames.
+#[inline]
+pub fn with_stack<R>(f: impl FnOnce() -> R) -> R {
+    /// More than one element takes, with the text it shapes
+    const LEAST: usize = 256 << 10;
+    const MORE: usize = 4 << 20;
+    stacker::maybe_grow(LEAST, MORE, f)
+}
+
 mod acss_sync; // acrender
 mod adopted; // acrender
 mod animation_events; // acrender

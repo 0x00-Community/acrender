@@ -691,13 +691,11 @@ impl BaseDocument {
                     paint_children.push(child_id);
                 }
                 let first_descendant = entries.len();
-                self.build_paint_tree_impl(
-                    child_id,
-                    match is_sc_root {
-                        true => None,
-                        false => Some(&mut entries),
-                    },
-                );
+                let into = match is_sc_root {
+                    true => None,
+                    false => Some(&mut entries),
+                };
+                crate::with_stack(|| self.build_paint_tree_impl(child_id, into));
 
                 // acrender: a scroll container that is not a stacking context paints its overlay
                 // scrollbars after the layers it contains (those whose containing-block chain

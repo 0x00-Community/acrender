@@ -156,12 +156,12 @@ impl LayoutPassState<'_> {
         for index in 0..self.child_count(node_id) {
             let child = self.get_child_id(node_id, index);
             if !self.is_out_of_flow(child) {
-                self.round_inner(child, placer, snap, pos, rounded_pos);
+                crate::with_stack(|| self.round_inner(child, placer, snap, pos, rounded_pos));
             }
         }
         for index in 0..self.hoisted_child_count(node_id) {
             let child = self.get_hoisted_child_id(node_id, index);
-            self.round_inner(child, placer, snap, pos, rounded_pos);
+            crate::with_stack(|| self.round_inner(child, placer, snap, pos, rounded_pos));
         }
         // acrender: a table's rows and row groups are not among its layout children, but have a box
         // placed in its border box as the cells are (`TableContext::part_layouts`)

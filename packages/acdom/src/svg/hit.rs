@@ -191,7 +191,8 @@ fn hit(items: &[Item], p: Point, boxes: &mut dyn FnMut(NodeId) -> bool) -> Optio
                 if group.clip.is_some_and(|clip| !clip.contains(p)) {
                     return None;
                 }
-                return hit(&group.items, group.transform.inverse() * p, boxes);
+                let p = group.transform.inverse() * p;
+                return crate::with_stack(|| hit(&group.items, p, boxes));
             }
             Kind::Shape(shape) => shape.is_at(p, item.bounds),
             Kind::Text(text) => text.is_at(p, item.bounds),
@@ -221,7 +222,7 @@ fn find(items: &[Item], at: Affine, node: NodeId, around: &[NodeId]) -> Option<(
         }
         match &item.kind {
             Kind::Group(group) if around.contains(&item.node) => {
-                find(&group.items, own * group.transform, node, around)
+                crate::with_stack(|| find(&group.items, own * group.transform, node, around))
             }
             _ => None,
         }

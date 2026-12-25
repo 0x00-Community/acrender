@@ -511,7 +511,7 @@ impl<'p> Painter<'_, 'p> {
                 if let Some(clip) = &group.clip {
                     self.scene.push_clip_layer(Fill::NonZero, at, clip);
                 }
-                self.items(&group.items, at * group.transform);
+                acdom::with_stack(|| self.items(&group.items, at * group.transform));
                 if group.clip.is_some() {
                     self.scene.pop_layer();
                 }

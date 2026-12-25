@@ -202,9 +202,12 @@ impl LayoutPassState<'_> {
         }
         let disturbances = self.disturbances;
         #[cfg(feature = "writing-mode")]
-        let output = self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx);
+        let output =
+            crate::with_stack(|| self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx));
         #[cfg(not(feature = "writing-mode"))]
-        let output = self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx);
+        let output = crate::with_stack(|| {
+            self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx)
+        });
         // acrender: see `LayoutData::disturbed`
         if inputs.run_mode == RunMode::ComputeSize && self.disturbances != disturbances {
             self.nodes[dom_node_id(node_id)].layout_data_mut().disturbed = true;

@@ -67,7 +67,7 @@ impl BaseDocument {
             if keeps_its_direction(data) || unread.into_iter().any(|l| is_html(data, l)) {
                 return None;
             }
-            self.first_strong_direction(child)
+            crate::with_stack(|| self.first_strong_direction(child))
         })
     }
 

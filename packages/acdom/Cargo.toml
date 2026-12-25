@@ -73,6 +73,7 @@ writeable = { workspace = true, optional = true }
 
 # Other dependencies
 slotmap = { workspace = true }
+stacker = { workspace = true }
 bitflags = { workspace = true }
 tracing = { workspace = true, optional = true }
 acss = { workspace = true }

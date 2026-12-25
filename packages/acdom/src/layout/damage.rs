@@ -872,4 +872,42 @@ mod tests {
                 .is_none_or(|damage| damage.is_empty())
         );
     }
+
+    /// acrender: boxes nested deeper than a test thread's 2 MiB stack holds frames for (a debug
+    /// build took 100 of them, a release build some 300) are laid out, placed and hit
+    #[test]
+    fn fifteen_hundred_nested_boxes_are_laid_out_and_hit() {
+        let depth = 1_500;
+        for display in [
+            "block",
+            "flex",
+            "grid",
+            "inline-block",
+            "table",
+            "flow-root; overflow: hidden",
+        ] {
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(300, 300, 1.0, ColorScheme::Light)),
+                ..DocumentConfig::default()
+            };
+            let mut doc = test_html::load("<style>body { margin: 0 }</style><p id=p></p>", config);
+            let attribute =
+                |name: &str| crate::QualName::new(None, markup5ever::ns!(), name.into());
+            let mut at = by_id(&doc, "p");
+            let mut m = doc.mutate();
+            for _ in 0..depth {
+                let inner = m.create_element(crate::qual_name!("div", html), vec![]);
+                m.set_attribute(inner, attribute("style"), &format!("display: {display}"));
+                m.append_children(at, &[inner]);
+                at = inner;
+            }
+            m.set_attribute(at, attribute("style"), "width: 30px; height: 20px");
+            drop(m);
+            doc.resolve(0.0);
+            let rect = doc.get_client_bounding_rect(at).unwrap();
+            assert_eq!((rect.width, rect.height), (30.0, 20.0), "{display}");
+            let (x, y) = (rect.x as f32 + 5.0, rect.y as f32 + 5.0);
+            assert_eq!(doc.element_from_point(x, y), Some(at), "{display}");
+        }
+    }
 }

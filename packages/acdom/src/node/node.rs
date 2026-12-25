@@ -1651,9 +1651,11 @@ impl Node {
                 continue;
             };
             let hit = match child.painted_whole_in(self) {
-                Some(whole) if whole == phase => child.hit_inner(x, y, scale, scrollbar),
+                Some(whole) if whole == phase => {
+                    crate::with_stack(|| child.hit_inner(x, y, scale, scrollbar))
+                }
                 Some(_) => None,
-                None => child.hit_phase(x, y, scale, scrollbar, phase),
+                None => crate::with_stack(|| child.hit_phase(x, y, scale, scrollbar, phase)),
             };
             if hit.is_some() {
                 return hit;
@@ -1799,7 +1801,7 @@ impl Node {
         if let Some(root) = child.inline_root {
             return node.hit_span_layer(tree.get(root)?, x - pos.x, y - pos.y);
         }
-        node.hit_inner(x - pos.x, y - pos.y, scale, scrollbar)
+        crate::with_stack(|| node.hit_inner(x - pos.x, y - pos.y, scale, scrollbar))
     }
 
     /// Find the inline root ancestor of this node (or self if this is an inline root).

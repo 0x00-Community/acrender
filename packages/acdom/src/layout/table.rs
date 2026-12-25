@@ -1656,7 +1656,7 @@ fn tabular_children(doc: &mut BaseDocument, container_id: NodeId, out: &mut Vec<
             child.layout_parent.set(None);
         }
         if display.is_contents() {
-            tabular_children(doc, child_id, out);
+            crate::with_stack(|| tabular_children(doc, child_id, out));
         } else if !display.is_none() {
             out.push(child_id);
         }
