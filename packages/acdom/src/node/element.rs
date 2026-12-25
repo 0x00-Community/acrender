@@ -154,6 +154,8 @@ pub struct ElementData {
 #[derive(Debug, Clone)]
 pub struct LayoutData {
     pub cache: Cache,
+    /// acrender: the baselines of the sizes measured for it, which `cache` does not keep
+    pub measured_baselines: MeasuredBaselines,
     /// acrender: the sizes of its contents alone (`layout::limits`), which `cache` has no place for:
     /// its entries are all of one sizing mode
     pub content_cache: Option<Box<Cache>>,
@@ -196,10 +198,47 @@ pub struct LayoutData {
     pub writing_mode: acss_taffy::Frame,
 }
 
+/// acrender: the baselines a box was measured with, by its size. An empty list is that of a box
+/// without any
+#[derive(Debug, Clone, Default)]
+pub struct MeasuredBaselines(Vec<(taffy::Size<f32>, taffy::Baselines)>);
+
+impl MeasuredBaselines {
+    /// No more than the sizes [`Cache`] keeps
+    const MOST: usize = 9;
+
+    pub(crate) fn store(&mut self, output: &taffy::LayoutOutput) {
+        if output.baselines == taffy::Baselines::NONE && self.0.is_empty() {
+            return;
+        }
+        self.0.retain(|(size, _)| *size != output.size);
+        if self.0.len() == Self::MOST {
+            self.0.remove(0);
+        }
+        self.0.push((output.size, output.baselines));
+    }
+
+    /// The baselines at `size`; `None` when they are not known
+    pub(crate) fn at(&self, size: taffy::Size<f32>) -> Option<taffy::Baselines> {
+        if self.0.is_empty() {
+            return Some(taffy::Baselines::NONE);
+        }
+        let known = self.0.iter().find(|(at, _)| *at == size);
+        known.map(|(_, baselines)| *baselines)
+    }
+}
+
 impl LayoutData {
+    pub(crate) fn clear_caches(&mut self) {
+        self.cache.clear();
+        self.measured_baselines.0.clear();
+        self.content_cache = None;
+    }
+
     pub const fn new() -> Self {
         Self {
             cache: Cache::new(),
+            measured_baselines: MeasuredBaselines(Vec::new()),
             content_cache: None,
             cell_baseline: None,
             baseline_shift: taffy::Rect::ZERO,

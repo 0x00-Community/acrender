@@ -962,7 +962,16 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         if data.disturbed && inputs.run_mode == RunMode::PerformLayout {
             return None;
         }
-        data.cache.get(inputs)
+        let mut output = data.cache.get(inputs)?;
+        // acrender: a size it was measured in comes without its baselines, and a line places a box
+        // without any by its bottom edge. Chrome 159 leaves an `inline-block` where it is when its
+        // block is laid out again; acdom moved it 2.6px up
+        if inputs.run_mode == RunMode::ComputeSize
+            && inputs.axis != taffy::RequestedAxis::Horizontal
+        {
+            output.baselines = data.measured_baselines.at(output.size)?;
+        }
+        Some(output)
     }
 
     #[inline]
@@ -985,6 +994,11 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         let data = node.layout_data_mut();
         if inputs.run_mode == RunMode::PerformLayout {
             data.disturbed = false; // acrender
+        }
+        if inputs.run_mode == RunMode::ComputeSize
+            && inputs.axis != taffy::RequestedAxis::Horizontal
+        {
+            data.measured_baselines.store(&layout_output);
         }
         data.cache.store(inputs, layout_output);
     }

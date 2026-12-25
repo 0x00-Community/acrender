@@ -342,8 +342,7 @@ impl LayoutPassState<'_> {
         if node.baseline_shift() != shift {
             let data = node.layout_data_mut();
             data.baseline_shift = shift;
-            data.cache.clear();
-            data.content_cache = None;
+            data.clear_caches();
         }
     }
 
