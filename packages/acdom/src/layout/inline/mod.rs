@@ -916,6 +916,7 @@ mod tests {
     /// Chrome 159: a percentage in a box sized by its content does not count while the content is
     /// measured, and is of the width that comes out then; a float in it does count. acdom took the
     /// percentages of the space there was, 500px wide here, and left the floats out
+    #[cfg(feature = "floats")]
     #[test]
     fn a_box_sized_by_its_content_measures_percentages_and_floats_in_it() {
         let html = "<style>body { margin: 0; width: 500px; font: 10px/10px monospace } \
