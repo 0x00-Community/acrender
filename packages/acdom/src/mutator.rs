@@ -316,10 +316,11 @@ impl DocumentMutator<'_> {
             self.doc.note_language(value);
         }
         self.doc.slot_attribute_changes(node_id, &changed, false); // acrender
+        let before = self.image_attribute_state(node_id, &changed); // acrender
         self.set_attribute_inner(node_id, name, value);
         self.doc.slot_attribute_changes(node_id, &changed, true); // acrender
         self.label_attribute_changed(node_id, &changed);
-        self.image_attribute_changed(node_id, &changed);
+        self.image_attribute_changed(node_id, &changed, before);
         self.doc.acss_attribute_changed(node_id, &changed);
     }
 
@@ -339,9 +340,23 @@ impl DocumentMutator<'_> {
         }
     }
 
+    /// acrender: what an attribute whose values are keywords says about the picture of an `<img>`
+    fn image_attribute_state(&self, node_id: NodeId, name: &QualName) -> Option<&'static str> {
+        let element = self.doc.nodes[node_id].element_data()?;
+        image_request::state_of(&name.local, element.attr(name.local.clone()))
+            .filter(|_| element.name.local == local_name!("img"))
+    }
+
     /// acrender: an attribute was set or removed that says what picture an `<img>` shows
-    fn image_attribute_changed(&mut self, node_id: NodeId, name: &QualName) {
-        if name.ns != markup5ever::ns!() {
+    /// (`before` is the [`image_attribute_state`](Self::image_attribute_state) it had)
+    fn image_attribute_changed(
+        &mut self,
+        node_id: NodeId,
+        name: &QualName,
+        before: Option<&'static str>,
+    ) {
+        let same = before.is_some() && before == self.image_attribute_state(node_id, name);
+        if name.ns != markup5ever::ns!() || same {
             return;
         }
         let tag = self.doc.nodes[node_id]
@@ -355,7 +370,7 @@ impl DocumentMutator<'_> {
                 && !self.doc.is_loading_lazy(node_id)
             {
                 // one waiting to come near is fetched at once when it is no longer a lazy one
-                self.doc.update_image(node_id, ImageUpdate::Wanted);
+                self.doc.update_image(node_id, ImageUpdate::Eager);
             }
         } else if tag == Some(local_name!("source")) && image_request::of_source(&name.local) {
             self.doc.source_attribute_changed(node_id);
@@ -365,9 +380,9 @@ impl DocumentMutator<'_> {
     fn set_attribute_inner(&mut self, node_id: NodeId, name: QualName, value: &str) {
         // acrender: setting an attribute to the value it already has changes nothing. Not for `value`
         // (it resets a text input's edited text), `style` (the CSSOM edits the declarations without
-        // touching the attribute text) or an <img>'s `src` / `srcset` (setting them, even to the same
+        // touching the attribute text) or an <img>'s `src` / `srcset` / `sizes` (setting them, even to the same
         // value, loads the image again, as browsers do after a failed load).
-        let image_source = matches!(&*name.local, "src" | "srcset")
+        let image_source = matches!(&*name.local, "src" | "srcset" | "sizes")
             && self.doc.nodes[node_id]
                 .element_data()
                 .is_some_and(|e| e.name.local == local_name!("img"));
@@ -516,10 +531,11 @@ impl DocumentMutator<'_> {
         // acrender: acss hears about it after the change
         let changed = name.clone();
         self.doc.slot_attribute_changes(node_id, &changed, false); // acrender
+        let before = self.image_attribute_state(node_id, &changed); // acrender
         self.clear_attribute_inner(node_id, name);
         self.doc.slot_attribute_changes(node_id, &changed, true); // acrender
         self.label_attribute_changed(node_id, &changed);
-        self.image_attribute_changed(node_id, &changed);
+        self.image_attribute_changed(node_id, &changed, before);
         self.doc.acss_attribute_changed(node_id, &changed);
     }
 

@@ -923,9 +923,9 @@ impl ElementCx<'_, '_> {
         if !(px.width > 0.0 && px.height > 0.0) {
             return;
         }
-        let (width, height) = svg.natural_size_in((px.width / zoom, px.height / zoom));
         let density = self.element.image_density() as f32;
-        let natural = taffy::Size { width, height }.map(|side| side * zoom / density);
+        let (width, height) = svg.dense_size_in((px.width / zoom, px.height / zoom), density);
+        let natural = taffy::Size { width, height }.map(|side| side * zoom);
         let fitted = compute_object_fit(px, Some(natural), *self.style.groups.object_fit());
         let size = taffy::Size {
             width: fitted.width * device.width / px.width,

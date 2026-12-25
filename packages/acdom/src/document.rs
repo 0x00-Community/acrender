@@ -396,6 +396,8 @@ pub struct BaseDocument {
     /// acrender: the `<img>`s whose source set may give another source on another screen
     pub(crate) responsive_images: std::collections::BTreeSet<NodeId>,
     pub(crate) screen_changed_for_images: bool,
+    /// acrender: those with `sizes=auto` whose box has another width since their source was picked
+    pub(crate) resized_images: std::collections::BTreeSet<NodeId>,
     /// acrender: see `set_defers_image_updates`
     pub(crate) defers_image_updates: bool,
 
@@ -551,6 +553,7 @@ impl BaseDocument {
             image_updates: Default::default(),
             responsive_images: Default::default(),
             screen_changed_for_images: false,
+            resized_images: Default::default(),
             defers_image_updates: false,
             sheet_loads: HashMap::new(),
             settled_sheets: Vec::new(),
@@ -1643,6 +1646,7 @@ impl BaseDocument {
         self.lazy_images.retain(|id| alive(id));
         self.image_updates.retain(|id| alive(id));
         self.responsive_images.retain(|id| alive(id));
+        self.resized_images.retain(|id| alive(id));
         self.sheet_sources.retain(|id, _| alive(id));
         self.settled_sheets.retain(|id| alive(id));
         self.pending_style_image_nodes.retain(|id| alive(id));

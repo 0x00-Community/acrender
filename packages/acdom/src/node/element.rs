@@ -66,6 +66,13 @@ pub struct ElementData {
     /// acrender: how many times it asked for a picture
     pub image_asks: u32,
 
+    /// acrender: how many times it was given another picture to show than it had, or asked again
+    /// for one that was not here
+    pub image_changes: u32,
+
+    /// acrender: how wide an \<img\> with `sizes=auto` was last laid out
+    pub(crate) image_width: Option<f32>,
+
     /// acrender: how many load attempts of this \<img\> have ended (loaded, failed or taken
     /// from the cache), so each one can fire its own load / error event
     pub image_loads: u32,
@@ -352,6 +359,8 @@ impl Clone for ElementData {
             image_request: None,
             image_shown: self.image_shown.clone(),
             image_asks: 0,
+            image_changes: 0,
+            image_width: None,
             image_dimensions: None,
             image_loads: 0,
             custom_states: ThinVec::new(),
@@ -465,6 +474,8 @@ impl ElementData {
             image_request: None,
             image_shown: None,
             image_asks: 0,
+            image_changes: 0,
+            image_width: None,
             image_dimensions: None,
             image_loads: 0,
             custom_states: ThinVec::new(),

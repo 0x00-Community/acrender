@@ -146,8 +146,16 @@ impl SvgImageData {
     /// The size it has where it may be `area` large (css-images-3 §4.3, "default sizing"): what it does not
     /// say comes from its ratio, then from the area
     pub fn natural_size_in(&self, area: (f32, f32)) -> (f32, f32) {
+        self.dense_size_in(area, 1.0)
+    }
+
+    /// The same when `density` of its px go to a CSS px (`srcset`): what it says is that much
+    /// smaller, the area is not
+    pub fn dense_size_in(&self, area: (f32, f32), density: f32) -> (f32, f32) {
         let ratio = self.viewbox_aspect_ratio();
-        match (self.intrinsic_width(), self.intrinsic_height(), ratio) {
+        let width = self.intrinsic_width().map(|width| width / density);
+        let height = self.intrinsic_height().map(|height| height / density);
+        match (width, height, ratio) {
             (Some(w), Some(h), _) => (w, h),
             (Some(w), None, Some(ratio)) => (w, w / ratio),
             (None, Some(h), Some(ratio)) => (h * ratio, h),
@@ -162,6 +170,11 @@ impl SvgImageData {
     /// The size it has where nothing says how large it may be
     pub fn intrinsic_size(&self) -> (f32, f32) {
         self.natural_size_in(DEFAULT_SIZE)
+    }
+
+    /// The same at `density` (see [`dense_size_in`](Self::dense_size_in))
+    pub fn dense_size(&self, density: f32) -> (f32, f32) {
+        self.dense_size_in(DEFAULT_SIZE, density)
     }
 
     /// The intrinsic width in CSS px, when the root says one that is not a percentage

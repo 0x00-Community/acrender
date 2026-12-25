@@ -90,7 +90,7 @@ impl BaseDocument {
                 .is_some_and(|root| root.id == node_id)
     }
 
-    fn has_box(&self, node_id: NodeId) -> bool {
+    pub(crate) fn has_box(&self, node_id: NodeId) -> bool {
         let node = &self.nodes[node_id];
         node.flags.is_in_document() && node.style().is_some_and(|s| !s.is_display_none())
     }

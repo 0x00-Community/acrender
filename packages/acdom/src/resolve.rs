@@ -134,6 +134,7 @@ impl BaseDocument {
                 // acrender: a box whose content shrank keeps no scroll offset beyond its new end
                 self.clamp_scroll_offsets();
                 self.nodes.bump_geometry_generation();
+                self.auto_sized_images_laid_out();
             }
             if round > 0 || !self.acss_timelines_changed() {
                 break;

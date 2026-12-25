@@ -39,7 +39,9 @@ pub(crate) enum ImageUpdate {
     Element,
     /// The same one, and it is wanted although `loading=lazy`
     Wanted,
-    /// The viewport or its scale changed
+    /// `loading` is no longer `lazy`: the source it picked before is fetched
+    Eager,
+    /// The viewport or its scale changed, or how wide it is laid out with `sizes=auto`
     Screen,
 }
 
@@ -49,6 +51,30 @@ pub(crate) fn of_image(name: &LocalName) -> bool {
         &**name,
         "src" | "srcset" | "sizes" | "crossorigin" | "referrerpolicy"
     )
+}
+
+/// What the value of an attribute of an `<img>` stands for: another one with the same meaning
+/// changes nothing
+pub(crate) fn state_of(name: &LocalName, value: Option<&str>) -> Option<&'static str> {
+    const POLICIES: [&str; 8] = [
+        "no-referrer",
+        "no-referrer-when-downgrade",
+        "same-origin",
+        "origin",
+        "strict-origin",
+        "origin-when-cross-origin",
+        "strict-origin-when-cross-origin",
+        "unsafe-url",
+    ];
+    match &**name {
+        "crossorigin" => Some(ImageKey::cors_of(value)),
+        "referrerpolicy" => {
+            let same =
+                |policy: &&str| value.is_some_and(|value| value.eq_ignore_ascii_case(policy));
+            Some(POLICIES.into_iter().find(|p| same(p)).unwrap_or_default())
+        }
+        _ => None,
+    }
 }
 
 /// The attributes of a `<source>` that the images after it follow
@@ -79,20 +105,23 @@ impl BaseDocument {
     }
 
     /// The `<img>` asks for its picture again, with the next `flush_image_updates`; at once when
-    /// its `src` is all it has and that picture is already here
+    /// its `src` is all it has and that picture is already here, or it has no source: a script that
+    /// clears `src` sees at once that the picture is gone
     pub(crate) fn image_changed(&mut self, node_id: NodeId) {
-        let plain = self.nodes[node_id].attr(local_name!("srcset")).is_none()
+        let node = &self.nodes[node_id];
+        let plain = node
+            .attr(local_name!("srcset"))
+            .is_none_or(|srcset| srcset.trim().is_empty())
             && self.picture_of(node_id).is_none();
         let here = plain
-            && self.nodes[node_id]
-                .attr(local_name!("src"))
-                .and_then(|src| self.url.resolve_relative(src))
-                .is_some_and(|url| {
-                    let cors =
-                        ImageKey::cors_of(self.nodes[node_id].attr(local_name!("crossorigin")));
+            && match node.attr(local_name!("src")) {
+                None | Some("") => true,
+                Some(src) => self.url.resolve_relative(src).is_some_and(|url| {
+                    let cors = ImageKey::cors_of(node.attr(local_name!("crossorigin")));
                     self.image_cache
                         .contains_key(&ImageKey::new(url.as_str(), cors))
-                });
+                }),
+            };
         match here {
             true => self.update_image(node_id, ImageUpdate::Element),
             false => {
@@ -147,7 +176,14 @@ impl BaseDocument {
 
     /// Whether some `<img>` is to ask for its picture (`flush_image_updates`)
     pub fn has_image_updates(&self) -> bool {
-        !self.image_updates.is_empty() || self.screen_changed_for_images
+        !self.image_updates.is_empty()
+            || !self.resized_images.is_empty()
+            || self.screen_changed_for_images
+    }
+
+    /// Whether `<img>` `node_id` is to ask for its picture
+    pub fn has_image_update(&self, node_id: NodeId) -> bool {
+        self.image_updates.contains(&node_id)
     }
 
     /// The `<img>`s whose source set changed ask for their pictures. A mutator does it as it ends,
@@ -162,17 +198,30 @@ impl BaseDocument {
                 self.update_image(node_id, ImageUpdate::Element);
             }
         }
-        if std::mem::take(&mut self.screen_changed_for_images) {
-            for node_id in self.responsive_images.clone() {
-                match self.get_node(node_id).is_some() {
-                    true => self.update_image(node_id, ImageUpdate::Screen),
-                    false => {
-                        self.responsive_images.remove(&node_id);
-                    }
+        let resized = std::mem::take(&mut self.resized_images);
+        updated |= !resized.is_empty();
+        let others = match std::mem::take(&mut self.screen_changed_for_images) {
+            true => self.responsive_images.clone(),
+            false => resized,
+        };
+        for node_id in others {
+            match self.get_node(node_id).is_some() {
+                true => self.update_image(node_id, ImageUpdate::Screen),
+                false => {
+                    self.responsive_images.remove(&node_id);
                 }
             }
         }
         updated
+    }
+
+    /// The same for `<img>` `node_id` alone, whose own attributes changed
+    pub fn flush_image_update(&mut self, node_id: NodeId) -> bool {
+        if !self.image_updates.contains(&node_id) || self.get_node(node_id).is_none() {
+            return false;
+        }
+        self.update_image(node_id, ImageUpdate::Element);
+        self.has_browsing_context(node_id)
     }
 
     /// The element `width` and `height` of image `element` are taken from, when it is not itself
@@ -223,12 +272,15 @@ impl BaseDocument {
                 continue;
             };
             if attr(self, local_name!("media")).is_some_and(|media| !self.media_matches_now(&media))
-                || attr(self, local_name!("type"))
-                    .is_some_and(|kind| !crate::preload::type_supported("image", &kind))
+                || attr(self, local_name!("type")).is_some_and(|kind| {
+                    !kind.trim().is_empty() && !crate::preload::type_supported("image", &kind)
+                })
             {
                 continue;
             }
-            let sizes = attr(self, local_name!("sizes"));
+            // a <source> that says no sizes has those of a lazy image laid out by `sizes=auto`
+            let sizes = attr(self, local_name!("sizes"))
+                .or_else(|| auto.is_some().then(|| "auto".to_owned()));
             let set = self.pick_source(&srcset, sizes.as_deref(), None, auto);
             if set.is_some() {
                 let sized = attr(self, local_name!("width")).is_some()
@@ -260,21 +312,44 @@ impl BaseDocument {
             .map(|(url, density)| (url.into_owned(), density))
     }
 
-    /// `sizes=auto` of a lazy image: how wide it is laid out
+    fn is_auto_sized(&self, node_id: NodeId) -> bool {
+        let first = self.nodes[node_id]
+            .attr(local_name!("sizes"))
+            .and_then(|sizes| sizes.split(',').next());
+        first.is_some_and(|first| first.trim().eq_ignore_ascii_case("auto"))
+            && self.is_loading_lazy(node_id)
+    }
+
+    /// `sizes=auto` of a lazy image in the document: how wide it is laid out, or was before it had
+    /// no box
     fn auto_source_size(&self, node_id: NodeId) -> Option<f32> {
         let node = &self.nodes[node_id];
-        let sizes = node.attr(local_name!("sizes"))?.trim_start();
-        let is_auto = sizes
-            .split(',')
-            .next()
-            .is_some_and(|first| first.trim_end().eq_ignore_ascii_case("auto"));
-        if !is_auto || !self.is_loading_lazy(node_id) || !node.flags.is_in_document() {
+        if !node.flags.is_in_document() || !self.is_auto_sized(node_id) {
             return None;
         }
-        node.try_layout_data()?;
-        let layout = node.final_layout();
-        let edges = (layout.padding + layout.border).horizontal_axis_sum();
-        Some((layout.size.width - edges).max(0.0)).filter(|width| *width > 0.0)
+        node.element_data()?.image_width
+    }
+
+    /// Layout ran: the lazy images with `sizes=auto` that are as wide as they were not before pick
+    /// their source again with the next `flush_image_updates`
+    pub(crate) fn auto_sized_images_laid_out(&mut self) {
+        for node_id in self.responsive_images.clone() {
+            let laid_out = self
+                .get_node(node_id)
+                .is_some_and(|node| node.try_layout_data().is_some());
+            if !laid_out || !self.has_box(node_id) || !self.is_auto_sized(node_id) {
+                continue;
+            }
+            let layout = self.nodes[node_id].final_layout();
+            let edges = (layout.padding + layout.border).horizontal_axis_sum();
+            let width = Some((layout.size.width - edges).max(0.0));
+            if let Some(element) = self.nodes[node_id].element_data_mut()
+                && element.image_width != width
+            {
+                element.image_width = width;
+                self.resized_images.insert(node_id);
+            }
+        }
     }
 
     /// Whether the image already asked for the picture its source set gives (it came, failed or is
@@ -289,6 +364,17 @@ impl BaseDocument {
             let element = self.nodes[node_id].element_data();
             element.is_some_and(|e| e.image_request.as_ref().is_some_and(|r| r.source == source))
         }
+    }
+
+    /// The URL of the picture image `node_id` shows or could not show; none while another one that
+    /// was asked for since is on its way, unless only the screen changed
+    pub fn image_url(&self, node_id: NodeId) -> Option<&str> {
+        let element = self.get_node(node_id)?.element_data()?;
+        let waits = |r: &ImageRequest| r.key.is_some() && !r.for_screen;
+        if element.image_request.as_deref().is_some_and(waits) {
+            return None;
+        }
+        Some(&element.image_shown.as_ref()?.url)
     }
 
     /// Whether the picture of `node_id` is on its way, or about to be asked for
@@ -308,7 +394,12 @@ impl BaseDocument {
         if !self.has_browsing_context(node_id) {
             return;
         }
-        let source = self.select_image_source(node_id);
+        let source = match why {
+            ImageUpdate::Eager => self.nodes[node_id]
+                .element_data()
+                .and_then(|e| e.image_request.as_ref()?.source.clone()),
+            _ => self.select_image_source(node_id),
+        };
         let Some(element) = self.nodes[node_id].element_data() else {
             return;
         };
@@ -327,20 +418,24 @@ impl BaseDocument {
                 return self.image_density_changed(node_id, *density);
             }
         }
-        let asks = source.is_some()
-            || element.attr(local_name!("src")).is_some()
-            || self.responsive_images.contains(&node_id);
+        let asks = source.is_some() || element.attr(local_name!("src")).is_some();
         let cors = ImageKey::cors_of(element.attr(local_name!("crossorigin")));
         // a picture that is shown follows the screen however far the page is from it
-        let lazy = why != ImageUpdate::Wanted
+        let lazy = !matches!(why, ImageUpdate::Wanted | ImageUpdate::Eager)
             && !(why == ImageUpdate::Screen && shows)
             && self.defers_lazy_images
             && self.is_loading_lazy(node_id);
         let url = source.as_ref().and_then(|(raw, _)| self.resolve_url(raw));
         self.lazy_images.remove(&node_id);
+        let shown = shows.then_some(element.image_shown.as_ref()).flatten();
+        let is_here = url.as_ref().is_some_and(|url| {
+            let key = ImageKey::new(url.as_str(), cors);
+            shown.is_some_and(|shown| shown.url == key.url) && self.image_cache.contains_key(&key)
+        });
 
         let element = self.nodes[node_id].element_data_mut().unwrap();
         element.image_asks += 1;
+        element.image_changes += u32::from(!is_here);
         element.image_request = asks.then(|| {
             Box::new(ImageRequest {
                 source,
@@ -710,6 +805,31 @@ mod tests {
         assert_eq!(page.size("i"), (0.0, 0.0));
         page.set("i", "src", "");
         assert_eq!(page.shown("i"), (None, 1.0, 3));
+    }
+
+    #[test]
+    fn sizes_auto_is_how_wide_the_image_is_laid_out() {
+        let mut page = Page::new(
+            "<picture><source srcset='50x5.png 50w, 500x50.png 500w' type=''>\
+             <img id=a loading=lazy sizes=auto style='width: 40px; height: 10px'></picture>",
+            1.0,
+        );
+        page.doc.set_defers_lazy_images(true);
+        page.answer();
+        page.size("a");
+        let id = page.id("a");
+        page.doc.update_image(id, ImageUpdate::Wanted);
+        page.answer();
+        assert_eq!(page.shown("a").0.as_deref(), Some("50x5.png"));
+        // wider: another one; without a box: the last width counts
+        page.set("a", "style", "width: 400px; height: 10px");
+        page.size("a");
+        page.size("a");
+        page.answer();
+        assert_eq!(page.shown("a").0.as_deref(), Some("500x50.png"));
+        page.set("a", "style", "display: none");
+        page.size("a");
+        assert_eq!(page.doc.auto_source_size(id), Some(400.0));
     }
 
     #[test]
