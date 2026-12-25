@@ -381,6 +381,8 @@ pub struct BaseDocument {
     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
     // keyed by request id
     pub(crate) pending_critical_resources: HashSet<usize>,
+    /// acrender: see `set_links_block_rendering`
+    pub(crate) links_block_rendering: bool,
 
     /// acrender: the current stylesheet or preload fetch of each `<link>` in the document (see
     /// SheetLoad), and the links whose fetch has settled since `take_settled_stylesheets`
@@ -526,6 +528,7 @@ impl BaseDocument {
             file_inputs: Default::default(),
             top_layer: Vec::new(),
             pending_critical_resources: HashSet::new(),
+            links_block_rendering: true,
             sheet_loads: HashMap::new(),
             settled_sheets: Vec::new(),
             sheet_sources: HashMap::new(),
@@ -1313,7 +1316,11 @@ impl BaseDocument {
         }
         self.settled_sheets.retain(|&id| id != node_id);
 
-        if is_in_head && !self.net_provider.is_noop() {
+        if is_in_head
+            && self.links_block_rendering
+            && self.link_applies(node_id)
+            && !self.net_provider.is_noop()
+        {
             self.pending_critical_resources.insert(handler.request_id());
         }
 
@@ -1706,6 +1713,27 @@ impl BaseDocument {
             DocumentEvent::SheetResponse { load, failed } => self.sheet_response(load, failed),
             DocumentEvent::NavigateIframe { node_id, url } => self.navigate_iframe(node_id, url),
         }
+    }
+
+    /// acrender: whether the stylesheets of the `<link>`s put in the `<head>` from now on block
+    /// rendering while they load. Only those of the document's parser do, so an embedder whose
+    /// page has scripts turns this off once the document is parsed
+    /// (<https://html.spec.whatwg.org/#implicitly-potentially-render-blocking>); on at first.
+    pub fn set_links_block_rendering(&mut self, block: bool) {
+        self.links_block_rendering = block;
+    }
+
+    /// acrender: whether the sheet of the `<link>` `node_id` applies once it is there: it is not
+    /// disabled or an alternate one, and its `media` matches
+    pub(crate) fn link_applies(&self, node_id: NodeId) -> bool {
+        let node = &self.nodes[node_id];
+        let alternate = node.attr(local_name!("rel")).is_some_and(|rels| {
+            rels.split_ascii_whitespace()
+                .any(|rel| rel.eq_ignore_ascii_case("alternate"))
+        });
+        !alternate
+            && node.attr(local_name!("disabled")).is_none()
+            && self.media_matches(&self.sheet_media_text(node_id))
     }
 
     /// Whether the Document has pending requests for "critical" resources (that should block rendering)

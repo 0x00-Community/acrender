@@ -232,6 +232,11 @@ impl BaseDocument {
     /// The `media` attribute of a `<style>` / `<link>` changed: its sheet (if it has one) applies
     /// under the new list from now on
     pub(crate) fn update_stylesheet_media(&mut self, node_id: NodeId) {
+        if let Some(request) = self.sheet_loads.get(&node_id).map(|load| load.request)
+            && !self.link_applies(node_id)
+        {
+            self.pending_critical_resources.remove(&request);
+        }
         let Some(id) = self.node_sheet(node_id) else {
             return;
         };
@@ -530,6 +535,45 @@ mod tests {
         let link = doc.get_element_by_id("l").unwrap();
         assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Failed));
         assert_eq!(doc.take_settled_stylesheets(), vec![link]);
+    }
+
+    #[test]
+    fn only_the_parsers_links_that_apply_block_rendering() {
+        struct Never;
+        impl NetProvider for Never {
+            fn fetch(&self, _: usize, _: Request, _: Box<dyn NetHandler>) {}
+        }
+        let load = |links: &str| {
+            let config = DocumentConfig {
+                net_provider: Some(Arc::new(Never)),
+                base_url: Some("https://page.example/".into()),
+                ..Default::default()
+            };
+            let html = format!("<html><head>{links}</head><body><div id=t></div></body></html>");
+            crate::test_html::load(&html, config)
+        };
+        for links in [
+            "<link rel=stylesheet media=print href=a.css>",
+            "<link rel=stylesheet disabled href=a.css>",
+            "<link rel='alternate stylesheet' href=a.css>",
+        ] {
+            assert!(!load(links).has_pending_critical_resources(), "{links}");
+        }
+        let mut doc = load("<link id=l rel=stylesheet media=screen href=a.css>");
+        assert!(doc.has_pending_critical_resources());
+        let link = doc.get_element_by_id("l").unwrap();
+        let media = crate::qual_name!("media");
+        doc.mutate().set_attribute(link, media, "print");
+        assert!(!doc.has_pending_critical_resources());
+
+        doc.set_links_block_rendering(false);
+        let rel = crate::qual_name!("rel");
+        doc.mutate().clear_attribute(link, rel.clone());
+        doc.mutate()
+            .set_attribute(link, crate::qual_name!("media"), "screen");
+        doc.mutate().set_attribute(link, rel, "stylesheet");
+        assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Loading));
+        assert!(!doc.has_pending_critical_resources());
     }
 
     #[test]
