@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use crate::traits::node_id::NodeId;
-use markup5ever::local_name;
+use markup5ever::{LocalName, local_name};
 use url::Url;
 
 use crate::BaseDocument;
@@ -50,7 +50,7 @@ fn font_type(subtype: &str) -> bool {
 
 /// Whether a link's `type` names a type the resource of `destination` may have here: a type that
 /// is not supported means the resource would not be used, so it is not fetched. A fetch takes any.
-fn type_supported(destination: &str, value: &str) -> bool {
+pub(crate) fn type_supported(destination: &str, value: &str) -> bool {
     let essence = value
         .split(';')
         .next()
@@ -77,7 +77,7 @@ fn type_supported(destination: &str, value: &str) -> bool {
 
 impl BaseDocument {
     /// What the `<link>` `node_id` preloads: the URL and the destination, or None when it is not
-    /// a preload link in the document, its `href` is empty or not a URL, its `as` is not one
+    /// a preload link in the document, its `href` (or what its `imagesrcset` gives) is empty or not a URL, its `as` is not one
     /// preloaded here, its `type` is not supported for that destination or its `media` does not
     /// match
     fn preload_request(&mut self, node_id: NodeId) -> Option<(Url, &'static str)> {
@@ -90,21 +90,26 @@ impl BaseDocument {
         {
             return None;
         }
-        let href = node
-            .attr(local_name!("href"))
-            .filter(|href| !href.is_empty())?;
         let destination = destination(node.attr(local_name!("as"))?)?;
+        let attr = |name: &str| node.attr(LocalName::from(name)).map(str::to_owned);
+        let href = attr("href").filter(|href| !href.is_empty());
+        let set = attr("imagesrcset").filter(|_| destination == "image");
+        let sizes = attr("imagesizes");
         if node
             .attr(local_name!("type"))
             .is_some_and(|value| !type_supported(destination, value))
         {
             return None;
         }
-        let url = self.url.resolve_relative(href)?;
-        let media = node
-            .attr(local_name!("media"))
-            .filter(|media| !media.trim().is_empty())
-            .map(str::to_owned);
+        let media = attr("media").filter(|media| !media.trim().is_empty());
+        let href = match set {
+            Some(set) => {
+                self.pick_source(&set, sizes.as_deref(), href.as_deref(), None)?
+                    .0
+            }
+            None => href?,
+        };
+        let url = self.url.resolve_relative(&href)?;
         if media.is_some_and(|media| !self.media_matches_now(&media)) {
             return None;
         }

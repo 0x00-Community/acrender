@@ -34,7 +34,11 @@ impl crate::BaseDocument {
                 self.acss_initial_style()
             }
         };
-        let flags = node.layout_flags();
+        let mut flags = node.layout_flags();
+        let ratio = style.groups.aspect_ratio();
+        if ratio.auto && ratio.ratio.is_some() && self.has_natural_ratio(node) {
+            flags |= acss_taffy::StyleFlags::HAS_NATURAL_RATIO;
+        }
         #[cfg(feature = "writing-mode")]
         let mut layout_style =
             acss_taffy::TaffyAcssStyle::new_in(style, flags, &self.acss.calcs, frame);
@@ -45,6 +49,25 @@ impl crate::BaseDocument {
         };
         layout_style.collapsed_border = self.collapsed_border(node, flags);
         layout_style
+    }
+
+    /// acrender: whether `node` is an `<img>` or a `<video>` whose picture is here and has a ratio
+    fn has_natural_ratio(&self, node: &Node) -> bool {
+        let Some(element) = node.element_data() else {
+            return false;
+        };
+        match element.image_data() {
+            Some(crate::node::ImageData::Raster(image)) => image.width > 0 && image.height > 0,
+            #[cfg(feature = "svg")]
+            Some(crate::node::ImageData::Svg(svg)) => {
+                let sides = svg.intrinsic_width().zip(svg.intrinsic_height());
+                sides.is_some_and(|(w, h)| w > 0.0 && h > 0.0)
+                    || svg.viewbox_aspect_ratio().is_some()
+            }
+            _ => self
+                .video_size(node.id)
+                .is_some_and(|(w, h)| w > 0.0 && h > 0.0),
+        }
     }
 
     /// acrender: the border of a table with collapsed borders, or of one of its cells: half of

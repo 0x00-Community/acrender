@@ -51,7 +51,7 @@ pub fn with_stack<R>(f: impl FnOnce() -> R) -> R {
 mod acss_sync; // acrender
 mod adopted; // acrender
 mod animation_events; // acrender
-mod base; // acrender
+mod base;
 mod config;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
@@ -59,6 +59,8 @@ mod device; // acrender
 mod font_loading;
 mod font_metrics;
 pub mod fonts;
+pub mod image_request;
+mod srcset; // acrender
 pub mod traits; // acrender // acrender
 pub use font_loading::{FaceDescriptors, font_face_bytes_valid};
 mod acss_to_kurbo; // acrender

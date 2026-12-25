@@ -4,7 +4,7 @@ use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::mutator::ViewportMut;
 use crate::net::{Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler};
-use crate::node::{ImageData, ImageKey, NodeFlags, SpecialElementData, Status, TextBrush};
+use crate::node::{ImageData, ImageKey, NodeFlags, Status, TextBrush};
 use crate::scrolling::ScrollAnimationState;
 use crate::selection::TextSelection;
 use crate::sheets::{NodeSheet, UserAgentStylesheet};
@@ -391,6 +391,13 @@ pub struct BaseDocument {
     pub(crate) defers_lazy_images: bool,
     /// acrender: the `<img loading=lazy>`s whose source is not fetched yet (`lazy_images`)
     pub(crate) lazy_images: std::collections::BTreeSet<NodeId>,
+    /// acrender: the `<img>`s that ask for their pictures with the next `flush_image_updates`
+    pub(crate) image_updates: std::collections::BTreeSet<NodeId>,
+    /// acrender: the `<img>`s whose source set may give another source on another screen
+    pub(crate) responsive_images: std::collections::BTreeSet<NodeId>,
+    pub(crate) screen_changed_for_images: bool,
+    /// acrender: see `set_defers_image_updates`
+    pub(crate) defers_image_updates: bool,
 
     /// acrender: the current stylesheet or preload fetch of each `<link>` in the document (see
     /// SheetLoad), and the links whose fetch has settled since `take_settled_stylesheets`
@@ -541,6 +548,10 @@ impl BaseDocument {
             links_block_rendering: true,
             defers_lazy_images: false,
             lazy_images: Default::default(),
+            image_updates: Default::default(),
+            responsive_images: Default::default(),
+            screen_changed_for_images: false,
+            defers_image_updates: false,
             sheet_loads: HashMap::new(),
             settled_sheets: Vec::new(),
             sheet_sources: HashMap::new(),
@@ -677,15 +688,6 @@ impl BaseDocument {
             at = node.parent_or_host();
         }
         true
-    }
-
-    /// acrender: whether an `<img>` has already started loading its current `src` (loaded, failed
-    /// or still pending), so inserting or adopting it does not load it again
-    pub(crate) fn image_known(&self, node_id: NodeId) -> bool {
-        self.is_image_pending(node_id)
-            || self.nodes[node_id].element_data().is_some_and(|e| {
-                e.image_tried.is_some() && e.image_tried.as_deref() == e.image_source()
-            })
     }
 
     /// acrender: whether `node_id` is an SVG `<image>` or `<feImage>`, which is loaded as an `<img>` is
@@ -1639,6 +1641,8 @@ impl BaseDocument {
         self.drop_adopted_of_dead_hosts(alive);
         self.sheet_loads.retain(|id, _| alive(id));
         self.lazy_images.retain(|id| alive(id));
+        self.image_updates.retain(|id| alive(id));
+        self.responsive_images.retain(|id| alive(id));
         self.sheet_sources.retain(|id, _| alive(id));
         self.settled_sheets.retain(|id| alive(id));
         self.pending_style_image_nodes.retain(|id| alive(id));
@@ -1912,12 +1916,8 @@ impl BaseDocument {
     fn image_failed(&mut self, key: &ImageKey, err: String) {
         let waiting_nodes = self.pending_images.remove(key).unwrap_or_default();
         for (node_id, image_type) in &waiting_nodes {
-            if matches!(image_type, ImageType::Image)
-                && let Some(element) = self
-                    .get_node_mut(*node_id)
-                    .and_then(|n| n.element_data_mut())
-            {
-                element.image_loads += 1;
+            if matches!(image_type, ImageType::Image) {
+                self.image_answered(*node_id, key, None);
             }
         }
         #[cfg(feature = "tracing")]
@@ -1943,27 +1943,15 @@ impl BaseDocument {
         );
 
         // Cache the image
-        self.cache_image(key, image.clone());
+        self.cache_image(key.clone(), image.clone());
 
         // Apply to all waiting nodes
         for (node_id, image_type) in waiting_nodes {
-            let Some(node) = self.get_node_mut(node_id) else {
-                continue;
-            };
-
             match image_type {
-                ImageType::Image => {
-                    let element = node.element_data_mut().unwrap();
-                    element.special_data = SpecialElementData::Image(Box::new(image.clone()));
-                    element.image_loads += 1; // acrender: see ElementData::image_loads
-                    element.repaint(); // acrender
-
-                    // Clear layout cache
-                    node.clear_layout_cache();
-                    node.insert_damage(ALL_DAMAGE);
-                }
+                ImageType::Image => self.image_answered(node_id, &key, Some(image.clone())),
                 ImageType::Background(idx) | ImageType::Mask(idx) => {
-                    let layer_image = node.element_data_mut().and_then(|el| {
+                    let node = self.get_node_mut(node_id);
+                    let layer_image = node.and_then(|n| n.element_data_mut()).and_then(|el| {
                         el.paint_epoch += 1; // acrender: see ElementData::repaint
                         let images = match image_type {
                             ImageType::Background(_) => &mut el.background_images,
@@ -2591,6 +2579,7 @@ impl BaseDocument {
         let device = self.css_device();
         let rules_changed = self.acss.engine.get_mut().set_device(device);
         self.rule_edits += 1;
+        self.screen_changed_for_images |= !self.responsive_images.is_empty(); // acrender
         self.scroll_viewport_by(0.0, 0.0); // Clamp scroll offset
 
         // acrender: `@font-face` rules under a media condition (`@media`, an `@import`'s media

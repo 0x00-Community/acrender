@@ -39,6 +39,9 @@ bitflags! {
         /// The node has no padding or border whatever its style says: a checkbox or radio button
         /// drawn as a native widget, whose padding and border Chrome's theme resets
         const NO_PADDING_OR_BORDER = 1 << 8;
+        /// The node is a replaced element whose contents have a ratio: `aspect-ratio: auto 4 / 3`
+        /// is then as `auto`
+        const HAS_NATURAL_RATIO = 1 << 10;
         /// The node is the element whose `overflow` the viewport takes (CSS Overflow 3 §3.3: the
         /// root element, or the HTML body element when the root's is `visible`): its box lays out
         /// as `overflow: visible` (see [`convert::used_overflow`] and [`convert::used_min_size`])
@@ -451,8 +454,12 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn aspect_ratio(&self) -> Option<f32> {
+        let ratio = self.style.groups.aspect_ratio();
+        if ratio.auto && self.flags.contains(StyleFlags::HAS_NATURAL_RATIO) {
+            return None;
+        }
         self.layout_wm()
-            .logical_aspect_ratio(convert::aspect_ratio(self.style.groups.aspect_ratio()))
+            .logical_aspect_ratio(convert::aspect_ratio(ratio))
     }
 
     #[inline]

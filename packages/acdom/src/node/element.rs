@@ -54,9 +54,17 @@ pub struct ElementData {
     /// The element's template contents (\<template\> elements only)
     pub template_contents: Option<NodeId>,
 
-    /// acrender: the `src` an \<img\> last started loading (whatever the outcome), so
-    /// inserting it into the document does not load the same source again
-    pub image_tried: Option<String>,
+    /// acrender: what an \<img\> was last asked to show (see `image_request.rs`)
+    pub image_request: Option<Box<crate::image_request::ImageRequest>>,
+
+    /// acrender: the picture it shows, or could not show; the one before while another is fetched
+    pub image_shown: Option<Box<crate::image_request::ShownImage>>,
+
+    /// acrender: the `<source>` whose `width` and `height` an \<img\> has instead of its own
+    pub(crate) image_dimensions: Option<NodeId>,
+
+    /// acrender: how many times it asked for a picture
+    pub image_asks: u32,
 
     /// acrender: how many load attempts of this \<img\> have ended (loaded, failed or taken
     /// from the cache), so each one can fire its own load / error event
@@ -341,7 +349,10 @@ impl Clone for ElementData {
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
             template_contents: self.template_contents,
-            image_tried: None,
+            image_request: None,
+            image_shown: self.image_shown.clone(),
+            image_asks: 0,
+            image_dimensions: None,
             image_loads: 0,
             custom_states: ThinVec::new(),
             shows_document: false,
@@ -451,7 +462,10 @@ impl ElementData {
             list_item_data: None,
             special_data: SpecialElementData::None,
             template_contents: None,
-            image_tried: None,
+            image_request: None,
+            image_shown: None,
+            image_asks: 0,
+            image_dimensions: None,
             image_loads: 0,
             custom_states: ThinVec::new(),
             shows_document: false,
@@ -590,6 +604,11 @@ impl ElementData {
         return matches!(self.image_data(), Some(ImageData::Svg(svg)) if svg.as_inline().is_some());
         #[cfg(not(feature = "svg"))]
         false
+    }
+
+    /// acrender: how many pixels of the picture an `<img>` shows go to a CSS px (`srcset`)
+    pub fn image_density(&self) -> f64 {
+        self.image_shown.as_ref().map_or(1.0, |shown| shown.density)
     }
 
     pub fn image_data(&self) -> Option<&ImageData> {

@@ -623,6 +623,12 @@ impl BaseDocument {
         }
     }
 
+    /// The presentational hints of `node` come from another element, or from one that changed.
+    pub(crate) fn acss_hints_changed(&mut self, node: NodeId) {
+        self.acss_standalone_changed(None);
+        self.acss.feed.changed(node);
+    }
+
     /// The element state of `node` may have changed.
     pub(crate) fn acss_state_changed(&mut self, node: NodeId) {
         self.acss_standalone_changed(None);

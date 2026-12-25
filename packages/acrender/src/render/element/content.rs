@@ -924,7 +924,8 @@ impl ElementCx<'_, '_> {
             return;
         }
         let (width, height) = svg.natural_size_in((px.width / zoom, px.height / zoom));
-        let natural = taffy::Size { width, height }.map(|side| side * zoom);
+        let density = self.element.image_density() as f32;
+        let natural = taffy::Size { width, height }.map(|side| side * zoom / density);
         let fitted = compute_object_fit(px, Some(natural), *self.style.groups.object_fit());
         let size = taffy::Size {
             width: fitted.width * device.width / px.width,
@@ -1006,9 +1007,12 @@ impl ElementCx<'_, '_> {
                 width: width as f32,
                 height: height as f32,
             };
+            // acrender: in device px, as the box is
+            let zoom = self.scale * f64::from(self.style.effective_zoom());
+            let to_device = zoom / self.element.image_density();
             let object_size = taffy::Size {
-                width: image.width as f32,
-                height: image.height as f32,
+                width: (f64::from(image.width) * to_device) as f32,
+                height: (f64::from(image.height) * to_device) as f32,
             };
             let paint_size = compute_object_fit(container_size, Some(object_size), object_fit);
 
@@ -1017,8 +1021,8 @@ impl ElementCx<'_, '_> {
             let x = x + x_offset as f64;
             let y = y + y_offset as f64;
 
-            let x_scale = paint_size.width as f64 / object_size.width as f64;
-            let y_scale = paint_size.height as f64 / object_size.height as f64;
+            let x_scale = f64::from(paint_size.width) / f64::from(image.width);
+            let y_scale = f64::from(paint_size.height) / f64::from(image.height);
             let transform = self
                 .transform
                 .pre_translate(Vec2 { x, y })

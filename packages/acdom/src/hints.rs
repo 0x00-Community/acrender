@@ -347,12 +347,17 @@ impl Hints {
 }
 
 /// The hints of `element`; `table` is the table a `<td>` / `<th>` is a cell of (its `cellpadding`
-/// maps to the cell's padding)
-pub(crate) fn presentational_hints(element: &ElementData, table: Option<&ElementData>) -> Hints {
+/// maps to the cell's padding), `source` the `<source>` whose `width` and `height` an `<img>` takes
+/// instead of its own
+pub(crate) fn presentational_hints(
+    element: &ElementData,
+    table: Option<&ElementData>,
+    source: Option<&ElementData>,
+) -> Hints {
     if element.name.ns == ns!(svg) {
         Hints::Svg(svg_presentation_attributes(element))
     } else {
-        Hints::Html(html_hints(element, table))
+        Hints::Html(html_hints(element, table, source))
     }
 }
 
@@ -387,8 +392,13 @@ fn svg_space_attribute(element: &ElementData) -> Option<(&'static str, String)> 
     Some(("white-space-collapse", value.to_string()))
 }
 
-/// The presentational hints of HTML element `element`, a cell of `table` if that is given
-fn html_hints(element: &ElementData, table: Option<&ElementData>) -> String {
+/// The presentational hints of HTML element `element`, a cell of `table` if that is given, with the
+/// `width` and `height` of `source` if that is
+fn html_hints(
+    element: &ElementData,
+    table: Option<&ElementData>,
+    source: Option<&ElementData>,
+) -> String {
     let mut out = String::new();
     let tag = &*element.name.local;
 
@@ -404,6 +414,29 @@ fn html_hints(element: &ElementData, table: Option<&ElementData>) -> String {
         tag,
         "iframe" | "embed" | "video" | "object" | "img" | "marquee"
     ) || is_image_input;
+
+    let sides = source.unwrap_or(element);
+    if let Some(source) = source {
+        for name in [local_name!("width"), local_name!("height")] {
+            if let Some(size) = source
+                .attr(name.clone())
+                .and_then(|v| parse_dimension(v, false))
+            {
+                let _ = write!(out, "{name}:{};", size.css());
+            }
+        }
+    }
+    // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images:
+    // the ratio a picture has room kept in before it is here
+    if matches!(tag, "img" | "video") || is_image_input {
+        let side = |name| match parse_dimension(sides.attr(name)?, false)? {
+            Dimension::Px(px) => Some(px),
+            Dimension::Percent(_) => None,
+        };
+        if let Some((width, height)) = side(local_name!("width")).zip(side(local_name!("height"))) {
+            let _ = write!(out, "aspect-ratio:auto {width}/{height};");
+        }
+    }
 
     for attr in element.attrs() {
         if attr.name.ns != ns!() {
@@ -443,7 +476,7 @@ fn html_hints(element: &ElementData, table: Option<&ElementData>) -> String {
                     let _ = write!(out, "text-align:{keyword};");
                 }
             }
-            "width" | "height" => {
+            "width" | "height" if source.is_none() => {
                 let width = name == "width";
                 let maps = if width {
                     is_embedded

@@ -66,6 +66,7 @@ impl BaseDocument {
         // Apply any device changes (viewport resize, zoom, color-scheme, etc)
         // accumulated since the last resolve as a single device rebuild.
         self.flush_pending_device_changes();
+        self.flush_image_updates(); // acrender
 
         // acrender: whether layout ran, and the damage that reached the root
         let mut laid_out = false;

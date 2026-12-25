@@ -4,15 +4,19 @@ use std::mem;
 use std::ops::{Deref, DerefMut};
 
 use crate::device::DeviceChanges;
+use crate::image_request::{self, ImageUpdate};
 use crate::layout::damage::ALL_DAMAGE;
-use crate::net::{ImageHandler, ResourceHandler};
-use crate::node::{ImageKey, NodeFlags, SpecialElementData};
+use crate::node::{NodeFlags, SpecialElementData};
 use crate::traits::shell::Viewport;
-use crate::util::ImageType;
 use crate::{
     Attribute, BaseDocument, Document, ElementData, Node, NodeData, QualName, local_name, qual_name,
 };
 use thin_vec::ThinVec;
+
+/// acrender: whether it is a `<link>`'s `imagesrcset` or `imagesizes`
+fn is_preload_set(tag: &markup5ever::LocalName, attr: &markup5ever::LocalName) -> bool {
+    *tag == local_name!("link") && matches!(&**attr, "imagesrcset" | "imagesizes")
+}
 
 /// acrender: attributes of an HTML element that only feed selector matching and presentational hints
 /// (see `DocumentMutator::style_only`): box construction, layout and painting never read them
@@ -84,6 +88,8 @@ pub struct DocumentMutator<'doc> {
     mutations_occurred: bool,
 
     /// The (latest) node which has been mounted in and had autofocus=true, if any
+    /// acrender: see `defer_image_updates`
+    defers_images: bool,
     #[cfg(feature = "autofocus")]
     node_to_autofocus: Option<NodeId>,
 }
@@ -100,6 +106,7 @@ impl Drop for DocumentMutator<'_> {
 impl DocumentMutator<'_> {
     pub fn new<'doc>(doc: &'doc mut BaseDocument) -> DocumentMutator<'doc> {
         DocumentMutator {
+            defers_images: doc.defers_image_updates,
             doc,
             eager_op_queue: Vec::new(),
             title_node: None,
@@ -108,6 +115,12 @@ impl DocumentMutator<'_> {
             #[cfg(feature = "autofocus")]
             node_to_autofocus: None,
         }
+    }
+
+    /// acrender: the `<img>`s that this mutator changes ask for their pictures when the embedder says
+    /// ([`BaseDocument::flush_image_updates`]) or at the next resolve, not as the mutator ends
+    pub fn defer_image_updates(&mut self, defers: bool) {
+        self.defers_images = defers;
     }
 
     // Query methods
@@ -306,7 +319,7 @@ impl DocumentMutator<'_> {
         self.set_attribute_inner(node_id, name, value);
         self.doc.slot_attribute_changes(node_id, &changed, true); // acrender
         self.label_attribute_changed(node_id, &changed);
-        self.lazy_image_wanted(node_id, &changed);
+        self.image_attribute_changed(node_id, &changed);
         self.doc.acss_attribute_changed(node_id, &changed);
     }
 
@@ -326,13 +339,26 @@ impl DocumentMutator<'_> {
         }
     }
 
-    /// acrender: an image waiting to come near is fetched at once when it is no longer a lazy one
-    fn lazy_image_wanted(&mut self, node_id: NodeId, name: &QualName) {
-        if name.local == local_name!("loading")
-            && self.doc.lazy_images.contains(&node_id)
-            && !self.doc.is_loading_lazy(node_id)
-        {
-            self.fetch_image(node_id);
+    /// acrender: an attribute was set or removed that says what picture an `<img>` shows
+    fn image_attribute_changed(&mut self, node_id: NodeId, name: &QualName) {
+        if name.ns != markup5ever::ns!() {
+            return;
+        }
+        let tag = self.doc.nodes[node_id]
+            .element_data()
+            .map(|e| e.name.local.clone());
+        if tag == Some(local_name!("img")) {
+            if image_request::of_image(&name.local) {
+                self.doc.image_changed(node_id);
+            } else if name.local == local_name!("loading")
+                && self.doc.lazy_images.contains(&node_id)
+                && !self.doc.is_loading_lazy(node_id)
+            {
+                // one waiting to come near is fetched at once when it is no longer a lazy one
+                self.doc.update_image(node_id, ImageUpdate::Wanted);
+            }
+        } else if tag == Some(local_name!("source")) && image_request::of_source(&name.local) {
+            self.doc.source_attribute_changed(node_id);
         }
     }
 
@@ -443,7 +469,7 @@ impl DocumentMutator<'_> {
         if !node.flags.is_in_document() {
             // acrender: except an <img>'s source, which loads in or out of a document
             // (`new Image()` with a src fires load / error without being inserted)
-            if (tag, attr) == tag_and_attr!("img", "src") || is_svg_link {
+            if is_svg_link {
                 self.load_image(node_id);
             }
             return;
@@ -453,11 +479,6 @@ impl DocumentMutator<'_> {
 
         if (tag, attr) == tag_and_attr!("input", "checked") {
             set_input_checked_state(element, value.to_string());
-        } else if (tag, attr) == tag_and_attr!("img", "src")
-            || (tag, attr) == tag_and_attr!("img", "crossorigin")
-        {
-            // acrender: crossorigin too, the image is fetched again under the new CORS settings
-            self.load_image(node_id);
         } else if (tag, attr) == tag_and_attr!("base", "href") {
             self.doc.update_base_url();
         } else if is_svg_link {
@@ -477,6 +498,7 @@ impl DocumentMutator<'_> {
             self.doc.update_stylesheet_media(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "as")
             || (tag, attr) == tag_and_attr!("link", "type")
+            || is_preload_set(tag, attr)
         {
             // acrender: they choose what a preload link fetches
             self.doc.link_preload_changed(node_id);
@@ -497,7 +519,7 @@ impl DocumentMutator<'_> {
         self.clear_attribute_inner(node_id, name);
         self.doc.slot_attribute_changes(node_id, &changed, true); // acrender
         self.label_attribute_changed(node_id, &changed);
-        self.lazy_image_wanted(node_id, &changed);
+        self.image_attribute_changed(node_id, &changed);
         self.doc.acss_attribute_changed(node_id, &changed);
     }
 
@@ -589,9 +611,6 @@ impl DocumentMutator<'_> {
         {
             // acrender: rel too; nothing to unload is not a panic any more
             self.unload_stylesheet(node_id);
-        } else if (tag, attr) == tag_and_attr!("img", "crossorigin") {
-            // acrender: fetched again, as a request that is not a CORS one
-            self.load_image(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "crossorigin") {
             // acrender: likewise
             self.load_linked_stylesheet(node_id);
@@ -606,7 +625,8 @@ impl DocumentMutator<'_> {
             // acrender
             self.doc.update_stylesheet_media(node_id);
         } else if ((tag, attr) == tag_and_attr!("link", "as")
-            || (tag, attr) == tag_and_attr!("link", "type"))
+            || (tag, attr) == tag_and_attr!("link", "type")
+            || is_preload_set(tag, attr))
             && node_is_in_document
         {
             // acrender: see set_attribute_inner
@@ -650,7 +670,7 @@ impl DocumentMutator<'_> {
         self.process_removed_subtree(node_id);
 
         // acrender: out of the flat tree too (see `shadow.rs`)
-        if let Some(parent_id) = self.doc.unlink_child(node_id) {
+        if let Some(parent_id) = self.unlink_child(node_id) {
             self.mutations_occurred |= node_is_in_document;
             self.maybe_record_node(parent_id);
             self.doc.acss_detached(node_id, parent_id); // acrender
@@ -671,7 +691,7 @@ impl DocumentMutator<'_> {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         self.process_removed_subtree(node_id);
 
-        let parent_id = self.doc.unlink_child(node_id); // acrender
+        let parent_id = self.unlink_child(node_id); // acrender
         let node = self.doc.drop_node_ignoring_parent_with(node_id, on_drop);
         self.mutations_occurred |= node_is_in_document;
 
@@ -738,6 +758,13 @@ impl DocumentMutator<'_> {
         });
     }
 
+    /// acrender: takes `node_id` out of its parent, which it returns; an `<img>` that leaves a
+    /// `<picture>`, or loses a `<source>` before it, asks for its picture again
+    fn unlink_child(&mut self, node_id: NodeId) -> Option<NodeId> {
+        self.doc.picture_child_moves(node_id);
+        self.doc.unlink_child(node_id)
+    }
+
     fn add_children_to_parent(
         &mut self,
         parent_id: NodeId,
@@ -770,7 +797,7 @@ impl DocumentMutator<'_> {
             let child_was_in_doc = child.flags.is_in_document();
             self.mutations_occurred |= child_was_in_doc;
             // acrender: out of the flat tree too (see `shadow.rs`)
-            let Some(old_parent_id) = self.doc.unlink_child(child_id) else {
+            let Some(old_parent_id) = self.unlink_child(child_id) else {
                 continue;
             };
             self.maybe_record_node(old_parent_id);
@@ -787,6 +814,7 @@ impl DocumentMutator<'_> {
         for child_id in child_ids.iter().copied() {
             let child_was_in_doc = self.doc.nodes[child_id].flags.is_in_document();
             self.doc.link_child(child_id, parent_id); // acrender
+            self.doc.picture_child_moves(child_id); // acrender
 
             if new_parent_is_in_document && !child_was_in_doc {
                 self.process_added_subtree(child_id);
@@ -970,6 +998,10 @@ impl<'doc> DocumentMutator<'doc> {
             {
                 self.doc.process_style_element(id);
             }
+        }
+
+        if !self.defers_images {
+            self.doc.flush_image_updates(); // acrender
         }
 
         #[cfg(feature = "autofocus")]
@@ -1226,91 +1258,7 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn load_image(&mut self, target_id: NodeId) {
-        let lazy = self.doc.defers_lazy_images && self.doc.is_loading_lazy(target_id);
-        self.image_request(target_id, lazy);
-    }
-
-    /// acrender: `load_image`, now even if the image is a lazy one
-    pub(crate) fn fetch_image(&mut self, target_id: NodeId) {
-        self.image_request(target_id, false);
-    }
-
-    fn image_request(&mut self, target_id: NodeId, lazy: bool) {
-        self.doc.lazy_images.remove(&target_id);
-        // acrender: an image in a document without a browsing context is not fetched (HTML
-        // "update the image data" step 1); it loads once the element is adopted into one
-        if !self.doc.has_browsing_context(target_id) {
-            return;
-        }
-        let node = &self.doc.nodes[target_id];
-        if let Some(raw_src) = node.element_data().and_then(|e| e.image_source()) {
-            if !raw_src.is_empty() {
-                let tried = raw_src.to_owned();
-                let cors = ImageKey::cors_of(node.attr(local_name!("crossorigin")));
-                let src = self.doc.resolve_url(raw_src);
-                if let Some(element) = self.doc.nodes[target_id].element_data_mut() {
-                    element.image_tried = Some(tried);
-                }
-                let Some(src) = src else {
-                    return;
-                };
-                let key = ImageKey::new(src.as_str(), cors);
-
-                // Check cache first
-                if let Some(cached_image) = self.doc.image_cache.get(&key) {
-                    self.doc.net_provider.reused(&src, "image");
-                    #[cfg(feature = "tracing")]
-                    tracing::info!("Loading image {} from cache", key.url);
-                    let node = &mut self.doc.nodes[target_id];
-                    let element = node.element_data_mut().unwrap();
-                    element.special_data =
-                        SpecialElementData::Image(Box::new(cached_image.clone()));
-                    element.image_loads += 1; // acrender: see ElementData::image_loads
-                    element.repaint(); // acrender
-                    node.clear_layout_cache();
-                    node.insert_damage(ALL_DAMAGE);
-                    return;
-                }
-
-                // acrender: a lazy image is fetched once the page comes near it (one that is
-                // already here is shown at once, as the "list of available images" has it)
-                if lazy {
-                    self.doc.lazy_images.insert(target_id);
-                    return;
-                }
-
-                // Check if there's already a pending request for this URL
-                if let Some(waiting_list) = self.doc.pending_images.get_mut(&key) {
-                    self.doc.net_provider.reused(&src, "image");
-                    #[cfg(feature = "tracing")]
-                    tracing::info!(
-                        "Image {} already pending, queueing node {target_id}",
-                        key.url
-                    );
-                    waiting_list.push((target_id, ImageType::Image));
-                    return;
-                }
-
-                // Start fetch and track as pending
-                #[cfg(feature = "tracing")]
-                tracing::info!("Fetching image {}", key.url);
-                self.doc
-                    .pending_images
-                    .insert(key, vec![(target_id, ImageType::Image)]);
-
-                let handler = ImageHandler::new(&src, cors).parsing_into(self.doc.svg_images()); // acrender
-                self.doc.net_provider.fetch(
-                    self.doc.id(),
-                    self.doc.build_request(src),
-                    ResourceHandler::boxed(
-                        self.doc.tx.clone(),
-                        None, // Don't pass node_id, we'll handle it via pending_images
-                        self.doc.shell_provider.clone(),
-                        handler,
-                    ),
-                );
-            }
-        }
+        self.doc.update_image(target_id, ImageUpdate::Element);
     }
 
     fn load_iframe(&mut self, target_id: NodeId) {

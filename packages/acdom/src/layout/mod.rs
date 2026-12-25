@@ -678,10 +678,12 @@ impl LayoutPassState<'_> {
                         SpecialElementData::Image(image_data) => match &**image_data {
                             ImageData::Raster(image) => {
                                 let (width, height) = (image.width as f32, image.height as f32);
+                                // acrender: `srcset`
+                                let density = element_data.image_density() as f32;
                                 (
                                     IntrinsicSizes {
-                                        width: Some(width),
-                                        height: Some(height),
+                                        width: Some(width / density),
+                                        height: Some(height / density),
                                         ratio: Some(width / height),
                                     },
                                     DEFAULT_OBJECT_SIZE,
@@ -690,8 +692,11 @@ impl LayoutPassState<'_> {
                             // acrender: only what CSS gives an <svg>: a ratio when it has a viewBox or both sizes
                             #[cfg(feature = "svg")]
                             ImageData::Svg(svg) => {
-                                let (width, height) =
-                                    (svg.intrinsic_width(), svg.intrinsic_height());
+                                let density = element_data.image_density() as f32;
+                                let (width, height) = (
+                                    svg.intrinsic_width().map(|width| width / density),
+                                    svg.intrinsic_height().map(|height| height / density),
+                                );
                                 let of_sides =
                                     width.zip(height).filter(|(w, h)| *w > 0.0 && *h > 0.0);
                                 let ratio = of_sides.map(|(w, h)| w / h);

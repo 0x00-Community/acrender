@@ -186,13 +186,6 @@ pub fn cors_setting(value: Option<&str>) -> &'static str {
 }
 
 impl crate::BaseDocument {
-    /// acrender: whether the image of `node_id` is still being fetched (its response not yet handled)
-    pub fn is_image_pending(&self, node_id: NodeId) -> bool {
-        self.pending_images
-            .values()
-            .any(|nodes| nodes.iter().any(|(id, _)| *id == node_id))
-    }
-
     /// acrender: whether an `<img loading=lazy>` is fetched only once the embedder says the page
     /// comes near it (`load_lazy_image`); off at first, when it is fetched like any other
     pub fn set_defers_lazy_images(&mut self, defers: bool) {
@@ -211,7 +204,7 @@ impl crate::BaseDocument {
     /// acrender: fetch the source of a waiting `<img loading=lazy>`
     pub fn load_lazy_image(&mut self, node_id: NodeId) {
         if self.lazy_images.contains(&node_id) {
-            self.mutate().fetch_image(node_id);
+            self.update_image(node_id, crate::image_request::ImageUpdate::Wanted);
         }
     }
 
