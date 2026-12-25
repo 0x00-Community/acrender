@@ -3,8 +3,6 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use acss::ComputedStyle;
 use acss::properties::keywords::{BorderCollapse, Position, TableLayout};
-use acss::values::calc::ComputedLp;
-use acss::values::length::Range as LpRange;
 use acss_taffy::Frame as WritingMode;
 use atomic_refcell::AtomicRefCell;
 use markup5ever::local_name;
@@ -20,15 +18,17 @@ use crate::node::{NodeFlags, NodeKind};
 use thin_vec::ThinVec;
 
 use super::collapsed_borders::CollapsedBorders;
+use super::columns::{ColumnLayout, WidthSpec};
 use super::construct::create_anonymous_box_node;
 use super::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC};
 use super::resolve_calc_value;
+use super::rows::{SpecifiedHeight, TableSection};
 
 pub struct TableTreeWrapper<'a, 'doc> {
     pub(crate) doc: &'a mut LayoutPassState<'doc>,
     pub(crate) ctx: Arc<TableContext>,
-    /// acrender: the table's style with the columns the automatic table layout gave it for this
-    /// layout (`Self::size_columns`); the context's style otherwise
+    /// acrender: the table's style with the columns and rows it has in this layout
+    /// (`LayoutPassState::compute_table_grid`); the context's style otherwise
     pub(crate) style: Option<taffy::Style<String>>,
 }
 
@@ -43,6 +43,12 @@ pub struct TableContext {
     pub captions: Vec<NodeId>,
     pub(crate) caption_sizes: std::cell::Cell<super::caption::Captions>,
     pub rows: Vec<TableRow>,
+    /// acrender: its row groups, and the runs of rows between them
+    pub(crate) sections: Vec<TableSection>,
+    /// acrender: where the row groups without rows were laid out: the top and height of each
+    empty_sections: AtomicRefCell<Vec<(NodeId, f32, f32)>>,
+    /// acrender: the vertical `border-spacing`
+    pub(super) spacing: f32,
     pub columns: Vec<TableColumn>,
     pub computed_grid_info: AtomicRefCell<Option<DetailedGridInfo<String>>>,
     pub border_collapse: BorderCollapse,
@@ -50,9 +56,8 @@ pub struct TableContext {
     /// those of the cells, rows, columns, their groups and the table; each cell has half of those
     /// around it as its border and the table half of the outer ones, as in Chrome
     pub collapsed: Option<CollapsedBorders>,
-    /// acrender: the widths the automatic table layout sizes the columns with besides the cells'
-    /// content (none with the fixed table layout, whose columns are in `style`)
-    pub auto_layout: Option<AutoLayout>,
+    /// acrender: what sizes its columns
+    pub(super) column_layout: ColumnLayout,
     /// acrender: the index of the parts and cells ([`TableIndex`])
     index: TableIndex,
     /// The `calc()` values the cell and table styles hand Taffy (acss's, and those the table
@@ -162,12 +167,21 @@ impl TableContext {
         // acrender: a group's rows are consecutive, so a group is new where the previous row's
         // group was another one
         let mut last = None;
-        self.rows.iter().map(|row| row.node_id).chain(
-            self.rows
-                .iter()
-                .filter_map(|row| row.group)
-                .filter(move |group| last.replace(*group) != Some(*group)),
-        )
+        self.rows
+            .iter()
+            .map(|row| row.node_id)
+            .chain(
+                self.rows
+                    .iter()
+                    .filter_map(|row| row.group)
+                    .filter(move |group| last.replace(*group) != Some(*group)),
+            )
+            .chain(self.groups_without_rows())
+    }
+
+    fn groups_without_rows(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let empty = self.sections.iter().filter(|s| s.rows.is_empty());
+        empty.filter_map(|section| section.node)
     }
 
     /// acrender: the border boxes of the table's rows and row groups (0x00-Community/libacde#65),
@@ -178,14 +192,15 @@ impl TableContext {
     /// As in Chromium, a row spans the columns (from the start of the first to the end of the last)
     /// over its own row track, and a row group spans its rows. With collapsed borders the tracks
     /// hold the cells' halves of the borders, so a row reaches the middle of the borders around it.
-    pub(crate) fn part_layouts(&self) -> Vec<(NodeId, taffy::Layout)> {
+    /// `inline` is the content box of the table, which a table without columns has them span.
+    pub(crate) fn part_layouts(&self, inline: (f32, f32)) -> Vec<(NodeId, taffy::Layout)> {
         let info = self.computed_grid_info.borrow();
         let Some(info) = info.as_ref() else {
             return Vec::new();
         };
         // the columns' extent: tracks may be listed right to left (`direction: rtl`)
         let (left, right) = match info.columns.empty_axis_line {
-            Some(line) => (line, line),
+            Some(_) => inline,
             None => info.columns.positions.iter().fold(
                 (f32::INFINITY, f32::NEG_INFINITY),
                 |(left, right), track| {
@@ -226,6 +241,12 @@ impl TableContext {
             groups
                 .into_iter()
                 .map(|(group, top, bottom)| (group, layout(top, bottom))),
+        );
+        let empty = self.empty_sections.borrow();
+        out.extend(
+            empty
+                .iter()
+                .map(|&(group, top, height)| (group, layout(top, top + height))),
         );
         out
     }
@@ -464,7 +485,16 @@ pub struct TableCell {
     pub column_span: u16,
     style: taffy::Style<String>,
     /// acrender: the cell's `width`, which sizes its column when it is in the first row
-    width: taffy::Dimension,
+    pub(super) width: taffy::Dimension,
+    /// acrender: whether percentages of its height are of one, rather than `auto` (as Chrome has
+    /// it: with a `height` of the cell or the table)
+    height_is_definite: bool,
+}
+
+impl TableCell {
+    pub(crate) fn style(&self) -> &taffy::Style<String> {
+        &self.style
+    }
 }
 
 /// Tracks the current column position while walking the table's cells, so that
@@ -514,6 +544,14 @@ impl ColumnCursor {
         self.col = end;
         self.num_columns = self.num_columns.max(end);
     }
+
+    /// acrender: no cell reaches out of its row group
+    fn end_section(&mut self) {
+        let next = self.rows + 1;
+        for until in &mut self.occupied_until {
+            *until = (*until).min(next);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -529,12 +567,10 @@ pub struct TableRow {
     pub node_id: NodeId,
     /// The row group (if any) that contains the row
     pub group: Option<NodeId>,
-    /// The row's specified `height`, if it is a length
-    pub height: Option<f32>,
-    /// Whether the row or any cell originating in it (and spanning only this row) has a
-    /// specified length `height`. Such rows do not receive excess table height when there
-    /// are unconstrained rows to receive it instead.
-    pub is_constrained: bool,
+    /// acrender: the row's own `height`, if it is a length
+    pub own_height: Option<f32>,
+    /// acrender: the largest `height` of the row and of the cells in this row alone
+    pub(crate) height: SpecifiedHeight,
 }
 
 /// The used width of one border side: border widths are not adjusted for
@@ -568,23 +604,31 @@ fn table_taffy_style(
     acss_taffy::to_taffy_style_in(style, acss_taffy::Used::new(style, calcs), flags, table_wm)
 }
 
-/// Build a `calc(<percent> + <length>)` track sizing function (`percent` as Taffy's fraction).
-/// The value is kept by `calcs`, so the raw pointer Taffy holds stays valid.
-fn percent_plus_length(
-    calcs: &acss_taffy::CalcHandles,
-    percent: f32,
-    length: f32,
-) -> TrackSizingFunction {
-    let value = ComputedLp::Mixed {
-        px: length,
-        percent: percent * 100.0,
-        range: LpRange::NonNegative,
+/// The height of the border box that the style of a table asks for, with the padding and
+/// border `edges`
+fn height_of_style(
+    style: &taffy::Style<String>,
+    edges: f32,
+    inputs: &taffy::LayoutInput,
+) -> Option<f32> {
+    if inputs.sizing_mode != taffy::SizingMode::InherentSize {
+        return None;
+    }
+    let parent = inputs.parent_size.height;
+    let around = match style.box_sizing {
+        taffy::BoxSizing::ContentBox => edges,
+        taffy::BoxSizing::BorderBox => 0.0,
     };
-    let ptr = calcs.keep(value);
-    // SAFETY: the pointer targets the heap allocation owned by `calcs`, which lives as long as
-    // the TableContext holding the style with this track
-    let dim = unsafe { taffy::Dimension::from_raw(taffy::CompactLength::calc(ptr)) };
-    dim.into()
+    let height = style.size.height.maybe_resolve(parent, resolve_calc_value);
+    let min = style.min_size.height;
+    let min = min.maybe_resolve(parent, resolve_calc_value);
+    let max = style.max_size.height;
+    let max = max.maybe_resolve(parent, resolve_calc_value);
+    let given = match height {
+        Some(height) => Some(height.maybe_clamp(min, max)),
+        None => min,
+    };
+    given.map(|height| height + around)
 }
 
 /// Build the table context of `table_root_node_id`. The anonymous rows and cells its table fixup
@@ -621,7 +665,10 @@ pub(crate) fn build_table_context(
 
     // The fixed table layout algorithm only applies when the table has a non-auto width
     let is_fixed = match table_style.groups.table_layout() {
-        TableLayout::Fixed => !style.size.width.is_auto(),
+        TableLayout::Fixed => {
+            let width = style.size.width;
+            !width.is_auto() && width.tag() != taffy::CompactLength::MAX_CONTENT_TAG
+        }
         TableLayout::Auto => false,
     };
 
@@ -644,27 +691,10 @@ pub(crate) fn build_table_context(
         .partition(|child| is_caption(doc, *child));
 
     let mut columns: Vec<TableColumn> = Vec::new();
-    let mut column_sizes: Vec<taffy::TrackSizingFunction> = Vec::new();
+    let mut column_sizes: Vec<WidthSpec> = Vec::new();
     for child_id in children.iter().copied() {
         collect_columns(doc, child_id, wm, &calcs, &mut columns, &mut column_sizes);
     }
-    // acrender: the automatic table layout takes percentage column widths into its own sizing
-    let col_percents: Vec<Option<f32>> = column_sizes
-        .iter()
-        .map(|column| {
-            let max = column.max.into_raw();
-            (max.tag() == taffy::CompactLength::PERCENT_TAG).then(|| max.value())
-        })
-        .collect();
-    if !is_fixed {
-        for column in column_sizes.iter_mut() {
-            if column.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
-                *column = style_helpers::auto();
-            }
-        }
-    }
-    // Percentage widths set on first-row cells: (column index, percentage, padding + border)
-    let mut percent_columns: Vec<(u16, f32, f32)> = Vec::new();
     // Header row groups are laid out before other rows, and footer row groups after
     let row_group_order = |doc: &BaseDocument, child_id: NodeId| -> u8 {
         let display = doc.nodes[child_id].display_style();
@@ -674,6 +704,7 @@ pub(crate) fn build_table_context(
             _ => 1,
         }
     };
+    let mut sections: Vec<TableSection> = Vec::new();
     for order in 0..3 {
         for child_id in children.iter().copied() {
             if row_group_order(doc, child_id) != order {
@@ -691,21 +722,34 @@ pub(crate) fn build_table_context(
                 &mut cells,
                 &mut oof_children,
                 &mut rows,
+                &mut sections,
                 anonymous,
             );
         }
     }
-    let remaining_column = if is_fixed {
-        style_helpers::minmax(style_helpers::length(0.0), style_helpers::fr(1.0))
-    } else {
-        style_helpers::auto()
-    };
+    end_rows_between_groups(&mut sections, rows.len(), &mut cursor);
+    // acrender: a cell reaches to the end of its row group at most
+    let table_height_is_given = !style.size.height.is_auto();
+    let mut in_section = sections.iter().peekable();
+    for cell in &mut cells {
+        let row = usize::from(cell.row);
+        while in_section.next_if(|s| s.rows.end <= row).is_some() {}
+        let Some(section) = in_section.peek() else {
+            break;
+        };
+        let most = section.rows.end.saturating_sub(row).max(1);
+        let most = u16::try_from(most).unwrap_or(u16::MAX);
+        if cell.row_span > most {
+            cell.row_span = most;
+            cell.style.grid_row.end = style_helpers::span(most);
+        }
+        cell.height_is_definite |= table_height_is_given;
+    }
     // Trailing `<col>` columns which contain no cells and have no definite width
     // (i.e. would be zero-width) are dropped, so they don't add border-spacing.
+    let is_auto = |spec: &WidthSpec| spec.length.is_none() && (!is_fixed || spec.percent.is_none());
     while column_sizes.len() > cursor.num_columns as usize
-        && column_sizes
-            .last()
-            .is_some_and(|c| c.min.into_raw().tag() == taffy::CompactLength::AUTO_TAG)
+        && column_sizes.last().is_some_and(is_auto)
     {
         column_sizes.pop();
         columns.pop();
@@ -733,89 +777,20 @@ pub(crate) fn build_table_context(
             }
         }
     }
-    let auto_layout = match is_fixed {
-        true => {
-            size_columns_from_first_row(&cells, &mut column_sizes, &mut percent_columns);
-            None
-        }
-        false => {
-            let gap = match border_collapse {
-                BorderCollapse::Separate => spacing_x,
-                BorderCollapse::Collapse => 0.0,
-            };
-            let auto_layout =
-                AutoLayout::new(&cells, &column_sizes, &col_percents, num_columns, gap);
-            column_sizes.clear();
-            Some(auto_layout)
-        }
+    let gap = match border_collapse {
+        BorderCollapse::Separate => spacing_x,
+        BorderCollapse::Collapse => 0.0,
     };
-    column_sizes.resize(num_columns as usize, remaining_column);
-    if is_fixed {
-        // In the fixed table layout algorithm, percentage column widths resolve against
-        // the table's content width minus the horizontal border-spacing between columns,
-        // whereas Taffy resolves percentage tracks against the container's inner width
-        // (from which only the outer border-spacing has been removed via padding). Fold
-        // the inner border-spacing into the percentage using `calc(N% - N * spacing)`.
-        let spacing_x = match border_collapse {
-            BorderCollapse::Separate => spacing_x,
-            BorderCollapse::Collapse => 0.0,
-        };
-        let inner_spacing = spacing_x * num_columns.saturating_sub(1) as f32;
-        let percent_track = |percent: f32, extra: f32| -> TrackSizingFunction {
-            let extra = extra - percent * inner_spacing;
-            if extra == 0.0 {
-                style_helpers::percent(percent)
-            } else {
-                percent_plus_length(&calcs, percent, extra)
-            }
-        };
-
-        for column in column_sizes.iter_mut() {
-            if column.max.is_auto() {
-                *column = remaining_column;
-            } else if column.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
-                *column = percent_track(column.max.into_raw().value(), 0.0);
-            }
-        }
-
-        // Percentage widths on cells apply to the cell's content box, so the
-        // cell's horizontal padding and border must be added to the column width.
-        for (col_idx, percent, extra) in percent_columns {
-            if let Some(column) = column_sizes.get_mut(col_idx as usize) {
-                *column = percent_track(percent, extra);
-            }
-        }
-    }
-
-    style.grid_template_columns = column_sizes.into_iter().map(|dim| dim.into()).collect();
-    // A row's `height` is a minimum: the row grows to fit the content of its cells.
-    // Excess table height is distributed to unconstrained rows (via the stretching of
-    // `auto` tracks) if there are any, and to all rows otherwise. So constrained rows
-    // use a `max-content` (rather than `auto`) maximum when there are unconstrained rows.
-    let has_unconstrained_rows = rows.iter().any(|row| !row.is_constrained);
-    style.grid_template_rows = rows
-        .iter()
-        .map(|row| {
-            let min = match row.height {
-                Some(height) => style_helpers::length(height),
-                None => style_helpers::auto(),
-            };
-            let max = if row.is_constrained && has_unconstrained_rows {
-                style_helpers::max_content()
-            } else {
-                style_helpers::auto()
-            };
-            style_helpers::minmax(min, max)
-        })
-        .collect();
-
+    let column_layout = ColumnLayout::new(&cells, &column_sizes, num_columns, gap, is_fixed);
+    // The columns and rows are sized for each layout (`LayoutPassState::compute_table_grid`)
     style.gap = match border_collapse {
         BorderCollapse::Separate => {
             // In the separated borders model, `border-spacing` also applies between
             // the table border and the outermost cells, in addition to between cells.
             // acrender: where there are none of those there is no spacing either
             let spacing_x = if num_columns == 0 { 0.0 } else { spacing_x };
-            let spacing_y = if cells.is_empty() { 0.0 } else { spacing_y };
+            let shown = !rows.is_empty() && num_columns != 0;
+            let spacing_y = if shown { spacing_y } else { 0.0 };
             let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
             style.padding = taffy::Rect {
                 left: style_helpers::length(padding.left + spacing_x),
@@ -839,6 +814,11 @@ pub(crate) fn build_table_context(
             doc.nodes[part].layout_parent.set(Some(table_root_node_id));
         }
     }
+    for section in sections.iter().filter(|s| s.rows.is_empty()) {
+        if let Some(group) = section.node {
+            doc.nodes[group].layout_parent.set(Some(table_root_node_id));
+        }
+    }
 
     let index = TableIndex::new(&rows, &cells);
     let layout_children = cells
@@ -856,332 +836,22 @@ pub(crate) fn build_table_context(
             captions,
             caption_sizes: std::cell::Cell::default(),
             rows,
+            sections,
+            empty_sections: AtomicRefCell::default(),
+            spacing: match border_collapse {
+                BorderCollapse::Separate => spacing_y,
+                BorderCollapse::Collapse => 0.0,
+            },
             columns,
             computed_grid_info: AtomicRefCell::new(None),
             border_collapse,
             collapsed,
-            auto_layout,
+            column_layout,
             index,
             calcs,
         },
         layout_children,
     )
-}
-
-/// Column widths in the fixed table layout algorithm: from the cells of the first row, once their
-/// borders are known (`<col>` widths take precedence); percentage widths are recorded in
-/// `percent_columns` as (column, percentage, padding + border)
-fn size_columns_from_first_row(
-    cells: &[TableCell],
-    columns: &mut Vec<TrackSizingFunction>,
-    percent_columns: &mut Vec<(u16, f32, f32)>,
-) {
-    for cell in cells.iter().filter(|cell| cell.row == 0) {
-        let (col, width) = (cell.column, cell.width);
-        let col_needs_width =
-            (col as usize) >= columns.len() || columns[col as usize].max.is_auto();
-        if !col_needs_width {
-            continue;
-        }
-        let extra = horizontal_extra(&cell.style);
-        let column: TrackSizingFunction = match width.tag() {
-            taffy::CompactLength::LENGTH_TAG => style_helpers::length(width.value() + extra),
-            taffy::CompactLength::PERCENT_TAG => {
-                // Resolved in `build_table_context` once the column count is known
-                percent_columns.push((col, width.value(), extra));
-                style_helpers::percent(width.value())
-            }
-            taffy::CompactLength::AUTO_TAG => style_helpers::auto(),
-            // Dimension values are always length, percentage, auto or calc(),
-            // so any other tag is a calc() value. Pass it through so that
-            // Taffy resolves it against the table's inner width.
-            _ => width.into(),
-        };
-        set_column(columns, col as usize, column);
-    }
-}
-
-/// acrender: what the automatic table layout (CSS 2 17.5.2.2, as Chrome does it) sizes the
-/// columns with besides the content of the cells: the widths of the `<col>`s and of the cells
-pub struct AutoLayout {
-    /// By column: its `<col>`'s width
-    columns: Vec<WidthSpec>,
-    /// By cell (as `TableContext::cells`): its width
-    cells: Vec<WidthSpec>,
-    /// The border-spacing between two columns
-    gap: f32,
-}
-
-/// A column's or cell's width in the automatic table layout: a length (as a border box) or a
-/// percentage (as Taffy's fraction) of the table's columns
-#[derive(Clone, Copy, Default)]
-struct WidthSpec {
-    length: Option<f32>,
-    percent: Option<f32>,
-}
-
-/// A column's widths in the automatic table layout
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
-struct AutoColumn {
-    /// The widest min-content width of its cells
-    min: f32,
-    /// The widest of their lengths when it has one (it is constrained), of their max-content
-    /// widths otherwise; never less than `min`
-    max: f32,
-    /// Its percentage, if a cell or its `<col>` has one
-    percent: Option<f32>,
-    /// A cell or its `<col>` has a length width
-    constrained: bool,
-}
-
-impl AutoLayout {
-    fn new(
-        cells: &[TableCell],
-        column_sizes: &[TrackSizingFunction],
-        col_percents: &[Option<f32>],
-        num_columns: u16,
-        gap: f32,
-    ) -> Self {
-        let columns = (0..usize::from(num_columns))
-            .map(|col| WidthSpec {
-                length: column_sizes.get(col).and_then(|track| {
-                    let min = track.min.into_raw();
-                    (min.tag() == taffy::CompactLength::LENGTH_TAG).then(|| min.value())
-                }),
-                percent: col_percents.get(col).copied().flatten(),
-            })
-            .collect();
-        let cells = cells
-            .iter()
-            .map(|cell| match cell.width.tag() {
-                taffy::CompactLength::LENGTH_TAG => WidthSpec {
-                    length: Some(cell.width.value() + horizontal_extra(&cell.style)),
-                    percent: None,
-                },
-                taffy::CompactLength::PERCENT_TAG => WidthSpec {
-                    length: None,
-                    percent: Some(cell.width.value()),
-                },
-                _ => WidthSpec::default(),
-            })
-            .collect();
-        AutoLayout {
-            columns,
-            cells,
-            gap,
-        }
-    }
-
-    /// The columns' widths from the min-content and max-content widths of the cells (`content`,
-    /// by cell). A column is as wide as its widest cell's min-content width at least, and at most
-    /// (while the table is not wider) as the widest length its cells and `<col>` give it, or with
-    /// no length, its cells' widest max-content width. Then the cells spanning columns widen them
-    /// if they need to, narrowest spans first, as the table shares its width out over its columns
-    /// ([`distribute`]).
-    fn columns(&self, cells: &[TableCell], content: &[(f32, f32)]) -> Vec<AutoColumn> {
-        let count = self.columns.len();
-        let mut columns: Vec<AutoColumn> = self
-            .columns
-            .iter()
-            .map(|spec| AutoColumn {
-                percent: spec.percent,
-                constrained: spec.length.is_some(),
-                ..AutoColumn::default()
-            })
-            .collect();
-        let mut lengths: Vec<f32> = self
-            .columns
-            .iter()
-            .map(|spec| spec.length.unwrap_or(0.0))
-            .collect();
-        let mut content_max: Vec<f32> = vec![0.0; count];
-        let mut spanning: Vec<usize> = Vec::new();
-        for (index, (cell, spec)) in cells.iter().zip(&self.cells).enumerate() {
-            if cell.column_span != 1 {
-                spanning.push(index);
-                continue;
-            }
-            let col = usize::from(cell.column);
-            let Some(column) = columns.get_mut(col) else {
-                continue;
-            };
-            let (min, max) = content[index];
-            column.min = column.min.max(min);
-            content_max[col] = content_max[col].max(max);
-            if let Some(length) = spec.length {
-                column.constrained = true;
-                lengths[col] = lengths[col].max(length);
-            }
-            if let Some(percent) = spec.percent {
-                column.percent = Some(column.percent.map_or(percent, |p| p.max(percent)));
-            }
-        }
-        let mut percent_left = 1.0f32;
-        for (col, column) in columns.iter_mut().enumerate() {
-            column.max = column.min.max(match column.constrained {
-                true => lengths[col],
-                false => content_max[col],
-            });
-            // acrender: percentages beyond 100% in all are cut back, the last columns' first
-            if let Some(percent) = column.percent {
-                let percent = percent.clamp(0.0, percent_left);
-                percent_left -= percent;
-                column.percent = Some(percent);
-            }
-        }
-        spanning.sort_by_key(|&index| (cells[index].column_span, cells[index].column));
-        for index in spanning {
-            let cell = &cells[index];
-            let (min, max_content) = content[index];
-            let max = min.max(self.cells[index].length.unwrap_or(max_content));
-            let start = usize::from(cell.column).min(count);
-            let end = (start + usize::from(cell.column_span)).min(count);
-            if start == end {
-                continue;
-            }
-            let gaps = self.gap * (end - start - 1) as f32;
-            let spanned = &mut columns[start..end];
-            if min - gaps > spanned.iter().map(|column| column.min).sum::<f32>() {
-                let widths = distribute(min - gaps, spanned);
-                for (column, width) in spanned.iter_mut().zip(widths) {
-                    column.min = column.min.max(width);
-                    column.max = column.max.max(column.min);
-                }
-            }
-            if max - gaps > spanned.iter().map(|column| column.max).sum::<f32>() {
-                let widths = distribute(max - gaps, spanned);
-                for (column, width) in spanned.iter_mut().zip(widths) {
-                    column.max = column.max.max(width);
-                }
-            }
-        }
-        columns
-    }
-}
-
-/// acrender: the width of the columns of a table as wide as its content (without the spacing
-/// between them): their widest widths, more if a percentage width needs it, as in Chrome (a column
-/// of 50% makes the columns twice as wide as it, or as the other columns together)
-fn max_columns_width(columns: &[AutoColumn]) -> f32 {
-    let mut width: f32 = columns.iter().map(|column| column.max).sum();
-    let mut percent_sum = 0.0;
-    let mut other_max = 0.0;
-    for column in columns {
-        match column.percent {
-            Some(percent) if percent > 0.0 => {
-                percent_sum += percent;
-                width = width.max(column.max / percent);
-            }
-            Some(_) => {}
-            None => other_max += column.max,
-        }
-    }
-    if percent_sum < 1.0 && other_max > 0.0 {
-        width = width.max(other_max / (1.0 - percent_sum));
-    }
-    width
-}
-
-/// acrender: share `target` out over `columns` as the automatic table layout shares a table's
-/// width out (css-tables-3 "distributing width to columns", as Chrome does it). Each column is
-/// at least its minimum. Up to their guesses, columns with a percentage grow first (towards the
-/// percentage of `target`), then constrained columns (towards their widest length), then the
-/// others (towards their max-content width), each in proportion to how far it has to grow. Width
-/// beyond that goes to the unconstrained columns in proportion to their widest widths, or failing
-/// those the constrained ones, or failing those the ones with a percentage, in proportion to it.
-fn distribute(target: f32, columns: &[AutoColumn]) -> Vec<f32> {
-    let mins: Vec<f32> = columns.iter().map(|column| column.min).collect();
-    let min_sum: f32 = mins.iter().sum();
-    if target <= min_sum || columns.is_empty() {
-        return mins;
-    }
-    #[derive(Clone, Copy, PartialEq)]
-    enum Kind {
-        Percent,
-        Constrained,
-        Auto,
-    }
-    let kind = |column: &AutoColumn| match (column.percent, column.constrained) {
-        (Some(_), _) => Kind::Percent,
-        (None, true) => Kind::Constrained,
-        (None, false) => Kind::Auto,
-    };
-    let percent_width =
-        |column: &AutoColumn| column.min.max(column.percent.unwrap_or(0.0) * target);
-    // acrender: each column's width in a guess: `Kind`s up to `grown` at their target, the
-    // others at their minimum
-    let guess = |column: &AutoColumn, grown: Kind| -> f32 {
-        let order = |kind: Kind| match kind {
-            Kind::Percent => 0,
-            Kind::Constrained => 1,
-            Kind::Auto => 2,
-        };
-        match (kind(column), order(kind(column)) <= order(grown)) {
-            (_, false) => column.min,
-            (Kind::Percent, true) => percent_width(column),
-            (_, true) => column.max,
-        }
-    };
-    let total = |grown: Kind| -> f32 { columns.iter().map(|column| guess(column, grown)).sum() };
-    let mut previous = min_sum;
-    for grown in [Kind::Percent, Kind::Constrained, Kind::Auto] {
-        let next = total(grown);
-        if target <= next {
-            // acrender: between the guess before and this one: the columns of this kind grow in
-            // proportion to how far they grow between the two
-            let growth: Vec<f32> = columns
-                .iter()
-                .map(|column| match kind(column) == grown {
-                    true => guess(column, grown) - column.min,
-                    false => 0.0,
-                })
-                .collect();
-            let growth_sum: f32 = growth.iter().sum();
-            return columns
-                .iter()
-                .zip(growth)
-                .map(|(column, growth)| {
-                    let before = match kind(column) == grown {
-                        true => column.min,
-                        false => guess(column, grown),
-                    };
-                    match growth_sum > 0.0 {
-                        true => before + (target - previous) * growth / growth_sum,
-                        false => before,
-                    }
-                })
-                .collect();
-        }
-        previous = next;
-    }
-    let mut widths: Vec<f32> = columns
-        .iter()
-        .map(|column| guess(column, Kind::Auto))
-        .collect();
-    let excess = target - previous;
-    let Some(grown) = [Kind::Auto, Kind::Constrained, Kind::Percent]
-        .into_iter()
-        .find(|&grown| columns.iter().any(|column| kind(column) == grown))
-    else {
-        return widths;
-    };
-    let weight = |column: &AutoColumn| match grown {
-        Kind::Percent => column.percent.unwrap_or(0.0),
-        _ => column.max,
-    };
-    let members = columns.iter().filter(|column| kind(column) == grown);
-    let weight_sum: f32 = members.clone().map(weight).sum();
-    let count = members.count() as f32;
-    for (width, column) in widths.iter_mut().zip(columns) {
-        if kind(column) != grown {
-            continue;
-        }
-        *width += match weight_sum > 0.0 {
-            true => excess * weight(column) / weight_sum,
-            false => excess / count,
-        };
-    }
-    widths
 }
 
 impl LayoutPassState<'_> {
@@ -1204,7 +874,15 @@ impl LayoutPassState<'_> {
                 .parent_size
                 .maybe_sub(margin.sum_axes())
                 .maybe_max(taffy::Size::ZERO);
-            inputs.available_space = inputs.available_space.maybe_min(max_available_space);
+            // What it is measured for stays that
+            let within = |available: taffy::AvailableSpace, most: Option<f32>| match available {
+                taffy::AvailableSpace::Definite(_) => available.maybe_min(most),
+                measured => measured,
+            };
+            inputs.available_space = taffy::Size {
+                width: within(inputs.available_space.width, max_available_space.width),
+                height: within(inputs.available_space.height, max_available_space.height),
+            };
         }
 
         let data = self.nodes[table].element_data().map(|e| &e.special_data);
@@ -1213,64 +891,40 @@ impl LayoutPassState<'_> {
         };
         let context = Arc::clone(context);
 
+        // The columns, and the width of the table
         let least = self.least_width_of_captions(&context);
-        let mut grid = TableTreeWrapper {
-            doc: self,
-            ctx: Arc::clone(&context),
-            style: None,
-        };
-        let width = grid.size_columns(table, inputs, least);
-        let width = width.or_else(|| {
-            // The columns of a fixed table are of its width, which its captions may add to
-            if context.captions.is_empty() {
-                return None;
-            }
-            let given = inputs.known_dimensions.width.unwrap_or_else(|| {
-                let measured = taffy::LayoutInput {
-                    run_mode: taffy::RunMode::ComputeSize,
-                    axis: taffy::RequestedAxis::Horizontal,
-                    ..inputs
-                };
-                let output = taffy::compute_grid_layout(&mut grid, node_id, measured);
-                output.size.width
-            });
-            if given < least {
-                inputs.known_dimensions.width = Some(least);
-                inputs.known_dimensions_are_definite.width = true;
-            }
-            Some(given.max(least))
-        });
+        let columns = self.widths_of_columns(table, &context, inputs, least);
         // acrender: a box around it that gives it less than its columns need does not get its way
-        let known = &mut inputs.known_dimensions.width;
-        *known = known.map(|known| width.map_or(known, |width| known.max(width)));
-
-        let mut style = grid.style.take();
-        if inputs.known_dimensions.height.is_some() && !context.captions.is_empty() {
-            // It is in the height that is known, with what is of the captions
-            let style = style.get_or_insert_with(|| context.style.clone());
-            style.min_size.height = taffy::LengthPercentageAuto::auto();
-            style.max_size.height = taffy::LengthPercentageAuto::auto();
-        }
+        let width = &mut inputs.known_dimensions.width;
+        *width = Some(width.map_or(columns.table, |width| width.max(columns.table)));
+        inputs.known_dimensions_are_definite.width = true;
         let one_axis = inputs.run_mode == taffy::RunMode::ComputeSize
             && inputs.axis == taffy::RequestedAxis::Horizontal;
-        match width.filter(|_| !context.captions.is_empty() && !one_axis) {
-            Some(width) => {
-                let run_mode = inputs.run_mode;
-                self.lay_out_around_grid(&context, width, run_mode, |state, captions| {
-                    let height = &mut inputs.known_dimensions.height;
-                    *height = height.map(|height| (height - captions.sum()).max(0.0));
-                    state.compute_table_grid(node_id, &context, style, inputs, captions.top)
-                })
-            }
-            None => self.compute_table_grid(node_id, &context, style, inputs, 0.0),
+        if one_axis {
+            let size = taffy::Size {
+                width: columns.table,
+                height: 0.0,
+            };
+            return taffy::LayoutOutput::from_outer_size(size);
         }
+        if context.captions.is_empty() {
+            return self.compute_table_grid(node_id, &context, &columns.widths, inputs, 0.0);
+        }
+        let (width, run_mode) = (columns.table, inputs.run_mode);
+        self.lay_out_around_grid(&context, width, run_mode, |state, captions| {
+            // It is in the height that is known, with what is of the captions
+            let height = &mut inputs.known_dimensions.height;
+            *height = height.map(|height| (height - captions.sum()).max(0.0));
+            state.compute_table_grid(node_id, &context, &columns.widths, inputs, captions.top)
+        })
     }
 
     /// The baseline of a table whose first row has no cell aligned by its own: the lowest bottom of
     /// the contents of those cells (css-tables-3 §3.10.1)
     fn baseline_of_first_row(&self, context: &TableContext) -> Option<f32> {
         let mut lowest: Option<f32> = None;
-        for cell in context.cells_in(0..1) {
+        let alone = |cell: &&TableCell| cell.row_span == 1;
+        for cell in context.cells_in(0..1).filter(alone) {
             let node = &self.nodes[cell.node_id];
             acss_taffy::convert::table_cell_vertical_align(node.style()?)?;
             let layout = node.unrounded_layout();
@@ -1278,32 +932,124 @@ impl LayoutPassState<'_> {
             let bottom = layout.location.y + layout.size.height - around;
             lowest = Some(lowest.map_or(bottom, |lowest| lowest.max(bottom)));
         }
-        lowest
+        let info = context.computed_grid_info.borrow();
+        let rows = info.as_ref().map(|info| &info.rows);
+        let top = || rows?.positions.first().map(|row| row.start);
+        lowest.or_else(top)
     }
 
-    /// The grid of a table, whose cells and other parts are `below` the top of its box
+    /// Finds the places of the row groups without rows, `heights` high like the others, in a table
+    /// whose first row could start at `top`, and moves the rows after them below them
+    fn place_empty_sections(&mut self, context: &TableContext, heights: &[f32], top: f32) {
+        let mut empty = context.empty_sections.borrow_mut();
+        empty.clear();
+        let sections = context.sections.iter().zip(heights);
+        if !sections.clone().any(|(s, _)| s.rows.is_empty()) {
+            return;
+        }
+        let mut info = context.computed_grid_info.borrow_mut();
+        let Some(info) = info.as_mut() else {
+            return;
+        };
+        let first = usize::from(info.rows.negative_implicit_tracks);
+        let mut below = 0.0;
+        let mut end = top;
+        for (section, height) in sections {
+            if section.rows.is_empty() {
+                empty.extend(section.node.map(|node| (node, end, *height)));
+                below += height;
+                end += height;
+                continue;
+            }
+            for row in section.rows.clone() {
+                if let Some(track) = info.rows.positions.get_mut(first + row) {
+                    track.start += below;
+                    track.end += below;
+                    end = track.end;
+                }
+            }
+            if below > 0.0 {
+                for cell in context.cells_in(section.rows.clone()) {
+                    let layout = self.nodes[cell.node_id].unrounded_layout_mut();
+                    layout.location.y += below;
+                }
+            }
+        }
+    }
+
+    /// The grid of a table, its columns `columns` wide and its cells and other parts `below` the top
+    /// of its box
     fn compute_table_grid(
         &mut self,
         node_id: taffy::NodeId,
         context: &Arc<TableContext>,
-        style: Option<taffy::Style<String>>,
-        inputs: taffy::LayoutInput,
+        columns: &[f32],
+        mut inputs: taffy::LayoutInput,
         below: f32,
     ) -> taffy::LayoutOutput {
+        let parent = inputs.parent_size;
+        let style = &context.style;
+        let padding = style
+            .padding
+            .resolve_or_zero(parent.width, resolve_calc_value);
+        let border = style
+            .border
+            .resolve_or_zero(parent.width, resolve_calc_value);
+        let frame = padding + border;
+        let gap = style.gap.resolve_or_zero(parent, resolve_calc_value);
+        let spacing = 2.0 * context.spacing;
+        let (shown, hidden) = match context.rows.is_empty() || columns.is_empty() {
+            true => (0.0, spacing),
+            false => (spacing, 0.0),
+        };
+        let known = inputs.known_dimensions.height;
+        let edges = frame.vertical_axis_sum() - shown;
+        let given = known.or_else(|| height_of_style(style, edges, &inputs));
+        // The spacing around the rows takes room of theirs even where it is not shown
+        let inner = given.map(|given| (given - frame.vertical_axis_sum() - hidden).max(0.0));
+        let heights = self.heights_of_rows(context, columns, gap, inner);
+        let rows = context.sections.iter().zip(&heights.sections);
+        let empty = rows.filter(|(section, _)| section.rows.is_empty());
+        let empty: f32 = empty.map(|(_, height)| height).sum();
+        let gaps = gap.height * heights.rows.len().saturating_sub(1) as f32;
+        let rows: f32 = heights.rows.iter().sum();
+        let height = frame.vertical_axis_sum() + gaps + rows + empty;
+        let height = given.map_or(height, |given| given.max(height));
+        inputs.known_dimensions.height = Some(height - empty);
+        inputs.known_dimensions_are_definite.height = true;
+        if inputs.run_mode == taffy::RunMode::ComputeSize {
+            let width = inputs.known_dimensions.width.unwrap_or(0.0);
+            return taffy::LayoutOutput::from_outer_size(taffy::Size { width, height });
+        }
+
+        let mut style = style.clone();
+        let track = |size: &f32| style_helpers::length::<f32, TrackSizingFunction>(*size);
+        style.grid_template_columns = columns.iter().map(|size| track(size).into()).collect();
+        style.grid_template_rows = heights.rows.iter().map(|size| track(size).into()).collect();
+        style.size = taffy::Size::auto();
+        style.min_size = taffy::Size::auto();
+        style.max_size = taffy::Size::auto();
         let mut grid = TableTreeWrapper {
             doc: self,
             ctx: Arc::clone(context),
-            style,
+            style: Some(style),
         };
         let mut output = taffy::compute_grid_layout(&mut grid, node_id, inputs);
         if inputs.run_mode == taffy::RunMode::PerformLayout {
+            let top = padding.top + border.top - shown / 2.0;
+            self.place_empty_sections(context, &heights.sections, top);
+            output.size.height += empty;
             if let Some(baseline) = self.baseline_of_first_row(context) {
                 output.baselines.first = Some(baseline);
             }
             // acrender: the rows and row groups, which the grid does not place (see
             // `TableContext::part_layouts`); `layout::round` rounds them in page coordinates with
             // the cells
-            let mut parts = context.part_layouts();
+            let inline = (
+                padding.left + border.left,
+                output.size.width - padding.right - border.right,
+            );
+            let mut parts = context.part_layouts(inline);
             if below != 0.0 {
                 for (_, layout) in &mut parts {
                     layout.location.y += below;
@@ -1368,146 +1114,21 @@ impl LayoutPassState<'_> {
     }
 }
 
-impl TableTreeWrapper<'_, '_> {
-    /// acrender: size the columns of a table in the automatic table layout for a layout with
-    /// `inputs`, from the min-content and max-content widths of its cells (the grid then lays the
-    /// cells out in the columns as they are). The table is as wide as its `width` says, or as its
-    /// content within the space it has, but never narrower than its columns' minimums, nor than
-    /// `least`, which its captions need. Gives the width of its border box.
-    pub(crate) fn size_columns(
-        &mut self,
-        table: crate::NodeId,
-        inputs: taffy::LayoutInput,
-        least: f32,
-    ) -> Option<f32> {
-        let ctx = Arc::clone(&self.ctx);
-        let auto_layout = ctx.auto_layout.as_ref()?;
-        let content: Vec<(f32, f32)> = (0..ctx.cells.len())
-            .map(|index| {
-                let mut measure = |width: taffy::AvailableSpace| {
-                    let inputs = taffy::LayoutInput {
-                        run_mode: taffy::RunMode::ComputeSize,
-                        sizing_mode: taffy::SizingMode::InherentSize,
-                        axis: taffy::RequestedAxis::Horizontal,
-                        known_dimensions: taffy::Size::NONE,
-                        known_dimensions_are_definite: taffy::Size {
-                            width: true,
-                            height: true,
-                        },
-                        parent_size: taffy::Size::NONE,
-                        available_space: taffy::Size {
-                            width,
-                            height: taffy::AvailableSpace::MaxContent,
-                        },
-                        vertical_margins_are_collapsible: taffy::Line::FALSE,
-                    };
-                    self.compute_child_layout(taffy::NodeId::from(index), inputs)
-                        .size
-                        .width
-                };
-                (
-                    measure(taffy::AvailableSpace::MinContent),
-                    measure(taffy::AvailableSpace::MaxContent),
-                )
-            })
-            .collect();
-        let columns = auto_layout.columns(&ctx.cells, &content);
-
-        let style = &ctx.style;
-        let parent_width = inputs.parent_size.width;
-        let padding = style
-            .padding
-            .resolve_or_zero(parent_width, resolve_calc_value);
-        let border = style
-            .border
-            .resolve_or_zero(parent_width, resolve_calc_value);
-        let frame = padding.left + padding.right + border.left + border.right;
-        let gaps = auto_layout.gap * columns.len().saturating_sub(1) as f32;
-        let min: f32 = columns.iter().map(|column| column.min).sum();
-        let border_box = |columns_width: f32| columns_width + gaps + frame;
-        // Its own sizes are not of a size asked of its contents alone
-        let limits = self.doc.content_limits.get(&table).copied();
-        let limits = limits.unwrap_or_default();
-        let own = inputs.sizing_mode == taffy::SizingMode::InherentSize;
-        let border_box_of = |width: Option<f32>| {
-            width.filter(|_| own).map(|width| match style.box_sizing {
-                taffy::BoxSizing::BorderBox => width,
-                taffy::BoxSizing::ContentBox => width + frame,
-            })
-        };
-        let width = inputs.known_dimensions.width.unwrap_or_else(|| {
-            let width = border_box_of(
-                style
-                    .size
-                    .width
-                    .maybe_resolve(parent_width, resolve_calc_value),
-            )
-            .unwrap_or_else(|| match inputs.available_space.width {
-                taffy::AvailableSpace::MinContent => border_box(min),
-                taffy::AvailableSpace::MaxContent => border_box(max_columns_width(&columns)),
-                taffy::AvailableSpace::Definite(space) => {
-                    let margin = style
-                        .margin
-                        .resolve_or_zero(parent_width, resolve_calc_value);
-                    border_box(max_columns_width(&columns)).min(space - margin.left - margin.right)
-                }
-            });
-            width
-                .maybe_min(border_box_of(
-                    limits.max.width.or(style
-                        .max_size
-                        .width
-                        .maybe_resolve(parent_width, resolve_calc_value)),
-                ))
-                .maybe_max(border_box_of(
-                    limits.min.width.or(style
-                        .min_size
-                        .width
-                        .maybe_resolve(parent_width, resolve_calc_value)),
-                ))
+/// acrender: ends the run of rows in no row group, before the row group that starts at `next_row`
+fn end_rows_between_groups(
+    sections: &mut Vec<TableSection>,
+    next_row: usize,
+    cursor: &mut ColumnCursor,
+) {
+    let first = sections.last().map_or(0, |section| section.rows.end);
+    if first < next_row {
+        sections.push(TableSection {
+            node: None,
+            rows: first..next_row,
+            height: SpecifiedHeight::default(),
+            is_body: true,
         });
-        let columns_width = (width.max(least) - frame - gaps).max(min);
-        let widths = distribute(columns_width, &columns);
-
-        let mut style = style.clone();
-        style.grid_template_columns = widths
-            .into_iter()
-            .map(|width| style_helpers::length::<f32, TrackSizingFunction>(width).into())
-            .collect();
-        let width = border_box(columns_width);
-        style.size.width = taffy::Dimension::length(match style.box_sizing {
-            taffy::BoxSizing::BorderBox => width,
-            taffy::BoxSizing::ContentBox => width - frame,
-        });
-        style.min_size.width = taffy::LengthPercentageAuto::auto();
-        style.max_size.width = taffy::LengthPercentageAuto::auto();
-        self.style = Some(style);
-        Some(width)
-    }
-}
-
-/// A cell's horizontal padding and border when its `box-sizing` is `content-box` (what its width
-/// leaves out), else zero
-fn horizontal_extra(style: &taffy::Style<String>) -> f32 {
-    match style.box_sizing {
-        taffy::BoxSizing::ContentBox => {
-            let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
-            let border = style.border.resolve_or_zero(None, resolve_calc_value);
-            padding.left + padding.right + border.left + border.right
-        }
-        taffy::BoxSizing::BorderBox => 0.0,
-    }
-}
-
-/// Set column `col`'s track to `column` unless it already has a width (a `<col>`'s)
-fn set_column(columns: &mut Vec<TrackSizingFunction>, col: usize, column: TrackSizingFunction) {
-    if col < columns.len() {
-        if !column.max.is_auto() {
-            columns[col] = column;
-        }
-    } else {
-        columns.resize(col, style_helpers::auto());
-        columns.push(column);
+        cursor.end_section();
     }
 }
 
@@ -1520,7 +1141,7 @@ fn collect_columns(
     wm: WritingMode,
     calcs: &acss_taffy::CalcHandles,
     columns: &mut Vec<TableColumn>,
-    column_sizes: &mut Vec<TrackSizingFunction>,
+    column_sizes: &mut Vec<WidthSpec>,
 ) {
     let node = &doc.nodes[node_id];
     if node.element_data().is_none() {
@@ -1552,31 +1173,31 @@ fn collect_columns(
                 .and_then(|val| val.parse::<u16>().ok())
                 .map(|v| v.max(1))
                 .unwrap_or(1);
-            let column: TrackSizingFunction = match style.size.width.tag() {
+            let column = match style.size.width.tag() {
                 taffy::CompactLength::LENGTH_TAG => {
                     // A definite `max-width` clamps the column width; a zero width is treated as auto
                     let mut width = style.size.width.value();
                     if style.max_size.width.into_raw().tag() == taffy::CompactLength::LENGTH_TAG {
                         width = width.min(style.max_size.width.into_raw().value());
                     }
-                    if width > 0.0 {
-                        style_helpers::length(width)
-                    } else {
-                        style_helpers::auto()
+                    WidthSpec {
+                        length: Some(width).filter(|width| *width > 0.0),
+                        ..WidthSpec::default()
                     }
                 }
-                taffy::CompactLength::PERCENT_TAG => {
-                    style_helpers::percent(style.size.width.value())
-                }
+                taffy::CompactLength::PERCENT_TAG => WidthSpec {
+                    percent: Some(style.size.width.value()),
+                    ..WidthSpec::default()
+                },
                 // Browsers treat calc() widths on columns as auto
-                _ => style_helpers::auto(),
+                _ => WidthSpec::default(),
             };
             // A definite `min-width` on a column acts as a floor on its width
             let column = match style.min_size.width.into_raw().tag() {
-                taffy::CompactLength::LENGTH_TAG if column.max.is_auto() => style_helpers::minmax(
-                    style_helpers::length(style.min_size.width.into_raw().value()),
-                    style_helpers::auto(),
-                ),
+                taffy::CompactLength::LENGTH_TAG if column == WidthSpec::default() => WidthSpec {
+                    length: Some(style.min_size.width.into_raw().value()),
+                    ..column
+                },
                 _ => column,
             };
             for _ in 0..span {
@@ -1604,6 +1225,7 @@ fn collect_table_cells(
     cells: &mut Vec<TableCell>,
     oof_children: &mut Vec<(NodeId, taffy::Position)>,
     rows: &mut Vec<TableRow>,
+    sections: &mut Vec<TableSection>,
     anonymous: &mut ThinVec<NodeId>,
 ) {
     let node = &mut doc.nodes[node_id];
@@ -1640,6 +1262,7 @@ fn collect_table_cells(
         | DisplayInside::TableFooterGroup => {
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             let first_row = rows.len();
+            end_rows_between_groups(sections, first_row, cursor);
             with_fixed_up_children(
                 doc,
                 node_id,
@@ -1659,6 +1282,7 @@ fn collect_table_cells(
                             cells,
                             oof_children,
                             rows,
+                            sections,
                             anonymous,
                         );
                     }
@@ -1667,6 +1291,15 @@ fn collect_table_cells(
             for row in &mut rows[first_row..] {
                 row.group.get_or_insert(node_id);
             }
+            let used = acss_taffy::Used::new(&node_style, calcs);
+            let height = acss_taffy::convert::dimension(node_style.groups.height(), used);
+            sections.push(TableSection {
+                node: Some(node_id),
+                rows: first_row..rows.len(),
+                height: SpecifiedHeight::of(height),
+                is_body: display.inside() == DisplayInside::TableRowGroup,
+            });
+            cursor.end_section();
         }
         DisplayInside::TableRow => {
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -1676,13 +1309,13 @@ fn collect_table_cells(
             let height = {
                 let used = acss_taffy::Used::new(&node_style, calcs);
                 let height = acss_taffy::convert::dimension(node_style.groups.height(), used);
-                (height.tag() == taffy::CompactLength::LENGTH_TAG).then(|| height.value())
+                SpecifiedHeight::of(height)
             };
             rows.push(TableRow {
                 node_id,
                 group: None,
+                own_height: height.length,
                 height,
-                is_constrained: height.is_some(),
             });
 
             with_fixed_up_children(
@@ -1704,6 +1337,7 @@ fn collect_table_cells(
                             cells,
                             oof_children,
                             rows,
+                            sections,
                             anonymous,
                         );
                     }
@@ -1720,7 +1354,15 @@ fn collect_table_cells(
                     .map_or(1, |v| v.clamp(1, max) as u16)
             };
             let colspan = span(local_name!("colspan"), 1000);
-            let rowspan = span(local_name!("rowspan"), 65534);
+            // A `rowspan` of 0 is all the rows left in the row group
+            let to_the_end = node
+                .attr(local_name!("rowspan"))
+                .and_then(super::select::parse_non_negative_integer)
+                == Some(0);
+            let rowspan = match to_the_end {
+                true => 65534,
+                false => span(local_name!("rowspan"), 65534),
+            };
             let mut style = table_taffy_style(&node_style, node.layout_flags(), calcs, wm);
             let col = cursor.next_free();
 
@@ -1753,9 +1395,10 @@ fn collect_table_cells(
                 start: style_helpers::line(*row as i16),
                 end: style_helpers::span(rowspan),
             };
-            if rowspan == 1 && style.size.height.tag() == taffy::CompactLength::LENGTH_TAG {
+            let height = SpecifiedHeight::of(style.size.height);
+            if rowspan == 1 {
                 if let Some(row) = rows.last_mut() {
-                    row.is_constrained = true;
+                    row.height.widen(height);
                 }
             }
             // acrender: a cell fills the rows it spans and its `height` is only a minimum (CSS 2
@@ -1763,9 +1406,9 @@ fn collect_table_cells(
             // and `max-height` do not apply to cells, as in Chrome
             style.max_size.height = style_helpers::auto();
             style.min_size.height = style_helpers::auto();
-            if style.size.height.tag() == taffy::CompactLength::LENGTH_TAG {
-                style.min_size.height = style_helpers::length(style.size.height.value());
-                style.size.height = style_helpers::auto();
+            style.size.height = style_helpers::auto();
+            if let Some(height) = height.length {
+                style.min_size.height = style_helpers::length(height);
             }
 
             let width = std::mem::replace(&mut style.size.width, style_helpers::auto());
@@ -1777,6 +1420,7 @@ fn collect_table_cells(
                 column_span: colspan,
                 style,
                 width,
+                height_is_definite: height.length.is_some(),
             });
 
             cursor.place(colspan, rowspan);
@@ -2016,8 +1660,15 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
     }
 
     fn set_unrounded_layout(&mut self, node_id: taffy::NodeId, layout: &taffy::Layout) {
-        let node_id = crate::taffy_node_id(self.ctx.cells[usize::from(node_id)].node_id);
-        self.doc.set_unrounded_layout(node_id, layout)
+        let cell = self.ctx.cells[usize::from(node_id)].node_id;
+        let shift = self.doc.nodes[cell].baseline_shift();
+        let shift = self.doc.layout_frame().logical_rect(shift);
+        let layout = taffy::Layout {
+            padding: layout.padding + shift,
+            ..*layout
+        };
+        self.doc
+            .set_unrounded_layout(crate::taffy_node_id(cell), &layout)
     }
 
     fn compute_child_layout(
@@ -2027,6 +1678,10 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
     ) -> taffy::LayoutOutput {
         let cell = &self.ctx.cells[usize::from(node_id)];
         let node_id = crate::taffy_node_id(cell.node_id);
+        let mut inputs = inputs;
+        if inputs.known_dimensions.height.is_some() {
+            inputs.known_dimensions_are_definite.height = cell.height_is_definite;
+        }
         self.doc.compute_child_layout(node_id, inputs)
     }
 }
@@ -2118,8 +1773,8 @@ mod tests {
         let row = |_| super::TableRow {
             node_id: r,
             group: None,
-            height: None,
-            is_constrained: false,
+            own_height: None,
+            height: super::SpecifiedHeight::default(),
         };
         let cell = |row: u16, column: u16, row_span: u16, column_span: u16| super::TableCell {
             node_id: c,
@@ -2129,6 +1784,7 @@ mod tests {
             column_span,
             style: taffy::Style::default(),
             width: taffy::Dimension::auto(),
+            height_is_definite: false,
         };
         let resolve = |rows: &[super::TableRow], cells: &[super::TableCell], columns: usize| {
             super::CollapsedBorders::new(&doc, t, Default::default(), rows, &[], cells, columns)

@@ -47,7 +47,7 @@ impl BaseDocument {
 mod tests {
     use crate::{BaseDocument, DocumentConfig};
 
-    const PAGE: &str = "<style>.Note { width: 40; color: ff0000 } #ID { height: 7 }</style>\
+    const PAGE: &str = "<style>.Note { width: 40; color: ff0000 } #ID { height: 70 }</style>\
                         <b style='font-weight: bold'><table id=id class=note><tr><td>x</table></b>";
 
     fn load(html: &str) -> BaseDocument {
@@ -67,7 +67,7 @@ mod tests {
         assert!(doc.quirks_mode());
         assert_eq!(
             values(&doc),
-            ["40px", "rgb(255, 0, 0)", "7px", "400"].map(str::to_owned)
+            ["40px", "rgb(255, 0, 0)", "70px", "400"].map(str::to_owned)
         );
         let mut doc = load(&format!("<!doctype html>{PAGE}"));
         assert!(!doc.quirks_mode());

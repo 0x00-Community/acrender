@@ -641,7 +641,7 @@ impl LayoutPassState<'_> {
         self.measure_contents(room.child, inputs)
     }
 
-    fn measure_contents(&mut self, node_id: NodeId, inputs: LayoutInput) -> Size<f32> {
+    pub(super) fn measure_contents(&mut self, node_id: NodeId, inputs: LayoutInput) -> Size<f32> {
         let child = dom_node_id(node_id);
         let cache = self.nodes[child].layout_data_mut().content_cache.as_ref();
         if let Some(output) = cache.and_then(|cache| cache.get(&inputs)) {

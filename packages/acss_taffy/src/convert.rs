@@ -634,6 +634,32 @@ pub fn table_cell_vertical_align(style: &ComputedStyle) -> Option<taffy::AlignCo
     Some(align)
 }
 
+/// `side` and `px` more
+#[cfg(feature = "block")]
+pub(crate) fn with_length(
+    side: taffy::LengthPercentage,
+    px: f32,
+    calcs: &crate::CalcHandles,
+) -> taffy::LengthPercentage {
+    let raw = side.into_raw();
+    match raw.tag() {
+        _ if px == 0.0 => side,
+        taffy::CompactLength::LENGTH_TAG => taffy::LengthPercentage::length(raw.value() + px),
+        taffy::CompactLength::PERCENT_TAG => {
+            let value = ComputedLp::Mixed {
+                px,
+                percent: raw.value() * 100.0,
+                range: acss::values::length::Range::NonNegative,
+            };
+            let calc = taffy::CompactLength::calc(calcs.keep(value));
+            // SAFETY: the pointer targets the heap allocation owned by `calcs`, which lives as
+            // long as the styles handed to Taffy with it
+            unsafe { taffy::LengthPercentage::from_raw(calc) }
+        }
+        _ => side,
+    }
+}
+
 /// Convert `justify-content`, resolving `left`/`right` against the flex main axis and the text
 /// direction; they behave as `start` when the main axis is not the inline axis.
 #[cfg(feature = "flexbox")]

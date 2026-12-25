@@ -262,6 +262,12 @@ impl Node {
         }
     }
 
+    /// acrender: what moves the contents of a table cell down to the baseline of its row, physical
+    pub(crate) fn baseline_shift(&self) -> taffy::Rect<f32> {
+        let data = self.try_layout_data();
+        data.map_or(taffy::Rect::ZERO, |data| data.baseline_shift)
+    }
+
     /// Clear this node's taffy layout cache without allocating `LayoutData`
     /// for nodes that have never been laid out.
     #[inline]
@@ -269,6 +275,7 @@ impl Node {
         if let Some(layout_data) = self.try_layout_data_mut() {
             layout_data.cache.clear();
             layout_data.content_cache = None;
+            layout_data.cell_baseline = None;
         }
     }
 

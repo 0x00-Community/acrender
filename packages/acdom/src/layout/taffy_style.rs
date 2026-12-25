@@ -48,6 +48,9 @@ impl crate::BaseDocument {
             acss_taffy::TaffyAcssStyle::new(style, flags, &self.acss.calcs)
         };
         layout_style.collapsed_border = self.collapsed_border(node, flags);
+        if flags.contains(acss_taffy::StyleFlags::IS_TABLE_CELL) {
+            layout_style.baseline_shift = node.baseline_shift();
+        }
         if !self.content_limits.is_empty() {
             let limits = self.content_limits.get(&node.id).copied();
             layout_style.content_limits = limits.unwrap_or_default();

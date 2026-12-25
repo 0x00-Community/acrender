@@ -157,6 +157,10 @@ pub struct LayoutData {
     /// acrender: the sizes of its contents alone (`layout::limits`), which `cache` has no place for:
     /// its entries are all of one sizing mode
     pub content_cache: Option<Box<Cache>>,
+    /// The place of the baseline of a table cell's contents, in the width it was last looked for in
+    pub cell_baseline: Option<(f32, f32)>,
+    /// What moves the contents of a table cell down to the baseline of its row (physical, px)
+    pub baseline_shift: taffy::Rect<f32>,
     pub unrounded_layout: Layout,
     pub final_layout: Layout,
     pub scroll_offset: crate::Point<f64>,
@@ -197,6 +201,8 @@ impl LayoutData {
         Self {
             cache: Cache::new(),
             content_cache: None,
+            cell_baseline: None,
+            baseline_shift: taffy::Rect::ZERO,
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
             scroll_offset: crate::Point::ZERO,

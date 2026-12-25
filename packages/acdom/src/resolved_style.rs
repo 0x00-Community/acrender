@@ -224,6 +224,7 @@ impl BaseDocument {
                             - layout.border.right
                             - layout.padding.left
                             - layout.padding.right
+                            + node.baseline_shift().horizontal_axis_sum()
                     }
                 } else if border_box {
                     layout.size.height
@@ -233,6 +234,7 @@ impl BaseDocument {
                         - layout.border.bottom
                         - layout.padding.top
                         - layout.padding.bottom
+                        + node.baseline_shift().vertical_axis_sum()
                 };
                 return format_used_px(size.max(0.0));
             }
@@ -255,11 +257,12 @@ impl BaseDocument {
                 // Used value: the padding resolved by layout (percentages
                 // resolved to lengths)
                 let layout = self.physical_unrounded_geometry(node_id).1;
+                let shift = node.baseline_shift();
                 let padding = match property_name {
-                    "padding-top" => layout.padding.top,
-                    "padding-right" => layout.padding.right,
-                    "padding-bottom" => layout.padding.bottom,
-                    "padding-left" => layout.padding.left,
+                    "padding-top" => layout.padding.top - shift.top,
+                    "padding-right" => layout.padding.right - shift.right,
+                    "padding-bottom" => layout.padding.bottom - shift.bottom,
+                    "padding-left" => layout.padding.left - shift.left,
                     _ => unreachable!(),
                 };
                 return format_used_px(padding);

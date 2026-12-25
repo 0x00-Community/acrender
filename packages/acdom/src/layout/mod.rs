@@ -18,6 +18,7 @@ use taffy::{
 
 pub(crate) mod caption; // acrender
 pub(crate) mod collapsed_borders; // acrender
+pub(crate) mod columns; // acrender
 pub(crate) mod construct;
 pub(crate) mod damage;
 pub mod display; // acrender
@@ -32,6 +33,7 @@ pub(crate) mod paint_tree;
 mod ratio; // acrender
 pub(crate) mod replaced;
 mod round; // acrender
+mod rows; // acrender
 pub mod select; // acrender
 pub(crate) mod sticky; // acrender
 pub(crate) mod svg; // acrender

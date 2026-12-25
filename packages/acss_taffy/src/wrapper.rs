@@ -122,6 +122,9 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     /// The used border (physical, px) of a table with collapsed borders or one of its cells: half
     /// of the collapsed borders around it, not its own `border-*` widths
     pub collapsed_border: Option<taffy::Rect<f32>>,
+    /// What a table cell has before its contents (physical, px) besides its padding: it aligns their
+    /// baseline with those of the other cells in its row
+    pub baseline_shift: taffy::Rect<f32>,
     /// The cross axis (in `layout_wm`) of the single line of a flex container this item is too large
     /// for: its `auto` margins are zero there and it is at the start of the line (css-flexbox-1
     /// §9.6), where Taffy would make them negative
@@ -161,6 +164,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             flags,
             legend_band: None,
             collapsed_border: None,
+            baseline_shift: taffy::Rect::ZERO,
             too_large_across: None,
             content_limits: ContentLimits::default(),
             basis_of_height: None,
@@ -267,16 +271,6 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
         } else {
             display
         }
-    }
-
-    /// A table cell's `height` when it is a length: a cell fills the rows it spans, so its height
-    /// is only a minimum (CSS 2 17.5.3)
-    fn cell_min_height(&self) -> Option<f32> {
-        if !self.flags.contains(StyleFlags::IS_TABLE_CELL) {
-            return None;
-        }
-        let height = convert::dimension(self.style.groups.height(), self.used());
-        (height.tag() == taffy::CompactLength::LENGTH_TAG).then(|| height.value())
     }
 
     /// A table cell's `width` is not its own: the table layout sizes the columns from it, and
@@ -467,9 +461,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             return taffy::Size::auto();
         }
         let g = &self.style.groups;
-        let mut height = match self.cell_min_height() {
-            Some(_) => taffy::Dimension::auto(),
-            None => convert::dimension(g.height(), self.used()),
+        // A cell is as high as its rows
+        let mut height = match self.flags.contains(StyleFlags::IS_TABLE_CELL) {
+            true => taffy::Dimension::auto(),
+            false => convert::dimension(g.height(), self.used()),
         };
         if let Some(band) = self.content_box_band() {
             height = band.shrink_dimension(height);
@@ -498,13 +493,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         }
         let min = convert::used_min_size(&self.style, self.used(), self.flags);
         let min = ContentLimits::over(self.content_limits.min, min);
-        let mut height = match (
-            self.flags.contains(StyleFlags::IS_TABLE_CELL),
-            self.cell_min_height(),
-        ) {
-            (_, Some(height)) => taffy::LengthPercentageAuto::length(height),
-            (true, None) => taffy::LengthPercentageAuto::auto(),
-            (false, None) => min.height,
+        let mut height = match self.flags.contains(StyleFlags::IS_TABLE_CELL) {
+            true => taffy::LengthPercentageAuto::auto(),
+            false => min.height,
         };
         if let Some(band) = self.content_box_band() {
             height = band.shrink_limit(height);
@@ -591,6 +582,19 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             right: side(g.padding_right()),
             top: side(g.padding_top()),
             bottom: side(g.padding_bottom()),
+        };
+        let physical = match self.baseline_shift == taffy::Rect::ZERO {
+            true => physical,
+            false => {
+                let moved = |side, shift| convert::with_length(side, shift, self.calcs);
+                let shift = self.baseline_shift;
+                taffy::Rect {
+                    left: moved(physical.left, shift.left),
+                    right: moved(physical.right, shift.right),
+                    top: moved(physical.top, shift.top),
+                    bottom: moved(physical.bottom, shift.bottom),
+                }
+            }
         };
         match self.percent_basis() {
             Some(basis) => self.rect(physical.map(|value| {
