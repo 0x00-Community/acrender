@@ -306,6 +306,7 @@ impl DocumentMutator<'_> {
         self.set_attribute_inner(node_id, name, value);
         self.doc.slot_attribute_changes(node_id, &changed, true); // acrender
         self.label_attribute_changed(node_id, &changed);
+        self.lazy_image_wanted(node_id, &changed);
         self.doc.acss_attribute_changed(node_id, &changed);
     }
 
@@ -322,6 +323,16 @@ impl DocumentMutator<'_> {
         });
         if draws_parts {
             node.insert_damage(ALL_DAMAGE);
+        }
+    }
+
+    /// acrender: an image waiting to come near is fetched at once when it is no longer a lazy one
+    fn lazy_image_wanted(&mut self, node_id: NodeId, name: &QualName) {
+        if name.local == local_name!("loading")
+            && self.doc.lazy_images.contains(&node_id)
+            && !self.doc.is_loading_lazy(node_id)
+        {
+            self.fetch_image(node_id);
         }
     }
 
@@ -484,6 +495,7 @@ impl DocumentMutator<'_> {
         self.clear_attribute_inner(node_id, name);
         self.doc.slot_attribute_changes(node_id, &changed, true); // acrender
         self.label_attribute_changed(node_id, &changed);
+        self.lazy_image_wanted(node_id, &changed);
         self.doc.acss_attribute_changed(node_id, &changed);
     }
 
@@ -1189,6 +1201,17 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn load_image(&mut self, target_id: NodeId) {
+        let lazy = self.doc.defers_lazy_images && self.doc.is_loading_lazy(target_id);
+        self.image_request(target_id, lazy);
+    }
+
+    /// acrender: `load_image`, now even if the image is a lazy one
+    pub(crate) fn fetch_image(&mut self, target_id: NodeId) {
+        self.image_request(target_id, false);
+    }
+
+    fn image_request(&mut self, target_id: NodeId, lazy: bool) {
+        self.doc.lazy_images.remove(&target_id);
         // acrender: an image in a document without a browsing context is not fetched (HTML
         // "update the image data" step 1); it loads once the element is adopted into one
         if !self.doc.has_browsing_context(target_id) {
@@ -1221,6 +1244,13 @@ impl<'doc> DocumentMutator<'doc> {
                     element.repaint(); // acrender
                     node.clear_layout_cache();
                     node.insert_damage(ALL_DAMAGE);
+                    return;
+                }
+
+                // acrender: a lazy image is fetched once the page comes near it (one that is
+                // already here is shown at once, as the "list of available images" has it)
+                if lazy {
+                    self.doc.lazy_images.insert(target_id);
                     return;
                 }
 

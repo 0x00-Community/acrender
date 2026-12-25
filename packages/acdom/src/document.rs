@@ -383,6 +383,10 @@ pub struct BaseDocument {
     pub(crate) pending_critical_resources: HashSet<usize>,
     /// acrender: see `set_links_block_rendering`
     pub(crate) links_block_rendering: bool,
+    /// acrender: see `set_defers_lazy_images`
+    pub(crate) defers_lazy_images: bool,
+    /// acrender: the `<img loading=lazy>`s whose source is not fetched yet (`lazy_images`)
+    pub(crate) lazy_images: std::collections::BTreeSet<NodeId>,
 
     /// acrender: the current stylesheet or preload fetch of each `<link>` in the document (see
     /// SheetLoad), and the links whose fetch has settled since `take_settled_stylesheets`
@@ -529,6 +533,8 @@ impl BaseDocument {
             top_layer: Vec::new(),
             pending_critical_resources: HashSet::new(),
             links_block_rendering: true,
+            defers_lazy_images: false,
+            lazy_images: Default::default(),
             sheet_loads: HashMap::new(),
             settled_sheets: Vec::new(),
             sheet_sources: HashMap::new(),
@@ -1624,6 +1630,7 @@ impl BaseDocument {
         }
         self.drop_adopted_of_dead_hosts(alive);
         self.sheet_loads.retain(|id, _| alive(id));
+        self.lazy_images.retain(|id| alive(id));
         self.sheet_sources.retain(|id, _| alive(id));
         self.settled_sheets.retain(|id| alive(id));
         self.pending_style_image_nodes.retain(|id| alive(id));

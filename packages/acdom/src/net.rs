@@ -192,6 +192,36 @@ impl crate::BaseDocument {
             .values()
             .any(|nodes| nodes.iter().any(|(id, _)| *id == node_id))
     }
+
+    /// acrender: whether an `<img loading=lazy>` is fetched only once the embedder says the page
+    /// comes near it (`load_lazy_image`); off at first, when it is fetched like any other
+    pub fn set_defers_lazy_images(&mut self, defers: bool) {
+        self.defers_lazy_images = defers;
+    }
+
+    /// acrender: the `<img loading=lazy>`s whose source is not fetched yet
+    pub fn lazy_images(&self) -> impl ExactSizeIterator<Item = NodeId> {
+        self.lazy_images.iter().copied()
+    }
+
+    pub fn is_lazy_image(&self, node_id: NodeId) -> bool {
+        self.lazy_images.contains(&node_id)
+    }
+
+    /// acrender: fetch the source of a waiting `<img loading=lazy>`
+    pub fn load_lazy_image(&mut self, node_id: NodeId) {
+        if self.lazy_images.contains(&node_id) {
+            self.mutate().fetch_image(node_id);
+        }
+    }
+
+    pub(crate) fn is_loading_lazy(&self, node_id: NodeId) -> bool {
+        self.nodes[node_id].element_data().is_some_and(|e| {
+            e.name.local == crate::local_name!("img")
+                && e.attr(crate::local_name!("loading"))
+                    .is_some_and(|loading| loading.eq_ignore_ascii_case("lazy"))
+        })
+    }
 }
 
 pub struct StylesheetHandler {

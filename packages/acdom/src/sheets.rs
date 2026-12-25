@@ -577,6 +577,54 @@ mod tests {
     }
 
     #[test]
+    fn a_lazy_image_waits_until_it_is_asked_for() {
+        #[derive(Default)]
+        struct Asked(Mutex<Vec<String>>);
+        impl NetProvider for Asked {
+            fn fetch(&self, _: usize, request: Request, _: Box<dyn NetHandler>) {
+                self.0.lock().unwrap().push(request.url.path().to_owned());
+            }
+        }
+        let net = Arc::new(Asked::default());
+        let config = DocumentConfig {
+            net_provider: Some(net.clone()),
+            base_url: Some("https://page.example/".into()),
+            ..Default::default()
+        };
+        let mut doc = crate::test_html::load("<div id=t></div>", config);
+        doc.set_defers_lazy_images(true);
+        let host = doc.get_element_by_id("t").unwrap();
+        let mut image = |src: &str, loading: Option<&str>| {
+            let mut m = doc.mutate();
+            let id = m.create_element(crate::qual_name!("img", html), Vec::new());
+            if let Some(loading) = loading {
+                m.set_attribute(id, crate::qual_name!("loading"), loading);
+            }
+            m.set_attribute(id, crate::qual_name!("src"), src);
+            m.append_children(host, &[id]);
+            id
+        };
+        image("a.png", None);
+        image("b.png", Some("eager"));
+        let (near, changed, gone) = (
+            image("c.png", Some("LAZY")),
+            image("d.png", Some("lazy")),
+            image("e.png", Some("lazy")),
+        );
+        let asked = || net.0.lock().unwrap().clone();
+        assert_eq!(asked(), ["/a.png", "/b.png"]);
+        assert_eq!(doc.lazy_images().len(), 3);
+        doc.load_lazy_image(near);
+        doc.mutate()
+            .clear_attribute(changed, crate::qual_name!("loading"));
+        assert_eq!(asked()[2..], ["/c.png", "/d.png"]);
+        assert!(doc.is_image_pending(near) && !doc.is_lazy_image(near));
+        doc.mutate().clear_attribute(gone, crate::qual_name!("src"));
+        doc.load_lazy_image(gone);
+        assert_eq!((asked().len(), doc.lazy_images().len()), (4, 0));
+    }
+
+    #[test]
     fn a_shadow_root_childs_style_applies_to_its_tree_only() {
         let (mut doc, _) = page(
             "<x-host id=host><style id=s>:host { z-index: 3 } b { z-index: 2 }</style><b id=inner></b></x-host><b id=out></b>",
