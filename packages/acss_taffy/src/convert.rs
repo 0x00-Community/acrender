@@ -729,7 +729,7 @@ pub fn item_alignment(input: AlignValue, is_horiz_rtl: bool) -> Option<taffy::Al
         "left" | "legacy left" => taffy::AlignItems::START,
         "right" | "legacy right" if is_horiz_rtl => taffy::AlignItems::START,
         "right" | "legacy right" => taffy::AlignItems::END,
-        "center" | "legacy center" => taffy::AlignItems::CENTER,
+        "center" | "legacy center" | "anchor-center" => taffy::AlignItems::CENTER,
         "baseline" => taffy::AlignItems::BASELINE,
         "last baseline" => taffy::AlignItems::END,
         _ => return None,

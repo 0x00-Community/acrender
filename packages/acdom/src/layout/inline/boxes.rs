@@ -293,6 +293,7 @@ impl LayoutPassState<'_> {
                     .map_or(taffy::ContainingBlockClaims::NONE, |style| {
                         acss_taffy::convert::inline_containing_block_claims(style)
                     });
+                self.note_anchored_boxes([root_id, span], &candidates, area, claims);
                 let mut result = taffy::compute_oof_layout_for_area(
                     self,
                     node_id,

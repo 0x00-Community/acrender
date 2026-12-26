@@ -143,7 +143,7 @@ impl LayoutPassState<'_> {
     fn limit_keywords(&self, parent: NodeId, child: crate::NodeId) -> Option<Keywords> {
         let node = &self.nodes[child];
         let ratio = self.ratio_of(parent, child);
-        let groups = &node.style()?.groups;
+        let groups = &self.doc.placed_style(node)?.groups;
         let min = Size {
             width: keyword(groups.min_width()),
             height: keyword(groups.min_height()),
@@ -433,7 +433,10 @@ impl LayoutPassState<'_> {
                 y: -margin.top,
             },
         };
-        self.size_positioned_boxes(node_id, output, area, taffy::ContainingBlockClaims::ALL);
+        let claims = taffy::ContainingBlockClaims::ALL;
+        let candidates = output.oof_candidates.as_slice();
+        self.note_anchored_boxes([dom_node_id(node_id); 2], candidates, area, claims);
+        self.size_positioned_boxes(node_id, output, area, claims);
     }
 
     /// The limits of the positioned tables that `node_id`, laid out as `output`, is the containing

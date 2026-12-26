@@ -327,6 +327,8 @@ pub struct BaseDocument {
     pub(crate) content_sizes: HashMap<NodeId, IntrinsicSizes>,
     /// acrender: the minimum and maximum sizes that are of a box's contents (`layout::limits`)
     pub(crate) content_limits: HashMap<NodeId, acss_taffy::ContentLimits>,
+    /// acrender: the boxes other boxes give their place (`layout::anchored`)
+    pub(crate) anchored: crate::layout::anchored::Anchored,
     /// acrender: the flex items too large for their line (`layout::flex`), by its cross axis
     pub(crate) too_large_across: HashMap<NodeId, taffy::AbsoluteAxis>,
     /// acrender: the SVG files that what is in it refers to
@@ -538,6 +540,7 @@ impl BaseDocument {
             shadows: Default::default(),
             content_sizes: HashMap::new(),
             content_limits: HashMap::new(),
+            anchored: Default::default(),
             too_large_across: HashMap::new(),
             #[cfg(feature = "svg")]
             svg_files: Default::default(),
@@ -603,7 +606,7 @@ impl BaseDocument {
         };
 
         let device = doc.css_device();
-        doc.acss.engine.get_mut().set_device(device);
+        doc.acss.set_device(device);
 
         // Initialise document with root Document node
         doc.root_node_id = doc.create_node(NodeData::Document(Box::default()));
@@ -2633,9 +2636,7 @@ impl BaseDocument {
     /// last device change acss was given (`flush_pending_device_changes`), the one media queries
     /// and viewport units see
     pub(crate) fn css_viewport_size(&self) -> (f32, f32) {
-        let engine = self.acss.engine.borrow();
-        let device = engine.device();
-        (device.width, device.height)
+        self.acss.viewport
     }
 
     pub fn viewport(&self) -> &Viewport {
@@ -2753,7 +2754,7 @@ impl BaseDocument {
         }
 
         let device = self.css_device();
-        let rules_changed = self.acss.engine.get_mut().set_device(device);
+        let rules_changed = self.acss.set_device(device);
         self.rule_edits += 1;
         self.screen_changed_for_images |= !self.responsive_images.is_empty(); // acrender
         self.scroll_viewport_by(0.0, 0.0); // Clamp scroll offset

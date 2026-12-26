@@ -26,7 +26,7 @@ impl crate::BaseDocument {
         node: &'a Node,
         frame: acss_taffy::Frame,
     ) -> LayoutStyle<'a> {
-        let style = match node.style() {
+        let style = match self.placed_style(node) {
             Some(style) => style.clone(),
             None => {
                 // layout only asks for styled boxes (text, comments and `display: none` subtrees

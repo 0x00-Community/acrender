@@ -145,7 +145,7 @@ impl LayoutPassState<'_> {
         node: &crate::Node,
         natural: Option<f32>,
     ) -> Option<Ratio> {
-        let groups = &node.style()?.groups;
+        let groups = &self.placed_style(node)?.groups;
         let styled = groups.aspect_ratio();
         let border_box = *groups.box_sizing() == acss::properties::keywords::BoxSizing::BorderBox;
         let given = acss_taffy::convert::aspect_ratio(styled);

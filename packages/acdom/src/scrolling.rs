@@ -562,7 +562,7 @@ impl BaseDocument {
     /// a scrolling box's position is clamped when its scrolling area shrinks). Without this a box whose
     /// content got shorter stays scrolled past its end, showing nothing at the top, and is no longer
     /// scrollable to get back. The embedder sees the new offsets like any other scroll.
-    pub(crate) fn clamp_scroll_offsets(&mut self) {
+    pub(crate) fn clamp_scroll_offsets(&mut self) -> bool {
         let nodes: Vec<NodeId> = self.scrolled_nodes.iter().copied().collect();
         let mut clamped_any = false;
         for node_id in nodes {
@@ -587,9 +587,11 @@ impl BaseDocument {
         let clamped = range.clamp(current);
         if clamped != current {
             self.set_viewport_scroll(clamped);
+            clamped_any = true;
         } else if clamped_any {
             self.update_sticky_offsets();
         }
+        clamped_any
     }
 
     pub fn scroll_node_by<F: FnMut(DomEvent)>(
@@ -762,7 +764,7 @@ impl BaseDocument {
 
     /// acrender: the axes in which the page starts at the far end of the viewport: right to left as
     /// the body (or the root element, when it says so itself) is written
-    fn viewport_is_reversed(&self) -> taffy::Point<bool> {
+    pub(crate) fn viewport_is_reversed(&self) -> taffy::Point<bool> {
         let flow = self.flow_of(ScrollTarget::Viewport);
         let reversed = |axis| match axis == flow.block {
             true => flow.block_reversed,

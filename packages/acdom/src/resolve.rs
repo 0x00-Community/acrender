@@ -146,11 +146,15 @@ impl BaseDocument {
             }
             timer.record_time("layout");
             if laid_out {
-                self.follow_scroll_anchors();
+                let mut scrolled = self.follow_scroll_anchors(); // acrender
                 // acrender: a box whose content shrank keeps no scroll offset beyond its new end
-                self.clamp_scroll_offsets();
+                scrolled |= self.clamp_scroll_offsets();
+                if scrolled {
+                    self.follow_anchors(); // acrender
+                }
                 self.nodes.bump_geometry_generation();
                 self.auto_sized_images_laid_out();
+                self.note_anchors_placed(); // acrender
             }
             // acrender: the faces the text laid out would be shown in are loaded; it is laid out again
             // where the font of one is at hand (a `data:` URL), so that it is not shown in another first
@@ -250,7 +254,7 @@ impl BaseDocument {
                 .try_layout_data_mut()
                 .is_none_or(|data| data.cache.is_empty());
         self.laid_out_viewport = Some(viewport);
-        needed
+        needed || self.anchors_moved(root_damage)
     }
 
     /// The transforms, overflow and ink overflow (`Node::ink_overflow`) of the boxes with overflow
@@ -600,6 +604,23 @@ impl BaseDocument {
     /// TODO: update taffy to use an associated type instead of slab key
     /// TODO: update taffy to support traited styles so we don't even need to rely on taffy for storage
     pub fn resolve_layout(&mut self) {
+        // acrender: how often it may run again for the boxes that anchors move: once is enough
+        // unless what one of them takes moves its anchor
+        const ROUNDS: usize = 4;
+        let only_scrolled = self.only_scrolled();
+        if !only_scrolled {
+            self.lay_out_page();
+        }
+        for _ in 0..ROUNDS {
+            if !LayoutPassState::new(self).move_anchored_boxes(only_scrolled) {
+                return;
+            }
+            self.lay_out_page();
+        }
+        log::debug!("anchored boxes still move after {ROUNDS} layouts");
+    }
+
+    fn lay_out_page(&mut self) {
         let (width, height) = self.css_viewport_size();
 
         let available_space = taffy::Size {

@@ -16,6 +16,7 @@ use taffy::{
     compute_grid_layout, compute_leaf_layout, compute_oof_layout, prelude::*,
 };
 
+pub(crate) mod anchored; // acrender
 pub(crate) mod caption; // acrender
 pub(crate) mod collapsed_borders; // acrender
 pub(crate) mod columns; // acrender
@@ -254,6 +255,8 @@ impl LayoutPassState<'_> {
             };
             let claims = self.get_core_container_style(node_id).is_containing_block();
             if let Some(area) = output.oof_positioning_area {
+                let candidates = output.oof_candidates.as_slice();
+                self.note_anchored_boxes([dom_node_id(node_id); 2], candidates, area, claims); // acrender
                 self.size_positioned_boxes(node_id, &output, area, claims); // acrender
             }
             compute_oof_layout(self, node_id, &mut output);

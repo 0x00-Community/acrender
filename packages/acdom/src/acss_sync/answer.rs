@@ -96,6 +96,7 @@ impl BaseDocument {
     /// computes it on demand from its nearest styled ancestor
     pub(crate) fn acss_answer_inputs(&self, node: &Node) -> Option<(AcssInputs<'_>, bool)> {
         if let Some(style) = self.acss_style_of(node) {
+            let style = self.shown_style(node).unwrap_or(style);
             return Some((AcssInputs { doc: self, style }, true));
         }
         if !matches!(node.data, NodeData::Element(_)) {

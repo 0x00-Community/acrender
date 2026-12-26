@@ -188,6 +188,86 @@ impl LayoutPassState<'_> {
     }
 }
 
+impl LayoutPassState<'_> {
+    /// What the flow of the scroll container `scroller` takes with its padding, its padding box at
+    /// least: the containing block of the boxes that are placed all over what it scrolls
+    /// (css-position-4 "scrollable containing block"). From its border box, in the axes of its
+    /// layout
+    pub(super) fn area_of_flow(&self, scroller: NodeId) -> taffy::Rect<f32> {
+        let node = &self.nodes[scroller];
+        let layout = *node.unrounded_layout();
+        let (border, padding, bar) = (layout.border, layout.padding, layout.scrollbar_size);
+        let reversed = layout.scrollable_overflow_rect.is_reversed();
+        let mut flow = taffy::Rect {
+            left: border.left,
+            top: border.top,
+            right: layout.size.width - border.right - bar.width,
+            bottom: layout.size.height - border.bottom - bar.height,
+        };
+        let mut take = |left: f32, top: f32, right: f32, bottom: f32| {
+            match reversed.x {
+                true => flow.left = flow.left.min(left - padding.left),
+                false => flow.right = flow.right.max(right + padding.right),
+            }
+            match reversed.y {
+                true => flow.top = flow.top.min(top - padding.top),
+                false => flow.bottom = flow.bottom.max(bottom + padding.bottom),
+            }
+        };
+        let content = (border.left + padding.left, border.top + padding.top);
+        if let Some(text) = node
+            .element_data()
+            .and_then(|element| element.inline_layout_data.as_deref())
+        {
+            let scale = text.layout.scale().max(f32::MIN_POSITIVE);
+            let (width, height) = (text.layout.width() / scale, text.layout.height() / scale);
+            let (x, y) = (content.0, content.1 + text.block_offset);
+            take(x, y, x + width, y + height);
+            return flow;
+        }
+        use taffy::LayoutContainingBlock as _;
+        let id = crate::taffy_node_id(scroller);
+        for child in self.child_ids(id) {
+            let style = self.get_block_child_style(child);
+            if style.position().is_out_of_flow() {
+                continue;
+            }
+            let moved = relative_offset(&style);
+            drop(style);
+            let layout = self.nodes[dom_node_id(child)].unrounded_layout();
+            let (margin, size) = (layout.margin, layout.size);
+            let (x, y) = (layout.location.x - moved.x, layout.location.y - moved.y);
+            let (right, bottom) = (x + size.width, y + size.height);
+            take(
+                x - margin.left,
+                y - margin.top,
+                right + margin.right,
+                bottom + margin.bottom,
+            );
+        }
+        if let taffy::DetailedLayoutInfo::Grid(grid) = self.get_detailed_layout_info(id) {
+            for (columns, rows) in [(true, false), (false, true)] {
+                let tracks = if columns { &grid.columns } else { &grid.rows };
+                let ends = tracks.positions.iter();
+                let (start, end) = ends.fold((f32::MAX, f32::MIN), |(start, end), track| {
+                    (
+                        start.min(track.start.min(track.end)),
+                        end.max(track.end.max(track.start)),
+                    )
+                });
+                if start < end {
+                    let (x, y) = content;
+                    match rows {
+                        true => take(x, start, x, end),
+                        false => take(start, y, end, y),
+                    }
+                }
+            }
+        }
+        flow
+    }
+}
+
 /// How far `position: relative` moves a box of `style`
 fn relative_offset(style: &impl taffy::CoreStyle) -> taffy::Point<f32> {
     if style.position() != taffy::Position::Relative {

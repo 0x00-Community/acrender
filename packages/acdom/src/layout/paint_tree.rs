@@ -678,6 +678,12 @@ impl BaseDocument {
                 if span_contexts {
                     child_starts.push((entries.len(), self.span_of(node_id, child_id)));
                 }
+                // acrender: nothing of what `position-visibility` hides is painted, its lists are kept
+                if self.is_hidden_by_anchor(child_id) {
+                    let mut hidden = ThinVec::new();
+                    crate::with_stack(|| self.build_paint_tree_impl(child_id, Some(&mut hidden)));
+                    continue;
+                }
                 let child = &self.nodes[child_id];
                 let own_sc_root = child.is_stacking_context_root(is_flex_or_grid);
                 let part = match is_table && !own_sc_root {

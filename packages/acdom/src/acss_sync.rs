@@ -42,6 +42,9 @@ pub(crate) struct AcssSync {
     pub(crate) feed: feed::Feed,
     /// acrender: the acss `calc()` handles Taffy holds during a layout pass
     pub(crate) calcs: acss_taffy::CalcHandles,
+    /// acrender: the size of the viewport in the device the engine was last given, for the
+    /// geometry asked for while the engine works
+    pub(crate) viewport: (f32, f32),
     /// acrender: container query rounds after layout
     relayout: relayout::Relayout,
     /// acrender: the initial style, for a box layout finds without a style
@@ -100,11 +103,18 @@ impl AcssSync {
             url: String::new(),
             feed: feed::Feed::default(),
             calcs: acss_taffy::CalcHandles::new(),
+            viewport: (0.0, 0.0),
             relayout: relayout::Relayout::default(),
             initial: std::sync::OnceLock::new(),
             ua,
             standalone: Default::default(),
         }
+    }
+
+    /// acrender: gives the engine another device; whether its rules changed with it
+    pub(crate) fn set_device(&mut self, device: acss::Device) -> bool {
+        self.viewport = (device.width, device.height);
+        self.engine.get_mut().set_device(device)
     }
 }
 
@@ -130,7 +140,7 @@ pub fn acss_audit_totals() -> (u64, u64, u64, u64) {
     )
 }
 
-fn id(node: NodeId) -> acss::NodeId {
+pub(crate) fn id(node: NodeId) -> acss::NodeId {
     acss::NodeId::from_u64(node.as_u64())
 }
 

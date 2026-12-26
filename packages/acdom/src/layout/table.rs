@@ -439,6 +439,7 @@ impl LayoutPassState<'_> {
                 size: layout.size,
                 offset: layout.location,
             };
+            self.note_anchored_boxes([table_id, part], &candidates, area, claims);
             let mut result = taffy::compute_oof_layout_for_area(
                 self,
                 table,

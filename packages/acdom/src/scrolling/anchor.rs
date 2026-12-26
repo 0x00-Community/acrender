@@ -519,8 +519,10 @@ impl BaseDocument {
         }
     }
 
-    /// After a layout: every scroller whose anchor moved in its content moves with it
-    pub(crate) fn follow_scroll_anchors(&mut self) {
+    /// After a layout: every scroller whose anchor moved in its content moves with it.
+    /// Whether any did
+    pub(crate) fn follow_scroll_anchors(&mut self) -> bool {
+        let mut any_moved = false;
         let mut chosen = std::mem::take(&mut self.scroll_anchors.chosen);
         chosen.retain_mut(|anchor| {
             let view = View {
@@ -552,6 +554,7 @@ impl BaseDocument {
             if offset == before {
                 return true;
             }
+            any_moved = true;
             self.move_scroller(anchor.scroller, offset);
             self.shift_scroll_animation(
                 anchor.scroller,
@@ -571,6 +574,7 @@ impl BaseDocument {
             true
         });
         self.scroll_anchors.chosen = chosen;
+        any_moved
     }
 
     /// The box `node` has another style. One that goes in or out of the flow moves what is after it

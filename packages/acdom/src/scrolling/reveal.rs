@@ -111,8 +111,15 @@ impl BaseDocument {
         // the scrollers in between, each with what was pending once it scrolled
         let mut within: Vec<(NodeId, Vec2)> = Vec::new();
         let mut inside = node_id;
-        while let Some(scroller) = self.scroller_of(inside) {
-            let scroller = self.canonical_scroll_target(scroller);
+        loop {
+            let (scroller, moves) = match self.scroller_of(inside) {
+                Some(scroller) => (self.canonical_scroll_target(scroller), [true; 2]),
+                // what stays while the page scrolls may be placed by an anchor that does not
+                None => match self.follows_page(inside) {
+                    Some(moves) => (ScrollTarget::Viewport, moves),
+                    None => break,
+                },
+            };
             let Some(mut area) = self.box_in_scroller(node_id, scroller) else {
                 break;
             };
@@ -126,6 +133,9 @@ impl BaseDocument {
             let region = self.scroll_region(scroller);
             let current = self.scroll_state(scroller, true).0;
             let to = |axis: usize| {
+                if !moves[axis] {
+                    return along(current, axis);
+                }
                 aligned(
                     along(current, axis),
                     Span::of(region, axis),
