@@ -5,6 +5,7 @@
 //! Parley does so at the start and the end of the text and next to a forced break, but the edges
 //! are inline boxes to it (see [`InlineEdge`](crate::node::InlineEdge)), which it keeps white space
 //! next to. So that white space is left out of the text.
+use super::bidi::Bidi;
 use super::build::Step;
 use crate::layout::display::{Display, DisplayInside, DisplayOutside};
 use crate::layout::replaced::is_inline_box_element;
@@ -111,7 +112,7 @@ impl LineEnds {
 
     /// What [`Self::trim`] gave was added, and `text` is the text now
     pub(super) fn added_text(&mut self, text: &str) {
-        self.at_start = text.ends_with(is_break);
+        self.at_start = Bidi::trim_end(text).ends_with(is_break);
         self.goes_on = None;
     }
 
@@ -147,16 +148,26 @@ impl LineEnds {
 fn goes_on(nodes: &NodeTree, pending: &[Step]) -> bool {
     let visits = pending.iter().rev().filter_map(|step| match step {
         Step::Visit(node, _) | Step::Hoisted(node) => Some(*node),
-        Step::Close(_) | Step::CloseAt(..) => None,
+        Step::Close(..) | Step::CloseAt(..) => None,
     });
+    first_content(nodes, visits).unwrap_or(false)
+}
+
+/// Whether there is anything on a line in `visits`, nodes in the tree order
+pub(super) fn has_content(nodes: &NodeTree, visits: impl Iterator<Item = NodeId>) -> bool {
+    first_content(nodes, visits).is_some()
+}
+
+/// Whether the first that `visits` have on a line is content or, `false`, a forced break
+fn first_content(nodes: &NodeTree, visits: impl Iterator<Item = NodeId>) -> Option<bool> {
     let mut inside: Vec<NodeId> = Vec::new();
     for node in visits {
         inside.push(node);
         while let Some(node) = inside.pop().and_then(|node| nodes.get(node)) {
             match Content::of(nodes, node) {
                 Content::None => {}
-                Content::Some => return true,
-                Content::Break => return false,
+                Content::Some => return Some(true),
+                Content::Break => return Some(false),
                 Content::Inside => {
                     inside.extend(node.after());
                     inside.extend(node.children.iter().rev());
@@ -165,5 +176,5 @@ fn goes_on(nodes: &NodeTree, pending: &[Step]) -> bool {
             }
         }
     }
-    false
+    None
 }

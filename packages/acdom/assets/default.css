@@ -40,24 +40,23 @@ svg|foreignObject {
 
 /* bidi
  *
- * The dir attribute mapping uses the attribute-selector form from the HTML
- * spec's bidi rendering section rather than Gecko's internal pseudo-classes
- * (:-moz-dir-attr-rtl and friends), which this engine's selector parser
- * does not know: it dropped these rules, and the dir attribute did nothing.
- * dir=auto keeps its isolation but not the content-based direction, which
- * needs bidi analysis no selector can express.
+ * acrender: as in the HTML standard (https://html.spec.whatwg.org/#bidi-rendering); :dir() goes by
+ * the text of what has dir=auto and of a <bdi>
  */
 
-[dir="ltr" i] {
+[dir]:dir(ltr),
+bdi:dir(ltr),
+input[type="tel" i]:dir(ltr) {
     direction: ltr;
-    unicode-bidi: isolate;
 }
 
-[dir="rtl" i] {
+[dir]:dir(rtl),
+bdi:dir(rtl) {
     direction: rtl;
-    unicode-bidi: isolate;
 }
 
+[dir="ltr" i],
+[dir="rtl" i],
 [dir="auto" i] {
     unicode-bidi: isolate;
 }

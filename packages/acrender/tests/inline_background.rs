@@ -448,3 +448,55 @@ fn an_inline_around_a_block_paints_no_box() {
     assert_eq!(around, []);
     assert!(!fills(&page("text"), RED).is_empty());
 }
+
+/// Chrome 159 gives an inline element that goes from right to left in a line from left to right the
+/// left and right sides that its style says, each where that side of it is: on one line both, and of
+/// one that wraps the right side on the first line, where it starts, and the left on the last. The
+/// white space the first line ends with is no part of it
+#[test]
+fn an_inline_element_from_right_to_left_has_its_own_sides() {
+    let page = |width: f64| {
+        format!(
+            "<style>body {{ margin: 0; font: 16px/20px monospace }} div {{ width: {width}px }} \
+             bdo {{ background: rgb(255, 255, 0); border: solid; border-width: 0 5px 0 3px; \
+             border-color: rgb(255, 0, 0) rgb(0, 0, 255) rgb(255, 0, 0) rgb(0, 128, 0); \
+             padding: 0 14px 0 4px }}</style><div>a <bdo dir=rtl>MMMM MMMM</bdo></div>"
+        )
+    };
+    let bounds = |html: &str, rgb| {
+        let all = fills(html, rgb);
+        let Some(first) = all.first().copied() else {
+            panic!("nothing is filled with {rgb:?}");
+        };
+        all.iter().fold(first, |all, one| all.union(*one))
+    };
+    let (blue, green) = ([0, 0, 255], [0, 128, 0]);
+
+    let one = page(380.0);
+    let (left, right, back) = (
+        bounds(&one, green),
+        bounds(&one, blue),
+        covered(&fills(&one, [255, 255, 0])),
+    );
+    assert_eq!(back.len(), 1, "one piece: {back:?}");
+    let near = |a: f64, b: f64| (a - b).abs() <= 1.0;
+    assert!(
+        near(left.x0, back[0].0) && near(left.width(), 3.0),
+        "the left side is on the left: {left:?} {back:?}"
+    );
+    assert!(
+        near(right.x1, back[0].1) && near(right.width(), 5.0),
+        "the right side is on the right: {right:?} {back:?}"
+    );
+
+    let two = page(100.0);
+    let (left, right) = (bounds(&two, green), bounds(&two, blue));
+    assert!(
+        near(left.x0, 0.0) && left.y0 > right.y1 - 6.0,
+        "the left side is on the second line only: {left:?} {right:?}"
+    );
+    assert!(
+        near(right.width(), 5.0) && right.x0 > 30.0 && right.y1 < 26.0,
+        "the right side is on the first line only: {right:?}"
+    );
+}

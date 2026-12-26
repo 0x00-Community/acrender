@@ -68,6 +68,13 @@ pub struct TextLayout {
     pub(crate) empty_spans: std::collections::HashMap<NodeId, SpanStart>,
     /// acrender: the tabs in `text`, in order, with the widths they were given (`layout::inline::tabs`)
     pub(crate) tabs: Vec<crate::layout::inline::Tab>,
+    /// acrender: where in `text` the control characters are that `unicode-bidi` stands for, which are
+    /// not in the text of the document (`layout::inline::bidi`)
+    pub bidi_controls: Vec<usize>,
+    /// acrender: the edges of inline elements (their inline box ids, sorted) that stand in what is
+    /// written from right to left, where the start edge is on the right of the element's content;
+    /// `None` when nothing in the text is
+    pub(crate) rtl_edges: Option<Vec<u64>>,
     /// acrender: what the lines were last laid out with, to break them again into the columns they
     /// are in (`layout::multicol`): the box, and the lines that end after so many characters
     pub(crate) laid_out_with: Option<taffy::LayoutInput>,
@@ -83,6 +90,11 @@ pub struct TextLayout {
 pub(crate) struct SpanStart {
     pub text: usize,
     pub space: bool,
+}
+
+/// acrender: [`TextLayout::is_right_side`], by [`TextLayout::rtl_edges`]
+pub(crate) fn is_right_side(edge: super::InlineEdge, rtl_edges: Option<&[u64]>) -> bool {
+    edge.end != rtl_edges.is_some_and(|edges| edges.binary_search(&edge.id()).is_ok())
 }
 
 /// acrender: what items of an inline root's lines that follow each other and are of one inline
@@ -156,6 +168,18 @@ impl LinePiece {
 impl TextLayout {
     pub fn new() -> Self {
         Default::default()
+    }
+
+    /// acrender: whether text with edges of inline elements in it goes from right to left somewhere,
+    /// so that the items of a line are not in the order of the text
+    pub fn is_reordered(&self) -> bool {
+        self.rtl_edges.is_some()
+    }
+
+    /// acrender: whether `edge` is the right side of its element, as the end edge is, or the start
+    /// edge in what is written from right to left
+    pub fn is_right_side(&self, edge: super::InlineEdge) -> bool {
+        is_right_side(edge, self.rtl_edges.as_deref())
     }
 
     /// acrender: the cluster at `(x, y)` of the layout, or the nearest on the nearest line, and the

@@ -465,6 +465,7 @@ impl LayoutPassState<'_> {
     pub(super) fn size_inline_boxes(
         &mut self,
         layout: &mut parley::Layout<TextBrush>,
+        rtl_edges: Option<&[u64]>,
         child_inputs: LayoutInput,
         scale: f32,
     ) {
@@ -488,7 +489,8 @@ impl LayoutPassState<'_> {
                 // acrender: a span's edge: as wide as that side's margin + border + padding, no height
                 if let Some(edge) = crate::node::InlineEdge::of(ibox.id) {
                     let style = self.child_layout_style(&self.nodes[edge.node]);
-                    let side = |r: taffy::Rect<f32>| if edge.end { r.right } else { r.left };
+                    let right = crate::node::is_right_side(edge, rtl_edges);
+                    let side = |r: taffy::Rect<f32>| if right { r.right } else { r.left };
                     // percentages: of the containing block's width (this inline container's content box)
                     let basis = child_inputs.parent_size.width;
                     let width = side(style.margin().resolve_or_zero(basis, resolve_calc_value))

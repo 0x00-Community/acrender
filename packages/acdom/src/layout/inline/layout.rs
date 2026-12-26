@@ -294,7 +294,12 @@ impl LayoutPassState<'_> {
             vertical_margins_are_collapsible: taffy::Line::FALSE,
             ..inputs
         };
-        self.size_inline_boxes(&mut inline_layout.layout, child_inputs, scale);
+        self.size_inline_boxes(
+            &mut inline_layout.layout,
+            inline_layout.rtl_edges.as_deref(),
+            child_inputs,
+            scale,
+        );
 
         // the indent (unzoomed, resolved later against the line width) and its zoom
         let (text_indent, indent_zoom, indent_options) = self.nodes[node_id]
@@ -443,7 +448,12 @@ impl LayoutPassState<'_> {
             let content_width = (width / scale - gutter).max(0.0);
             child_inputs.parent_size.width = Some(content_width);
             child_inputs.available_space.width = AvailableSpace::Definite(content_width);
-            self.size_inline_boxes(&mut inline_layout.layout, child_inputs, scale);
+            self.size_inline_boxes(
+                &mut inline_layout.layout,
+                inline_layout.rtl_edges.as_deref(),
+                child_inputs,
+                scale,
+            );
         }
         #[cfg(feature = "floats")]
         let float_child_inputs = taffy::tree::LayoutInput {

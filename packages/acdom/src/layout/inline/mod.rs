@@ -1,4 +1,5 @@
 mod balance; // acrender
+mod bidi; // acrender
 mod boxes;
 mod breaks; // acrender
 mod build;

@@ -25,7 +25,7 @@ use std::sync::{
 const OBJECT: char = '\u{FFFC}';
 const NO_BREAK_SPACE: char = '\u{A0}';
 
-/// What an inline box in the text stands for
+/// What an inline box in the text, or a control character of `unicode-bidi`, stands for
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Object {
     Atomic,
@@ -203,7 +203,9 @@ impl<S: Copy + PartialEq> Sources<S> {
             Some((*chars.get(before)?, *chars.get(after)?, before_char[after]))
         };
         let every = (1..chars.len()).filter_map(pair);
-        let around = places.iter().flat_map(|&at| [at, at + 1]).filter_map(pair);
+        // (the controls of `unicode-bidi` are none to Parley)
+        let boxes = places.iter().filter(|&&at| chars[at] == OBJECT);
+        let around = boxes.flat_map(|&at| [at, at + 1]).filter_map(pair);
         Some(Plan {
             answers: every.chain(around).collect(),
             next: AtomicUsize::new(0),

@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use acss::ComputedStyle;
-use acss::properties::keywords::{Direction, UnicodeBidi, WhiteSpaceCollapse};
+use acss::properties::keywords::{Direction, WhiteSpaceCollapse};
 use icu_segmenter::GraphemeClusterSegmenter;
 use markup5ever::LocalName;
 
@@ -137,37 +137,6 @@ struct Collector {
     space: Option<usize>,
 }
 
-/// The control characters `unicode-bidi` stands for around the content of an inline element (CSS
-/// Writing Modes 4 §2.4.2)
-fn bidi_controls(style: &ComputedStyle) -> (&'static str, &'static str) {
-    let rtl = *style.groups.direction() == Direction::Rtl;
-    let pick = |ltr, rtl_one| if rtl { rtl_one } else { ltr };
-    match style.groups.unicode_bidi() {
-        UnicodeBidi::Normal => ("", ""),
-        UnicodeBidi::Embed => (pick("\u{202a}", "\u{202b}"), "\u{202c}"),
-        UnicodeBidi::Isolate => (pick("\u{2066}", "\u{2067}"), "\u{2069}"),
-        UnicodeBidi::BidiOverride => (pick("\u{202d}", "\u{202e}"), "\u{202c}"),
-        UnicodeBidi::IsolateOverride => (
-            pick("\u{2068}\u{202d}", "\u{2068}\u{202e}"),
-            "\u{202c}\u{2069}",
-        ),
-        UnicodeBidi::Plaintext => ("\u{2068}", "\u{2069}"),
-    }
-}
-
-/// The same for the `<text>` itself, whose direction is the paragraph's
-fn own_bidi_controls(style: &ComputedStyle) -> (&'static str, &'static str) {
-    match style.groups.unicode_bidi() {
-        UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride => {
-            match style.groups.direction() {
-                Direction::Ltr => ("\u{202d}", "\u{202c}"),
-                Direction::Rtl => ("\u{202e}", "\u{202c}"),
-            }
-        }
-        _ => ("", ""),
-    }
-}
-
 impl<'d> Builder<'d> {
     /// The characters of the `<text>` element `node`; `None` when there are none
     pub(super) fn characters(
@@ -221,8 +190,8 @@ impl<'d> Builder<'d> {
         let index = out.spans.len();
         let start = out.chars.len();
         let (open, close) = match parent {
-            Some(_) => bidi_controls(&style),
-            None => own_bidi_controls(&style),
+            Some(_) => acss_to_parley::bidi_controls(&style),
+            None => acss_to_parley::own_bidi_controls(&style),
         };
         out.spans.push(Span {
             node,

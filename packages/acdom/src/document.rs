@@ -3364,7 +3364,11 @@ impl BaseDocument {
             if !result.is_empty() {
                 result.push(' ');
             }
-            result.push_str(&inline_layout.text[*start..*end]);
+            // acrender: without the controls that `unicode-bidi` stands for
+            let controls = &inline_layout.bidi_controls;
+            let text = inline_layout.text[*start..*end].char_indices();
+            let own = text.filter(|(at, _)| controls.binary_search(&(start + at)).is_err());
+            result.extend(own.map(|(_, c)| c));
         }
 
         if result.is_empty() {

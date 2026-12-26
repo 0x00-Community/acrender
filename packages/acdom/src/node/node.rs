@@ -11,7 +11,7 @@ use crate::traits::events::{
 use crate::traits::node_id::NodeId;
 use crate::traits::shell::ShellProvider;
 use acss::properties::keywords;
-use acss::properties::keywords::{ContentVisibility, Direction, Position, WhiteSpaceCollapse};
+use acss::properties::keywords::{ContentVisibility, Position, WhiteSpaceCollapse};
 use acss::values::number::ComputedZIndex;
 use acss::values::transform::{ComputedRotate, ComputedScale, ComputedTranslate};
 use bitflags::bitflags;
@@ -2427,10 +2427,6 @@ impl Node {
         let content = self.inline_content_metrics(layout, inline_root);
         let edges = self.inline_padding_border(basis).map(|edge| edge * scale);
         let (above, below) = (edges.top, edges.bottom);
-        let reversed = self
-            .style()
-            .is_some_and(|style| *style.groups.direction() == Direction::Rtl);
-
         let rtl = layout.is_rtl();
 
         // A rect per line box (the target's fragments on that line), and one more for preserved
@@ -2498,13 +2494,10 @@ impl Node {
                             // acrender: the element's own edges hold its margins too, on the outside,
                             // and no fragment covers those
                             match edge.filter(|_| id == self.id) {
-                                Some(edge) => {
-                                    let own = if edge.end { edges.right } else { edges.left };
-                                    match edge.end != reversed {
-                                        true => widen(x0, x0 + own),
-                                        false => widen(x1 - own, x1),
-                                    }
-                                }
+                                Some(edge) => match text.is_right_side(edge) {
+                                    true => widen(x0, x0 + edges.right),
+                                    false => widen(x1 - edges.left, x1),
+                                },
                                 None => widen(x0, x1),
                             }
                             // an edge has no height and sits on the element's baseline; an atomic

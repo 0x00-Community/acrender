@@ -25,6 +25,7 @@ use crate::values;
 
 mod decoration;
 mod ink;
+mod order; // acrender
 mod pieces;
 mod shadow;
 #[cfg(test)]
@@ -162,6 +163,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
 ) {
     let doc = painter.dom;
     use acdom::node::InlineEdge;
+    use order::Step;
     use pieces::{Cover, OpenPieces, PainterWalk, Painters};
     let moves = Moves::of_root(doc, inline_root_id, doc.viewport().scale_f64());
     // acrender: a positioned span's edges and own background are drawn in its layer; its runs
@@ -191,6 +193,12 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     let mut painters = Painters::default();
     let mut walk = PainterWalk::new(doc, inline_root_id, part, what);
     let rtl = layout.is_rtl();
+    // acrender: where text goes from right to left, the edges do not say between them what an
+    // element takes of a line
+    let reordered = root
+        .element_data()
+        .and_then(|data| data.inline_layout_data.as_deref())
+        .filter(|text| text.is_reordered());
     for (line_index, line) in layout.lines().enumerate() {
         if part.skips_line(line_index) {
             continue;
@@ -211,95 +219,84 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
         painters.start_line(&open);
         // the pieces of the edge-less elements on this line
         let mut runs_of: Vec<InlineFragment> = Vec::new();
-        for item in line.items() {
+        for step in order::steps(&line, (doc, inline_root_id), (reordered, strip), part) {
+            let item = match step {
+                Step::Item(item) => item,
+                Step::Side {
+                    node,
+                    starts: true,
+                    outer,
+                    inner,
+                    edge,
+                } => {
+                    opened += 1;
+                    let place = chains.place(node);
+                    let mut fragment =
+                        InlineFragment::new((node, place), outer, inner, opened, line_index);
+                    // an edge has no height and sits on the element's baseline
+                    if let Some(at) = edge {
+                        fragment.witness(1, at);
+                    }
+                    painters.before_toggle(node, &open, &mut runs_of);
+                    open.open(fragment);
+                    painters.after_toggle(node, &open);
+                    continue;
+                }
+                Step::Side {
+                    node,
+                    outer,
+                    inner,
+                    edge,
+                    ..
+                } => {
+                    if open.contains(node) {
+                        painters.before_toggle(node, &open, &mut runs_of);
+                        if let Some(mut fragment) = open.close(node) {
+                            if let Some(at) = edge {
+                                fragment.witness(1, at);
+                                fragment.right = fragment.right.max(inner);
+                            }
+                            fragment.end = outer;
+                            fragments.push(fragment);
+                        }
+                        painters.after_toggle(node, &open);
+                    }
+                    continue;
+                }
+            };
             match item {
                 // acrender: a list item's marker, drawn with the text
                 PositionedLayoutItem::InlineBox(ibox)
                     if InlineEdge::marker_of(ibox.id).is_some() => {}
                 PositionedLayoutItem::InlineBox(ibox) => {
-                    let Some(edge) = InlineEdge::of(ibox.id) else {
-                        // an image or an inline block: the elements it is in are under it, as
-                        // under a run of text
-                        let id = NodeId::from_u64(ibox.id);
-                        let in_line = |node: &&acdom::Node| {
-                            !node.is_out_of_flow()
-                                && node.style().is_some_and(|style| {
-                                    *style.groups.float()
-                                        == acdom::acss::properties::keywords::Float::None
-                                })
-                        };
-                        let parent = doc
-                            .get_node(id)
-                            .filter(in_line)
-                            .and_then(|node| node.parent);
-                        let Some(parent) = parent.filter(|_| ibox.width > 0.0) else {
-                            continue;
-                        };
-                        let (x0, x1) = (ibox.x as f64, (ibox.x + ibox.width) as f64);
-                        let (top, bottom) = (ibox.y as f64, (ibox.y + ibox.height) as f64);
-                        let baseline = ibox.baseline.map_or(bottom, |rise| top + rise as f64);
-                        let run = (id, chains.place(id), baseline);
-                        let cover = Cover::run(x0, x1, top, bottom);
-                        open.add_run(run, cover);
-                        painters.enter(parent, (&mut walk, &mut chains), &open, &mut runs_of);
-                        painters.place_pieces(|element| {
-                            opened += 1;
-                            place_piece(
-                                element,
-                                (x0, line_index, opened),
-                                &mut lines_of,
-                                &mut runs_of,
-                            )
-                        });
-                        painters.add_run(run, cover, &open, &mut runs_of);
+                    // an image or an inline block: the elements it is in are under it, as under a
+                    // run of text
+                    let id = NodeId::from_u64(ibox.id);
+                    let Some(parent) = line_parent(doc, id).filter(|_| ibox.width > 0.0) else {
                         continue;
                     };
-                    if !part.draws(edge.node) {
-                        continue;
-                    }
                     let (x0, x1) = (ibox.x as f64, (ibox.x + ibox.width) as f64);
-                    match edge.end {
-                        false => {
-                            opened += 1;
-                            let mut fragment = InlineFragment::new(
-                                (edge.node, chains.place(edge.node)),
-                                Some(x0),
-                                x1,
-                                opened,
-                                line_index,
-                            );
-                            // an edge has no height and sits on the element's baseline
-                            fragment.witness(1, ibox.y as f64);
-                            painters.before_toggle(edge.node, &open, &mut runs_of);
-                            open.open(fragment);
-                            painters.after_toggle(edge.node, &open);
-                        }
-                        true => {
-                            if open.contains(edge.node) {
-                                painters.before_toggle(edge.node, &open, &mut runs_of);
-                                if let Some(mut fragment) = open.close(edge.node) {
-                                    fragment.witness(1, ibox.y as f64);
-                                    fragment.end = Some(x1);
-                                    fragment.right = fragment.right.max(x0);
-                                    fragments.push(fragment);
-                                }
-                                painters.after_toggle(edge.node, &open);
-                            }
-                        }
-                    }
+                    let (top, bottom) = (ibox.y as f64, (ibox.y + ibox.height) as f64);
+                    let baseline = ibox.baseline.map_or(bottom, |rise| top + rise as f64);
+                    let run = (id, chains.place(id), baseline);
+                    let cover = Cover::run(x0, x1, top, bottom);
+                    open.add_run(run, cover);
+                    painters.enter(parent, (&mut walk, &mut chains), &open, &mut runs_of);
+                    painters.place_pieces(|element| {
+                        opened += 1;
+                        place_piece(
+                            element,
+                            (x0, line_index, opened),
+                            &mut lines_of,
+                            &mut runs_of,
+                        )
+                    });
+                    painters.add_run(run, cover, &open, &mut runs_of);
                 }
                 PositionedLayoutItem::GlyphRun(glyph_run) => {
                     let run_metrics = glyph_run.run().font_metrics();
                     let baseline = glyph_run.baseline() as f64;
-                    let (x0, x1) = (glyph_run.offset(), glyph_run.offset() + glyph_run.advance());
-                    let kept = match doc
-                        .get_node(glyph_run.style().brush.id)
-                        .is_some_and(|node| node.preserves_white_space())
-                    {
-                        true => Some((x0, x1)),
-                        false => acdom::node::outside_hanging(x0, x1, strip),
-                    };
-                    let Some((x0, x1)) = kept else {
+                    let Some((x0, x1)) = covered(doc, &glyph_run, strip) else {
                         continue;
                     };
                     let (x0, x1) = (x0 as f64, x1 as f64);
@@ -354,6 +351,12 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
             fragment.witness(4, line.metrics().baseline as f64);
         }
         if let Some(&(first, last)) = lines_of.get(&fragment.node) {
+            // (its first line has the side it starts on)
+            let style = doc.get_node(fragment.node).and_then(|node| node.style());
+            let (first, last) = match style.map(|style| *style.groups.direction()) {
+                Some(acdom::acss::properties::keywords::Direction::Rtl) => (last, first),
+                _ => (first, last),
+            };
             if fragment.line != first {
                 fragment.start = None;
             }
@@ -428,6 +431,29 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
             painter.draw_inline_focus_ring(scene, node, transform, &pieces);
         }
     }
+}
+
+/// acrender: where `run` starts and ends across without the white space that `strip` leaves out at
+/// the end of its line; none for one that is all of it
+fn covered(
+    doc: &BaseDocument,
+    run: &parley::GlyphRun<'_, TextBrush>,
+    strip: Option<(f32, f32)>,
+) -> Option<(f32, f32)> {
+    let (x0, x1) = (run.offset(), run.offset() + run.advance());
+    let node = doc.get_node(run.style().brush.id);
+    match node.is_some_and(|node| node.preserves_white_space()) {
+        true => Some((x0, x1)),
+        false => acdom::node::outside_hanging(x0, x1, strip),
+    }
+}
+
+/// acrender: the element that the box `id` in a line is in; none for one that is out of the flow
+fn line_parent(doc: &BaseDocument, id: NodeId) -> Option<NodeId> {
+    use acdom::acss::properties::keywords::Float;
+    let node = doc.get_node(id).filter(|node| !node.is_out_of_flow())?;
+    let floats = *node.style()?.groups.float() != Float::None;
+    node.parent.filter(|_| !floats)
 }
 
 /// acrender: what [`draw_inline_backgrounds`] draws of the inline elements' pieces of the lines

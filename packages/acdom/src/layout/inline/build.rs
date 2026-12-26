@@ -6,8 +6,9 @@ use markup5ever::local_name;
 use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, WhiteSpaceCollapse};
 use std::rc::Rc;
 
+use super::bidi::{Bidi, rtl_edges};
 use super::breaks::{Object, Sources, tailored};
-use super::line_ends::LineEnds;
+use super::line_ends::{LineEnds, has_content};
 use super::tabs::Tabs;
 use crate::{
     NodeData, acss_to_parley,
@@ -19,12 +20,12 @@ use crate::{
 };
 
 /// acrender: one step of [`build_inline_layout_into`]: a node to add, with the text
-/// transform of its parent, or the end of an element's span (and the box of its end edge, or
-/// for an element without edges where in the text it starts), or the text of a `display: contents`
+/// transform of its parent, or the end of an element's span (and the box of its end edge, whether
+/// it is one of [`Bidi`], or for an element without edges where in the text it starts), or the text of a `display: contents`
 /// element that is laid out as if it were around it
 pub(super) enum Step {
     Visit(NodeId, Rc<CaseTransform>),
-    Close(Option<InlineBox>),
+    Close(Option<InlineBox>, bool),
     CloseAt(NodeId, crate::node::SpanStart),
     Hoisted(NodeId),
 }
@@ -119,9 +120,16 @@ pub(crate) fn build_inline_layout_into(
 
     // Create a parley tree builder
     let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &parley_style);
-    if let Some(style) = root_node_style {
-        builder.set_base_direction(acss_to_parley::base_direction(style));
-    }
+    // acrender: `unicode-bidi` of a block is that of the anonymous ones in it
+    let block_style = match root_node.is_anonymous() {
+        true => (root_node.parent).and_then(|parent| nodes.get(parent)?.style()),
+        false => root_node_style,
+    };
+    let base_direction = (block_style.or(root_node_style))
+        .map_or(parley::BaseDirection::Auto, |style| {
+            acss_to_parley::base_direction(style)
+        });
+    builder.set_base_direction(base_direction);
 
     let text_transform = root_node_style
         .map(|s| CaseTransform::from_style(s, root_lang))
@@ -137,10 +145,14 @@ pub(crate) fn build_inline_layout_into(
     empty_spans.clear();
     let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
 
-    let content = (root_node.before().into_iter())
+    let content: Vec<NodeId> = (root_node.before().into_iter())
         .chain(root_node.children.iter().copied())
         .chain(root_node.after())
         .collect();
+    let mut bidi = Bidi::default(); // acrender
+    let overridden = (block_style.map(|style| acss_to_parley::own_bidi_controls(style)))
+        .filter(|(start, _)| !start.is_empty() && has_content(nodes, content.iter().copied()))
+        .is_some_and(|controls| bidi.open(controls, &mut builder, &mut breaks));
     build_inline_layout_recursive(
         &mut builder,
         (
@@ -148,12 +160,16 @@ pub(crate) fn build_inline_layout_into(
             &mut empty_spans,
             &mut breaks,
             &mut tabs,
+            &mut bidi,
         ),
         nodes,
         content,
         &text_transform,
         scale,
     );
+    if overridden {
+        bidi.close(&mut builder, &mut breaks);
+    }
 
     // acrender: where the lines may break, see `breaks`
     let plan = breaks.plan(builder.text(), |id| {
@@ -180,6 +196,13 @@ pub(crate) fn build_inline_layout_into(
     text_layout.pieces.clear(); // acrender: of lines no longer there
     text_layout.empty_spans = empty_spans; // acrender
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
+    text_layout.bidi_controls = bidi.done(); // acrender
+    let boxes = text_layout.layout.inline_boxes();
+    text_layout.rtl_edges = rtl_edges(
+        &text_layout.text,
+        base_direction,
+        boxes.map(|ibox| (ibox.id, ibox.index)),
+    );
 
     // acrender: see `TextLayout::empty_line`
     let empty_line =
@@ -291,11 +314,12 @@ pub(crate) fn build_inline_layout_into(
     /// holds frames: an element's span is closed once its content is in
     fn build_inline_layout_recursive(
         builder: &mut TreeBuilder<TextBrush>,
-        (text_transformer, empty_spans, breaks, tabs): (
+        (text_transformer, empty_spans, breaks, tabs, bidi): (
             &mut TextTransformer,
             &mut std::collections::HashMap<NodeId, crate::node::SpanStart>,
             &mut Sources<NodeId>,
             &mut Tabs,
+            &mut Bidi,
         ),
         nodes: &crate::NodeTree,
         content: Vec<NodeId>,
@@ -333,12 +357,15 @@ pub(crate) fn build_inline_layout_into(
         while let Some(step) = pending.pop() {
             let (node_id, parent_text_transform) = match step {
                 Step::Visit(node_id, text_transform) => (node_id, text_transform),
-                Step::Close(edge) => {
+                Step::Close(edge, in_bidi) => {
                     if let Some(edge) = edge {
                         builder.push_inline_box(edge);
                         breaks.object(builder.text(), Object::EndEdge);
                     }
                     builder.pop_style_span();
+                    if in_bidi {
+                        bidi.close(builder, breaks);
+                    }
                     continue;
                 }
                 Step::CloseAt(node_id, start) => {
@@ -353,7 +380,7 @@ pub(crate) fn build_inline_layout_into(
                         continue;
                     };
                     builder.push_style_span(own(parent));
-                    pending.push(Step::Close(None));
+                    pending.push(Step::Close(None, false));
                     let transform = parent.style();
                     let transform = transform.map_or(CaseTransform::NONE, |s| {
                         CaseTransform::from_style(s, parent.language())
@@ -397,7 +424,7 @@ pub(crate) fn build_inline_layout_into(
                         }
                         (DisplayOutside::None, DisplayInside::Contents) => {
                             builder.push_style_span(own(node));
-                            pending.push(Step::Close(None));
+                            pending.push(Step::Close(None, false));
                             let text_transform = Rc::new(text_transform);
                             let inside = (node.before().into_iter())
                                 .chain(node.children.iter().copied())
@@ -446,6 +473,7 @@ pub(crate) fn build_inline_layout_into(
                                         space: false,
                                     },
                                 );
+                                bidi.suspend(builder, breaks);
                                 builder.push_style_modification_span(&[
                                     parley::StyleProperty::WhiteSpaceCollapse(
                                         WhiteSpaceCollapse::Preserve,
@@ -454,6 +482,7 @@ pub(crate) fn build_inline_layout_into(
                                 builder.push_text("\n");
                                 builder.pop_style_span();
                                 line_ends.added(builder.text());
+                                bidi.resume(builder, breaks);
                                 text_transformer.word_break(builder);
                             } else {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -468,6 +497,17 @@ pub(crate) fn build_inline_layout_into(
                                         ..Default::default()
                                     });
 
+                                let inside = || {
+                                    (node.before().into_iter())
+                                        .chain(node.children.iter().copied())
+                                        .chain(node.after())
+                                };
+                                let in_bidi = (node.style())
+                                    .map(|style| acss_to_parley::bidi_controls(style))
+                                    .filter(|(start, _)| {
+                                        !start.is_empty() && has_content(nodes, inside())
+                                    })
+                                    .is_some_and(|controls| bidi.open(controls, builder, breaks));
                                 builder.push_style_span(style);
                                 // acrender: padding / border / margin of the span (see node::InlineEdge)
                                 let edges = node
@@ -487,8 +527,9 @@ pub(crate) fn build_inline_layout_into(
                                     true => {
                                         builder.push_inline_box(edge(false));
                                         breaks.object(builder.text(), Object::StartEdge);
-                                        Step::Close(Some(edge(true)))
+                                        Step::Close(Some(edge(true)), in_bidi)
                                     }
+                                    false if in_bidi => Step::Close(None, true),
                                     false => Step::CloseAt(
                                         node_id,
                                         crate::node::SpanStart {
@@ -499,11 +540,7 @@ pub(crate) fn build_inline_layout_into(
                                 });
                                 push_inside_marker(builder, breaks, nodes, node);
                                 let text_transform = Rc::new(text_transform);
-                                let pseudo = |id: Option<NodeId>| id.into_iter();
-                                let inside = pseudo(node.before())
-                                    .chain(node.children.iter().copied())
-                                    .chain(pseudo(node.after()));
-                                let inside: Vec<NodeId> = inside.collect();
+                                let inside: Vec<NodeId> = inside().collect();
                                 pending.extend(
                                     inside
                                         .into_iter()
@@ -550,17 +587,26 @@ pub(crate) fn build_inline_layout_into(
                     let start = builder.text().len();
                     // acrender: the style the text has is its parent's
                     let parent = node.parent.unwrap_or(node_id);
-                    let keeps_tabs = text.contains('\t')
-                        && nodes[parent].style().is_some_and(|style| {
-                            matches!(
-                                acss_to_parley::white_space_collapse(style),
-                                WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces
-                            )
+                    let collapse = nodes[parent]
+                        .style()
+                        .map_or(WhiteSpaceCollapse::Collapse, |style| {
+                            acss_to_parley::white_space_collapse(style)
                         });
-                    match keeps_tabs {
-                        true => tabs.push(builder, text, parent),
-                        false => builder.push_text(text),
-                    }
+                    let keeps_tabs = text.contains('\t')
+                        && matches!(
+                            collapse,
+                            WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces
+                        );
+                    bidi.text(
+                        text,
+                        collapse,
+                        builder,
+                        breaks,
+                        |builder, text| match keeps_tabs {
+                            true => tabs.push(builder, text, parent),
+                            false => builder.push_text(text),
+                        },
+                    );
                     if builder.text().len() > start {
                         line_ends.added_text(builder.text());
                     }

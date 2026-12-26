@@ -337,6 +337,37 @@ pub(crate) fn base_direction(style: &ComputedStyle) -> parley::BaseDirection {
     }
 }
 
+/// acrender: the control characters `unicode-bidi` stands for around the content of an inline element (CSS
+/// Writing Modes 4 §2.4.2)
+pub(crate) fn bidi_controls(style: &ComputedStyle) -> (&'static str, &'static str) {
+    let rtl = *style.groups.direction() == keywords::Direction::Rtl;
+    let pick = |ltr, rtl_one| if rtl { rtl_one } else { ltr };
+    match style.groups.unicode_bidi() {
+        keywords::UnicodeBidi::Normal => ("", ""),
+        keywords::UnicodeBidi::Embed => (pick("\u{202a}", "\u{202b}"), "\u{202c}"),
+        keywords::UnicodeBidi::Isolate => (pick("\u{2066}", "\u{2067}"), "\u{2069}"),
+        keywords::UnicodeBidi::BidiOverride => (pick("\u{202d}", "\u{202e}"), "\u{202c}"),
+        keywords::UnicodeBidi::IsolateOverride => (
+            pick("\u{2068}\u{202d}", "\u{2068}\u{202e}"),
+            "\u{202c}\u{2069}",
+        ),
+        keywords::UnicodeBidi::Plaintext => ("\u{2068}", "\u{2069}"),
+    }
+}
+
+/// acrender: the same for a block or a `<text>` itself, whose direction is the paragraph's
+pub(crate) fn own_bidi_controls(style: &ComputedStyle) -> (&'static str, &'static str) {
+    match style.groups.unicode_bidi() {
+        keywords::UnicodeBidi::BidiOverride | keywords::UnicodeBidi::IsolateOverride => {
+            match style.groups.direction() {
+                keywords::Direction::Ltr => ("\u{202d}", "\u{202c}"),
+                keywords::Direction::Rtl => ("\u{202e}", "\u{202c}"),
+            }
+        }
+        _ => ("", ""),
+    }
+}
+
 pub(crate) fn text_align(style: &ComputedStyle) -> parley::Alignment {
     use keywords::TextAlign as T;
     match style.groups.text_align() {
