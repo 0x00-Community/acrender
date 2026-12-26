@@ -1082,6 +1082,10 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
 
     let (font_ctx, layout_ctx) = (&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
     if let Some(style) = &style {
+        // (the lines of an empty one are as high as its font makes them)
+        if text_input_data.editor.raw_text().is_empty() {
+            web_fonts.want_styled(font_ctx, style, " ");
+        }
         for editor in std::iter::once(&text_input_data.editor).chain(&text_input_data.placeholder) {
             for piece in editor.text() {
                 web_fonts.want_styled(font_ctx, style, piece);
