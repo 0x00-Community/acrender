@@ -1,6 +1,6 @@
 //! What is at a point of a tree, and the boxes scripts ask for
 
-use acss::properties::keywords::PointerEvents;
+use acss::properties::keywords::{PointerEvents, TransformBox};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _};
 use markup5ever::{LocalName, local_name};
 
@@ -250,6 +250,17 @@ pub(crate) fn bounds_of(
     content: (f32, f32),
     node: NodeId,
 ) -> Option<Rect> {
+    box_of(doc, svg, content, node, &TransformBox::FillBox)
+}
+
+/// The box of `node`, found as in [`bounds_of`], that `reference` names
+pub(crate) fn box_of(
+    doc: &BaseDocument,
+    svg: NodeId,
+    content: (f32, f32),
+    node: NodeId,
+    reference: &TransformBox,
+) -> Option<Rect> {
     let mut builder = Builder::new(doc);
     builder.root = Some(svg);
     let root = doc.nodes[svg].element_data()?;
@@ -302,6 +313,10 @@ pub(crate) fn bounds_of(
             }
         };
     }
+    if *reference == TransformBox::ViewBox {
+        // about the origin of the user space, wherever the `viewBox` begins
+        return Some(Rect::from_origin_size((0.0, 0.0), viewport.size()));
+    }
     let cx = Cx::plain(builder.metrics(viewport));
     let parent = builder.own_style(doc.nodes[whole].parent?)?;
     let item = builder.element(whole, &parent, &cx)?;
@@ -314,7 +329,11 @@ pub(crate) fn bounds_of(
         );
         return Some(part.map_or(Rect::ZERO, |(rect, _)| rect));
     }
-    Some(item.box_for_scripts(doc).unwrap_or(Rect::ZERO))
+    let found = match reference {
+        TransformBox::StrokeBox | TransformBox::BorderBox => item.kind.stroke_box(item.bounds),
+        _ => item.box_for_scripts(doc),
+    };
+    Some(found.unwrap_or(Rect::ZERO))
 }
 
 impl Item {

@@ -267,13 +267,13 @@ impl BaseDocument {
                 };
                 return format_used_px(padding);
             }
-            "transform-origin" | "perspective-origin" if has_layout_box => {
-                // Used value: percentages resolved against the border box
-                let layout = self.physical_unrounded_geometry(node_id).1;
+            "transform-origin" | "perspective-origin" => {
+                // Used value: percentages resolved against the reference box
                 let perspective = property_name == "perspective-origin";
-                if let Some((x, y, depth)) =
-                    inputs.origin(perspective, layout.size.width, layout.size.height)
-                {
+                let used = self
+                    .transformed_size(node, inputs, generates_box, has_layout_box, perspective)
+                    .and_then(|(width, height)| inputs.origin(perspective, width, height));
+                if let Some((x, y, depth)) = used {
                     let (x, y) = (format_used_px(x), format_used_px(y));
                     return if perspective || depth == 0.0 {
                         format!("{x} {y}")
@@ -405,19 +405,53 @@ impl BaseDocument {
                     return format_px(0.0);
                 }
             }
-            "transform" if has_layout_box => {
+            "transform" => {
                 // Used value: the transform list resolved to a matrix, with
-                // percentages resolved against the border box
-                let layout = node.final_layout();
-                if let Some(matrix) = inputs.transform(layout.size.width, layout.size.height) {
-                    return matrix;
-                }
+                // percentages resolved against the reference box
+                let used = self
+                    .transformed_size(node, inputs, generates_box, has_layout_box, false)
+                    .and_then(|(width, height)| inputs.transform(width, height));
+                return used.unwrap_or_else(|| String::from("none"));
             }
             _ => {}
         }
 
         // General case: serialize the computed value
         inputs.computed(original_name)
+    }
+
+    /// acrender: the size that percentages in the transform and its origin (or in
+    /// `perspective-origin`) are of, zoomed: nothing for the box of an inline element, which is not
+    /// transformed; `None` without a box
+    fn transformed_size(
+        &self,
+        node: &crate::node::Node,
+        inputs: &AcssInputs<'_>,
+        generates_box: bool,
+        has_layout_box: bool,
+        perspective: bool,
+    ) -> Option<(f32, f32)> {
+        if !generates_box || inputs.display().contents {
+            return None;
+        }
+        #[cfg(feature = "svg")]
+        if node.is_svg_content() || self.outermost_svg(node.id).is_some() {
+            if perspective {
+                return Some((0.0, 0.0));
+            }
+            let zoom = inputs.zoom();
+            let (width, height) = self.svg_transform_box(node.id, inputs.transform_box())?;
+            return Some((width * zoom, height * zoom));
+        }
+        if !has_layout_box {
+            return Some((0.0, 0.0));
+        }
+        let layout = self.physical_unrounded_geometry(node.id).1;
+        if perspective {
+            return Some((layout.size.width, layout.size.height));
+        }
+        let size = node.transform_reference_in(&layout).size();
+        Some((size.width as f32, size.height as f32))
     }
 }
 
@@ -445,6 +479,8 @@ pub(crate) enum UsedPosition {
 pub(crate) struct DisplayFacts {
     /// `display: none`
     pub none: bool,
+    /// `display: contents`
+    pub contents: bool,
     /// `display: inline` (outside inline, inside flow)
     pub inline_flow: bool,
     /// a grid container (inside grid)

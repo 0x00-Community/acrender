@@ -196,6 +196,7 @@ impl AcssInputs<'_> {
         let display = *self.style.groups.display();
         DisplayFacts {
             none: display == Display::None,
+            contents: display == Display::Contents,
             inline_flow: matches!(
                 display,
                 Display::Pair {
@@ -311,6 +312,11 @@ impl AcssInputs<'_> {
         }
     }
 
+    #[cfg(feature = "svg")]
+    pub(crate) fn transform_box(&self) -> &acss::properties::keywords::TransformBox {
+        self.style.groups.transform_box()
+    }
+
     /// The used `transform` against a box of this size, serialized; `None` for `none`
     pub(crate) fn transform(&self, width: f32, height: f32) -> Option<String> {
         let zoom = self.style.effective_zoom();
@@ -359,6 +365,71 @@ mod tests {
     use crate::traits::shell::{ColorScheme, Viewport};
 
     use crate::{BaseDocument, DocumentConfig};
+
+    /// Values Chrome 158 gives: the reference box is the one `transform-box` names, an inline element
+    /// has none, and what has no box is not transformed
+    #[test]
+    fn used_transforms_match_chrome() {
+        let html = r#"<style>body { margin: 0 }
+            .t { transform: translate(50%, 25%); transform-origin: 50% 25% 3px }</style>
+            <span id=inline class=t>xx</span>
+            <div id=contents class=t style="display: contents">y</div>
+            <div id=none class=t style="display: none"><p id=in-none class=t>y</p></div>
+            <div id=border class=t style="width: 100px; height: 40px; padding: 10px 30px; border: 5px solid"></div>
+            <div id=plain></div>
+            <svg id=svg class=t width=200 height=100 viewBox="0 0 400 100">
+              <g id=g class=t><rect id=view class=t width=40 height=20 x=20 /></g>
+              <rect id=fill class=t style="transform-box: fill-box" width=40 height=20 x=20 stroke=red stroke-width=4 />
+              <rect id=stroke class=t style="transform-box: stroke-box" width=40 height=20 x=20 stroke=red stroke-width=4 />
+              <svg width=50 height=50><rect id=nested class=t width=40 height=20 /></svg>
+              <defs><rect id=defs class=t width=40 height=20 /><linearGradient id=gradient class=t /></defs>
+              <g style="zoom: 2"><rect id=zoomed class=t style="transform-box: fill-box" width=40 height=20 /></g>
+            </svg>"#;
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let matrix = |x: &str, y: &str| format!("matrix(1, 0, 0, 1, {x}, {y})");
+        let expected = [
+            ("inline", matrix("0", "0"), "0px 0px 3px"),
+            ("contents", "none".into(), "50% 25% 3px"),
+            ("none", "none".into(), "50% 25% 3px"),
+            ("in-none", "none".into(), "50% 25% 3px"),
+            ("border", matrix("85", "17.5"), "85px 17.5px 3px"),
+            ("plain", "none".into(), "400px 0px"),
+            #[cfg(feature = "svg")]
+            ("svg", matrix("100", "25"), "100px 25px 3px"),
+            #[cfg(feature = "svg")]
+            ("g", matrix("200", "25"), "200px 25px 3px"),
+            #[cfg(feature = "svg")]
+            ("view", matrix("200", "25"), "200px 25px 3px"),
+            #[cfg(feature = "svg")]
+            ("fill", matrix("20", "5"), "20px 5px 3px"),
+            #[cfg(feature = "svg")]
+            ("stroke", matrix("22", "6"), "22px 6px 3px"),
+            #[cfg(feature = "svg")]
+            ("nested", matrix("25", "12.5"), "25px 12.5px 3px"),
+            #[cfg(feature = "svg")]
+            ("defs", matrix("200", "25"), "200px 25px 3px"),
+            #[cfg(feature = "svg")]
+            ("gradient", matrix("200", "25"), "200px 25px 3px"),
+            #[cfg(feature = "svg")]
+            ("zoomed", matrix("20", "5"), "20px 5px 3px"),
+        ];
+        for (id, transform, origin) in expected {
+            let node = (doc.nodes.iter())
+                .find(|(_, n)| {
+                    let element = n.element_data();
+                    element.and_then(|e| e.attr(markup5ever::local_name!("id"))) == Some(id)
+                })
+                .map(|(key, _)| key)
+                .unwrap();
+            let got = ["transform", "transform-origin"].map(|p| doc.resolved_style_value(node, p));
+            assert_eq!(got, [transform, origin.into()], "{id}");
+        }
+    }
 
     /// Values Chrome 158 gives for an element under `zoom: 2` (lengths and percentages are
     /// unzoomed CSS pixels)

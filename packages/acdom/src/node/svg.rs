@@ -267,6 +267,19 @@ impl crate::BaseDocument {
         Some([rect.x0, rect.y0, rect.width(), rect.height()].map(|v| v as f32))
     }
 
+    /// The size of the box that the transform of an element in an inline `<svg>` is about, in its user
+    /// space
+    pub(crate) fn svg_transform_box(
+        &self,
+        node_id: NodeId,
+        reference: &acss::properties::keywords::TransformBox,
+    ) -> Option<(f32, f32)> {
+        let svg = self.outermost_svg(node_id)?;
+        let content = content_size(self.nodes[svg].final_layout());
+        let rect = crate::svg::box_of(self, svg, content, node_id, reference)?;
+        Some((rect.width() as f32, rect.height() as f32))
+    }
+
     /// An element in an inline `<svg>` has no layout box: the outermost `<svg>` it is drawn in and its
     /// bounding box there, as fractions of that `<svg>`'s content box. For getBoundingClientRect and,
     /// through it, getBBox.
@@ -289,7 +302,8 @@ impl crate::BaseDocument {
         Some((svg, parts.map(|v| v as f32)))
     }
 
-    pub(crate) fn outermost_svg(&self, node_id: NodeId) -> Option<NodeId> {
+    /// The outermost `<svg>` around the SVG element `node_id`, which draws it
+    pub fn outermost_svg(&self, node_id: NodeId) -> Option<NodeId> {
         let mut root = None;
         let mut current = self.get_node(node_id)?.parent;
         while let Some(parent) = current {

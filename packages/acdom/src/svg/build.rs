@@ -178,11 +178,18 @@ pub(super) struct Drawn {
 impl Drawn {
     /// Its stroke bounding box, in its user space
     fn stroke_box(&self) -> Option<Rect> {
-        match &self.kind {
+        self.kind.stroke_box(self.bounds)
+    }
+}
+
+impl Kind {
+    /// The stroke bounding box of what has the bounding box `bounds`
+    pub fn stroke_box(&self, bounds: Option<Rect>) -> Option<Rect> {
+        match self {
             Kind::Group(group) => group.stroke_box(),
-            Kind::Shape(shape) => shape.stroke_box(self.bounds),
-            Kind::Text(text) => text.stroke_box(self.bounds),
-            Kind::Image(_) | Kind::Foreign(_) => self.bounds,
+            Kind::Shape(shape) => shape.stroke_box(bounds),
+            Kind::Text(text) => text.stroke_box(bounds),
+            Kind::Image(_) | Kind::Foreign(_) => bounds,
         }
     }
 }
@@ -190,12 +197,7 @@ impl Drawn {
 impl Group {
     fn stroke_box(&self) -> Option<Rect> {
         self.items.iter().fold(None, |all, item| {
-            let own = match &item.kind {
-                Kind::Group(group) => group.stroke_box(),
-                Kind::Shape(shape) => shape.stroke_box(item.bounds),
-                Kind::Text(text) => text.stroke_box(item.bounds),
-                Kind::Image(_) | Kind::Foreign(_) => item.bounds,
-            };
+            let own = item.kind.stroke_box(item.bounds);
             let place = self.transform * item.transform;
             union(all, own.map(|r| place.transform_rect_bbox(r)))
         })
