@@ -65,6 +65,11 @@ bitflags! {
         /// acrender: whether the node's box is in the top layer (an element shown there, or its
         /// `::backdrop`): laid out in the root element and painted above everything in it
         const IN_TOP_LAYER = 0b100_00000000;
+        /// acrender: whether the node is an inline that blocks in it split (CSS2 §9.2.1.1), which is
+        /// laid out as a block around them
+        const IS_SPLIT_INLINE = 1 << 11;
+        /// acrender: whether such an inline has nothing but blocks in it
+        const HOLDS_ONLY_BLOCKS = 1 << 12;
     }
 }
 
@@ -113,6 +118,7 @@ impl NodeFlags {
     pub fn reset_construction_flags(&mut self) {
         self.remove(Self::IS_INLINE_ROOT);
         self.remove(Self::IS_TABLE_ROOT);
+        self.remove(Self::IS_SPLIT_INLINE | Self::HOLDS_ONLY_BLOCKS);
     }
 }
 
@@ -428,7 +434,8 @@ impl Node {
     }
 
     pub fn set_transform(&mut self, scale: f32) -> Option<Affine> {
-        let transform = self.style().and_then(|s| {
+        let style = self.style().filter(|_| !self.is_split_inline());
+        let transform = style.and_then(|s| {
             // Resolve the transform in CSS pixels, then convert it to device-pixel space
             // (S * T * S^-1): translation components are scaled, linear components are not.
             crate::acss_to_kurbo::resolve_2d_transform(s, self.transform_reference()).map(|t| {
@@ -1831,6 +1838,10 @@ impl Node {
             if node.flags.is_inline_root() {
                 return Some(node);
             }
+            // (no line holds it, whatever is around it)
+            if node.is_split_inline() {
+                return None;
+            }
             let id = node.layout_parent.get()?;
             node = self.with(id);
         }
@@ -1941,6 +1952,7 @@ impl Node {
                 Position::Relative | Position::Sticky
             ) || style.groups.opacity().0 < 1.0
         }) && self.is_non_atomic_inline()
+            && !self.is_split_inline()
     }
 
     /// Whether this node is a non-atomic inline element: one that has no layout box of its
@@ -1958,6 +1970,22 @@ impl Node {
     pub fn is_inline_by_style(&self) -> bool {
         self.element_data()
             .is_some_and(|element| self.is_styled_inline(element))
+    }
+
+    /// acrender: whether this is an inline that blocks in it split, laid out as a block around
+    /// them: `width`, `height`, `overflow`, transforms and margins above and below are not for it
+    pub fn is_split_inline(&self) -> bool {
+        self.flags.contains(NodeFlags::IS_SPLIT_INLINE)
+    }
+
+    /// acrender: whether this is an inline with nothing in it for a line to hold, but blocks: it
+    /// has no box that a background, a border or padding could be seen in. Padding, a border or a
+    /// margin beside it would make lines before and after them
+    pub fn is_split_and_empty(&self) -> bool {
+        self.flags.contains(NodeFlags::HOLDS_ONLY_BLOCKS)
+            && self
+                .style()
+                .is_some_and(|s| !crate::node::InlineEdge::beside(s))
     }
 
     fn is_styled_inline(&self, element: &ElementData) -> bool {

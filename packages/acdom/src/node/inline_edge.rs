@@ -64,4 +64,33 @@ impl InlineEdge {
             || border
             || (radius && background)
     }
+
+    /// Whether a span with this style has padding, a border or a margin before or after its content
+    /// in the line, which make a line even of a span with nothing in it (CSS2 §9.4.2)
+    pub fn beside(style: &acss::ComputedStyle) -> bool {
+        use acss::properties::keywords::BorderStyle;
+        use acss::values::calc::ComputedLp;
+        use acss::values::length::ComputedMargin;
+        let g = &style.groups;
+        let zero =
+            |lp: &ComputedLp| matches!(lp, ComputedLp::Px(v) | ComputedLp::Percent(v) if *v == 0.0);
+        let margin = |m: &ComputedMargin| matches!(m, ComputedMargin::Lp(l) if !zero(l));
+        let border = |width: f32, style: BorderStyle| {
+            !matches!(style, BorderStyle::None | BorderStyle::Hidden) && width > 0.0
+        };
+        if style.axes.vertical {
+            return !zero(g.padding_top())
+                || !zero(g.padding_bottom())
+                || margin(g.margin_top())
+                || margin(g.margin_bottom())
+                || border(g.border_top_width().0, *g.border_top_style())
+                || border(g.border_bottom_width().0, *g.border_bottom_style());
+        }
+        !zero(g.padding_left())
+            || !zero(g.padding_right())
+            || margin(g.margin_left())
+            || margin(g.margin_right())
+            || border(g.border_left_width().0, *g.border_left_style())
+            || border(g.border_right_width().0, *g.border_right_style())
+    }
 }

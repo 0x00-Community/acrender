@@ -270,7 +270,7 @@ pub fn min_size(val: &Size, used: Used<'_>) -> taffy::LengthPercentageAuto {
 /// establishes no formatting context for it and passes its content's overflow on
 #[inline]
 pub fn used_overflow(style: &ComputedStyle, flags: StyleFlags) -> taffy::Point<taffy::Overflow> {
-    if flags.contains(StyleFlags::VIEWPORT_OVERFLOW) {
+    if flags.intersects(StyleFlags::VIEWPORT_OVERFLOW | StyleFlags::IS_SPLIT_INLINE) {
         return taffy::Point {
             x: taffy::Overflow::Visible,
             y: taffy::Overflow::Visible,

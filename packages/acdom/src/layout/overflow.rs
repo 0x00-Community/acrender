@@ -386,7 +386,7 @@ impl Node {
     /// scrolls, sticks, paints, hits or lays out by it reads it: the computed `overflow-x` and
     /// `overflow-y`, or `visible` for the element whose values the viewport takes
     pub fn used_overflow(&self) -> taffy::Point<Overflow> {
-        if self.gives_overflow_to_viewport() {
+        if self.gives_overflow_to_viewport() || self.is_split_inline() {
             return VISIBLE;
         }
         self.style().map_or(VISIBLE, |style| taffy::Point {

@@ -803,6 +803,10 @@ impl ElementCx<'_, '_> {
     /// acrender: the box's own background and borders (and those of a table's rows and columns
     /// behind its cells): CSS 2.1 Appendix E steps 1 and 4
     fn draw_own_background(&self, scene: &mut Scene, shown: bool) {
+        // no line holds a piece of it that they could be seen on
+        if self.node.is_split_and_empty() {
+            return;
+        }
         // acrender: the canvas already has this element's background
         // acrender: the theme draws a native checkbox, radio or range box, and a
         // native button's, field's or drop-down box's face and frame, not their

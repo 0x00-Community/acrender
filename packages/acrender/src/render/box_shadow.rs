@@ -10,7 +10,7 @@ impl ElementCx<'_, '_> {
         let style = &*self.style;
         let box_shadow = &style.groups.box_shadow().0;
         let has_outset_shadow = box_shadow.iter().any(|s| !s.inset);
-        if !has_outset_shadow {
+        if !has_outset_shadow || self.node.is_split_and_empty() {
             return;
         }
 

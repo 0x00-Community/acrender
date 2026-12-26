@@ -55,6 +55,10 @@ bitflags! {
         /// The node is the root element, which is a block in the page whatever it lays out its
         /// children as: it fills it, unless it is a table
         const IS_ROOT = 1 << 13;
+        /// The node is an inline that blocks in it split, laid out as a block around them: its
+        /// `width` and `height`, their limits, its `overflow` and its margins above and below are not
+        /// for it (CSS2 §10.2, §8.3)
+        const IS_SPLIT_INLINE = 1 << 14;
     }
 }
 
@@ -231,6 +235,12 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
         {
             Frame(self.style.axes)
         }
+    }
+
+    #[inline(always)]
+    fn is_sized_by_contents(&self) -> bool {
+        let flags = StyleFlags::SIZED_BY_CONTENTS | StyleFlags::IS_SPLIT_INLINE;
+        self.flags.intersects(flags)
     }
 
     #[inline(always)]
@@ -459,6 +469,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn contain(&self) -> taffy::Contain {
+        if self.flags.contains(StyleFlags::IS_SPLIT_INLINE) {
+            return taffy::Contain::NONE;
+        }
         convert::contain(*self.style.groups.contain(), self.effective_display())
     }
 
@@ -482,7 +495,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn size(&self) -> taffy::Size<taffy::Dimension> {
-        if self.flags.contains(StyleFlags::SIZED_BY_CONTENTS) {
+        if self.is_sized_by_contents() {
             return taffy::Size::auto();
         }
         let g = &self.style.groups;
@@ -516,7 +529,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
-        if self.flags.contains(StyleFlags::SIZED_BY_CONTENTS) {
+        if self.is_sized_by_contents() {
             return taffy::Size::auto();
         }
         let min = convert::used_min_size(&self.style, self.used(), self.flags);
@@ -536,7 +549,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
-        if self.flags.contains(StyleFlags::SIZED_BY_CONTENTS) {
+        if self.is_sized_by_contents() {
             return taffy::Size::auto();
         }
         let g = &self.style.groups;
@@ -563,7 +576,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
     #[inline]
     fn aspect_ratio(&self) -> Option<f32> {
         let ratio = self.style.groups.aspect_ratio();
-        if self.flags.contains(StyleFlags::SIZED_BY_CONTENTS)
+        if self.is_sized_by_contents()
             || self.flags.contains(StyleFlags::IS_REPLACED)
             || self.content_limits.by_ratio
         {
@@ -582,6 +595,13 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             top: convert::margin(g.margin_top(), self.used()),
             bottom: convert::margin(g.margin_bottom(), self.used()),
         });
+        if self.flags.contains(StyleFlags::IS_SPLIT_INLINE) {
+            return taffy::Rect {
+                top: taffy::LengthPercentageAuto::length(0.0),
+                bottom: taffy::LengthPercentageAuto::length(0.0),
+                ..margin
+            };
+        }
         if let Some(root) = self.root_box {
             return taffy::Rect {
                 left: taffy::LengthPercentageAuto::length(root.margin.start),

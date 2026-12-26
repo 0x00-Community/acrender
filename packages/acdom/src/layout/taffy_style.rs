@@ -178,6 +178,12 @@ impl Node {
         if around.is_some_and(|around| matches!(around.data, NodeData::Document(_))) {
             flags |= acss_taffy::StyleFlags::IS_ROOT;
         }
+        if self.is_split_inline() {
+            flags |= acss_taffy::StyleFlags::IS_SPLIT_INLINE;
+            if self.is_split_and_empty() {
+                flags |= acss_taffy::StyleFlags::NO_PADDING_OR_BORDER;
+            }
+        }
         if self.is_multicol() {
             flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
         }

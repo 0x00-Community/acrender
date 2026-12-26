@@ -432,3 +432,19 @@ fn an_element_without_a_box_paints_only_its_text() {
     };
     assert_eq!(scene.commands.iter().filter(blue).count(), 2);
 }
+
+/// Chrome 159 paints the background, borders and shadows of an inline on its pieces of lines: one
+/// around a block, which has none, shows nothing of them beside or behind the block
+#[test]
+fn an_inline_around_a_block_paints_no_box() {
+    let page = |inside: &str| {
+        format!(
+            "<style>body {{ margin: 0; font: 16px/20px sans-serif }}</style>\
+             <a style='background: rgb(255, 0, 0); border-bottom: 2px solid rgb(255, 0, 0); \
+             box-shadow: 0 3px rgb(255, 0, 0)'>{inside}</a>"
+        )
+    };
+    let around = fills(&page("<div style='height: 20px; width: 50px'></div>"), RED);
+    assert_eq!(around, []);
+    assert!(!fills(&page("text"), RED).is_empty());
+}

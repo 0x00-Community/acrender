@@ -142,6 +142,9 @@ impl LayoutPassState<'_> {
 
     fn limit_keywords(&self, parent: NodeId, child: crate::NodeId) -> Option<Keywords> {
         let node = &self.nodes[child];
+        if node.is_split_inline() {
+            return None;
+        }
         let ratio = self.ratio_of(parent, child);
         let groups = &self.doc.placed_style(node)?.groups;
         let min = Size {

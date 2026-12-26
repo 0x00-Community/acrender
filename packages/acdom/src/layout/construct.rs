@@ -477,6 +477,41 @@ fn classify_flow_children(
     }
 }
 
+/// acrender: whether what is in the flow of the inline `node_id`, which blocks split, is blocks
+/// alone, in it or in the inlines in it: no line has anything of it
+fn holds_only_blocks(nodes: &crate::NodeTree, node_id: NodeId) -> bool {
+    let inside = |node: &Node| {
+        let pseudos = node.before().into_iter().chain(node.after());
+        pseudos
+            .chain(node.children.iter().copied())
+            .collect::<Vec<_>>()
+    };
+    let mut pending = inside(&nodes[node_id]);
+    while let Some(id) = pending.pop() {
+        let node = &nodes[id];
+        let display = node.display_style().unwrap_or(Display::inline());
+        let ignored = node.data.kind() == NodeKind::Comment
+            || node.is_collapsible_whitespace_node()
+            || display.is_none()
+            || node.is_in_top_layer();
+        if ignored {
+            continue;
+        }
+        if display.is_contents() {
+            pending.extend(inside(node));
+            continue;
+        }
+        let beside =
+            |node: &Node| (node.style()).is_some_and(|s| crate::node::InlineEdge::beside(s));
+        if node.is_non_atomic_inline() && !beside(node) {
+            pending.extend(inside(node));
+        } else if display.outside() == DisplayOutside::Inline && !node.is_out_of_flow() {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn collect_layout_children(
     doc: &mut BaseDocument,
     container_node_id: NodeId,
@@ -706,6 +741,14 @@ fn collect_layout_children_with_wrap(
             // TODO: fix display:contents
             if classification.all_inline || fabricated_line {
                 return push_inline_layout(doc, container_node_id, out);
+            }
+
+            if doc.nodes[container_node_id].is_non_atomic_inline() {
+                let flags = match holds_only_blocks(&doc.nodes, container_node_id) {
+                    true => NodeFlags::IS_SPLIT_INLINE | NodeFlags::HOLDS_ONLY_BLOCKS,
+                    false => NodeFlags::IS_SPLIT_INLINE,
+                };
+                doc.nodes[container_node_id].flags.insert(flags);
             }
 
             // If the children are either all inline or all block then simply return the regular children
@@ -1533,6 +1576,48 @@ mod tests {
                     assert_eq!(ours.x, *x, "{id} at Chrome's x");
                 }
             }
+        }
+    }
+
+    /// Chrome 159: `<a>` around a block has no box of its own where no line holds a piece of it
+    #[test]
+    fn an_inline_split_by_blocks_is_no_box() {
+        for style in [
+            "",
+            "width:50px;height:5px",
+            "max-width:100px;min-height:90px",
+            "padding:10px 0",
+            "margin:10px 0",
+            "border-bottom:2px solid",
+            "overflow:hidden;height:5px",
+            "transform:translateX(50px)",
+            "aspect-ratio:1",
+        ] {
+            let mut doc = load(&format!(
+                "<!doctype html><body style=\"margin:0;width:600px\"><div id=around>\
+                 <a id=a style=\"{style}\"><div id=d style=\"height:20px\"></div></a></div></body>"
+            ));
+            doc.resolve(0.0);
+            for name in ["around", "a", "d"] {
+                let rect = doc.get_client_bounding_rect(by_id(&doc, name)).unwrap();
+                let rect = [rect.x, rect.y, rect.width, rect.height];
+                assert_eq!(rect, [0.0, 0.0, 600.0, 20.0], "{style}: {name}");
+            }
+        }
+    }
+
+    /// The same of one with text in it, whose padding is still that of a box around it all
+    #[test]
+    fn an_inline_split_by_blocks_takes_no_size() {
+        for style in ["width:50px;height:5px", "margin:10px 0", "overflow:hidden"] {
+            let mut doc = load(&format!(
+                "<!doctype html><body style=\"margin:0;width:600px;line-height:20px\">\
+                 <a id=a style=\"{style}\">a<div id=d style=\"height:20px\"></div></a></body>"
+            ));
+            doc.resolve(0.0);
+            let rect = doc.get_client_bounding_rect(by_id(&doc, "a")).unwrap();
+            let rect = [rect.x, rect.y, rect.width, rect.height];
+            assert_eq!(rect, [0.0, 0.0, 600.0, 40.0], "{style}");
         }
     }
 }

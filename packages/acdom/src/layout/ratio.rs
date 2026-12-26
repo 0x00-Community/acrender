@@ -186,6 +186,7 @@ impl LayoutPassState<'_> {
         if !matches!(element.special_data, SpecialElementData::None)
             || table
             || node.is_table_cell()
+            || node.is_split_inline()
             || super::replaced::is_replaced_element(element)
             || self.is_image_as_text(node, style)
         {
