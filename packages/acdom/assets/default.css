@@ -30,6 +30,14 @@ svg|foreignObject {
     overflow: hidden;
 }
 
+/* acrender: https://drafts.csswg.org/css-lists-3/#ua-stylesheet */
+::marker {
+    unicode-bidi: isolate;
+    font-variant-numeric: tabular-nums;
+    white-space: pre;
+    text-transform: none;
+}
+
 /* bidi
  *
  * The dir attribute mapping uses the attribute-selector form from the HTML
