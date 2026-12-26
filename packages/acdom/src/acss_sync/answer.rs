@@ -66,6 +66,16 @@ impl BaseDocument {
         )
     }
 
+    /// acrender: the style the `pseudo` of `node_id` has or would have if it had a box
+    pub(crate) fn acss_ungenerated_style(
+        &self,
+        node_id: NodeId,
+        pseudo: acss::Pseudo,
+    ) -> Option<Arc<ComputedStyle>> {
+        let mut engine = self.acss.engine.borrow_mut();
+        engine.style_of_ungenerated(&super::Facts(self), id(node_id), pseudo)
+    }
+
     /// acrender: the inputs `getComputedStyle` reads for `node`, and whether acss stores the style
     /// (the box is rendered): an element inside a `display: none` subtree has none stored, so acss
     /// computes it on demand from its nearest styled ancestor

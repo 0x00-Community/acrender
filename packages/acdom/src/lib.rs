@@ -81,6 +81,7 @@ pub mod ramp; // acrender
 mod resolve;
 /// Computation of resolved CSS property values (`getComputedStyle()`)
 mod resolved_style;
+mod script_animations; // acrender
 /// Scrolling of nodes and the viewport, and scroll animations.
 mod scrolling;
 mod selection;
@@ -137,6 +138,10 @@ pub use markup5ever::{
 pub use mutator::DocumentMutator;
 pub use node::{Attribute, DocumentData, ElementData, Node, NodeData, TextNodeData};
 pub use parley::FontContext;
+pub use script_animations::{
+    AnimationInfo, AnimationKind, AnimationTarget, Composite, EffectTiming, KeyframeValues,
+    Playback, TimingChange, ease, parse_easing,
+}; // acrender
 pub use scrolling::{
     ScrollBehavior, ScrollContainer, ScrollLogicalPosition, ScrollStep, SnapChange,
 };

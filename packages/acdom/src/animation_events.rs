@@ -44,7 +44,21 @@ impl AnimationEventKind {
 pub struct AnimationEvent {
     pub kind: AnimationEventKind,
     pub node: NodeId,
+    /// The id acss has for the animation or transition
+    pub animation: u64,
     pub pseudo: String,
     pub name: String,
     pub elapsed: f64,
+    /// When it was due, on acss's clock: the order events are fired in
+    pub at: f64,
+}
+
+impl AnimationEvent {
+    /// The order the events of a frame are fired in, whichever restyles they came from
+    pub fn sort(events: &mut [Self]) {
+        events.sort_by(|a, b| {
+            let transitions_first = b.kind.is_transition().cmp(&a.kind.is_transition());
+            a.at.total_cmp(&b.at).then(transitions_first)
+        });
+    }
 }

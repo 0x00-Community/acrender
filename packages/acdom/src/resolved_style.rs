@@ -113,6 +113,33 @@ impl BaseDocument {
         }
     }
 
+    /// The resolved values of `names` for the pseudo-element `pseudo` (`"::before"`) of the element
+    /// `node_id` that has no box of it, such as a `::before` without `content`, as
+    /// `getComputedStyle` answers them all the same; empty for what is no pseudo-element
+    pub fn resolved_ungenerated_values(
+        &self,
+        node_id: NodeId,
+        pseudo: &str,
+        names: &[&str],
+    ) -> Vec<String> {
+        let node = self.get_node(node_id).filter(|n| n.flags.is_in_document());
+        let answer = node
+            .zip(acss::Pseudo::parse(pseudo))
+            .and_then(|(node, pseudo)| {
+                let style = self.acss_ungenerated_style(node_id, pseudo)?;
+                let inputs = AcssInputs::of(self, style);
+                let value = |name: &&str| {
+                    let value = self.resolve_used(node_id, node, &inputs, false, name);
+                    match pseudo.generated() && *name == "content" && value == "normal" {
+                        true => "none".to_owned(),
+                        false => value,
+                    }
+                };
+                Some(names.iter().map(value).collect())
+            });
+        answer.unwrap_or_else(|| vec![String::new(); names.len()])
+    }
+
     /// The resolved value of `property_name` from `inputs` (whose style has been stored by the
     /// style traversal when `stored`), with layout-dependent properties overlaid by used values.
     fn resolve_used(

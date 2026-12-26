@@ -77,7 +77,7 @@ dialog:popover-open {
 }
 
 /* https://drafts.csswg.org/css-position-4/#backdrop */
-::backdrop {
+:is(:modal, :popover-open, :fullscreen)::backdrop {
     display: block;
     position: fixed;
     inset: 0;
@@ -1241,7 +1241,7 @@ dialog:modal {
 }
 
 /* https://html.spec.whatwg.org/#flow-content-3 */
-dialog::backdrop {
+dialog:modal::backdrop {
     background: rgba(0, 0, 0, 0.1);
 }
 

@@ -268,12 +268,14 @@ impl BaseDocument {
                     acss::EventKind::TransitionCancel => K::TransitionCancel,
                 },
                 node: NodeId::from_u64(e.node.as_u64()),
+                animation: e.animation.0,
                 pseudo: e
                     .pseudo
                     .map(|p| p.selector().to_owned())
                     .unwrap_or_default(),
                 name: e.name.to_string(),
                 elapsed: e.elapsed,
+                at: e.at,
             })
             .collect()
     }
@@ -1283,6 +1285,43 @@ mod tests {
             "40px",
             "the used width, over acss's style"
         );
+    }
+
+    #[test]
+    fn scripts_animate_elements_and_their_pseudo_elements() {
+        use crate::script_animations::*;
+        let (mut doc, _, body) = page();
+        doc.resolve(0.0);
+        let id = doc.create_animation();
+        let frame = |offset: f64, width: &str| KeyframeValues {
+            offset,
+            values: vec![("width".to_owned(), width.to_owned())],
+            ..Default::default()
+        };
+        let frames = [frame(0.0, "0px"), frame(1.0, "100px")];
+        let timing = TimingChange {
+            duration: Some(1000.0),
+            ..Default::default()
+        };
+        let on = |pseudo: &str| AnimationTarget {
+            node: body,
+            pseudo: pseudo.to_owned(),
+        };
+        let playback = Playback::started(0.0);
+        let effect = (&frames[..], Composite::Replace);
+        assert!(doc.set_animation(id, &on(""), effect, &timing, playback));
+        doc.resolve(0.5);
+        assert_eq!(doc.resolved_style_value(body, "width"), "50px");
+        assert_eq!(doc.animated_properties(id, &on("")), ["width"]);
+        assert!(doc.remove_animation(id, &on("")));
+        assert!(doc.set_animation(id, &on("::before"), effect, &timing, playback));
+        doc.resolve(0.6);
+        let read = |doc: &crate::BaseDocument, pseudo: &str| {
+            doc.resolved_ungenerated_values(body, pseudo, &["width", "content"])
+        };
+        assert_eq!(read(&doc, "::before"), ["60px", "none"]);
+        assert_eq!(read(&doc, "::after"), ["auto", "none"]);
+        assert_eq!(read(&doc, "::nothing"), ["", ""]);
     }
 
     #[test]
