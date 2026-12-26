@@ -14,6 +14,7 @@ pub(crate) mod initial;
 mod reveal;
 pub use reveal::ScrollContainer;
 pub(crate) mod snap;
+pub(crate) mod state;
 mod step;
 
 pub use snap::SnapChange;
@@ -216,6 +217,11 @@ impl BaseDocument {
                     aim,
                 },
             );
+        }
+
+        let relative = matches!(request.amount, ScrollAmount::By(_));
+        if relative && request.behavior != ScrollBehavior::Drag {
+            self.scroll_states.went(target, current, end);
         }
 
         if self.should_scroll_smoothly(target, request.behavior) {

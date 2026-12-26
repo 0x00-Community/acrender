@@ -192,6 +192,18 @@ impl BaseDocument {
             .map_or(ZERO, |part| part.sticky_offset())
     }
 
+    /// How far the box `id` is moved because it sticks itself
+    pub(crate) fn own_sticky_offset(&self, id: NodeId) -> taffy::Point<f32> {
+        let Some(node) = self.nodes.get(id) else {
+            return ZERO;
+        };
+        let (moved, carried) = (node.sticky_offset(), self.carried_sticky_offset(id));
+        taffy::Point {
+            x: moved.x - carried.x,
+            y: moved.y - carried.y,
+        }
+    }
+
     /// The scroller the sticky box `node` sticks in (`None`: the page) and the box its insets are
     /// measured from; `None` without a containing block
     pub(crate) fn sticky_view(&self, node: &crate::node::Node) -> Option<(Option<NodeId>, Edges)> {
@@ -250,12 +262,7 @@ impl BaseDocument {
         };
 
         let (at, layout) = self.physical_unrounded_geometry(id);
-        let carried = self.carried_sticky_offset(id);
-        let own = node.sticky_offset();
-        let own = taffy::Point {
-            x: own.x - carried.x,
-            y: own.y - carried.y,
-        };
+        let own = self.own_sticky_offset(id);
         let sticky = Edges {
             left: at.x - own.x,
             top: at.y - own.y,

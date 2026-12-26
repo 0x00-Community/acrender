@@ -470,3 +470,131 @@ fn what_a_user_can_scroll_is_known() {
     let scrolls = ["a", "b", "c", "d", "e", "body"].map(|id| page.doc.is_scrollable(page.id(id)));
     assert_eq!(scrolls, [true, false, false, false, false, false]);
 }
+
+/// A style that pads the side of `.q` that `feature` is so for in the container `name`
+fn pads(name: &str, feature: &str) -> String {
+    let side = |side| {
+        format!(
+            "@container {name} scroll-state({feature}: {side}) {{ .q {{ padding-{side}: 1px }} }}"
+        )
+    };
+    let sides = ["top", "right", "bottom", "left"].map(side).concat();
+    format!("<style>.q {{ position: absolute; padding: 0 }} {sides}</style>")
+}
+
+/// The sides `#q` is padded on
+fn padded(page: &Page) -> String {
+    let padding = page.doc.nodes[page.id("q")].final_layout().padding;
+    let sides = [
+        ("top", padding.top),
+        ("right", padding.right),
+        ("bottom", padding.bottom),
+        ("left", padding.left),
+    ];
+    let of = sides.into_iter().filter(|side| side.1 > 0.0);
+    of.map(|side| side.0).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_container_is_told_which_ways_it_can_be_scrolled() {
+    let scroller = "<div class=s id=s style='container: s / scroll-state'><i class=q id=q></i>\
+         <div id=in style='width: 200px; height: 300px'></div></div>";
+    let mut page = Page::new(&(pads("s", "scrollable") + scroller));
+    assert_eq!(padded(&page), "right bottom");
+    page.scroll("s", 50.0);
+    assert_eq!(padded(&page), "top right bottom");
+    page.scroll("s", 200.0);
+    assert_eq!(padded(&page), "top right");
+    page.style("in", "height: 10px");
+    assert_eq!(padded(&page), "", "with the layout that changed it");
+    page.style("in", "height: 300px");
+    page.style("s", "container: s / scroll-state; overflow: hidden");
+    assert_eq!(padded(&page), "", "a user cannot");
+    page.style("s", "overflow: auto");
+    assert_eq!(padded(&page), "", "no container any more");
+}
+
+#[test]
+fn the_root_element_is_told_of_the_viewport() {
+    let style = "<style>html { container: s / scroll-state } body { overflow: auto; container: b / scroll-state }</style>";
+    let html = "<body><i class=q id=q></i><div style='height: 900px'></div>";
+    let mut page = Page::new(&(pads("s", "scrollable") + style + html));
+    assert_eq!(padded(&page), "bottom");
+    page.doc.scroll_viewport_by(0.0, -20.0);
+    page.settle();
+    assert_eq!(padded(&page), "top bottom");
+    let page = Page::new(&(pads("b", "scrollable") + style + html));
+    assert_eq!(
+        padded(&page),
+        "",
+        "the viewport took the overflow of the body"
+    );
+}
+
+#[test]
+fn a_container_is_told_which_way_it_was_last_scrolled() {
+    let scroller = "<div class=s id=s style='container: s / scroll-state'><i class=q id=q></i>\
+         <div style='width: 200px; height: 900px'></div></div>";
+    let mut page = Page::new(&(pads("s", "scrolled") + scroller));
+    let s = page.id("s");
+    page.scroll("s", 300.0);
+    assert_eq!(padded(&page), "", "not by a scroll to a place");
+    page.doc.scroll_by(s, 0.0, 20.0, ScrollBehavior::Instant);
+    page.after(0.1);
+    assert_eq!(padded(&page), "bottom");
+    page.doc.scroll_node_by(s, -10.0, 10.0, |_| {});
+    page.after(0.1);
+    assert_eq!(padded(&page), "top right", "each axis for itself");
+    page.key("s", true, true, ScrollStep::Page);
+    assert_eq!(padded(&page), "right bottom");
+    page.key("s", true, false, ScrollStep::End);
+    page.scroll("s", 300.0);
+    assert_eq!(padded(&page), "right bottom", "that stays so");
+}
+
+#[test]
+fn a_sticky_container_is_told_where_it_sticks() {
+    let html = "<div class=s id=s><div style='height: 50px'></div>\
+         <div id=bar style='position: sticky; top: 0; bottom: 0; height: 10px; container: s / scroll-state'><i class=q id=q></i></div>\
+         <div style='height: 900px'></div></div>";
+    let mut page = Page::new(&(pads("s", "stuck") + html));
+    assert_eq!(padded(&page), "");
+    page.scroll("s", 50.0);
+    assert_eq!(padded(&page), "", "right where it would be");
+    page.scroll("s", 51.0);
+    assert_eq!(padded(&page), "top");
+    page.style("s", "height: 20px");
+    page.scroll("s", 0.0);
+    assert_eq!(padded(&page), "bottom");
+}
+
+#[test]
+fn a_snap_area_is_told_whether_its_scroller_is_snapped_to_it() {
+    let style = "<style>#s { scroll-snap-type: y mandatory } #s > * { height: 80px; scroll-snap-align: start; container-type: scroll-state }\
+         i { display: block; height: 1px } @container scroll-state(snapped: y) { i { height: 2px } } @container scroll-state(snapped: x) { i { height: 3px } }</style>";
+    let html = "<div class=s id=s><div><i id=a></i></div><div><i id=b></i></div><div style='height: 200px'></div></div>";
+    let mut page = Page::new(&(style.to_string() + html));
+    let heights =
+        |page: &Page| ["a", "b"].map(|id| page.doc.nodes[page.id(id)].final_layout().size.height);
+    assert_eq!(heights(&page), [2.0, 1.0]);
+    let s = page.id("s");
+    page.doc.scroll_node_by(s, 0.0, -60.0, |_| {});
+    page.after(0.01);
+    assert_eq!(
+        heights(&page),
+        [1.0, 2.0],
+        "would be, if it came to rest now"
+    );
+    page.settle();
+    assert_eq!(heights(&page), [1.0, 2.0]);
+}
+
+#[test]
+fn a_style_that_undoes_what_it_asks_for_comes_to_an_end() {
+    let style = "<style>#s { container-type: scroll-state } #in { height: 200px }\
+         @container scroll-state(scrollable: bottom) { #in { height: 10px } }</style>";
+    let mut page = Page::new(&(style.to_string() + "<div class=s id=s><div id=in></div></div>"));
+    page.after(0.1);
+    page.after(0.1);
+    assert!(!page.doc.is_animating());
+}

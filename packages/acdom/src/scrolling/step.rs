@@ -87,6 +87,9 @@ impl BaseDocument {
                     },
                 );
                 self.initial_scrolls.scrolled(target);
+                if step != ScrollStep::End {
+                    self.scroll_states.went(target, from, end);
+                }
                 self.start_scroll_animation(target, end, true);
                 return true;
             }

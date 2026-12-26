@@ -284,6 +284,8 @@ pub struct BaseDocument {
     pub(crate) finished_scrolls: Vec<(u32, bool)>,
     /// acrender: the snap containers and areas, and what is snapped to what
     pub(crate) scroll_snap: crate::scrolling::snap::ScrollSnap,
+    /// acrender: what `@container scroll-state()` is told
+    pub(crate) scroll_states: crate::scrolling::state::ScrollStates,
     pub(crate) initial_scrolls: crate::scrolling::initial::InitialScrolls,
     /// acrender: the boxes that keep their place when a layout changes what is above them
     pub(crate) scroll_anchors: crate::scrolling::anchor::ScrollAnchors,
@@ -594,6 +596,7 @@ impl BaseDocument {
             scroll_serial: 0,
             finished_scrolls: Vec::new(),
             scroll_snap: Default::default(),
+            scroll_states: Default::default(),
             initial_scrolls: Default::default(),
             scroll_anchors: Default::default(),
             text_selection: TextSelection::default(),
@@ -1124,6 +1127,7 @@ impl BaseDocument {
         self.scrollbar_activity.remove(&node_id);
         self.scrolled_nodes.remove(&node_id);
         self.scroll_snap.removed(node_id);
+        self.scroll_states.removed(node_id);
         self.initial_scrolls.removed(node_id);
         self.stop_scroll_animation(crate::scrolling::ScrollTarget::Node(node_id));
     }
@@ -2702,6 +2706,7 @@ impl BaseDocument {
             | self.subdoc_is_animating
             | !self.scroll_animations.is_empty()
             | self.scroll_snap.is_waiting()
+            | self.scroll_states.behind
             | self.scrollbars_animating()
     }
 

@@ -795,6 +795,35 @@ impl BaseDocument {
         nodes
     }
 
+    /// What `target` is snapped to, or would be if a scroll that goes on came to rest now
+    fn areas_ahead(&self, target: ScrollTarget) -> Areas {
+        let snapped = self.scroll_snap.snapped.get(&target);
+        let snapped = snapped.map_or(Areas::default(), |snapped| snapped.areas);
+        if !self.scroll_snap.moving.contains_key(&target) {
+            return snapped;
+        }
+        let course = Course {
+            from: Point { x: -1.0, y: -1.0 },
+            to: self.scroll_state(target, true).0,
+            moves: [true, true],
+            aim: SnapAim::End,
+        };
+        self.snap_end(target, course)
+            .map_or(snapped, |end| end.1.areas)
+    }
+
+    /// The areas their scrollers are snapped to in each axis, or would be
+    pub(crate) fn snapped_now(&self) -> [HashSet<NodeId>; 2] {
+        let mut snapped = [HashSet::new(), HashSet::new()];
+        for &target in self.scroll_snap.snapped.keys() {
+            let areas = self.areas_ahead(target);
+            for (snapped, area) in snapped.iter_mut().zip(areas) {
+                snapped.extend(area);
+            }
+        }
+        snapped
+    }
+
     /// What changed in what the snap containers are snapped to since the last call. What one is
     /// snapped to at first is a change for one that rests, as in Chrome
     pub fn take_snap_changes(&mut self) -> Vec<SnapChange> {
@@ -807,21 +836,7 @@ impl BaseDocument {
             };
             let block = self.flow_of(target).block;
             let snapped = self.scroll_snap.snapped[&target].areas;
-            let moving = self.scroll_snap.moving.contains_key(&target);
-            let ahead = match moving {
-                true => {
-                    let at = self.scroll_state(target, true).0;
-                    let course = Course {
-                        from: Point { x: -1.0, y: -1.0 },
-                        to: at,
-                        moves: [true, true],
-                        aim: SnapAim::End,
-                    };
-                    self.snap_end(target, course)
-                        .map_or(snapped, |end| end.1.areas)
-                }
-                false => snapped,
-            };
+            let ahead = self.areas_ahead(target);
             let rests = self.is_at_rest(target);
             let told = self
                 .scroll_snap

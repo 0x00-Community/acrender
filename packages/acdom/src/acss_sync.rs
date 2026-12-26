@@ -733,6 +733,11 @@ impl acss::Host for Facts<'_> {
         ))
     }
 
+    /// acrender: as it was when it was last taken (`scrolling/state.rs`)
+    fn scroll_state(&self, node: acss::NodeId) -> acss::ScrollState {
+        self.0.scroll_states.of(NodeId::from_u64(node.as_u64()))
+    }
+
     /// acrender: how far a scroll container is from its left and top ends, how far it scrolls, and
     /// its scrollport
     /// (the padding box less scrollbars; for the root element, the viewport, which it scrolls) in

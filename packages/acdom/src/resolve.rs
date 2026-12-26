@@ -87,6 +87,8 @@ impl BaseDocument {
         // acrender: scroll-driven animations take this frame's scroll positions (scrolling asks for
         // a redraw) over the last layout, as scroll-animations-1 samples them
         self.acss_timelines_changed();
+        let states_were_behind = self.scroll_states.behind;
+        self.take_scroll_states();
 
         // acrender: style and layout run again once when the new layout moved a timeline (a new
         // scroll-driven animation, a scroller or subject that changed size), so its animation is
@@ -148,7 +150,9 @@ impl BaseDocument {
             if round > 0 && fonts_came {
                 self.shell_provider.request_redraw();
             }
-            if round > 0 || !(self.acss_timelines_changed() || fonts_came) {
+            // acrender: and where the new layout changed what `@container scroll-state()` asks
+            let moved = round == 0 && (self.acss_timelines_changed() | self.take_scroll_states());
+            if round > 0 || !(moved || fonts_came) {
                 break;
             }
         }
@@ -158,6 +162,7 @@ impl BaseDocument {
         self.follow_scroll_in_space(); // acrender
         self.scroll_to_initial_targets(); // acrender
         self.snap_after_layout(); // acrender
+        self.note_late_scroll_states(states_were_behind); // acrender
         timer.record_time("transform");
 
         // Build paint children / stacking contexts for damaged subtrees. Runs

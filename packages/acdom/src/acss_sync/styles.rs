@@ -188,6 +188,7 @@ impl BaseDocument {
             self.svg_style_changed(node_id, old.as_deref(), new.as_deref());
         }
         self.scroll_snap.styled(node_id, new.as_deref());
+        self.scroll_states.styled(node_id, new.as_deref());
         self.initial_scrolls.styled(node_id, new.as_deref());
         if drawn_same {
             return;
