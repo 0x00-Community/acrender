@@ -104,6 +104,39 @@ fn a_positioned_span_background_follows_a_positioned_span_in_it_to_its_line() {
     );
 }
 
+/// The background of an inline element is under the images and inline blocks in it too, whether or
+/// not there is text beside them (Chrome 159); acrender drew it under text only
+#[test]
+fn an_inline_background_is_under_the_boxes_in_it() {
+    let page = |content: &str| {
+        format!(
+            "<style>body {{ margin: 0; font: 16px/20px sans-serif }} \
+             b {{ display: inline-block; width: 50px; height: 30px; vertical-align: middle }} \
+             i {{ position: absolute; width: 80px; height: 5px }} u {{ background: rgb(255, 0, 0) }}\
+             </style><div>{content}</div>"
+        )
+    };
+    let text = fills(&page("<u>x</u>"), RED);
+    let [text] = &text[..] else {
+        panic!("{text:?}");
+    };
+    for (content, width) in [
+        ("<u><b></b></u>", 50.0),
+        ("<u><b></b><i></i></u>", 50.0),
+        ("<u><b></b>x</u>", 50.0 + text.width()),
+        ("<u>x<b></b></u>", 50.0 + text.width()),
+        ("<u><s><b></b></s></u>", 50.0),
+    ] {
+        let red = fills(&page(content), RED);
+        assert_eq!(covered(&red), [(0.0, width)], "{content}: {red:?}");
+        // as tall as its text would be
+        let tall = red
+            .iter()
+            .all(|r| (r.height() - text.height()).abs() < 0.01);
+        assert!(tall, "{content}: {red:?}");
+    }
+}
+
 /// The first glyph run's baseline (device px) in the scene of `html`
 fn baseline(html: &str) -> f64 {
     let mut doc = support::load(html, support::config(400, 300, 1.0, None));

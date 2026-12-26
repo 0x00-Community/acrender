@@ -161,9 +161,7 @@ impl OpenPieces {
     /// A run of the text of `node` (at `place`, on `baseline`) covering `cover`
     pub(super) fn add_run(
         &mut self,
-        node: NodeId,
-        place: BaselinePlace,
-        baseline: f64,
+        (node, place, baseline): (NodeId, BaselinePlace, f64),
         cover: Cover,
     ) {
         if let Some((_, last)) = self.open.last_mut() {
@@ -396,11 +394,11 @@ impl Painters {
     /// index in `pieces`)
     pub(super) fn place_pieces(
         &mut self,
-        mut new_piece: impl FnMut(NodeId, BaselinePlace) -> usize,
+        mut new_piece: impl FnMut((NodeId, BaselinePlace)) -> usize,
     ) {
         for i in std::mem::take(&mut self.needy) {
             let painter = &mut self.chain[i];
-            painter.piece = Some(new_piece(painter.id, painter.place));
+            painter.piece = Some(new_piece((painter.id, painter.place)));
         }
     }
 

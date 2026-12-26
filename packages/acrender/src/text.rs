@@ -100,6 +100,28 @@ impl<'a> Moves<'a> {
     }
 }
 
+/// A piece on the line `line`, from `start`, of an edge-less element: which one of `pieces` it is.
+/// `lines_of` has the first and the last line of each
+fn place_piece(
+    element: (NodeId, acdom::node::BaselinePlace),
+    (start, line, order): (f64, usize, u64),
+    lines_of: &mut HashMap<NodeId, (usize, usize)>,
+    pieces: &mut Vec<InlineFragment>,
+) -> usize {
+    lines_of
+        .entry(element.0)
+        .and_modify(|(_, last)| *last = line)
+        .or_insert((line, line));
+    pieces.push(InlineFragment::new(
+        element,
+        Some(start),
+        start,
+        order,
+        line,
+    ));
+    pieces.len() - 1
+}
+
 /// Draw the backgrounds of inline elements (e.g. `<span style="background: ...">`).
 ///
 /// Each glyph run carries the node id of the innermost inline element it belongs to (via its
@@ -183,6 +205,40 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
             match item {
                 PositionedLayoutItem::InlineBox(ibox) => {
                     let Some(edge) = InlineEdge::of(ibox.id) else {
+                        // an image or an inline block: the elements it is in are under it, as
+                        // under a run of text
+                        let id = NodeId::from_u64(ibox.id);
+                        let in_line = |node: &&acdom::Node| {
+                            !node.is_out_of_flow()
+                                && node.style().is_some_and(|style| {
+                                    *style.groups.float()
+                                        == acdom::acss::properties::keywords::Float::None
+                                })
+                        };
+                        let parent = doc
+                            .get_node(id)
+                            .filter(in_line)
+                            .and_then(|node| node.parent);
+                        let Some(parent) = parent.filter(|_| ibox.width > 0.0) else {
+                            continue;
+                        };
+                        let (x0, x1) = (ibox.x as f64, (ibox.x + ibox.width) as f64);
+                        let (top, bottom) = (ibox.y as f64, (ibox.y + ibox.height) as f64);
+                        let baseline = ibox.baseline.map_or(bottom, |rise| top + rise as f64);
+                        let run = (id, chains.place(id), baseline);
+                        let cover = Cover::run(x0, x1, top, bottom);
+                        open.add_run(run, cover);
+                        painters.enter(parent, (&mut walk, &mut chains), &open, &mut runs_of);
+                        painters.place_pieces(|element| {
+                            opened += 1;
+                            place_piece(
+                                element,
+                                (x0, line_index, opened),
+                                &mut lines_of,
+                                &mut runs_of,
+                            )
+                        });
+                        painters.add_run(run, cover, &open, &mut runs_of);
                         continue;
                     };
                     if !part.draws(edge.node) {
@@ -248,28 +304,23 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     );
                     // acrender: text in an element tells its baseline only from its baseline:
                     // not from a `<sup>` in it
-                    open.add_run(node_id, run_place, baseline, cover);
+                    let run = (node_id, run_place, baseline);
+                    open.add_run(run, cover);
                     // the run's edge-less ancestors (up to the inline root) with a background,
                     // and those with edges not open here (an element with edges open here: its
                     // edge fragment paints it); outermost first, so that an element opens (and
                     // paints) before those in it
                     painters.enter(node_id, (&mut walk, &mut chains), &open, &mut runs_of);
-                    painters.place_pieces(|id, place| {
+                    painters.place_pieces(|element| {
                         opened += 1;
-                        lines_of
-                            .entry(id)
-                            .and_modify(|(_, last)| *last = line_index)
-                            .or_insert((line_index, line_index));
-                        runs_of.push(InlineFragment::new(
-                            (id, place),
-                            Some(x0),
-                            x0,
-                            opened,
-                            line_index,
-                        ));
-                        runs_of.len() - 1
+                        place_piece(
+                            element,
+                            (x0, line_index, opened),
+                            &mut lines_of,
+                            &mut runs_of,
+                        )
                     });
-                    painters.add_run((node_id, run_place, baseline), cover, &open, &mut runs_of);
+                    painters.add_run(run, cover, &open, &mut runs_of);
                 }
             }
         }
