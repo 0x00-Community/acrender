@@ -440,39 +440,53 @@ impl ElementCx<'_, '_> {
     }
 
     pub(in crate::render) fn draw_marker(&self, scene: &mut impl PaintScene, pos: Point) {
-        if let Some(ListItemLayout {
+        let Some(ListItemLayout {
             marker,
             position: ListItemLayoutPosition::Outside(layout),
+            node,
         }) = self.list_item
-        {
-            let Some(at) = self.node.outside_marker_place() else {
-                return;
-            };
-            let pos = Point {
-                x: pos.x + at.x as f64,
-                y: pos.y + at.y as f64,
-            };
-
-            let marker_text = match marker {
-                Marker::Char(char) => char.to_string(),
-                Marker::String(text) => text.clone(),
-            };
-            let transform =
-                self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
-
-            let mut draw_text_context = self.context.draw_text_context.borrow_mut();
-            crate::text::stroke_text(
-                scene,
-                layout.lines(),
-                self.context.dom,
-                transform,
-                self.scale,
-                self.node.id,
-                None,
-                Some(&marker_text),
-                &mut draw_text_context,
-                &self.screen(),
-            );
+        else {
+            return;
+        };
+        let Some(at) = self.node.outside_marker_place() else {
+            return;
+        };
+        let at = (at + pos.to_vec2()).scale_from_origin(self.scale);
+        let transform = self.transform * Affine::translate(at.origin().to_vec2());
+        match marker {
+            Marker::String(text) => {
+                let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+                crate::text::stroke_text(
+                    scene,
+                    layout.lines(),
+                    self.context.dom,
+                    transform,
+                    self.scale,
+                    self.node.id,
+                    None,
+                    Some(text),
+                    &mut draw_text_context,
+                    &self.screen(),
+                );
+            }
+            // acrender: a symbol's box is its shape
+            Marker::Symbol(symbol) => {
+                let baseline = -f64::from(symbol.top());
+                let at = Point::new(0.0, baseline);
+                crate::marker::draw(scene, symbol, self.context.dom, *node, transform, at);
+            }
+            // acrender: the picture of the marker's own box
+            Marker::Image { .. } => {
+                let Some(node) = self.context.dom.get_node(*node) else {
+                    return;
+                };
+                let layout = *node.final_layout();
+                if let Some(cx) = self.context.element_cx(node, layout, transform) {
+                    cx.draw_image(scene);
+                    #[cfg(feature = "svg")]
+                    cx.draw_svg(scene);
+                }
+            }
         }
     }
 

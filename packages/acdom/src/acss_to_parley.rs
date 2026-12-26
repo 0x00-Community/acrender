@@ -315,6 +315,18 @@ pub(crate) fn font_features(style: &ComputedStyle) -> Vec<parley::FontFeature> {
     last
 }
 
+/// acrender: `font-variant-numeric: tabular-nums` for text whose style does not ask for a feature `tnum`
+pub(crate) fn use_tabular_digits<B: parley::Brush>(style: &mut parley::TextStyle<'_, '_, B>) {
+    let parley::FontFeatures::List(features) = &mut style.font_features else {
+        return;
+    };
+    let digits = feature(b"tnum", 1);
+    if !features.iter().any(|feature| feature.tag == digits.tag) {
+        features.to_mut().push(digits);
+        features.to_mut().sort_by_key(|feature| feature.tag);
+    }
+}
+
 pub(crate) fn base_direction(style: &ComputedStyle) -> parley::BaseDirection {
     if *style.groups.unicode_bidi() == keywords::UnicodeBidi::Plaintext {
         return parley::BaseDirection::Auto;

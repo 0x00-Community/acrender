@@ -9,6 +9,7 @@ mod filters;
 mod gradient;
 mod kurbo_css;
 mod layers;
+mod marker; // acrender
 mod project; // acrender
 mod render;
 mod selection; // acrender

@@ -26,6 +26,8 @@ enum BoxKind {
     InputPart(NodeId, InputPart),
     /// The `::backdrop` of an element in the top layer
     Backdrop(NodeId),
+    /// The `::marker` of a list item
+    Marker(NodeId),
     Anonymous(NodeId),
     Unstyled,
 }
@@ -40,6 +42,9 @@ fn box_kind(doc: &BaseDocument, node: &Node) -> BoxKind {
             let parent = doc.nodes.get(parent_id).and_then(|p| p.element_data());
             if parent.is_some_and(|p| p.backdrop == Some(node.id)) {
                 return BoxKind::Backdrop(parent_id);
+            }
+            if parent.is_some_and(|p| p.marker == Some(node.id)) {
+                return BoxKind::Marker(parent_id);
             }
             let (before, pseudo) = match parent {
                 Some(p) if p.before == Some(node.id) => (true, acss::Pseudo::Before),
@@ -78,6 +83,14 @@ impl BaseDocument {
                 )
             }
             BoxKind::Backdrop(element) => self.acss_backdrop_style(element),
+            BoxKind::Marker(item) => {
+                let engine = self.acss.engine.get_mut();
+                if let Some(style) = engine.pseudo_style(id(item), acss::Pseudo::Marker) {
+                    return Some(style);
+                }
+                let parent = self.nodes.get(item)?.style()?.clone();
+                engine.anonymous_style(&parent, Display::INLINE)
+            }
             BoxKind::Anonymous(owner) => {
                 let display = if node.flags.is_anonymous_table() {
                     Display::Pair {
@@ -89,6 +102,8 @@ impl BaseDocument {
                     Display::Internal(Internal::TableRow)
                 } else if node.flags.contains(NodeFlags::IS_ANONYMOUS_TABLE_CELL) {
                     Display::Internal(Internal::TableCell)
+                } else if node.is_generated_image() {
+                    Display::INLINE
                 } else {
                     Display::BLOCK
                 };
@@ -225,6 +240,12 @@ impl BaseDocument {
             return;
         };
         let mut stack: Vec<NodeId> = node.anonymous_blocks.iter().rev().copied().collect();
+        stack.extend(node.marker());
+        if node.is_anonymous() {
+            // the images its `content` shows
+            let images = node.children.iter().copied();
+            stack.extend(images.filter(|&id| self.nodes[id].is_generated_image()));
+        }
         while let Some(block) = stack.pop() {
             self.acss_restyle_box(block, impact);
             if let Some(node) = self.nodes.get(block) {
@@ -276,6 +297,7 @@ impl BaseDocument {
                 stack.extend(data.before);
                 stack.extend(data.after);
                 stack.extend(data.backdrop);
+                stack.extend(data.marker);
             }
         };
         if let Some(node) = self.nodes.get(root) {
@@ -316,6 +338,9 @@ impl BaseDocument {
             for anonymous in boxes {
                 self.acss_restyle_box(anonymous, Affects::Rebuild);
             }
+            for element in &elements {
+                self.note_generated(*element, Affects::Rebuild);
+            }
             for element in elements {
                 if self.nodes[element]
                     .style()
@@ -328,6 +353,7 @@ impl BaseDocument {
         }
         for change in changes {
             let element = NodeId::from_u64(change.node.as_u64());
+            self.note_generated(element, change.impact);
             let Some(node) = self.nodes.get(element) else {
                 continue;
             };
@@ -349,6 +375,10 @@ impl BaseDocument {
                     let pseudo_box = match pseudo {
                         acss::Pseudo::Before => data.and_then(|d| d.before),
                         acss::Pseudo::After => data.and_then(|d| d.after),
+                        // what a marker is and how large follows from more than its box
+                        acss::Pseudo::Marker if change.impact < Affects::Layout => {
+                            data.and_then(|d| d.marker)
+                        }
                         _ => None,
                     };
                     match pseudo_box {

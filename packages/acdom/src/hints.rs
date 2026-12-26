@@ -565,6 +565,11 @@ fn html_hints(
                 out.push_str("content-visibility:hidden;")
             }
             "hidden" => out.push_str("display:none;"),
+            "type" => {
+                if let Some(style) = list_type(tag, value) {
+                    let _ = write!(out, "list-style-type:{style};");
+                }
+            }
             _ => {}
         }
     }
@@ -604,6 +609,31 @@ fn html_hints(
         _ => {}
     }
     out
+}
+
+/// acrender: what `type` says of the markers of a list or an item
+/// (<https://html.spec.whatwg.org/multipage/rendering.html#lists>)
+fn list_type(tag: &str, value: &str) -> Option<&'static str> {
+    let of_ordered = || {
+        Some(match value {
+            "1" => "decimal",
+            "a" => "lower-alpha",
+            "A" => "upper-alpha",
+            "i" => "lower-roman",
+            "I" => "upper-roman",
+            _ => return None,
+        })
+    };
+    let of_unordered = || {
+        let names = ["none", "disc", "circle", "square"];
+        (names.into_iter()).find(|name| value.eq_ignore_ascii_case(name))
+    };
+    match tag {
+        "ol" => of_ordered(),
+        "ul" => of_unordered(),
+        "li" => of_ordered().or_else(of_unordered),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

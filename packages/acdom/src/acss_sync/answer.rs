@@ -47,6 +47,8 @@ impl BaseDocument {
                     acss::Pseudo::Before
                 } else if element.after == Some(node.id) {
                     acss::Pseudo::After
+                } else if element.marker == Some(node.id) {
+                    acss::Pseudo::Marker
                 } else {
                     return None;
                 };

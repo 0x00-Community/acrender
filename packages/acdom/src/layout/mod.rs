@@ -252,7 +252,7 @@ impl LayoutPassState<'_> {
         self.in_least_width = in_least_width; // acrender
         self.forget_height_of_ratio(node_id, of_ratio); // acrender
         self.basis_of_height = basis_of_height; // acrender
-        self.place_marker_without_line_box(node_id, inputs, &mut output); // acrender
+        self.place_marker(node_id, inputs, &mut output); // acrender
         if inputs.run_mode == RunMode::PerformLayout {
             // acrender: a table's positioned rows and row groups, and an inline root's positioned
             // spans, lay out the boxes they contain

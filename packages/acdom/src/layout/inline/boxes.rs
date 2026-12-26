@@ -473,6 +473,18 @@ impl LayoutPassState<'_> {
         let box_count = layout.inline_boxes().len();
         for index in 0..box_count {
             layout.edit_inline_box(index, |ibox| {
+                // acrender: a symbol before a list item's content, or the gap after an image there
+                if let Some(item) = crate::node::InlineEdge::marker_of(ibox.id) {
+                    let marker = self.nodes[item].element_data();
+                    let marker = marker.and_then(|e| e.list_item_data.as_deref());
+                    let width = match marker.map(|marker| &marker.marker) {
+                        Some(crate::node::Marker::Symbol(symbol)) => symbol.advance(),
+                        Some(crate::node::Marker::Image { gap }) => *gap,
+                        _ => 0.0,
+                    };
+                    (ibox.width, ibox.height, ibox.baseline) = (width, 0.0, None);
+                    return;
+                }
                 // acrender: a span's edge: as wide as that side's margin + border + padding, no height
                 if let Some(edge) = crate::node::InlineEdge::of(ibox.id) {
                     let style = self.child_layout_style(&self.nodes[edge.node]);

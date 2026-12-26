@@ -392,6 +392,9 @@ pub struct BaseDocument {
     /// the style traversal and by pseudo-element box construction).
     pub(crate) pending_style_image_nodes: Vec<NodeId>,
 
+    /// acrender: the values of counters and quotes
+    pub(crate) generated: crate::generated::Generated,
+
     /// acrender: the file inputs that have a box for their button, whose style acss computes on
     /// demand (`acss_refresh_file_buttons`)
     pub(crate) file_inputs: std::collections::BTreeSet<NodeId>,
@@ -570,6 +573,7 @@ impl BaseDocument {
             image_order: Default::default(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
+            generated: Default::default(),
             file_inputs: Default::default(),
             top_layer: Vec::new(),
             pending_critical_resources: HashSet::new(),
@@ -4477,6 +4481,7 @@ impl DropStep {
             steps.extend(node.after().map(DropStep::Node));
             steps.extend(node.before().map(DropStep::Node));
             steps.extend(node.backdrop().map(DropStep::Node));
+            steps.extend(node.marker().map(DropStep::Node));
         }
     }
 }

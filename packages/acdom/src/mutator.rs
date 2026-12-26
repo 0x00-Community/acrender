@@ -333,6 +333,9 @@ impl DocumentMutator<'_> {
     /// acrender: a button input's label follows its `value`, and what an input draws in itself its
     /// `type` ([`InputPart`](crate::node::InputPart)): its boxes are built again
     fn label_attribute_changed(&mut self, node_id: NodeId, name: &QualName) {
+        if name.local == local_name!("lang") {
+            self.doc.note_generated_all(); // its quotation marks
+        }
         if name.local == local_name!("alt") || name.local == local_name!("title") {
             let shown = self.doc.nodes[node_id].element_data();
             if shown.is_some_and(|e| e.missing_image().is_some()) {
@@ -1093,6 +1096,7 @@ impl<'doc> DocumentMutator<'doc> {
     fn process_added_subtree(&mut self, node_id: NodeId) {
         let mut has_base = false;
         self.doc.visit_with_shadows(node_id, |node_id, doc| {
+            doc.note_generated_moved(node_id); // acrender
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, true);
             node.insert_damage(ALL_DAMAGE);
@@ -1173,6 +1177,7 @@ impl<'doc> DocumentMutator<'doc> {
             // the usual teardown steps (unhover/unactive the surviving
             // ancestor chain, IME disable on blur of a focused input).
             doc.clear_interaction_state_for_removed_node(node_id);
+            doc.note_generated_moved(node_id); // acrender
 
             let node = &mut doc.nodes[node_id];
 

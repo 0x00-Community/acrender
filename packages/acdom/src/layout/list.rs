@@ -1,200 +1,376 @@
+//! acrender: the markers of list items (css-lists-3), as Blink lays them out.
+//!
+//! What a marker is follows from its item's styles when the item is built ([`build_marker`]): the
+//! `content` of `::marker`, else `list-style-image`, else `list-style-type`: a string, the text of a
+//! counter style, or a symbol that is drawn as a shape. It is drawn in the style of `::marker` when a
+//! rule gives it one, by a box of its own (`Node::marker`), which an image has too.
+//!
+//! An inside marker is at the start of the item's lines (`inline::build`). An outside marker is no
+//! part of the layout of the item: it goes beside the item, on the baseline of the first line in it
+//! ([`LayoutPassState::place_marker`](super::LayoutPassState::place_marker)).
+
+use crate::layout::construct::{create_generated, generated_image};
+use crate::layout::display::Display;
+use crate::layout::text_transform::{CaseTransform, TextTransformer};
 use crate::traits::node_id::NodeId;
-use acss::properties::keywords::ListStylePosition;
+use acss::properties::keywords::{Direction, ListStylePosition, WritingMode};
+use acss::values::content::ContentOf;
+use acss::values::image::ImageOf;
 use acss::values::list::ListStyleType;
-use markup5ever::local_name;
-use parley::FontFamily;
+use thin_vec::ThinVec;
 
 use crate::{
-    BaseDocument, acss_to_parley,
-    node::{ListItemLayout, ListItemLayoutPosition, Marker},
+    BaseDocument, ElementData, acss_to_parley,
+    generated::Piece,
+    image_request::ImageUpdate,
+    node::{
+        ListItemLayout, ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol, Pointing,
+        TextBrush,
+    },
 };
 
-pub(super) const BULLET_FONT_FAMILY: &str = "Bullet, monospace, sans-serif";
+/// The gap between an image of `list-style-image` and the item's content (device px)
+const IMAGE_GAP: f32 = 7.0;
 
-pub(super) fn collect_list_item_children(
-    doc: &mut BaseDocument,
-    index: &mut usize,
-    reversed: bool,
-    node_id: NodeId,
-) {
-    let mut children = doc.nodes[node_id].children.clone();
-    if reversed {
-        children.reverse();
+/// Works out the marker of `item` from its styles; there is none when it is no list item
+pub(super) fn build_marker(doc: &mut BaseDocument, item: NodeId) {
+    let is_item = |display: Display| display.is_list_item();
+    // (the anonymous block at the start of an item holds the marker of that one)
+    let had = doc.nodes[item].element_data().is_some_and(|e| {
+        let own = |marker: &ListItemLayout| marker.node == item || e.marker == Some(marker.node);
+        e.list_item_data.as_deref().is_some_and(own)
+    });
+    let marker = match doc.nodes[item].display_style().is_some_and(is_item) {
+        true => marker_of(doc, item),
+        false if !had => return,
+        false => None,
+    };
+    if marker.is_none() {
+        sync_marker_box(doc, item, None);
     }
-    for child in children.into_iter() {
-        if let Some(layout) = node_list_item_child(doc, child, *index) {
-            let node = &mut doc.nodes[child];
-            let element = node.element_data_mut().unwrap();
-            // acrender: the painted marker is cached with the element (see ElementData::repaint)
-            if element
-                .list_item_data
-                .as_ref()
-                .is_none_or(|old| old.marker != layout.marker)
-            {
-                element.repaint();
-            }
-            element.list_item_data = Some(Box::new(layout));
-            *index += 1;
-            crate::with_stack(|| collect_list_item_children(doc, index, reversed, child));
-        } else {
-            // Unset marker in case it was previously set
-            let node = &mut doc.nodes[child];
-            if let Some(element_data) = node.element_data_mut() {
-                if element_data.list_item_data.take().is_some() {
-                    element_data.repaint(); // acrender
-                }
-            }
-        }
+    let Some(element) = doc.nodes[item].element_data_mut() else {
+        return;
+    };
+    let same = match (&element.list_item_data, &marker) {
+        (Some(old), Some(new)) => old.marker == new.marker && old.node == new.node,
+        (None, None) => true,
+        _ => false,
+    };
+    element.list_item_data = marker.map(Box::new);
+    if !same
+        || (element.list_item_data.as_ref())
+            .is_some_and(|m| matches!(m.marker, Marker::Image { .. }))
+    {
+        // the painted marker is cached with the element (see `ElementData::repaint`)
+        element.repaint();
     }
 }
 
-// Return a child node which is of display: list-item
-fn node_list_item_child(
-    doc: &mut BaseDocument,
-    child_id: NodeId,
-    index: usize,
-) -> Option<ListItemLayout> {
-    let node = &doc.nodes[child_id];
+/// What the box of a marker is made for
+enum MarkerBox {
+    Styled,
+    Image(String),
+}
 
-    // We only care about elements with display: list-item (li's have this automatically)
-    if !node
-        .display_style()
-        .is_some_and(|display| display.is_list_item())
-    {
-        return None;
-    }
-
-    //Break on container elements when already in a list
-    if node
-        .element_data()
-        .map(|element_data| {
-            matches!(
-                element_data.name.local,
-                local_name!("ol") | local_name!("ul"),
-            )
-        })
-        .unwrap_or(false)
-    {
-        return None;
-    };
-
-    let styles = node.style()?.clone();
-    let lang = node.language().map(str::to_owned);
-    let list_style_type = styles.groups.list_style_type();
-    let list_style_position = *styles.groups.list_style_position();
-    let marker = marker_for_style(list_style_type, index)?;
-
-    let position = match list_style_position {
-        ListStylePosition::Inside => ListItemLayoutPosition::Inside,
-        ListStylePosition::Outside => {
-            let mut parley_style = acss_to_parley::style(child_id, &styles, lang.as_deref());
-
-            if let Some(font_family) = font_for_bullet_style(list_style_type) {
-                parley_style.font_family = font_family;
+/// Gives `item` the box its marker needs, in the marker's style now, and says which it is
+fn sync_marker_box(doc: &mut BaseDocument, item: NodeId, wanted: Option<MarkerBox>) -> NodeId {
+    let old = doc.nodes[item].marker();
+    let is_wanted = |id: NodeId| {
+        let node = &doc.nodes[id];
+        match &wanted {
+            None => false,
+            Some(MarkerBox::Styled) => !node.is_generated_image(),
+            Some(MarkerBox::Image(url)) => {
+                node.is_generated_image() && node.attr(crate::local_name!("src")) == Some(url)
             }
-            // acrender: `::marker` is `white-space: pre` (UA stylesheet), so the suffix's space ("1. ") is
-            // kept at the end of the marker and separates it from the item's text
-            parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
-            parley_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
-
-            // Create a parley tree builder
-            let mut font_ctx = doc.font_ctx.lock().unwrap();
-            // acrender: the marker's scripts' fallbacks, before it is shaped
-            if let Marker::String(text) = &marker {
-                crate::fonts::seed_fallbacks(&mut font_ctx.collection, text);
-                doc.nodes
-                    .web_fonts
-                    .want_styled(&mut font_ctx, &styles, text);
-            }
-            let mut builder = doc.layout_ctx.tree_builder(
-                &mut font_ctx,
-                doc.viewport.scale(),
-                true,
-                &parley_style,
-            );
-
-            match &marker {
-                Marker::Char(char) => {
-                    let mut buf = [0u8; 4];
-                    builder.push_text(char.encode_utf8(&mut buf));
-                }
-                Marker::String(str) => builder.push_text(str),
-            };
-
-            let mut layout = builder.build().0;
-            layout.break_all_lines(None);
-
-            ListItemLayoutPosition::Outside(Box::new(layout))
         }
     };
+    if let Some(id) = old {
+        if is_wanted(id) {
+            doc.acss_refresh_box(id);
+            return id;
+        }
+        doc.remove_and_drop_pe(id);
+        if let Some(element) = doc.nodes[item].element_data_mut() {
+            element.marker = None;
+        }
+    }
+    let (data, image) = match wanted {
+        None => return item,
+        Some(MarkerBox::Styled) => {
+            let name = crate::qual_name!("div", html);
+            (ElementData::new(name, Vec::new()), false)
+        }
+        Some(MarkerBox::Image(url)) => (generated_image(&url), true),
+    };
+    let id = create_generated(doc, item, data);
+    if let Some(element) = doc.nodes[item].element_data_mut() {
+        element.marker = Some(id);
+    }
+    doc.acss_refresh_box(id);
+    if image {
+        doc.update_image(id, ImageUpdate::Element);
+    }
+    id
+}
 
-    Some(ListItemLayout { marker, position })
+fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
+    let style = doc.nodes[item].style()?.clone();
+    let own = {
+        let engine = doc.acss.engine.borrow();
+        engine.pseudo_style(crate::acss_sync::id(item), acss::Pseudo::Marker)
+    };
+    if own.as_ref().is_some_and(|own| own.is_display_none()) {
+        return None;
+    }
+    let groups = &style.groups;
+    let content = own.as_ref().and_then(|own| match own.groups.content() {
+        ContentOf::Normal => None,
+        ContentOf::None => Some(Vec::new()),
+        ContentOf::Items(..) => doc.content_pieces(item, acss::Pseudo::Marker, own),
+    });
+    let image = match (&content, groups.list_style_image()) {
+        (Some(pieces), _) => match &pieces[..] {
+            [] => return None,
+            [Piece::Image(url)] => Some(url.clone()),
+            _ => None,
+        },
+        (None, ImageOf::Url(url)) => Some(url.href.to_string()),
+        _ => None,
+    };
+    // an image that cannot be shown leaves the marker to `list-style-type`
+    let image = image.filter(|url| {
+        let shown = doc.nodes[item].marker().map(|id| &doc.nodes[id]);
+        !shown.is_some_and(|node| {
+            node.attr(crate::local_name!("src")) == Some(url)
+                && (node.element_data())
+                    .and_then(|e| e.image_request.as_ref())
+                    .is_some_and(|request| request.failed)
+        })
+    });
+
+    // what is written or drawn, its em and ascent still to come
+    let symbol = |shape| {
+        Marker::Symbol(MarkerSymbol {
+            shape,
+            ascent: 0.0,
+            em: 0.0,
+        })
+    };
+    let marker = match (&image, content) {
+        (Some(_), content) => Marker::Image {
+            gap: if content.is_some() { 0.0 } else { IMAGE_GAP },
+        },
+        (None, Some(pieces)) => {
+            let text = pieces.into_iter().map(|piece| match piece {
+                Piece::Text(text) => text,
+                Piece::Image(_) => String::new(),
+            });
+            Marker::String(text.collect())
+        }
+        (None, None) => match groups.list_style_type() {
+            ListStyleType::None => return None,
+            ListStyleType::String(text) => Marker::String(text.clone()),
+            kind @ ListStyleType::Name(name) => match &**name {
+                "disc" => symbol(MarkerShape::Disc),
+                "circle" => symbol(MarkerShape::Circle),
+                "square" => symbol(MarkerShape::Square),
+                "disclosure-open" => symbol(MarkerShape::Triangle(match *groups.writing_mode() {
+                    WritingMode::HorizontalTb => Pointing::Down,
+                    WritingMode::VerticalRl | WritingMode::SidewaysRl => Pointing::Left,
+                    _ => Pointing::Right,
+                })),
+                "disclosure-closed" => {
+                    let vertical = *groups.writing_mode() != WritingMode::HorizontalTb;
+                    symbol(MarkerShape::Triangle(
+                        match (vertical, *groups.direction()) {
+                            (false, Direction::Ltr) => Pointing::Right,
+                            (false, Direction::Rtl) => Pointing::Left,
+                            (true, Direction::Ltr) => Pointing::Down,
+                            (true, Direction::Rtl) => Pointing::Up,
+                        },
+                    ))
+                }
+                _ => Marker::String(doc.marker_text(item, kind)),
+            },
+            kind @ ListStyleType::Symbols(..) => Marker::String(doc.marker_text(item, kind)),
+        },
+    };
+    let marker = match (marker, &own) {
+        (Marker::String(text), Some(own)) => {
+            let transform = CaseTransform::from_style(own, doc.nodes[item].language());
+            let mut transformer = TextTransformer::default();
+            Marker::String(
+                transformer
+                    .transform_after(&text, &transform, "")
+                    .to_owned(),
+            )
+        }
+        (marker, _) => marker,
+    };
+    let wanted = match (image, &own) {
+        (Some(url), _) => Some(MarkerBox::Image(url)),
+        (None, Some(_)) => Some(MarkerBox::Styled),
+        (None, None) => None,
+    };
+    let node = sync_marker_box(doc, item, wanted);
+
+    // an item in the lines of its parent has no side to put a marker outside at
+    let inside = *groups.list_style_position() == ListStylePosition::Inside
+        || Display::from_acss(*groups.display()).is_inline_flow();
+    if inside && !matches!(marker, Marker::Symbol(_)) {
+        return Some(ListItemLayout {
+            marker,
+            position: ListItemLayoutPosition::Inside,
+            node,
+        });
+    }
+
+    // the line of an outside marker, which has a symbol's font too
+    let style = own.unwrap_or(style);
+    let lang = doc.nodes[item].language().map(str::to_owned);
+    let text = match &marker {
+        Marker::String(text) => text,
+        Marker::Symbol(_) | Marker::Image { .. } => " ",
+    };
+    let mut font_ctx = doc.font_ctx.lock().unwrap();
+    crate::fonts::seed_fallbacks(&mut font_ctx.collection, text);
+    (doc.nodes.web_fonts).want_styled(&mut font_ctx, &style, text);
+    let mut parley_style = marker_style(item, node, &style, lang.as_deref());
+    // the space of a suffix ("1. ") sets the marker off from the item
+    parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
+    parley_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
+    let mut builder =
+        (doc.layout_ctx).tree_builder(&mut font_ctx, doc.viewport.scale(), true, &parley_style);
+    builder.set_base_direction(acss_to_parley::base_direction(&style));
+    builder.push_text(text);
+    let mut layout = builder.build().0;
+    layout.break_all_lines(None);
+    drop(font_ctx);
+
+    let marker = match marker {
+        Marker::Symbol(symbol) => {
+            let ascent = layout.lines().next().and_then(|line| {
+                line.items().find_map(|item| match item {
+                    parley::PositionedLayoutItem::GlyphRun(run) => {
+                        Some(run.run().font_metrics().ascent)
+                    }
+                    _ => None,
+                })
+            });
+            Marker::Symbol(MarkerSymbol {
+                ascent: ascent.unwrap_or(0.0),
+                em: acss_to_parley::font_size(&style) * doc.viewport.scale(),
+                ..symbol
+            })
+        }
+        marker => marker,
+    };
+    Some(ListItemLayout {
+        marker,
+        position: match inside {
+            true => ListItemLayoutPosition::Inside,
+            false => ListItemLayoutPosition::Outside(Box::new(layout)),
+        },
+        node,
+    })
+}
+
+/// The text style of the marker of `item` in `style`, drawn by `node`. The digits of one without a
+/// style of its own are of one width as the UA style sheet has it for `::marker`
+pub(super) fn marker_style(
+    item: NodeId,
+    node: NodeId,
+    style: &acss::ComputedStyle,
+    lang: Option<&str>,
+) -> parley::TextStyle<'static, 'static, TextBrush> {
+    let mut parley_style = acss_to_parley::style(node, style, lang);
+    if node == item {
+        acss_to_parley::use_tabular_digits(&mut parley_style);
+    }
+    parley_style
+}
+
+/// The box of an inside marker that is an image is the first of those in the lines of its item
+pub(super) fn push_marker_image(
+    doc: &mut BaseDocument,
+    item: NodeId,
+    root: NodeId,
+    layout_children: &mut ThinVec<NodeId>,
+) {
+    let image = (doc.nodes[item].element_data())
+        .and_then(|e| e.list_item_data.as_deref())
+        .filter(|marker| matches!(marker.position, ListItemLayoutPosition::Inside))
+        .filter(|marker| matches!(marker.marker, Marker::Image { .. }))
+        .map(|marker| marker.node);
+    if let Some(image) = image {
+        doc.nodes[image].layout_parent.set(Some(root));
+        layout_children.push(image);
+    }
 }
 
 impl crate::Node {
-    /// acrender: the outside marker of this list item, if it has one
-    fn outside_marker(&self) -> Option<(&Marker, &parley::Layout<crate::node::TextBrush>)> {
-        match self.element_data()?.list_item_data.as_deref()? {
-            ListItemLayout {
-                marker,
-                position: ListItemLayoutPosition::Outside(layout),
-            } => Some((marker, layout)),
-            _ => None,
+    /// The outside marker of this list item, if it has one, and its line
+    fn outside_marker(&self) -> Option<(&ListItemLayout, &parley::Layout<TextBrush>)> {
+        let marker = self.element_data()?.list_item_data.as_deref()?;
+        match &marker.position {
+            ListItemLayoutPosition::Outside(layout) => Some((marker, layout)),
+            ListItemLayoutPosition::Inside => None,
         }
     }
 
-    /// acrender: where the text of this list item's outside marker starts, from the top left of
-    /// its content box (CSS px): outside its border box, before its start edge, on the baseline of
-    /// its first line
-    pub fn outside_marker_place(&self) -> Option<taffy::Point<f32>> {
+    /// Where this list item's outside marker is, from the top left of its content box (CSS px):
+    /// outside its border box, before its start edge, on the baseline of its first line. That is the
+    /// line of a text, the box of a symbol or an image
+    pub fn outside_marker_place(&self) -> Option<kurbo::Rect> {
         let (marker, layout) = self.outside_marker()?;
-        let scale = layout.scale();
-        // a bullet is set off from the item, a counter ends with a space
-        let gap = match marker {
-            Marker::Char(_) => 8.0,
-            Marker::String(_) => 0.0,
+        let scale = f64::from(layout.scale());
+        let line = layout.lines().next()?;
+        let metrics = line.metrics();
+        // its size, its top from the baseline and the gap before the item: a counter's text ends
+        // with a space
+        let (width, height, top, gap) = match &marker.marker {
+            Marker::Symbol(symbol) => {
+                let size = f64::from(symbol.size()) / scale;
+                let gap = f64::from(symbol.gap()) / scale;
+                (size, size, f64::from(symbol.top()) / scale, gap)
+            }
+            Marker::String(_) => (
+                f64::from(layout.full_width()) / scale,
+                f64::from(metrics.line_height) / scale,
+                -f64::from(metrics.baseline) / scale,
+                0.0,
+            ),
+            Marker::Image { gap } => {
+                let size = self.with(marker.node).final_layout().size;
+                let height = f64::from(size.height);
+                let gap = f64::from(*gap) / scale;
+                (f64::from(size.width), height, -height, gap)
+            }
         };
         let geometry = self.final_layout();
         let inset = geometry.padding + geometry.border;
-        let rtl = self.style().is_some_and(|style| {
-            *style.groups.direction() == acss::properties::keywords::Direction::Rtl
-        });
+        let rtl = (self.style()).is_some_and(|style| *style.groups.direction() == Direction::Rtl);
         let x = match rtl {
-            true => geometry.size.width - inset.left + gap,
-            false => -(layout.full_width() / scale + gap + inset.left),
+            true => f64::from(geometry.size.width - inset.left) + gap,
+            false => -(width + gap + f64::from(inset.left)),
         };
-        let baseline = layout.lines().next()?.metrics().baseline;
-        let element = self.element_data()?;
-        let first_line = |text: &crate::node::TextLayout| {
-            let line = text.layout.lines().next()?;
-            Some((line.metrics().baseline - baseline) / scale + text.block_offset)
-        };
-        let y = match element.unplaced_marker_line {
-            // with no line box in the item, on the baseline of the line of its own that it was
-            // given at the top of the content box
-            Some((_, own)) => own - baseline / scale,
-            None => (element.inline_layout_data.as_deref())
-                .and_then(first_line)
-                .unwrap_or(0.0),
-        };
-        Some(taffy::Point { x, y })
+        let baseline = self.element_data()?.marker_baseline.unwrap_or_default();
+        let at = (x, f64::from(baseline) + top);
+        Some(kurbo::Rect::from_origin_size(at, (width, height)))
     }
 
-    /// acrender: the area of this list item's outside marker in its border-box space (CSS px):
-    /// across the marker's text and as tall as a line of it
+    /// The area of this list item's outside marker in its border-box space (CSS px)
     pub(crate) fn outside_marker_area(&self) -> Option<taffy::Rect<f32>> {
         let at = self.outside_marker_place()?;
-        let (_, layout) = self.outside_marker()?;
-        let metrics = *layout.lines().next()?.metrics();
-        let scale = layout.scale();
         let geometry = self.final_layout();
-        let left = geometry.padding.left + geometry.border.left + at.x;
-        let top = geometry.padding.top + geometry.border.top + at.y;
+        let left = geometry.padding.left + geometry.border.left;
+        let top = geometry.padding.top + geometry.border.top;
         Some(taffy::Rect {
-            left,
-            right: left + layout.full_width() / scale,
-            top: top + metrics.block_min_coord / scale,
-            bottom: top + metrics.block_max_coord / scale,
+            left: left + at.x0 as f32,
+            right: left + at.x1 as f32,
+            top: top + at.y0 as f32,
+            bottom: top + at.y1 as f32,
         })
     }
 }
@@ -258,65 +434,61 @@ impl Struts {
 }
 
 impl super::LayoutPassState<'_> {
-    /// acrender: an outside marker that finds no line box in its list item's in-flow content (an
-    /// empty item, or one holding only empty blocks or replaced blocks) sits on a line of its own
-    /// at the top of the item's content box, and the item's content is at least as tall as that
-    /// line, before its min and max sizes apply (Blink's `PositionListMarkerWithoutLineBoxes`;
-    /// css-lists leaves it open, csswg-drafts#2418). Chrome 159 makes an empty `<li>` 20px tall
-    /// in a 20px line height (padding around it), 74px at `line-height: normal` in 64px Go Mono,
-    /// 20px around a 5px empty block and 30px around a 30px one, and keeps a `height` or
-    /// `max-height` below it; a float in it does not count. The line is kept for the marker's
-    /// paint (`ElementData::unplaced_marker_line`)
-    pub(super) fn place_marker_without_line_box(
+    /// Puts the outside marker of a list item on the baseline of the first line in it, which goes
+    /// down when the marker reaches higher above that (Blink's `UnpositionedListMarker`).
+    ///
+    /// A marker that finds no line box in the item's in-flow content (an empty item, or one holding
+    /// only empty blocks or replaced blocks) sits on a line of its own at the top of the item's
+    /// content box, and the item's content is at least as tall as that line, before its min and max
+    /// sizes apply (Blink's `PositionListMarkerWithoutLineBoxes`; css-lists leaves it open,
+    /// csswg-drafts#2418). Chrome 159 makes an empty `<li>` 20px tall in a 20px line height (padding
+    /// around it), 74px at `line-height: normal` in 64px Go Mono, 20px around a 5px empty block and
+    /// 30px around a 30px one, and keeps a `height` or `max-height` below it; a float in it does not
+    /// count
+    pub(super) fn place_marker(
         &mut self,
         node_id: taffy::NodeId,
         inputs: taffy::LayoutInput,
         output: &mut taffy::LayoutOutput,
     ) {
         use taffy::{CoreStyle as _, MaybeMath as _, MaybeResolve as _, ResolveOrZero as _};
+        let id = crate::dom_node_id(node_id);
+        if self.nodes[id].outside_marker().is_none() {
+            return;
+        }
         let perform = inputs.run_mode == taffy::RunMode::PerformLayout;
         // a box measured at a known height may not have laid out what it holds: nothing to do
         if !perform && inputs.known_dimensions.height.is_some() {
             return;
         }
-        let id = crate::dom_node_id(node_id);
-        let line = self.unplaced_marker_line(id);
-        if perform
-            && let Some(element) = self.nodes[id].element_data_mut()
-            && element.unplaced_marker_line != line
-        {
-            element.unplaced_marker_line = line;
-            element.repaint();
-        }
-        let Some((line, _)) = line else {
+        let holds_a_line = self.holds_a_line_box(id);
+        let Some((line, own)) = self.marker_line(id, holds_a_line) else {
             return;
         };
-        if inputs.known_dimensions.height.is_some() {
-            return;
-        }
         let parent = inputs.parent_size;
-        let inherent = inputs.sizing_mode == taffy::SizingMode::InherentSize;
         let style = self.child_layout_style(&self.nodes[id]);
-        if inherent
-            && style
-                .size()
-                .height
-                .maybe_resolve(parent.height, super::resolve_calc_value)
-                .is_some()
-        {
-            return;
-        }
-        let padding_border = (style
-            .padding()
-            .resolve_or_zero(parent.width, super::resolve_calc_value)
-            + style
-                .border()
-                .resolve_or_zero(parent.width, super::resolve_calc_value))
-        .sum_axes();
-        let mut height = line + padding_border.height;
+        let padding = (style.padding()).resolve_or_zero(parent.width, super::resolve_calc_value);
+        let border = (style.border()).resolve_or_zero(parent.width, super::resolve_calc_value);
+        let inset = padding + border;
+        // how far the content goes down, and where the baseline is then
+        let first = output.baselines.first.filter(|_| holds_a_line);
+        let (down, baseline) = match first.map(|first| first - inset.top) {
+            Some(first) => ((own - first).max(0.0), first.max(own)),
+            None => (0.0, own),
+        };
+
+        let inherent = inputs.sizing_mode == taffy::SizingMode::InherentSize;
+        let resolved = (style.size().height)
+            .maybe_resolve(parent.height, super::resolve_calc_value)
+            .filter(|_| inherent);
+        let definite = inputs.known_dimensions.height.or(resolved).is_some();
+        let mut height = match holds_a_line {
+            true => output.size.height + down,
+            false => line + inset.vertical_axis_sum(),
+        };
         if inherent {
             let box_sizing = match style.box_sizing() {
-                taffy::BoxSizing::ContentBox => padding_border,
+                taffy::BoxSizing::ContentBox => inset.sum_axes(),
                 taffy::BoxSizing::BorderBox => taffy::Size::ZERO,
             };
             let min = style
@@ -329,47 +501,114 @@ impl super::LayoutPassState<'_> {
                 .maybe_add(box_sizing);
             height = height.maybe_clamp(min.height, max.height);
         }
-        if height > output.size.height {
+        drop(style);
+        if !definite && height > output.size.height {
             output.size.height = height;
             output.margins_can_collapse_through = false;
         }
+        if down > 0.0 {
+            for baseline in [&mut output.baselines.first, &mut output.baselines.last] {
+                *baseline = baseline.map(|baseline| baseline + down);
+            }
+        }
+        if !perform {
+            return;
+        }
+        if down > 0.0 {
+            self.move_content_down(id, down);
+        }
+        if let Some(element) = self.nodes[id].element_data_mut()
+            && element.marker_baseline != Some(baseline)
+        {
+            element.marker_baseline = Some(baseline);
+            element.repaint();
+        }
+        self.size_marker_image(id);
     }
 
-    /// The line (height, baseline below its top; CSS px) of the element's outside marker when no
-    /// line box in the element holds it: the element's own strut (its font and `line-height`, as
-    /// the marker's box has them), and at `line-height: normal` the marker's text on the same
-    /// baseline too, as Blink counts a fallback font's height then only. The bundled bullet font
-    /// draws a bullet in acdom: its line is 54px, not 74, at `line-height: normal` in 64px Go Mono
-    fn unplaced_marker_line(&mut self, id: NodeId) -> Option<(f32, f32)> {
-        let outside = self.nodes[id]
-            .element_data()
-            .and_then(|e| e.list_item_data.as_deref())
-            .is_some_and(|l| matches!(l.position, ListItemLayoutPosition::Outside(_)));
-        if !outside || self.holds_a_line_box(id) {
-            return None;
+    /// Moves the lines and the boxes in `id` that are in its flow down by `down`
+    fn move_content_down(&mut self, id: NodeId, down: f32) {
+        let children = self.nodes[id].layout_children.borrow().clone();
+        for child in children.into_iter().flatten() {
+            let child = &mut self.nodes[child];
+            if !child.is_out_of_flow() {
+                child.unrounded_layout_mut().location.y += down;
+            }
         }
-        let node = &self.nodes[id];
-        let Some(ListItemLayout {
-            position: ListItemLayoutPosition::Outside(marker),
-            ..
-        }) = node
-            .element_data()
-            .and_then(|e| e.list_item_data.as_deref())
-        else {
-            return None;
+        if let Some(text) = (self.nodes[id].element_data_mut())
+            .and_then(|element| element.inline_layout_data.as_deref_mut())
+        {
+            text.block_offset += down;
+        }
+    }
+
+    /// An outside marker that is an image is as large as the image
+    fn size_marker_image(&mut self, item: NodeId) {
+        let image = (self.nodes[item].outside_marker())
+            .filter(|(marker, _)| matches!(marker.marker, Marker::Image { .. }))
+            .map(|(marker, _)| marker.node);
+        let Some(image) = image else {
+            return;
         };
-        let metrics = marker.lines().next()?.metrics();
-        let scale = marker.scale();
-        let text = (metrics.baseline / scale, metrics.line_height / scale);
-        let normal = node.style().is_some_and(|s| {
+        let size = self.marker_image_size(image);
+        let node = &mut self.nodes[image];
+        node.unrounded_layout_mut().size = size;
+        node.final_layout_mut().size = size;
+    }
+
+    fn marker_image_size(&mut self, image: NodeId) -> taffy::Size<f32> {
+        let inputs = taffy::LayoutInput {
+            known_dimensions: taffy::Size::NONE,
+            parent_size: taffy::Size::NONE,
+            known_dimensions_are_definite: taffy::Size {
+                width: false,
+                height: false,
+            },
+            available_space: taffy::Size {
+                width: taffy::AvailableSpace::MaxContent,
+                height: taffy::AvailableSpace::MaxContent,
+            },
+            sizing_mode: taffy::SizingMode::InherentSize,
+            run_mode: taffy::RunMode::ComputeSize,
+            axis: taffy::RequestedAxis::Both,
+            vertical_margins_are_collapsible: taffy::Line::FALSE,
+        };
+        use taffy::LayoutPartialTree as _;
+        self.compute_child_layout(crate::taffy_node_id(image), inputs)
+            .size
+    }
+
+    /// The line (height, baseline below its top; CSS px) of the element's outside marker: the
+    /// strut of its box (its font and `line-height`), and at `line-height: normal` its text on the
+    /// same baseline too, as Blink counts a fallback font's height then only. In a line of the item
+    /// only the baseline counts
+    fn marker_line(&mut self, id: NodeId, in_line: bool) -> Option<(f32, f32)> {
+        let (item, layout) = self.nodes[id].outside_marker()?;
+        let (marker, node, scale) = (item.marker.clone(), item.node, layout.scale());
+        let metrics = layout.lines().next().map(|line| {
+            let metrics = line.metrics();
+            (metrics.baseline / scale, metrics.line_height / scale)
+        });
+        if matches!(marker, Marker::Image { .. }) {
+            // it stands on the baseline
+            let height = self.marker_image_size(node).height;
+            let (baseline, line) = metrics.unwrap_or_default();
+            let ascent = height.max(baseline);
+            return Some((ascent + line - baseline, ascent));
+        }
+        if node != id || in_line || matches!(marker, Marker::Symbol(_)) {
+            return metrics.map(|(baseline, line)| (line, baseline));
+        }
+        let normal = self.nodes[id].style().is_some_and(|s| {
             matches!(
                 *s.groups.line_height(),
                 acss::values::font::ComputedLineHeight::Normal
             )
         });
         let Some(strut) = self.strut_of(id) else {
-            return Some((text.1, text.0));
+            return metrics.map(|(baseline, line)| (line, baseline));
         };
+        let text = metrics.unwrap_or(strut);
         if !normal {
             return Some((strut.1, strut.0));
         }
@@ -505,116 +744,6 @@ impl super::LayoutPassState<'_> {
     }
 }
 
-// Determine the marker to render for a given list style type
-fn marker_for_style(list_style_type: &ListStyleType, index: usize) -> Option<Marker> {
-    Some(match list_style_type {
-        ListStyleType::None => return None,
-        ListStyleType::Name(name) => match &**name {
-            "lower-alpha" => {
-                let mut marker = String::new();
-                build_alpha_marker(index, &mut marker);
-                Marker::String(format!("{marker}. "))
-            }
-            "upper-alpha" => {
-                let mut marker = String::new();
-                build_alpha_marker(index, &mut marker);
-                Marker::String(format!("{}. ", marker.to_ascii_uppercase()))
-            }
-            "decimal" => Marker::String(format!("{}. ", index + 1)),
-            "disc" => Marker::Char('•'),
-            "circle" => Marker::Char('◦'),
-            "square" => Marker::Char('▪'),
-            "disclosure-open" => Marker::Char('▾'),
-            "disclosure-closed" => Marker::Char('▸'),
-            _ => Marker::Char('□'),
-        },
-        ListStyleType::String(string) => Marker::String(string.clone()),
-        ListStyleType::Symbols(_kind, symbols) => {
-            // Use symbols from counter-style definition, cycling through them by index
-            match symbols.len() {
-                0 => Marker::Char('•'),
-                len => Marker::String(symbols[index % len].clone()),
-            }
-        }
-    })
-}
-
-// Override the font to our specific bullet font when rendering bullets
-fn font_for_bullet_style(list_style_type: &ListStyleType) -> Option<FontFamily<'static>> {
-    let is_bullet = matches!(list_style_type, ListStyleType::Name(name)
-        if matches!(&**name, "disc" | "circle" | "square" | "disclosure-open" | "disclosure-closed"));
-    is_bullet.then(|| BULLET_FONT_FAMILY.into())
-}
-
-const ALPHABET: [char; 26] = [
-    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's',
-    't', 'u', 'v', 'w', 'x', 'y', 'z',
-];
-
-// Construct alphanumeric marker from index, appending characters when index exceeds powers of 26
-fn build_alpha_marker(index: usize, str: &mut String) {
-    let rem = index % 26;
-    let sym = ALPHABET[rem];
-    str.insert(0, sym);
-    let rest = (index - rem) as i64 / 26 - 1;
-    if rest >= 0 {
-        build_alpha_marker(rest as usize, str);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::node::Marker;
-    use acss::values::list::ListStyleType;
-
-    fn marker_for_style(style: ListStyleType, index: usize) -> Option<Marker> {
-        super::marker_for_style(&style, index)
-    }
-
-    fn list_style(s: &str) -> ListStyleType {
-        ListStyleType::Name(s.into())
-    }
-
-    #[test]
-    fn test_marker_for_disc() {
-        let result = marker_for_style(list_style("disc"), 0);
-        assert_eq!(result, Some(Marker::Char('•')));
-    }
-
-    #[test]
-    fn test_marker_for_decimal() {
-        let result_1 = marker_for_style(list_style("decimal"), 0);
-        let result_2 = marker_for_style(list_style("decimal"), 1);
-        assert_eq!(result_1, Some(Marker::String("1. ".to_string())));
-        assert_eq!(result_2, Some(Marker::String("2. ".to_string())));
-    }
-
-    #[test]
-    fn test_marker_for_lower_alpha() {
-        let result_1 = marker_for_style(list_style("lower-alpha"), 0);
-        let result_2 = marker_for_style(list_style("lower-alpha"), 1);
-        let result_extended_1 = marker_for_style(list_style("lower-alpha"), 26);
-        let result_extended_2 = marker_for_style(list_style("lower-alpha"), 27);
-        assert_eq!(result_1, Some(Marker::String("a. ".to_string())));
-        assert_eq!(result_2, Some(Marker::String("b. ".to_string())));
-        assert_eq!(result_extended_1, Some(Marker::String("aa. ".to_string())));
-        assert_eq!(result_extended_2, Some(Marker::String("ab. ".to_string())));
-    }
-
-    #[test]
-    fn test_marker_for_upper_alpha() {
-        let result_1 = marker_for_style(list_style("upper-alpha"), 0);
-        let result_2 = marker_for_style(list_style("upper-alpha"), 1);
-        let result_extended_1 = marker_for_style(list_style("upper-alpha"), 26);
-        let result_extended_2 = marker_for_style(list_style("upper-alpha"), 27);
-        assert_eq!(result_1, Some(Marker::String("A. ".to_string())));
-        assert_eq!(result_2, Some(Marker::String("B. ".to_string())));
-        assert_eq!(result_extended_1, Some(Marker::String("AA. ".to_string())));
-        assert_eq!(result_extended_2, Some(Marker::String("AB. ".to_string())));
-    }
-}
-
-/// acrender: struts shaped (`LayoutPassState::strut_of`), counted on the test's thread
 #[cfg(test)]
 pub(crate) mod strut_work {
     use std::cell::Cell;
@@ -639,16 +768,9 @@ mod unplaced_marker_tests {
     use crate::{BaseDocument, DocumentConfig, test_html};
 
     fn load(html: &str) -> BaseDocument {
-        use parley::fontique::Blob;
-        // the bundled bullet font draws the bullets, as on a page: its line is not Go Mono's
-        let mut font_ctx = test_html::go_mono_font_ctx();
-        let bullet: &'static [u8] = crate::BULLET_FONT;
-        font_ctx
-            .collection
-            .register_fonts(Blob::new(std::sync::Arc::new(bullet) as _), None);
         let config = DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-            font_ctx: Some(font_ctx),
+            font_ctx: Some(test_html::go_mono_font_ctx()),
             ..DocumentConfig::default()
         };
         let mut doc = test_html::load(
@@ -747,7 +869,7 @@ mod unplaced_marker_tests {
         };
         let line = |doc: &BaseDocument| {
             let id = doc.get_element_by_id("l").unwrap();
-            doc.nodes[id].element_data().unwrap().unplaced_marker_line
+            doc.nodes[id].outside_marker_place()
         };
         let mut doc = load(&page("none", ""));
         let l = doc.get_element_by_id("l").unwrap();
@@ -810,7 +932,8 @@ mod unplaced_marker_tests {
             .collect();
         super::strut_work::take();
         let mut doc = load(&format!(
-            "<style>.big {{ font-size: 30px }}</style><div id=w><ul>{items}</ul></div>"
+            "<style>.big {{ font-size: 30px }} li {{ list-style-type: decimal }}</style>\
+             <div id=w><ul>{items}</ul></div>"
         ));
         assert_eq!(super::strut_work::take(), 3);
         let w = doc.get_element_by_id("w").unwrap();
@@ -876,7 +999,7 @@ mod unplaced_marker_tests {
                 let lines = |node: &crate::Node| {
                     node.element_data()
                         .and_then(|e| e.inline_layout_data.as_deref())
-                        .map(|text| text.text.starts_with(['▪', '1']))
+                        .map(|text| text.text.starts_with(['\u{fffc}', '1']))
                 };
                 lines(item)
                     .or_else(|| first.and_then(|id| lines(&doc.nodes[id])))

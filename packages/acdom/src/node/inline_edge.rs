@@ -3,7 +3,8 @@
 //! construction puts a zero-height inline box at both ends of an element that has any of those (or a
 //! rounded background), layout gives each the width of its side's margin + border + padding, and paint
 //! draws the element's background and border between them, per line (blitz-paint `text.rs`).
-//! Their ids are the element's node id with bit 63 set (bit 62 for the end); slotmap versions (the high
+//! Their ids are the element's node id with bit 63 set (bit 62 for the end, bit 61 for the room of a
+//! list item's inside marker, which is no edge but as little a box of its own); slotmap versions (the high
 //! 32 bits of a node id) are odd counters that never get near bit 63.
 use crate::traits::node_id::NodeId;
 
@@ -16,6 +17,19 @@ pub struct InlineEdge {
 impl InlineEdge {
     const FLAG: u64 = 1 << 63;
     const END: u64 = 1 << 62;
+    const MARKER: u64 = 1 << 61;
+
+    /// The inline box id of the room that the inside marker of the list item `item` takes before
+    /// its content: a symbol, or the gap after an image
+    pub(crate) fn marker_id(item: NodeId) -> u64 {
+        item.as_u64() | Self::FLAG | Self::MARKER
+    }
+
+    /// The list item whose inside marker an inline box id stands for, if it does
+    pub fn marker_of(id: u64) -> Option<NodeId> {
+        (id & (Self::FLAG | Self::MARKER) == Self::FLAG | Self::MARKER)
+            .then(|| NodeId::from_u64(id & !(Self::FLAG | Self::MARKER)))
+    }
 
     /// The inline box id of this edge
     pub fn id(self) -> u64 {
@@ -25,7 +39,7 @@ impl InlineEdge {
     /// The edge an inline box id stands for, if it is one
     pub fn of(id: u64) -> Option<Self> {
         (id & Self::FLAG != 0).then(|| Self {
-            node: NodeId::from_u64(id & !(Self::FLAG | Self::END)),
+            node: NodeId::from_u64(id & !(Self::FLAG | Self::END | Self::MARKER)),
             end: id & Self::END != 0,
         })
     }

@@ -119,13 +119,10 @@ fn on_screen_and_for_shadows_runs_carry_no_text() {
 #[test]
 fn form_values_placeholders_and_list_markers_carry_their_text() {
     let html = "<body style=\"margin:0\"><input value=\"office\"><input placeholder=\"flow\">\
-                <ul style=\"list-style-position: outside\"><li>item</li></ul></body>";
+                <ul style=\"list-style: outside decimal\"><li>item</li></ul></body>";
     let texts: Vec<String> = runs(html, PRINTED).iter().map(shown).collect();
     for want in ["office", "flow", "item"] {
         assert!(texts.iter().any(|t| t == want), "{want}: {texts:?}");
     }
-    assert!(
-        texts.iter().any(|t| t == "\u{2022}"),
-        "the bullet: {texts:?}"
-    );
+    assert!(texts.iter().any(|t| t == "1. "), "the marker: {texts:?}");
 }

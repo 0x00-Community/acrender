@@ -60,6 +60,7 @@ mod device; // acrender
 mod font_file;
 mod font_metrics;
 pub mod fonts;
+mod generated; // acrender
 pub mod image_request;
 mod srcset; // acrender
 pub mod traits; // acrender // acrender
@@ -78,6 +79,7 @@ mod layout;
 mod mutator;
 mod preload; // acrender
 mod query_selector;
+mod quotes; // acrender
 pub mod ramp; // acrender
 mod resolve;
 /// Computation of resolved CSS property values (`getComputedStyle()`)

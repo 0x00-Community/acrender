@@ -99,6 +99,7 @@ impl BaseDocument {
             // acrender: acss restyles; its change list gives the boxes their styles and damage
             self.acss_restyle(current_time_for_animations);
             self.acss_take_damage();
+            self.resolve_generated();
             timer.record_time("style");
 
             // Non-incremental mode is "every node is damaged every frame": mark the

@@ -100,10 +100,9 @@ pub struct ElementData {
     /// [`BaseDocument::set_line_starts`](crate::BaseDocument::set_line_starts)
     pub line_starts: Vec<usize>,
 
-    /// acrender: the line (its height and its baseline below its top, CSS px) that an outside
-    /// marker finding no line box in its list item sits on, at the top of the item's content box
-    /// (see `layout::list`); set by the item's layout
-    pub unplaced_marker_line: Option<(f32, f32)>,
+    /// acrender: the baseline an outside marker of the element sits on, from the top of its content
+    /// box (CSS px; see `layout::list`); set by the item's layout
+    pub marker_baseline: Option<f32>,
 
     /// acrender: the strut that line was worked out with (its baseline and height) and what it
     /// depends on: the style, the scale and the font generation
@@ -135,6 +134,9 @@ pub struct ElementData {
     pub before: Option<NodeId>,
     /// acrender: its `::backdrop` box while it is in the top layer
     pub backdrop: Option<NodeId>,
+
+    /// acrender: the box of its `::marker`, see `Node::marker`
+    pub marker: Option<NodeId>,
     pub after: Option<NodeId>,
 
     /// Detailed layout information from the most recent layout (currently
@@ -447,7 +449,7 @@ impl Clone for ElementData {
             shows_image: false,
             is_past_poster: false,
             line_starts: Vec::new(),
-            unplaced_marker_line: None,
+            marker_baseline: None,
             marker_strut: None,
 
             // Runtime state: reset to defaults.
@@ -459,6 +461,7 @@ impl Clone for ElementData {
             damaged_descendants: AtomicBool::new(true),
             before: None,
             backdrop: None,
+            marker: None,
             after: None,
             detailed_layout_info: taffy::DetailedLayoutInfo::None,
             display_constructed_as: crate::layout::display::Display::BLOCK,
@@ -564,7 +567,7 @@ impl ElementData {
             shows_image: false,
             is_past_poster: false,
             line_starts: Vec::new(),
-            unplaced_marker_line: None,
+            marker_baseline: None,
             marker_strut: None,
             background_images: ThinVec::new(),
             mask_images: ThinVec::new(),
@@ -577,6 +580,7 @@ impl ElementData {
             damaged_descendants: AtomicBool::new(true),
             before: None,
             backdrop: None,
+            marker: None,
             after: None,
             detailed_layout_info: taffy::DetailedLayoutInfo::None,
             display_constructed_as: crate::layout::display::Display::BLOCK,
@@ -1218,24 +1222,102 @@ pub(crate) struct MarkerStrut {
     pub line: (f32, f32),
 }
 
+/// A list item's marker, see `layout::list`
 #[derive(Clone)]
 pub struct ListItemLayout {
     pub marker: Marker,
     pub position: ListItemLayoutPosition,
+    /// acrender: whose style it is drawn in: the box of the item's `::marker` or the item itself
+    pub node: NodeId,
 }
 
-//We seperate chars from strings in order to optimise rendering - ie not needing to
-//construct a whole parley layout for simple char markers
 #[derive(Debug, PartialEq, Clone)]
 pub enum Marker {
-    Char(char),
+    /// acrender: a bullet or a triangle, drawn as a shape
+    Symbol(MarkerSymbol),
     String(String),
+    /// acrender: an image, the item's marker box (`Node::marker`), and the gap (device px) that sets
+    /// it off from the item's content
+    Image {
+        gap: f32,
+    },
+}
+
+/// acrender: a marker that is a shape, sized by its font as Blink's are: in whole device pixels
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct MarkerSymbol {
+    pub shape: MarkerShape,
+    /// The ascent of its first font and its font size, in device px
+    pub ascent: f32,
+    pub em: f32,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum MarkerShape {
+    Disc,
+    Circle,
+    Square,
+    /// The triangle of a disclosure, by the side it points to
+    Triangle(Pointing),
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Pointing {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl MarkerSymbol {
+    /// Two thirds of the ascent, which bullets are measured with
+    fn offset(&self) -> f32 {
+        (self.ascent.round() * 2.0 / 3.0).floor()
+    }
+
+    fn is_bullet(&self) -> bool {
+        !matches!(self.shape, MarkerShape::Triangle(_))
+    }
+
+    /// How wide and high it is (device px)
+    pub fn size(&self) -> f32 {
+        match self.is_bullet() {
+            true => ((self.offset() + 1.0) / 2.0).floor(),
+            false => self.em * 0.66,
+        }
+    }
+
+    /// Where its top is from the baseline (device px)
+    pub fn top(&self) -> f32 {
+        let ascent = self.ascent.round();
+        match self.is_bullet() {
+            true => (3.0 * (ascent - self.offset()) / 2.0).floor() - ascent,
+            false => -self.size(),
+        }
+    }
+
+    /// The room an inside marker takes in the line (device px)
+    pub(crate) fn advance(&self) -> f32 {
+        match self.is_bullet() {
+            true => self.size() + 1.0 + self.em,
+            false => self.em * 0.86,
+        }
+    }
+
+    /// How far an outside marker's near side is from the item (device px)
+    pub(crate) fn gap(&self) -> f32 {
+        match self.is_bullet() {
+            true => self.offset() + 7.0 - self.size(),
+            false => 8.0,
+        }
+    }
 }
 
 //Value depends on list-style-position, determining whether a seperate layout is created for it
 #[derive(Clone)]
 pub enum ListItemLayoutPosition {
     Inside,
+    /// The marker's line: that of a symbol or an image holds a space
     Outside(Box<parley::Layout<TextBrush>>),
 }
 

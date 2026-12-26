@@ -55,26 +55,27 @@ struct DamageFrame {
     own_damage: RestyleDamage,
     /// Its children, taken out of it until it is left
     children: ThinVec<NodeId>,
-    /// How many of its children, then `::before`, `::after` and `::backdrop`, have been gone through
+    /// How many of its children, then `::before`, `::after`, `::backdrop` and `::marker`, have been gone through
     visited: usize,
     /// The damage its children gave it so far
     from_children: RestyleDamage,
 }
 
 impl DamageFrame {
-    /// The next of the node's children, `::before`, `::after` and `::backdrop` to go through, in
-    /// that order
+    /// The next of the node's children, `::before`, `::after`, `::backdrop` and `::marker` to go
+    /// through, in that order
     fn next_child(&mut self, nodes: &NodeTree) -> Option<NodeId> {
         let node = &nodes[self.node_id];
         let count = self.children.len();
-        while self.visited < count + 3 {
+        while self.visited < count + 4 {
             let at = self.visited;
             self.visited += 1;
             let child = match at {
                 at if at < count => Some(self.children[at]),
                 at if at == count => node.before(),
                 at if at == count + 1 => node.after(),
-                _ => node.backdrop(),
+                at if at == count + 2 => node.backdrop(),
+                _ => node.marker(),
             };
             if child.is_some() {
                 return child;
@@ -451,6 +452,7 @@ impl BaseDocument {
             pending.extend(node.before());
             pending.extend(node.after());
             pending.extend(node.backdrop());
+            pending.extend(node.marker());
             node.clear_damage_mut();
             node.unset_damaged_descendants();
         }

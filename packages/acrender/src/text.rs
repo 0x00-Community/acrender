@@ -213,6 +213,9 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
         let mut runs_of: Vec<InlineFragment> = Vec::new();
         for item in line.items() {
             match item {
+                // acrender: a list item's marker, drawn with the text
+                PositionedLayoutItem::InlineBox(ibox)
+                    if InlineEdge::marker_of(ibox.id).is_some() => {}
                 PositionedLayoutItem::InlineBox(ibox) => {
                     let Some(edge) = InlineEdge::of(ibox.id) else {
                         // an image or an inline block: the elements it is in are under it, as
@@ -1119,6 +1122,22 @@ pub(crate) fn stroke_text<'a>(
         };
 
         for item in line.items() {
+            // acrender: the symbol of a list item's inside marker
+            if let PositionedLayoutItem::InlineBox(ibox) = &item
+                && let Some(item) = acdom::node::InlineEdge::marker_of(ibox.id)
+                && part.draws(item)
+                && mask.is_none_or(|mask| mask.only.is_none_or(|only| inside(doc, item, only)))
+                && let Some(marker) = (doc.get_node(item))
+                    .and_then(|node| node.element_data()?.list_item_data.as_deref())
+                && let acdom::node::Marker::Symbol(symbol) = &marker.marker
+            {
+                let x = match rtl {
+                    true => ibox.x + ibox.width - symbol.size(),
+                    false => ibox.x,
+                };
+                let at = kurbo::Point::new(x.into(), line.metrics().baseline.into());
+                crate::marker::draw(scene, symbol, doc, marker.node, transform, at);
+            }
             if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
                 if cut.is_some_and(f32::is_nan) {
                     continue;

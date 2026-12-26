@@ -589,6 +589,7 @@ impl BaseDocument {
         if changed.is_empty() {
             return;
         }
+        self.note_generated_all();
         let focus = self.focus_path();
         // a node goes to its new slot after the one that had it gave it up
         for &at in &changed {

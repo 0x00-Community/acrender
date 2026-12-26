@@ -25,8 +25,8 @@ pub(crate) use baseline::shifts_off_baseline; // acrender
 pub use baseline::{BaselineChains, BaselinePlace}; // acrender
 pub use element::{
     DocumentData, ElementData, ImageData, ImageKey, ImageResourceData, LayoutData, ListItemLayout,
-    ListItemLayoutPosition, Marker, MissingImage, RasterImageData, SpecialElementData,
-    SpecialElementType, Status,
+    ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol, MissingImage, Pointing,
+    RasterImageData, SpecialElementData, SpecialElementType, Status,
 };
 pub(crate) use element::{InputPart, MarkerStrut}; // acrender
 pub use gauge::{Gauge, GaugeRegion}; // acrender

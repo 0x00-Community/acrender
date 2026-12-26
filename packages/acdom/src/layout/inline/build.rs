@@ -12,7 +12,7 @@ use super::tabs::Tabs;
 use crate::{
     NodeData, acss_to_parley,
     layout::display::{Display, DisplayInside, DisplayOutside},
-    layout::list::BULLET_FONT_FAMILY,
+    layout::list::marker_style,
     layout::replaced::is_inline_box_element,
     layout::text_transform::{CaseTransform, TextTransformer},
     node::{ListItemLayout, ListItemLayoutPosition, Marker, TextBrush, TextLayout},
@@ -27,6 +27,58 @@ pub(super) enum Step {
     Close(Option<InlineBox>),
     CloseAt(NodeId, crate::node::SpanStart),
     Hoisted(NodeId),
+}
+
+/// acrender: whether text in this style may break between any two characters
+fn breaks_anywhere(style: &acss::ComputedStyle) -> bool {
+    *style.groups.word_break() == WordBreak::BreakAll
+        || *style.groups.line_break() == LineBreak::Anywhere
+}
+
+/// acrender: an inside marker of `item`, before its content: a text as a span of its own, a symbol as
+/// the room it is drawn in, an image as a box and the gap after it
+fn push_inside_marker(
+    builder: &mut TreeBuilder<TextBrush>,
+    breaks: &mut Sources<NodeId>,
+    nodes: &crate::NodeTree,
+    item: &crate::Node,
+) {
+    let Some(ListItemLayout {
+        marker,
+        position: ListItemLayoutPosition::Inside,
+        node,
+    }) = (item.element_data()).and_then(|el| el.list_item_data.as_deref())
+    else {
+        return;
+    };
+    let place = |id| InlineBox {
+        id,
+        index: 0,
+        width: 0.0,
+        height: 0.0,
+        baseline: None,
+        vertical_align: Default::default(),
+    };
+    let Some(style) = nodes[*node].style().or(item.style()) else {
+        return;
+    };
+    builder.push_style_span(marker_style(item.id, *node, style, item.language()));
+    match marker {
+        Marker::String(text) => {
+            let start = builder.text().len();
+            builder.push_text(text);
+            breaks.text(start..builder.text().len(), *node, breaks_anywhere(style));
+        }
+        Marker::Symbol(_) | Marker::Image { .. } => {
+            let image = matches!(marker, Marker::Image { .. }).then(|| node.as_u64());
+            let room = crate::node::InlineEdge::marker_id(item.id);
+            for id in image.into_iter().chain([room]) {
+                builder.push_inline_box(place(id));
+                breaks.object(builder.text(), Object::StartEdge);
+            }
+        }
+    }
+    builder.pop_style_span();
 }
 
 pub(crate) fn build_inline_layout_into(
@@ -76,32 +128,11 @@ pub(crate) fn build_inline_layout_into(
         .unwrap_or(CaseTransform::NONE);
 
     // Render position-inside list items
-    if let Some(ListItemLayout {
-        marker,
-        position: ListItemLayoutPosition::Inside,
-    }) = root_node
-        .element_data()
-        .and_then(|el| el.list_item_data.as_deref())
-    {
-        match marker {
-            // Bullet glyphs live in the bundled bullet font. The position-outside
-            // path already asks for it; without the same span here a marker like
-            // disclosure-closed (U+25B8) falls back to the element's own font and
-            // renders as a missing glyph.
-            Marker::Char(char) => {
-                let mut marker_style = parley_style.clone();
-                marker_style.font_family = BULLET_FONT_FAMILY.into();
-                builder.push_style_span(marker_style);
-                builder.push_text(&format!("{char} "));
-                builder.pop_style_span();
-            }
-            Marker::String(str) => builder.push_text(str),
-        }
-    };
+    let mut breaks = Sources::default(); // acrender
+    push_inside_marker(&mut builder, &mut breaks, nodes, root_node);
     // The marker is a separate box, so words in the content don't continue from it.
     let mut text_transformer = TextTransformer::default();
     text_transformer.word_break(&builder);
-    let mut breaks = Sources::default(); // acrender
     let mut empty_spans = std::mem::take(&mut text_layout.empty_spans); // acrender
     empty_spans.clear();
     let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
@@ -240,10 +271,11 @@ pub(crate) fn build_inline_layout_into(
                     add(" ", Some(node));
                     if let Some(ListItemLayout {
                         marker: Marker::String(marker),
+                        node: drawn,
                         ..
                     }) = element.list_item_data.as_deref()
                     {
-                        add(marker, Some(node));
+                        add(marker, nodes.get(*drawn));
                     }
                     pending.extend(node.after().map(|after| (after, false)));
                     pending.extend(node.children.iter().rev().map(|&child| (child, false)));
@@ -465,6 +497,7 @@ pub(crate) fn build_inline_layout_into(
                                         },
                                     ),
                                 });
+                                push_inside_marker(builder, breaks, nodes, node);
                                 let text_transform = Rc::new(text_transform);
                                 let pseudo = |id: Option<NodeId>| id.into_iter();
                                 let inside = pseudo(node.before())
@@ -531,10 +564,9 @@ pub(crate) fn build_inline_layout_into(
                     if builder.text().len() > start {
                         line_ends.added_text(builder.text());
                     }
-                    let anywhere = nodes[parent].style().is_some_and(|style| {
-                        *style.groups.word_break() == WordBreak::BreakAll
-                            || *style.groups.line_break() == LineBreak::Anywhere
-                    });
+                    let anywhere = nodes[parent]
+                        .style()
+                        .is_some_and(|style| breaks_anywhere(style));
                     breaks.text(start..builder.text().len(), parent, anywhere);
                 }
                 NodeData::Comment { .. } => {

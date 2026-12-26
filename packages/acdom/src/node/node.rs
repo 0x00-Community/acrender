@@ -401,6 +401,18 @@ impl Node {
         self.element_data().and_then(|data| data.backdrop)
     }
 
+    /// acrender: the box of this list item's marker when it has a style of its own or is an image
+    /// (see `layout::list`)
+    #[inline]
+    pub fn marker(&self) -> Option<NodeId> {
+        self.element_data().and_then(|data| data.marker)
+    }
+
+    /// acrender: whether it is an image that `content` or `list-style-image` puts in the page
+    pub(crate) fn is_generated_image(&self) -> bool {
+        matches!(&self.data, NodeData::AnonymousBlock(element) if element.name.local == local_name!("img"))
+    }
+
     /// acrender: whether its box is in the top layer (see `layout::top_layer`), not in its parent
     #[inline]
     pub fn is_in_top_layer(&self) -> bool {
