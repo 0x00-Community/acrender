@@ -15,6 +15,7 @@ use skrifa::{GlyphId, MetadataProvider as _};
 use super::super::build::Builder;
 use super::chars::{Content, base_direction};
 use crate::acss_to_parley;
+use crate::fonts::Synthetic;
 
 /// The most styles Parley takes in one text
 const MAX_STYLES: usize = 1 << 15;
@@ -206,7 +207,9 @@ impl Builder<'_> {
         let mut x = 0.0;
         for line in layout.lines() {
             for run in line.runs() {
-                let synthesis = run.synthesis();
+                let first = chars.partition_point(|c| c.at <= run.text_range().start);
+                let style = &spans[chars[first.saturating_sub(1)].span].style;
+                let synthetic = Synthetic::of(&run, Some(style));
                 let coords = run.normalized_coords().iter().map(|c| c.to_bits());
                 let size = run.font_size();
                 let font = skrifa::FontRef::from_index(run.font().data.as_ref(), run.font().index);
@@ -218,10 +221,8 @@ impl Builder<'_> {
                     font: run.font().clone(),
                     size,
                     coords: coords.collect(),
-                    embolden: synthesis.embolden(),
-                    skew: synthesis
-                        .skew()
-                        .map(|angle| Affine::skew(f64::from(angle.to_radians().tan()), 0.0)),
+                    embolden: synthetic.bold,
+                    skew: synthetic.slant,
                     reach: font
                         .ok()
                         .map_or(kurbo::Rect::ZERO, |font| reach(&font, size)),

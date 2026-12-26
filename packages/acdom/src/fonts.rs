@@ -7,7 +7,10 @@ use parley::{
     LayoutContext, StyleProperty,
 };
 
+mod synthetic;
 mod system;
+
+pub use synthetic::Synthetic;
 
 pub(crate) use system::make_way_for_page_faces;
 pub use system::{

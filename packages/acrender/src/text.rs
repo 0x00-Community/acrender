@@ -1,14 +1,17 @@
 use acde_scene::PaintScene;
+use acdom::acss::ComputedStyle;
 use acdom::acss::properties::keywords::{BorderStyle, OutlineStyle, Visibility};
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::length::ComputedMargin;
+use acdom::fonts::Synthetic;
 use acdom::{BaseDocument, NodeId, node::TextBrush};
 use kurbo::{Affine, Rect, Vec2};
 use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
 use peniko::Fill;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::color::Color;
 use crate::values;
@@ -861,17 +864,15 @@ fn glyph_text(
 fn draw_ellipsis_marker(
     scene: &mut impl PaintScene,
     marker: &parley::GlyphRun<'_, TextBrush>,
+    style: Option<&Arc<ComputedStyle>>,
     (x, baseline): (f32, f32),
     color: Color,
     transform: Affine,
     scale: f64,
 ) {
     let run = marker.run();
-    let embolden = embolden(run.font_size(), scale, run.synthesis().embolden());
-    let glyph_xform = run
-        .synthesis()
-        .skew()
-        .map(|angle| Affine::skew(angle.to_radians().tan() as f64, 0.0));
+    let synthetic = Synthetic::of(run, style.map(|style| &**style));
+    let embolden = embolden(run.font_size(), scale, synthetic.bold);
     let (dx, dy) = (x - marker.offset(), baseline - marker.baseline());
     scene.draw_glyphs(
         run.font(),
@@ -883,7 +884,7 @@ fn draw_ellipsis_marker(
         &acde_scene::Paint::from(color),
         1.0,
         transform,
-        glyph_xform,
+        synthetic.slant,
         marker.positioned_glyphs().map(|glyph| acde_scene::Glyph {
             id: glyph.id as _,
             x: glyph.x + dx,
@@ -966,6 +967,7 @@ pub(crate) fn stroke_text<'a>(
         .and_then(|root| root.element_data())
         .and_then(|element| element.inline_layout_data.as_deref())
         .is_some_and(|text| text.layout.is_rtl());
+    let root_style = doc.get_node(inline_root_id).and_then(|node| node.style());
     for (index, line) in lines.enumerate() {
         // acrender: lines after the one `-webkit-line-clamp` ends on are not painted (as in Firefox;
         // clipping alone leaves the tops of tall glyphs, e.g. CJK fallback fonts, showing)
@@ -1035,10 +1037,9 @@ pub(crate) fn stroke_text<'a>(
                 if mask.is_none() && !part.draws(style.brush.id) {
                     continue;
                 }
-                let synthesis = run.synthesis();
-                let glyph_xform = synthesis
-                    .skew()
-                    .map(|angle| Affine::skew(angle.to_radians().tan() as f64, 0.0));
+                let run_style = doc.get_node(style.brush.id).and_then(|node| node.style());
+                let synthetic = Synthetic::of(run, run_style.map(|style| &**style));
+                let glyph_xform = synthetic.slant;
 
                 let css_font_size = font_size as f64 / scale;
 
@@ -1084,7 +1085,7 @@ pub(crate) fn stroke_text<'a>(
                     .or(stack.last().map(|e| e.text_color))
                     .unwrap_or(Color::BLACK);
 
-                let embolden = embolden(font_size, scale, run.synthesis().embolden());
+                let embolden = embolden(font_size, scale, synthetic.bold);
 
                 // (limit, where "…" starts) when this run is where the line gets cut
                 let cut_here = cut
@@ -1134,6 +1135,7 @@ pub(crate) fn stroke_text<'a>(
                         draw_ellipsis_marker(
                             scene,
                             marker,
+                            root_style,
                             (x, glyph_run.baseline()),
                             root_color,
                             line_transform,
@@ -1186,6 +1188,7 @@ pub(crate) fn stroke_text<'a>(
                     draw_ellipsis_marker(
                         scene,
                         marker,
+                        root_style,
                         (x, glyph_run.baseline()),
                         root_color,
                         line_transform,
@@ -1269,7 +1272,7 @@ pub(crate) fn stroke_text<'a>(
         {
             let color = stack.first().map_or(Color::BLACK, |e| e.text_color);
             let at = (line_end, line.metrics().baseline);
-            draw_ellipsis_marker(scene, marker, at, color, transform, scale);
+            draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
         }
 
         flush_line_decorations(
