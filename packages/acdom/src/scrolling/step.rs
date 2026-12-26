@@ -25,6 +25,19 @@ const PAGE: f64 = 0.875;
 const OVERLAP: f64 = 20.0;
 
 impl BaseDocument {
+    /// Whether `node` is a box a user can scroll some way: not the viewport, nor a text field
+    pub fn is_scrollable(&self, node: NodeId) -> bool {
+        let scrolls = self.nodes.get(node).is_some_and(|node| {
+            node.is_scroll_container() && node.style().is_some_and(|style| !style.is_display_none())
+        });
+        let target = ScrollTarget::Node(node);
+        let range = self.scroll_state(target, false).1;
+        scrolls
+            && self.text_field_scroll(node).is_none()
+            && self.canonical_scroll_target(target) == target
+            && (range.max.x - range.min.x >= 0.5 || range.max.y - range.min.y >= 0.5)
+    }
+
     /// A key scrolls by `step`, in the axis `vertical` says and `forward` or back, the first
     /// scroller at or around `from` that has any way to go there. Whether there was one
     pub fn scroll_by_step(

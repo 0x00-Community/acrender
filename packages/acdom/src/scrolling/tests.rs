@@ -458,3 +458,15 @@ fn what_is_cut_off_a_box_is_not_hit() {
     assert_eq!(top(21.0, 221.0), "big", "the inner corner is round too");
     assert_eq!(top(30.0, 230.0), "all");
 }
+
+#[test]
+fn what_a_user_can_scroll_is_known() {
+    let tall = "<div style='height: 200px'></div>";
+    let page = Page::new(&format!(
+        "<body id=body style='overflow: auto'><div class=s id=a>{tall}</div><div class=s id=b></div>\
+         <div class=s id=c style='overflow: hidden'>{tall}</div><div class=s id=d style='display: none'>{tall}</div>\
+         <textarea id=e style='height: 10px'>\n\n\n\n\n</textarea><div style='height: 900px'></div>"
+    ));
+    let scrolls = ["a", "b", "c", "d", "e", "body"].map(|id| page.doc.is_scrollable(page.id(id)));
+    assert_eq!(scrolls, [true, false, false, false, false, false]);
+}
