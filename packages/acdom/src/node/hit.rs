@@ -206,8 +206,7 @@ impl Node {
                     continue;
                 }
                 let lines = index..index + 1;
-                let mut boxes =
-                    element.inline_fragment_boxes_on(self, text, origin, basis, lines);
+                let mut boxes = element.inline_fragment_boxes_on(self, text, origin, basis, lines);
                 let inside = boxes.any(|area| {
                     meets(px, area.left * scale, area.right * scale)
                         && meets(py, area.top * scale, area.bottom * scale)
@@ -245,9 +244,8 @@ impl Node {
 
     /// Whether `node` has no box but its part of this inline root's lines, or that of its children
     fn is_in_lines(&self, node: &Node) -> bool {
-        let contents = |node: &Node| {
-            (node.display_style()).is_some_and(|display| display.is_contents())
-        };
+        let contents =
+            |node: &Node| (node.display_style()).is_some_and(|display| display.is_contents());
         node.id != self.id && (node.is_non_atomic_inline() || contents(node))
     }
 }

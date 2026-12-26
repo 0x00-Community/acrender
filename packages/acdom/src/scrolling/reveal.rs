@@ -108,7 +108,7 @@ impl BaseDocument {
         }
         // how far the animations started here are still to move the element
         let mut pending = Vec2::ZERO;
-        // the scrollers in between, each with what was pending before it scrolled
+        // the scrollers in between, each with what was pending once it scrolled
         let mut within: Vec<(NodeId, Vec2)> = Vec::new();
         let mut inside = node_id;
         while let Some(scroller) = self.scroller_of(inside) {
@@ -117,9 +117,9 @@ impl BaseDocument {
                 break;
             };
             area = area - pending;
-            for (id, before) in &within {
+            for (id, then) in &within {
                 if let Some(port) = self.port_in_scroller(*id, scroller) {
-                    area = kept_in(area, port - (pending - *before));
+                    area = kept_in(area, port - (pending - *then));
                 }
             }
             let area = self.with_scroll_margin(node_id, area);
@@ -149,16 +149,16 @@ impl BaseDocument {
             if container == ScrollContainer::Nearest {
                 break;
             }
-            if let ScrollTarget::Node(id) = scroller {
-                within.push((id, pending));
-            }
             if let Some(end) = self.scroll_animation_end(scroller) {
                 let now = self.scroll_state(scroller, true).0;
                 pending.x += end.x - now.x;
                 pending.y += end.y - now.y;
             }
             match scroller {
-                ScrollTarget::Node(id) => inside = id,
+                ScrollTarget::Node(id) => {
+                    within.push((id, pending));
+                    inside = id;
+                }
                 ScrollTarget::Viewport => break,
             }
         }

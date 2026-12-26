@@ -162,7 +162,7 @@ impl BaseDocument {
 
     /// The scroller that moves `node`; none when nothing does
     pub(crate) fn scroller_of(&self, node: NodeId) -> Option<ScrollTarget> {
-        let mut current = node;
+        let mut current = self.drawn_by(node).unwrap_or(node);
         loop {
             if self.is_fixed_to_viewport(current) {
                 return None;
@@ -182,14 +182,19 @@ impl BaseDocument {
     }
 
     /// The border box of `node` in the content of `scroller`, which moves it (transforms included):
-    /// from the top left of what the scroller shows when it is not scrolled
+    /// from the top left of what the scroller shows when it is not scrolled. An element drawn by an
+    /// inline `<svg>` has no box of its own: what counts is its bounding box, which has the
+    /// transforms inside the drawing
     pub(crate) fn box_in_scroller(&self, node: NodeId, scroller: ScrollTarget) -> Option<Rect> {
         let target = self.canonical_scroll_target(scroller);
         let stop = match target {
             ScrollTarget::Node(id) => Some(id),
             ScrollTarget::Viewport => None,
         };
-        let mut rect = self.placed_rect(node)?;
+        let (node, mut rect) = match self.drawn_by(node) {
+            Some(svg) => (svg, self.svg_rect(node)?),
+            None => (node, self.placed_rect(node)?),
+        };
         let scale = self.viewport.scale_f64();
         let mut current = Some(node);
         while let Some(id) = current.filter(|id| Some(*id) != stop) {
@@ -235,6 +240,41 @@ impl BaseDocument {
         let at = (f64::from(at.x) - view.x, f64::from(at.y) - view.y);
         let size = (f64::from(layout.size.width), f64::from(layout.size.height));
         Some(Rect::from_origin_size(at, size))
+    }
+
+    /// The inline `<svg>` that draws `node`, which then has no box of its own
+    fn drawn_by(&self, node: NodeId) -> Option<NodeId> {
+        #[cfg(feature = "svg")]
+        return self.outermost_svg(node);
+        #[cfg(not(feature = "svg"))]
+        {
+            let _ = node;
+            None
+        }
+    }
+
+    #[cfg(not(feature = "svg"))]
+    fn svg_rect(&self, _node: NodeId) -> Option<Rect> {
+        None
+    }
+
+    /// The bounding box of `node`, drawn by an inline `<svg>`, relative to the viewport, before any
+    /// transform of the `<svg>` itself
+    #[cfg(feature = "svg")]
+    fn svg_rect(&self, node: NodeId) -> Option<Rect> {
+        let (svg, [x, y, width, height]) = self.svg_box(node)?;
+        let around = self.placed_rect(svg)?;
+        let layout = self.nodes.get(svg)?.final_layout();
+        let (w, h) = crate::node::content_size(layout);
+        let (w, h) = (f64::from(w), f64::from(h));
+        let at = (
+            around.x0 + f64::from(layout.border.left + layout.padding.left) + f64::from(x) * w,
+            around.y0 + f64::from(layout.border.top + layout.padding.top) + f64::from(y) * h,
+        );
+        Some(Rect::from_origin_size(
+            at,
+            (f64::from(width) * w, f64::from(height) * h),
+        ))
     }
 
     /// Where the content of `target` starts, relative to the viewport

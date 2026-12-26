@@ -1,10 +1,10 @@
 use super::{ElementState, HitWalk, TextBrush, TextLayout};
 use crate::Document;
-#[cfg(feature = "svg")]
-use crate::svg::SvgHit;
 use crate::layout::damage::RestyleDamage;
 use crate::layout::display::{Display, DisplayInside, DisplayOutside};
 use crate::layout::paint_tree::{HoistedPaintChild, StackingContext};
+#[cfg(feature = "svg")]
+use crate::svg::SvgHit;
 use crate::traits::events::{
     BlitzPointerEvent, BlitzPointerId, DomEventData, HitResult, PointerCoords,
 };
@@ -1526,13 +1526,7 @@ impl Node {
     /// space): a box in a `<foreignObject>`, or the `<svg>` for one of its shapes
     /// ([`crate::node::SvgHits`] tells which)
     #[cfg(feature = "svg")]
-    fn hit_svg_tree(
-        &self,
-        x: f32,
-        y: f32,
-        scale: f64,
-        walk: &mut HitWalk,
-    ) -> Option<HitResult> {
+    fn hit_svg_tree(&self, x: f32, y: f32, scale: f64, walk: &mut HitWalk) -> Option<HitResult> {
         let svg = self.svg_tree()?;
         let layout = self.final_layout();
         let at = kurbo::Point::new(
@@ -1542,8 +1536,9 @@ impl Node {
         let mut met = None;
         svg.hit(at, &mut |target| {
             met = match target {
-                SvgHit::Box(id) => (self.tree().get(id))
-                    .and_then(|node| node.hit_inner(x, y, scale, walk)),
+                SvgHit::Box(id) => {
+                    (self.tree().get(id)).and_then(|node| node.hit_inner(x, y, scale, walk))
+                }
                 // all that is there names the shapes too
                 SvgHit::Shape(shape) => walk.met(HitResult {
                     node_id: match walk.all {
@@ -1562,13 +1557,7 @@ impl Node {
 
     #[cfg(not(feature = "svg"))]
     #[allow(clippy::unused_self, reason = "the same method with SVG")]
-    fn hit_svg_tree(
-        &self,
-        _: f32,
-        _: f32,
-        _: f64,
-        _: &mut HitWalk,
-    ) -> Option<HitResult> {
+    fn hit_svg_tree(&self, _: f32, _: f32, _: f64, _: &mut HitWalk) -> Option<HitResult> {
         None
     }
 
@@ -2337,122 +2326,126 @@ impl Node {
 
         // A rect per line box (the target's fragments on that line), and one more for preserved
         // white space it has hanging at the line's end
-        lines.filter_map(|index| layout.get(index)).flat_map(move |line| {
-            // acrender: the white space hanging at the line's end: collapsible white space there
-            // is in no fragment (an element with nothing else there gets an empty one where it
-            // starts), preserved white space is a fragment of its own
-            let strip = crate::node::hanging_white_space(&line, rtl);
+        lines
+            .filter_map(|index| layout.get(index))
+            .flat_map(move |line| {
+                // acrender: the white space hanging at the line's end: collapsible white space there
+                // is in no fragment (an element with nothing else there gets an empty one where it
+                // starts), preserved white space is a fragment of its own
+                let strip = crate::node::hanging_white_space(&line, rtl);
 
-            let mut span: Option<(f32, f32)> = None;
-            let mut widen = |x0: f32, x1: f32| {
-                span = Some(span.map_or((x0, x1), |(l, r)| (l.min(x0), r.max(x1))));
-            };
-            let mut hung: Option<(f32, f32)> = None;
-            let mut taken_out = false;
-            // the element's baseline on this line, from the best witness of it (lowest rank): its
-            // own run, its edge, a run of what it holds on its baseline, an atomic child on its
-            // baseline, the line's baseline when it is on the inline root's
-            let mut baseline: Option<(u8, f32)> = None;
-            let mut witness = |rank: u8, at: f32| {
-                if baseline.is_none_or(|(best, _)| rank < best) {
-                    baseline = Some((rank, at));
-                }
-            };
-
-            for item in line.items() {
-                match item {
-                    PositionedLayoutItem::GlyphRun(glyph_run) => {
-                        let id = glyph_run.style().brush.id;
-                        if !inside.contains_key(&id) {
-                            continue;
-                        }
-                        let x0 = glyph_run.offset();
-                        let x1 = x0 + glyph_run.advance();
-                        if let Some((a, b)) = crate::node::outside_hanging(x0, x1, strip) {
-                            widen(a, b);
-                        }
-                        if let Some((s0, s1)) = strip.filter(|(s0, s1)| x1 > *s0 && x0 < *s1) {
-                            let (h0, h1) = (x0.max(s0), x1.min(s1));
-                            if self.with(id).preserves_white_space() {
-                                hung = Some(hung.map_or((h0, h1), |(l, r)| (l.min(h0), r.max(h1))));
-                            } else {
-                                taken_out = true;
-                            }
-                        }
-                        if id == self.id {
-                            witness(0, glyph_run.baseline());
-                        } else if inside.get(&id) == Some(&true) {
-                            witness(2, glyph_run.baseline());
-                        }
+                let mut span: Option<(f32, f32)> = None;
+                let mut widen = |x0: f32, x1: f32| {
+                    span = Some(span.map_or((x0, x1), |(l, r)| (l.min(x0), r.max(x1))));
+                };
+                let mut hung: Option<(f32, f32)> = None;
+                let mut taken_out = false;
+                // the element's baseline on this line, from the best witness of it (lowest rank): its
+                // own run, its edge, a run of what it holds on its baseline, an atomic child on its
+                // baseline, the line's baseline when it is on the inline root's
+                let mut baseline: Option<(u8, f32)> = None;
+                let mut witness = |rank: u8, at: f32| {
+                    if baseline.is_none_or(|(best, _)| rank < best) {
+                        baseline = Some((rank, at));
                     }
-                    PositionedLayoutItem::InlineBox(inline_box) => {
-                        // acrender: a span's edges count for the span (its padding / border)
-                        let edge = crate::node::InlineEdge::of(inline_box.id);
-                        let id = edge.map_or(NodeId::from_u64(inline_box.id), |e| e.node);
-                        if !inside.contains_key(&id) {
-                            continue;
-                        }
-                        let (x0, x1) = (inline_box.x, inline_box.x + inline_box.width);
-                        // acrender: the element's own edges hold its margins too, on the outside,
-                        // and no fragment covers those
-                        match edge.filter(|_| id == self.id) {
-                            Some(edge) => {
-                                let own = if edge.end { edges.right } else { edges.left };
-                                match edge.end != reversed {
-                                    true => widen(x0, x0 + own),
-                                    false => widen(x1 - own, x1),
+                };
+
+                for item in line.items() {
+                    match item {
+                        PositionedLayoutItem::GlyphRun(glyph_run) => {
+                            let id = glyph_run.style().brush.id;
+                            if !inside.contains_key(&id) {
+                                continue;
+                            }
+                            let x0 = glyph_run.offset();
+                            let x1 = x0 + glyph_run.advance();
+                            if let Some((a, b)) = crate::node::outside_hanging(x0, x1, strip) {
+                                widen(a, b);
+                            }
+                            if let Some((s0, s1)) = strip.filter(|(s0, s1)| x1 > *s0 && x0 < *s1) {
+                                let (h0, h1) = (x0.max(s0), x1.min(s1));
+                                if self.with(id).preserves_white_space() {
+                                    hung = Some(
+                                        hung.map_or((h0, h1), |(l, r)| (l.min(h0), r.max(h1))),
+                                    );
+                                } else {
+                                    taken_out = true;
                                 }
                             }
-                            None => widen(x0, x1),
+                            if id == self.id {
+                                witness(0, glyph_run.baseline());
+                            } else if inside.get(&id) == Some(&true) {
+                                witness(2, glyph_run.baseline());
+                            }
                         }
-                        // an edge has no height and sits on the element's baseline; an atomic
-                        // child on its baseline puts its own baseline (or its bottom) there
-                        if edge.is_some() && id == self.id {
-                            witness(1, inline_box.y);
-                        } else if edge.is_none()
-                            && self.with(id).parent == Some(self.id)
-                            && inside.get(&id) == Some(&true)
-                        {
-                            let rise = inline_box.baseline.unwrap_or(inline_box.height);
-                            witness(3, inline_box.y + rise);
+                        PositionedLayoutItem::InlineBox(inline_box) => {
+                            // acrender: a span's edges count for the span (its padding / border)
+                            let edge = crate::node::InlineEdge::of(inline_box.id);
+                            let id = edge.map_or(NodeId::from_u64(inline_box.id), |e| e.node);
+                            if !inside.contains_key(&id) {
+                                continue;
+                            }
+                            let (x0, x1) = (inline_box.x, inline_box.x + inline_box.width);
+                            // acrender: the element's own edges hold its margins too, on the outside,
+                            // and no fragment covers those
+                            match edge.filter(|_| id == self.id) {
+                                Some(edge) => {
+                                    let own = if edge.end { edges.right } else { edges.left };
+                                    match edge.end != reversed {
+                                        true => widen(x0, x0 + own),
+                                        false => widen(x1 - own, x1),
+                                    }
+                                }
+                                None => widen(x0, x1),
+                            }
+                            // an edge has no height and sits on the element's baseline; an atomic
+                            // child on its baseline puts its own baseline (or its bottom) there
+                            if edge.is_some() && id == self.id {
+                                witness(1, inline_box.y);
+                            } else if edge.is_none()
+                                && self.with(id).parent == Some(self.id)
+                                && inside.get(&id) == Some(&true)
+                            {
+                                let rise = inline_box.baseline.unwrap_or(inline_box.height);
+                                witness(3, inline_box.y + rise);
+                            }
                         }
                     }
                 }
-            }
 
-            if on_root_baseline {
-                witness(4, line.metrics().baseline);
-            }
-            if span.is_none() && taken_out {
-                let (s0, s1) = strip.unwrap_or_default();
-                let at = if rtl { s1 } else { s0 };
-                span = Some((at, at));
-            }
-            if span.is_none() && hung.is_none() {
-                return [None, None].into_iter().flatten();
-            }
-            let (y0, y1) = match (baseline, content) {
-                (Some((_, at)), Some((ascent, descent))) => {
-                    (at - ascent - above, at + descent + below)
+                if on_root_baseline {
+                    witness(4, line.metrics().baseline);
                 }
-                _ => (
-                    line.metrics().block_min_coord,
-                    line.metrics().block_max_coord,
-                ),
-            };
-            let rect = |(x0, x1): (f32, f32)| taffy::Rect {
-                left: origin_x + x0 / scale,
-                top: origin_y + y0 / scale,
-                right: origin_x + x1 / scale,
-                bottom: origin_y + y1 / scale,
-            };
-            // in the order they are on the line, from the left
-            let (mut first, mut second) = (span.map(rect), hung.map(rect));
-            if first.is_none_or(|f| second.is_some_and(|s| s.left < f.left)) {
-                std::mem::swap(&mut first, &mut second);
-            }
-            [first, second].into_iter().flatten()
-        })
+                if span.is_none() && taken_out {
+                    let (s0, s1) = strip.unwrap_or_default();
+                    let at = if rtl { s1 } else { s0 };
+                    span = Some((at, at));
+                }
+                if span.is_none() && hung.is_none() {
+                    return [None, None].into_iter().flatten();
+                }
+                let (y0, y1) = match (baseline, content) {
+                    (Some((_, at)), Some((ascent, descent))) => {
+                        (at - ascent - above, at + descent + below)
+                    }
+                    _ => (
+                        line.metrics().block_min_coord,
+                        line.metrics().block_max_coord,
+                    ),
+                };
+                let rect = |(x0, x1): (f32, f32)| taffy::Rect {
+                    left: origin_x + x0 / scale,
+                    top: origin_y + y0 / scale,
+                    right: origin_x + x1 / scale,
+                    bottom: origin_y + y1 / scale,
+                };
+                // in the order they are on the line, from the left
+                let (mut first, mut second) = (span.map(rect), hung.map(rect));
+                if first.is_none_or(|f| second.is_some_and(|s| s.left < f.left)) {
+                    std::mem::swap(&mut first, &mut second);
+                }
+                [first, second].into_iter().flatten()
+            })
     }
 
     /// acrender: the ascent and descent (layout units) of this inline element's content area: its

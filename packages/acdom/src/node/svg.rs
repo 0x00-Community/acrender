@@ -289,7 +289,7 @@ impl crate::BaseDocument {
         Some((svg, parts.map(|v| v as f32)))
     }
 
-    fn outermost_svg(&self, node_id: NodeId) -> Option<NodeId> {
+    pub(crate) fn outermost_svg(&self, node_id: NodeId) -> Option<NodeId> {
         let mut root = None;
         let mut current = self.get_node(node_id)?.parent;
         while let Some(parent) = current {
