@@ -90,6 +90,26 @@ impl SelectData {
         }
     }
 
+    /// acrender: the content box size with `field-sizing: content` (CSS px): that of all rows of a
+    /// list box, and of a drop-down box with the option it shows, or none
+    pub fn size_of_content(&self) -> (f32, f32) {
+        if self.list_box {
+            if self.items.is_empty() {
+                return (0.0, 0.0);
+            }
+            let rows = self.items.len() as f32;
+            return (self.content_size().0, self.row_height * rows);
+        }
+        let shown = self.shown.or_else(|| self.options().next().map(|(i, _)| i));
+        let label = shown.and_then(|i| self.items.get(i));
+        let width = label.map_or(0.0, |item| item.layout.width() / item.layout.scale());
+        let line = label.map_or(0.0, |_| self.font_height);
+        (
+            width + self.inset.start + self.inset.end,
+            line + 2.0 * self.inset.block,
+        )
+    }
+
     /// The options, in the order of the select's list of options: (item index, item)
     pub fn options(&self) -> impl Iterator<Item = (usize, &SelectItem)> {
         self.items

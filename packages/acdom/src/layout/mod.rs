@@ -524,9 +524,12 @@ impl LayoutPassState<'_> {
                         inputs,
                         &style,
                         resolve_calc_value,
-                        |_known_size, _available_space| taffy::Size {
-                            width: (cols as f32 * char_width).ceil() + gutter,
-                            height: line_height * rows,
+                        |known, available| match input.filter(|_| sized_by_content(node)) {
+                            Some(input) => input.content_size(known.width, available.width),
+                            None => taffy::Size {
+                                width: (cols as f32 * char_width).ceil() + gutter,
+                                height: line_height * rows,
+                            },
                         },
                     );
                     if inputs.run_mode == RunMode::PerformLayout {
@@ -573,7 +576,7 @@ impl LayoutPassState<'_> {
                 // acrender: a select is a leaf sized by its rows (layout::select); a list box scrolls
                 // through all of them
                 if let Some(select) = element_data.select_data() {
-                    let (width, height) = select.content_size();
+                    let sizes = [select.content_size(), select.size_of_content()];
                     let rows = select
                         .list_box
                         .then_some(select.row_height * select.items.len() as f32);
@@ -583,7 +586,10 @@ impl LayoutPassState<'_> {
                         inputs,
                         &style,
                         resolve_calc_value,
-                        |_known_size, _available_space| taffy::Size { width, height },
+                        |_known_size, _available_space| {
+                            let (width, height) = sizes[usize::from(sized_by_content(node))];
+                            taffy::Size { width, height }
+                        },
                     );
                     if let Some(select) = node
                         .element_data()
@@ -703,8 +709,13 @@ impl LayoutPassState<'_> {
                                 inputs,
                                 &style,
                                 resolve_calc_value,
-                                |_known_size, _available_space| taffy::Size {
-                                    width: (count as f32 * char_width + extra_width).ceil(),
+                                |known, available| taffy::Size {
+                                    width: match input.filter(|_| sized_by_content(node)) {
+                                        Some(input) => {
+                                            input.content_size(known.width, available.width).width
+                                        }
+                                        None => (count as f32 * char_width + extra_width).ceil(),
+                                    },
                                     height: control_line_height(input),
                                 },
                             );
@@ -1215,6 +1226,13 @@ impl Iterator for RefCellChildIter<'_> {
     }
 }
 
+/// acrender: whether `node` is a control as large as what it shows (`field-sizing: content`)
+pub(crate) fn sized_by_content(node: &Node) -> bool {
+    use acss::properties::keywords::FieldSizing;
+    node.style()
+        .is_some_and(|style| *style.groups.field_sizing() == FieldSizing::Content)
+}
+
 /// acrender: the room a `<textarea>` keeps beside its text for a scrollbar when it may scroll in
 /// its block direction (Chrome's `TextAreaIntrinsicInlineSize`, which counts its theme's
 /// scrollbar thickness even where scrollbars overlay the content) (CSS px)
@@ -1624,6 +1642,59 @@ mod form_control_tests {
         assert_eq!(content_width(&doc, "n"), 100.0);
         assert_eq!(content_height(&doc, "a"), 54.0);
         assert_eq!(content_height(&doc, "h"), 36.0, "two rows by default");
+    }
+
+    /// acrender: with `field-sizing: content` a field is as large as its value, or its placeholder
+    /// while it is empty, whatever its `cols`, `rows` and `size`, and a select as the option it shows
+    #[test]
+    fn controls_are_as_large_as_their_content_when_asked() {
+        let mut doc = load(
+            "<style>body { margin: 0 } div { width: 200px } textarea, input, select { field-sizing: content; font: 16px monospace; padding: 0; border: 0 }</style>\
+             <textarea id=t rows=5 cols=40>ab\ncdef  </textarea><textarea id=p placeholder=hello></textarea>\
+             <div><textarea id=w>one two three four five six</textarea></div><textarea id=f style='width: 60px'>one two three</textarea>\
+             <div style='width: min-content'><textarea id=m>one three</textarea></div>\
+             <input id=i value=abcd size=30><input id=e><input id=q placeholder=abc><input type=date id=d>\
+             <select id=s><option>a<option>a long one</select><select id=l multiple><option>a<option>b<option>c<option>d<option>e</select>\
+             <select id=n size=3></select><select id=o style='field-sizing: fixed'><option>a<option>a long one</select>",
+        );
+        let char = 16.0 * 1229.0 / 2048.0;
+        let near = |doc: &BaseDocument, id: &str, chars: f32, more: f32, height: f32| {
+            let size = doc.nodes[by_id(doc, id)].unrounded_layout().size;
+            let width = chars * char + more;
+            assert!(
+                (size.width - width).abs() < 0.1 && (size.height - height).abs() < 0.1,
+                "{id}: {} x {}, not {width} x {height}",
+                size.width,
+                size.height
+            );
+        };
+        near(&doc, "t", 6.0, 0.0, 36.0);
+        near(&doc, "p", 5.0, 0.0, 18.0);
+        near(&doc, "w", 0.0, 200.0, 36.0);
+        near(&doc, "f", 0.0, 60.0, 54.0);
+        near(&doc, "m", 5.0, 0.0, 36.0);
+        near(&doc, "i", 4.0, 0.0, 18.0);
+        near(&doc, "e", 0.0, 1.0, 18.0);
+        near(&doc, "q", 3.0, 0.0, 18.0);
+        let arrow = if cfg!(target_os = "macos") {
+            12.0
+        } else {
+            16.0
+        };
+        near(&doc, "s", 1.0, 4.0 + arrow, 20.0);
+        near(&doc, "l", 1.0, 4.0, 5.0 * (1228.0 / 64.0 + 1.0));
+        near(&doc, "n", 0.0, 0.0, 0.0);
+        near(&doc, "o", 0.0, 97.0 + 4.0 + arrow, 20.0);
+
+        use markup5ever::{QualName, local_name, ns};
+        let value = QualName::new(None, ns!(), local_name!("value"));
+        let input = by_id(&doc, "i");
+        doc.mutate().set_attribute(input, value.clone(), "abcdefgh");
+        doc.resolve(0.0);
+        near(&doc, "i", 8.0, 0.0, 18.0);
+        doc.mutate().clear_attribute(input, value);
+        doc.resolve(0.0);
+        near(&doc, "i", 0.0, 1.0, 18.0);
     }
 
     /// acrender: a drop-down box is its widest label rounded up plus Chrome's internal padding

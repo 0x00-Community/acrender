@@ -3138,6 +3138,18 @@ impl BaseDocument {
         self.want_input_fonts(node_id);
     }
 
+    /// acrender: the text of the field `node_id` changed, which one with `field-sizing: content` is
+    /// as large as
+    pub fn field_text_changed(&mut self, node_id: NodeId) {
+        let Some(node) = self.nodes.get_mut(node_id) else {
+            return;
+        };
+        if crate::layout::sized_by_content(node) {
+            node.clear_layout_cache();
+            node.insert_damage(crate::layout::damage::ONLY_RELAYOUT);
+        }
+    }
+
     /// acrender: asks for the web fonts the text of the field `node` would be shown in
     pub(crate) fn want_input_fonts(&self, node: NodeId) {
         let Some(node) = self.nodes.get(node) else {

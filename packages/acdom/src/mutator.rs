@@ -481,6 +481,7 @@ impl DocumentMutator<'_> {
                     &mut self.doc.layout_ctx,
                     value,
                 );
+                self.doc.field_text_changed(node_id);
                 self.doc.want_input_fonts(node_id);
             }
             return;
@@ -583,6 +584,9 @@ impl DocumentMutator<'_> {
             }
         }
 
+        if name.local == local_name!("value") {
+            self.doc.field_text_changed(node_id);
+        }
         let node = &mut self.doc.nodes[node_id];
 
         let Some(element) = node.element_data_mut() else {

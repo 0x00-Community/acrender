@@ -287,6 +287,49 @@ impl TextInputData {
         }
     }
 
+    /// acrender: the size of a field with `field-sizing: content` (CSS px), that of its text, or of
+    /// its placeholder while it is empty, laid out in `width` or in as much of `available` as it
+    /// takes. A field with neither keeps room for the caret
+    pub fn content_size(
+        &self,
+        width: Option<f32>,
+        available: taffy::AvailableSpace,
+    ) -> taffy::Size<f32> {
+        let empty = self.editor.raw_text().is_empty();
+        let placeholder = self.placeholder.as_ref().filter(|_| empty);
+        let text = placeholder.unwrap_or(&self.editor).try_layout();
+        let Some(text) = text else {
+            return taffy::Size {
+                width: 1.0,
+                height: self.line_height,
+            };
+        };
+        let scale = text.scale();
+        let mut text = text.clone();
+        text.break_all_lines(None);
+        let whole = (text.full_width() / scale).max(1.0);
+        if !self.is_multiline {
+            return taffy::Size {
+                width: whole,
+                height: text.height() / scale,
+            };
+        }
+        let least = || (text.calculate_content_widths().min / scale).clamp(1.0, whole);
+        let width = width.unwrap_or_else(|| match available {
+            taffy::AvailableSpace::MaxContent => whole,
+            taffy::AvailableSpace::MinContent => least(),
+            taffy::AvailableSpace::Definite(room) if room >= whole => whole,
+            taffy::AvailableSpace::Definite(room) => room.max(least()),
+        });
+        if width < whole {
+            text.break_all_lines(Some(width * scale));
+        }
+        taffy::Size {
+            width,
+            height: text.height() / scale,
+        }
+    }
+
     /// Recompute [`Self::scroll_offset`] so that the caret stays visible within the input's
     /// content box.
     ///
