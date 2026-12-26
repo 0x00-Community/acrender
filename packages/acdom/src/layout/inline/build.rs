@@ -241,6 +241,8 @@ pub(crate) fn build_inline_layout_into(
                             continue;
                         }
                     }
+                    // a line is as high as the first font of the elements in it, text or not
+                    add(" ", Some(node));
                     if let Some(ListItemLayout {
                         marker: Marker::String(marker),
                         ..

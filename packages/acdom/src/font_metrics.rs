@@ -103,9 +103,11 @@ fn measure(query: &mut Query, font_size: f32, variations: &[FontVariation]) -> M
 
 /// acrender: font metrics for acss (`ex`, `ch`, `cap`, `ic`); the font is described by acss's
 /// computed font values. `ch` / `ic` advances are scaled like Parley's shaped glyph advances, so
-/// those lengths match the width of the laid-out text.
+/// those lengths match the width of the laid-out text. A web font they would be measured in is
+/// asked for, as if text used it.
 pub(crate) fn acss_font_metrics(
     font_ctx: &Mutex<FontContext>,
+    web_fonts: &crate::web_fonts::WebFonts,
     face: &acss::FontFace,
     font_size: f32,
 ) -> Option<acss::FontMetrics> {
@@ -114,15 +116,13 @@ pub(crate) fn acss_font_metrics(
 
     let mut font_ctx = font_ctx.lock().ok()?;
     let font_ctx = &mut *font_ctx;
-    let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
     // the same family mapping as text layout's, so `ex` / `ch` measure the font text uses
     let families = face
         .family
         .0
         .iter()
         .map(crate::acss_to_parley::query_font_family);
-    query.set_families(families);
-    query.set_attributes(Attributes {
+    let asked = Attributes {
         width: FontWidth::from_percentage(face.width / 100.0),
         weight: FontWeight::new(face.weight),
         style: match face.style {
@@ -132,7 +132,16 @@ pub(crate) fn acss_font_metrics(
                 FontStyle::Oblique(Some(angle.unwrap_or(14.0)))
             }
         },
-    });
+    };
+    let face_query = crate::web_fonts::FaceQuery {
+        weight: asked.weight,
+        style: asked.style,
+        width: asked.width,
+    };
+    web_fonts.want(font_ctx, families.clone(), face_query, " ");
+    let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
+    query.set_families(families);
+    query.set_attributes(asked);
     let variations: Vec<FontVariation> = face
         .variations
         .iter()

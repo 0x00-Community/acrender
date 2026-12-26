@@ -708,7 +708,12 @@ pub(crate) struct Facts<'a>(pub(crate) &'a BaseDocument);
 
 impl acss::Host for Facts<'_> {
     fn font_metrics(&self, face: &acss::FontFace, size: f32) -> Option<acss::FontMetrics> {
-        crate::font_metrics::acss_font_metrics(&self.0.font_ctx, face, size)
+        crate::font_metrics::acss_font_metrics(
+            &self.0.font_ctx,
+            &self.0.nodes.web_fonts,
+            face,
+            size,
+        )
     }
 
     /// acrender: the content box (less scrollbars) of the element's box in the last layout pass,

@@ -1227,6 +1227,25 @@ mod tests {
     }
 
     #[test]
+    fn a_font_that_only_measures_is_loaded() {
+        let face = "@font-face { font-family: A; src: url(tall.ttf) } ";
+        let sized = "span { font-family: A, sans-serif; width: 10ex }";
+        let (doc, net) = styled(&format!("{face}{sized}"), "<span id=t></span>");
+        assert_eq!(net.asked(), ["tall.ttf"]);
+        assert!((width_of(&doc, "t") - 200.0).abs() < 0.1);
+        let (_, net) = styled(
+            &format!("{face} p {{ font-family: A }}"),
+            "<p><span style='font-family: sans-serif'></span></p>",
+        );
+        assert_eq!(net.asked(), ["tall.ttf"], "the line around a box");
+        let (_, net) = styled(
+            &format!("{face} p {{ font-family: A; width: 10em }}"),
+            "<p></p>",
+        );
+        assert_eq!(net.asked(), [""; 0]);
+    }
+
+    #[test]
     fn a_face_shows_the_characters_of_its_unicode_range() {
         let css = "@font-face { font-family: A; src: url(regular.latin); unicode-range: U+61-7A }
              @font-face { font-family: A; src: url(mono.capitals); unicode-range: U+41-5A }
