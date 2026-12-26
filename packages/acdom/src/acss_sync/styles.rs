@@ -104,6 +104,11 @@ impl BaseDocument {
         self.acss.engine.borrow().media_matches(query)
     }
 
+    /// acrender: the media query list `query` as the CSSOM writes it
+    pub fn media_text(&self, query: &str) -> String {
+        self.acss.engine.borrow().media_text(query)
+    }
+
     /// acrender: `media_matches` against the viewport as it is now: device changes waiting for the
     /// next resolve (a resize, a colour scheme) are handed to acss first, as `matchMedia` sees them at once
     pub fn media_matches_now(&mut self, query: &str) -> bool {
@@ -182,9 +187,12 @@ impl BaseDocument {
         if old.as_ref().map(Arc::as_ptr) != new.as_ref().map(Arc::as_ptr) {
             self.svg_style_changed(node_id, old.as_deref(), new.as_deref());
         }
+        self.scroll_snap.styled(node_id, new.as_deref());
+        self.initial_scrolls.styled(node_id, new.as_deref());
         if drawn_same {
             return;
         }
+        self.scroll_anchors_restyled(node_id, old.as_deref(), new.as_deref());
         let damage = style_damage(old.as_deref(), new.as_deref(), impact, pseudo);
         let images_changed = match (&old, &new) {
             (Some(o), Some(n)) => {

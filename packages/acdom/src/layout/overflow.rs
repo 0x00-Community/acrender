@@ -10,13 +10,16 @@
 //! `contain: paint`, `contain: style` or `container-type: inline-size` on the body, and
 //! `contain: style` on the root, keep a `body { overflow-x: hidden }` its own scroll container).
 
-use acss::properties::keywords::Overflow;
+use acss::properties::keywords::{Float, Overflow};
 use markup5ever::{local_name, ns};
 
-use taffy::{CoreStyle as _, LayoutPartialTree as _, RoundTree as _};
+use taffy::{
+    CoreStyle as _, LayoutBlockContainer as _, LayoutPartialTree as _, MaybeResolve as _,
+    ResolveOrZero as _, RoundTree as _, TraversePartialTree as _,
+};
 
-use crate::layout::LayoutPassState;
 use crate::layout::damage::ALL_DAMAGE;
+use crate::layout::{LayoutPassState, resolve_calc_value};
 use crate::node::Node;
 use crate::traits::node_id::NodeId;
 use crate::{BaseDocument, dom_node_id};
@@ -73,6 +76,129 @@ impl LayoutPassState<'_> {
             .unrounded_layout_mut()
             .scrollable_overflow_rect =
             taffy::ScrollableOverflow::new(overflow, before.is_reversed());
+    }
+}
+
+/// acrender: the margins that collapse with one another where blocks end
+#[derive(Clone, Copy, Default)]
+struct Strut {
+    positive: f32,
+    negative: f32,
+}
+
+impl Strut {
+    fn add(&mut self, margin: f32) {
+        self.positive = self.positive.max(margin);
+        self.negative = self.negative.min(margin);
+    }
+
+    fn sum(self) -> f32 {
+        self.positive + self.negative
+    }
+}
+
+impl LayoutPassState<'_> {
+    /// acrender: a box that scrolls scrolls past the margins of the blocks and floats in it, as in
+    /// Chrome (css-overflow-3 §2.2): taffy counts their border boxes. `output` is that of
+    /// `scroller`, whose children were just placed.
+    pub(crate) fn add_margins_to_overflow(
+        &mut self,
+        scroller: taffy::NodeId,
+        inputs: taffy::LayoutInput,
+        output: &mut taffy::LayoutOutput,
+    ) {
+        let style = self.get_core_container_style(scroller);
+        let overflow = style.overflow();
+        if !overflow.x.is_scroll_container() && !overflow.y.is_scroll_container() {
+            return;
+        }
+        let basis = inputs.parent_size.width;
+        let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
+        let border = style.border().resolve_or_zero(basis, resolve_calc_value);
+        drop(style);
+        let before = output.scrollable_overflow_rect;
+        let mut rect = before.rect();
+        let reversed = before.is_reversed();
+        for child in self.child_ids(scroller).collect::<Vec<_>>() {
+            let style = self.get_block_child_style(child);
+            if style.position().is_out_of_flow() {
+                continue;
+            }
+            let float = *style.style.groups.float() != Float::None;
+            let moved = relative_offset(&style);
+            drop(style);
+            let layout = self.nodes[dom_node_id(child)].unrounded_layout();
+            let x = layout.location.x - moved.x - border.left;
+            match reversed.x {
+                true => rect.left = rect.left.min(x - layout.margin.left - padding.left),
+                false => {
+                    let end = x + layout.size.width + layout.margin.right + padding.right;
+                    rect.right = rect.right.max(end);
+                }
+            }
+            if float {
+                let end = layout.location.y - moved.y - border.top + layout.size.height;
+                rect.bottom = rect.bottom.max(end + layout.margin.bottom + padding.bottom);
+            }
+        }
+        let mut strut = Strut::default();
+        let end = self
+            .end_of_blocks(scroller, &mut strut)
+            .map_or(padding.top, |end| end - border.top);
+        rect.bottom = rect.bottom.max(end + strut.sum() + padding.bottom);
+        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, reversed);
+    }
+
+    /// Where the last block in the flow of `parent` that is not all margin ends, with the margins
+    /// from there on in `strut`; none when they are all there is
+    fn end_of_blocks(&self, parent: taffy::NodeId, strut: &mut Strut) -> Option<f32> {
+        let children: Vec<_> = self.child_ids(parent).collect();
+        for &child in children.iter().rev() {
+            let style = self.get_block_child_style(child);
+            if style.position().is_out_of_flow() || *style.style.groups.float() != Float::None {
+                continue;
+            }
+            let moved = relative_offset(&style);
+            let auto_height = style.size().height.is_auto();
+            drop(style);
+            let node = &self.nodes[dom_node_id(child)];
+            let layout = node.unrounded_layout();
+            strut.add(layout.margin.bottom);
+            let at = layout.location.y - moved.y;
+            if layout.size.height == 0.0 && !node.flags.is_inline_root() {
+                strut.add(layout.margin.top);
+                continue;
+            }
+            // what the margin of its own last block went through, it ends with
+            if auto_height
+                && layout.padding.bottom == 0.0
+                && layout.border.bottom == 0.0
+                && node.taffy_display() == taffy::Display::Block
+                && !node.flags.is_inline_root()
+            {
+                let mut inner = *strut;
+                let end = crate::with_stack(|| self.end_of_blocks(child, &mut inner));
+                if end.is_some_and(|end| (end - layout.size.height).abs() < 1.0 / 64.0) {
+                    *strut = inner;
+                }
+            }
+            return Some(at + layout.size.height);
+        }
+        None
+    }
+}
+
+/// How far `position: relative` moves a box of `style`
+fn relative_offset(style: &impl taffy::CoreStyle) -> taffy::Point<f32> {
+    if style.position() != taffy::Position::Relative {
+        return taffy::Point::ZERO;
+    }
+    let inset = style.inset();
+    let px = |value: taffy::LengthPercentageAuto| value.maybe_resolve(None, resolve_calc_value);
+    let axis = |start, end| px(start).unwrap_or_else(|| px(end).map_or(0.0, |end: f32| -end));
+    taffy::Point {
+        x: axis(inset.left, inset.right),
+        y: axis(inset.top, inset.bottom),
     }
 }
 
@@ -389,7 +515,7 @@ mod tests {
             let doc = load(&format!(
                 "<!doctype html><html><head></head><body><div style=\"{style}\">{inner}</div></body></html>"
             ));
-            let max = doc.scroll_state(ScrollTarget::Viewport, true).1;
+            let max = doc.scroll_state(ScrollTarget::Viewport, true).1.max;
             assert_eq!([max.x + 800.0, max.y + 600.0], expected, "{style}");
         }
     }
@@ -435,8 +561,11 @@ mod tests {
         assert!(!doc.nodes[new_body].is_scroll_container());
         doc.scroll_to(new_body, 0.0, 50.0, ScrollBehavior::Instant);
         assert_eq!(doc.nodes[new_body].scroll_offset().y, 0.0);
-        assert_eq!(doc.scroll_state(ScrollTarget::Viewport, false).1.y, 0.0);
-        assert_eq!(doc.scroll_state(ScrollTarget::Viewport, true).1.y, 1408.0);
+        assert_eq!(doc.scroll_state(ScrollTarget::Viewport, false).1.max.y, 0.0);
+        assert_eq!(
+            doc.scroll_state(ScrollTarget::Viewport, true).1.max.y,
+            1408.0
+        );
     }
 
     /// A page of the kind that sticks a header to the viewport: a 10px block with a 30px top
@@ -603,8 +732,8 @@ mod tests {
                 "{css}: the body's top, height and scrollHeight"
             );
             let scroll = [
-                doc.scroll_state(ScrollTarget::Viewport, true).1.y,
-                doc.scroll_state(ScrollTarget::Viewport, false).1.y,
+                doc.scroll_state(ScrollTarget::Viewport, true).1.max.y,
+                doc.scroll_state(ScrollTarget::Viewport, false).1.max.y,
             ];
             assert_eq!(
                 scroll, case.scroll,

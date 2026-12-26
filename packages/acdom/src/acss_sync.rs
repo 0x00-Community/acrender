@@ -726,7 +726,8 @@ impl acss::Host for Facts<'_> {
         ))
     }
 
-    /// acrender: a scroll container's scroll position, its largest position and its scrollport
+    /// acrender: how far a scroll container is from its left and top ends, how far it scrolls, and
+    /// its scrollport
     /// (the padding box less scrollbars; for the root element, the viewport, which it scrolls) in
     /// the last layout pass; nothing for an element never laid out
     fn scroll_geometry(&self, scroller: acss::NodeId) -> Option<acss::ScrollGeometry> {
@@ -734,7 +735,7 @@ impl acss::Host for Facts<'_> {
         let node_id = NodeId::from_u64(scroller.as_u64());
         let node = doc.nodes.get(node_id)?;
         node.element_data()?.layout_data.as_deref()?;
-        let (offset, max) = doc.scroll_state(crate::scrolling::ScrollTarget::Node(node_id), true);
+        let (offset, range) = doc.scroll_state(crate::scrolling::ScrollTarget::Node(node_id), true);
         let port = match doc
             .try_root_element()
             .is_some_and(|root| root.id == node_id)
@@ -749,8 +750,14 @@ impl acss::Host for Facts<'_> {
             false => [node.client_width(), node.client_height()],
         };
         Some(acss::ScrollGeometry {
-            offset: [offset.x as f32, offset.y as f32],
-            max: [max.x as f32, max.y as f32],
+            offset: [
+                (offset.x - range.min.x) as f32,
+                (offset.y - range.min.y) as f32,
+            ],
+            max: [
+                (range.max.x - range.min.x) as f32,
+                (range.max.y - range.min.y) as f32,
+            ],
             port,
         })
     }

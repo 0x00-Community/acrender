@@ -265,11 +265,12 @@ impl BaseDocument {
             let scroll = block.scroll_offset();
             let left = at.x + outer.border.left - scroll.x as f32;
             let top = at.y + outer.border.top - scroll.y as f32;
+            let area = block.scrolled_area();
             Edges {
-                left: left + outer.padding.left,
-                top: top + outer.padding.top,
-                right: left + block.scroll_width() - outer.padding.right,
-                bottom: top + block.scroll_height() - outer.padding.bottom,
+                left: left + area.left + outer.padding.left,
+                top: top + area.top + outer.padding.top,
+                right: left + area.right - outer.padding.right,
+                bottom: top + area.bottom - outer.padding.bottom,
             }
         } else {
             Edges {

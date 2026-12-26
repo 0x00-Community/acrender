@@ -336,13 +336,10 @@ impl BaseDocument {
             return Ordering::Greater; // node_b is ancestor of node_a
         }
 
-        // Safety: common_depth must be > 0 here because both chains start from the same
-        // root node (node 0), so they share at least that node. If common_depth were 0,
-        // chain_a[0] != chain_b[0], but both start from root, so this is impossible.
-        debug_assert!(
-            common_depth > 0,
-            "nodes must share a common ancestor (the root)"
-        );
+        // acrender: nodes of two trees (one was taken out of the document) have some order
+        if common_depth == 0 {
+            return chain_a[0].cmp(&chain_b[0]);
+        }
 
         // Compare position among siblings at the divergence point
         let divergent_a = chain_a[common_depth];

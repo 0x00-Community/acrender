@@ -1,0 +1,87 @@
+//! acrender: the scrolls of the keyboard: by a line, by a page, to an end.
+
+use super::ScrollTarget;
+use super::geometry::{along, between};
+use super::snap::{Course, SnapAim};
+use crate::BaseDocument;
+use crate::traits::node_id::NodeId;
+use crate::util::Point;
+
+/// How far a key scrolls
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollStep {
+    /// An arrow key
+    Line,
+    /// Space and the page keys
+    Page,
+    /// Home and End
+    End,
+}
+
+/// As in Chrome
+const LINE: f64 = 40.0;
+/// The least part of what is seen that a page is, and how much of it at most is still seen after
+const PAGE: f64 = 0.875;
+const OVERLAP: f64 = 20.0;
+
+impl BaseDocument {
+    /// A key scrolls by `step`, in the axis `vertical` says and `forward` or back, the first
+    /// scroller at or around `from` that has any way to go there. Whether there was one
+    pub fn scroll_by_step(
+        &mut self,
+        from: NodeId,
+        vertical: bool,
+        forward: bool,
+        step: ScrollStep,
+    ) -> bool {
+        let axis = usize::from(vertical);
+        let mut next = Some(ScrollTarget::Node(from));
+        while let Some(target) = next {
+            let target = self.canonical_scroll_target(target);
+            let (current, range) = self.scroll_state(target, false);
+            let running = self
+                .scroll_animations
+                .iter()
+                .find(|of| of.target == target && of.by_user)
+                .map(|of| of.end);
+            let from = running.unwrap_or(current);
+            let at = along(from, axis);
+            let (least, most) = (along(range.min, axis), along(range.max, axis));
+            if (forward && at < most - 0.5) || (!forward && at > least + 0.5) {
+                let port = self.scroll_port(target);
+                let port = if vertical { port.height } else { port.width };
+                let by = match step {
+                    ScrollStep::Line => LINE,
+                    ScrollStep::Page => (port * PAGE).max(port - OVERLAP),
+                    ScrollStep::End => most - least,
+                };
+                let end = between(at + if forward { by } else { -by }, least, most);
+                let to = match vertical {
+                    true => Point { x: from.x, y: end },
+                    false => Point { x: end, y: from.y },
+                };
+                let end = self.snap(
+                    target,
+                    Course {
+                        from,
+                        to,
+                        moves: [!vertical, vertical],
+                        aim: match step {
+                            ScrollStep::Line => SnapAim::Next,
+                            ScrollStep::Page => SnapAim::Past,
+                            ScrollStep::End => SnapAim::End,
+                        },
+                    },
+                );
+                self.initial_scrolls.scrolled(target);
+                self.start_scroll_animation(target, end, true);
+                return true;
+            }
+            if self.keeps_overscroll(target)[axis] {
+                return false;
+            }
+            next = self.next_scroller_in_chain(target);
+        }
+        false
+    }
+}

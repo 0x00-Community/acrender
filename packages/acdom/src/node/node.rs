@@ -1429,9 +1429,9 @@ impl Node {
         // acrender: the areas below take in their top-left edges, not their bottom-right ones, as
         // boxes are hit (`border_box_contains`)
         let overflow_rect = self.final_layout().scrollable_overflow_rect;
-        let matches_content = !(x < 0.0
+        let matches_content = !(x < overflow_rect.left()
             || x >= overflow_rect.right() + self.scroll_offset().x as f32
-            || y < 0.0
+            || y < overflow_rect.top()
             || y >= overflow_rect.bottom() + self.scroll_offset().y as f32);
 
         let matches_hoisted_content = match sc {
@@ -2766,15 +2766,44 @@ impl Node {
     /// CSSOM View's `scrollWidth`: the width of the node's content, including
     /// content not visible due to overflow
     pub fn scroll_width(&self) -> f32 {
-        self.client_width()
-            .max(self.final_layout().scrollable_overflow_rect.right())
+        let area = self.scrolled_area();
+        area.right - area.left
     }
 
     /// CSSOM View's `scrollHeight`: the height of the node's content, including
     /// content not visible due to overflow
     pub fn scroll_height(&self) -> f32 {
-        self.client_height()
-            .max(self.final_layout().scrollable_overflow_rect.bottom())
+        let area = self.scrolled_area();
+        area.bottom - area.top
+    }
+
+    /// acrender: CSSOM View's scrolling area, from the top left of the padding box: the padding box
+    /// with what overflows it on the sides its content goes on to
+    pub fn scrolled_area(&self) -> taffy::Rect<f32> {
+        let overflow = self.final_layout().scrollable_overflow_rect;
+        let reversed = overflow.is_reversed();
+        let axis = |reversed: bool, start: f32, end: f32, client: f32| match reversed {
+            true => (start, client),
+            false => (0.0, client.max(end)),
+        };
+        let (left, right) = axis(
+            reversed.x,
+            overflow.left(),
+            overflow.right(),
+            self.client_width(),
+        );
+        let (top, bottom) = axis(
+            reversed.y,
+            overflow.top(),
+            overflow.bottom(),
+            self.client_height(),
+        );
+        taffy::Rect {
+            left,
+            right,
+            top,
+            bottom,
+        }
     }
 
     /// Does the node generate any boxes? (e.g. `getClientRects()` returns an empty

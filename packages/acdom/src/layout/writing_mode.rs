@@ -26,7 +26,7 @@ use crate::node::Node;
 use acss_taffy::Frame as WritingMode;
 use taffy::{
     AvailableSpace, AxisStaticEdge, AxisStaticPosition, Layout, LayoutInput, LayoutOutput, NodeId,
-    Point, RoundTree, RunMode, Size,
+    Point, ResolveOrZero, RoundTree, RunMode, ScrollableOverflow, Size,
 };
 
 impl BaseDocument {
@@ -89,6 +89,7 @@ impl LayoutPassState<'_> {
                     candidate.static_position.y =
                         mirror_static_position(candidate.static_position.y, extent);
                 }
+                self.mirror_overflow_of(node_id, &mut output, inputs.parent_size.width, false);
             }
             output
         } else {
@@ -191,8 +192,70 @@ impl LayoutPassState<'_> {
 
         let mut output = self.compute_child_layout_in_current_wm(node_id, inputs, None);
         self.orthogonal_percent_basis = percent_basis;
+        let (vertical, horizontal_axis) = match self.layout_wm.is_vertical() {
+            true => (self.layout_wm, false),
+            false => (parent_wm, true),
+        };
+        if !vertical.is_vertical_lr() {
+            let basis = inputs.parent_size.width;
+            self.mirror_overflow_of(node_id, &mut output, basis, horizontal_axis);
+        }
         transpose_static_positions(&mut output, self.layout_wm, parent_wm);
         output.transpose()
+    }
+}
+
+impl LayoutPassState<'_> {
+    /// acrender: turn the overflow in `output`, `node_id`'s in the running algorithm's axes, around
+    /// for an algorithm in which its x axis (`horizontal`) or its y axis runs the other way
+    fn mirror_overflow_of(
+        &self,
+        node_id: NodeId,
+        output: &mut LayoutOutput,
+        basis: Option<f32>,
+        horizontal: bool,
+    ) {
+        let style = self.doc.layout_style_of(&self.nodes[dom_node_id(node_id)]);
+        let border = taffy::CoreStyle::border(&style)
+            .resolve_or_zero(basis, crate::layout::resolve_calc_value);
+        let overflow = output.scrollable_overflow_rect;
+        output.scrollable_overflow_rect = match horizontal {
+            true => {
+                let extent = output.size.width - border.left - border.right;
+                mirror_overflow(overflow.transpose(), extent).transpose()
+            }
+            false => mirror_overflow(overflow, output.size.height - border.top - border.bottom),
+        };
+    }
+}
+
+/// acrender: `overflow`, from the start of a padding box `extent` px high, from its other end up
+fn mirror_overflow(overflow: ScrollableOverflow, extent: f32) -> ScrollableOverflow {
+    let reversed = overflow.is_reversed();
+    ScrollableOverflow::new(
+        taffy::Rect {
+            left: overflow.left(),
+            right: overflow.right(),
+            top: (extent - overflow.bottom()).min(0.0),
+            bottom: (extent - overflow.top()).max(0.0),
+        },
+        Point {
+            x: reversed.x,
+            y: !reversed.y,
+        },
+    )
+}
+
+/// acrender: the overflow of `logical`, as [`physical_layout`] has it
+pub fn physical_overflow(logical: &Layout, placer_wm: WritingMode) -> ScrollableOverflow {
+    let overflow = logical.scrollable_overflow_rect;
+    if !placer_wm.is_vertical() {
+        return overflow;
+    }
+    let edges = logical.border.top + logical.border.bottom;
+    match placer_wm.is_vertical_lr() {
+        true => overflow.transpose(),
+        false => mirror_overflow(overflow, logical.size.height - edges).transpose(),
     }
 }
 
@@ -268,7 +331,7 @@ pub(super) fn physical_layout(
         },
         size: logical.size.transpose(),
         scrollbar_size: logical.scrollbar_size.transpose(),
-        scrollable_overflow_rect: logical.scrollable_overflow_rect.transpose(),
+        scrollable_overflow_rect: physical_overflow(&logical, placer_wm),
         border: placer_wm.physical_rect(logical.border),
         padding: placer_wm.physical_rect(logical.padding),
         margin: placer_wm.physical_rect(logical.margin),

@@ -140,7 +140,14 @@ impl Node {
         let thumb_len = (viewport_len * viewport_len / (viewport_len + scroll_extent))
             .max(MIN_THUMB_LENGTH)
             .min(viewport_len);
-        let progress = (scroll_offset / scroll_extent).clamp(0.0, 1.0);
+        // acrender: content that starts at the far end is scrolled back from there
+        let reversed = layout.scrollable_overflow_rect.is_reversed();
+        let reversed = match axis {
+            AbsoluteAxis::Horizontal => reversed.x,
+            AbsoluteAxis::Vertical => reversed.y,
+        };
+        let from_start = if reversed { scroll_extent } else { 0.0 };
+        let progress = ((from_start + scroll_offset) / scroll_extent).clamp(0.0, 1.0);
         // Round a sub-pixel displacement up to a whole pixel so any nonzero
         // scroll visibly moves the thumb off the origin.
         let thumb_start = match progress * (viewport_len - thumb_len) {

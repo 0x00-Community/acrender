@@ -114,6 +114,8 @@ pub use crate::layout::paint_tree::{
 pub use crate::layout::replaced::IntrinsicSizes;
 pub use crate::layout::select::{parse_non_negative_integer, select_mode}; // acrender
 pub use crate::layout::text_transform::{full_size_kana, full_width};
+#[cfg(feature = "writing-mode")]
+pub use crate::layout::writing_mode::physical_overflow; // acrender
 
 pub use crate::traits::node_id::NodeId;
 // Re-export taffy: it is part of blitz-dom's public API (e.g. `Node::style`,
@@ -135,7 +137,9 @@ pub use markup5ever::{
 pub use mutator::DocumentMutator;
 pub use node::{Attribute, DocumentData, ElementData, Node, NodeData, TextNodeData};
 pub use parley::FontContext;
-pub use scrolling::{ScrollBehavior, ScrollLogicalPosition};
+pub use scrolling::{
+    ScrollBehavior, ScrollContainer, ScrollLogicalPosition, ScrollStep, SnapChange,
+};
 pub use sheets::{UserAgentStyles, UserAgentStylesheet}; // acrender
 pub use tree::NodeTree;
 

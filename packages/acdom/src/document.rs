@@ -7,7 +7,7 @@ use crate::layout::replaced::IntrinsicSizes;
 use crate::mutator::ViewportMut;
 use crate::net::{Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler};
 use crate::node::{ImageData, ImageKey, NodeFlags, SpecialElementData, Status, TextBrush};
-use crate::scrolling::ScrollAnimationState;
+use crate::scrolling::ScrollToState;
 use crate::selection::TextSelection;
 use crate::sheets::{NodeSheet, UserAgentStylesheet};
 use crate::traits::events::HitResult;
@@ -277,8 +277,16 @@ pub struct BaseDocument {
     /// by the nearest part they are in (laid out against a positioned part but hoisted to the
     /// table, they move with it when it sticks); listed with the sticky boxes after each layout
     pub(crate) sticky_part_boxes: HashMap<NodeId, Vec<NodeId>>,
-    /// Whether and what kind of scroll animation is currently in progress
-    pub(crate) scroll_animation: ScrollAnimationState,
+    /// The smooth scrolls in progress, at most one of each scroller
+    pub(crate) scroll_animations: Vec<ScrollToState>,
+    /// acrender: the last smooth scroll, and those that are over (`take_finished_scrolls`)
+    pub(crate) scroll_serial: u32,
+    pub(crate) finished_scrolls: Vec<(u32, bool)>,
+    /// acrender: the snap containers and areas, and what is snapped to what
+    pub(crate) scroll_snap: crate::scrolling::snap::ScrollSnap,
+    pub(crate) initial_scrolls: crate::scrolling::initial::InitialScrolls,
+    /// acrender: the boxes that keep their place when a layout changes what is above them
+    pub(crate) scroll_anchors: crate::scrolling::anchor::ScrollAnchors,
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
@@ -570,7 +578,12 @@ impl BaseDocument {
             sticky_nodes: Vec::new(),
             sticky_shifted: HashSet::new(),
             sticky_part_boxes: HashMap::new(),
-            scroll_animation: ScrollAnimationState::None,
+            scroll_animations: Vec::new(),
+            scroll_serial: 0,
+            finished_scrolls: Vec::new(),
+            scroll_snap: Default::default(),
+            initial_scrolls: Default::default(),
+            scroll_anchors: Default::default(),
             text_selection: TextSelection::default(),
         };
 
@@ -1098,6 +1111,9 @@ impl BaseDocument {
         }
         self.scrollbar_activity.remove(&node_id);
         self.scrolled_nodes.remove(&node_id);
+        self.scroll_snap.removed(node_id);
+        self.initial_scrolls.removed(node_id);
+        self.stop_scroll_animation(crate::scrolling::ScrollTarget::Node(node_id));
     }
 
     pub(crate) fn drop_node_ignoring_parent(&mut self, node_id: NodeId) -> Option<Node> {
@@ -2598,7 +2614,8 @@ impl BaseDocument {
     pub fn is_animating(&self) -> bool {
         self.has_active_animations
             | self.subdoc_is_animating
-            | (self.scroll_animation != ScrollAnimationState::None)
+            | !self.scroll_animations.is_empty()
+            | self.scroll_snap.is_waiting()
             | self.scrollbars_animating()
     }
 
@@ -2690,6 +2707,13 @@ impl BaseDocument {
             (el.name.local == local_name!("a") && el.attr(local_name!("name")) == Some(fragment))
                 .then_some(id)
         })
+    }
+
+    /// acrender: where the border box of `node_id` starts in the page if nothing is transformed;
+    /// none for what has no box
+    pub fn position_in_page(&self, node_id: NodeId) -> Option<crate::util::Point<f32>> {
+        self.nodes.get(node_id)?.try_layout_data()?;
+        Some(self.physical_unrounded_geometry(node_id).0)
     }
 
     /// `node_id`'s document-relative position and unrounded (sub-pixel) layout in physical

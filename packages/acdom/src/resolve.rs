@@ -49,6 +49,7 @@ impl BaseDocument {
 
         self.animation_clock = current_time_for_animations;
         self.resolve_scroll_animation();
+        self.snap_rested_scrollers(); // acrender
 
         // Stamp scrollbars shown since the last resolve, and drop the entries
         // whose fade-out has finished (also sheds entries for removed nodes).
@@ -68,6 +69,9 @@ impl BaseDocument {
         self.flush_pending_device_changes();
         self.flush_image_updates(); // acrender
         self.update_font_faces(); // acrender
+
+        // acrender: what each scrolled box shows now, to keep it where it is
+        self.pick_scroll_anchors();
 
         // acrender: whether layout ran, and the damage that reached the root
         let mut laid_out = false;
@@ -132,6 +136,7 @@ impl BaseDocument {
             }
             timer.record_time("layout");
             if laid_out {
+                self.follow_scroll_anchors();
                 // acrender: a box whose content shrank keeps no scroll offset beyond its new end
                 self.clamp_scroll_offsets();
                 self.nodes.bump_geometry_generation();
@@ -150,6 +155,8 @@ impl BaseDocument {
 
         // Resolve transforms
         self.resolve_transforms(root_node_id);
+        self.scroll_to_initial_targets(); // acrender
+        self.snap_after_layout(); // acrender
         timer.record_time("transform");
 
         // Build paint children / stacking contexts for damaged subtrees. Runs

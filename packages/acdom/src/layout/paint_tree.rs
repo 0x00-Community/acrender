@@ -94,24 +94,28 @@ fn chain_offset(
 /// "the root element" is a box whose containing block is the document or none
 /// (checking for none alone never matched, and fixed boxes scrolled away)
 pub(crate) fn fixed_scroll_cancel(tree: &NodeTree, id: NodeId) -> Point<f32> {
-    let Some(node) = tree.get(id) else {
-        return Point::ZERO;
-    };
-    if node.taffy_position() == taffy::Position::Fixed
-        && let Some(cb) = node.containing_block().and_then(|id| tree.get(id))
-        && cb
-            .containing_block()
-            .and_then(|id| tree.get(id))
-            .is_none_or(|parent| matches!(parent.data, crate::node::NodeData::Document(_)))
-    {
+    fixed_to_viewport(tree, id).map_or(Point::ZERO, |cb| {
         let scroll_offset = *cb.scroll_offset();
         let viewport_scroll = tree.viewport_scroll();
-        return Point {
+        Point {
             x: scroll_offset.x as f32 + viewport_scroll.x as f32,
             y: scroll_offset.y as f32 + viewport_scroll.y as f32,
-        };
+        }
+    })
+}
+
+/// acrender: the containing block of `id` when that is the viewport's and `id` stays in place
+/// while the viewport scrolls
+pub(crate) fn fixed_to_viewport(tree: &NodeTree, id: NodeId) -> Option<&Node> {
+    let node = tree.get(id)?;
+    if node.taffy_position() != taffy::Position::Fixed {
+        return None;
     }
-    Point::ZERO
+    let cb = node.containing_block().and_then(|id| tree.get(id))?;
+    cb.containing_block()
+        .and_then(|id| tree.get(id))
+        .is_none_or(|parent| matches!(parent.data, crate::node::NodeData::Document(_)))
+        .then_some(cb)
 }
 
 /// acrender: a box that paints as a layer of its nearest stacking context (CSS 2.1 Appendix E

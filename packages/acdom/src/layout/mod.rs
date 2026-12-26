@@ -815,8 +815,14 @@ impl LayoutPassState<'_> {
 
                 // The default CSS file will set
                 match display {
-                    Display::Block => compute_block_layout(self, node_id, inputs, block_ctx),
-                    Display::FlowRoot => compute_block_layout(self, node_id, inputs, None),
+                    Display::Block | Display::FlowRoot => {
+                        let block_ctx = block_ctx.filter(|_| display == Display::Block);
+                        let mut output = compute_block_layout(self, node_id, inputs, block_ctx);
+                        if inputs.run_mode == RunMode::PerformLayout {
+                            self.add_margins_to_overflow(node_id, inputs, &mut output);
+                        }
+                        output
+                    }
                     Display::Flex => {
                         #[cfg(feature = "writing-mode")]
                         {
