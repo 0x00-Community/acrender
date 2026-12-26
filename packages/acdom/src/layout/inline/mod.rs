@@ -4,6 +4,7 @@ mod build;
 #[cfg(feature = "floats")]
 mod floats; // acrender
 mod layout;
+mod line_ends; // acrender
 mod tabs; // acrender
 
 pub(crate) use build::build_inline_layout_into;
@@ -1054,6 +1055,33 @@ mod tests {
             // next to a box
             ("aaaa<i><u></u>b</i>", "aaaa|[*b]"),
             ("<u></u><u></u><i>bbb</i>", "**|[bbb]"),
+        ];
+        assert_eq!(
+            lines(&cases.map(|(row, _)| row)),
+            cases.map(|(_, want)| want)
+        );
+    }
+
+    /// White space a line begins or ends with is not in it, and the edges of elements next to it
+    /// are no content that it would be between (Chrome 159)
+    #[test]
+    fn white_space_at_an_end_of_a_line_is_not_in_an_element_with_edges() {
+        let cases = [
+            ("<i> ab </i>", "[ab]"),
+            ("<i><i> ab </i> </i>", "[[ab]]"),
+            ("<i>ab </i> <!-- --><b> </b>", "[ab]"),
+            ("<i>ab </i><b style='position: absolute'>x</b>", "[ab]"),
+            ("<i>ab </i><br>c", "[ab]\n|c"),
+            ("<i>ab </i> <br><i> c</i>", "[ab]\n|[c]"),
+            ("x <i> ab </i> ", "x [ab]"),
+            ("x<i> ab </i>", "x[ ab]"),
+            ("<i> </i>ab", "[]ab"),
+            ("a<i> </i>", "a[]"),
+            ("a<i> </i>b", "a[ ]b"),
+            ("<i>ab </i><u></u>", "[ab ]*"),
+            ("<i>ab </i> <b style='white-space: pre'> </b>", "[ab ] "),
+            ("<i style='white-space: pre'> ab </i>", "[ ab ]"),
+            ("<i style='white-space: pre-line'> ab \n </i> c", "[ab\n|]c"),
         ];
         assert_eq!(
             lines(&cases.map(|(row, _)| row)),

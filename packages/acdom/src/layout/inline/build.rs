@@ -6,6 +6,7 @@ use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, Whi
 use std::rc::Rc;
 
 use super::breaks::{Object, Sources, tailored};
+use super::line_ends::LineEnds;
 use super::tabs::Tabs;
 use crate::{
     NodeData, acss_to_parley,
@@ -15,6 +16,15 @@ use crate::{
     layout::text_transform::{CaseTransform, TextTransformer},
     node::{ListItemLayout, ListItemLayoutPosition, Marker, TextBrush, TextLayout},
 };
+
+/// acrender: one step of [`build_inline_layout_into`]: a node to add, with the text
+/// transform of its parent, or the end of an element's span (and the box of its end edge, or
+/// for an element without edges where in the text it starts)
+pub(super) enum Step {
+    Visit(NodeId, Rc<CaseTransform>),
+    Close(Option<InlineBox>),
+    CloseAt(NodeId, crate::node::SpanStart),
+}
 
 pub(crate) fn build_inline_layout_into(
     nodes: &crate::NodeTree,
@@ -93,51 +103,23 @@ pub(crate) fn build_inline_layout_into(
     empty_spans.clear();
     let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
 
-    if let Some(before_id) = root_node.before() {
-        build_inline_layout_recursive(
-            &mut builder,
-            (
-                &mut text_transformer,
-                &mut empty_spans,
-                &mut breaks,
-                &mut tabs,
-            ),
-            nodes,
-            before_id,
-            &text_transform,
-            scale,
-        );
-    }
-    for child_id in root_node.children.iter().copied() {
-        build_inline_layout_recursive(
-            &mut builder,
-            (
-                &mut text_transformer,
-                &mut empty_spans,
-                &mut breaks,
-                &mut tabs,
-            ),
-            nodes,
-            child_id,
-            &text_transform,
-            scale,
-        );
-    }
-    if let Some(after_id) = root_node.after() {
-        build_inline_layout_recursive(
-            &mut builder,
-            (
-                &mut text_transformer,
-                &mut empty_spans,
-                &mut breaks,
-                &mut tabs,
-            ),
-            nodes,
-            after_id,
-            &text_transform,
-            scale,
-        );
-    }
+    let content = (root_node.before().into_iter())
+        .chain(root_node.children.iter().copied())
+        .chain(root_node.after())
+        .collect();
+    build_inline_layout_recursive(
+        &mut builder,
+        (
+            &mut text_transformer,
+            &mut empty_spans,
+            &mut breaks,
+            &mut tabs,
+        ),
+        nodes,
+        content,
+        &text_transform,
+        scale,
+    );
 
     // acrender: where the lines may break, see `breaks`
     let plan = breaks.plan(builder.text(), |id| {
@@ -259,16 +241,7 @@ pub(crate) fn build_inline_layout_into(
         }
     }
 
-    /// acrender: one step of [`build_inline_layout_recursive`]: a node to add, with the text
-    /// transform of its parent, or the end of an element's span (and the box of its end edge, or
-    /// for an element without edges where in the text it starts)
-    enum Step {
-        Visit(NodeId, Rc<CaseTransform>),
-        Close(Option<InlineBox>),
-        CloseAt(NodeId, crate::node::SpanStart),
-    }
-
-    /// acrender: adds `node_id` and what is in it to `builder` in document order, with a stack of
+    /// acrender: adds `content` and what is in it to `builder` in document order, with a stack of
     /// its own rather than recursively, as inline content can nest deeper than a thread's stack
     /// holds frames: an element's span is closed once its content is in
     fn build_inline_layout_recursive(
@@ -280,7 +253,7 @@ pub(crate) fn build_inline_layout_into(
             &mut Tabs,
         ),
         nodes: &crate::NodeTree,
-        node_id: NodeId,
+        content: Vec<NodeId>,
         parent_text_transform: &CaseTransform,
         scale: f32,
     ) {
@@ -288,7 +261,11 @@ pub(crate) fn build_inline_layout_into(
         let vertical_align = |node: &crate::Node, style: &acss::ComputedStyle| {
             acss_to_parley::vertical_align_in(style, parent_box_font_size(nodes, node), scale)
         };
-        let mut pending = vec![Step::Visit(node_id, Rc::new(parent_text_transform.clone()))];
+        let text_transform = Rc::new(parent_text_transform.clone());
+        let mut pending: Vec<Step> = (content.into_iter().rev())
+            .map(|node| Step::Visit(node, text_transform.clone()))
+            .collect();
+        let mut line_ends = LineEnds::new(builder.text());
         while let Some(step) = pending.pop() {
             let (node_id, parent_text_transform) = match step {
                 Step::Visit(node_id, text_transform) => (node_id, text_transform),
@@ -385,6 +362,7 @@ pub(crate) fn build_inline_layout_into(
                                             .unwrap_or_default(),
                                     });
                                     breaks.object(builder.text(), Object::Atomic);
+                                    line_ends.added(builder.text());
                                 }
                             } else if *tag_name == local_name!("br") {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -404,6 +382,7 @@ pub(crate) fn build_inline_layout_into(
                                 ]);
                                 builder.push_text("\n");
                                 builder.pop_style_span();
+                                line_ends.added(builder.text());
                                 text_transformer.word_break(builder);
                             } else {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -484,6 +463,7 @@ pub(crate) fn build_inline_layout_into(
                                         .unwrap_or_default(),
                                 });
                                 breaks.object(builder.text(), Object::Atomic);
+                                line_ends.added(builder.text());
                             }
                         }
                     };
@@ -494,6 +474,7 @@ pub(crate) fn build_inline_layout_into(
 
                     let text =
                         text_transformer.transform(&data.content, &parent_text_transform, builder);
+                    let text = line_ends.trim(nodes, node, text, &pending);
                     let start = builder.text().len();
                     // acrender: the style the text has is its parent's
                     let parent = node.parent.unwrap_or(node_id);
@@ -507,6 +488,9 @@ pub(crate) fn build_inline_layout_into(
                     match keeps_tabs {
                         true => tabs.push(builder, text, parent),
                         false => builder.push_text(text),
+                    }
+                    if builder.text().len() > start {
+                        line_ends.added_text(builder.text());
                     }
                     let anywhere = nodes[parent].style().is_some_and(|style| {
                         *style.groups.word_break() == WordBreak::BreakAll

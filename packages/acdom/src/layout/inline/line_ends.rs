@@ -1,0 +1,169 @@
+//! acrender: the collapsible white space a line begins or ends with, where the edges of inline
+//! elements are between it and the end of the line (`<a style="padding: 4px"> text </a>`).
+//!
+//! It is taken out of the line (css-text-3 §4.1.1, §4.1.2), to which those edges are no content.
+//! Parley does so at the start and the end of the text and next to a forced break, but the edges
+//! are inline boxes to it (see [`InlineEdge`](crate::node::InlineEdge)), which it keeps white space
+//! next to. So that white space is left out of the text.
+use super::build::Step;
+use crate::layout::display::{Display, DisplayInside, DisplayOutside};
+use crate::layout::replaced::is_inline_box_element;
+use crate::{Node, NodeData, NodeId, NodeTree, acss_to_parley};
+use acss::properties::keywords::Float;
+use parley::WhiteSpaceCollapse;
+
+/// Where a line that is built has come to
+pub(super) struct LineEnds {
+    /// Nothing is on the line but edges
+    at_start: bool,
+    /// What is last on it but for edges is a collapsible space, which more of them go into
+    after_space: bool,
+    /// Whether something else follows on the line, once that is known
+    goes_on: Option<bool>,
+}
+
+/// What an element or a text does to the line it is on
+enum Content {
+    /// Nothing: it has none, or is not in the line
+    None,
+    /// It is something on the line
+    Some,
+    /// It ends the line
+    Break,
+    /// What is in it does
+    Inside,
+}
+
+fn collapse_of(nodes: &NodeTree, text: &Node) -> WhiteSpaceCollapse {
+    let style = text.parent.and_then(|parent| nodes.get(parent)?.style());
+    style.map_or(WhiteSpaceCollapse::Collapse, |style| {
+        acss_to_parley::white_space_collapse(style)
+    })
+}
+
+fn is_collapsible(collapse: WhiteSpaceCollapse) -> fn(char) -> bool {
+    match collapse {
+        WhiteSpaceCollapse::Collapse => |c| c.is_ascii_whitespace(),
+        WhiteSpaceCollapse::PreserveBreaks => |c| matches!(c, ' ' | '\t'),
+        WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces => |_| false,
+    }
+}
+
+fn is_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+impl Content {
+    fn of(nodes: &NodeTree, node: &Node) -> Self {
+        let element = match &node.data {
+            NodeData::Text(data) => {
+                let text = data
+                    .content
+                    .trim_start_matches(is_collapsible(collapse_of(nodes, node)));
+                return match text.chars().next() {
+                    None => Content::None,
+                    Some(c) if is_break(c) => Content::Break,
+                    Some(_) => Content::Some,
+                };
+            }
+            NodeData::Element(element) | NodeData::AnonymousBlock(element) => element,
+            _ => return Content::None,
+        };
+        let hidden = *element.name.local == *"input"
+            && element.attr(crate::local_name!("type")) == Some("hidden");
+        if hidden || node.is_in_top_layer() {
+            return Content::None;
+        }
+        let display = node.display_style().unwrap_or(Display::inline());
+        match (display.outside(), display.inside()) {
+            (DisplayOutside::None, DisplayInside::None) => Content::None,
+            (DisplayOutside::None, DisplayInside::Contents) => Content::Inside,
+            (DisplayOutside::Inline, DisplayInside::Flow) if !is_inline_box_element(element) => {
+                match *element.name.local == *"br" {
+                    true => Content::Break,
+                    false => Content::Inside,
+                }
+            }
+            _ if node.is_out_of_flow()
+                || (node.style()).is_some_and(|style| *style.groups.float() != Float::None) =>
+            {
+                Content::None
+            }
+            _ => Content::Some,
+        }
+    }
+}
+
+impl LineEnds {
+    /// At the end of `text`
+    pub(super) fn new(text: &str) -> Self {
+        Self {
+            at_start: text.is_empty() || text.ends_with(is_break),
+            after_space: false,
+            goes_on: None,
+        }
+    }
+
+    /// A box or a line break was added, and `text` is the text now
+    pub(super) fn added(&mut self, text: &str) {
+        *self = Self::new(text);
+    }
+
+    /// What [`Self::trim`] gave was added, and `text` is the text now
+    pub(super) fn added_text(&mut self, text: &str) {
+        self.at_start = text.ends_with(is_break);
+        self.goes_on = None;
+    }
+
+    /// What of `text`, that of `node`, is on the line. `pending`: what comes after it, last first
+    pub(super) fn trim<'t>(
+        &mut self,
+        nodes: &NodeTree,
+        node: &Node,
+        text: &'t str,
+        pending: &[Step],
+    ) -> &'t str {
+        let collapsible = is_collapsible(collapse_of(nodes, node));
+        let text = match self.at_start || self.after_space {
+            true => text.trim_start_matches(collapsible),
+            false => text,
+        };
+        if text.is_empty() {
+            return text;
+        }
+        self.after_space = text.ends_with(collapsible);
+        if !self.after_space {
+            return text;
+        }
+        let goes_on = *(self.goes_on).get_or_insert_with(|| goes_on(nodes, pending));
+        match goes_on {
+            true => text,
+            false => text.trim_end_matches(collapsible),
+        }
+    }
+}
+
+/// Whether there is something to come before the line ends
+fn goes_on(nodes: &NodeTree, pending: &[Step]) -> bool {
+    let visits = pending.iter().rev().filter_map(|step| match step {
+        Step::Visit(node, _) => Some(*node),
+        Step::Close(_) | Step::CloseAt(..) => None,
+    });
+    let mut inside: Vec<NodeId> = Vec::new();
+    for node in visits {
+        inside.push(node);
+        while let Some(node) = inside.pop().and_then(|node| nodes.get(node)) {
+            match Content::of(nodes, node) {
+                Content::None => {}
+                Content::Some => return true,
+                Content::Break => return false,
+                Content::Inside => {
+                    inside.extend(node.after());
+                    inside.extend(node.children.iter().rev());
+                    inside.extend(node.before());
+                }
+            }
+        }
+    }
+    false
+}
