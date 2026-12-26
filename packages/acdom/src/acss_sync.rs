@@ -523,6 +523,7 @@ impl BaseDocument {
             .get_mut()
             .set_assigned(id(slot), given.as_deref());
         self.acss_result(result, "set_assigned", slot);
+        self.acss_direction_changed_of(slot);
     }
 
     /// `child` was taken out of `old_parent`'s `children` (and its `parent` cleared).
@@ -627,6 +628,9 @@ impl BaseDocument {
         }
         self.acss_result(result, "attribute", node);
         self.acss_state_changed(node);
+        if plain && (name.local == local_name!("type") || name.local == local_name!("value")) {
+            self.acss_direction_changed_of(node);
+        }
         if plain
             && &*name.local == "cellpadding"
             && self.acss_table_part(node) == Some(TablePart::Table)
@@ -1105,6 +1109,36 @@ mod tests {
             "the paragraph turns rtl with its text"
         );
         clean(&doc);
+    }
+
+    /// (Chrome 159)
+    #[test]
+    fn dir_auto_of_a_field_follows_its_value() {
+        let html = "<input id=i dir=auto value='\u{5d0}'><input id=c type=checkbox dir=auto \
+                    value='\u{5d0}'><textarea id=t dir=auto>\u{5d0}</textarea><div id=d dir=auto>\
+                    <p dir=foo>\u{5d0}</p></div>";
+        let mut doc = crate::test_html::load(html, DocumentConfig::default());
+        let rtl = |doc: &BaseDocument| {
+            let found = doc.query_selector_all("[id]:dir(rtl)").unwrap();
+            let id = |node: &NodeId| doc.nodes[*node].attr(local_name!("id")).unwrap().to_owned();
+            found.iter().map(id).collect::<Vec<_>>().join(" ")
+        };
+        doc.resolve(0.0);
+        assert_eq!(
+            rtl(&doc),
+            "i t d",
+            "a checkbox has no text, `foo` is no direction"
+        );
+        let [input, area] = ["i", "t"].map(|id| doc.get_element_by_id(id).unwrap());
+        doc.set_field_direction(input, "12 a \u{5d0}");
+        doc.set_field_direction(area, "");
+        doc.resolve(0.0);
+        assert_eq!(rtl(&doc), "d");
+        doc.set_field_direction(input, "\u{5d0}");
+        assert_eq!(rtl(&doc), "i d");
+        doc.mutate()
+            .set_attribute(input, qual_name!("type"), "radio");
+        assert_eq!(rtl(&doc), "d");
     }
 
     #[test]

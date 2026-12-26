@@ -84,6 +84,11 @@ pub struct ElementData {
     /// `:state()` matches. Set with [`DocumentMutator::set_custom_state`](crate::DocumentMutator::set_custom_state)
     pub custom_states: ThinVec<LocalName>,
 
+    /// acrender: the direction of the first strong character of a field's value, once that is not its
+    /// `value` attribute's or its text's. Set with
+    /// [`BaseDocument::set_field_direction`](crate::BaseDocument::set_field_direction)
+    pub(crate) value_direction: Option<Option<acss::properties::keywords::Direction>>,
+
     /// acrender: an \<object\> that shows a document (a nested frame the host draws as its canvas
     /// picture) rather than its fallback content: it is then a replaced box whose children are not
     /// laid out or drawn. Set with [`BaseDocument::set_object_shows_document`](crate::BaseDocument::set_object_shows_document)
@@ -440,6 +445,7 @@ impl Clone for ElementData {
             image_request: None,
             image_shown: self.image_shown.clone(),
             image_asks: 0,
+            value_direction: None,
             image_changes: 0,
             image_width: None,
             image_dimensions: None,
@@ -558,6 +564,7 @@ impl ElementData {
             image_request: None,
             image_shown: None,
             image_asks: 0,
+            value_direction: None,
             image_changes: 0,
             image_width: None,
             image_dimensions: None,
