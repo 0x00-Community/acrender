@@ -116,6 +116,46 @@ impl Node {
         })
     }
 
+    /// acrender: whether this is a table cell that `empty-cells: hide` leaves unpainted: one of the
+    /// separated borders model without in-flow or floating contents, collapsed white space aside
+    /// (CSS 2.1 §17.6.1.1). As in Chrome the backgrounds of its row and columns still show
+    pub fn is_hidden_empty_cell(&self) -> bool {
+        use acss::properties::keywords::{BorderCollapse, EmptyCells};
+        let hides = self.style().is_some_and(|style| {
+            *style.groups.empty_cells() == EmptyCells::Hide
+                && *style.groups.border_collapse() == BorderCollapse::Separate
+        });
+        hides && self.is_table_cell() && !self.has_flow_contents()
+    }
+
+    /// Whether a child, a pseudo-element or one of those of a `display: contents` child has a box in
+    /// the flow or floats
+    fn has_flow_contents(&self) -> bool {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            let pseudos = node.before().into_iter().chain(node.after());
+            for child in node.children.iter().copied().chain(pseudos) {
+                let child = self.with(child);
+                if child.is_text_node() {
+                    if !child.is_collapsible_whitespace_node() {
+                        return true;
+                    }
+                    continue;
+                }
+                let Some(display) = child.display_style() else {
+                    continue;
+                };
+                match display.inside() {
+                    DisplayInside::Contents => pending.push(child),
+                    DisplayInside::None => {}
+                    _ if child.is_out_of_flow() => {}
+                    _ => return true,
+                }
+            }
+        }
+        false
+    }
+
     /// acrender: the layout context of a table root (`display: table`)
     pub fn table_context(&self) -> Option<&crate::layout::table::TableContext> {
         match &self.element_data()?.special_data {

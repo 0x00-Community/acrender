@@ -158,7 +158,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // acrender: `visibility: hidden` / `collapse` hides only what the element paints itself; its
         // descendants paint by their own `visibility` (CSS 2.1 §11.2), and its clips and effects still
         // apply to them
-        let shown = *style.groups.visibility() == Visibility::Visible;
+        let shown =
+            *style.groups.visibility() == Visibility::Visible && !node.is_hidden_empty_cell();
 
         // acrender: the opacity, filter, clip-path and mask of a <foreignObject> are those of its
         // item of the <svg>'s tree (`crate::svg_tree`)

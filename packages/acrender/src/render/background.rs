@@ -433,7 +433,12 @@ impl ElementCx<'_, '_> {
         }
 
         let cell_rect = |cell_id: NodeId| -> Option<Rect> {
-            let layout = self.context.dom.get_node(cell_id)?.final_layout();
+            let cell = self.context.dom.get_node(cell_id)?;
+            // acrender: a hidden cell shows none of them, as in Chrome
+            if *cell.style()?.groups.visibility() != Visibility::Visible {
+                return None;
+            }
+            let layout = cell.final_layout();
             Some(Rect::new(
                 layout.location.x as f64,
                 layout.location.y as f64,

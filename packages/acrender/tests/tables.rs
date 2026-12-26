@@ -1,6 +1,8 @@
 //! acrender: the widths of the columns and the heights of the rows of tables, against Chrome 159.
 //! `data/tables.tsv` holds a name, a page and its border boxes (x, y, width and height of each
 //! element of class `r`) by line
+#[path = "support/raster.rs"]
+mod raster;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -96,4 +98,56 @@ fn a_cell_is_as_high_as_its_height_says_in_quirks_mode() {
         (heights(&quirks), heights(&standards)),
         ([100.0; 2], [142.0, 141.0])
     );
+}
+
+/// `empty-cells: hide` as in Chrome 159: a cell without in-flow or floating contents paints
+/// neither its background nor its border, and its row's background still shows there
+#[test]
+fn empty_cells_are_hidden() {
+    let colour = |cell: &str, style: &str| {
+        let html = format!(
+            "<!DOCTYPE html><style>body {{ margin: 0 }} table {{ border-spacing: 0; {style} }} \
+             tr {{ background: #0f0 }} i {{ display: none }} b {{ float: left }} \
+             u {{ position: absolute }} p {{ display: contents }} .q::before {{ content: '' }} \
+             td {{ width: 40px; height: 40px; padding: 0; border: 4px solid #00f; \
+             background: #f00 }}</style><table><tr>{cell}</tr></table>"
+        );
+        let mut doc = support::resolved(&html);
+        let mut scene = acde_scene::Scene::new();
+        acrender::paint_scene(&mut scene, &mut doc, 1.0, 60, 60, 0, 0);
+        let shot = raster::rasterize(&scene, (60, 60)).on_white();
+        let at = |x: usize, y: usize| shot.rgba[(y * 60 + x) * 4..][..3].to_vec();
+        (at(2, 2), at(24, 24))
+    };
+    let (red, green, blue) = (vec![255, 0, 0], vec![0, 255, 0], vec![0, 0, 255]);
+    let empty = [
+        "<td></td>",
+        "<td> <!-- c --> </td>",
+        "<td><i>x</i></td>",
+        "<td><u>x</u></td>",
+        "<td><p> </p></td>",
+    ];
+    for cell in empty {
+        let hidden = colour(cell, "empty-cells: hide");
+        assert_eq!(hidden, (green.clone(), green.clone()), "{cell}");
+        let shown = colour(cell, "");
+        assert_eq!(shown, (blue.clone(), red.clone()), "{cell}");
+        let collapsed = colour(cell, "empty-cells: hide; border-collapse: collapse");
+        assert_eq!(collapsed.1, red, "{cell}");
+    }
+    let full = [
+        "<td>&nbsp;</td>",
+        "<td><b></b></td>",
+        "<td><s></s></td>",
+        "<td class=q></td>",
+        "<td><p>&nbsp;</p></td>",
+        "<td style='white-space: pre'> </td>",
+    ];
+    for cell in full {
+        let shown = colour(cell, "empty-cells: hide");
+        assert_eq!(shown, (blue.clone(), red.clone()), "{cell}");
+    }
+    // a hidden cell has nothing of its row
+    let hidden = colour("<td style='visibility: hidden'>x</td>", "");
+    assert_eq!(hidden, (vec![255; 3], vec![255; 3]));
 }
