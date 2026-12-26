@@ -22,7 +22,6 @@ use crate::{
     DocumentConfig, DocumentMutator, DummyHtmlParserProvider, ElementData, HtmlParserProvider,
     MediaType, Node, NodeData, Printing, TextNodeData,
 };
-use linebender_resource_handle::Blob;
 use markup5ever::{LocalName, local_name};
 use parley::PlainEditorDriver;
 use smallvec::SmallVec;
@@ -343,20 +342,15 @@ pub struct BaseDocument {
     /// Cache of loaded images, keyed by URL. Allows reusing images across multiple
     /// elements without re-fetching from the network.
     pub(crate) image_cache: HashMap<ImageKey, ImageData>,
-    /// acrender: fonts registered from @font-face loads (count, bytes), see `memory`
-    pub(crate) fonts_registered: (usize, usize),
     /// acrender: the viewport (CSS px) the last layout ran for; resolve skips layout when it has not
     /// changed and nothing needs relayout
     pub(crate) laid_out_viewport: Option<(f32, f32)>,
     /// acrender: geometry generation `refresh_hover` last ran at
     pub(crate) hover_geometry_generation: u64,
-    /// acrender: @font-face faces registered, by hash of bytes + descriptors (the blob is the one
-    /// fontique keeps, so holding it costs nothing)
-    pub(crate) font_faces: HashMap<u64, Vec<(Blob<u8>, String)>>,
-    /// acrender: faces added through the CSS Font Loading API, by the caller's key (font_loading.rs)
-    pub(crate) script_faces: HashMap<u64, crate::font_loading::ScriptFace>,
-    /// acrender: see `net::FontSources`
-    pub(crate) font_sources: crate::net::FontSources,
+    /// acrender: `@font-face` rules came into effect or left it (web_fonts.rs)
+    pub(crate) font_faces_dirty: bool,
+    /// acrender: see `font_face_changes`
+    pub(crate) font_face_changes: u64,
     /// acrender: this document's parsed SVGs (see util::SvgCache)
     pub(crate) svg_cache: crate::util::SvgCache,
     /// acrender: how it is shown, when it is the document of an SVG image (see [`crate::svg::SvgDocument`])
@@ -537,7 +531,6 @@ impl BaseDocument {
 
             deferred_construction_nodes: Vec::new(),
             image_cache: HashMap::new(),
-            fonts_registered: (0, 0),
             laid_out_viewport: None,
             hover_geometry_generation: 0,
             svg_cache: Default::default(),
@@ -546,9 +539,8 @@ impl BaseDocument {
             #[cfg(feature = "svg")]
             svgz: None,
             font_generation: 0,
-            font_faces: Default::default(),
-            script_faces: Default::default(),
-            font_sources: Default::default(),
+            font_faces_dirty: false,
+            font_face_changes: 0,
             image_order: Default::default(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
@@ -1647,6 +1639,7 @@ impl BaseDocument {
             .and_then(|l| parley::Language::parse(l).ok());
         let brush = TextBrush::from_id(self.root_node().id);
         let mut font_ctx = self.font_ctx.lock().unwrap();
+        self.nodes.web_fonts.want_canvas(&mut font_ctx, &font, text);
         crate::fonts::layout_canvas_line(
             &mut font_ctx,
             &mut self.layout_ctx,
@@ -1655,6 +1648,12 @@ impl BaseDocument {
             text,
             &font,
         )
+    }
+
+    /// acrender: whether pictures of backgrounds or masks are on their way
+    pub fn is_loading_style_images(&self) -> bool {
+        let mut waiting = self.pending_images.values().flatten();
+        waiting.any(|(_, kind)| matches!(kind, ImageType::Background(_) | ImageType::Mask(_)))
     }
 
     /// acrender: the document's fonts, to share with text laid out elsewhere (`CanvasTextShaper`)
@@ -1682,12 +1681,13 @@ impl BaseDocument {
             });
         drop(engine);
         let svg_cache = self.svg_cache.stats();
+        let (fonts, font_bytes) = self.nodes.web_fonts.memory();
         MemoryStats {
             nodes: self.nodes.len(),
             images: self.image_cache.len(),
             image_bytes,
-            fonts: self.fonts_registered.0,
-            font_bytes: self.fonts_registered.1,
+            fonts,
+            font_bytes,
             svg_cache: svg_cache.0,
             svg_cache_bytes: svg_cache.1,
             stylesheets: self.node_sheets.len(),
@@ -1745,6 +1745,7 @@ impl BaseDocument {
         for id in dead {
             if let Some(sheet) = self.node_sheets.remove(&id) {
                 self.acss.engine.get_mut().remove_sheet(sheet.id);
+                self.font_faces_changed();
             }
         }
         self.drop_adopted_of_dead_hosts(alive);
@@ -1956,61 +1957,7 @@ impl BaseDocument {
                 };
                 self.apply_iframe_html(node_id, res.request_id, res.resolved_url, &html);
             }
-            Resource::Font(bytes, overrides) => {
-                // acrender: each <style> / stylesheet with an @font-face fetches its fonts again (a web app
-                // opened again brings its CSS again); register a face (bytes + descriptors) only once,
-                // fontique never unregisters it
-                // (compared by hash, then by content on a hash match)
-                let descriptors = format!("{overrides:?}");
-                let key = {
-                    use std::hash::{Hash, Hasher};
-                    let mut h = std::collections::hash_map::DefaultHasher::new();
-                    bytes.hash(&mut h);
-                    descriptors.hash(&mut h);
-                    h.finish()
-                };
-                let faces = self.font_faces.entry(key).or_default();
-                if faces
-                    .iter()
-                    .any(|(b, d)| *d == descriptors && b.as_ref() == &bytes[..])
-                {
-                    return;
-                }
-                let font = Blob::new(Arc::new(bytes));
-                faces.push((font.clone(), descriptors));
-
-                // Build a `FontInfoOverride` from the `@font-face` descriptors
-                // captured during stylesheet parsing. Without this, parley
-                // reads the family name from the TTF's own metadata, which
-                // means CSS `font-family: 'Avenir Book'` won't match a font
-                // file that internally identifies as `Avenir 45 Book`.
-                let weight_override = overrides.weight.map(parley::fontique::FontWeight::new);
-                let info_override = parley::fontique::FontInfoOverride {
-                    family_name: overrides.family_name.as_deref(),
-                    weight: weight_override,
-                    style: overrides.style,
-                    ..Default::default()
-                };
-
-                // acrender: counted for memory()
-                self.fonts_registered.0 += 1;
-                self.fonts_registered.1 += font.len();
-                self.font_generation += 1;
-
-                // TODO: Investigate eliminating double-box
-                let mut global_font_ctx = self.font_ctx.lock().unwrap();
-                if let Some(family) = info_override.family_name {
-                    crate::fonts::make_way_for_page_faces(&mut global_font_ctx.collection, family);
-                }
-                global_font_ctx
-                    .collection
-                    .register_fonts(font.clone(), Some(info_override));
-
-                drop(global_font_ctx);
-
-                // TODO: see if we can only invalidate if resolved fonts may have changed
-                self.invalidate_inline_contexts();
-            }
+            Resource::Font(url, font) => self.font_file_came(&url, font),
             #[cfg(feature = "svg")]
             Resource::SvgFile(url, text) => self.svg_file_came(&url, text),
             Resource::None => {
@@ -2693,16 +2640,12 @@ impl BaseDocument {
         self.scroll_viewport_by(0.0, 0.0); // Clamp scroll offset
 
         // acrender: `@font-face` rules under a media condition (`@media`, an `@import`'s media
-        // list) may apply now; faces already loaded or in flight are not fetched again. Only when
+        // list) may apply now; those already loaded stay so. Only when
         // the rules in effect changed: a resize that flips no media query keeps them, and reading
         // every sheet's faces again (their `src` URLs parsed anew, `data:` fonts included) took
         // milliseconds on every frame of a window resize
         if rules_changed {
-            let owners: Vec<NodeId> = self.node_sheets.keys().copied().collect();
-            for owner in owners {
-                self.fetch_node_font_faces(owner);
-            }
-            self.fetch_all_adopted_font_faces();
+            self.font_faces_changed();
         }
 
         // Text is shaped at a specific scale factor, so cached inline layouts
@@ -3065,6 +3008,22 @@ impl BaseDocument {
             let layout_ctx = &mut self.layout_ctx;
             let driver = text_input.editor.driver(&mut font_ctx, layout_ctx);
             cb(driver)
+        }
+        self.want_input_fonts(node_id);
+    }
+
+    /// acrender: asks for the web fonts the text of the field `node` would be shown in
+    pub(crate) fn want_input_fonts(&self, node: NodeId) {
+        let Some(node) = self.nodes.get(node) else {
+            return;
+        };
+        let input = node.element_data().and_then(|el| el.text_input_data());
+        let (Some(input), Some(style)) = (input, node.style()) else {
+            return;
+        };
+        let mut fonts = self.font_ctx.lock().unwrap();
+        for piece in input.editor.text() {
+            self.nodes.web_fonts.want_styled(&mut fonts, style, piece);
         }
     }
 
@@ -3868,120 +3827,6 @@ mod hover_invalidation_tests {
             Some("https://example.com/a.png"),
             "unhover should flush the restored background image"
         );
-    }
-}
-
-#[cfg(test)]
-mod font_face_override_tests {
-    use super::*;
-    use crate::net::{FontFaceOverrides, Resource, ResourceLoadResponse};
-
-    /// Regression-pin for the `@font-face` descriptor-honouring fix.
-    ///
-    /// The bug was that `Resource::Font` carried only the raw font bytes,
-    /// so `load_resource` registered fonts with `info_override = None` and
-    /// parley fell back to the TTF's internal `name` table. After the fix,
-    /// `Resource::Font` carries `FontFaceOverrides` and `load_resource`
-    /// builds a `FontInfoOverride` from them — meaning a CSS-declared
-    /// `font-family` alias wins over the file's own metadata.
-    ///
-    /// We drive `load_resource` directly with a fabricated response rather
-    /// than go through HTML parsing → `fetch_font_face`, because the
-    /// downstream HTML parser lives in `blitz-html` (would be a circular
-    /// crate dependency). The mapping from `@font-face` descriptors into
-    /// `FontFaceOverrides` is covered by the unit tests in `net.rs`; this
-    /// test pins the load-side of the pipeline.
-    #[test]
-    fn font_face_overrides_alias_family_name() {
-        const ALIAS: &str = "AliasedFamily";
-
-        let mut document = BaseDocument::new(DocumentConfig::default());
-
-        // Sanity: the alias name is not registered before we feed the font.
-        {
-            let mut ctx = document.font_ctx.lock().unwrap();
-            assert!(
-                ctx.collection.family_id(ALIAS).is_none(),
-                "alias must not exist before registration",
-            );
-        }
-
-        // Drive `load_resource` with a `Resource::Font` whose overrides
-        // assert the CSS-side family name. We use the bullet font as a
-        // valid font payload — its internal `name` table is irrelevant to
-        // the assertion; what matters is whether the override wins.
-        let response = ResourceLoadResponse {
-            request_id: 0,
-            node_id: None,
-            resolved_url: Some(String::from("test://aliased-family")),
-            result: Ok(Resource::Font(
-                crate::traits::net::Bytes::from_static(crate::BULLET_FONT),
-                FontFaceOverrides {
-                    family_name: Some(String::from(ALIAS)),
-                    weight: Some(800.0),
-                    style: Some(parley::fontique::FontStyle::Italic),
-                },
-            )),
-        };
-        document.load_resource(response);
-
-        // The override must have taken effect: parley's `Collection` now
-        // resolves the CSS-declared alias to a registered family.
-        let mut ctx = document.font_ctx.lock().unwrap();
-        let family_id = ctx
-            .collection
-            .family_id(ALIAS)
-            .expect("CSS-declared family name should be registered as a family alias");
-        let resolved_name = ctx
-            .collection
-            .family_name(family_id)
-            .expect("family id should resolve back to a name");
-        assert_eq!(
-            resolved_name, ALIAS,
-            "registered family should report the CSS-declared name, \
-             not the font file's internal `name` table entry",
-        );
-    }
-
-    /// acrender: a stylesheet brought again does not fetch the fonts it already loaded
-    #[test]
-    fn font_face_source_is_fetched_once() {
-        use crate::traits::net::NetHandler;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        struct Fonts(AtomicUsize);
-        impl NetProvider for Fonts {
-            fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                handler.bytes(
-                    request.url.to_string(),
-                    crate::traits::net::Bytes::from_static(crate::BULLET_FONT),
-                );
-            }
-        }
-
-        let net = Arc::new(Fonts(AtomicUsize::new(0)));
-        let mut document = BaseDocument::new(DocumentConfig {
-            net_provider: Some(net.clone()),
-            base_url: Some("http://test.local/".into()),
-            ..Default::default()
-        });
-        let style = document
-            .mutate()
-            .create_element(crate::qual_name!("style", html), vec![]);
-        let url = url::Url::parse("http://test.local/").unwrap();
-        let css = "@font-face { font-family: A; src: url(a.ttf); }";
-        document.set_node_sheet(style, css, url.clone(), None);
-        document.handle_messages();
-        assert_eq!(net.0.load(Ordering::Relaxed), 1);
-
-        document.set_node_sheet(style, css, url.clone(), None);
-        assert_eq!(net.0.load(Ordering::Relaxed), 1);
-
-        // Other descriptors are another face
-        let bold = "@font-face { font-family: A; font-weight: 700; src: url(a.ttf); }";
-        document.set_node_sheet(style, bold, url, None);
-        assert_eq!(net.0.load(Ordering::Relaxed), 2);
     }
 }
 

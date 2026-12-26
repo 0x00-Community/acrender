@@ -2,26 +2,13 @@ use crate::traits::node_id::NodeId;
 use std::sync::atomic::Ordering as Ao;
 use std::sync::{Arc, atomic::AtomicUsize, mpsc::Sender};
 
-use crate::traits::net::{AbortSignal, Bytes, NetHandler, NetProvider, Request};
+use crate::traits::net::{AbortSignal, Bytes, NetHandler, Request};
 use crate::traits::shell::ShellProvider;
 
 use url::Url;
 
 use crate::document::DocumentEvent;
 use crate::node::{ImageData, ImageKey};
-
-/// acrender: the `@font-face` sources (url + descriptors, hashed) a document has loaded a font from,
-/// and the ones being fetched. A stylesheet brought again (a web app opened again) does not fetch and
-/// decode them again (fontique keeps every font registered), and a face asked for again while its
-/// fetch is in flight (each `@import` or inserted rule of a sheet lists the sheet's faces again) is
-/// not fetched twice.
-pub(crate) type FontSources = Arc<std::sync::Mutex<FontSourceSet>>;
-
-#[derive(Default)]
-pub(crate) struct FontSourceSet {
-    loaded: std::collections::HashSet<u64>,
-    pending: std::collections::HashSet<u64>,
-}
 
 /// acrender: one fetch of a `<link>`'s stylesheet, with the sheets it `@import`s (its critical
 /// subresources), or of what a `<link rel=preload>` points to: `pending` counts the responses the
@@ -53,26 +40,6 @@ pub(crate) fn stamped_request(url: Url, signal: Option<&AbortSignal>) -> Request
     req
 }
 
-/// Carries `@font-face` descriptors from CSS parsing through to font
-/// registration so `parley::Collection::register_fonts` can alias the bytes
-/// under the `font-family` declared in CSS rather than whatever family name
-/// the TTF's own `name` table reports.
-///
-/// All fields are `Option` because each descriptor is independently optional
-/// at the CSS level. Missing fields fall back to the values parley reads
-/// from the font's own metadata.
-#[derive(Clone, Debug, Default)]
-pub struct FontFaceOverrides {
-    /// `font-family` descriptor (the alias the rest of the stylesheet uses).
-    pub family_name: Option<String>,
-    /// `font-weight` descriptor as a single CSS weight (100–900). The
-    /// descriptor is a range; we record the lower bound, which equals the
-    /// upper bound in the common single-value case.
-    pub weight: Option<f32>,
-    /// `font-style` descriptor mapped to fontique's `FontStyle`.
-    pub style: Option<parley::fontique::FontStyle>,
-}
-
 #[derive(Clone, Debug)]
 pub enum Resource {
     /// acrender: an image response for the requests waiting on its key: the decoded image (raster or
@@ -93,7 +60,9 @@ pub enum Resource {
         origin_clean: bool,
         load: Option<Arc<SheetLoad>>,
     },
-    Font(Bytes, FontFaceOverrides),
+    /// acrender: the file of a font a face waits for (the requested URL, the decoded font; `None`: the
+    /// fetch failed), see `web_fonts.rs`
+    Font(String, Option<Bytes>),
     /// HTML fetched for an `<iframe>` element's `src`
     DocumentSrc(String),
     /// acrender: an SVG file that something in the document refers to (the requested URL, the text; `None`: the
@@ -348,224 +317,98 @@ impl NetHandler for ResourceHandler<ImportHandler> {
     }
 }
 
-/// acrender: the font file formats `@font-face` sources name (`format()`), or sniffed
+/// acrender: the font file formats `@font-face` sources name
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FontFormat {
-    None,
+pub(crate) enum FontFormat {
+    /// Not told: the file says it
+    Unknown,
     Woff,
-    Woff2,
-    Opentype,
-    Truetype,
-    Svg,
-    EmbeddedOpentype,
+    OpenType,
+    /// One fonts are not read in
+    Other,
 }
 
 impl FontFormat {
-    fn from_hint(hint: &str) -> FontFormat {
-        match hint.to_ascii_lowercase().as_str() {
-            "woff" => FontFormat::Woff,
-            "woff2" => FontFormat::Woff2,
-            "opentype" | "otf" => FontFormat::Opentype,
-            "truetype" | "ttf" => FontFormat::Truetype,
-            "svg" => FontFormat::Svg,
-            "embedded-opentype" | "eot" => FontFormat::EmbeddedOpentype,
-            _ => FontFormat::None,
+    /// The one `format()` names, or else the one the URL ends in
+    pub(crate) fn of(url: &str, hint: Option<&str>) -> Self {
+        let named = |name: &str| match name.to_ascii_lowercase().as_str() {
+            "woff" | "woff2" | "woff-variations" | "woff2-variations" => Self::Woff,
+            "opentype"
+            | "otf"
+            | "truetype"
+            | "ttf"
+            | "ttc"
+            | "collection"
+            | "opentype-variations"
+            | "truetype-variations" => Self::OpenType,
+            "svg" | "embedded-opentype" | "eot" => Self::Other,
+            _ => Self::Unknown,
+        };
+        match hint {
+            // One that is not known is not fetched (css-fonts-4 "font-face-src-parsing")
+            Some(hint) => match named(hint) {
+                Self::Unknown => Self::Other,
+                format => format,
+            },
+            None => url
+                .rsplit_once('.')
+                .map_or(Self::Unknown, |(_, end)| named(end)),
+        }
+    }
+
+    pub(crate) fn is_read(self) -> bool {
+        match self {
+            Self::Woff => cfg!(feature = "woff"),
+            Self::OpenType | Self::Unknown => true,
+            Self::Other => false,
         }
     }
 }
 
-struct FontFaceHandler {
-    format: FontFormat,
-    overrides: FontFaceOverrides,
-    /// acrender: see FontSources
-    source: u64,
-    font_sources: FontSources,
+/// acrender: the fetch of a font file (see `web_fonts.rs`), decoded where the answer comes in
+struct FontHandler {
+    /// The URL as it was asked for
+    url: String,
 }
-impl NetHandler for ResourceHandler<FontFaceHandler> {
+
+impl NetHandler for ResourceHandler<FontHandler> {
     fn destination(&self) -> &'static str {
         "font"
     }
 
-    // acrender: a failed fetch is no font (not an empty one registered as loaded): the source
-    // stops being in flight and may be fetched again
     fn failed(self: Box<Self>, resolved_url: String) {
-        self.data
-            .font_sources
-            .lock()
-            .unwrap()
-            .pending
-            .remove(&self.data.source);
-        self.respond(resolved_url, Err(String::from("not loaded")));
+        let url = self.data.url.clone();
+        self.respond(resolved_url, Ok(Resource::Font(url, None)));
     }
 
-    fn bytes(mut self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        let result = self.data.parse(bytes);
-        {
-            let mut sources = self.data.font_sources.lock().unwrap();
-            sources.pending.remove(&self.data.source);
-            if let Ok(Resource::Font(..)) = result {
-                sources.loaded.insert(self.data.source);
-            }
-        }
-        self.respond(resolved_url, result)
-    }
-}
-impl FontFaceHandler {
-    fn parse(&mut self, bytes: Bytes) -> Result<Resource, String> {
-        if self.format == FontFormat::None && bytes.len() >= 4 {
-            self.format = match &bytes.as_ref()[0..4] {
-                // WOFF (v1) files begin with 0x774F4646 ('wOFF' in ascii)
-                // See: <https://w3c.github.io/woff/woff1/spec/Overview.html#WOFFHeader>
-                #[cfg(feature = "woff")]
-                b"wOFF" => FontFormat::Woff,
-                // WOFF2 files begin with 0x774F4632 ('wOF2' in ascii)
-                // See: <https://w3c.github.io/woff/woff2/#woff20Header>
-                #[cfg(feature = "woff")]
-                b"wOF2" => FontFormat::Woff2,
-                // Opentype fonts with CFF data begin with 0x4F54544F ('OTTO' in ascii)
-                // See: <https://learn.microsoft.com/en-us/typography/opentype/spec/otff#organization-of-an-opentype-font>
-                b"OTTO" => FontFormat::Opentype,
-                // Opentype fonts truetype outlines begin with 0x00010000
-                // See: <https://learn.microsoft.com/en-us/typography/opentype/spec/otff#organization-of-an-opentype-font>
-                &[0x00, 0x01, 0x00, 0x00] => FontFormat::Truetype,
-                // Truetype fonts begin with 0x74727565 ('true' in ascii)
-                // See: <https://developer.apple.com/fonts/TrueType-Reference-Manual/RM06/Chap6.html#ScalerTypeNote>
-                b"true" => FontFormat::Truetype,
-                _ => FontFormat::None,
-            }
-        }
-
-        // Satisfy rustc's mutability linting with woff feature both enabled/disabled
-        #[cfg(feature = "woff")]
-        let mut bytes = bytes;
-
-        match self.format {
-            #[cfg(feature = "woff")]
-            FontFormat::Woff => {
-                #[cfg(feature = "tracing")]
-                tracing::info!("Decompressing woff1 font");
-
-                // Use wuff crate to decompress font
-                let decompressed = wuff::decompress_woff1(&bytes).ok();
-
-                if let Some(decompressed) = decompressed {
-                    bytes = Bytes::from(decompressed);
-                } else {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!("Failed to decompress woff1 font");
-                }
-            }
-            #[cfg(feature = "woff")]
-            FontFormat::Woff2 => {
-                #[cfg(feature = "tracing")]
-                tracing::info!("Decompressing woff2 font");
-
-                // Use wuff crate to decompress font
-                let decompressed = wuff::decompress_woff2(&bytes).ok();
-
-                if let Some(decompressed) = decompressed {
-                    bytes = Bytes::from(decompressed);
-                } else {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!("Failed to decompress woff2 font");
-                }
-            }
-            FontFormat::None => {
-                // Should this be an error?
-                return Ok(Resource::None);
-            }
-            _ => {}
-        }
-
-        Ok(Resource::Font(bytes, std::mem::take(&mut self.overrides)))
-    }
-}
-
-/// Fetch the font of an `@font-face` rule (the first source of a format blitz reads)
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn fetch_font_face(
-    tx: Sender<DocumentEvent>,
-    doc_id: usize,
-    node_id: Option<NodeId>,
-    face: &acss::FontFaceRule,
-    network_provider: &Arc<dyn NetProvider>,
-    shell_provider: &Arc<dyn ShellProvider>,
-    abort_signal: Option<&AbortSignal>,
-    font_sources: &FontSources,
-) {
-    let Some(family) = face.family.as_ref() else {
-        return;
-    };
-    // Capture the @font-face descriptors so parley can register the font under the CSS-declared
-    // family name (and weight / style) rather than whatever metadata the font file reports.
-    let overrides = FontFaceOverrides {
-        family_name: Some(family.clone()),
-        weight: face.weight.map(|(min, _)| min),
-        style: face.style.map(|style| match style {
-            acss::FontFaceStyle::Normal => parley::fontique::FontStyle::Normal,
-            acss::FontFaceStyle::Italic => parley::fontique::FontStyle::Italic,
-            acss::FontFaceStyle::Oblique(min, max) if min == 0.0 && max == 0.0 => {
-                parley::fontique::FontStyle::Normal
-            }
-            acss::FontFaceStyle::Oblique(min, _) => parley::fontique::FontStyle::Oblique(Some(min)),
-        }),
-    };
-    // The first source in the source list that specifies a font of a type blitz supports
-    let preferred = face.sources.iter().find_map(|source| {
-        let acss::FontFaceSource::Url { url, format, .. } = source else {
-            // TODO: support local fonts in @font-face
-            return None;
+    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
+        let url = self.data.url.clone();
+        let font = match crate::decode_font_bytes(&bytes) {
+            std::borrow::Cow::Owned(decoded) => Bytes::from(decoded),
+            std::borrow::Cow::Borrowed(_) => bytes,
         };
-        let mut format = format
-            .as_deref()
-            .map_or(FontFormat::None, FontFormat::from_hint);
-        // A url with no extension, such as a `data:` url, is sniffed from its bytes once fetched.
-        if format == FontFormat::None
-            && let Some((_, end)) = url.rsplit_once('.')
-        {
-            format = FontFormat::from_hint(end);
-        }
-        if matches!(format, FontFormat::Svg | FontFormat::EmbeddedOpentype) {
-            return None;
-        }
-        #[cfg(not(feature = "woff"))]
-        if matches!(format, FontFormat::Woff | FontFormat::Woff2) {
-            return None;
-        }
-        Some((Url::parse(url).ok()?, format))
-    });
-    let Some((url, format)) = preferred else {
-        return;
-    };
-    // acrender: skip sources a font was loaded from or is being fetched from (see FontSources)
-    let source = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        url.as_str().hash(&mut h);
-        format!("{overrides:?}").hash(&mut h);
-        h.finish()
-    };
-    {
-        let mut sources = font_sources.lock().unwrap();
-        if sources.loaded.contains(&source) || !sources.pending.insert(source) {
-            return;
-        }
+        self.respond(resolved_url, Ok(Resource::Font(url, Some(font))));
     }
-    network_provider.fetch(
-        doc_id,
-        stamped_request(url, abort_signal),
-        ResourceHandler::boxed(
-            tx,
-            node_id,
-            shell_provider.clone(),
-            FontFaceHandler {
-                format,
-                overrides,
-                source,
-                font_sources: font_sources.clone(),
-            },
-        ),
-    );
+}
+
+/// acrender: what a `data:` URL holds
+pub(crate) fn data_url_bytes(url: &Url) -> Option<Vec<u8>> {
+    let data = data_url::DataUrl::process(url.as_str()).ok()?;
+    Some(data.decode_to_vec().ok()?.0)
+}
+
+impl crate::BaseDocument {
+    /// acrender: fetches a font file; the answer is `Resource::Font`
+    pub(crate) fn request_font(&self, url: Url) {
+        let handler = FontHandler {
+            url: url.to_string(),
+        };
+        self.net_provider.fetch(
+            self.id(),
+            stamped_request(url, self.abort_signal.as_ref()),
+            ResourceHandler::boxed(self.tx.clone(), None, self.shell_provider.clone(), handler),
+        );
+    }
 }
 
 /// Handles HTML fetched for an `<iframe>` element's `src`

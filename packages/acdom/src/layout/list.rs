@@ -102,6 +102,9 @@ fn node_list_item_child(
             // acrender: the marker's scripts' fallbacks, before it is shaped
             if let Marker::String(text) = &marker {
                 crate::fonts::seed_fallbacks(&mut font_ctx.collection, text);
+                doc.nodes
+                    .web_fonts
+                    .want_styled(&mut font_ctx, &styles, text);
             }
             let mut builder = doc.layout_ctx.tree_builder(
                 &mut font_ctx,

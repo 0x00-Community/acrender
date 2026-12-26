@@ -67,6 +67,7 @@ impl BaseDocument {
         // accumulated since the last resolve as a single device rebuild.
         self.flush_pending_device_changes();
         self.flush_image_updates(); // acrender
+        self.update_font_faces(); // acrender
 
         // acrender: whether layout ran, and the damage that reached the root
         let mut laid_out = false;
@@ -136,7 +137,13 @@ impl BaseDocument {
                 self.nodes.bump_geometry_generation();
                 self.auto_sized_images_laid_out();
             }
-            if round > 0 || !self.acss_timelines_changed() {
+            // acrender: the faces the text laid out would be shown in are loaded; it is laid out again
+            // where the font of one is at hand (a `data:` URL), so that it is not shown in another first
+            let fonts_came = self.load_wanted_font_faces();
+            if round > 0 && fonts_came {
+                self.shell_provider.request_redraw();
+            }
+            if round > 0 || !(self.acss_timelines_changed() || fonts_came) {
                 break;
             }
         }

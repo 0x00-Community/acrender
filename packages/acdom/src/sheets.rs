@@ -168,7 +168,7 @@ impl BaseDocument {
                 }
                 self.stylesheet_generation += 1;
                 self.request_imports(node_id, load);
-                self.fetch_node_font_faces(node_id);
+                self.font_faces_changed();
                 return;
             }
         }
@@ -208,7 +208,7 @@ impl BaseDocument {
         }
         self.stylesheet_generation += 1;
         self.request_imports(node_id, load);
-        self.fetch_node_font_faces(node_id);
+        self.font_faces_changed();
     }
 
     /// Take the sheet of a `<style>` / `<link>` out of acss
@@ -227,6 +227,7 @@ impl BaseDocument {
         }
         self.sheet_sources.remove(&node_id);
         self.stylesheet_generation += 1;
+        self.font_faces_changed();
     }
 
     /// The `media` attribute of a `<style>` / `<link>` changed: its sheet (if it has one) applies
@@ -243,6 +244,7 @@ impl BaseDocument {
         let media = self.sheet_media_text(node_id);
         self.acss.engine.get_mut().set_sheet_media(id, &media);
         self.stylesheet_generation += 1;
+        self.font_faces_changed();
     }
 
     /// Fetch the `@import`s of `node_id`'s sheet acss has no sheet for yet; the `<link>` fetch
@@ -320,28 +322,7 @@ impl BaseDocument {
             self.stylesheet_generation += 1;
         }
         self.request_imports(node_id, load);
-        self.fetch_node_font_faces(node_id);
-    }
-
-    /// Fetch the fonts of the `@font-face` rules of `node_id`'s sheet (and its imports)
-    pub(crate) fn fetch_node_font_faces(&mut self, node_id: NodeId) {
-        let Some(id) = self.node_sheet(node_id) else {
-            return;
-        };
-        let faces = self.acss.engine.borrow().font_faces(id);
-        let doc_id = self.id();
-        for face in &faces {
-            crate::net::fetch_font_face(
-                self.tx.clone(),
-                doc_id,
-                Some(node_id),
-                face,
-                &self.net_provider,
-                &self.shell_provider,
-                self.abort_signal.as_ref(),
-                &self.font_sources,
-            );
-        }
+        self.font_faces_changed();
     }
 }
 
@@ -501,19 +482,21 @@ mod tests {
     #[test]
     fn font_faces_under_a_media_condition_load_when_it_starts_to_match() {
         let (mut doc, net) = page(
-            "<style>@media (min-width: 1000px) { @font-face { font-family: W; src: url(w.ttf) } }</style>",
+            "<style>@media (min-width: 1000px) { @font-face { font-family: W; src: url(w.ttf) } }</style>\
+             <p style='font-family: W'>text",
             &[],
         );
         assert_eq!(net.fetched.lock().unwrap().get("/w.ttf"), None);
         doc.set_viewport(Viewport::new(1200, 600, 1.0, ColorScheme::Light));
         doc.resolve(0.0);
         assert_eq!(net.fetched.lock().unwrap().get("/w.ttf"), Some(&1));
+        doc.handle_messages();
         doc.set_viewport(Viewport::new(800, 600, 1.0, ColorScheme::Light));
         doc.resolve(0.0);
         doc.set_viewport(Viewport::new(1300, 600, 1.0, ColorScheme::Light));
         doc.resolve(0.0);
-        // the font was not found: a later match tries again
-        assert_eq!(net.fetched.lock().unwrap().get("/w.ttf"), Some(&2));
+        // the font was not found, which the face remembers (Chrome 159: `status` stays "error")
+        assert_eq!(net.fetched.lock().unwrap().get("/w.ttf"), Some(&1));
     }
 
     #[test]

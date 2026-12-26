@@ -1012,7 +1012,9 @@ pub(crate) fn is_text_field_type(type_attr: Option<&str>) -> bool {
 }
 
 fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multiline: bool) {
+    let web_fonts = doc.nodes.web_fonts.clone();
     let node = &mut doc.nodes[input_element_id];
+    let style = node.style().cloned();
     let parley_style = node
         .style()
         .map(|s| acss_to_parley::style(node.id, s, node.language()))
@@ -1090,6 +1092,13 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     });
 
     let (font_ctx, layout_ctx) = (&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
+    if let Some(style) = &style {
+        for editor in std::iter::once(&text_input_data.editor).chain(&text_input_data.placeholder) {
+            for piece in editor.text() {
+                web_fonts.want_styled(font_ctx, style, piece);
+            }
+        }
+    }
     // acrender: the fallbacks of the value's and the placeholder's scripts, before they are shaped
     for editor in std::iter::once(&text_input_data.editor).chain(&text_input_data.placeholder) {
         for piece in editor.text() {

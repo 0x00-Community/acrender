@@ -20,7 +20,7 @@ default = [
     "complex-scripts",
 ]
 tracing = ["dep:tracing"]
-svg = ["dep:svgtypes", "dep:roxmltree", "dep:flate2", "dep:data-url"]
+svg = ["dep:svgtypes", "dep:roxmltree", "dep:flate2"]
 # WOFF decoding (using the "wuff" crate which is pure Rust)
 woff = ["dep:wuff"]
 system-fonts = ["parley/system", "dep:objc2-core-foundation", "dep:objc2-core-text"]
@@ -89,8 +89,8 @@ svgtypes = { workspace = true, optional = true }
 roxmltree = { workspace = true, optional = true }
 # acrender: SVGZ is inflated through a bounded reader (util.rs SvgzBudget)
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"], optional = true }
-# acrender: the `data:` URLs in an SVG image (svg/document.rs)
-data-url = { version = "=0.3.2", optional = true }
+# acrender: the `data:` URLs of fonts and of the images in an SVG image (net.rs, svg/document.rs)
+data-url = "=0.3.2"
 wuff = { workspace = true, optional = true }
 html-escape = { workspace = true }
 percent-encoding = { workspace = true }

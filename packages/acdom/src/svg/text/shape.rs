@@ -159,6 +159,12 @@ impl Builder<'_> {
                 .filter_map(|c| text[c.at..].chars().next())
                 .collect();
         }
+        for (at, span) in spans.iter().enumerate() {
+            let shown: String = (chars.iter().filter(|c| c.span == at))
+                .filter_map(|c| text[c.at..].chars().next())
+                .collect();
+            doc.nodes.web_fonts.want_styled(fonts, &span.style, &shown);
+        }
         crate::fonts::seed_fallbacks(&mut fonts.collection, &written);
         let context = self.text.get_or_insert_with(Default::default);
         let mut builder = context.style_run_builder(fonts, 1.0, false);

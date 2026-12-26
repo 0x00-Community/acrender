@@ -85,11 +85,7 @@ impl BaseDocument {
             }
         }
         self.stylesheet_generation += 1;
-        if old.is_none_or(|old| old.text != text) {
-            for id in copies {
-                self.fetch_adopted_font_faces(id);
-            }
-        }
+        self.font_faces_changed();
     }
 
     /// The page dropped the constructed sheet `key`: no tree adopts it any more
@@ -136,7 +132,6 @@ impl BaseDocument {
             self.adopted.order.retain(|&o| o != id);
         }
         let host = tree.map(|host| acss::NodeId::from_u64(host.as_u64()));
-        let mut added = Vec::new();
         for &key in &keys[kept..] {
             let sheet = &self.adopted.sheets[&key];
             let setup = acss::SheetSetup {
@@ -152,15 +147,12 @@ impl BaseDocument {
             };
             list.push((key, id));
             self.adopted.order.push(id);
-            added.push(id);
         }
         if !list.is_empty() {
             self.adopted.trees.insert(tree, list);
         }
         self.stylesheet_generation += 1;
-        for id in added {
-            self.fetch_adopted_font_faces(id);
-        }
+        self.font_faces_changed();
     }
 
     /// The keys `tree` adopts, in order
@@ -186,16 +178,7 @@ impl BaseDocument {
         }
     }
 
-    /// Fetch the fonts of the `@font-face` rules of every adopted sheet (the media they apply
-    /// under changed)
-    pub(crate) fn fetch_all_adopted_font_faces(&mut self) {
-        let ids: Vec<acss::SheetId> = self.adopted.ids().collect();
-        for id in ids {
-            self.fetch_adopted_font_faces(id);
-        }
-    }
-
-    fn adopted_copies(&self, key: u32) -> Vec<acss::SheetId> {
+    pub(crate) fn adopted_copies(&self, key: u32) -> Vec<acss::SheetId> {
         self.adopted
             .trees
             .values()
@@ -203,22 +186,5 @@ impl BaseDocument {
             .filter(|&&(k, _)| k == key)
             .map(|&(_, id)| id)
             .collect()
-    }
-
-    fn fetch_adopted_font_faces(&mut self, id: acss::SheetId) {
-        let faces = self.acss.engine.borrow().font_faces(id);
-        let doc_id = self.id();
-        for face in &faces {
-            crate::net::fetch_font_face(
-                self.tx.clone(),
-                doc_id,
-                None,
-                face,
-                &self.net_provider,
-                &self.shell_provider,
-                self.abort_signal.as_ref(),
-                &self.font_sources,
-            );
-        }
     }
 }

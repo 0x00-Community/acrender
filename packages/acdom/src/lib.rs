@@ -56,13 +56,13 @@ mod config;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
 mod device; // acrender
-mod font_loading;
+mod font_file;
 mod font_metrics;
 pub mod fonts;
 pub mod image_request;
 mod srcset; // acrender
 pub mod traits; // acrender // acrender
-pub use font_loading::{FaceDescriptors, font_face_bytes_valid};
+pub use web_fonts::{DeclaredFontFace, FaceState, font_face_descriptor};
 mod acss_to_kurbo; // acrender
 mod acss_to_parley; // acrender
 pub mod css_paths; // acrender
@@ -103,6 +103,7 @@ pub use resolved_style::{css_property_is_supported, resolved_style_property_name
 pub mod net;
 pub use image_color::{WideRaster, decode_raster, take_wide_rasters}; // acrender
 pub mod util;
+mod web_fonts;
 
 pub use crate::layout::collapsed_borders::{CollapsedBorders, CollapsedEdge}; // acrender
 pub use crate::layout::display::{Display as BoxDisplay, DisplayInside, DisplayOutside}; // acrender

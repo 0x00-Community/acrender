@@ -48,6 +48,8 @@ pub struct NodeTree {
     /// acrender: source of `TextLayout::generation` values (unique across layouts: a rebuilt layout
     /// is a new object, so a per-layout counter would repeat)
     text_generation: AtomicU64,
+    /// acrender: the faces of the document's font set, which text layout asks for
+    pub(crate) web_fonts: std::sync::Arc<crate::web_fonts::WebFonts>,
 }
 
 impl NodeTree {
@@ -59,6 +61,7 @@ impl NodeTree {
             viewport_overflow_element: None,
             default_lang: None,
             text_generation: AtomicU64::new(1),
+            web_fonts: Default::default(),
         }
     }
 

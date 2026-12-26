@@ -56,6 +56,7 @@ impl BaseDocument {
         if engine.sheet_disabled(id) != Some(disabled) {
             engine.set_sheet_disabled(id, disabled);
             self.stylesheet_generation += 1;
+            self.font_faces_changed();
         }
         true
     }
@@ -101,7 +102,7 @@ impl BaseDocument {
         let index = self.rules_to_edit().insert_rule(id, path, rule, index)?;
         // an inserted `@import` loads its sheet, an `@font-face` its fonts
         self.request_imports(node_id, None);
-        self.fetch_node_font_faces(node_id);
+        self.font_faces_changed();
         Ok(index)
     }
 
@@ -115,6 +116,7 @@ impl BaseDocument {
         index: usize,
     ) -> Result<(), CssomError> {
         let id = self.node_sheet(node_id).ok_or(CssomError::NotFound)?;
+        self.font_faces_changed();
         self.rules_to_edit().delete_rule(id, path, index)
     }
 

@@ -139,6 +139,9 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
         let mut scripts = crate::fonts::TextScripts::default();
         for row in &rows {
             scripts.add(&row.text);
+            doc.nodes
+                .web_fonts
+                .want_styled(&mut font_ctx, &styles, &row.text);
         }
         scripts.seed(&mut font_ctx.collection);
         for row in rows {

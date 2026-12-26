@@ -42,7 +42,13 @@ pub(crate) fn build_inline_layout_into(
     // acrender: the fallbacks of the text's scripts are ready before it is shaped (the builder
     // holds the font context until it is built)
     let mut scripts = crate::fonts::TextScripts::default();
-    add_text_scripts(nodes, inline_context_root_node_id, true, &mut scripts);
+    add_text_scripts(
+        nodes,
+        inline_context_root_node_id,
+        true,
+        &mut scripts,
+        font_ctx,
+    );
     scripts.seed(&mut font_ctx.collection);
 
     // Create a parley tree builder
@@ -163,6 +169,9 @@ pub(crate) fn build_inline_layout_into(
     };
     text_layout.ellipsis = marker.map(|marker| {
         crate::fonts::seed_fallbacks(&mut font_ctx.collection, marker);
+        if let Some(style) = root_node_style {
+            nodes.web_fonts.want_styled(font_ctx, style, marker);
+        }
         let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &parley_style);
         builder.push_text(marker);
         let mut layout = builder.build().0;
@@ -175,18 +184,27 @@ pub(crate) fn build_inline_layout_into(
     /// nodes, generated content and list markers, through inline elements and `display:
     /// contents`, not into inline boxes (their own contexts). In document order, with a stack of
     /// its own rather than recursively, as inline content can nest deeper than a thread's stack
-    /// holds frames
+    /// holds frames. The document's faces it would be shown in are asked for
     fn add_text_scripts(
         nodes: &crate::NodeTree,
         node_id: NodeId,
         root: bool,
         scripts: &mut crate::fonts::TextScripts,
+        font_ctx: &mut FontContext,
     ) {
+        let mut add = |text: &str, styled: Option<&crate::Node>| {
+            scripts.add(text);
+            if let Some(style) = styled.and_then(crate::Node::style) {
+                nodes.web_fonts.want_styled(font_ctx, style, text);
+            }
+        };
         let mut pending = vec![(node_id, root)];
         while let Some((node_id, root)) = pending.pop() {
             let node = &nodes[node_id];
             match &node.data {
-                NodeData::Text(data) => scripts.add(&data.content),
+                NodeData::Text(data) => {
+                    add(&data.content, node.parent.and_then(|id| nodes.get(id)));
+                }
                 NodeData::Element(element) | NodeData::AnonymousBlock(element) => {
                     if !root {
                         let display = node.display_style().unwrap_or(Display::inline());
@@ -206,7 +224,7 @@ pub(crate) fn build_inline_layout_into(
                         ..
                     }) = element.list_item_data.as_deref()
                     {
-                        scripts.add(marker);
+                        add(marker, Some(node));
                     }
                     pending.extend(node.after().map(|after| (after, false)));
                     pending.extend(node.children.iter().rev().map(|&child| (child, false)));

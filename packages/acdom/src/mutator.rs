@@ -475,6 +475,7 @@ impl DocumentMutator<'_> {
                     &mut self.doc.layout_ctx,
                     value,
                 );
+                self.doc.want_input_fonts(node_id);
             }
             return;
         }
