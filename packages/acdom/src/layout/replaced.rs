@@ -19,6 +19,7 @@ pub(crate) fn is_replaced_element(element: &ElementData) -> bool {
         || *tag_name == local_name!("svg")
         || *tag_name == local_name!("canvas")
         || *tag_name == local_name!("video")
+        || *tag_name == local_name!("audio") // acrender: the bar of its controls
         || *tag_name == local_name!("embed")
         || *tag_name == local_name!("iframe")
 }

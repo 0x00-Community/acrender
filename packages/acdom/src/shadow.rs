@@ -1255,6 +1255,30 @@ mod tests {
     }
 
     #[test]
+    fn the_shadow_tree_of_a_replaced_element_is_laid_out_in_its_content_box() {
+        let doc = page(
+            "<style>#v { width: 200px; height: 100px; padding: 5px; border: 1px solid }</style>
+             <video id=v><p id=fallback>no video</p></video>
+             <x-shadow><div style='position: relative; z-index: 0; height: 100%'><b id=bar style='position: absolute; inset: auto 0 0; height: 20px'></b></div></x-shadow>
+             <audio id=a controls style='display: block'>no audio</audio>
+             <x-shadow><div style='height: 100%'><b id=play style='display: block; height: 50%'></b></div></x-shadow>
+             <input id=d type=color style='display: block; margin: 0; padding: 0; border: 0; width: 60px; height: 30px'>
+             <x-shadow><i id=part style='display: block; height: 10px'></i></x-shadow>
+             <audio id=silent>nothing</audio>",
+        );
+        assert_eq!(rect(&doc, "v"), [0.0, 0.0, 212.0, 112.0]);
+        assert_eq!(rect(&doc, "bar"), [6.0, 86.0, 200.0, 20.0]);
+        assert_eq!(rect(&doc, "a")[2..], [300.0, 54.0]);
+        assert_eq!(rect(&doc, "play")[2..], [300.0, 27.0]);
+        assert_eq!(rect(&doc, "part")[2..], [60.0, 10.0]);
+        assert_eq!(
+            (at(&doc, 100.0, 95.0), at(&doc, 100.0, 40.0)),
+            ("bar".into(), String::new())
+        );
+        assert_eq!(rect(&doc, "silent")[2..], [0.0, 0.0]);
+    }
+
+    #[test]
     fn a_large_host_is_slotted_and_emptied_quickly() {
         let mut doc = page("<div id=host></div><x-shadow><slot></slot></x-shadow>");
         let host = by_id(&doc, "host");

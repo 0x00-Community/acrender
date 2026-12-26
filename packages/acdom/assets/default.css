@@ -279,6 +279,15 @@ input[type="color" i] {
     background-color: ButtonFace;
 }
 
+/* acrender: Chrome's html.css: the fields of a date or time are in a monospace font, in the shadow tree the embedder gives
+   the input */
+input:is([type="date" i], [type="month" i], [type="week" i], [type="time" i], [type="datetime-local" i]) {
+    display: inline-block;
+    font-family: monospace;
+    padding: 0;
+    padding-inline-start: 1px;
+}
+
 input:focus,
 textarea:focus {
     outline: 2px solid #4D90FE;
@@ -1168,6 +1177,12 @@ audio[controls] {
       controls (which are also always horizontal) and produce a
       reasonable intrinsic size from them. */
     writing-mode: horizontal-tb !important;
+}
+
+/* acrender: the bar of the controls has the size Chrome gives it */
+audio {
+    width: 300px;
+    height: 54px;
 }
 
 video>.caption-box {

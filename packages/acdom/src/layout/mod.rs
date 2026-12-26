@@ -433,6 +433,7 @@ impl LayoutPassState<'_> {
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
         let node = &mut self.nodes[dom_node_id(node_id)];
         let native_appearance = node.has_native_appearance(); // acrender
+        let has_shadow_tree = node.shadow_root().is_some(); // acrender
 
         let font_styles = node.style().map(|style| {
             use acss::values::font::ComputedLineHeight;
@@ -629,6 +630,8 @@ impl LayoutPassState<'_> {
                         }
                         Some(t)
                             if native_appearance
+                                // acrender: one with a shadow tree is laid out by what is in it
+                                && !has_shadow_tree
                                 && ["checkbox", "radio", "range", "color"]
                                     .iter()
                                     .any(|kind| t.eq_ignore_ascii_case(kind)) =>
@@ -757,6 +760,24 @@ impl LayoutPassState<'_> {
                     if inputs.run_mode == RunMode::PerformLayout {
                         self.fit_inline_svg(node_id, output.size, inputs.parent_size.width);
                         self.layout_foreign_objects(node_id, inputs.parent_size.width);
+                    }
+                    // acrender: what is in the shadow tree of a replaced element (the controls of a
+                    // `<video>`) is laid out in the box the element has anyhow
+                    if has_shadow_tree && inputs.run_mode == RunMode::PerformLayout {
+                        let within = taffy::LayoutInput {
+                            known_dimensions: output.size.map(Some),
+                            known_dimensions_are_definite: Size {
+                                width: true,
+                                height: true,
+                            },
+                            ..inputs
+                        };
+                        let contents = compute_block_layout(self, node_id, within, None);
+                        return taffy::LayoutOutput {
+                            size: output.size,
+                            baselines: output.baselines,
+                            ..contents
+                        };
                     }
                     return output;
                 }
