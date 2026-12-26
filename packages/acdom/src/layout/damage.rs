@@ -552,6 +552,7 @@ pub(crate) fn style_damage(
             || (!std::sync::Arc::ptr_eq(&o.inherited_text, &n.inherited_text)
                 && (o.white_space_collapse() != n.white_space_collapse()
                     || o.text_wrap_mode() != n.text_wrap_mode()
+                    || o.text_wrap_style() != n.text_wrap_style()
                     || o.text_transform() != n.text_transform()
                     || o.word_break() != n.word_break()
                     || o.line_break() != n.line_break()

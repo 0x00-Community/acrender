@@ -1,4 +1,5 @@
 use crate::traits::node_id::NodeId;
+use acss::properties::keywords::TextWrapStyle;
 use parley::{AlignmentOptions, BreakReason, IndentOptions};
 use taffy::{
     AvailableSpace, AxisStaticPosition, BlockContainerStyle, BlockContext, BlockFormattingContext,
@@ -493,6 +494,20 @@ impl LayoutPassState<'_> {
         let line_starts =
             std::mem::take(&mut self.nodes[node_id].element_data_mut().unwrap().line_starts);
         let mut forced_lines: Vec<(usize, u32)> = Vec::new();
+        // acrender: and so do the lines of balanced text, once it is known how they come out
+        let mut balance = line_starts.is_empty()
+            && self.nodes[node_id].style().is_some_and(|style| {
+                *style.groups.text_wrap_style() == TextWrapStyle::Balance
+                    && acss_to_parley::text_wrap_mode(style) == parley::TextWrapMode::Wrap
+            });
+        let clamp = super::line_clamp(&self.nodes, node_id);
+        let mut balanced_lines = |inline: &mut crate::node::TextLayout| {
+            if !std::mem::take(&mut balance) || inline.layout.len() < 2 {
+                return Vec::new();
+            }
+            let narrowest = inline.layout.calculate_content_widths().min;
+            super::balance::balanced_lines(inline, clamp, [narrowest, width], scale)
+        };
 
         #[cfg(not(feature = "floats"))]
         loop {
@@ -515,9 +530,14 @@ impl LayoutPassState<'_> {
                 lines_done += 1;
             }
             breaker.finish();
-            if !next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
+            if next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
+                continue;
+            }
+            let balanced = balanced_lines(&mut inline_layout);
+            if balanced.is_empty() {
                 break;
             }
+            forced_lines = balanced;
         }
 
         // Out-of-flow candidates bubbled up from this container and its in-flow subtree.
@@ -600,9 +620,14 @@ impl LayoutPassState<'_> {
                 lines.start(&mut breaker, &block_ctx);
             }
             breaker.finish();
-            if !next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
+            if next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
+                continue;
+            }
+            let balanced = balanced_lines(&mut inline_layout);
+            if balanced.is_empty() {
                 break (lines.skipped, lines.skipped_last);
             }
+            forced_lines = balanced;
         };
         self.nodes[node_id].element_data_mut().unwrap().line_starts = line_starts;
 
@@ -670,8 +695,7 @@ impl LayoutPassState<'_> {
         }
 
         // acrender: `line-clamp` / `-webkit-line-clamp`: the box ends after its N-th line
-        inline_layout.clamp =
-            super::line_clamp(&self.nodes, node_id).filter(|&n| inline_layout.layout.len() > n);
+        inline_layout.clamp = clamp.filter(|&n| inline_layout.layout.len() > n);
         if let Some(line) = inline_layout
             .clamp
             .and_then(|n| inline_layout.layout.get(n - 1))
