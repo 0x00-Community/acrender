@@ -81,6 +81,9 @@ pub enum FaceState {
     Failed,
 }
 
+/// Fonts are not made with other metrics once those made take this many bytes
+const MADE_FONTS_LIMIT: usize = 256 << 20;
+
 struct Face {
     id: u32,
     /// Whether a script made it, which keeps it, in the font set or not, until it is dropped
@@ -208,12 +211,6 @@ impl Face {
     }
 
     fn register(&mut self, fonts: &mut Collection) -> bool {
-        let Some((file, index)) = &self.font else {
-            return false;
-        };
-        if self.shown.is_none() {
-            self.shown = font_with(file, *index, &self.descriptors.metrics);
-        }
         let Some(font) = &self.shown else {
             return false;
         };
@@ -260,11 +257,48 @@ impl Faces {
         self.next_id
     }
 
+    /// Makes the fonts of a family's loaded faces with their metrics; faces of the same file and metrics
+    /// share one
+    fn show_family(&mut self, name: &str) {
+        for at in 0..self.list.len() {
+            let face = &self.list[at];
+            let (None, Some((file, index)), true) = (&face.shown, &face.font, face.name == name)
+            else {
+                continue;
+            };
+            let metrics = &face.descriptors.metrics;
+            let same = self.list.iter().find(|other| {
+                other.shown.is_some()
+                    && other.descriptors.metrics == *metrics
+                    && (other.font.as_ref())
+                        .is_some_and(|(its, at)| its.id() == file.id() && at == index)
+            });
+            let shown = match same {
+                Some(other) => other.shown.clone(),
+                None if self.made() + file.len() > MADE_FONTS_LIMIT => {
+                    font_with(file, *index, &MetricsOverride::default())
+                }
+                None => font_with(file, *index, metrics),
+            };
+            self.list[at].shown = shown;
+        }
+    }
+
+    /// How many bytes the fonts take that are not as their files have them
+    fn made(&self) -> usize {
+        let made = self.list.iter().filter_map(|face| {
+            let (shown, (file, _)) = (face.shown.as_ref()?, face.font.as_ref()?);
+            (shown.id() != file.id()).then_some((shown.id(), shown.len()))
+        });
+        made.collect::<HashMap<u64, usize>>().values().sum()
+    }
+
     /// Registers what is loaded of a family's faces in the set, and nothing else. fontique takes the
     /// first registered of two fonts that show a character, and takes out a font by what it is
     /// filed under, with any other filed the same: so all of them, unless one is only added that
     /// shares no character with the others
     fn register_family(&mut self, fonts: &mut Collection, name: &str) {
+        self.show_family(name);
         let mut faces: Vec<&mut Face> = self
             .list
             .iter_mut()
@@ -1448,6 +1482,25 @@ mod tests {
             ),
             (45.0, 360.0)
         );
+    }
+
+    #[test]
+    fn faces_of_one_file_with_the_same_metrics_share_a_font() {
+        let faces: String = ["a", "b", "c"]
+            .iter()
+            .map(|family| {
+                let size = if *family == "c" { 90 } else { 80 };
+                format!("@font-face {{ font-family: {family}; src: url(regular.ttf); size-adjust: {size}% }}")
+            })
+            .collect();
+        let body = "<p style='font-family: a'>t<b style='font-family: b'>t</b><i style='font-family: c'>t</i>";
+        let (doc, _) = styled(&faces, body);
+        let faces = doc.nodes.web_fonts.faces();
+        let shown = faces
+            .list
+            .iter()
+            .map(|face| face.shown.as_ref().unwrap().id());
+        assert_eq!(shown.collect::<std::collections::HashSet<_>>().len(), 2);
     }
 
     /// A machine without Arial has nothing to test here

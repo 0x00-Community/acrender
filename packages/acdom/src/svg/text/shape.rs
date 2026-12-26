@@ -160,11 +160,12 @@ impl Builder<'_> {
                 .filter_map(|c| text[c.at..].chars().next())
                 .collect();
         }
-        for (at, span) in spans.iter().enumerate() {
-            let shown: String = (chars.iter().filter(|c| c.span == at))
-                .filter_map(|c| text[c.at..].chars().next())
-                .collect();
-            doc.nodes.web_fonts.want_styled(fonts, &span.style, &shown);
+        let mut shown = vec![String::new(); spans.len()];
+        for c in chars {
+            shown[c.span].extend(text[c.at..].chars().next());
+        }
+        for (span, shown) in spans.iter().zip(&shown) {
+            doc.nodes.web_fonts.want_styled(fonts, &span.style, shown);
         }
         crate::fonts::seed_fallbacks(&mut fonts.collection, &written);
         let context = self.text.get_or_insert_with(Default::default);
