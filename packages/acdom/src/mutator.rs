@@ -68,6 +68,8 @@ enum SpecialOp {
     LoadIframe(NodeId),
     LoadStylesheet(NodeId),
     UnloadStylesheet(NodeId),
+    /// acrender: a `<style>` came into the document (see `note_preferred_sheet`)
+    NoteStyle(NodeId),
     UnloadSubDocument(NodeId),
 }
 
@@ -525,8 +527,13 @@ impl DocumentMutator<'_> {
             // acrender: they choose what a preload link fetches
             self.doc.link_preload_changed(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "disabled") {
-            // acrender: the disabled attribute disables the link's style sheet
-            self.doc.set_node_sheet_disabled(node_id, true);
+            // acrender: a disabled link has no style sheet
+            self.doc.unload_linked_stylesheet(node_id);
+        } else if (tag, attr) == tag_and_attr!("link", "title")
+            || (tag, attr) == tag_and_attr!("style", "title")
+        {
+            // acrender: see `sheet_is_chosen`
+            self.doc.sheet_choice_changed(node_id);
         } else if (tag, attr) == tag_and_attr!("iframe", "src")
             || (tag, attr) == tag_and_attr!("iframe", "srcdoc")
         {
@@ -638,8 +645,14 @@ impl DocumentMutator<'_> {
             // acrender: likewise
             self.load_linked_stylesheet(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "disabled") {
-            // acrender
-            self.doc.set_node_sheet_disabled(node_id, false);
+            // acrender: the page enabled it, even when it is an alternative one
+            self.doc.enabled_links.insert(node_id);
+            self.load_linked_stylesheet(node_id);
+        } else if (tag, attr) == tag_and_attr!("link", "title")
+            || (tag, attr) == tag_and_attr!("style", "title")
+        {
+            // acrender: see `sheet_is_chosen`
+            self.doc.sheet_choice_changed(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "media") && node_is_in_document {
             // acrender: see set_attribute_inner
             self.doc.update_stylesheet_media(node_id);
@@ -1051,6 +1064,7 @@ impl<'doc> DocumentMutator<'doc> {
                 SpecialOp::LoadIframe(node_id) => self.load_iframe(node_id),
                 SpecialOp::LoadStylesheet(node_id) => self.load_linked_stylesheet(node_id),
                 SpecialOp::UnloadStylesheet(node_id) => self.unload_stylesheet(node_id),
+                SpecialOp::NoteStyle(node_id) => self.doc.note_preferred_sheet(node_id),
                 SpecialOp::UnloadSubDocument(node_id) => self.remove_sub_document(node_id),
             }
         }
@@ -1096,6 +1110,7 @@ impl<'doc> DocumentMutator<'doc> {
                 "title" => self.title_node = Some(node_id),
                 "style" => {
                     self.style_nodes.insert(node_id);
+                    self.eager_op_queue.push(SpecialOp::NoteStyle(node_id));
                 }
                 "link" => self.eager_op_queue.push(SpecialOp::LoadStylesheet(node_id)),
                 "img" if !image_known => self.eager_op_queue.push(SpecialOp::LoadImage(node_id)),
@@ -1169,7 +1184,8 @@ impl<'doc> DocumentMutator<'doc> {
 
             // acrender: a <link> whose sheet is still being fetched has none to unload, but its
             // fetch must be forgotten
-            if element.name.local == local_name!("link")
+            if (element.name.local == local_name!("link")
+                || element.name.local == local_name!("style"))
                 && !matches!(element.special_data, SpecialElementData::Stylesheet)
             {
                 self.eager_op_queue

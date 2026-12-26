@@ -416,6 +416,12 @@ pub struct BaseDocument {
     /// SheetLoad), and the links whose fetch has settled since `take_settled_stylesheets`
     pub(crate) sheet_loads: HashMap<NodeId, Arc<crate::net::SheetLoad>>,
     pub(crate) settled_sheets: Vec<NodeId>,
+    /// acrender: the `<link>`s whose `disabled` attribute was taken away, which HTML calls
+    /// explicitly enabled: an alternative style sheet among them applies
+    pub(crate) enabled_links: HashSet<NodeId>,
+    /// acrender: the title of the first style sheet that had one and is no alternative one
+    /// (cssom-1, the preferred CSS style sheet set name): of the titled sheets those of it apply
+    pub(crate) preferred_sheets: Option<String>,
     /// acrender: for the sheet each `<link>` has now, the URL it was fetched from, whether its
     /// response was opaque (NetHandler::opaque) and the id of the request that brought it, which
     /// tells this sheet from the one the link had before or gets later. Decided by the fetch
@@ -568,6 +574,8 @@ impl BaseDocument {
             resized_images: Default::default(),
             defers_image_updates: false,
             sheet_loads: HashMap::new(),
+            enabled_links: HashSet::new(),
+            preferred_sheets: None,
             settled_sheets: Vec::new(),
             sheet_sources: HashMap::new(),
             net_provider,
@@ -1310,6 +1318,7 @@ impl BaseDocument {
     pub(crate) fn links_stylesheet(&self, node_id: NodeId) -> bool {
         let node = &self.nodes[node_id];
         node.flags.is_in_document()
+            && node.attr(local_name!("disabled")).is_none()
             && node
                 .attr(local_name!("href"))
                 .is_some_and(|href| !href.is_empty())
@@ -1329,6 +1338,7 @@ impl BaseDocument {
             self.unload_linked_stylesheet(node_id);
             return self.preload_link(node_id);
         }
+        self.note_preferred_sheet(node_id);
         let node = &self.nodes[node_id];
         let mut is_in_head = false;
         let mut parent_id = node.dom_parent();
@@ -1355,13 +1365,7 @@ impl BaseDocument {
                 load: None,
             },
         );
-        let load = Arc::new(crate::net::SheetLoad {
-            node: node_id,
-            request: handler.request_id(),
-            pending: AtomicUsize::new(1),
-            failed: std::sync::atomic::AtomicBool::new(false),
-            opaque: std::sync::atomic::AtomicBool::new(false),
-        });
+        let load = Arc::new(crate::net::SheetLoad::new(node_id, handler.request_id()));
         handler.data.load = Some(load.clone());
         if let Some(earlier) = self.sheet_loads.insert(node_id, load) {
             self.pending_critical_resources.remove(&earlier.request);
@@ -1773,6 +1777,7 @@ impl BaseDocument {
         }
         self.drop_adopted_of_dead_hosts(alive);
         self.sheet_loads.retain(|id, _| alive(id));
+        self.enabled_links.retain(|id| alive(id));
         self.lazy_images.retain(|id| alive(id));
         self.image_updates.retain(|id| alive(id));
         self.responsive_images.retain(|id| alive(id));
@@ -1784,30 +1789,34 @@ impl BaseDocument {
         self.acss_rebuild(); // acrender
     }
 
-    pub fn process_style_element(&mut self, target_id: NodeId) {
-        let css = self.nodes[target_id].text_content();
-        let css = html_escape::decode_html_entities(&css);
-        let url = (*self.url).clone();
-        self.set_node_sheet(target_id, &css, url, None);
-    }
-
     /// The document's base URL
     pub fn url(&self) -> &url::Url {
         &self.url
     }
 
-    /// Give the `<style>` `node_id` the sheet its text says now
-    pub fn upsert_stylesheet_for_node(&mut self, node_id: NodeId) {
-        // acrender: any other `type` than CSS's makes no style sheet (HTML "update a style block")
-        let is_css = self.nodes[node_id]
+    /// acrender: whether the `<style>` `node_id` holds CSS: any other `type` than CSS's makes no
+    /// style sheet (HTML "update a style block")
+    fn is_css_style(&self, node_id: NodeId) -> bool {
+        self.nodes[node_id]
             .attr(local_name!("type"))
-            .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css"));
-        let css = match is_css {
-            true => self.nodes[node_id].text_content(),
-            false => String::new(),
-        };
+            .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css"))
+    }
+
+    /// Give the `<style>` `node_id` the sheet its text says now
+    pub(crate) fn process_style_element(&mut self, node_id: NodeId) {
+        if !self.is_css_style(node_id) {
+            self.unload_linked_stylesheet(node_id);
+            return;
+        }
+        let css = self.nodes[node_id].text_content();
         let url = (*self.url).clone();
-        self.set_node_sheet(node_id, &css, url, None);
+        // its `load` or `error` waits for the sheets it imports
+        let load = crate::net::SheetLoad::new(node_id, crate::net::next_request_id());
+        let load = Arc::new(load);
+        self.settled_sheets.retain(|&id| id != node_id);
+        self.sheet_loads.insert(node_id, load.clone());
+        self.set_node_sheet(node_id, &css, url, Some(load.clone()));
+        self.sheet_response(load, false);
     }
 
     // acrender: document order of two nodes; nodes in different trees fall back to id order
@@ -1876,17 +1885,61 @@ impl BaseDocument {
         self.links_block_rendering = block;
     }
 
-    /// acrender: whether the sheet of the `<link>` `node_id` applies once it is there: it is not
-    /// disabled or an alternate one, and its `media` matches
+    /// acrender: whether the sheet of the `<link>` `node_id` applies once it is there: it is a
+    /// chosen one, and its `media` matches
     pub(crate) fn link_applies(&self, node_id: NodeId) -> bool {
-        let node = &self.nodes[node_id];
-        let alternate = node.attr(local_name!("rel")).is_some_and(|rels| {
+        self.sheet_is_chosen(node_id) && self.media_matches(&self.sheet_media_text(node_id))
+    }
+
+    /// acrender: whether the `<link>` `node_id` links an alternative style sheet
+    fn is_alternate_link(&self, node_id: NodeId) -> bool {
+        let rel = self.nodes[node_id].attr(local_name!("rel"));
+        rel.is_some_and(|rels| {
             rels.split_ascii_whitespace()
                 .any(|rel| rel.eq_ignore_ascii_case("alternate"))
-        });
-        !alternate
-            && node.attr(local_name!("disabled")).is_none()
-            && self.media_matches(&self.sheet_media_text(node_id))
+        })
+    }
+
+    /// acrender: the title of the `<style>` or `<link>` `node_id`, which puts its sheet into a set
+    /// a user could choose; "" for none, as in a shadow tree
+    fn sheet_title(&self, node_id: NodeId) -> &str {
+        if self.shadow_host_of(node_id).is_some() {
+            return "";
+        }
+        self.nodes[node_id]
+            .attr(local_name!("title"))
+            .unwrap_or_default()
+    }
+
+    /// acrender: a `<style>` or `<link>` gets a sheet: the first titled one that is no alternative
+    /// names the set that applies
+    pub(crate) fn note_preferred_sheet(&mut self, node_id: NodeId) {
+        let style = self.nodes[node_id]
+            .data
+            .is_element_with_tag_name(&local_name!("style"));
+        if self.preferred_sheets.is_some()
+            || (style && !self.is_css_style(node_id))
+            || self.is_alternate_link(node_id)
+        {
+            return;
+        }
+        let title = self.sheet_title(node_id);
+        if !title.is_empty() {
+            self.preferred_sheets = Some(title.to_owned());
+        }
+    }
+
+    /// acrender: whether the sheet of the `<style>` or `<link>` `node_id` is one of those that
+    /// apply when nobody chose others (cssom-1, "add a CSS style sheet"): it has no title, or that
+    /// of the preferred set, and is no alternative one; or its link was enabled by the page
+    pub(crate) fn sheet_is_chosen(&self, node_id: NodeId) -> bool {
+        if self.enabled_links.contains(&node_id) {
+            return true;
+        }
+        match self.sheet_title(node_id) {
+            "" => !self.is_alternate_link(node_id),
+            title => self.preferred_sheets.as_deref() == Some(title),
+        }
     }
 
     /// Whether the Document has pending requests for "critical" resources (that should block rendering)

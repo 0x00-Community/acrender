@@ -10,8 +10,8 @@ use url::Url;
 use crate::document::DocumentEvent;
 use crate::node::{ImageData, ImageKey};
 
-/// acrender: one fetch of a `<link>`'s stylesheet, with the sheets it `@import`s (its critical
-/// subresources), or of what a `<link rel=preload>` points to: `pending` counts the responses the
+/// acrender: one fetch of a `<link>`'s stylesheet, or one update of a `<style>`'s, with the sheets
+/// it `@import`s (its critical subresources), or of what a `<link rel=preload>` points to: `pending` counts the responses the
 /// document has not handled yet, so the link's `load` / `error` waits for all of them, and a
 /// response of an earlier fetch (the href changed, the link left the document) is told apart by
 /// `request`. `opaque` is NetHandler::opaque for the link's own sheet
@@ -22,6 +22,25 @@ pub struct SheetLoad {
     pub(crate) pending: AtomicUsize,
     pub(crate) failed: std::sync::atomic::AtomicBool,
     pub(crate) opaque: std::sync::atomic::AtomicBool,
+}
+
+impl SheetLoad {
+    /// The fetch `request` of `node`'s sheet, which waits for one response
+    pub(crate) fn new(node: NodeId, request: usize) -> Self {
+        Self {
+            node,
+            request,
+            pending: AtomicUsize::new(1),
+            failed: std::sync::atomic::AtomicBool::new(false),
+            opaque: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+/// acrender: an id no other request has
+pub(crate) fn next_request_id() -> usize {
+    static REQUEST_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
+    REQUEST_ID_COUNTER.fetch_add(1, Ao::Relaxed)
 }
 
 /// acrender: what `BaseDocument::stylesheet_load` reports for a `<link>`
@@ -87,9 +106,8 @@ impl<T: Send + Sync + 'static> ResourceHandler<T> {
         shell_provider: Arc<dyn ShellProvider>,
         data: T,
     ) -> Self {
-        static REQUEST_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
         Self {
-            request_id: REQUEST_ID_COUNTER.fetch_add(1, Ao::Relaxed),
+            request_id: next_request_id(),
             node_id,
             tx,
             shell_provider,
@@ -266,7 +284,7 @@ pub(crate) struct ImportHandler {
     pub(crate) sheet: acss::SheetId,
     pub(crate) path: Vec<usize>,
     pub(crate) url: String,
-    /// The `<link>` fetch this sheet belongs to (see SheetLoad); None for a `<style>`
+    /// The fetch or update this sheet belongs to (see SheetLoad); None for one a script inserted
     pub(crate) load: Option<Arc<SheetLoad>>,
     /// The response is opaque (see NetHandler::opaque)
     pub(crate) opaque: bool,

@@ -136,12 +136,10 @@ impl BaseDocument {
     /// (`CSSStyleSheet.disabled` / `HTMLStyleElement.disabled` / `HTMLLinkElement.disabled`)
     pub fn stylesheet_disabled(&self, key: u32) -> bool {
         match self.sheet_place(key) {
-            Some(Place::Node(_, id)) => self
-                .acss
-                .engine
-                .borrow()
-                .sheet_disabled(id)
-                .unwrap_or(false),
+            Some(Place::Node(node, _)) => self
+                .node_sheets
+                .get(&node)
+                .is_some_and(|sheet| sheet.disabled),
             Some(Place::Own) => self.adopted.disabled(key),
             None => false,
         }
@@ -152,24 +150,28 @@ impl BaseDocument {
     ///
     /// Returns `false` if there is no such sheet.
     pub fn set_stylesheet_disabled(&mut self, key: u32, disabled: bool) -> bool {
-        let ids = match self.sheet_place(key) {
-            Some(Place::Node(_, id)) => vec![id],
+        match self.sheet_place(key) {
+            Some(Place::Node(node, _)) => {
+                if let Some(sheet) = self.node_sheets.get_mut(&node) {
+                    sheet.disabled = disabled;
+                }
+                self.sheet_choice_changed(node);
+            }
             Some(Place::Own) => {
                 self.adopted.set_disabled(key, disabled);
-                self.adopted_copies(key)
+                for id in self.adopted_copies(key) {
+                    self.set_sheet_disabled(id, disabled);
+                }
             }
             None => return false,
-        };
-        for id in ids {
-            self.set_sheet_disabled(id, disabled);
         }
         true
     }
 
-    /// The `disabled` attribute of a `<link>` came or went
-    pub(crate) fn set_node_sheet_disabled(&mut self, node_id: NodeId, disabled: bool) {
-        if let Some(id) = self.node_sheet(node_id) {
-            self.set_sheet_disabled(id, disabled);
+    /// What decides whether the sheet of the `<style>` or `<link>` `node_id` applies changed
+    pub(crate) fn sheet_choice_changed(&mut self, node_id: NodeId) {
+        if let Some((id, disabled)) = self.node_sheets.get(&node_id).map(|s| (s.id, s.disabled)) {
+            self.set_sheet_disabled(id, disabled || !self.sheet_is_chosen(node_id));
         }
     }
 

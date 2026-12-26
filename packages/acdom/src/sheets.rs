@@ -91,6 +91,9 @@ pub(crate) struct NodeSheet {
     requested: HashSet<(Vec<usize>, String)>,
     /// The key scripts have of it (see `cssom.rs`)
     pub(crate) key: Option<u32>,
+    /// A script disabled it (`CSSStyleSheet.disabled`); acss has it disabled as well when it is
+    /// not among the chosen ones (`sheet_is_chosen`)
+    pub(crate) disabled: bool,
     pub(crate) media: String,
     url: String,
 }
@@ -140,10 +143,7 @@ impl BaseDocument {
         let Some(node) = self.get_node(node_id) else {
             return;
         };
-        let is_link = node.data.is_element_with_tag_name(&local_name!("link"));
         let is_style = node.data.is_element_with_tag_name(&local_name!("style"));
-        // a <link disabled> loads its sheet disabled
-        let disabled = is_link && node.attr(local_name!("disabled")).is_some();
         let scope_root = node
             .dom_parent()
             .map(|p| self.nodes[p].shadow_host().unwrap_or(p))
@@ -160,6 +160,7 @@ impl BaseDocument {
         // changed touch (identical text: nothing). A new sheet would make acss rebuild its rule
         // index and confirm every rule again, or restyle the whole page (`@keyframes`)
         self.part_from_script(node_id);
+        let disabled = !self.sheet_is_chosen(node_id);
         if is_style && let Some(id) = self.node_sheet(node_id) {
             let engine = self.acss.engine.get_mut();
             engine.set_sheet_base_url(id, Some(url.as_str()));
@@ -170,6 +171,7 @@ impl BaseDocument {
                 // the new rules' `@import`s are fetched anew, as for a new sheet
                 if let Some(sheet) = self.node_sheets.get_mut(&node_id) {
                     sheet.requested.clear();
+                    sheet.disabled = false;
                     sheet.url = url.to_string();
                 }
                 self.stylesheet_generation += 1;
@@ -208,6 +210,7 @@ impl BaseDocument {
                 id,
                 requested: HashSet::new(),
                 key: None,
+                disabled: false,
                 media,
                 url: url.to_string(),
             },
@@ -231,7 +234,7 @@ impl BaseDocument {
         };
         let engine = self.acss.engine.get_mut();
         let text = engine.sheet_css_text(sheet.id).unwrap_or_default();
-        let disabled = engine.sheet_disabled(sheet.id).unwrap_or(false);
+        let disabled = sheet.disabled;
         let (media, url) = (sheet.media.clone(), sheet.url.clone());
         let opaque = self
             .stylesheet_source(node_id)
@@ -308,6 +311,22 @@ impl BaseDocument {
                 );
                 continue;
             };
+            // what a data: URL holds is here already
+            if url.scheme() == "data" {
+                let text = crate::net::data_url_bytes(&url).and_then(|b| String::from_utf8(b).ok());
+                let loaded = Some(url.as_str());
+                self.import_loaded(
+                    node_id,
+                    id,
+                    &import.path,
+                    &import.url,
+                    text.as_deref(),
+                    loaded,
+                    true,
+                    load.clone(),
+                );
+                continue;
+            }
             if let Some(load) = &load {
                 load.pending.fetch_add(1, Ordering::AcqRel);
             }
@@ -553,6 +572,92 @@ mod tests {
         let link = doc.get_element_by_id("l").unwrap();
         assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Failed));
         assert_eq!(doc.take_settled_stylesheets(), vec![link]);
+    }
+
+    #[test]
+    fn a_disabled_link_has_no_sheet_and_an_enabled_one_applies() {
+        let files = [
+            ("/a.css", "#a { width: 10px }"),
+            ("/b.css", "#a { width: 20px }"),
+        ];
+        let html = "<html><head><link id=l rel=stylesheet disabled href=a.css>\
+            <link id=x rel='alternate stylesheet' title=x href=b.css></head><body><div id=a></div>";
+        let (mut doc, net) = page(html, &files);
+        let id = |doc: &BaseDocument, id: &str| doc.get_element_by_id(id).unwrap();
+        let (link, alternate) = (id(&doc, "l"), id(&doc, "x"));
+        let disabled = crate::qual_name!("disabled");
+        let width = |doc: &mut BaseDocument| {
+            doc.handle_messages();
+            doc.resolve(0.0);
+            let a = doc.get_element_by_id("a").unwrap();
+            doc.resolved_style_value(a, "width")
+        };
+        assert_eq!(width(&mut doc), "784px");
+        assert_eq!(doc.stylesheet_load(link), None);
+        assert_eq!(net.fetched.lock().unwrap().get("/a.css"), None);
+        assert!(doc.sheet_key_of(link).is_none() && doc.sheet_key_of(alternate).is_some());
+
+        doc.mutate().clear_attribute(link, disabled.clone());
+        assert_eq!(width(&mut doc), "10px");
+        let key = doc.sheet_key_of(link).unwrap();
+        doc.mutate().set_attribute(link, disabled.clone(), "");
+        assert_eq!(width(&mut doc), "784px");
+        assert!(doc.sheet_key_of(link).is_none() && !doc.stylesheet_disabled(key));
+
+        doc.mutate().set_attribute(alternate, disabled.clone(), "");
+        doc.mutate().clear_attribute(alternate, disabled);
+        assert_eq!(width(&mut doc), "20px");
+        let key = doc.sheet_key_of(alternate).unwrap();
+        doc.set_stylesheet_disabled(key, true);
+        assert_eq!(width(&mut doc), "784px");
+        doc.set_stylesheet_disabled(key, false);
+        assert_eq!(width(&mut doc), "20px");
+    }
+
+    #[test]
+    fn of_the_titled_sheets_those_of_the_first_title_apply() {
+        let html = "<style>#a { width: 1px }</style><style id=p title=one>#a { width: 2px }</style>\
+            <style id=q title=two>#a { width: 3px }</style><div id=a></div>";
+        let (mut doc, _) = page(html, &[]);
+        let width = |doc: &mut BaseDocument| {
+            doc.resolve(0.0);
+            let a = doc.get_element_by_id("a").unwrap();
+            doc.resolved_style_value(a, "width")
+        };
+        assert_eq!(width(&mut doc), "2px");
+        let other = doc.get_element_by_id("q").unwrap();
+        let key = doc.sheet_key_of(other).unwrap();
+        assert!(!doc.stylesheet_disabled(key), "it only does not apply");
+        let title = crate::qual_name!("title");
+        doc.mutate().set_attribute(other, title.clone(), "one");
+        assert_eq!(width(&mut doc), "3px");
+        doc.mutate().set_attribute(other, title.clone(), "three");
+        assert_eq!(width(&mut doc), "2px");
+        doc.mutate().clear_attribute(other, title);
+        assert_eq!(width(&mut doc), "3px");
+    }
+
+    #[test]
+    fn a_style_settles_once_its_imports_are_here() {
+        let html = "<style id=s></style><style id=t>@import 'a.css'; @import 'no.css'</style>\
+            <style id=u>@import 'data:text/css,@import %22data:text/css,p{color:red}%22'</style>";
+        let (mut doc, _) = page(html, &[("/a.css", "")]);
+        let id = |doc: &BaseDocument, id: &str| doc.get_element_by_id(id).unwrap();
+        let (s, t, u) = (id(&doc, "s"), id(&doc, "t"), id(&doc, "u"));
+        doc.handle_messages();
+        let mut settled = doc.take_settled_stylesheets();
+        settled.sort();
+        assert_eq!(settled, vec![s, t, u]);
+        assert_eq!(doc.stylesheet_load(s), Some(SheetLoadState::Loaded));
+        assert_eq!(doc.stylesheet_load(t), Some(SheetLoadState::Failed));
+        let key = doc.sheet_key_of(u).unwrap();
+        assert_eq!(doc.stylesheet_rule_count(key, &[0, 0]), Some(1));
+
+        let text = doc.mutate().create_text_node("p {}");
+        doc.mutate().append_children(s, &[text]);
+        assert_eq!(doc.take_settled_stylesheets(), vec![s]);
+        doc.mutate().remove_node(s);
+        assert_eq!(doc.stylesheet_load(s), None);
     }
 
     #[test]
@@ -898,6 +1003,20 @@ mod tests {
         doc.resolve(0.0);
         assert!(doc.node_sheet(style).is_some_and(|again| again != sheet));
         assert_eq!(value(&doc, "t", "color"), "rgb(0, 0, 255)");
+    }
+
+    #[test]
+    fn the_text_of_a_style_is_css_as_it_is_written_and_only_of_the_css_type() {
+        let (mut doc, _) = page(
+            "<style>.a { width: 1px } .b[title='&lt;'] { width: 2px } .b[title='<'] { width: 3px }</style>\
+             <style id=t type=text/template>.a { width: 4px }</style>\
+             <div id=a class=a></div><div id=b class=b title='&amp;lt;'></div>",
+            &[],
+        );
+        assert_eq!(value(&doc, "a", "width"), "1px");
+        assert_eq!(value(&doc, "b", "width"), "2px");
+        let other = doc.get_element_by_id("t").unwrap();
+        assert_eq!(doc.sheet_key_of(other), None);
     }
 
     /// An `@import` that new text of a `<style>` drops and brings back is fetched again
