@@ -629,6 +629,7 @@ fn root_scales(doc: &BaseDocument) -> bool {
         && groups.filter().0.is_empty()
         && (groups.background_image().0.iter())
             .chain(&groups.mask_image().0)
+            .chain([groups.border_image_source()])
             .all(|image| matches!(image, acss::values::image::ImageOf::None))
 }
 

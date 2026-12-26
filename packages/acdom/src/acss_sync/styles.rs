@@ -190,6 +190,7 @@ impl BaseDocument {
             (Some(o), Some(n)) => {
                 o.groups.background_image() != n.groups.background_image()
                     || o.groups.mask_image() != n.groups.mask_image()
+                    || o.groups.border_image_source() != n.groups.border_image_source()
             }
             _ => true,
         };

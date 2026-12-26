@@ -332,6 +332,7 @@ impl ElementCx<'_, '_> {
                 .0
                 .iter()
                 .any(|image| !matches!(image, ImageOf::None))
+            || !matches!(g.border_image_source(), ImageOf::None)
             || self.frame.border_radii.average() > 0.0
             || (kind == NativeKind::TextField && !g.box_shadow().0.is_empty());
         (!styled).then_some(drawn)

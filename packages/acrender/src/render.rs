@@ -1,5 +1,6 @@
 mod background;
 mod border;
+mod border_image; // acrender
 mod box_border; // acrender
 mod box_shadow;
 mod clip_path;

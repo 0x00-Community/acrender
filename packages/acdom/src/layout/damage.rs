@@ -697,6 +697,7 @@ impl BaseDocument {
             }
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Background);
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Mask);
+            self.flush_image_layers_from_style(node_id, ImageLayerKind::Border);
             #[cfg(feature = "svg")]
             self.use_svg_effects(node_id);
         }
@@ -726,10 +727,18 @@ impl BaseDocument {
 
         let (style_images, elem_images) = match kind {
             ImageLayerKind::Background => (
-                &style.groups.background_image().0,
+                &style.groups.background_image().0[..],
                 &mut elem.background_images,
             ),
-            ImageLayerKind::Mask => (&style.groups.mask_image().0, &mut elem.mask_images),
+            ImageLayerKind::Mask => (&style.groups.mask_image().0[..], &mut elem.mask_images),
+            ImageLayerKind::Border => {
+                let image = style.groups.border_image_source();
+                let images = match image {
+                    ImageOf::Url(_) => std::slice::from_ref(image),
+                    _ => &[],
+                };
+                (images, &mut elem.border_images)
+            }
         };
 
         let len = if no_images { 0 } else { style_images.len() };

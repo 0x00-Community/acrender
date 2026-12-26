@@ -10,8 +10,10 @@ use std::collections::HashMap;
 
 use acss::ComputedStyle;
 use acss::properties::keywords::{BorderStyle, OutlineStyle};
+use acss::values::border_image::SideOf;
 use acss::values::decoration::ThicknessOf;
 use acss::values::effects::ComputedFilterFunction;
+use acss::values::image::ImageOf;
 use acss::values::length::ComputedMargin;
 use acss::values::outline::ComputedOutlineOffset;
 use kurbo::Rect;
@@ -83,7 +85,8 @@ impl Outsets {
 }
 
 /// How far a box's own painting reaches past its border box: its outset box shadows (offset,
-/// spread and blur, as far as acrender draws a blur) and its outline (offset and width)
+/// spread and blur, as far as acrender draws a blur), its outline (offset and width) and its border
+/// image (`border-image-outset`)
 pub fn box_outsets(style: &ComputedStyle) -> Outsets {
     let g = &style.groups;
     let zoom = style.effective_zoom() as f64;
@@ -110,6 +113,38 @@ pub fn box_outsets(style: &ComputedStyle) -> Outsets {
             _ => offset + width,
         };
         outsets = outsets.max(Outsets::all(reach.max(0.0)));
+    }
+    if !matches!(g.border_image_source(), ImageOf::None) {
+        let sides = [
+            (g.border_top_style(), g.border_top_width()),
+            (g.border_right_style(), g.border_right_width()),
+            (g.border_bottom_style(), g.border_bottom_width()),
+            (g.border_left_style(), g.border_left_width()),
+        ];
+        let [top, right, bottom, left] = [0, 1, 2, 3].map(|side| {
+            let (border, width) = sides[side];
+            let width = match *border {
+                BorderStyle::None | BorderStyle::Hidden => 0.0,
+                _ => f64::from(width.0),
+            };
+            let outset = match &g.border_image_outset().0[side] {
+                SideOf::Number(number) => f64::from(*number) * width,
+                SideOf::Length(length) => f64::from(length.resolve(0.0)),
+                SideOf::Auto => 0.0,
+            };
+            // (it goes to whole pixels)
+            if outset > 0.0 {
+                outset * zoom + 1.0
+            } else {
+                0.0
+            }
+        });
+        outsets = outsets.max(Outsets {
+            left,
+            top,
+            right,
+            bottom,
+        });
     }
     outsets
 }

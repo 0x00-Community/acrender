@@ -44,6 +44,9 @@ pub struct ElementData {
 
     pub mask_images: ThinVec<Option<ImageResourceData>>,
 
+    /// acrender: the image of `border-image-source`, when that is a `url()`
+    pub border_images: ThinVec<Option<ImageResourceData>>,
+
     /// Parley text layout (elements with inline inner display mode only)
     pub inline_layout_data: Option<Box<TextLayout>>,
 
@@ -385,6 +388,7 @@ impl std::fmt::Debug for ElementData {
             .field("special_data", &self.special_data)
             .field("background_images", &self.background_images)
             .field("mask_images", &self.mask_images)
+            .field("border_images", &self.border_images)
             .field("inline_layout_data", &self.inline_layout_data)
             .field("list_item_data", &self.list_item_data)
             .field("template_contents", &self.template_contents)
@@ -408,6 +412,7 @@ impl Clone for ElementData {
             special_data: self.special_data.clone(),
             background_images: self.background_images.clone(),
             mask_images: self.mask_images.clone(),
+            border_images: self.border_images.clone(),
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
             template_contents: self.template_contents,
@@ -544,6 +549,7 @@ impl ElementData {
             marker_strut: None,
             background_images: ThinVec::new(),
             mask_images: ThinVec::new(),
+            border_images: ThinVec::new(),
 
             style: None,
             damage: crate::layout::damage::ALL_DAMAGE,

@@ -1650,10 +1650,10 @@ impl BaseDocument {
         )
     }
 
-    /// acrender: whether pictures of backgrounds or masks are on their way
+    /// acrender: whether pictures of backgrounds, masks or borders are on their way
     pub fn is_loading_style_images(&self) -> bool {
         let mut waiting = self.pending_images.values().flatten();
-        waiting.any(|(_, kind)| matches!(kind, ImageType::Background(_) | ImageType::Mask(_)))
+        waiting.any(|(_, kind)| !matches!(kind, ImageType::Image))
     }
 
     /// acrender: the document's fonts, to share with text laid out elsewhere (`CanvasTextShaper`)
@@ -1973,8 +1973,12 @@ impl BaseDocument {
     fn image_failed(&mut self, key: &ImageKey, err: String) {
         let waiting_nodes = self.pending_images.remove(key).unwrap_or_default();
         for (node_id, image_type) in &waiting_nodes {
-            if matches!(image_type, ImageType::Image) {
-                self.image_answered(*node_id, key, None);
+            match self.layer_image_mut(*node_id, *image_type) {
+                Some(layer) => layer.status = Status::Error,
+                None if matches!(image_type, ImageType::Image) => {
+                    self.image_answered(*node_id, key, None);
+                }
+                None => {}
             }
         }
         #[cfg(feature = "tracing")]
@@ -1986,6 +1990,23 @@ impl BaseDocument {
         );
         #[cfg(not(feature = "tracing"))]
         let _ = err;
+    }
+
+    /// The picture of a CSS image layer of `node_id` that has been answered
+    fn layer_image_mut(
+        &mut self,
+        node_id: NodeId,
+        image_type: ImageType,
+    ) -> Option<&mut crate::node::ImageResourceData> {
+        let el = self.get_node_mut(node_id)?.element_data_mut()?;
+        let (images, idx) = match image_type {
+            ImageType::Background(idx) => (&mut el.background_images, idx),
+            ImageType::Mask(idx) => (&mut el.mask_images, idx),
+            ImageType::Border(idx) => (&mut el.border_images, idx),
+            ImageType::Image => return None,
+        };
+        el.paint_epoch += 1; // acrender: see ElementData::repaint
+        images.get_mut(idx)?.as_mut()
     }
 
     fn apply_loaded_image(&mut self, key: ImageKey, image: ImageData) {
@@ -2006,20 +2027,10 @@ impl BaseDocument {
         for (node_id, image_type) in waiting_nodes {
             match image_type {
                 ImageType::Image => self.image_answered(node_id, &key, Some(image.clone())),
-                ImageType::Background(idx) | ImageType::Mask(idx) => {
-                    let node = self.get_node_mut(node_id);
-                    let layer_image = node.and_then(|n| n.element_data_mut()).and_then(|el| {
-                        el.paint_epoch += 1; // acrender: see ElementData::repaint
-                        let images = match image_type {
-                            ImageType::Background(_) => &mut el.background_images,
-                            ImageType::Mask(_) => &mut el.mask_images,
-                            ImageType::Image => unreachable!(),
-                        };
-                        images.get_mut(idx)
-                    });
-                    if let Some(Some(layer_image)) = layer_image {
-                        layer_image.status = Status::Ok;
-                        layer_image.image = image.clone();
+                layer => {
+                    if let Some(layer) = self.layer_image_mut(node_id, layer) {
+                        layer.status = Status::Ok;
+                        layer.image = image.clone();
                     }
                 }
             }

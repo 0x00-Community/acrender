@@ -378,6 +378,9 @@ impl ElementCx<'_, '_> {
     }
 
     fn draw_border_unclipped(&self, scene: &mut impl PaintScene) {
+        if self.draw_border_image(scene) {
+            return;
+        }
         // acrender: sides that differ are painted side by side as Blink does (box_border.rs)
         if self.frame.has_round_corners() && self.paint_box_border(scene, &self.box_border()) {
             return;
