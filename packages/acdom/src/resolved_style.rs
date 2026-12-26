@@ -20,6 +20,11 @@ fn format_px(px: f32) -> String {
     format!("{}px", acss::values::number_css(px))
 }
 
+/// A length measured in the layout, in the steps the geometry of the boxes is told in
+fn in_layout_units(px: f32) -> f32 {
+    crate::document::snap_to_layout_unit(f64::from(px)) as f32
+}
+
 /// Check whether `name` names a CSS property supported by the style engine.
 /// Custom properties (`--*`) are not considered "supported" here, matching the
 /// behaviour of the `in` operator on `CSSStyleDeclaration` objects in browsers.
@@ -240,7 +245,7 @@ impl BaseDocument {
             "width" | "height" if has_layout_box => {
                 // Used value: the layout size interpreted according to `box-sizing`
                 // (border-box size for `border-box`, content-box size for `content-box`)
-                let layout = node.final_layout();
+                let layout = self.physical_unrounded_geometry(node_id).1;
                 let border_box = inputs.border_box();
                 let size = if property_name == "width" {
                     if border_box {
@@ -263,7 +268,7 @@ impl BaseDocument {
                         - layout.padding.bottom
                         + node.baseline_shift().vertical_axis_sum()
                 };
-                return format_used_px(size.max(0.0));
+                return format_used_px(in_layout_units(size.max(0.0)));
             }
             "margin-top" | "margin-right" | "margin-bottom" | "margin-left" if has_layout_box => {
                 // Used value: the margin resolved by layout (percentages and
@@ -313,7 +318,7 @@ impl BaseDocument {
                 let parent_layout = node
                     .containing_block()
                     .and_then(|id| self.get_node(id))
-                    .map(|parent| *parent.final_layout());
+                    .map(|parent| self.physical_unrounded_geometry(parent.id).1);
 
                 match inputs.position() {
                     // Used value: the relative offset. An `auto` side resolves
@@ -398,7 +403,7 @@ impl BaseDocument {
                                 return format_used_px(value);
                             }
 
-                            let layout = node.final_layout();
+                            let layout = self.physical_unrounded_geometry(node_id).1;
                             let margin_box_top =
                                 layout.location.y - layout.margin.top - pl.border.top;
                             let margin_box_left =
@@ -414,7 +419,7 @@ impl BaseDocument {
                                 "right" => cb_width - margin_box_left - margin_box_width,
                                 _ => unreachable!(),
                             };
-                            return format_used_px(used);
+                            return format_used_px(in_layout_units(used));
                         }
                     }
                     // `static` and `sticky` boxes resolve to the computed value

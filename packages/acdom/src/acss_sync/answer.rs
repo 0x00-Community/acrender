@@ -500,6 +500,30 @@ mod tests {
         assert_eq!(doc.resolved_style_value(t, "top"), "5px");
     }
 
+    /// Used sizes keep the fractions boxes are laid out with, in steps of 1/64 px; painting rounds
+    /// them to pixels (Chrome 159: `333.297px`)
+    #[test]
+    fn used_sizes_keep_their_fractions() {
+        let html = r#"<style>body { margin: 0 } #r { position: relative; width: 333.3px; height: 50.7px }
+            #a { width: 33.33%; height: 10.3px } #b { position: absolute; right: 7.7px; width: 12.12px; height: 3px }</style>
+            <div id=r><div id=a></div><div id=b></div></div>"#;
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let value = |id: &str, name: &str| {
+            doc.resolved_style_value(doc.get_element_by_id(id).unwrap(), name)
+        };
+        assert_eq!(value("r", "width"), "333.297px");
+        assert_eq!(value("r", "height"), "50.7031px");
+        assert_eq!(value("a", "width"), "111.094px");
+        assert_eq!(value("a", "height"), "10.2969px");
+        assert_eq!(value("b", "left"), "313.484px");
+        assert_eq!(value("b", "bottom"), "37.4062px");
+    }
+
     /// HTML's rendering rules for list counters and img[sizes=auto] reach acss (WPT html/rendering lists
     /// and img-sizes-auto expectations)
     #[test]
