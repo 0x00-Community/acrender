@@ -2,7 +2,7 @@
 name = "acss_taffy"
 description = "acrender: converts acss computed styles to Taffy styles"
 keywords = ["css", "layout"]
-version = "0.7.0"
+version = "0.8.0"
 license.workspace = true
 repository.workspace = true
 categories.workspace = true
