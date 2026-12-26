@@ -644,34 +644,26 @@ impl LayoutPassState<'_> {
                                     .iter()
                                     .any(|kind| t.eq_ignore_ascii_case(kind)) =>
                         {
-                            let checkbox = t.eq_ignore_ascii_case("checkbox");
                             let color = t.eq_ignore_ascii_case("color");
+                            let range = t.eq_ignore_ascii_case("range");
                             let node = &self.doc.nodes[dom_node_id(node_id)];
                             let style = self.layout_style_of(node);
-                            let mut output = compute_leaf_layout(
-                                inputs,
-                                &style,
-                                resolve_calc_value,
-                                |_known_size, _available_space| {
-                                    if !checkbox {
-                                        return taffy::Size::ZERO;
-                                    }
-                                    let size = self.layout_style_of(node).size();
-                                    let width = size.width.resolve_or_zero(
-                                        inputs.parent_size.width,
-                                        resolve_calc_value,
-                                    );
-                                    let height = size.height.resolve_or_zero(
-                                        inputs.parent_size.height,
-                                        resolve_calc_value,
-                                    );
-                                    let min_size = width.min(height);
-                                    taffy::Size {
-                                        width: min_size,
-                                        height: min_size,
-                                    }
-                                },
-                            );
+                            let zoom = node.style().map_or(1.0, |s| s.effective_zoom());
+                            // acrender: the boxes of Chrome's theme (a colour well's is its
+                            // `width` and `height`)
+                            let (width, height) = match (color, range) {
+                                (true, _) => (0.0, 0.0),
+                                (_, true) => (129.0, 16.0),
+                                _ => (13.0, 13.0),
+                            };
+                            let natural = taffy::Size {
+                                width: width * zoom,
+                                height: height * zoom,
+                            };
+                            let mut output =
+                                compute_leaf_layout(inputs, &style, resolve_calc_value, |_, _| {
+                                    natural
+                                });
                             // acrender: a native check box, radio button or slider sits on the
                             // baseline by its border box's bottom, its bottom margin below
                             // (Chrome's `LayoutTheme::BaselinePosition`); a colour well by the
@@ -679,7 +671,6 @@ impl LayoutPassState<'_> {
                             // the content box's bottom
                             let mut baseline = output.size.height;
                             if color {
-                                let zoom = node.style().map_or(1.0, |s| s.effective_zoom());
                                 let edges = style
                                     .padding()
                                     .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
@@ -1471,6 +1462,69 @@ mod form_control_tests {
             assert_eq!((w, h), size, "{widget}'s box");
             assert_eq!(rect(&doc, marker).1 - y, baseline, "{widget}'s baseline");
         }
+    }
+
+    /// acrender: a check box, a radio button and a slider have their size by nature, not by a rule of
+    /// the user agent's: one side alone leaves the other as it is, a grid or a flex line stretches
+    /// them, `zoom` enlarges them, and `appearance: none` takes it away (as Chrome 159 does)
+    #[test]
+    fn check_boxes_and_sliders_have_a_natural_size() {
+        let doc = load(
+            "<style>body { margin: 0; width: 500px } input { margin: 0 } div { display: grid }</style>\
+             <input type=checkbox id=wide style='width: 30px'><input type=radio id=tall style='height: 30px'>\
+             <input type=checkbox id=least style='min-width: 30px'><input type=checkbox id=zoomed style='zoom: 2'>\
+             <input type=checkbox id=bare style='appearance: none'><input type=range id=slim style='width: 40px'>\
+             <input type=checkbox id=block style='display: block'><input type=range id=line style='display: block'>\
+             <div><input type=checkbox id=grid></div><div><input type=range id=slider></div>\
+             <div style='display: flex; height: 40px'><input type=checkbox id=flex></div>",
+        );
+        for (name, width, height) in [
+            ("wide", 30.0, 13.0),
+            ("tall", 13.0, 30.0),
+            ("least", 30.0, 13.0),
+            ("zoomed", 26.0, 26.0),
+            ("bare", 0.0, 0.0),
+            ("slim", 40.0, 16.0),
+            ("block", 13.0, 13.0),
+            ("line", 129.0, 16.0),
+            ("grid", 500.0, 13.0),
+            ("slider", 500.0, 16.0),
+            ("flex", 13.0, 40.0),
+        ] {
+            let (_, _, w, h) = rect(&doc, name);
+            assert_eq!((w, h), (width, height), "{name}");
+        }
+    }
+
+    /// acrender: `display: block` (or `flex`) makes a control start a line, not fill it: its `auto`
+    /// width is that of its content, and `auto` margins centre it. A grid, a column of a flex box
+    /// and insets on both sides still stretch it
+    #[test]
+    fn a_control_that_is_a_block_is_as_wide_as_its_content() {
+        let doc = load(
+            "<style>body { margin: 0; width: 500px } button, input, select, textarea { margin: 0; font: 16px monospace }\
+             .b { display: block } #part { width: 50% } #middle { margin: 0 auto }</style>\
+             <p style='margin: 0'><button id=button>Go</button><input id=text><select id=select><option>One</select>\
+             <textarea id=area></textarea></p>\
+             <button class=b id=block_button>Go</button><input class=b id=block_text>\
+             <select class=b id=block_select><option>One</select><textarea class=b id=block_area></textarea>\
+             <button style='display: flex' id=flex_button>Go</button><button class=b id=part>Go</button>\
+             <button class=b id=middle>Go</button>\
+             <div style='display: grid'><button id=in_grid>Go</button></div>\
+             <div style='display: flex; flex-direction: column'><button id=in_column>Go</button></div>",
+        );
+        let width = |name: &str| rect(&doc, name).2;
+        for name in ["button", "text", "select", "area"] {
+            let block = format!("block_{name}");
+            assert_eq!(width(&block), width(name), "{name}");
+            assert_eq!(rect(&doc, &block).0, 0.0, "{name}");
+        }
+        assert_eq!(width("flex_button"), width("button"));
+        assert_eq!(width("part"), 250.0);
+        let (x, _, w, _) = rect(&doc, "middle");
+        assert!((w - width("button")).abs() <= 1.0, "to whole pixels: {w}");
+        assert!((x - (500.0 - w) / 2.0).abs() <= 1.0, "in the middle: {x}");
+        assert_eq!((width("in_grid"), width("in_column")), (500.0, 500.0));
     }
 
     /// acrender: an input's `type` is matched without case: an upper-case check box or radio

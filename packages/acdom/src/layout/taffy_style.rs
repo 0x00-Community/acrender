@@ -175,6 +175,15 @@ impl Node {
             if crate::layout::replaced::is_replaced_element(el) {
                 flags |= acss_taffy::StyleFlags::IS_REPLACED;
             }
+            let controls = [
+                local_name!("button"),
+                local_name!("input"),
+                local_name!("select"),
+                local_name!("textarea"),
+            ];
+            if controls.contains(&el.name.local) {
+                flags |= acss_taffy::StyleFlags::IS_CONTROL;
+            }
             if el.name.local == local_name!("button") {
                 flags |= acss_taffy::StyleFlags::IS_BUTTON;
             }

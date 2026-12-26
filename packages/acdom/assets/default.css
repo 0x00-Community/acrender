@@ -122,13 +122,11 @@ input[type="hidden" i] {
 }
 
 /* acrender: native widgets until the page sets `appearance: none` (https://drafts.csswg.org/css-ui-4/#appearance-switching);
-   like Chrome they take no input border, padding or background, so a page's own box starts clean (Chrome's 13px
-   theme boxes and html.css margins) */
+   like Chrome they take no input border, padding or background, so a page's own box starts clean, and html.css's
+   margins; a box is 13px large by itself, no `width` of a rule (layout/mod.rs), so it stretches where others do */
 input[type="checkbox" i] {
     appearance: auto;
     box-sizing: border-box;
-    width: 13px;
-    height: 13px;
     padding: initial;
     border: initial;
     background-color: initial;
@@ -138,19 +136,15 @@ input[type="checkbox" i] {
 input[type="radio" i] {
     appearance: auto;
     box-sizing: border-box;
-    width: 13px;
-    height: 13px;
     padding: initial;
     border: initial;
     background-color: initial;
     margin: 3px 3px 0 5px;
 }
 
-/* acrender: Chrome's slider: its theme's 129x16 track box and html.css's margin */
+/* acrender: Chrome's slider: html.css's margin; its theme's 129x16 box is its natural size */
 input[type="range" i] {
     appearance: auto;
-    width: 129px;
-    height: 16px;
     padding: initial;
     border: initial;
     background-color: initial;

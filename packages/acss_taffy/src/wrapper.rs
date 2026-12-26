@@ -46,6 +46,9 @@ bitflags! {
         /// The node is as large as its contents whatever `width`, `height` and their limits and
         /// `aspect-ratio` say: an `<img>` in a line that has no picture to show, which is as text
         const SIZED_BY_CONTENTS = 1 << 10;
+        /// The node is a form control: as a block in a block container its `width: auto` is
+        /// `fit-content`, as in Chrome (`AutoWidthShouldFitContent`)
+        const IS_CONTROL = 1 << 11;
     }
 }
 
@@ -682,7 +685,8 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockContainerStyle for TaffyAcssS
 impl<T: Deref<Target = ComputedStyle>> taffy::BlockItemStyle for TaffyAcssStyle<'_, T> {
     #[inline]
     fn is_table(&self) -> bool {
-        convert::is_table(self.effective_display())
+        // (a control takes its width from its content as a table does)
+        convert::is_table(self.effective_display()) || self.flags.contains(StyleFlags::IS_CONTROL)
     }
 
     #[inline]
