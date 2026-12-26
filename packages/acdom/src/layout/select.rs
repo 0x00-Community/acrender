@@ -1,5 +1,5 @@
 //! acrender: box construction for `<select>` (https://html.spec.whatwg.org/#the-select-element-2).
-//! Its options are not boxes (`option { display: none }`): the select is a leaf whose rows are
+//! Its options are not boxes, whatever their `display` is: the select is a leaf whose rows are
 //! laid out here, one parley layout per option or optgroup label, in the select's own font.
 
 use crate::layout::text_transform::{CaseTransform, TextTransformer};

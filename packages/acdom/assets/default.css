@@ -389,8 +389,8 @@ legend {
     padding-inline-end: 2px;
 }
 
-option {
-    display: none;
+option, optgroup {
+    display: block;
 }
 
 picture {
