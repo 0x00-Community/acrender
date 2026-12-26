@@ -101,36 +101,39 @@ impl BaseDocument {
                 .ok()?;
             feed.inline.insert(node, written.clone());
         }
-        let mut replaced = false;
+        let mut changed = false;
         for edit in edits {
-            match *edit {
-                InlineEdit::Set(name, value, _)
-                    if acss::properties::custom::trim_css(value).is_empty() =>
-                {
+            changed |= match *edit {
+                InlineEdit::Set(name, "", _) => {
+                    let count = |engine: &acss::Engine| {
+                        engine.inline_style(id(node)).map_or(0, |block| block.len())
+                    };
+                    let before = count(engine);
                     engine.remove_inline_property(id(node), name).ok()?;
+                    count(engine) != before
                 }
                 InlineEdit::Set(name, value, important) => {
                     let priority = if important { "important" } else { "" };
                     engine
                         .set_inline_property(id(node), name, value, priority)
-                        .ok()?;
+                        .ok()?
                 }
                 InlineEdit::Text(text) => {
                     let text = text.trim();
                     engine
                         .set_inline_style(id(node), if text.is_empty() { None } else { Some(text) })
                         .ok()?;
-                    replaced = true;
+                    true
                 }
-            }
+            };
+        }
+        if !changed {
+            return None;
         }
         let serialized = engine
             .inline_style(id(node))
             .map(acss::properties::DeclarationBlock::css_text)
             .unwrap_or_default();
-        if serialized == written && !replaced {
-            return None;
-        }
         feed.inline.insert(node, serialized.clone());
         Some(serialized)
     }
