@@ -99,7 +99,7 @@ impl ScrollRange {
     /// What `extent` px of overflow make scrollable, on the far side or on the near one
     fn new(extent: Point<f64>, reversed: taffy::Point<bool>) -> Self {
         let axis = |extent: f64, reversed: bool| match reversed {
-            true => (-extent, 0.0),
+            true => (0.0 - extent, 0.0),
             false => (0.0, extent),
         };
         let (x, y) = (axis(extent.x, reversed.x), axis(extent.y, reversed.y));
