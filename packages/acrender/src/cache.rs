@@ -20,7 +20,7 @@ use acde_scene::RenderCommand;
 use acde_scene::Scene;
 use acdom::acss::values::display::{Display, Internal, Outside};
 use acdom::node::{NodeData, SpecialElementData};
-use acdom::{BaseDocument, Homography, Node, NodeId};
+use acdom::{BaseDocument, Columns, Homography, Node, NodeId, Part};
 use kurbo::{Affine, Point, Rect, Vec2};
 use taffy::Layout;
 
@@ -37,6 +37,7 @@ struct Dep {
     /// The box's acss style: acss keeps the `Arc` while the style is unchanged
     style: Option<Style>,
     layout: Layout,
+    columns: InColumns,
     transform: Option<Affine>,
     scroll: (f64, f64),
     state: u64,
@@ -52,6 +53,14 @@ struct Dep {
     /// Culled: its ink overflow (which takes in its descendants, not visited), compared since a
     /// descendant can move into view on its own
     overflow: Option<Rect>,
+}
+
+/// acrender: the parts of a box in more than one column, and its own columns
+type InColumns = (Option<Box<[Part]>>, Option<Box<Columns>>);
+
+fn in_columns(node: &Node) -> InColumns {
+    let data = node.layout_data();
+    (data.parts.clone(), data.columns.clone())
 }
 
 /// acrender: inputs of an element that a Dep records and `holds` compares
@@ -101,6 +110,7 @@ impl Dep {
             root,
             style: node.style().cloned(),
             layout: *node.final_layout(),
+            columns: in_columns(node),
             transform: node.transform().as_deref().copied(),
             scroll: scroll_of(node),
             state,
@@ -134,6 +144,8 @@ impl Dep {
         }
         same_style
             && layout == *now
+            && self.columns.0 == node.layout_data().parts
+            && self.columns.1 == node.layout_data().columns
             && self.transform == node.transform().as_deref().copied()
             && (self.state, self.epoch, self.text) == state_of(node)
             && self.scroll == scroll_of(node)

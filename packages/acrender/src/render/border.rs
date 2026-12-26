@@ -249,13 +249,14 @@ fn owns_corners(
     )
 }
 
-/// acrender: a straight piece of a collapsed table border (CSS px, relative to the table): along
+/// acrender: a straight piece of a collapsed table border, or a rule between columns (CSS px,
+/// relative to the box): along
 /// the x axis (`horizontal`) or the y axis from `start` to `end`, centred across it on `at`
-struct BorderPiece {
-    horizontal: bool,
-    start: f64,
-    end: f64,
-    at: f64,
+pub(super) struct BorderPiece {
+    pub(super) horizontal: bool,
+    pub(super) start: f64,
+    pub(super) end: f64,
+    pub(super) at: f64,
 }
 
 impl BorderPiece {
@@ -264,7 +265,13 @@ impl BorderPiece {
     /// between them, the gap a third of the border rounded to whole CSS px and the lines sharing
     /// the rest, as in Chrome (solid when that leaves no gap); any other style is solid. Dashes
     /// and dots are made only where they reach into `visible` (`ElementCx::visible_part`)
-    fn path(&self, style: BorderStyle, width: f64, scale: f64, visible: Rect) -> BezPath {
+    pub(super) fn path(
+        &self,
+        style: BorderStyle,
+        width: f64,
+        scale: f64,
+        visible: Rect,
+    ) -> BezPath {
         let (start, end, at, thickness) = (
             self.start * scale,
             self.end * scale,
@@ -333,7 +340,7 @@ impl BorderPiece {
     /// The outer and inner halves of the piece `width` (CSS px) thick drawn as a `groove` or
     /// `ridge`, in device px: the outer one on its top or left, split on a whole device pixel as
     /// Chrome draws a top or left box side (`groove_split`)
-    fn halves(&self, width: f64, scale: f64) -> (BezPath, BezPath) {
+    pub(super) fn halves(&self, width: f64, scale: f64) -> (BezPath, BezPath) {
         let (start, end, at, thickness) = (
             self.start * scale,
             self.end * scale,

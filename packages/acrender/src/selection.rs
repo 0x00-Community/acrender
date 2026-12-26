@@ -11,9 +11,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use acdom::node::TextBrush;
+use acdom::node::{TextBrush, text_range_geometry};
 use acdom::{BaseDocument, NodeId};
-use parley::{Affinity, Cursor, Layout, Selection};
+use parley::Layout;
 
 use crate::SELECTION_COLOR;
 use crate::color::Color;
@@ -77,7 +77,7 @@ impl Selected {
         let any = self.looks.iter().any(|(_, look)| look.repaints_text());
         any.then(|| {
             let mut places = Vec::new();
-            selection_of(layout, self.range).geometry_with(layout, |rect, line| {
+            text_range_geometry(layout, self.range.0..self.range.1, |rect, line| {
                 places.push((line, rect.x0, rect.x1));
             });
             Repainted::new(places, self.looks.clone())
@@ -92,12 +92,6 @@ impl Selected {
         let any = self.looks.iter().any(|(_, look)| look.repaints_text());
         any.then(|| Repainted::new(places.collect(), self.looks.clone()))
     }
-}
-
-pub(crate) fn selection_of(layout: &Layout<TextBrush>, (start, end): (usize, usize)) -> Selection {
-    let anchor = Cursor::from_byte_index(layout, start, Affinity::Downstream);
-    let focus = Cursor::from_byte_index(layout, end, Affinity::Downstream);
-    Selection::new(anchor, focus)
 }
 
 /// The selected glyphs `stroke_text` draws in the colours of their looks

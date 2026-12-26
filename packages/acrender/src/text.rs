@@ -8,7 +8,10 @@ use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::length::ComputedMargin;
 use acdom::fonts::Synthetic;
-use acdom::{BaseDocument, NodeId, node::TextBrush};
+use acdom::{
+    BaseDocument, NodeId,
+    node::{TextBrush, text_range_geometry},
+};
 use kurbo::{Affine, Rect, Vec2};
 use parley::{Layout, Line, PositionedLayoutItem};
 use peniko::Fill;
@@ -17,7 +20,7 @@ use std::sync::Arc;
 
 use crate::FONT_EMBOLDEN_ENABLED;
 use crate::color::Color;
-use crate::selection::{Repainted, Selected, selection_of};
+use crate::selection::{Repainted, Selected};
 use crate::values;
 
 mod decoration;
@@ -1483,7 +1486,6 @@ fn selected_glyphs(
 }
 
 /// Draw selection highlight rectangles for the selected part of a layout.
-/// Uses Parley's Selection type for accurate geometry calculation.
 ///
 /// acrender: each run's piece in the highlight of the element its text is in, moved with the
 /// relatively positioned spans that move it (`moves`); what is between the runs has the root's
@@ -1497,7 +1499,8 @@ pub(crate) fn draw_text_selection(
 ) {
     let of_root = selected.highlight(root);
     let space = selected.goes_on.then(|| space_after(layout)).flatten();
-    selection_of(layout, selected.range).geometry_with(layout, |rect, line_idx| {
+    let (start, end) = selected.range;
+    text_range_geometry(layout, start..end, |rect, line_idx| {
         let mut rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
         // where the last run's piece goes on with the space after the text
         let mut after = (f64::NEG_INFINITY, f64::INFINITY);

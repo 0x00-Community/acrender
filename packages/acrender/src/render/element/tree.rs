@@ -338,9 +338,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         if phase != Phase::All {
             if phase == Phase::Background {
                 if shown {
-                    cx.draw_outset_box_shadow(scene);
+                    cx.part_by_part(scene, |cx, scene| cx.draw_outset_box_shadow(scene));
                 }
-                cx.draw_own_background(scene, shown);
+                cx.part_by_part(scene, |cx, scene| cx.draw_own_background(scene, shown));
             }
             let has_children = node
                 .paint_children
@@ -350,21 +350,19 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             let unscrolled_transform = cx.transform;
             if phase == Phase::Foreground
                 || has_children
+                || (phase == Phase::Background && node.layout_data().columns.is_some())
                 || (phase == Phase::Outline && has_inline_outlines(node))
             {
-                let clip = should_clip.then(|| {
-                    if is_text_input {
-                        cx.frame.content_box_path()
-                    } else {
-                        cx.frame.padding_box_path()
-                    }
-                });
+                let clip = should_clip.then(|| cx.clip_of_parts(is_text_input));
                 let at = cx.transform;
                 self.with_used_clip(scene, clip.as_ref(), at, |scene| {
                     cx.transform = cx.transform.pre_translate(Vec2 {
                         x: -node.scroll_offset().x * self.scale,
                         y: -node.scroll_offset().y * self.scale,
                     });
+                    if phase == Phase::Background {
+                        cx.draw_column_rules(scene);
+                    }
                     if phase == Phase::Foreground {
                         cx.draw_own_content(scene, shown, content_position, child_clip_rect);
                     }
@@ -384,7 +382,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             // those of the boxes in it), at its unscrolled transform
             if phase == Phase::Outline && shown {
                 cx.transform = unscrolled_transform;
-                cx.draw_outline(scene, 1.0);
+                cx.round_each_part(scene, |cx, scene| cx.draw_outline(scene, 1.0));
             }
             return;
         }
@@ -393,7 +391,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         let clip_path = (!in_svg_tree).then(|| cx.clip_path_shape()).flatten();
         let clip_path_for_layer = clip_path.map(|(rule, mut path)| {
             path.apply_affine(Affine::scale(self.scale));
-            (rule, path)
+            (rule, cx.placed_by_each_part(path))
         });
         // acrender: a shape that encloses nothing leaves nothing to see
         if matches!(&clip_path_for_layer, Some((_, path)) if path.is_empty()) {
@@ -424,7 +422,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // acrender: the outline is drawn last (below), over the background and content
         let outline_transform = cx.transform;
         if shown && !ink_in_layer {
-            cx.draw_outset_box_shadow(scene);
+            cx.part_by_part(scene, |cx, scene| cx.draw_outset_box_shadow(scene));
         }
 
         let svg_effects = match in_svg_tree {
@@ -456,7 +454,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 // path) for a backdrop filter
                 let mut effect_layer_clip = match ink_in_layer {
                     true => node.layer_ink(),
-                    false => cx.frame.border_box,
+                    // (or round all the parts of a box in more than one column)
+                    false => cx.bounds(),
                 };
                 effect_layer_clip.x0 += filter_expansion_area.x0;
                 effect_layer_clip.y0 += filter_expansion_area.y0;
@@ -484,17 +483,11 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                     shape,
                     |scene| {
                         if shown && ink_in_layer {
-                            cx.draw_outset_box_shadow(scene);
+                            cx.part_by_part(scene, |cx, scene| cx.draw_outset_box_shadow(scene));
                         }
-                        cx.draw_own_background(scene, shown);
+                        cx.part_by_part(scene, |cx, scene| cx.draw_own_background(scene, shown));
 
-                        let clip = should_clip.then(|| {
-                            if is_text_input {
-                                cx.frame.content_box_path()
-                            } else {
-                                cx.frame.padding_box_path()
-                            }
-                        });
+                        let clip = should_clip.then(|| cx.clip_of_parts(is_text_input));
                         // acrender: layers adopted from a containing block outside this element
                         // paint outside its overflow clip, in their place in the paint order; a
                         // stacking context paints its scrollbars among its layers
@@ -522,6 +515,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     x: -node.scroll_offset().x * self.scale,
                                     y: -node.scroll_offset().y * self.scale,
                                 });
+                                cx.draw_column_rules(scene);
                                 cx.draw_negative_z_children(
                                     scene,
                                     cx.transform,
@@ -555,7 +549,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         // acrender: last, over the content and scrollbars, unscrolled
                         if shown && ink_in_layer {
                             cx.transform = unscrolled_transform;
-                            cx.draw_outline(scene, 1.0);
+                            cx.round_each_part(scene, |cx, scene| cx.draw_outline(scene, 1.0));
                         }
                     },
                 );
@@ -568,7 +562,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 
         cx.transform = outline_transform;
         if shown && !ink_in_layer {
-            cx.draw_outline(scene, opacity);
+            cx.round_each_part(scene, |cx, scene| cx.draw_outline(scene, opacity));
         }
 
         if css_clip_rect.is_some() {

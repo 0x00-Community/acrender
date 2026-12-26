@@ -4,6 +4,7 @@ mod border_image; // acrender
 mod box_border; // acrender
 mod box_shadow;
 mod clip_path;
+mod columns; // acrender
 mod element;
 mod flatten; // acrender
 mod focus_ring; // acrender
