@@ -1351,7 +1351,11 @@ mod tests {
         }
         let css = "@font-face { font-family: A; src: url(regular.ttf) } input { font-family: A }";
         let (_, net) = styled(css, "<input>");
-        assert_eq!(net.asked(), ["regular.ttf"], "it makes the line of an empty one");
+        assert_eq!(
+            net.asked(),
+            ["regular.ttf"],
+            "it makes the line of an empty one"
+        );
         let css = "@font-face { font-family: A; src: url(regular.ttf); unicode-range: U+78 } input { font-family: A }";
         let (mut doc, net) = styled(css, "<input id=t>");
         assert_eq!(net.asked(), [""; 0]);
