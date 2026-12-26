@@ -6,10 +6,11 @@ use acdom::acss::values::display::Display;
 use acdom::acss::values::length::ComputedMargin;
 use acdom::acss::values::text::{ComputedTextDecorationInset, TextDecorationInsetOf};
 use acdom::{BaseDocument, NodeId};
-use kurbo::{Affine, BezPath, Cap, Circle, Rect, Stroke};
+use kurbo::{Affine, BezPath, Cap, Circle, Rect, Shape, Stroke};
 use peniko::Fill;
 
-use super::{WinAscentCache, win_ascent};
+use super::ink::{self, InkCache, InkRun};
+use super::{WinAscentCache, snap_to_device, win_ascent};
 use crate::color::Color;
 use crate::render::MOST_DASHES;
 use crate::values;
@@ -179,72 +180,146 @@ pub(super) struct LineDecoration {
     /// Geometry from the first run the box covers (fallback when it has no own text on
     /// this line, e.g. it only wraps differently-sized descendants).
     pub(super) first: Option<DecorationRunGeometry>,
+    /// acrender: the stretches under selected text, and its `::selection` colour
+    pub(super) selected: Vec<(f64, f64, Color)>,
+    /// acrender: its runs that lines are left out around (by their place in the line's list)
+    pub(super) runs: Vec<usize>,
+}
+
+impl LineDecoration {
+    /// acrender: the stretches of the line in each colour: its own, and those of selected text
+    fn parts(&self, color: Color) -> Vec<(Color, Vec<(f64, f64)>)> {
+        let all = vec![(f64::NEG_INFINITY, f64::INFINITY)];
+        if self.selected.is_empty() {
+            return vec![(color, all)];
+        }
+        let mut selected: Vec<_> = self.selected.iter().map(|&(x0, x1, _)| (x0, x1)).collect();
+        let mut parts = vec![(color, ink::without(&all, &mut selected))];
+        parts.extend(
+            self.selected
+                .iter()
+                .map(|&(x0, x1, color)| (color, vec![(x0, x1)])),
+        );
+        parts
+    }
 }
 
 /// Resolve the CSS `text-decoration-thickness` to a device-pixel size.
 ///
 /// - Percentages are resolved against the font size,
 /// - `from-font` uses the metrics from Parley,
-/// - `auto` uses a thickness of `font-size / 10` (minimum: 1px).
+/// - `auto` uses a thickness of `font-size / 10`.
 ///
-/// The result is floored to a whole number of device pixels (minimum 1), matching
-/// browsers, which snap decoration thickness to whole pixels.
+/// acrender: what the line is placed by, and what it is painted with: floored to a whole number of
+/// device pixels (minimum 1), which a length is from the start, but a wave drawn by the font's
+/// thickness is as thick as that.
 fn decoration_size(
     thickness: &ComputedThickness,
+    style: TextDecorationStyle,
     zoom: f32,
     metric_size: f32,
     css_font_size: f64,
     scale: f64,
-) -> f32 {
-    (match thickness {
-        ThicknessOf::Length(lp) => values::resolve(lp, css_font_size as f32, zoom) as f64 * scale,
+) -> (f64, f64) {
+    let thickness = match thickness {
+        ThicknessOf::Length(lp) => {
+            let length = values::resolve(lp, css_font_size as f32, zoom) as f64 * scale;
+            // a hair of rounding error is no less of a pixel
+            (length + 1e-3).floor().max(1.0)
+        }
         ThicknessOf::FromFont => metric_size as f64,
-        ThicknessOf::Auto => (css_font_size / 10.0).max(1.0) * scale,
-    })
-    .floor()
-    .max(1.0) as f32
+        ThicknessOf::Auto => css_font_size / 10.0 * scale,
+    };
+    let painted = match style {
+        TextDecorationStyle::Wavy => thickness,
+        _ => thickness.floor(),
+    };
+    (thickness, painted.max(1.0))
+}
+
+/// acrender: draws the `stretches` of a decoration line (see [`draw_pattern`]): dots, dashes and
+/// waves are made for the whole of it and clipped, so they are where they are without the gaps
+#[allow(clippy::too_many_arguments)]
+fn draw_decoration_line(
+    scene: &mut impl PaintScene,
+    transform: Affine,
+    (x0, width): (f64, f64),
+    (top, size): (f64, f64),
+    stretches: &[(f64, f64)],
+    brush: &acde_scene::Paint,
+    double_dir: f64,
+    deco_style: TextDecorationStyle,
+    insets: (f64, f64),
+    screen: &crate::render::Screen<'_>,
+) {
+    let (start, end) = (x0 + insets.0, x0 + width - insets.1);
+    let whole = matches!(stretches, [(x0, x1)] if *x0 <= start && *x1 >= end);
+    let clips = match deco_style {
+        TextDecorationStyle::Solid | TextDecorationStyle::Double => false,
+        // a wave ends in the middle of a period
+        TextDecorationStyle::Wavy => true,
+        _ => !whole,
+    };
+    if clips {
+        let mut clip = BezPath::new();
+        let tall = 6.0 * size + 6.0;
+        for &(x0, x1) in stretches {
+            let (x0, x1) = (x0.max(start), x1.min(end));
+            if x1 > x0 {
+                clip.extend(Rect::new(x0, top - tall, x1, top + tall).to_path(0.1));
+            }
+        }
+        scene.push_clip_layer(Fill::NonZero, transform, &clip);
+    }
+    draw_pattern(
+        scene,
+        transform,
+        start,
+        end - start,
+        top,
+        size,
+        stretches,
+        brush,
+        double_dir,
+        deco_style,
+        screen,
+    );
+    if clips {
+        scene.pop_layer();
+    }
 }
 
 /// Draws a single decoration line of the given `text-decoration-style` spanning
-/// `[x0, x0 + width]`. `baseline` is the line's baseline and `offset` positions the line
-/// relative to it (`y = baseline - offset + size / 2`, growing downward). Geometry is built
+/// `[x, x + w]`, its upper edge at `top`; acrender: only its `stretches` (in order). Geometry is built
 /// explicitly (rather than relying on backend dash support) so it renders consistently
 /// across renderers.
 ///
 /// `double_dir` points away from the text (`+1` = down, `-1` = up) and is used to place the
 /// second line of a `double` decoration.
 #[allow(clippy::too_many_arguments)]
-fn draw_decoration_line(
+fn draw_pattern(
     scene: &mut impl PaintScene,
     transform: Affine,
-    scale: f64,
-    x0: f64,
-    width: f64,
-    baseline: f32,
-    offset: f32,
-    size: f32,
+    x: f64,
+    w: f64,
+    top: f64,
+    size: f64,
+    stretches: &[(f64, f64)],
     brush: &acde_scene::Paint,
     double_dir: f64,
     deco_style: TextDecorationStyle,
-    inset_start: f64,
-    inset_end: f64,
     screen: &crate::render::Screen<'_>,
 ) {
-    // Inset the line from the box's start/end edges (assumes LTR: start is the left edge).
-    // Negative insets extend the line past the text.
-    let x = x0 + inset_start;
-    let w = width - inset_start - inset_end;
     if w <= 0.0 {
         return;
     }
-    let y = (baseline - offset + size / 2.0) as f64;
-    let size = size as f64;
+    let y = top + size / 2.0;
     let butt_stroke = Stroke::new(size).with_caps(Cap::Butt);
     // acrender: dots, dashes and waves are made only from `lo` to `hi`, where they show
     let (lo, hi) = match deco_style {
         TextDecorationStyle::Dotted | TextDecorationStyle::Dashed | TextDecorationStyle::Wavy => {
             let line = Rect::new(x, y - 3.0 * size, x + w, y + 3.0 * size);
-            let visible = screen.part(transform, line, 4.0 * size + 1.0);
+            let visible = screen.part(transform, line, 4.0 * size + 3.0);
             match (visible.y0..=visible.y1).contains(&y) {
                 true => (visible.x0, visible.x1),
                 false => return,
@@ -253,27 +328,39 @@ fn draw_decoration_line(
         _ => (x, x + w),
     };
 
+    // acrender: a straight line is its stretches (the others are made whole, see above)
+    let pieces = || {
+        let inside = |&(x0, x1): &(f64, f64)| (x0.max(x), x1.min(x + w));
+        stretches.iter().map(inside).filter(|(x0, x1)| x1 > x0)
+    };
     match deco_style {
         // `solid`
         TextDecorationStyle::Solid => {
-            let line = kurbo::Line::new((x, y), (x + w, y));
-            scene.stroke(&butt_stroke, transform, brush, None, &line);
-        }
-        // Two lines, each `size` thick, separated by a 1px (CSS) gap. This
-        // matches Chrome, where the second line is offset by `thickness + 1px`
-        // and sits further from the text (below for underline, above for
-        // overline).
-        TextDecorationStyle::Double => {
-            let one_css_px = scale;
-            for cy in [y, y + double_dir * (size + one_css_px)] {
-                let line = kurbo::Line::new((x, cy), (x + w, cy));
+            for (x0, x1) in pieces() {
+                let line = kurbo::Line::new((x0, y), (x1, y));
                 scene.stroke(&butt_stroke, transform, brush, None, &line);
             }
         }
-        // Round dots (diameter = line thickness) spaced one dot apart.
+        // Two lines, each `size` thick, separated by a gap of a device pixel. This
+        // matches Chrome, where the second line is offset by `thickness + 1`
+        // and sits further from the text (below for underline, above for
+        // overline).
+        TextDecorationStyle::Double => {
+            for cy in [y, y + double_dir * (size + 1.0)] {
+                for (x0, x1) in pieces() {
+                    let line = kurbo::Line::new((x0, cy), (x1, cy));
+                    scene.stroke(&butt_stroke, transform, brush, None, &line);
+                }
+            }
+        }
+        // Round dots (diameter = line thickness) spaced about one dot apart, the last at the end.
         TextDecorationStyle::Dotted => {
             let radius = size / 2.0;
-            let step = 2.0 * size;
+            let gap = match w > 2.0 * size {
+                true => select_best_dash_gap(w, size, size),
+                false => size,
+            };
+            let step = size + gap;
             let first = ((lo - x - 2.0 * radius) / step).ceil().max(0.0);
             let mut cx = x + radius + first * step;
             // acrender: too many dots show, and Chrome draws a dotted line solid
@@ -282,7 +369,7 @@ fn draw_decoration_line(
                 scene.stroke(&butt_stroke, transform, brush, None, &line);
                 return;
             }
-            while cx <= x + w - radius && cx <= hi + radius {
+            while cx <= x + w - radius + 0.01 && cx <= hi + radius {
                 let dot = Circle::new((cx, y), radius);
                 scene.fill(Fill::NonZero, transform, brush, None, &dot);
                 cx += step;
@@ -314,44 +401,62 @@ fn draw_decoration_line(
                 dx += dash + gap;
             }
         }
-        // A squiggle built from alternating quadratic Béziers.
+        // acrender: Chrome's wave: a cubic Bézier a period, down first
         TextDecorationStyle::Wavy => {
-            let amplitude = size;
-            let half_wave = (2.0 * size).max(1.0);
-            // acrender: from the first whole wave that reaches `lo`, so it keeps its phase
-            let first = ((lo - x) / (2.0 * half_wave)).floor().max(0.0) * 2.0;
-            let mut px = x + first * half_wave;
-            // acrender: too many waves show to make: the band they fill, as squeezed waves do
+            let wave = Wave::of(size);
+            let axis = wave.axis(top, double_dir);
+            // from the wave `lo` is in, so it keeps its phase
+            let mut px = x + ((lo - x) / wave.period).floor().max(0.0) * wave.period;
+            // too many waves show to make: the band they fill, as squeezed waves do
             // (Chrome tiles one wave instead, so never gives up on them)
-            if ((x + w).min(hi + half_wave) - px) / half_wave > MOST_DASHES {
-                let band = Rect::new(
-                    px.max(x),
-                    y - amplitude - size / 2.0,
-                    x + w,
-                    y + amplitude + size / 2.0,
-                );
+            if ((x + w).min(hi) - px) / wave.period > MOST_DASHES {
+                let band = Rect::new(px, axis - wave.reach, x + w, axis + wave.reach);
                 scene.fill(Fill::NonZero, transform, brush, None, &band);
                 return;
             }
             let mut path = BezPath::new();
-            path.move_to((px, y));
-            let mut up = true;
-            while px < x + w && px <= hi + half_wave {
-                let nx = (px + half_wave).min(x + w);
-                // A quad Bézier reaches half the control-point offset at its
-                // midpoint, so use `2 * amplitude` to hit the target peak.
-                let ctrl_y = if up {
-                    y - 2.0 * amplitude
-                } else {
-                    y + 2.0 * amplitude
-                };
-                path.quad_to(((px + nx) / 2.0, ctrl_y), (nx, y));
-                px = nx;
-                up = !up;
+            path.move_to((px, axis));
+            while px < x + w && px <= hi {
+                let middle = px + wave.period / 2.0;
+                let next = px + wave.period;
+                path.curve_to(
+                    (middle, axis + wave.control),
+                    (middle, axis - wave.control),
+                    (next, axis),
+                );
+                px = next;
             }
-            let stroke = Stroke::new(size).with_caps(Cap::Round);
-            scene.stroke(&stroke, transform, brush, None, &path);
+            scene.stroke(&butt_stroke, transform, brush, None, &path);
         }
+    }
+}
+
+/// acrender: the wave of a `wavy` line `size` device pixels thick, as Chrome 159 makes it
+struct Wave {
+    period: f64,
+    /// How far its control points are from its axis
+    control: f64,
+    /// How far it reaches from its axis, its thickness included
+    reach: f64,
+    size: f64,
+}
+
+impl Wave {
+    fn of(size: f64) -> Self {
+        let control = 3.0 * size + 1.5;
+        Self {
+            period: 4.0 * size + 3.0,
+            control,
+            // the peak of the curve, 1 / (2 * sqrt(3)) of the way to its control points
+            reach: control * 0.288_675 + size / 2.0,
+            size,
+        }
+    }
+
+    /// Where its axis is for a line whose upper edge is at `top`: on it for a line through the
+    /// text (`away` is 0), as far from it as the second line of a `double` one otherwise
+    fn axis(&self, top: f64, away: f64) -> f64 {
+        top + 0.5 + away * (self.size + 1.0)
     }
 }
 
@@ -367,6 +472,7 @@ pub(super) fn flush_line_decorations(
     line_baseline: f32,
     masked: bool,
     screen: &crate::render::Screen<'_>,
+    (inks, ink_cache): (&[InkRun<'_>], &mut InkCache),
 ) {
     // Draw innermost boxes first so ancestors' decorations paint on top, matching the
     // per-run drawing order this replaced (`stack.iter().rev()`).
@@ -393,7 +499,8 @@ pub(super) fn flush_line_decorations(
         if width <= 0.0 {
             continue;
         }
-        let brush = acde_scene::Paint::from(if masked { Color::BLACK } else { deco.color });
+        let color = if masked { Color::BLACK } else { deco.color };
+        let parts = acc.parts(color);
 
         // `text-decoration-inset` shortens (or, when negative, extends) the line from the
         // inline-start/end edges. Percentages resolve against the decoration line length
@@ -411,56 +518,85 @@ pub(super) fn flush_line_decorations(
             TextDecorationInsetOf::Auto => (0.0, 0.0),
         };
 
+        // acrender: one line of it, `below` the baseline (its upper edge, in whole device pixels);
+        // under- and overlines are left out around the glyphs that cross them
+        let mut draw = |below: f64, size: f64, away: f64, skips: bool| {
+            // the second line of a `double` line through the text is under the first
+            let double_dir = if away < 0.0 { -1.0 } else { 1.0 };
+            let top = snap_to_device(transform, [0.0, geom.baseline as f64 + below, 0.0, 0.0])[1];
+            let mut gaps = Vec::new();
+            if skips && !acc.runs.is_empty() {
+                let second = size + 1.0;
+                let band = match deco.style {
+                    TextDecorationStyle::Double if double_dir < 0.0 => (top - second, top + size),
+                    TextDecorationStyle::Double => (top, top + second + size),
+                    TextDecorationStyle::Wavy => {
+                        let wave = Wave::of(size);
+                        let axis = wave.axis(top, away);
+                        (axis - wave.reach, axis + wave.reach)
+                    }
+                    _ => (top, top + size),
+                };
+                let reach = size.min(MOST_REACH * scale);
+                for &run in &acc.runs {
+                    inks[run].crossings(ink_cache, band, reach, &mut gaps);
+                }
+            }
+            for (color, stretches) in &parts {
+                let stretches = ink::without(stretches, &mut gaps);
+                let away = match deco.style {
+                    TextDecorationStyle::Wavy => away,
+                    _ => double_dir,
+                };
+                // The insets are from the box's start/end edges (assumes LTR: start is the left
+                // edge). Negative ones extend the line past the text.
+                draw_decoration_line(
+                    scene,
+                    transform,
+                    (acc.min_x, width),
+                    (top, size),
+                    &stretches,
+                    &acde_scene::Paint::from(*color),
+                    away,
+                    deco.style,
+                    (inset_start, inset_end),
+                    screen,
+                );
+            }
+        };
+
         if deco.line & UNDERLINE != 0 {
-            let size = decoration_size(
+            let (thickness, size) = decoration_size(
                 &deco.thickness,
+                deco.style,
                 deco.zoom,
                 geom.underline_size,
                 geom.css_font_size,
                 scale,
             );
 
-            // `text-underline-offset` moves the underline away from the text. `auto` keeps
-            // the font's suggested position; otherwise it resolves against the font size
-            // (percentages relative to 1em).
-            let extra_underline_offset = deco
+            // `text-underline-offset` moves the underline away from the text; it resolves
+            // against the font size (percentages relative to 1em).
+            let extra = deco
                 .underline_offset
                 .as_ref()
-                .map(|lp| values::resolve(lp, geom.css_font_size as f32, deco.zoom) as f64 * scale)
-                .unwrap_or(0.0);
+                .map(|lp| values::resolve(lp, geom.css_font_size as f32, deco.zoom) as f64 * scale);
 
-            // `text-underline-position: under` places the underline below the glyph box
-            // (below descenders) rather than at the font's suggested position near the
-            // alphabetic baseline. We anchor the top of the line at the descent so it clears
-            // descending glyphs like "gqy".
-            // An explicit offset under `auto` is taken from the alphabetic
-            // baseline, as CSS and Chrome have it, not from the auto gap.
-            let base_offset = if deco.underline_under {
-                -geom.descent
-            } else if deco.underline_offset.is_some() && !deco.underline_from_font {
-                0.0
+            // acrender: where Chrome 159 puts it: half its thickness under the alphabetic
+            // baseline, exactly at a given offset from it, below the descent (`under`) or where
+            // the font has it (`from-font`)
+            let below = if deco.underline_under {
+                (geom.descent as f64).round() + 1.0 + extra.unwrap_or(0.0).round()
+            } else if deco.underline_from_font {
+                (extra.unwrap_or(0.0) - geom.underline_offset as f64).round()
+            } else if let Some(extra) = extra {
+                extra.round()
             } else {
-                geom.underline_offset
+                (thickness / 2.0).ceil().max(1.0)
             };
-            let offset = base_offset - extra_underline_offset as f32;
 
             // A `double` underline extends downward, away from the text.
-            draw_decoration_line(
-                scene,
-                transform,
-                scale,
-                acc.min_x,
-                width,
-                geom.baseline,
-                offset,
-                size,
-                &brush,
-                1.0,
-                deco.style,
-                inset_start,
-                inset_end,
-                screen,
-            );
+            draw(below, size, 1.0, true);
         }
         if deco.line & OVERLINE != 0 {
             // Fonts don't provide a dedicated overline metric, so reuse the underline
@@ -471,8 +607,9 @@ pub(super) fn flush_line_decorations(
             // hhea-based ascent Parley reports; using the smaller value would draw the
             // overline too low. Fall back to Parley's ascent for fonts without a usable
             // OS/2 table.
-            let size = decoration_size(
+            let (_, size) = decoration_size(
                 &deco.thickness,
+                deco.style,
                 deco.zoom,
                 geom.underline_size,
                 geom.css_font_size,
@@ -480,29 +617,14 @@ pub(super) fn flush_line_decorations(
             );
             let ascent =
                 win_ascent(win_ascent_ratios, &geom.font, geom.font_size).unwrap_or(geom.ascent);
-            let offset = ascent + size;
 
             // A `double` overline extends upward, away from the text.
-            draw_decoration_line(
-                scene,
-                transform,
-                scale,
-                acc.min_x,
-                width,
-                geom.baseline,
-                offset,
-                size,
-                &brush,
-                -1.0,
-                deco.style,
-                inset_start,
-                inset_end,
-                screen,
-            );
+            draw(-(ascent as f64).round() - size, size, -1.0, true);
         }
         if deco.line & LINE_THROUGH != 0 {
-            let size = decoration_size(
+            let (thickness, size) = decoration_size(
                 &deco.thickness,
+                deco.style,
                 deco.zoom,
                 geom.strikethrough_size,
                 geom.css_font_size,
@@ -515,24 +637,13 @@ pub(super) fn flush_line_decorations(
             // draw the line too close to the baseline.
             let ascent =
                 win_ascent(win_ascent_ratios, &geom.font, geom.font_size).unwrap_or(geom.ascent);
-            let offset = ascent / 3.0 + size / 2.0;
+            let above = (ascent as f64).round() / 3.0 + thickness / 2.0;
 
-            draw_decoration_line(
-                scene,
-                transform,
-                scale,
-                acc.min_x,
-                width,
-                geom.baseline,
-                offset,
-                size,
-                &brush,
-                1.0,
-                deco.style,
-                inset_start,
-                inset_end,
-                screen,
-            );
+            // acrender: to the nearest pixel, the lower of two (Chrome 159)
+            draw(-(above - 0.5).ceil(), size, 0.0, false);
         }
     }
 }
+
+/// acrender: the most a line stops short of a glyph, in CSS pixels (its thickness otherwise)
+const MOST_REACH: f64 = 13.0;

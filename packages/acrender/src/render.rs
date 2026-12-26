@@ -11,17 +11,17 @@ pub(crate) mod form_controls;
 mod mask;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::kurbo_css::CssBox;
-use crate::SELECTION_COLOR;
 use crate::cache::{Builder, PaintCache, Piece, Ref};
 use crate::color::Color;
 use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers;
 use crate::project::AROUND;
+use crate::selection::Selections;
 use crate::sizing::compute_object_fit;
 use crate::text::DrawTextContext;
 use acde_scene::{PaintScene, Scene};
@@ -103,8 +103,8 @@ pub struct DocumentPainter<'dom, 'a> {
     pub(crate) scrollbar_drag_target: Option<acdom::node::ScrollbarRef>,
     /// Reusable scratch allocations shared by all text layouts painted for this document.
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
-    /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
-    pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,
+    /// The selected text and how it looks
+    pub(crate) selections: Selections<'dom>,
 
     /// acrender: fragment cache (see `cache`); `None` paints uncached
     pub(crate) cache: Option<&'a RefCell<PaintCache>>,
@@ -145,12 +145,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         initial_x: f64,
         initial_y: f64,
     ) -> Self {
-        let selection_ranges: HashMap<NodeId, (usize, usize)> = dom
-            .get_text_selection_ranges()
-            .into_iter()
-            .map(|(node_id, start, end)| (node_id, (start, end)))
-            .collect();
-
         Self {
             dom,
             scale,
@@ -163,7 +157,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             #[cfg(feature = "scrollbars")]
             scrollbar_drag_target: dom.scrollbar_drag_target(),
             draw_text_context: RefCell::new(DrawTextContext::default()),
-            selection_ranges,
+            selections: Selections::of(dom),
             cache: None,
             recording: RefCell::new(Vec::new()),
             canvas_background: Self::canvas_background_node(dom),
@@ -386,7 +380,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         if !cache.borrow_mut().reuse(
             self.dom,
             node_id,
-            (&self.selection_ranges, &self.pinned),
+            (&self.selections, &self.pinned),
             placement,
             viewport,
         ) {

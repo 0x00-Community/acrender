@@ -43,7 +43,7 @@ fn painted(html: &str, scale: f32) -> Vec<(bool, [u8; 3], Rect)> {
 
 fn page(offsets: &str) -> String {
     format!(
-        "<style>body {{ margin: 0; font: 16px/20px sans-serif }} .m {{ position: relative; {offsets} }}</style>\
+        "<style>body {{ margin: 0; font: 16px/20px sans-serif; text-decoration-skip-ink: none }} .m {{ position: relative; {offsets} }}</style>\
          <p>aa <span class=m style='color: rgb(255, 0, 0); background: rgb(0, 255, 0); text-decoration: underline'>bbbb</span> cc</p>\
          <p>aa <span class=m style='color: rgb(0, 0, 128); border: 2px solid rgb(0, 0, 255); padding: 0 3px; background: rgb(0, 128, 128)'>bbbb</span> cc</p>\
          <p>aa <span style='color: rgb(64, 64, 64); text-decoration: underline rgb(255, 0, 255)'>xx <span class=m style='color: rgb(128, 0, 0)'>yy</span> zz</span></p>"

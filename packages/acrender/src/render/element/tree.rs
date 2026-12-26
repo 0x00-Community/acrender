@@ -117,7 +117,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             return;
         }
         if recording.is_some() && !split && matches!(phase, Phase::All | Phase::Background) {
-            let selection = self.selection_ranges.get(&node_id).copied();
+            let selection = self.selections.get(node_id);
             self.recording
                 .borrow_mut()
                 .last_mut()

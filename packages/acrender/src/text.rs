@@ -1,6 +1,8 @@
 use acde_scene::PaintScene;
 use acdom::acss::ComputedStyle;
-use acdom::acss::properties::keywords::{BorderStyle, OutlineStyle, Visibility};
+use acdom::acss::properties::keywords::{
+    BorderStyle, OutlineStyle, TextDecorationSkipInk, Visibility,
+};
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::image::ImageOf;
@@ -8,16 +10,18 @@ use acdom::acss::values::length::ComputedMargin;
 use acdom::fonts::Synthetic;
 use acdom::{BaseDocument, NodeId, node::TextBrush};
 use kurbo::{Affine, Rect, Vec2};
-use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
+use parley::{Layout, Line, PositionedLayoutItem};
 use peniko::Fill;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::FONT_EMBOLDEN_ENABLED;
 use crate::color::Color;
+use crate::selection::{Repainted, Selected, selection_of};
 use crate::values;
-use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
 
 mod decoration;
+mod ink;
 mod pieces;
 mod shadow;
 #[cfg(test)]
@@ -26,6 +30,9 @@ use decoration::{
     DecorationRunGeometry, DecorationStackEntry, LineDecoration, flush_line_decorations,
     resolve_decoration_entry,
 };
+use ink::{InkCache, InkRun, east_asian_glyphs};
+
+pub(crate) use shadow::{TextShadow, text_shadows};
 
 /// acrender: how far relative positioning moves what an inline element or text draws in the
 /// lines of an inline root (the offsets of the relatively positioned spans it is in, and its own),
@@ -796,6 +803,7 @@ pub(crate) struct DrawTextContext {
     /// `deco_boxes`
     deco_at: HashMap<(NodeId, [u64; 2]), usize>,
     win_ascent_ratios: WinAscentCache,
+    ink: InkCache,
     /// acrender: glyph colour for the next stroke_text instead of the runs' own (an input's placeholder)
     pub(crate) color: Option<Color>,
     /// acrender: the next stroke_text draws a mask (`background-clip: text`): glyphs and
@@ -804,6 +812,8 @@ pub(crate) struct DrawTextContext {
     /// acrender: the next stroke_text draws the layer of this positioned span (see [`LinePart`]),
     /// not the lines' own pass
     pub(crate) layer: Option<NodeId>,
+    /// acrender: the selected glyphs the next stroke_text draws in the colours of `::selection`
+    pub(crate) selected: Option<Repainted>,
 }
 
 /// acrender: what a text mask takes (see [`DrawTextContext::mask`])
@@ -992,15 +1002,19 @@ pub(crate) fn stroke_text<'a>(
         deco_boxes,
         deco_at,
         win_ascent_ratios,
+        ink,
         color,
         mask,
         layer,
+        selected,
     } = context;
+    let selected = selected.take();
     let mask = mask.take();
     // acrender: the lines' own pass, or the layer of a positioned span (a mask takes all the text)
     let part = LinePart::of_root(doc, inline_root_id, layer.take());
     // acrender: a printed document's glyph runs carry their text, so its PDF gives copy and search the source text
     // (ligatures included) as Chrome's does
+    let all_text = source;
     let typed = source.filter(|text| text.contains('\t'));
     let source = source.filter(|_| mask.is_none() && doc.printing().is_some());
     let color = match mask {
@@ -1057,12 +1071,15 @@ pub(crate) fn stroke_text<'a>(
             continue;
         }
         let strip = acdom::node::hanging_white_space(&line, rtl);
+        let selected_here = selected.as_ref().map_or(&[][..], |s| s.on_line(index));
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
         // run. Clearing preserves the allocation for the next line and inline context.
         deco_boxes.clear();
         deco_at.clear();
+        // acrender: the runs its decoration lines are left out around
+        let mut inks: Vec<InkRun<'_>> = Vec::new();
 
         // acrender: on a line that overflows the box, glyphs from the first one that no longer leaves room
         // for "…" onwards are dropped, and "…" drawn after the last glyph kept.
@@ -1176,11 +1193,21 @@ pub(crate) fn stroke_text<'a>(
 
                 let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
                 let blank = typed.map_or(Vec::new(), |text| tab_glyphs(&glyph_run, text));
-                let glyphs = || {
+                // acrender: the look of this run's selected glyphs, and which those are
+                let look = selected
+                    .as_ref()
+                    .filter(|_| !selected_here.is_empty())
+                    .and_then(|s| s.look(style.brush.id))
+                    .map(|look| (look, selected_glyphs(&glyph_run, selected_here)))
+                    .filter(|(_, chosen)| chosen.contains(&true));
+                let is_selected =
+                    |index: usize| look.as_ref().is_some_and(|(_, chosen)| chosen[index]);
+                let glyphs = |chosen: Option<bool>| {
                     glyph_run
                         .positioned_glyphs()
                         .enumerate()
                         .filter(|(index, _)| !blank.contains(index))
+                        .filter(move |(index, _)| chosen.is_none_or(|c| is_selected(*index) == c))
                         .map(|(_, glyph)| glyph)
                         .take_while(|g| cut_here.is_none_or(|(limit, _)| g.x + g.advance <= limit))
                         .map(|glyph| acde_scene::Glyph {
@@ -1193,22 +1220,31 @@ pub(crate) fn stroke_text<'a>(
                 let moved = moves.of(style.brush.id);
                 let line_transform = transform;
                 let transform = transform * Affine::translate(moved);
-                let mut paint_glyphs = |scene: &mut _, paint: Color, at: Affine| {
-                    PaintScene::draw_glyphs(
-                        scene,
-                        font,
-                        font_size,
-                        !FONT_EMBOLDEN_ENABLED, // hint
-                        normalized_coords,
-                        embolden,
-                        Fill::NonZero,
-                        &acde_scene::Paint::from(paint),
-                        1.0, // alpha
-                        at,
-                        glyph_xform,
-                        glyphs(),
-                    )
+                let count = |c: bool| match &look {
+                    Some((_, chosen)) => chosen.iter().filter(|is| **is == c).count(),
+                    None => usize::from(!c),
                 };
+                let paint_glyphs =
+                    |scene: &mut _, paint: Color, at: Affine, chosen: Option<bool>| {
+                        if chosen.is_some_and(|c| count(c) == 0) {
+                            return;
+                        }
+                        PaintScene::draw_glyphs(
+                            scene,
+                            font,
+                            font_size,
+                            !FONT_EMBOLDEN_ENABLED, // hint
+                            normalized_coords,
+                            embolden,
+                            Fill::NonZero,
+                            &acde_scene::Paint::from(paint),
+                            1.0, // alpha
+                            at,
+                            glyph_xform,
+                            glyphs(chosen),
+                        )
+                    };
+                let rest = look.as_ref().map(|_| false);
                 // acrender: the text of a box with `visibility: hidden` is not painted; decorations its
                 // ancestors propagate are still drawn under the visible text around it
                 let own = doc.get_node(style.brush.id).and_then(|node| node.style());
@@ -1237,18 +1273,29 @@ pub(crate) fn stroke_text<'a>(
                             x0 + glyph_run.advance() as f64,
                             baseline + metrics.descent as f64,
                         );
+                        // acrender: the selected glyphs keep the text's own shadows only under
+                        // the default highlight
                         shadow::draw_text_shadows(
                             scene,
-                            own,
+                            text_shadows(own),
                             scale,
                             transform,
                             bounds,
-                            &mut paint_glyphs,
+                            |scene: &mut _, paint, at| paint_glyphs(scene, paint, at, rest),
+                        );
+                        let shadows = look.as_ref().and_then(|(l, _)| l.shadows.as_deref());
+                        shadow::draw_text_shadows(
+                            scene,
+                            shadows.unwrap_or_default().iter().copied(),
+                            scale,
+                            transform,
+                            bounds,
+                            |scene: &mut _, paint, at| paint_glyphs(scene, paint, at, Some(true)),
                         );
                     }
                 }
-                let shown = glyphs().count();
-                let source = source.filter(|_| blank.is_empty());
+                let shown = glyphs(None).count();
+                let source = source.filter(|_| blank.is_empty() && look.is_none());
                 match source.and_then(|source| glyph_text(&glyph_run, source, shown)) {
                     Some(text) => scene.draw_glyph_run(acde_scene::GlyphRunCommand {
                         font_data: font.clone(),
@@ -1261,10 +1308,14 @@ pub(crate) fn stroke_text<'a>(
                         brush_alpha: 1.0,
                         transform,
                         glyph_transform: glyph_xform,
-                        glyphs: glyphs().collect(),
+                        glyphs: glyphs(None).collect(),
                         text: Some(text),
                     }),
-                    None => paint_glyphs(scene, text_color, transform),
+                    None => paint_glyphs(scene, text_color, transform, rest),
+                }
+                if let Some((look, _)) = &look {
+                    let color = look.color.unwrap_or(text_color);
+                    paint_glyphs(scene, color, transform, Some(true));
                 }
                 // "…" in the box's own font and colour
                 if let (Some((_, x)), Some((_, marker))) = (cut_here, &ellipsis) {
@@ -1317,6 +1368,22 @@ pub(crate) fn stroke_text<'a>(
                 };
                 let (run_x0, run_x1) = (run_x0 as f64, run_x1 as f64);
 
+                let skips = own.map(|own| *own.groups.text_decoration_skip_ink());
+                let ink_run = match skips {
+                    None | Some(TextDecorationSkipInk::None) => None,
+                    Some(skips) => {
+                        inks.push(InkRun {
+                            run: glyph_run.clone(),
+                            synthetic,
+                            embolden,
+                            limit: cut_here.map(|(limit, _)| limit),
+                            through: all_text
+                                .filter(|_| skips == TextDecorationSkipInk::Auto)
+                                .map_or(Vec::new(), |text| east_asian_glyphs(&glyph_run, text)),
+                        });
+                        Some(inks.len() - 1)
+                    }
+                };
                 for &at in decorated.iter() {
                     let entry = &stack[at];
                     // acrender: the runs a span moves have their own piece of the line
@@ -1331,12 +1398,21 @@ pub(crate) fn stroke_text<'a>(
                             max_x: f64::NEG_INFINITY,
                             own: None,
                             first: None,
+                            selected: Vec::new(),
+                            runs: Vec::new(),
                         });
                         deco_boxes.len() - 1
                     });
                     let acc = &mut deco_boxes[idx];
                     acc.min_x = acc.min_x.min(run_x0);
                     acc.max_x = acc.max_x.max(run_x1);
+                    acc.runs.extend(ink_run);
+                    if let Some(color) = look.as_ref().and_then(|(look, _)| look.color) {
+                        let pieces = selected_here
+                            .iter()
+                            .map(|&(_, x0, x1)| (x0.max(run_x0), x1.min(run_x1), color));
+                        acc.selected.extend(pieces.filter(|(x0, x1, _)| x1 > x0));
+                    }
                     if acc.first.is_none() {
                         acc.first = Some(geometry.clone());
                     }
@@ -1369,59 +1445,163 @@ pub(crate) fn stroke_text<'a>(
             line.metrics().baseline,
             mask.is_some(),
             screen,
+            (&inks, ink),
         );
     }
 }
 
-/// Draw selection highlight rectangles for the given byte range in a layout.
+/// acrender: which glyphs of a run are selected: those with their middle in one of the selected
+/// stretches of the line; a glyph without an advance (a combining mark) goes with its base
+fn selected_glyphs(
+    run: &parley::GlyphRun<'_, TextBrush>,
+    places: &[(usize, f64, f64)],
+) -> Vec<bool> {
+    let mut chosen: Vec<Option<bool>> = run
+        .positioned_glyphs()
+        .scan(run.offset(), |x, glyph| {
+            let from = *x;
+            *x += glyph.advance;
+            let middle = (from + glyph.advance / 2.0) as f64;
+            let inside = || {
+                places
+                    .iter()
+                    .any(|&(_, x0, x1)| x0 <= middle && middle < x1)
+            };
+            Some((glyph.advance != 0.0).then(inside))
+        })
+        .collect();
+    let mut last = None;
+    let mut take = |glyph: &mut Option<bool>| match *glyph {
+        Some(own) => last = Some(own),
+        None => *glyph = last,
+    };
+    match run.run().is_rtl() {
+        true => chosen.iter_mut().rev().for_each(&mut take),
+        false => chosen.iter_mut().for_each(&mut take),
+    }
+    chosen.into_iter().map(|c| c == Some(true)).collect()
+}
+
+/// Draw selection highlight rectangles for the selected part of a layout.
 /// Uses Parley's Selection type for accurate geometry calculation.
 ///
-/// acrender: the highlight over text a relatively positioned span moves is moved with it (`moves`)
+/// acrender: each run's piece in the highlight of the element its text is in, moved with the
+/// relatively positioned spans that move it (`moves`); what is between the runs has the root's
 pub(crate) fn draw_text_selection(
     scene: &mut impl PaintScene,
     layout: &Layout<TextBrush>,
     transform: Affine,
-    selection_start: usize,
-    selection_end: usize,
+    root: NodeId,
+    selected: &Selected,
     moves: &Moves<'_>,
 ) {
-    let anchor = Cursor::from_byte_index(layout, selection_start, Affinity::Downstream);
-    let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
-    let selection = Selection::new(anchor, focus);
-
-    selection.geometry_with(layout, |rect, line_idx| {
-        let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
-        // acrender: the pieces of the highlight over runs that are moved, each where its run is drawn
-        let mut moved: Vec<(f64, f64)> = Vec::new();
-        if moves.text.is_some()
+    let of_root = selected.highlight(root);
+    let space = selected.goes_on.then(|| space_after(layout)).flatten();
+    selection_of(layout, selected.range).geometry_with(layout, |rect, line_idx| {
+        let mut rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
+        // where the last run's piece goes on with the space after the text
+        let mut after = (f64::NEG_INFINITY, f64::INFINITY);
+        if let Some((line, end, space)) = space
+            && line == line_idx
+        {
+            if space < 0.0 && (rect.x0 - end).abs() < 0.5 {
+                rect.x0 = end + space;
+                after.0 = end;
+            } else if space > 0.0 && (rect.x1 - end).abs() < 0.5 {
+                rect.x1 = end + space;
+                after.1 = end;
+            }
+        }
+        let mut fill = |at: Affine, (x0, x1): (f64, f64), color: Option<Color>| {
+            if let Some(color) = color {
+                let piece = kurbo::Rect::new(x0, rect.y0, x1, rect.y1);
+                scene.fill(Fill::NonZero, at, color, None, &piece);
+            }
+        };
+        // acrender: the pieces of the highlight that are not the root's, or are moved
+        let mut own: Vec<(f64, f64)> = Vec::new();
+        if (moves.text.is_some() || selected.styled())
             && let Some(line) = layout.get(line_idx)
         {
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else {
                     continue;
                 };
-                let shift = moves.of(run.style().brush.id);
-                let x0 = (run.offset() as f64).max(rect.x0);
-                let x1 = ((run.offset() + run.advance()) as f64).min(rect.x1);
-                if shift == kurbo::Vec2::ZERO || x1 <= x0 {
+                let id = run.style().brush.id;
+                let shift = moves.of(id);
+                let color = selected.highlight(id);
+                let (x0, x1) = (run.offset() as f64, (run.offset() + run.advance()) as f64);
+                let x0 = if x0 <= after.0 {
+                    rect.x0
+                } else {
+                    x0.max(rect.x0)
+                };
+                let x1 = if x1 >= after.1 {
+                    rect.x1
+                } else {
+                    x1.min(rect.x1)
+                };
+                if (shift == kurbo::Vec2::ZERO && color == of_root) || x1 <= x0 {
                     continue;
                 }
-                let piece = kurbo::Rect::new(x0, rect.y0, x1, rect.y1);
-                let at = transform * Affine::translate(shift);
-                scene.fill(Fill::NonZero, at, SELECTION_COLOR, None, &piece);
-                moved.push((x0, x1));
+                fill(transform * Affine::translate(shift), (x0, x1), color);
+                own.push((x0, x1));
             }
         }
-        moved.sort_by(|a, b| a.0.total_cmp(&b.0));
+        own.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut from = rect.x0;
-        for (x0, x1) in moved.into_iter().chain([(rect.x1, rect.x1)]) {
+        for (x0, x1) in own.into_iter().chain([(rect.x1, rect.x1)]) {
             if x0 > from {
-                let piece = kurbo::Rect::new(from, rect.y0, x0, rect.y1);
-                scene.fill(Fill::NonZero, transform, SELECTION_COLOR, None, &piece);
+                fill(transform, (from, x0), of_root);
             }
             from = from.max(x1);
         }
     });
+}
+
+/// acrender: the space that shows the selection going on after the end of the text, as Chrome has
+/// it: where the last line ends and how much wider the highlight is there (to the left in RTL)
+fn space_after(layout: &Layout<TextBrush>) -> Option<(usize, f64, f64)> {
+    let line = layout.lines().last()?;
+    let runs = line.items().filter_map(|item| match item {
+        PositionedLayoutItem::GlyphRun(run) => Some(run),
+        PositionedLayoutItem::InlineBox(_) => None,
+    });
+    let by_place = |a: &parley::GlyphRun<'_, _>, b: &parley::GlyphRun<'_, _>| {
+        a.offset().total_cmp(&b.offset())
+    };
+    let rtl = layout.is_rtl();
+    let run = match rtl {
+        true => runs.min_by(by_place)?,
+        false => runs.max_by(by_place)?,
+    };
+    let space = space_advance(run.run())?;
+    Some(match rtl {
+        true => (layout.len() - 1, run.offset() as f64, -space),
+        false => (
+            layout.len() - 1,
+            (run.offset() + run.advance()) as f64,
+            space,
+        ),
+    })
+}
+
+/// acrender: how wide a space is in the font of `run`
+fn space_advance(run: &parley::Run<'_, TextBrush>) -> Option<f64> {
+    use skrifa::MetadataProvider as _;
+    let font = run.font();
+    let face = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
+    let coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
+    let coords: Vec<_> = coords
+        .iter()
+        .map(|c| skrifa::raw::types::F2Dot14::from_bits(*c))
+        .collect();
+    let metrics = face.glyph_metrics(
+        skrifa::instance::Size::new(run.font_size()),
+        skrifa::instance::LocationRef::new(&coords),
+    );
+    let space = metrics.advance_width(face.charmap().map(' ')?)?;
+    Some(f64::from(space))
 }
 
 /// acrender: whether a box's own painting shows (`visibility: visible`)

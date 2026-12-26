@@ -222,19 +222,21 @@ impl ElementCx<'_, '_> {
             );
 
             // Render text selection highlight (if any) using cached selection ranges
-            if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
+            let selected = self.context.selections.get(self.node.id);
+            if let Some(selected) = &selected {
                 crate::text::draw_text_selection(
                     scene,
                     &text_layout.layout,
                     transform,
-                    sel_start,
-                    sel_end,
+                    self.node.id,
+                    selected,
                     &crate::text::Moves::of_root(self.context.dom, self.node.id, self.scale),
                 );
             }
 
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+            draw_text_context.selected = selected.and_then(|s| s.repainted(&text_layout.layout));
             crate::text::stroke_text(
                 scene,
                 text_layout.layout.lines(),
@@ -302,6 +304,8 @@ impl ElementCx<'_, '_> {
         );
         let mut draw_text_context = self.context.draw_text_context.borrow_mut();
         draw_text_context.layer = Some(span);
+        let selected = self.context.selections.get(self.node.id);
+        draw_text_context.selected = selected.and_then(|s| s.repainted(&text_layout.layout));
         crate::text::stroke_text(
             scene,
             text_layout.layout.lines(),
@@ -353,17 +357,28 @@ impl ElementCx<'_, '_> {
             let transform = self.transform
                 * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
 
+            let mut repainted = None;
             if self.node.is_focussed() {
                 // Render selection/caret
-                for (rect, _line_idx) in input_data.editor.selection_geometry().iter() {
-                    scene.fill(
-                        Fill::NonZero,
-                        transform,
-                        SELECTION_COLOR,
-                        None,
-                        &convert_rect(rect),
-                    );
+                let selected = self
+                    .context
+                    .selections
+                    .get(self.node.id)
+                    .unwrap_or_default();
+                let places = input_data.editor.selection_geometry();
+                if let Some(highlight) = selected.highlight(self.node.id) {
+                    for (rect, _line_idx) in places.iter() {
+                        scene.fill(
+                            Fill::NonZero,
+                            transform,
+                            highlight,
+                            None,
+                            &convert_rect(rect),
+                        );
+                    }
                 }
+                repainted = selected
+                    .repainted_at(places.iter().map(|(rect, line)| (*line, rect.x0, rect.x1)));
                 if let Some(cursor) = input_data.editor.cursor_geometry(1.5) {
                     let caret_color = match &self.style.groups.caret_color().caret {
                         AutoOr::Auto => values::current_color(&self.style),
@@ -407,6 +422,7 @@ impl ElementCx<'_, '_> {
                 );
                 return;
             }
+            draw_text_context.selected = repainted;
             crate::text::stroke_text(
                 scene,
                 input_data.editor.try_layout().unwrap().lines(),

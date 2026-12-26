@@ -66,6 +66,21 @@ impl BaseDocument {
         )
     }
 
+    /// acrender: whether the page has any rule for `::selection`
+    pub fn styles_selections(&self) -> bool {
+        self.acss
+            .engine
+            .borrow_mut()
+            .has_rules_for(acss::Pseudo::Selection)
+    }
+
+    /// acrender: what the `::selection` rules of the element `node_id` itself give (its ancestors'
+    /// are theirs: a highlight inherits along the elements); `None` when none selects it
+    pub fn selection_style(&self, node_id: NodeId) -> Option<acss::Highlight> {
+        let mut engine = self.acss.engine.borrow_mut();
+        engine.highlight_style(&super::Facts(self), id(node_id), acss::Pseudo::Selection)
+    }
+
     /// acrender: the style the `pseudo` of `node_id` has or would have if it had a box
     pub(crate) fn acss_ungenerated_style(
         &self,

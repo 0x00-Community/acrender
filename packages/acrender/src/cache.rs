@@ -24,6 +24,7 @@ use acdom::{BaseDocument, Homography, Node, NodeId};
 use kurbo::{Affine, Point, Rect, Vec2};
 use taffy::Layout;
 
+use crate::selection::{Selected, Selections};
 use crate::values::Style;
 
 /// What the painter saw of one element while recording a fragment.
@@ -43,7 +44,7 @@ struct Dep {
     text: u64,
     children: Option<Vec<NodeId>>,
     hoisted: Vec<(NodeId, (f32, f32))>,
-    selection: Option<(usize, usize)>,
+    selection: Option<Selected>,
     scrollbar: f32,
     /// acrender: its overlay scrollbars are painted by its stacking context (`Node::hoisted_scrollbars`)
     hoisted_scrollbars: bool,
@@ -91,7 +92,7 @@ fn viewport_scroll_of(doc: &BaseDocument) -> (f64, f64) {
 }
 
 impl Dep {
-    fn of(doc: &BaseDocument, node: &Node, own: bool, selection: Option<(usize, usize)>) -> Self {
+    fn of(doc: &BaseDocument, node: &Node, own: bool, selection: Option<Selected>) -> Self {
         let root = doc.try_root_element().map(|r| r.id) == Some(node.id);
         let (state, epoch, text) = state_of(node);
         Self {
@@ -117,7 +118,7 @@ impl Dep {
 
     /// acrender: compared in place, cheapest first (this runs for every element of every reused
     /// fragment, every frame; building a fresh Dep cloned its child list and hoisted children)
-    fn holds(&self, doc: &BaseDocument, selection: &HashMap<NodeId, (usize, usize)>) -> bool {
+    fn holds(&self, doc: &BaseDocument, selection: &Selections<'_>) -> bool {
         let Some(node) = doc.get_node(self.node) else {
             return false;
         };
@@ -136,7 +137,7 @@ impl Dep {
             && self.transform == node.transform().as_deref().copied()
             && (self.state, self.epoch, self.text) == state_of(node)
             && self.scroll == scroll_of(node)
-            && self.selection == selection.get(&self.node).copied()
+            && self.selection == selection.get(self.node)
             && self.scrollbar == doc.scrollbar_opacity(node.id)
             && self.hoisted_scrollbars == node.hoisted_scrollbars.get()
             && self.viewport_scroll == self.root.then(|| viewport_scroll_of(doc))
@@ -375,12 +376,7 @@ impl Builder {
     }
 
     /// Notes an element the painter is about to paint into this fragment.
-    pub(crate) fn visit(
-        &mut self,
-        doc: &BaseDocument,
-        node: &Node,
-        selection: Option<(usize, usize)>,
-    ) {
+    pub(crate) fn visit(&mut self, doc: &BaseDocument, node: &Node, selection: Option<Selected>) {
         let own = node.id == self.node;
         self.deps.push(Dep::of(doc, node, own, selection));
         self.visit_table(doc, node);
@@ -585,10 +581,7 @@ impl PaintCache {
         &mut self,
         doc: &BaseDocument,
         node: NodeId,
-        (selection, pinned): (
-            &HashMap<NodeId, (usize, usize)>,
-            &std::collections::HashSet<NodeId>,
-        ),
+        (selection, pinned): (&Selections<'_>, &std::collections::HashSet<NodeId>),
         placement: Affine,
         viewport: Rect,
     ) -> bool {

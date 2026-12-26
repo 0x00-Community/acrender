@@ -7,23 +7,40 @@ use peniko::{Fill, Mix};
 use crate::color::Color;
 use crate::values::{self, ComputedStyle};
 
+/// One `text-shadow`, its lengths in (zoomed) CSS pixels
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TextShadow {
+    color: Color,
+    offset: Vec2,
+    blur: f64,
+}
+
+/// The shadows of `style`'s text, the last one (drawn first) first
+pub(crate) fn text_shadows(style: &ComputedStyle) -> impl Iterator<Item = TextShadow> + '_ {
+    let px = |v: f32| values::zoomed(style, v) as f64;
+    let shadows = style.groups.text_shadow().0.iter().rev();
+    shadows.map(move |shadow| TextShadow {
+        color: values::color(style, &shadow.color),
+        offset: Vec2::new(px(shadow.x), px(shadow.y)),
+        blur: px(shadow.blur),
+    })
+}
+
 pub(super) fn draw_text_shadows<S: PaintScene>(
     scene: &mut S,
-    style: &ComputedStyle,
+    shadows: impl Iterator<Item = TextShadow>,
     scale: f64,
     transform: Affine,
     bounds: Rect,
     mut draw: impl FnMut(&mut S, Color, Affine),
 ) {
-    let shadows = &style.groups.text_shadow().0;
-    let px = |v: f32| values::zoomed(style, v) as f64 * scale;
-    for shadow in shadows.iter().rev() {
-        let color = values::color(style, &shadow.color);
+    for shadow in shadows {
+        let color = shadow.color;
         if color.components[3] == 0.0 {
             continue;
         }
-        let shifted = transform.pre_translate(Vec2::new(px(shadow.x), px(shadow.y)));
-        let std_deviation = px(shadow.blur) / 2.0;
+        let shifted = transform.pre_translate(shadow.offset * scale);
+        let std_deviation = shadow.blur * scale / 2.0;
         if std_deviation <= 0.0 {
             draw(scene, color, shifted);
             continue;

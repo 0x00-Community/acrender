@@ -1,0 +1,203 @@
+//! acrender: selected text in the colours of the page's `::selection` rules. What is expected is
+//! what Chrome 159 shows for the same pages
+mod support;
+
+use acde_scene::{Paint, RenderCommand, Scene};
+use acdom::{BaseDocument, LocalName, QualName, ns};
+use kurbo::Shape as _;
+use std::collections::HashSet;
+
+type Rgb = (u8, u8, u8);
+
+const DEFAULT: Rgb = (180, 213, 255);
+const BLACK: Rgb = (0, 0, 0);
+const RED: Rgb = (255, 0, 0);
+const BLUE: Rgb = (0, 0, 255);
+const GREY: Rgb = (230, 230, 230);
+const YELLOW: Rgb = (255, 230, 150);
+
+fn page(css: &str, body: &str) -> BaseDocument {
+    let base = "body { margin: 0; font: 20px/30px sans-serif; color: black } p { margin: 0 }";
+    support::resolved(&format!("<!DOCTYPE html><style>{base} {css}</style>{body}"))
+}
+
+fn commands(doc: &mut BaseDocument) -> Vec<RenderCommand> {
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, doc, 1.0, 800, 600, 0, 0);
+    scene.commands
+}
+
+fn rgb(paint: &Paint) -> Rgb {
+    match paint {
+        Paint::Solid(color) => {
+            let c = color.to_rgba8();
+            (c.r, c.g, c.b)
+        }
+        _ => panic!("not a colour: {paint:?}"),
+    }
+}
+
+/// The highlights (colour and extent) and the glyph runs (colour and number of glyphs)
+#[derive(Debug, PartialEq)]
+struct Seen {
+    highlights: Vec<Rgb>,
+    glyphs: Vec<(Rgb, usize)>,
+}
+
+fn seen(commands: &[RenderCommand]) -> Seen {
+    let mut seen = Seen {
+        highlights: Vec::new(),
+        glyphs: Vec::new(),
+    };
+    for command in commands {
+        match command {
+            RenderCommand::Fill(fill) if fill.shape.bounding_box().width() < 700.0 => {
+                seen.highlights.push(rgb(&fill.brush));
+            }
+            RenderCommand::GlyphRun(run) => {
+                seen.glyphs.push((rgb(&run.brush), run.glyphs.len()));
+            }
+            _ => {}
+        }
+    }
+    seen
+}
+
+/// What shows of `<p id=t>abcdef</p>` with the text from `b` to `d` selected
+fn selected(css: &str) -> Seen {
+    let mut doc = page(css, "<p id=t>abcdef</p>");
+    let node = support::by_id(&doc, "t");
+    doc.set_text_selection(node, 1, node, 4);
+    seen(&commands(&mut doc))
+}
+
+fn expect(css: &str, highlight: Option<Rgb>, glyphs: &[(Rgb, usize)]) {
+    let wanted = Seen {
+        highlights: highlight.into_iter().collect(),
+        glyphs: glyphs.to_vec(),
+    };
+    assert_eq!(selected(css), wanted, "{css}");
+}
+
+#[test]
+fn declared_colours_take_the_place_of_the_default_highlight() {
+    expect("", Some(DEFAULT), &[(BLACK, 6)]);
+    expect(
+        "::selection { background: rgb(255, 230, 150); color: red }",
+        Some(YELLOW),
+        &[(BLACK, 3), (RED, 3)],
+    );
+    // a background alone keeps the text's colour, a colour alone has no background
+    let background = "p::selection { background: rgb(230, 230, 230) }";
+    expect(background, Some(GREY), &[(BLACK, 3), (BLACK, 3)]);
+    let color = "p::selection { color: rgb(0, 0, 255) }";
+    expect(color, None, &[(BLACK, 3), (BLUE, 3)]);
+    expect(
+        "p::selection { background: none }",
+        None,
+        &[(BLACK, 3), (BLACK, 3)],
+    );
+    // over the colour the glyphs are filled with
+    let filled =
+        "p { -webkit-text-fill-color: red } p::selection { color: blue; background: none }";
+    expect(filled, None, &[(RED, 3), (BLUE, 3)]);
+}
+
+#[test]
+fn highlights_inherit_along_the_elements_property_by_property() {
+    let css = "p::selection { background: rgb(255, 230, 150) } b { font-weight: 400 } \
+               b::selection { color: red }";
+    let mut doc = page(css, "<p id=t>ab<b>cd</b>ef</p>");
+    let node = support::by_id(&doc, "t");
+    doc.set_text_selection(node, 0, node, 6);
+    let seen = seen(&commands(&mut doc));
+    assert!(seen.highlights.iter().all(|c| *c == YELLOW), "{seen:?}");
+    assert_eq!(seen.glyphs, [(BLACK, 2), (RED, 2), (BLACK, 2)]);
+}
+
+#[test]
+fn the_shadows_of_selected_text_are_the_highlights() {
+    let own = "p { text-shadow: 1px 1px red }";
+    expect(own, Some(DEFAULT), &[(RED, 6), (BLACK, 6)]);
+    let none = format!("{own} p::selection {{ background: rgb(230, 230, 230) }}");
+    expect(&none, Some(GREY), &[(RED, 3), (BLACK, 3), (BLACK, 3)]);
+    // shadows alone leave the default highlight
+    let other = format!("{own} p::selection {{ text-shadow: 1px 1px blue }}");
+    expect(
+        &other,
+        Some(DEFAULT),
+        &[(RED, 3), (BLUE, 3), (BLACK, 3), (BLACK, 3)],
+    );
+}
+
+#[test]
+fn an_underline_is_in_the_colour_of_the_selected_text_under_it() {
+    let css = "p { text-decoration: underline; text-decoration-skip-ink: none } \
+               p::selection { color: red }";
+    let mut doc = page(css, "<p id=t>abcdef</p>");
+    let node = support::by_id(&doc, "t");
+    doc.set_text_selection(node, 1, node, 4);
+    let mut lines: Vec<(Rgb, f64, f64)> = commands(&mut doc)
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Stroke(s) => {
+                let bounds = s.shape.bounding_box();
+                Some((rgb(&s.brush), bounds.x0, bounds.x1))
+            }
+            _ => None,
+        })
+        .collect();
+    lines.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let colours: Vec<Rgb> = lines.iter().map(|l| l.0).collect();
+    assert_eq!(colours, [BLACK, RED, BLACK], "{lines:?}");
+    assert!((lines[0].2 - lines[1].1).abs() < 0.01 && (lines[1].2 - lines[2].1).abs() < 0.01);
+}
+
+/// The highlight goes on for a space where the selection goes on after the end of the text
+#[test]
+fn a_selection_that_goes_on_shows_a_space_at_the_end_of_the_text() {
+    let mut doc = page("p { width: max-content }", "<p id=a>ab</p><p id=b>ab</p>");
+    let (a, b) = (support::by_id(&doc, "a"), support::by_id(&doc, "b"));
+    let width = f64::from(doc.get_node(a).unwrap().final_layout().size.width);
+    doc.set_text_selection(a, 0, b, 2);
+    let widths: Vec<f64> = commands(&mut doc)
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Fill(f) if rgb(&f.brush) == DEFAULT => {
+                Some(f.shape.bounding_box().width())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(widths.len(), 2, "{widths:?}");
+    assert!(
+        widths[0] > width + 3.0 && widths[0] < width + 9.0,
+        "{widths:?}"
+    );
+    assert!((widths[1] - width).abs() < 1.0, "{widths:?}");
+}
+
+/// The cached paint follows a `::selection` rule that comes to apply and changes nothing else
+#[test]
+fn the_cached_paint_follows_the_rules_of_the_selection() {
+    let rule = ".a::selection { background: rgb(230, 230, 230) }";
+    let mut doc = page(rule, "<p id=t>abcdef</p>");
+    let node = support::by_id(&doc, "t");
+    doc.set_text_selection(node, 1, node, 4);
+    let mut cache = acrender::PaintCache::default();
+    let mut painted = |doc: &mut BaseDocument| {
+        let (mut scene, mut pieces) = (Scene::new(), Vec::new());
+        let (size, none) = ((1.0, 800, 600), HashSet::new());
+        acrender::paint_scene_cached(&mut scene, &mut pieces, doc, size, &mut cache, true, &none);
+        let commands = pieces
+            .iter()
+            .flat_map(|p| p.commands[p.range.clone()].iter().cloned());
+        let commands: Vec<_> = scene.commands.iter().cloned().chain(commands).collect();
+        seen(&commands).highlights
+    };
+    assert_eq!(painted(&mut doc), [DEFAULT]);
+    let class = QualName::new(None, ns!(), LocalName::from("class"));
+    doc.mutate().set_attribute(node, class, "a");
+    doc.resolve(0.0);
+    assert_eq!(painted(&mut doc), [GREY]);
+}

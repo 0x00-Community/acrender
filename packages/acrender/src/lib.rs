@@ -11,6 +11,7 @@ mod kurbo_css;
 mod layers;
 mod project; // acrender
 mod render;
+mod selection; // acrender
 mod sizing;
 #[cfg(feature = "svg")]
 mod svg_tree; // acrender
