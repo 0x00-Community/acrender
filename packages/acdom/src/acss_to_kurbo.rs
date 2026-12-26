@@ -1,105 +1,35 @@
 //! acrender: an element's 2D transform from acss's computed values, as a kurbo [`Affine`].
 //!
 //! css-transforms-2's individual `translate`, `rotate` and `scale`, then the `transform` list, all
-//! about `transform-origin`; transforms that turn a box out of the screen's plane are not applied
-//! (`None` from the list). acss's lengths are
+//! about `transform-origin`; a box turned out of the screen's plane is as it looks from the front
+//! (one seen in perspective has a `layout::space::Space` instead). acss's lengths are
 //! unzoomed, the box is laid out zoomed: everything is resolved against the unzoomed box and the
 //! translations scaled by the effective zoom.
 
 use acss::ComputedStyle;
-use acss::values::angle::ComputedAngle;
-use acss::values::transform::{
-    ComputedRotate, ComputedRotateAxis, ComputedScale, ComputedTranslate,
-};
-use kurbo::{Affine, Rect, Vec2};
+use kurbo::{Affine, Rect};
 
-fn radians(angle: &ComputedAngle) -> Option<f64> {
-    match angle {
-        ComputedAngle::Deg(degrees) => Some(degrees.to_radians()),
-        ComputedAngle::Percent(_) | ComputedAngle::Tree(_) => None,
-    }
-}
+use crate::layout::space::Matrix4;
 
-/// The transform of a box `width` × `height` (layout px, zoomed) styled `style`, in CSS px about
-/// the box's border-box origin; `None` when it is the identity or not 2D
-pub fn resolve_2d_transform(style: &ComputedStyle, width: f32, height: f32) -> Option<Affine> {
-    let zoom = style.effective_zoom();
-    let (w, h) = if zoom > 0.0 {
-        (width / zoom, height / zoom)
-    } else {
-        (width, height)
+/// The transform of a box styled `style` whose reference box is `reference` (layout px, zoomed), in
+/// CSS px about the box's border-box origin; `None` when it is the identity
+pub fn resolve_2d_transform(style: &ComputedStyle, reference: Rect) -> Option<Affine> {
+    let zoom = match f64::from(style.effective_zoom()) {
+        zoom if zoom > 0.0 => zoom,
+        _ => 1.0,
     };
-    let resolved = transform_about(style, Rect::new(0.0, 0.0, w.into(), h.into()))?;
+    let resolved = transform_about(style, reference.scale_from_origin(1.0 / zoom))?;
     let [a, b, c, d, e, f] = resolved.as_coeffs();
-    let z = zoom as f64;
-    let resolved = Affine::new([a, b, c, d, e * z, f * z]);
+    let resolved = Affine::new([a, b, c, d, e * zoom, f * zoom]);
     (resolved != Affine::IDENTITY).then_some(resolved)
 }
 
-/// The transform `style` gives in the reference box `reference`, all in unzoomed px; `None` when it
-/// has none or it is not 2D
+/// The transform `style` gives in the reference box `reference`, all in unzoomed px, as it looks on
+/// the screen without perspective; `None` when it has none
 pub(crate) fn transform_about(style: &ComputedStyle, reference: Rect) -> Option<Affine> {
-    let groups = &style.groups;
-    let (w, h) = (reference.width() as f32, reference.height() as f32);
-    let translate = match groups.translate() {
-        ComputedTranslate::None => None,
-        ComputedTranslate::Offsets(x, y, _z) => {
-            Some(Vec2::new(x.resolve(w) as f64, y.resolve(h) as f64))
-        }
-    };
-    let rotate = match groups.rotate() {
-        ComputedRotate::None => None,
-        ComputedRotate::Around(ComputedRotateAxis::Z, angle) => radians(angle),
-        ComputedRotate::Around(ComputedRotateAxis::Vector(x, y, z), angle)
-            if *x == 0.0 && *y == 0.0 && *z != 0.0 =>
-        {
-            radians(angle).map(|r| r * z.signum() as f64)
-        }
-        ComputedRotate::Around(_, _) => None,
-    };
-    let scale = match *groups.scale() {
-        ComputedScale::None => None,
-        ComputedScale::Factors(x, y, _z) => Some(Vec2::new(x as f64, y as f64)),
-    };
-    let list = groups.transform();
-    let transform = if list.0.is_empty() {
-        None
-    } else {
-        list.to_matrix(w, h)
-            .filter(is_2d_flattened)
-            .map(|m| Affine::new([m[0], m[1], m[4], m[5], m[12], m[13]].map(f64::from)))
-    };
-    if translate.is_none() && rotate.is_none() && scale.is_none() && transform.is_none() {
-        return None;
-    }
-
-    let origin = groups.transform_origin();
-    let origin = Affine::translate(Vec2::new(
-        reference.x0 + origin.x.resolve(w) as f64,
-        reference.y0 + origin.y.resolve(h) as f64,
-    ));
-    let mut resolved = Affine::IDENTITY;
-    if let Some(t) = translate {
-        resolved *= Affine::translate(t);
-    }
-    if let Some(r) = rotate {
-        resolved *= Affine::rotate(r);
-    }
-    if let Some(s) = scale {
-        resolved *= Affine::scale_non_uniform(s.x, s.y);
-    }
-    if let Some(t) = transform {
-        resolved *= t;
-    }
-    Some(origin * resolved * origin.inverse())
-}
-
-/// Whether a 4×4 matrix (row-major, translation in the last row) leaves the plane of a box parallel
-/// to the screen, undistorted by perspective. How far it moves that plane to or from the viewer is
-/// not seen, so its 2D components are all there is to it then
-fn is_2d_flattened(m: &[f32; 16]) -> bool {
-    let zero = |i: usize| m[i] == 0.0;
-    zero(2) && zero(3) && zero(6) && zero(7) && m[15] == 1.0
+    let matrix = Matrix4::of_reference(style, reference)?;
+    let seen = matrix.flattened();
+    Some((seen.as_affine()).unwrap_or_else(|| seen.without_perspective()))
 }
 
 #[cfg(test)]
@@ -128,8 +58,7 @@ mod tests {
             .map(|(k, _)| k)
             .unwrap();
         let node = &doc.nodes[id];
-        let size = node.final_layout().size;
-        super::resolve_2d_transform(node.style()?, size.width, size.height)
+        super::resolve_2d_transform(node.style()?, node.transform_reference())
     }
 
     fn close(a: kurbo::Affine, b: [f64; 6]) -> bool {
@@ -163,7 +92,15 @@ mod tests {
             transform_of("translate: 5px 6px").unwrap(),
             [1.0, 0.0, 0.0, 1.0, 5.0, 6.0]
         ));
-        assert_eq!(transform_of("transform: rotateX(30deg)"), None);
+        // turned about its middle, it looks lower
+        assert!(close(
+            transform_of("transform: rotateX(60deg)").unwrap(),
+            [1.0, 0.0, 0.0, 0.5, 0.0, 12.5]
+        ));
+        assert!(close(
+            transform_of("rotate: y 60deg; transform-origin: 0 0 20px").unwrap(),
+            [0.5, 0.0, 0.0, 1.0, -17.320508, 0.0]
+        ));
         // zoom 2: the box is 200x100 laid out, translations double
         assert!(close(
             transform_of("zoom: 2; transform: translate(10px, 50%)").unwrap(),

@@ -2,6 +2,7 @@
 //! a point
 
 use acss::properties::keywords::{PointerEvents, Visibility};
+use kurbo::Point;
 use parley::PositionedLayoutItem;
 
 use super::{InlineEdge, Node, ScrollbarRef, hanging_white_space, outside_hanging};
@@ -16,6 +17,11 @@ pub(crate) struct HitWalk {
     pub scrollbar: Option<ScrollbarRef>,
     /// All that is at the point, from the top, each once, when all is asked for
     pub all: Option<Vec<HitResult>>,
+    /// In a 3D rendering context: the point where `Space::map` puts its boxes
+    pub in_space: Option<Point>,
+    /// The boxes of the 3D rendering context are gone through one by one: a box is hit without the
+    /// others in it
+    pub alone: bool,
 }
 
 impl HitWalk {
@@ -47,7 +53,65 @@ fn meets(at: f32, from: f32, to: f32) -> bool {
     from < pixel + 1.0 && to > pixel
 }
 
+/// Whether `at` is in the convex polygon `part`
+fn is_in(part: &[Point], at: Point) -> bool {
+    let next = part.iter().cycle().skip(1);
+    let mut sides = part.iter().zip(next).map(|(a, b)| (*b - *a).cross(at - *a));
+    let side = sides.next().unwrap_or_default();
+    sides.all(|other| other * side >= 0.0)
+}
+
 impl Node {
+    /// [`hit_inner`](Self::hit_inner) for a box in space, `at` in device pixels from the top left
+    /// of its border box before any transform
+    pub(super) fn hit_in_space(
+        &self,
+        space: &crate::Space,
+        at: Point,
+        scale: f64,
+        walk: &mut HitWalk,
+    ) -> Option<HitResult> {
+        if space.root != self.id {
+            return self.hit_plane(space, scale, walk);
+        }
+        let around = (walk.in_space.replace(at), std::mem::take(&mut walk.alone));
+        let hit = match space.planes() {
+            None => self.hit_plane(space, scale, walk),
+            Some(planes) => {
+                walk.alone = true;
+                let drawn = (planes.iter().rev())
+                    .filter(|plane| plane.part.as_ref().is_none_or(|part| is_in(part, at)))
+                    .map(|plane| plane.node);
+                let bare = space.bare().iter().rev().copied();
+                drawn.chain(bare).find_map(|id| {
+                    let node = self.tree().get(id)?;
+                    node.hit_plane(node.space()?, scale, walk)
+                })
+            }
+        };
+        (walk.in_space, walk.alone) = around;
+        hit
+    }
+
+    /// What of the box's own plane is at the point, and of those of the boxes of its 3D rendering
+    /// context in it
+    fn hit_plane(&self, space: &crate::Space, scale: f64, walk: &mut HitWalk) -> Option<HitResult> {
+        let at = walk.in_space?;
+        let own = (!space.hidden).then(|| space.map.seen_at(at)).flatten();
+        if let Some(own) = own {
+            let (x, y) = ((own.x / scale) as f32, (own.y / scale) as f32);
+            return self.hit_local(x, y, scale, walk);
+        }
+        if walk.alone {
+            return None;
+        }
+        // its plane is not seen there, but the others may be
+        let layers = self.stacking_context.as_deref()?.children.iter().rev();
+        layers
+            .filter_map(|layer| self.tree().get(layer.node_id))
+            .find_map(|node| node.hit_plane(node.space_of_other()?, scale, walk))
+    }
+
     /// Whether `pointer-events` or `visibility` keeps this node's own boxes and text from hits
     fn lets_hits_through(&self) -> bool {
         self.style().is_some_and(|style| {

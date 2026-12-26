@@ -343,6 +343,9 @@ pub struct BaseDocument {
     pub(crate) iframe_loads: HashMap<NodeId, crate::iframe::IframeLoad>,
     /// Box construction deferred to `resolve_deferred_tasks`
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
+    /// acrender: the boxes in space that are seen in the perspective of the box around them (see
+    /// `layout::space`)
+    pub(crate) spaces: HashSet<NodeId>,
 
     /// Nodes that contain custom widgets
     /// Rendering resources allocated by custom widgets that should be deallocated during the next render
@@ -538,6 +541,7 @@ impl BaseDocument {
             iframe_loads: HashMap::new(),
 
             deferred_construction_nodes: Vec::new(),
+            spaces: HashSet::new(),
             image_cache: HashMap::new(),
             laid_out_viewport: None,
             hover_geometry_generation: 0,

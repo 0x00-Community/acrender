@@ -9,6 +9,7 @@ mod filters;
 mod gradient;
 mod kurbo_css;
 mod layers;
+mod project; // acrender
 mod render;
 mod sizing;
 #[cfg(feature = "svg")]

@@ -751,15 +751,26 @@ impl ElementCx<'_, '_> {
         if node.is_layered_inline() {
             return false;
         }
+        // acrender: nor is a box in the space of another one where it is laid out: that one answers
+        // for it
+        if node.space_of_other().is_some() {
+            return false;
+        }
         let layout = node.final_layout();
         let scale = self.scale;
-        let border_box = Rect::new(
-            0.0,
-            0.0,
-            layout.size.width as f64 * scale,
-            layout.size.height as f64 * scale,
-        );
-        let overflow = node.seen_ink();
+        let border_box = match node.space() {
+            Some(_) => Rect::ZERO,
+            None => Rect::new(
+                0.0,
+                0.0,
+                layout.size.width as f64 * scale,
+                layout.size.height as f64 * scale,
+            ),
+        };
+        let overflow = match node.space() {
+            Some(space) => space.ink().unwrap_or_default(),
+            None => node.seen_ink(),
+        };
         let local = transform
             * Affine::translate(
                 Vec2::new(layout.location.x as f64, layout.location.y as f64) * scale,

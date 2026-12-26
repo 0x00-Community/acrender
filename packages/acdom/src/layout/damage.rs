@@ -562,8 +562,9 @@ pub(crate) fn style_damage(
     };
     // acrender: whether the box is a stacking context decides where it paints (as a layer or in its
     // parent's order), whichever property flips that (`mask-image` is only a repaint in acss's table)
-    let stacking = if crate::node::style_forms_stacking_context(o)
-        != crate::node::style_forms_stacking_context(n)
+    let stacking = if crate::node::style_forms_stacking_context(old, true)
+        != crate::node::style_forms_stacking_context(new, true)
+        || super::space::sharing_changed(o, n)
     {
         RestyleDamage::REBUILD_STACKING_CONTEXT
     } else {
@@ -589,8 +590,11 @@ pub(crate) fn style_damage(
             Affects::Repaint => RestyleDamage::REPAINT,
         }
         // acrender: an outline and an underline's offset and thickness are ink overflow
-        // (`layout::ink`), which is worked out with the overflow, whatever else changed with them
-        | match impact != Affects::Nothing && ink_changed(o, n) {
+        // (`layout::ink`), which is worked out with the overflow, whatever else changed with them;
+        // so is what puts boxes in space (`layout::space`)
+        | match impact != Affects::Nothing
+            && (ink_changed(o, n) || super::space::space_changed(o, n))
+        {
             true => RestyleDamage::RECALCULATE_OVERFLOW,
             false => RestyleDamage::empty(),
         }
@@ -617,6 +621,7 @@ fn transform_changed(o: &acss::properties::Groups, n: &acss::properties::Groups)
         || o.rotate() != n.rotate()
         || o.scale() != n.scale()
         || o.transform_origin() != n.transform_origin()
+        || o.transform_box() != n.transform_box()
 }
 
 /// Stable-sort a flex/grid container's freshly constructed `layout_children`

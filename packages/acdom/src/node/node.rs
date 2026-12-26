@@ -429,10 +429,9 @@ impl Node {
 
     pub fn set_transform(&mut self, scale: f32) -> Option<Affine> {
         let transform = self.style().and_then(|s| {
-            let size = self.final_layout().size;
             // Resolve the transform in CSS pixels, then convert it to device-pixel space
             // (S * T * S^-1): translation components are scaled, linear components are not.
-            crate::acss_to_kurbo::resolve_2d_transform(s, size.width, size.height).map(|t| {
+            crate::acss_to_kurbo::resolve_2d_transform(s, self.transform_reference()).map(|t| {
                 let scale = scale as f64;
                 let [m11, m12, m21, m22, m41, m42] = t.as_coeffs();
                 Affine::new([m11, m12, m21, m22, m41 * scale, m42 * scale])
@@ -446,6 +445,35 @@ impl Node {
             (_, None) => *slot = None,
         }
         transform
+    }
+
+    /// acrender: the box its `transform-origin` and the percentages of its transforms are of
+    /// (`transform-box`), from the top left of its border box, in layout px
+    pub(crate) fn transform_reference(&self) -> kurbo::Rect {
+        self.transform_reference_in(self.final_layout())
+    }
+
+    pub(crate) fn transform_reference_in(&self, layout: &taffy::Layout) -> kurbo::Rect {
+        let of_content = self.style().is_some_and(|style| {
+            matches!(
+                style.groups.transform_box(),
+                keywords::TransformBox::ContentBox | keywords::TransformBox::FillBox
+            )
+        });
+        let (at, size) = match of_content {
+            true => (
+                (
+                    layout.border.left + layout.padding.left,
+                    layout.border.top + layout.padding.top,
+                ),
+                (layout.content_box_width(), layout.content_box_height()),
+            ),
+            false => ((0.0, 0.0), (layout.size.width, layout.size.height)),
+        };
+        kurbo::Rect::from_origin_size(
+            (f64::from(at.0), f64::from(at.1)),
+            (f64::from(size.0), f64::from(size.1)),
+        )
     }
 
     pub fn pe_by_index(&self, index: usize) -> Option<NodeId> {
@@ -1310,7 +1338,10 @@ impl Node {
             Position::Relative | Position::Absolute => has_z_index,
             Position::Static => has_z_index && is_flex_or_grid_item,
         };
-        position_based || style_forms_stacking_context(&style.groups)
+        // (what is in a box in space is put there with it)
+        position_based
+            || style_forms_stacking_context(style, !self.is_non_atomic_inline())
+            || self.shares_space()
     }
 
     /// acrender: whether the box paints as a layer of its nearest stacking context rather than in
@@ -1362,23 +1393,11 @@ impl Node {
         scale: f64,
         walk: &mut HitWalk,
     ) -> Option<HitResult> {
-        use acss::properties::keywords::PointerEvents;
-        use acss::properties::keywords::Visibility;
-
         // acrender: a positioned inline span, a layer of its stacking context, is hit where it draws
         // its part of its inline root's lines (`hit_layer` gives the root it has noted)
         if self.is_layered_inline() {
             return self.hit_span_layer(self.inline_root_ancestor()?, x, y, walk);
         }
-
-        // pointer-events:none makes this element transparent to hits, but its
-        // descendants are still tested (one may restore pointer-events:auto).
-        // acrender: so does `visibility: hidden` / `collapse` (CSS 2.1 §11.2: a visible descendant
-        // of a hidden box is shown, and hit)
-        let pointer_events_none = self.style().is_some_and(|style| {
-            *style.groups.pointer_events() == PointerEvents::None
-                || *style.groups.visibility() != Visibility::Visible
-        });
 
         // acrender: the point in this box's own (border-box, unscrolled) coordinates: the
         // transform applies to the box with its scrolled content, so it is undone first
@@ -1395,6 +1414,33 @@ impl Node {
             local_x = (p.x / scale) as f32;
             local_y = (p.y / scale) as f32;
         }
+        if let Some(space) = self.space() {
+            let at = kurbo::Point::new(local_x as f64 * scale, local_y as f64 * scale);
+            return self.hit_in_space(space, at, scale, walk);
+        }
+        self.hit_local(local_x, local_y, scale, walk)
+    }
+
+    /// acrender: [`hit_inner`](Self::hit_inner) at a point of this box's own (border-box,
+    /// unscrolled) coordinates
+    pub(super) fn hit_local(
+        &self,
+        local_x: f32,
+        local_y: f32,
+        scale: f64,
+        walk: &mut HitWalk,
+    ) -> Option<HitResult> {
+        use acss::properties::keywords::PointerEvents;
+        use acss::properties::keywords::Visibility;
+
+        // pointer-events:none makes this element transparent to hits, but its
+        // descendants are still tested (one may restore pointer-events:auto).
+        // acrender: so does `visibility: hidden` / `collapse` (CSS 2.1 §11.2: a visible descendant
+        // of a hidden box is shown, and hit)
+        let pointer_events_none = self.style().is_some_and(|style| {
+            *style.groups.pointer_events() == PointerEvents::None
+                || *style.groups.visibility() != Visibility::Visible
+        });
 
         if self.cuts_off(local_x, local_y) {
             return None;
@@ -1445,7 +1491,13 @@ impl Node {
                 // Both the point (after the scroll adjustment above) and the
                 // bbox are in this node's unscrolled content coordinates.
                 let bbox = sc.hoisted_content_bbox(self.tree(), self.id, scale);
-                x >= bbox.left && x < bbox.right && y >= bbox.top && y < bbox.bottom
+                let inside = x >= bbox.left && x < bbox.right && y >= bbox.top && y < bbox.bottom;
+                // (those in space can be anywhere)
+                let in_space = |child: &HoistedPaintChild| {
+                    let node = self.tree().get(child.node_id);
+                    node.is_some_and(|node| node.space_of_other().is_some())
+                };
+                inside || self.space().is_some() && sc.children.iter().any(in_space)
             }
             None => false,
         };
@@ -1748,6 +1800,9 @@ impl Node {
     ) -> Option<HitResult> {
         let tree = self.tree();
         let node = tree.get(child.node_id)?;
+        if walk.alone && node.space_of_other().is_some() {
+            return None;
+        }
         if !child.clips_contain(tree, self.id, x, y) {
             return None;
         }
@@ -2763,10 +2818,15 @@ pub enum FlowPhase {
 /// acrender: whether a box's own style (other than `position` and `z-index`) makes it a stacking
 /// context: opacity below 1, a transform, perspective or 3D context, a filter or backdrop filter,
 /// clip-path, mask, `isolation: isolate`, a blend mode, layout or paint containment, or
-/// `will-change` naming one of those (css-transforms-2, filter-effects, css-masking,
+/// `will-change` naming one of those, or an animation of one (css-transforms-2, filter-effects, css-masking,
 /// compositing-1, css-contain-2 §3.2 / §3.4, css-will-change-1). A size container
 /// (`container-type`) is not one: Chromium paints it in tree order with the in-flow blocks.
-pub(crate) fn style_forms_stacking_context(groups: &acss::properties::Groups) -> bool {
+/// `transformable`: whether transforms and perspective apply to the box (not to an inline one)
+pub(crate) fn style_forms_stacking_context(
+    style: &acss::ComputedStyle,
+    transformable: bool,
+) -> bool {
+    let groups = &style.groups;
     use acss::values::effects::Contain;
     use acss::values::image::ImageOf;
     use acss::values::shape::ClipPathOf;
@@ -2808,8 +2868,7 @@ pub(crate) fn style_forms_stacking_context(groups: &acss::properties::Groups) ->
             )
         }),
     };
-    groups.opacity().0 != 1.0
-        || !groups.transform().0.is_empty()
+    let in_space = !groups.transform().0.is_empty()
         || !matches!(groups.rotate(), ComputedRotate::None)
         || !matches!(groups.scale(), ComputedScale::None)
         || !matches!(groups.translate(), ComputedTranslate::None)
@@ -2817,7 +2876,10 @@ pub(crate) fn style_forms_stacking_context(groups: &acss::properties::Groups) ->
             groups.perspective(),
             acss::values::transform::ComputedPerspective::None
         )
-        || *groups.transform_style() == keywords::TransformStyle::Preserve3d
+        || *groups.transform_style() == keywords::TransformStyle::Preserve3d;
+    groups.opacity().0 != 1.0
+        || (transformable && in_space)
+        || style.animates.stacking_context
         || !groups.filter().0.is_empty()
         || !groups.backdrop_filter().0.is_empty()
         || !matches!(groups.clip_path(), ClipPathOf::None)

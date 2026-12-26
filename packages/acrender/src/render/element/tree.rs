@@ -246,9 +246,18 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // its box, its shadows and its outline (upstream culled by the scrollable overflow, which
         // has none of them: a box left of the viewport lost the text and shadow that reach into it)
         let overflow = node.seen_ink();
-        let transform = parent_style_transform
-            * Affine::translate(box_position)
-            * node.transform().as_deref().copied().unwrap_or_default();
+        let place = parent_style_transform * Affine::translate(box_position);
+        // acrender: a box in space is recorded in its own plane, which is put where it is seen as a
+        // whole (`flatten`)
+        if recording.is_none()
+            && let Some(space) = node.space()
+        {
+            if space.root == node_id {
+                self.paint_in_space(scene, node, place);
+            }
+            return;
+        }
+        let transform = place * node.transform().as_deref().copied().unwrap_or_default();
 
         // acrender: while recording a fragment `transform` is in the fragment's local space; its
         // placement on screen (where this frame puts it) maps it back for culling

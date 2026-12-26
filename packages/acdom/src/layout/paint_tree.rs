@@ -325,6 +325,11 @@ impl HoistedPaintChild {
             });
         }
         let location = node.final_layout().location;
+        // a box in the space of another one has no place of its own in the plane around it: that
+        // one answers for it
+        if node.space_of_other().is_some() {
+            return None;
+        }
         let mut overflow = match ink {
             true => *node.filtered_ink(),
             // the boxes of the inline elements in its lines can be past its scrollable overflow
@@ -332,6 +337,8 @@ impl HoistedPaintChild {
         };
         if let Some(transform) = node.transform().as_deref() {
             overflow = transform.transform_rect_bbox(overflow);
+        } else if let Some(space) = node.space() {
+            overflow = space.ink()?;
         }
         let left = position.x + location.x;
         let top = position.y + location.y;
@@ -344,6 +351,7 @@ impl HoistedPaintChild {
         // acrender: a box the child's own stacking context adopted from outside it (a fixed
         // submenu of a fixed menu) lies outside the child's overflow but is hit through it
         if node.transform().is_none()
+            && node.space().is_none()
             && let Some(inner) = &node.stacking_context
             && let Some(nested) = match ink {
                 true => inner.escaping_ink(tree, self.node_id, scale),

@@ -12,13 +12,15 @@
 //! text layout generation, child list, hoisted-child positions, selection and scrollbar opacity, and
 //! its references still point at boundaries. Form controls, iframes, canvases and custom widgets
 //! are re-recorded every frame.
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use acde_scene::RenderCommand;
 use acde_scene::Scene;
 use acdom::acss::values::display::{Display, Internal, Outside};
 use acdom::node::{NodeData, SpecialElementData};
-use acdom::{BaseDocument, Node, NodeId};
+use acdom::{BaseDocument, Homography, Node, NodeId};
 use kurbo::{Affine, Point, Rect, Vec2};
 use taffy::Layout;
 
@@ -226,9 +228,49 @@ pub(crate) struct Fragment {
     /// acrender: a box painted in phases (see `Phase`) records them one after another: where
     /// each phase after the first starts
     slices: Option<[usize; 3]>,
+    /// acrender: parts of its commands as they were last seen in perspective
+    seen: RefCell<Vec<Seen>>,
+}
+
+/// acrender: a part of a fragment's commands as it is seen in perspective
+struct Seen {
+    range: std::ops::Range<usize>,
+    through: Homography,
+    area: Rect,
+    commands: Arc<[RenderCommand]>,
+    /// The last frame it was used in
+    frame: u64,
 }
 
 impl Fragment {
+    /// The commands `range` as they are seen `through`, in `area`: the same ones as long as that
+    /// is so
+    pub(crate) fn seen(
+        &self,
+        range: std::ops::Range<usize>,
+        (through, area): (&Homography, Rect),
+        frame: u64,
+    ) -> Arc<[RenderCommand]> {
+        let mut seen = self.seen.borrow_mut();
+        seen.retain(|part| part.frame + 1 >= frame);
+        let same =
+            |part: &&mut Seen| part.range == range && part.through == *through && part.area == area;
+        if let Some(part) = seen.iter_mut().find(same) {
+            part.frame = frame;
+            return part.commands.clone();
+        }
+        let commands: Arc<[RenderCommand]> =
+            crate::project::project(&self.commands[range.clone()], through, area).into();
+        seen.push(Seen {
+            range,
+            through: *through,
+            area,
+            commands: commands.clone(),
+            frame,
+        });
+        commands
+    }
+
     /// acrender: which of its slices its parent paints in `phase` (see `Phase`): `None` (all of
     /// it) for `All` and for a box not painted in phases
     pub(crate) fn slice_of(&self, phase: crate::render::Phase) -> Option<usize> {
@@ -266,6 +308,8 @@ pub(crate) struct Builder {
     /// acrender: see [`Fragment::inks`]
     pub(crate) inks: Vec<InkDep>,
     pub(crate) placement: Affine,
+    /// What of the screen it is recorded for
+    pub(crate) viewport: Rect,
     culled: bool,
     content: Rect,
     /// See [`Fragment::fixed`]
@@ -278,13 +322,14 @@ pub(crate) struct Builder {
 }
 
 impl Builder {
-    pub(crate) fn new(node: NodeId, placement: Affine) -> Self {
+    pub(crate) fn new(node: NodeId, placement: Affine, viewport: Rect) -> Self {
         Self {
             node,
             refs: Vec::new(),
             deps: Vec::new(),
             inks: Vec::new(),
             placement,
+            viewport,
             culled: false,
             content: Rect::ZERO,
             fixed: false,
@@ -606,6 +651,7 @@ impl PaintCache {
                 content,
                 fixed,
                 slices,
+                seen: RefCell::default(),
             },
         );
         self.recorded.entry(node).or_insert(old.map(|f| f.commands));

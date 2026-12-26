@@ -156,6 +156,7 @@ pub fn dom_node_id(id: taffy::NodeId) -> NodeId {
 }
 pub use acss_to_kurbo::resolve_2d_transform;
 pub use html::{DummyHtmlParserProvider, HtmlParserProvider};
+pub use layout::space::{Homography, Plane, Space, clip_polygon};
 pub use node::ElementState; // acrender
 pub use util::Point;
 

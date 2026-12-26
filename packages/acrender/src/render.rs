@@ -5,6 +5,7 @@ mod box_border; // acrender
 mod box_shadow;
 mod clip_path;
 mod element;
+mod flatten; // acrender
 mod focus_ring; // acrender
 pub(crate) mod form_controls;
 mod mask;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 
 use super::kurbo_css::CssBox;
 use crate::SELECTION_COLOR;
-use crate::cache::{Builder, PaintCache, Piece, Ref, Run};
+use crate::cache::{Builder, PaintCache, Piece, Ref};
 use crate::color::Color;
 use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;
@@ -45,6 +46,8 @@ use acdom::acss::values::transform::ComputedPositionPair;
 use kurbo::{self, Affine, Insets, Point, Rect, Size, Vec2};
 use peniko::{self, Fill, ImageData, ImageSampler};
 use taffy::Layout;
+
+use flatten::{Flattening, Place, Seat};
 
 /// acrender: what a walk over a stacking context's in-flow boxes paints of them (CSS 2.1 Appendix
 /// E): their backgrounds and borders (step 4), their floats (step 5), their inline content and
@@ -224,34 +227,27 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 cache.borrow_mut().begin(key);
                 let root = &self.dom.as_ref().tree()[root_id];
                 let place = PaintCache::place(root, root_transform, self.scale);
+                let place = Seat::of(root, Place::Flat(place), None);
                 self.ensure(cache, root_id, place);
-                let mut runs = Vec::new();
-                let mut pieces = self.pieces.borrow_mut();
-                let mut start = scene.commands.len();
-                let mut deferred = Vec::new();
-                Self::flatten(
-                    &cache.borrow(),
-                    self.dom,
-                    (&mut pieces, &mut start),
-                    (&mut runs, (&self.pinned, &mut deferred)),
-                    (root_id, Phase::All),
-                    place,
-                    self.scale,
-                );
+                let recorded = cache.borrow();
+                let area = self.shown();
+                let mut frame = Flattening::new(&recorded, self, area, scene.commands.len());
+                frame.add(root_id, Phase::All, place);
+                let Flattening {
+                    pieces,
+                    runs,
+                    mut deferred,
+                    ..
+                } = frame;
+                *self.pieces.borrow_mut() = pieces;
                 let mut pinned = self.pinned_pieces.borrow_mut();
                 while let Some((node, place)) = deferred.pop() {
-                    let (mut own, mut at) = (Vec::new(), 0);
-                    Self::flatten(
-                        &cache.borrow(),
-                        self.dom,
-                        (&mut own, &mut at),
-                        (&mut Vec::new(), (&self.pinned, &mut deferred)),
-                        (node, Phase::All),
-                        place,
-                        self.scale,
-                    );
-                    pinned.push((node, own));
+                    let mut own = Flattening::new(&recorded, self, area, 0);
+                    own.add(node, Phase::All, place);
+                    deferred.append(&mut own.deferred);
+                    pinned.push((node, own.pieces));
                 }
+                drop(recorded);
                 let mut cache = cache.borrow_mut();
                 for (run, place) in runs {
                     cache.ran(run, place);
@@ -268,16 +264,20 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         Rect::new(0.0, 0.0, self.width as f64, self.height as f64)
     }
 
+    /// acrender: the viewport in the scene of a frame
+    fn shown(&self) -> Rect {
+        self.viewport() + Vec2::new(self.initial_x, self.initial_y)
+    }
+
     /// acrender: where the scene being painted shows (see [`Screen`])
     pub(crate) fn screen(&self) -> Screen<'_> {
-        let placement = self
-            .recording
-            .borrow()
-            .last()
-            .map_or(Affine::IDENTITY, |b| b.placement);
+        let (placement, viewport) = (self.recording.borrow().last())
+            .map_or((Affine::IDENTITY, self.viewport()), |b| {
+                (b.placement, b.viewport)
+            });
         Screen {
             from_scene: Affine::translate((-self.initial_x, -self.initial_y)) * placement,
-            viewport: self.viewport(),
+            viewport,
             recording: Some(&self.recording),
         }
     }
@@ -357,13 +357,17 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 
     /// acrender: records `node_id`'s fragment in its local space (border box at the origin, before
     /// its own transform); boundary children inside it become references
-    fn record(&self, cache: &RefCell<PaintCache>, node_id: NodeId, placement: Affine) {
+    fn record(
+        &self,
+        cache: &RefCell<PaintCache>,
+        node_id: NodeId,
+        (placement, viewport): (Affine, Rect),
+    ) {
         let location = self.dom.as_ref().tree()[node_id].final_layout().location;
         let origin = Vec2::new(location.x as f64, location.y as f64) * self.scale;
-        let viewport = self.viewport();
         self.recording
             .borrow_mut()
-            .push(Builder::new(node_id, placement));
+            .push(Builder::new(node_id, placement, viewport));
         let mut scene = Scene::new();
         self.render_element(&mut scene, node_id, Affine::translate(-origin), viewport);
         let builder = self.recording.borrow_mut().pop().expect("recording stack");
@@ -373,15 +377,21 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     /// acrender: makes `node_id`'s fragment current (reused or re-recorded) for `placement` (its
     /// local space → the scene), then those it references (once each: a box painted in phases is
     /// referenced in each)
-    fn ensure(&self, cache: &RefCell<PaintCache>, node_id: NodeId, placement: Affine) {
+    fn ensure(&self, cache: &RefCell<PaintCache>, node_id: NodeId, seat: Seat) {
+        // what is seen in perspective is recorded whole: where it is cut is not where the viewport
+        // ends in its own space
+        let (placement, viewport) = match seat.place {
+            Place::Flat(placement) => (placement, self.viewport()),
+            Place::Seen(_) => (Affine::IDENTITY, EVERYWHERE),
+        };
         if !cache.borrow_mut().reuse(
             self.dom,
             node_id,
             (&self.selection_ranges, &self.pinned),
             placement,
-            self.viewport(),
+            viewport,
         ) {
-            self.record(cache, node_id, placement);
+            self.record(cache, node_id, (placement, viewport));
         }
         // By index, not a copy of the list: ensuring a child stores only the child's fragment
         let at = |i: usize| {
@@ -396,89 +406,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 continue;
             }
             if let Some(child) = self.dom.get_node(r.node) {
-                let place = placement * PaintCache::place(child, r.transform, self.scale);
-                acdom::with_stack(|| self.ensure(cache, r.node, place));
+                let seat = seat.of_child(child, r.transform, self.scale);
+                acdom::with_stack(|| self.ensure(cache, r.node, seat));
             }
         }
-    }
-
-    /// acrender: appends `node_id`'s fragment (what `phase` paints of it, see `Fragment::range`) to
-    /// `out` with `transform`, its references in place; `runs` gets each run of commands appended,
-    /// with the fragment's placement. A pinned reference is not appended: it goes to `deferred`
-    /// with its placement.
-    #[allow(clippy::type_complexity)]
-    fn flatten(
-        cache: &PaintCache,
-        dom: &BaseDocument,
-        out: (&mut Vec<Piece>, &mut usize),
-        (runs, (pinned, deferred)): (
-            &mut Vec<(Run, Affine)>,
-            (&HashSet<NodeId>, &mut Vec<(NodeId, Affine)>),
-        ),
-        (node_id, phase): (NodeId, Phase),
-        transform: Affine,
-        scale: f64,
-    ) {
-        let Some(fragment) = cache.get(node_id) else {
-            return;
-        };
-        let range = fragment.range(phase);
-        let slice = fragment.slice_of(phase);
-        let (pieces, at) = out;
-        let piece = |pieces: &mut Vec<Piece>,
-                     at: &mut usize,
-                     runs: &mut Vec<(Run, Affine)>,
-                     range: std::ops::Range<usize>| {
-            let run = Run {
-                start: *at,
-                len: range.len(),
-                node: node_id,
-                local: range.start,
-            };
-            runs.push((run, transform));
-            *at += range.len();
-            if !range.is_empty() {
-                pieces.push(Piece {
-                    commands: fragment.commands.clone(),
-                    range,
-                    transform,
-                });
-            }
-        };
-        let mut start = range.start;
-        let refs = fragment
-            .refs
-            .iter()
-            .filter(|r| slice.is_none_or(|slice| usize::from(r.slice) == slice));
-        for r in refs {
-            // acrender: a slice of a box painted in phases that is empty (most are) adds nothing
-            if cache
-                .get(r.node)
-                .is_some_and(|child| !child.paints(r.phase))
-            {
-                continue;
-            }
-            piece(pieces, at, runs, start..r.at);
-            start = r.at;
-            if let Some(child) = dom.get_node(r.node) {
-                let place = transform * PaintCache::place(child, r.transform, scale);
-                match pinned.contains(&r.node) {
-                    true => deferred.push((r.node, place)),
-                    false => acdom::with_stack(|| {
-                        Self::flatten(
-                            cache,
-                            dom,
-                            (pieces, at),
-                            (runs, (pinned, deferred)),
-                            (r.node, r.phase),
-                            place,
-                            scale,
-                        );
-                    }),
-                }
-            }
-        }
-        piece(pieces, at, runs, start..range.end);
     }
 
     /// acrender: paints just the element `node_id` and its subtree, without the document background
@@ -487,13 +418,35 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     pub fn paint_element(&self, scene: &mut Scene, node_id: NodeId, transform: Affine) {
         let location = self.dom.as_ref().tree()[node_id].final_layout().location;
         let origin = Vec2::new(location.x as f64, location.y as f64) * self.scale;
-        let everywhere = Rect::new(-1e9, -1e9, 1e9, 1e9);
         self.render_element(
             scene,
             node_id,
             transform * Affine::translate(-origin),
-            everywhere,
+            EVERYWHERE,
         );
+    }
+
+    /// acrender: paints the box in space `node` and what is in it where it is seen, on its own and
+    /// not into a fragment: `place` puts its border box, before any transform. Its planes and
+    /// those of the boxes that share its space are recorded for this one time
+    pub(crate) fn paint_in_space(&self, scene: &mut Scene, node: &Node, place: Affine) {
+        let cache = RefCell::new(PaintCache::default());
+        let seat = Seat::of(node, Place::Flat(place), None);
+        self.ensure(&cache, node.id, seat);
+        let cache = cache.borrow();
+        // (what goes into a fragment is kept for where the fragment goes next)
+        let area = match self.recording.borrow().is_empty() {
+            true => self.shown(),
+            false => EVERYWHERE,
+        };
+        let mut frame = Flattening::new(&cache, self, area, 0);
+        frame.add(node.id, Phase::All, seat);
+        for piece in frame.pieces {
+            let commands = piece.commands[piece.range].iter().cloned();
+            scene
+                .commands
+                .extend(commands.map(|command| command.transformed(piece.transform)));
+        }
     }
 }
 
@@ -548,6 +501,9 @@ pub(crate) fn to_peniko_image(
 /// one not at all, and a curved one (a rounded border) solid, in GPU and CPU raster alike; a
 /// line under a transform that squeezes it (`scale(1e-5, 1)`) shows that many where it shows
 pub(crate) const MOST_DASHES: f64 = 1e6;
+
+/// Where nothing is cut
+const EVERYWHERE: Rect = Rect::new(-1e9, -1e9, 1e9, 1e9);
 
 /// acrender: where the scene being painted shows: the viewport, and the transform from the scene
 /// to the screen (with the placement of the fragment being recorded). Patterns along a line (the

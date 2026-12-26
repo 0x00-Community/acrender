@@ -35,6 +35,7 @@ pub(crate) mod replaced;
 mod round; // acrender
 mod rows; // acrender
 pub mod select; // acrender
+pub mod space; // acrender
 pub(crate) mod sticky; // acrender
 pub(crate) mod svg; // acrender
 pub(crate) mod table;

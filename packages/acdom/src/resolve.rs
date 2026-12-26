@@ -4,7 +4,7 @@ use crate::traits::node_id::NodeId;
 
 use crate::layout::damage::RestyleDamage;
 use debug_timer::debug_timer;
-use kurbo::{Affine, Rect};
+use kurbo::Rect;
 
 use taffy::AvailableSpace;
 
@@ -155,6 +155,7 @@ impl BaseDocument {
 
         // Resolve transforms
         self.resolve_transforms(root_node_id);
+        self.follow_scroll_in_space(); // acrender
         self.scroll_to_initial_targets(); // acrender
         self.snap_after_layout(); // acrender
         timer.record_time("transform");
@@ -263,28 +264,13 @@ impl BaseDocument {
             && self.nodes[node_id].try_layout_data().is_none_or(|data| {
                 !data.laid_out && data.overflow_of == laid_out(&self.nodes[node_id])
             })
+            && !self.is_in_space(node_id, scale)
         {
             let node = &self.nodes[node_id];
-            let location = node.final_layout().location.map(|v| v as f64 * scale);
-
-            let mut transform = Affine::translate((location.x, location.y));
-            if let Some(t) = node.transform().as_deref() {
-                transform *= *t
-            }
-
-            let overflow = *node.scrollable_overflow();
-            let ink = *node.filtered_ink();
-            return (
-                transform.transform_rect_bbox(overflow),
-                transform.transform_rect_bbox(ink),
-            );
+            let own = [*node.scrollable_overflow(), *node.filtered_ink()];
+            let [overflow, ink] = self.placed_areas(node_id, own, scale);
+            return (overflow, ink);
         }
-
-        let node = &mut self.nodes[node_id];
-        let transform = match node.is_svg_foreign_object() {
-            true => node.transform().as_deref().copied(),
-            false => node.set_transform(scale as f32),
-        };
 
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
         let h = self.nodes[node_id].final_layout().size.height as f64 * scale;
@@ -356,19 +342,12 @@ impl BaseDocument {
         self.nodes[node_id].layout_data_mut().filtered_ink = filtered.map(Box::new);
         let ink = filtered.unwrap_or(ink);
 
-        let scaled_x = self.nodes[node_id].final_layout().location.x as f64 * scale;
-        let scaled_y = self.nodes[node_id].final_layout().location.y as f64 * scale;
-
-        let full = if let Some(t) = transform {
-            Affine::translate((scaled_x, scaled_y)) * t
-        } else {
-            Affine::translate((scaled_x, scaled_y))
-        };
-
-        (
-            full.transform_rect_bbox(overflow),
-            full.transform_rect_bbox(ink),
-        )
+        // (a <foreignObject> is placed by the drawing it is in)
+        if !self.nodes[node_id].is_svg_foreign_object() {
+            self.place_box(node_id, scale);
+        }
+        let [overflow, ink] = self.placed_areas(node_id, [overflow, ink], scale);
+        (overflow, ink)
     }
 
     /// `ink` (device px, `scale` of a CSS px) as the `filter` of the box `node_id` spreads it, when it does

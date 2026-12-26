@@ -6,13 +6,13 @@ use acss::ComputedStyle;
 use acss::properties::keywords::{Direction, WritingMode};
 use acss::values::effects::Contain;
 use acss::values::scroll::AutoOrOf;
-use kurbo::{Affine, Insets, Rect, Size};
+use kurbo::{Insets, Rect, Size};
 use markup5ever::local_name;
 
 use super::ScrollTarget;
-use crate::BaseDocument;
 use crate::traits::node_id::NodeId;
 use crate::util::Point;
+use crate::{BaseDocument, Homography};
 
 /// From one edge to the other, in one axis
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,21 +195,14 @@ impl BaseDocument {
             Some(svg) => (svg, self.svg_rect(node)?),
             None => (node, self.placed_rect(node)?),
         };
-        let scale = self.viewport.scale_f64();
         let mut current = Some(node);
         while let Some(id) = current.filter(|id| Some(*id) != stop) {
-            let node = self.nodes.get(id)?;
-            if (node.is_element() || node.is_anonymous())
-                && let Some(transform) = node.transform().as_deref()
-                && let Some(origin) = self.get_client_bounding_rect(id)
-            {
-                let [a, b, c, d, e, f] = transform.as_coeffs();
-                let matrix = Affine::translate((origin.x, origin.y))
-                    * Affine::new([a, b, c, d, e / scale, f / scale])
-                    * Affine::translate((-origin.x, -origin.y));
-                rect = matrix.transform_rect_bbox(rect);
+            self.nodes.get(id)?;
+            let (seen, above) = self.seen_in_parent(id);
+            if seen != Homography::IDENTITY {
+                rect = seen.rect_bbox(rect);
             }
-            current = self.placed_in(id);
+            current = above;
         }
         let origin = self.content_origin(target)?;
         // the layout's own unit: what the scroll offset's fraction adds is not the box's
