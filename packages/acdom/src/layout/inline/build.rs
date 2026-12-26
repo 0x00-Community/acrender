@@ -6,7 +6,7 @@ use markup5ever::local_name;
 use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, WhiteSpaceCollapse};
 use std::rc::Rc;
 
-use super::bidi::{Bidi, rtl_edges};
+use super::bidi::{Bidi, Levels, Marks};
 use super::breaks::{Object, Sources, tailored};
 use super::line_ends::{LineEnds, has_content};
 use super::tabs::Tabs;
@@ -90,6 +90,27 @@ pub(crate) fn build_inline_layout_into(
     scale: f32,
     inline_context_root_node_id: NodeId,
 ) {
+    let mut build = |marks| {
+        let root = inline_context_root_node_id;
+        build_with_marks(nodes, layout_ctx, font_ctx, text_layout, scale, root, marks)
+    };
+    // acrender: the directions around an edge are known once the text is there
+    let marks = build(Marks::new());
+    if !marks.is_empty() {
+        build(marks);
+    }
+}
+
+/// Builds the text with `marks` at the edges of inline elements, and says which ones it needs
+fn build_with_marks(
+    nodes: &crate::NodeTree,
+    layout_ctx: &mut LayoutContext<TextBrush>,
+    font_ctx: &mut FontContext,
+    text_layout: &mut TextLayout,
+    scale: f32,
+    inline_context_root_node_id: NodeId,
+    marks: Marks,
+) -> Marks {
     // Get the inline context's root node's text styles
     let root_node = &nodes[inline_context_root_node_id];
     let root_node_style = root_node.style().or_else(|| {
@@ -149,7 +170,8 @@ pub(crate) fn build_inline_layout_into(
         .chain(root_node.children.iter().copied())
         .chain(root_node.after())
         .collect();
-    let mut bidi = Bidi::default(); // acrender
+    // acrender
+    let mut bidi = Bidi::with(marks);
     let overridden = (block_style.map(|style| acss_to_parley::own_bidi_controls(style)))
         .filter(|(start, _)| !start.is_empty() && has_content(nodes, content.iter().copied()))
         .is_some_and(|controls| bidi.open(controls, &mut builder, &mut breaks));
@@ -197,12 +219,15 @@ pub(crate) fn build_inline_layout_into(
     text_layout.empty_spans = empty_spans; // acrender
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
     text_layout.bidi_controls = bidi.done(); // acrender
-    let boxes = text_layout.layout.inline_boxes();
-    text_layout.rtl_edges = rtl_edges(
-        &text_layout.text,
-        base_direction,
-        boxes.map(|ibox| (ibox.id, ibox.index)),
-    );
+    let boxes = || (text_layout.layout.inline_boxes()).map(|ibox| (ibox.id, ibox.index));
+    let levels = match boxes().len() {
+        0 => None,
+        _ => Levels::of(&text_layout.text, base_direction),
+    };
+    let marks = levels.as_ref().map_or_else(Marks::new, |levels| {
+        levels.marks(boxes(), &text_layout.bidi_controls)
+    });
+    text_layout.rtl_edges = levels.and_then(|levels| levels.rtl_edges(boxes()));
 
     // acrender: see `TextLayout::empty_line`
     let empty_line =
@@ -245,7 +270,7 @@ pub(crate) fn build_inline_layout_into(
         layout.break_all_lines(None);
         layout
     });
-    return;
+    return marks;
 
     /// acrender: the scripts of the text below `node_id` that the inline context lays out: text
     /// nodes, generated content and list markers, through inline elements and `display:
@@ -359,8 +384,12 @@ pub(crate) fn build_inline_layout_into(
                 Step::Visit(node_id, text_transform) => (node_id, text_transform),
                 Step::Close(edge, in_bidi) => {
                     if let Some(edge) = edge {
+                        let of = crate::node::InlineEdge::of(edge.id);
                         builder.push_inline_box(edge);
                         breaks.object(builder.text(), Object::EndEdge);
+                        if let Some(of) = of {
+                            bidi.hold(of, builder, breaks);
+                        }
                     }
                     builder.pop_style_span();
                     if in_bidi {
@@ -513,8 +542,9 @@ pub(crate) fn build_inline_layout_into(
                                 let edges = node
                                     .style()
                                     .is_some_and(|s| crate::node::InlineEdge::needed(s));
+                                let of = |end| crate::node::InlineEdge { node: node_id, end };
                                 let edge = |end: bool| InlineBox {
-                                    id: crate::node::InlineEdge { node: node_id, end }.id(),
+                                    id: of(end).id(),
 
                                     index: 0,
                                     // Set during layout
@@ -525,6 +555,7 @@ pub(crate) fn build_inline_layout_into(
                                 };
                                 pending.push(match edges {
                                     true => {
+                                        bidi.hold(of(false), builder, breaks);
                                         builder.push_inline_box(edge(false));
                                         breaks.object(builder.text(), Object::StartEdge);
                                         Step::Close(Some(edge(true)), in_bidi)

@@ -12,16 +12,30 @@ use crate::NodeId;
 use crate::node::{InlineEdge, TextBrush};
 use parley::{BaseDirection, TreeBuilder, WhiteSpaceCollapse};
 use parley_engine::{Analysis, AnalysisDataSources, AnalysisOptions, Analyzer};
+use std::collections::HashMap;
+
+/// How many controls may be put around the breaks of one text: each closes and opens all that is open
+const MAX_CONTROLS: usize = 1 << 16;
+
+/// The strong characters that hold edges to what is in their elements, by the inline box ids of the
+/// edges
+pub(super) type Marks = HashMap<u64, char>;
 
 /// The depth that embeddings and isolates have an effect to (UAX #9 BD2)
 const MAX_DEPTH: usize = 125;
+
+/// The bytes of a control, as of the character of an inline box
+const OBJECT_LEN: usize = '\u{FFFC}'.len_utf8();
 
 type Controls = (&'static str, &'static str);
 
 /// What is open where a text that is built has come to
 #[derive(Default)]
 pub(super) struct Bidi {
+    marks: Marks,
     open: Vec<Controls>,
+    /// Whether what is open is closed for a forced break
+    suspended: bool,
     /// Where in the text the controls are
     at: Vec<usize>,
 }
@@ -31,6 +45,13 @@ fn is_paragraph_break(c: char) -> bool {
 }
 
 impl Bidi {
+    pub(super) fn with(marks: Marks) -> Self {
+        Self {
+            marks,
+            ..Self::default()
+        }
+    }
+
     fn push(
         &mut self,
         controls: &str,
@@ -71,12 +92,35 @@ impl Bidi {
         }
     }
 
+    /// Adds what holds `edge` to what is in its element, on the other side of it than that
+    pub(super) fn hold(
+        &mut self,
+        edge: InlineEdge,
+        builder: &mut TreeBuilder<TextBrush>,
+        breaks: &mut Sources<NodeId>,
+    ) {
+        if let Some(mark) = self.marks.get(&edge.id()) {
+            let object = match edge.end {
+                true => Object::EndEdge,
+                false => Object::StartEdge,
+            };
+            self.push(mark.encode_utf8(&mut [0; 4]), object, builder, breaks);
+        }
+    }
+
     /// Before a forced break
     pub(super) fn suspend(
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         breaks: &mut Sources<NodeId>,
     ) {
+        let controls: usize = (self.open.iter())
+            .map(|(start, end)| (start.len() + end.len()) / OBJECT_LEN)
+            .sum();
+        self.suspended = self.at.len() + controls <= MAX_CONTROLS;
+        if !self.suspended {
+            return;
+        }
         for index in (0..self.open.len()).rev() {
             self.push(self.open[index].1, Object::EndEdge, builder, breaks);
         }
@@ -88,6 +132,9 @@ impl Bidi {
         builder: &mut TreeBuilder<TextBrush>,
         breaks: &mut Sources<NodeId>,
     ) {
+        if !std::mem::take(&mut self.suspended) {
+            return;
+        }
         for index in 0..self.open.len() {
             self.push(self.open[index].0, Object::StartEdge, builder, breaks);
         }
@@ -142,42 +189,114 @@ fn is_right_to_left(c: char) -> bool {
         | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
 }
 
-/// The edges of inline elements ([`InlineEdge`]) in `text` that stand in what is written from right
-/// to left (see `TextLayout::rtl_edges`)
-pub(super) fn rtl_edges(
-    text: &str,
-    base_direction: BaseDirection,
-    boxes: impl Iterator<Item = (u64, usize)>,
-) -> Option<Vec<u64>> {
-    if base_direction != BaseDirection::Rtl && !text.contains(is_right_to_left) {
-        return None;
+/// The directions of a text's characters, when some of it goes from right to left
+pub(super) struct Levels {
+    /// Where each character starts, and its embedding level: one that is odd goes from right to left
+    chars: Vec<(usize, u8)>,
+}
+
+impl Levels {
+    pub(super) fn of(text: &str, base_direction: BaseDirection) -> Option<Self> {
+        if base_direction != BaseDirection::Rtl && !text.contains(is_right_to_left) {
+            return None;
+        }
+        let mut analysis = Analysis::new();
+        Analyzer::new().analyze(
+            text,
+            &AnalysisOptions {
+                base_direction,
+                ..Default::default()
+            },
+            &mut analysis,
+            &AnalysisDataSources::new(None),
+        );
+        // (there are none when all of it has that of the paragraph)
+        let whole = analysis.paragraph_level().to_u8();
+        let mut levels = analysis.bidi_levels().iter();
+        let chars = text.char_indices();
+        Some(Self {
+            chars: chars
+                .map(|(at, _)| (at, levels.next().map_or(whole, |level| level.to_u8())))
+                .collect(),
+        })
     }
-    let mut edges = boxes.filter(|(id, _)| InlineEdge::of(*id).is_some());
-    let first = edges.next()?;
-    let mut analysis = Analysis::new();
-    Analyzer::new().analyze(
-        text,
-        &AnalysisOptions {
-            base_direction,
-            ..Default::default()
-        },
-        &mut analysis,
-        &AnalysisDataSources::new(None),
-    );
-    let mut levels = text.char_indices().zip(analysis.bidi_levels());
-    let mut is_rtl = |index: usize| match analysis.bidi_levels().is_empty() {
-        true => analysis.paragraph_level().is_rtl(),
-        false => (levels.by_ref())
-            .find(|((at, _), _)| *at == index)
-            .is_some_and(|(_, level)| level.is_rtl()),
-    };
-    let mut found: Vec<u64> = std::iter::once(first)
-        .chain(edges)
-        .filter(|(_, index)| is_rtl(*index))
-        .map(|(id, _)| id)
-        .collect();
-    found.sort_unstable();
-    Some(found)
+
+    fn index(&self, at: usize) -> Option<usize> {
+        self.chars.binary_search_by_key(&at, |(at, _)| *at).ok()
+    }
+
+    /// The edges of inline elements ([`InlineEdge`]) in `boxes` (the inline boxes with where each is)
+    /// that stand in what is written from right to left (see `TextLayout::rtl_edges`)
+    pub(super) fn rtl_edges(&self, boxes: impl Iterator<Item = (u64, usize)>) -> Option<Vec<u64>> {
+        let mut edges = boxes
+            .filter(|(id, _)| InlineEdge::of(*id).is_some())
+            .peekable();
+        edges.peek()?;
+        let mut found: Vec<u64> = edges
+            .filter(|(_, at)| {
+                self.index(*at)
+                    .is_some_and(|index| self.chars[index].1 % 2 == 1)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        found.sort_unstable();
+        Some(found)
+    }
+
+    /// What the edges in `boxes` need to stand on the outside of what is in their elements. An edge is
+    /// a neutral character to the algorithm: it goes with what is around it, or with the paragraph
+    /// where that differs on its two sides, and its element would be drawn around other text then.
+    /// It is on the outside at the lowest level there is in the element. `controls` is where the text
+    /// has controls
+    pub(super) fn marks(
+        &self,
+        boxes: impl Iterator<Item = (u64, usize)>,
+        controls: &[usize],
+    ) -> Marks {
+        let mut marks = Marks::new();
+        let mut controls = controls.iter().peekable();
+        let mut edges = boxes
+            .filter(|(id, _)| InlineEdge::marker_of(*id).is_none())
+            .filter_map(|(id, at)| Some((InlineEdge::of(id)?, at)))
+            .peekable();
+        // the elements around the character: the level of the start edge, and the lowest in it so far
+        let mut around: Vec<(u8, Option<u8>)> = Vec::new();
+        let lower = |a: Option<u8>, b: Option<u8>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        for &(at, level) in &self.chars {
+            if controls.next_if(|control| **control == at).is_some() {
+                continue;
+            }
+            let Some((edge, _)) = edges.next_if(|(_, edge)| *edge == at) else {
+                if let Some((_, lowest)) = around.last_mut() {
+                    *lowest = lower(*lowest, Some(level));
+                }
+                continue;
+            };
+            if !edge.end {
+                around.push((level, None));
+                continue;
+            }
+            let Some((start, lowest)) = around.pop() else {
+                continue;
+            };
+            if let Some((_, outer)) = around.last_mut() {
+                *outer = lower(*outer, lowest);
+            }
+            let Some(rtl) = lowest.map(|level| level % 2 == 1) else {
+                continue;
+            };
+            let mark = if rtl { '\u{200f}' } else { '\u{200e}' };
+            for (end, level) in [(false, start), (true, level)] {
+                if (level % 2 == 1) != rtl {
+                    marks.insert(InlineEdge { end, ..edge }.id(), mark);
+                }
+            }
+        }
+        marks
+    }
 }
 
 #[cfg(test)]
@@ -285,5 +404,51 @@ mod tests {
     fn lines_do_not_end_next_to_a_control() {
         let html = "<div id=d style='width: 1px'>ab<bdi>cd</bdi>eg <bdi>h</bdi> i</div>";
         assert_eq!(seen(&load(html), "#d"), ["abcdeg ", "h ", "i"]);
+    }
+
+    /// The left padding of a span is on the left of its text in a paragraph from right to left too,
+    /// where the span's end is at the end of the line, and nothing stands on its right (Chrome 159)
+    #[test]
+    fn edges_stay_next_to_what_is_in_their_element() {
+        let html = "<style>body { margin: 0 } div { font: 20px monospace; text-align: left } \
+                    i { font-style: normal; padding-left: 40px }</style>\
+                    <div dir=rtl id=r>First <i>Second</i></div><div id=l>First <i>Second</i></div>";
+        let doc = load(html);
+        let lefts = |selector: &str| {
+            let id = doc.query_selector(selector).unwrap().unwrap();
+            let text = doc.nodes[id].element_data().unwrap();
+            let text = text.inline_layout_data.as_ref().unwrap();
+            let x = |c: char| {
+                let at = text.text.find(c).unwrap();
+                let cluster = Cluster::from_byte_index(&text.layout, at).unwrap();
+                cluster.visual_offset().unwrap()
+            };
+            [x('F'), x('S')]
+        };
+        assert_eq!(lefts("#r"), lefts("#l"));
+        assert_eq!(lefts("#r")[0], 0.0, "nothing is on the left of the line");
+        let of = |selector: &str| {
+            let id = doc.query_selector(selector).unwrap().unwrap();
+            let layout = doc.nodes[id].element_data().unwrap();
+            layout
+                .inline_layout_data
+                .as_ref()
+                .unwrap()
+                .bidi_controls
+                .len()
+        };
+        assert_eq!([of("#r"), of("#l")], [1, 0], "one edge needs to be held");
+    }
+
+    #[test]
+    fn forced_breaks_in_many_elements_add_a_limited_number_of_controls() {
+        let (open, close) = ("<bdo dir=rtl>".repeat(120), "</bdo>".repeat(120));
+        let lines = "a<br>".repeat(3000);
+        let doc = load(&format!("<div>{open}{lines}{close}</div>"));
+        let id = doc.query_selector("div").unwrap().unwrap();
+        let text = doc.nodes[id].element_data().unwrap();
+        let text = text.inline_layout_data.as_ref().unwrap();
+        assert!(text.bidi_controls.len() <= super::MAX_CONTROLS + 4 * super::MAX_DEPTH);
+        assert!(text.layout.len() >= 3000);
     }
 }
