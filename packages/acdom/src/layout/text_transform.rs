@@ -93,6 +93,8 @@ pub(crate) struct CaseTransform {
     /// Determines which spaces `full-width` maps.
     white_space_collapse: WhiteSpaceCollapse,
     lang: LanguageIdentifier,
+    /// acrender: what `-webkit-text-security` shows for each UTF-16 unit of the text
+    mask: Option<char>,
 }
 
 impl CaseTransform {
@@ -100,14 +102,16 @@ impl CaseTransform {
         text_transform: TextTransform::NONE,
         white_space_collapse: WhiteSpaceCollapse::Collapse,
         lang: LanguageIdentifier::UNKNOWN,
+        mask: None,
     };
 
     /// acrender: the transforms of a box styled `style` whose text is in language `lang`
     /// ([`Node::language`](crate::node::Node::language))
     pub(crate) fn from_style(style: &acss::ComputedStyle, lang: Option<&str>) -> Self {
         let text_transform = TextTransform::from_acss(style.groups.text_transform());
+        let mask = security_mask(style);
         if text_transform.is_empty() {
-            return Self::NONE;
+            return Self { mask, ..Self::NONE };
         }
         let white_space_collapse = *style.groups.white_space_collapse();
         let lang = match text_transform.case() {
@@ -121,13 +125,30 @@ impl CaseTransform {
             text_transform,
             white_space_collapse,
             lang,
+            mask,
         }
+    }
+
+    fn is_none(&self) -> bool {
+        self.text_transform.is_empty() && self.mask.is_none()
     }
 
     /// Whether the language has case mappings for ASCII characters that differ from the
     /// default ones (`i` ↔ `İ` and `ı` ↔ `I`).
     fn has_turkic_casing(&self) -> bool {
         cfg!(feature = "text-transform-icu") && matches!(self.lang.language.as_str(), "tr" | "az")
+    }
+}
+
+/// acrender: the character that stands for each of the text of a box with this style
+/// (`-webkit-text-security`)
+pub fn security_mask(style: &acss::ComputedStyle) -> Option<char> {
+    use acss::properties::keywords::WebkitTextSecurity;
+    match *style.groups._webkit_text_security() {
+        WebkitTextSecurity::None => None,
+        WebkitTextSecurity::Circle => Some('\u{25e6}'),
+        WebkitTextSecurity::Disc => Some('\u{2022}'),
+        WebkitTextSecurity::Square => Some('\u{25a0}'),
     }
 }
 
@@ -183,7 +204,7 @@ impl TextTransformer {
         transform: &CaseTransform,
         builder: &TreeBuilder<'_, B>,
     ) -> &'a str {
-        if transform.text_transform.is_empty() {
+        if transform.is_none() {
             return text;
         }
         // Pending (collapsed) whitespace always ends the preceding word, so no context is needed.
@@ -202,6 +223,11 @@ impl TextTransformer {
         transform: &CaseTransform,
         preceding: &str,
     ) -> &'a str {
+        if let Some(mask) = transform.mask {
+            self.output.clear();
+            self.output.extend(text.encode_utf16().map(|_| mask));
+            return &self.output;
+        }
         if transform.text_transform.is_empty() {
             return text;
         }

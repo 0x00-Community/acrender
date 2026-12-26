@@ -610,6 +610,21 @@ impl Node {
         }
     }
 
+    /// acrender: `text`, that of this text node, as its parent's `text-transform` and
+    /// `-webkit-text-security` show it after `preceding`, shown text it may go on a word of
+    pub fn text_as_shown(&self, text: &str, preceding: &str) -> String {
+        use crate::layout::text_transform::{CaseTransform, TextTransformer};
+        let parent = self.parent.map(|parent| self.with(parent));
+        let transform = parent.and_then(|parent| {
+            let style = parent.style()?;
+            Some(CaseTransform::from_style(style, parent.language()))
+        });
+        let transform = transform.unwrap_or(CaseTransform::NONE);
+        TextTransformer::default()
+            .transform_after(text, &transform, preceding)
+            .to_owned()
+    }
+
     pub fn is_focussable(&self) -> bool {
         self.data
             .downcast_element()

@@ -554,6 +554,7 @@ pub(crate) fn style_damage(
                     || o.text_wrap_mode() != n.text_wrap_mode()
                     || o.text_wrap_style() != n.text_wrap_style()
                     || o.text_transform() != n.text_transform()
+                    || o._webkit_text_security() != n._webkit_text_security()
                     || o.word_break() != n.word_break()
                     || o.line_break() != n.line_break()
                     || o.overflow_wrap() != n.overflow_wrap()

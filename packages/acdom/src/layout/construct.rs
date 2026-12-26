@@ -1715,4 +1715,28 @@ mod tests {
             assert_eq!(rect.height, 20.0, "{id}");
         }
     }
+
+    /// Chrome 159: `-webkit-text-security` shows a character for each UTF-16 unit, whatever
+    /// `text-transform` makes of the text
+    #[test]
+    fn a_text_kept_secret_is_laid_out_as_dots() {
+        let mut doc = load(
+            "<!doctype html><style>.disc { -webkit-text-security: disc } \
+             .square { -webkit-text-security: square; text-transform: uppercase }</style>\
+             <p id=t class=disc>a b\u{1f600}<b>c</b></p>",
+        );
+        doc.resolve(0.0);
+        let text = |doc: &BaseDocument| lines_in(doc, "t").remove(0).0;
+        assert_eq!(text(&doc), "\u{2022}".repeat(6));
+        let t = by_id(&doc, "t");
+        for (class, shown) in [
+            ("square", "\u{25a0}".repeat(6)),
+            ("", "a b\u{1f600}c".to_owned()),
+        ] {
+            doc.mutate()
+                .set_attribute(t, crate::qual_name!("class"), class);
+            doc.resolve(0.0);
+            assert_eq!(text(&doc), shown);
+        }
+    }
 }

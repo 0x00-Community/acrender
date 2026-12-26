@@ -72,7 +72,7 @@ pub fn text_range_geometry(
 }
 
 /// How wide the line break that `line` ends with is where it is in `range`
-fn width_of_line_break(
+pub fn width_of_line_break(
     layout: &Layout<TextBrush>,
     line: &Line<'_, TextBrush>,
     range: &Range<usize>,

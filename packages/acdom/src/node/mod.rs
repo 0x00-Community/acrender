@@ -45,4 +45,4 @@ pub use svg::{InlineSvg, SvgContent, SvgHits, SvgImageData, SvgIntrinsicDimensio
 pub(crate) use text::shift_work;
 pub(crate) use text::{LinePiece, SpanStart};
 pub use text::{SpanLayers, TextBrush, TextInputData, TextLayout};
-pub use text_range::{caret_beside, text_range_geometry}; // acrender
+pub use text_range::{caret_beside, text_range_geometry, width_of_line_break}; // acrender
