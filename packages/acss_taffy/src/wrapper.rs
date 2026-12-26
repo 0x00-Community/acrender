@@ -47,11 +47,14 @@ bitflags! {
         /// The node is as large as its contents whatever `width`, `height` and their limits and
         /// `aspect-ratio` say: an `<img>` in a line that has no picture to show, which is as text
         const SIZED_BY_CONTENTS = 1 << 10;
-        /// acrender: set for a box after one that spans all columns: no float before that is beside it
-        const CLEARS_FLOATS = 1 << 12;
         /// The node is a form control: as a block in a block container its `width: auto` is
         /// `fit-content`, as in Chrome (`AutoWidthShouldFitContent`)
         const IS_CONTROL = 1 << 11;
+        /// acrender: set for a box after one that spans all columns: no float before that is beside it
+        const CLEARS_FLOATS = 1 << 12;
+        /// The node is the root element, which is a block in the page whatever it lays out its
+        /// children as: it fills it, unless it is a table
+        const IS_ROOT = 1 << 13;
     }
 }
 
@@ -111,6 +114,16 @@ impl ContentLimits {
     }
 }
 
+/// What the width and the margins of the root element come to in the page, in the axes of its own
+/// writing mode, where the host found them: Taffy fills the page with it whatever limits and `auto`
+/// margins it has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RootBox {
+    /// In the terms of its `box-sizing`; None where its own layout finds it, as a table's does
+    pub width: Option<f32>,
+    pub margin: taffy::Line<f32>,
+}
+
 /// Anything that derefs to an acss [`ComputedStyle`], wrapped to implement Taffy's style traits.
 ///
 /// The getters are expressed in the axes of the algorithm laying the box out (its [`Frame`]),
@@ -137,6 +150,8 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     pub too_large_across: Option<taffy::AbsoluteAxis>,
     /// The limits on its size that are of its contents, measured
     pub content_limits: ContentLimits,
+    /// Set for the root element once it is sized
+    pub root_box: Option<RootBox>,
     /// The height that percentages of `height` and its limits are of, where that is not of the box that
     /// lays this one out: an anonymous block box, whose children's containing block is around it
     /// (CSS2 §9.2.1.1)
@@ -173,6 +188,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             baseline_shift: taffy::Rect::ZERO,
             too_large_across: None,
             content_limits: ContentLimits::default(),
+            root_box: None,
             basis_of_height: None,
             #[cfg(feature = "writing-mode")]
             layout_wm,
@@ -401,6 +417,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn is_block(&self) -> bool {
+        if self.flags.contains(StyleFlags::IS_ROOT) && !self.is_replaced() {
+            return !convert::is_table(self.effective_display());
+        }
         !self
             .flags
             .intersects(StyleFlags::IS_BUTTON_INPUT | StyleFlags::IS_FLOW_ROOT)
@@ -489,6 +508,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         if let Some(height) = self.of_basis(size.height).filter(|_| known) {
             size.height = taffy::Dimension::length(height);
         }
+        if let Some(width) = self.root_box.and_then(|root| root.width) {
+            size.width = taffy::Dimension::length(width);
+        }
         size
     }
 
@@ -560,6 +582,13 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             top: convert::margin(g.margin_top(), self.used()),
             bottom: convert::margin(g.margin_bottom(), self.used()),
         });
+        if let Some(root) = self.root_box {
+            return taffy::Rect {
+                left: taffy::LengthPercentageAuto::length(root.margin.start),
+                right: taffy::LengthPercentageAuto::length(root.margin.end),
+                ..margin
+            };
+        }
         let side = |across: bool, side: taffy::LengthPercentageAuto| match across && side.is_auto()
         {
             true => taffy::LengthPercentageAuto::length(0.0),

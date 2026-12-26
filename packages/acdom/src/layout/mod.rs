@@ -35,6 +35,7 @@ pub(crate) mod overflow; // acrender
 pub(crate) mod paint_tree;
 mod ratio; // acrender
 pub(crate) mod replaced;
+mod root; // acrender
 mod round; // acrender
 mod rows; // acrender
 pub mod select; // acrender

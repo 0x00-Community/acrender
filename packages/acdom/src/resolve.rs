@@ -656,6 +656,11 @@ impl BaseDocument {
                 available_space
             }
         };
+        let page = taffy::Size {
+            width: available_space.width.into_option().unwrap_or(0.0),
+            height: available_space.height.into_option().unwrap_or(0.0),
+        };
+        state.size_root(root_element_id, page);
         taffy::compute_root_layout(&mut state, root_element_id, available_space);
         state.add_absolute_boxes_to_root_overflow(root_element_id);
         state.round_layout(root_element_id);

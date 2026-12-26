@@ -8,7 +8,7 @@ use acss::ComputedStyle;
 use markup5ever::local_name;
 
 use crate::layout::display::{DisplayInside, DisplayOutside};
-use crate::node::Node;
+use crate::node::{Node, NodeData};
 
 /// A node's layout style
 pub(crate) type LayoutStyle<'a> = acss_taffy::TaffyAcssStyle<'a, Arc<ComputedStyle>>;
@@ -54,6 +54,9 @@ impl crate::BaseDocument {
         if !self.content_limits.is_empty() {
             let limits = self.content_limits.get(&node.id).copied();
             layout_style.content_limits = limits.unwrap_or_default();
+        }
+        if flags.contains(acss_taffy::StyleFlags::IS_ROOT) {
+            layout_style.root_box = self.root_box;
         }
         layout_style
     }
@@ -171,7 +174,10 @@ impl Node {
         if self.gives_overflow_to_viewport() {
             flags |= acss_taffy::StyleFlags::VIEWPORT_OVERFLOW;
         }
-        // acrender: so does a multi-column container
+        let around = self.parent.and_then(|parent| self.tree().get(parent));
+        if around.is_some_and(|around| matches!(around.data, NodeData::Document(_))) {
+            flags |= acss_taffy::StyleFlags::IS_ROOT;
+        }
         if self.is_multicol() {
             flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
         }

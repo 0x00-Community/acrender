@@ -327,6 +327,8 @@ pub struct BaseDocument {
     pub(crate) content_sizes: HashMap<NodeId, IntrinsicSizes>,
     /// acrender: the minimum and maximum sizes that are of a box's contents (`layout::limits`)
     pub(crate) content_limits: HashMap<NodeId, acss_taffy::ContentLimits>,
+    /// acrender: the width and margins of the root element (`layout::root`)
+    pub(crate) root_box: Option<acss_taffy::RootBox>,
     /// acrender: the boxes other boxes give their place (`layout::anchored`)
     pub(crate) anchored: crate::layout::anchored::Anchored,
     /// acrender: the flex items too large for their line (`layout::flex`), by its cross axis
@@ -540,6 +542,7 @@ impl BaseDocument {
             shadows: Default::default(),
             content_sizes: HashMap::new(),
             content_limits: HashMap::new(),
+            root_box: None,
             anchored: Default::default(),
             too_large_across: HashMap::new(),
             #[cfg(feature = "svg")]
