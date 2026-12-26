@@ -22,6 +22,8 @@ pub struct SheetLoad {
     pub(crate) pending: AtomicUsize,
     pub(crate) failed: std::sync::atomic::AtomicBool,
     pub(crate) opaque: std::sync::atomic::AtomicBool,
+    /// Where the link points, before redirects
+    pub(crate) url: String,
 }
 
 impl SheetLoad {
@@ -33,7 +35,13 @@ impl SheetLoad {
             pending: AtomicUsize::new(1),
             failed: std::sync::atomic::AtomicBool::new(false),
             opaque: std::sync::atomic::AtomicBool::new(false),
+            url: String::new(),
         }
+    }
+
+    pub(crate) fn of(self, url: &Url) -> Self {
+        let url = url.to_string();
+        Self { url, ..self }
     }
 }
 
@@ -208,8 +216,16 @@ pub struct StylesheetHandler {
     pub source_url: Url,
     /// acrender: the link's `crossorigin` attribute (see NetHandler::cors)
     pub(crate) cors: &'static str,
+    /// acrender: the sheet is of another origin than the page, and asked for without CORS
+    pub(crate) foreign: bool,
     /// acrender: see SheetLoad
     pub(crate) load: Option<Arc<SheetLoad>>,
+}
+
+impl ResourceHandler<StylesheetHandler> {
+    fn base_of(&self, resolved_url: &str) -> Url {
+        Url::parse(resolved_url).unwrap_or_else(|_| self.data.source_url.clone())
+    }
 }
 
 impl NetHandler for ResourceHandler<StylesheetHandler> {
@@ -230,20 +246,25 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
     }
 
     // acrender: see NetHandler::failed
+    // The link has an empty sheet then, one the page may not read when it is of another origin
     fn failed(self: Box<Self>, resolved_url: String) {
-        self.respond(resolved_url, Err(String::from("not loaded")));
+        let base = self.base_of(&resolved_url);
+        if let Some(load) = &self.data.load
+            && self.data.foreign
+        {
+            load.opaque.store(true, Ao::Release);
+        }
+        self.respond(resolved_url, Ok(Resource::Css(Arc::from(""), base)));
         self.settle(&self.data.load, true);
     }
 
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        let Ok(css) = std::str::from_utf8(&bytes) else {
-            self.respond(resolved_url, Err(String::from("Invalid UTF8")));
-            return self.settle(&self.data.load, true); // acrender
-        };
+        // acrender: bytes that are no UTF-8 are replacement characters, as in browsers
+        let css = String::from_utf8_lossy(&bytes);
         // acrender: acss parses the sheet on the document thread; its base URL is where it
         // came from after redirects
-        let base = Url::parse(&resolved_url).unwrap_or_else(|_| self.data.source_url.clone());
-        self.respond(resolved_url, Ok(Resource::Css(Arc::from(css), base)));
+        let base = self.base_of(&resolved_url);
+        self.respond(resolved_url, Ok(Resource::Css(Arc::from(&*css), base)));
         self.settle(&self.data.load, false); // acrender
     }
 }
@@ -322,16 +343,11 @@ impl NetHandler for ResourceHandler<ImportHandler> {
     }
 
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        match std::str::from_utf8(&bytes) {
-            Ok(css) => {
-                self.imported(resolved_url, Some(css.to_owned()));
-                self.settle(&self.data.load, false);
-            }
-            Err(_) => {
-                self.imported(resolved_url, None);
-                self.settle(&self.data.load, true);
-            }
-        }
+        self.imported(
+            resolved_url,
+            Some(String::from_utf8_lossy(&bytes).into_owned()),
+        );
+        self.settle(&self.data.load, false);
     }
 }
 

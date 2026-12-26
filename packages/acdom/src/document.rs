@@ -1355,17 +1355,21 @@ impl BaseDocument {
             return;
         };
         let node = &self.nodes[node_id];
+        let cors = crate::net::cors_setting(node.attr(local_name!("crossorigin"))); // acrender
         let mut handler = ResourceHandler::new(
             self.tx.clone(),
             Some(node_id),
             self.shell_provider.clone(),
             StylesheetHandler {
                 source_url: url.clone(),
-                cors: crate::net::cors_setting(node.attr(local_name!("crossorigin"))), // acrender
+                cors,
+                foreign: cors.is_empty()
+                    && url.scheme() != "data"
+                    && url.origin() != self.document_url.origin(),
                 load: None,
             },
         );
-        let load = Arc::new(crate::net::SheetLoad::new(node_id, handler.request_id()));
+        let load = Arc::new(crate::net::SheetLoad::new(node_id, handler.request_id()).of(&url));
         handler.data.load = Some(load.clone());
         if let Some(earlier) = self.sheet_loads.insert(node_id, load) {
             self.pending_critical_resources.remove(&earlier.request);
@@ -1998,9 +2002,8 @@ impl BaseDocument {
                 // acrender: see `sheet_sources`
                 if let Some(load) = self.sheet_loads.get(&node_id) {
                     let opaque = load.opaque.load(Ordering::Acquire);
-                    let url = res.resolved_url.clone().unwrap_or_default();
                     self.sheet_sources
-                        .insert(node_id, (url, opaque, load.request));
+                        .insert(node_id, (load.url.clone(), opaque, load.request));
                 }
             }
             Resource::ImportedCss {

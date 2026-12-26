@@ -140,6 +140,7 @@ impl BaseDocument {
             pending: AtomicUsize::new(1),
             failed: AtomicBool::new(false),
             opaque: AtomicBool::new(false),
+            url: String::new(),
         });
         handler.data.load = Some(load.clone());
         self.sheet_loads.insert(node_id, load);

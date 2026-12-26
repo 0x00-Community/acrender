@@ -572,6 +572,18 @@ mod tests {
         let link = doc.get_element_by_id("l").unwrap();
         assert_eq!(doc.stylesheet_load(link), Some(SheetLoadState::Failed));
         assert_eq!(doc.take_settled_stylesheets(), vec![link]);
+        let key = doc.sheet_key_of(link).unwrap();
+        assert_eq!(
+            doc.stylesheet_rule_count(key, &[]),
+            Some(0),
+            "an empty sheet"
+        );
+        assert!(!doc.stylesheet_source(link).unwrap().1);
+
+        let html = "<link id=l rel=stylesheet href=http://far.example/gone.css>";
+        let (doc, _) = page(html, &[]);
+        let (url, opaque, _) = doc.stylesheet_source(link).unwrap();
+        assert_eq!((url, opaque), ("http://far.example/gone.css", true));
     }
 
     #[test]
