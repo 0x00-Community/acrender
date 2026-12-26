@@ -1032,6 +1032,8 @@ pub struct RasterImageData {
     /// acrender: the same pixels in Display P3 when the image's colour profile holds colours outside
     /// sRGB (`data` has them clipped into sRGB), for hosts with a wide-gamut output
     pub display_p3: Option<Blob<u8>>,
+    /// acrender: how to get the pixels as the file has them, of an image its EXIF orientation turned
+    pub(crate) turned: Option<Arc<crate::image_color::Turned>>,
 }
 impl RasterImageData {
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
@@ -1041,6 +1043,7 @@ impl RasterImageData {
             data: Blob::new(data),
             origin_clean: true,
             display_p3: None,
+            turned: None,
         }
     }
 

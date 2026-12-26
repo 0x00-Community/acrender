@@ -1045,6 +1045,7 @@ impl ElementCx<'_, '_> {
             .raster_image_data()
             .filter(|_| self.shows_its_image())
         {
+            let image = image.oriented(&self.style);
             let width = self.frame.content_box.width() as u32;
             let height = self.frame.content_box.height() as u32;
             let x = self.frame.content_box.origin().x;

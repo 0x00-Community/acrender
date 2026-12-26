@@ -28,6 +28,15 @@ pub struct Picture {
     pub pointer_events: PointerEvents,
 }
 
+/// The picture that `element` loaded, turned as its style says
+fn shown_image(element: &ElementData, style: &acss::ComputedStyle) -> Option<ImageData> {
+    element.image_source()?;
+    Some(match element.image_data()? {
+        ImageData::Raster(raster) => ImageData::Raster(raster.oriented(style).clone()),
+        image => image.clone(),
+    })
+}
+
 /// How large `image` is by itself when there is `area` for it
 fn natural_size(image: &ImageData, area: Size) -> Option<Size> {
     Some(match image {
@@ -60,14 +69,13 @@ impl Builder<'_> {
         style: &acss::ComputedStyle,
         cx: &Cx<'_>,
     ) -> Option<Drawn> {
-        element.image_source()?;
-        let image = element.image_data()?;
+        let image = shown_image(element, style)?;
         let groups = &style.groups;
         let (vw, vh) = cx.metrics.viewport;
         // the size a replaced element without one has (CSS 2 §10.3.2)
         let alone = Size::new(300.0, 150.0);
-        let own = natural_size(image, alone)?;
-        let ratio = has_ratio(image);
+        let own = natural_size(&image, alone)?;
+        let ratio = has_ratio(&image);
         let other = |known: f64, own: f64, other: f64| match ratio {
             true => known * other / own,
             false => other,
@@ -102,13 +110,12 @@ impl Builder<'_> {
         viewport: Rect,
         clip: Option<Rect>,
     ) -> Option<Drawn> {
-        element.image_source()?;
-        let image = element.image_data()?;
+        let image = shown_image(element, style)?;
         let groups = &style.groups;
         let size = viewport.size();
         let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
-        let own = natural_size(image, size)?;
-        let ratio = has_ratio(image);
+        let own = natural_size(&image, size)?;
+        let ratio = has_ratio(&image);
         if !(own.width > 0.0 && own.height > 0.0) {
             return None;
         }
@@ -137,7 +144,7 @@ impl Builder<'_> {
             bounds: Some(viewport),
             ink: Some(clip.map_or(shown, |clip| shown.intersect(clip))),
             kind: Kind::Image(Box::new(Picture {
-                image: image.clone(),
+                image,
                 size: own,
                 transform,
                 clip,

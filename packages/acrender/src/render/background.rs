@@ -655,6 +655,7 @@ impl ElementCx<'_, '_> {
         let ImageData::Raster(image_data) = &bg_image.image else {
             return;
         };
+        let image_data = image_data.oriented(&self.style);
 
         let quality = to_image_quality(*self.style.groups.image_rendering());
 

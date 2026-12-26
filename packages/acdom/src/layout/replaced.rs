@@ -445,6 +445,7 @@ impl LayoutPassState<'_> {
             }
             SpecialElementData::Image(image_data) => match &**image_data {
                 ImageData::Raster(image) => {
+                    let image = node.style().map_or(image, |style| image.oriented(style));
                     let (width, height) = (image.width as f32, image.height as f32);
                     // acrender: `srcset`
                     let density = element_data.image_density() as f32;

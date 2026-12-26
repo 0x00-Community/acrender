@@ -6,10 +6,13 @@
 //! lies outside sRGB, also into Display P3, so a host with a wide-gamut output can show those
 //! colours (see `RasterImageData::display_p3` and [`take_wide_rasters`]).
 
-use std::sync::{Arc, LazyLock, Mutex};
+use std::ops::Range;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use crate::node::RasterImageData;
 
+use acss::properties::keywords::ImageOrientation;
+use image::metadata::Orientation;
 use linebender_resource_handle::{Blob, WeakBlob};
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 
@@ -18,11 +21,11 @@ use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 /// its EXIF orientation says (css-images-3 `image-orientation: from-image`). This is what `<img>`, CSS images and the
 /// rasters inside SVG images go through.
 pub fn decode_raster(bytes: &[u8]) -> image::ImageResult<RasterImageData> {
-    let (image, icc) = decode_with_profile(bytes)?;
+    let (image, icc, orientation) = decode_with_profile(bytes)?;
     let (width, height) = (image.width(), image.height());
     let rgb = image.color().has_color();
     let rgba = image.into_rgba8().into_raw();
-    let raster = match icc.filter(|_| rgb).and_then(|icc| managed(&rgba, &icc)) {
+    let mut raster = match icc.filter(|_| rgb).and_then(|icc| managed(&rgba, &icc)) {
         None => RasterImageData::new(width, height, Arc::new(rgba)),
         Some(managed) => RasterImageData::new(width, height, Arc::new(managed.srgb))
             .with_display_p3(managed.display_p3.map(Arc::new)),
@@ -30,12 +33,140 @@ pub fn decode_raster(bytes: &[u8]) -> image::ImageResult<RasterImageData> {
     if let Some(p3) = &raster.display_p3 {
         note_wide_raster(&raster.data, p3, width, height);
     }
+    raster.turned = (orientation != Orientation::NoTransforms).then(|| {
+        Arc::new(Turned {
+            by: orientation,
+            stored: OnceLock::new(),
+        })
+    });
     Ok(raster)
+}
+
+/// A part of an image that was made (see [`RasterImageData::part`])
+struct Part {
+    /// The image (its `data`) and where in it
+    of: (u64, [u32; 4]),
+    data: WeakBlob<u8>,
+    display_p3: Option<WeakBlob<u8>>,
+}
+
+static PARTS: Mutex<Vec<Part>> = Mutex::new(Vec::new());
+
+/// How the EXIF orientation of an image turned its pixels
+#[derive(Debug)]
+pub(crate) struct Turned {
+    by: Orientation,
+    /// The image as the file has it, made when a box asks for it
+    stored: OnceLock<RasterImageData>,
+}
+
+impl PartialEq for Turned {
+    fn eq(&self, other: &Self) -> bool {
+        self.by == other.by
+    }
+}
+
+impl RasterImageData {
+    /// The image as a box of this style shows it: `image-orientation: none` shows the pixels as the
+    /// file has them, but not those of another origin, which would tell the page how they are turned
+    /// (css-images-3 §6.1)
+    pub fn oriented(&self, style: &acss::ComputedStyle) -> &RasterImageData {
+        let by_file = *style.groups.image_orientation() == ImageOrientation::FromImage;
+        match &self.turned {
+            Some(turned) if !by_file && self.origin_clean => {
+                turned.stored.get_or_init(|| self.turned_back(turned.by))
+            }
+            _ => self,
+        }
+    }
+
+    /// The part of the image from `x` to `y` (its pixels), an image of its own: nothing of what is
+    /// around it gets into its edges when it is drawn larger. Parts of an image that are still used
+    /// are not made again
+    pub fn part(&self, x: Range<u32>, y: Range<u32>) -> RasterImageData {
+        let (x, y) = (
+            x.start.min(self.width)..x.end.min(self.width),
+            y.start.min(self.height)..y.end.min(self.height),
+        );
+        if (&x, &y) == (&(0..self.width), &(0..self.height)) {
+            return self.clone();
+        }
+        let of = (self.data.id(), [x.start, y.start, x.end, y.end]);
+        let mut parts = PARTS.lock().unwrap_or_else(|e| e.into_inner());
+        parts.retain(|part| part.data.upgrade().is_some());
+        let same = parts.iter().find(|part| part.of == of);
+        let made = |data, display_p3| RasterImageData {
+            width: x.end.saturating_sub(x.start),
+            height: y.end.saturating_sub(y.start),
+            data,
+            origin_clean: self.origin_clean,
+            display_p3,
+            turned: None,
+        };
+        if let Some(part) = same
+            && let Some(data) = part.data.upgrade()
+        {
+            let display_p3 = part.display_p3.as_ref().and_then(WeakBlob::upgrade);
+            return made(data, display_p3);
+        }
+        let cut = |pixels: &Blob<u8>| {
+            let row = |y: u32| {
+                let at = |x: u32| (y as usize * self.width as usize + x as usize) * 4;
+                pixels
+                    .data()
+                    .get(at(x.start)..at(x.end))
+                    .unwrap_or_default()
+            };
+            Blob::new(Arc::new(
+                y.clone().flat_map(row).copied().collect::<Vec<u8>>(),
+            ))
+        };
+        let part = made(cut(&self.data), self.display_p3.as_ref().map(cut));
+        if let Some(p3) = &part.display_p3 {
+            note_wide_raster(&part.data, p3, part.width, part.height);
+        }
+        parts.push(Part {
+            of,
+            data: part.data.downgrade(),
+            display_p3: part.display_p3.as_ref().map(Blob::downgrade),
+        });
+        part
+    }
+
+    fn turned_back(&self, by: Orientation) -> RasterImageData {
+        let back = match by {
+            Orientation::Rotate90 => Orientation::Rotate270,
+            Orientation::Rotate270 => Orientation::Rotate90,
+            itself => itself,
+        };
+        let pixels = |data: &Blob<u8>| {
+            let image = image::RgbaImage::from_raw(self.width, self.height, data.data().to_vec())?;
+            let mut image = image::DynamicImage::ImageRgba8(image);
+            image.apply_orientation(back);
+            Some((
+                image.width(),
+                image.height(),
+                Arc::new(image.into_rgba8().into_raw()),
+            ))
+        };
+        let Some((width, height, data)) = pixels(&self.data) else {
+            return self.clone();
+        };
+        let display_p3 = self.display_p3.as_ref().and_then(pixels);
+        let stored = RasterImageData::new(width, height, data)
+            .with_display_p3(display_p3.map(|(_, _, data)| data));
+        if let Some(p3) = &stored.display_p3 {
+            note_wide_raster(&stored.data, p3, width, height);
+        }
+        stored
+    }
 }
 
 /// Decodes a raster image and reads its embedded ICC profile and its orientation, which the decoder only gives before
 /// the pixels are taken; the allocation check is `ImageReader::decode`'s.
-fn decode_with_profile(bytes: &[u8]) -> image::ImageResult<(image::DynamicImage, Option<Vec<u8>>)> {
+fn decode_with_profile(
+    bytes: &[u8],
+) -> image::ImageResult<(image::DynamicImage, Option<Vec<u8>>, Orientation)> {
     use image::ImageDecoder as _;
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -43,12 +174,10 @@ fn decode_with_profile(bytes: &[u8]) -> image::ImageResult<(image::DynamicImage,
         .into_decoder()?;
     image::Limits::default().reserve(decoder.total_bytes())?;
     let icc = decoder.icc_profile().ok().flatten();
-    let orientation = decoder.orientation();
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = image::DynamicImage::from_decoder(decoder)?;
-    if let Ok(orientation) = orientation {
-        image.apply_orientation(orientation);
-    }
-    Ok((image, icc))
+    image.apply_orientation(orientation);
+    Ok((image, icc, orientation))
 }
 
 /// RGBA8 pixels after colour management: `srgb` always, `display_p3` only when the image holds
@@ -248,6 +377,9 @@ mod tests {
         };
         let kind = image::ExtendedColorType::Rgb8;
         // the left half is black; turned clockwise that is the top, turned back the bottom
+        let shown = acss::ComputedStyle::initial(&acss::Device::default()).unwrap();
+        let mut stored = shown.clone();
+        Arc::make_mut(&mut stored.groups.inherited_box).image_orientation = ImageOrientation::None;
         for (orientation, size, black) in [(1, (16, 8), 0), (6, (8, 16), 0), (8, (8, 16), 15)] {
             let png = encode(&mut |out| {
                 let mut encoder = image::codecs::png::PngEncoder::new(out);
@@ -265,8 +397,37 @@ mod tests {
                 let other = raster.data.as_ref().len() - 4 - at;
                 let dark = |at: usize| raster.data.as_ref()[at] < 40;
                 assert!(dark(at) && !dark(other), "{orientation}");
+
+                assert_eq!(raster.oriented(&shown), &raster, "{orientation}");
+                let as_stored = raster.oriented(&stored);
+                assert_eq!(
+                    (as_stored.width, as_stored.height),
+                    (16, 8),
+                    "{orientation}"
+                );
+                let row = &as_stored.data.as_ref()[..16 * 4];
+                assert!(row[0] < 40 && row[15 * 4] > 200, "{orientation}");
+                let foreign = RasterImageData {
+                    origin_clean: false,
+                    ..raster.clone()
+                };
+                assert_eq!(foreign.oriented(&stored), &foreign, "{orientation}");
             }
         }
+    }
+
+    #[test]
+    fn a_part_of_an_image_is_made_once_while_it_is_used() {
+        let pixels: Vec<u8> = (0..4 * 3 * 2).collect();
+        let image = RasterImageData::new(3, 2, Arc::new(pixels));
+        let part = image.part(1..3, 0..2);
+        assert_eq!((part.width, part.height), (2, 2));
+        let bytes = [4..12, 16..24].into_iter().flatten().collect::<Vec<u8>>();
+        assert_eq!(part.data.data(), bytes);
+        assert_eq!(image.part(1..3, 0..2).data.id(), part.data.id());
+        assert_ne!(image.part(1..2, 0..2).data.id(), part.data.id());
+        assert_eq!(image.part(0..3, 0..9).data.id(), image.data.id());
+        assert_eq!(image.part(5..7, 0..2).data.data(), []);
     }
 
     #[test]
