@@ -2875,6 +2875,11 @@ impl BaseDocument {
             return rects.reduce(BoundingRect::union);
         }
 
+        // acrender: the box around its parts in all columns it is in
+        if let Some(parts) = self.part_rects(node_id) {
+            return parts.reduce(BoundingRect::union);
+        }
+
         let (pos, layout) = self.physical_unrounded_geometry(node_id);
         let size = layout.size;
 
@@ -2884,6 +2889,28 @@ impl BaseDocument {
             width: snap_to_layout_unit(size.width as f64),
             height: snap_to_layout_unit(size.height as f64),
         })
+    }
+
+    /// acrender: the rectangles of the parts of a box in more than one column, from the viewport;
+    /// none for a box in one piece
+    fn part_rects(&self, node_id: NodeId) -> Option<impl Iterator<Item = BoundingRect> + use<>> {
+        let node = self.get_node(node_id)?;
+        let parts = self.parts_of(node);
+        if parts.is_empty() {
+            return None;
+        }
+        let (pos, _) = self.physical_unrounded_geometry(node_id);
+        let scroll = self.viewport_scroll();
+        let (x, y) = (f64::from(pos.x) - scroll.x, f64::from(pos.y) - scroll.y);
+        Some(parts.into_iter().map(move |part| {
+            let place = part.place();
+            BoundingRect {
+                x: snap_to_layout_unit(x + f64::from(place.left)),
+                y: snap_to_layout_unit(y + f64::from(place.top)),
+                width: snap_to_layout_unit(f64::from(place.right - place.left)),
+                height: snap_to_layout_unit(f64::from(place.bottom - place.top)),
+            }
+        }))
     }
 
     /// CSSOM View's `offsetLeft`/`offsetTop`/`offsetWidth`/`offsetHeight` as a single rect:
@@ -2915,9 +2942,20 @@ impl BaseDocument {
                 }
                 _ => size,
             };
+            // acrender: as large as the box around its parts in all columns it is in
+            // and where the first of them is
+            let parts = self.parts_of(node);
+            let mut places = parts.iter().map(crate::layout::multicol::Part::place);
+            let first = places.next();
+            let around = first.map(|first| places.fold(first, |a, b| a.union(b)));
+            let size = around.map_or(size, |around| taffy::Size {
+                width: around.right - around.left,
+                height: around.bottom - around.top,
+            });
+            let (left, top) = first.map_or((0.0, 0.0), |first| (first.left, first.top));
             return Some(BoundingRect {
-                x: pos.x as f64,
-                y: pos.y as f64,
+                x: f64::from(pos.x + left),
+                y: f64::from(pos.y + top),
                 width: size.width as f64,
                 height: size.height as f64,
             });
@@ -3049,7 +3087,10 @@ impl BaseDocument {
     pub fn node_client_rects(&self, node_id: NodeId) -> Vec<BoundingRect> {
         match self.inline_fragment_rects(node_id) {
             Some(rects) => rects.collect(),
-            None => self.get_client_bounding_rect(node_id).into_iter().collect(),
+            None => match self.part_rects(node_id) {
+                Some(parts) => parts.collect(),
+                None => self.get_client_bounding_rect(node_id).into_iter().collect(),
+            },
         }
     }
 

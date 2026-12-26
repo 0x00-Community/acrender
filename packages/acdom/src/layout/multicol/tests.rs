@@ -1,0 +1,565 @@
+//! The boxes of multi-column containers, as Chrome 159 has them
+
+use crate::traits::node_id::NodeId;
+use crate::traits::shell::{ColorScheme, Viewport};
+use crate::{BaseDocument, DocumentConfig};
+
+/// What it is, its HTML, and the client rectangles of the elements with an `id`: `x y width height`
+/// of each part
+type Case = (&'static str, &'static str, &'static [&'static str]);
+
+const CASES: &[Case] = &[
+    (
+        "cnt3",
+        r#"<div id=m style="columns:3;width:320px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 320 80"],
+    ),
+    (
+        "width100",
+        r#"<div id=m style="column-width:100px;width:350px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 350 60"],
+    ),
+    (
+        "both",
+        r#"<div id=m style="columns:4 100px;width:350px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 350 60"],
+    ),
+    (
+        "narrow",
+        r#"<div id=m style="column-width:500px;width:350px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 350 60"],
+    ),
+    (
+        "fillauto",
+        r#"<div id=m style="columns:3;column-fill:auto;height:100px;width:320px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 320 100"],
+    ),
+    (
+        "fillautoh",
+        r#"<div id=m style="columns:3;column-fill:auto;width:320px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 320 160"],
+    ),
+    (
+        "fillmax",
+        r#"<div id=m style="columns:3;column-fill:auto;max-height:60px;width:320px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 320 60"],
+    ),
+    (
+        "balh",
+        r#"<div id=m style="columns:3;height:300px;width:320px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 320 300"],
+    ),
+    (
+        "balsmall",
+        r#"<div id=m style="columns:3;height:40px;width:320px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 320 40"],
+    ),
+    (
+        "pad",
+        r#"<div id=m style="columns:2;width:300px;padding:7px 11px;border:3px solid;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 328 80"],
+    ),
+    (
+        "blocks",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="height:50px"></div><div id=b style="height:50px"></div><div id=c style="height:50px"></div></div>"#,
+        &[
+            "m: 0 0 210 75",
+            "a: 0 0 100 50",
+            "b: 0 50 100 25 | 110 0 100 25",
+            "c: 110 25 100 50",
+        ],
+    ),
+    (
+        "tall",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="height:150px;margin:0 5px"></div></div>"#,
+        &["m: 0 0 210 75", "a: 5 0 90 75 | 115 0 90 75"],
+    ),
+    (
+        "margins",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><p id=a style="margin:10px 0;height:50px"></p><p id=b style="margin:10px 0;height:50px"></p><p id=c style="margin:10px 0;height:50px"></p></div>"#,
+        &[
+            "m: 0 0 210 95",
+            "a: 0 10 100 50",
+            "b: 0 70 100 25 | 110 0 100 25",
+            "c: 110 35 100 50",
+        ],
+    ),
+    (
+        "ps",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;line-height:20px"><p id=a style="margin:10px 0"><span>l</span><br><span>l</span><br><span>l</span><br></p><p id=b style="margin:10px 0"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></p><p id=c style="margin:10px 0"><span>l</span><br><span>l</span><br><span>l</span><br></p></div>"#,
+        &[
+            "m: 0 0 210 130",
+            "a: 0 10 100 60",
+            "b: 0 80 100 50 | 110 0 100 60",
+            "c: 110 70 100 60",
+        ],
+    ),
+    (
+        "avoid",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;line-height:20px"><p id=a style="margin:0"><span>l</span><br><span>l</span><br><span>l</span><br></p><p id=b style="margin:0;break-inside:avoid"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></p><p id=c style="margin:0"><span>l</span><br><span>l</span><br><span>l</span><br></p></div>"#,
+        &[
+            "m: 0 0 210 160",
+            "a: 0 0 100 60",
+            "b: 0 60 100 100",
+            "c: 110 0 100 60",
+        ],
+    ),
+    (
+        "forced",
+        r#"<div id=m style="columns:3;width:320px;column-gap:10px;line-height:20px"><p id=a style="margin:10px 0"><span>l</span><br><span>l</span><br></p><p id=b style="margin:10px 0;break-before:column"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></p><p id=c style="margin:0"><span>l</span><br><span>l</span><br><span>l</span><br></p></div>"#,
+        &[
+            "m: 0 0 320 110",
+            "a: 0 10 100 40",
+            "b: 110 10 100 100",
+            "c: 220 0 100 60",
+        ],
+    ),
+    (
+        "forcedlast",
+        r#"<div id=m style="columns:3;width:320px;column-gap:10px;line-height:20px"><p id=a style="margin:0;break-after:column"><span>l</span><br></p><p id=b style="margin:0;break-after:column"><span>l</span><br></p><p id=c style="margin:0;break-after:column"><span>l</span><br></p><p id=d style="margin:0"><span>l</span><br></p></div>"#,
+        &[
+            "m: 0 0 320 20",
+            "a: 0 0 100 20",
+            "b: 110 0 100 20",
+            "c: 220 0 100 20",
+            "d: 330 0 100 20",
+        ],
+    ),
+    (
+        "avoidafter",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;line-height:20px;column-fill:auto;height:100px"><div id=a style="height:60px"></div><div id=b style="height:20px;break-after:avoid"></div><div id=c style="height:50px;contain:size"></div></div>"#,
+        &[
+            "m: 0 0 210 100",
+            "a: 0 0 100 60",
+            "b: 110 0 100 20",
+            "c: 110 20 100 50",
+        ],
+    ),
+    (
+        "ib",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;line-height:20px;column-fill:auto;height:100px"><div id=a style="height:60px"></div><div><span id=b style="display:inline-block;width:20px;height:60px"></span></div></div>"#,
+        &["m: 0 0 210 100", "a: 0 0 100 60", "b: 110 0 20 60"],
+    ),
+    (
+        "img",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><img id=a style="display:block;width:50px;height:120px"><img id=b style="display:block;width:50px;height:20px"></div>"#,
+        &["m: 0 0 210 120", "a: 0 0 50 120", "b: 110 0 50 20"],
+    ),
+    (
+        "hid",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="overflow:hidden"><div id=b style="height:150px"></div></div></div>"#,
+        &["m: 0 0 210 150", "a: 0 0 100 150", "b: 0 0 100 150"],
+    ),
+    (
+        "hidfix",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="overflow:hidden;height:150px"></div></div>"#,
+        &["m: 0 0 210 150", "a: 0 0 100 150"],
+    ),
+    (
+        "aut",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="overflow:auto;height:150px"></div></div>"#,
+        &["m: 0 0 210 150", "a: 0 0 100 150"],
+    ),
+    (
+        "clip",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="overflow:clip;height:150px"></div></div>"#,
+        &["m: 0 0 210 75", "a: 0 0 100 75 | 110 0 100 75"],
+    ),
+    (
+        "flex",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="display:flex"><div id=b style="width:20px;height:150px"></div><div id=c style="width:20px;height:50px"></div></div></div>"#,
+        &[
+            "m: 0 0 210 75",
+            "a: 0 0 100 75 | 110 0 100 75",
+            "b: 0 0 20 75 | 110 0 20 75",
+            "c: 20 0 20 50",
+        ],
+    ),
+    (
+        "flexcol",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="display:flex;flex-direction:column"><div id=b style="height:50px"></div><div id=c style="height:50px"></div><div id=d style="height:50px"></div></div></div>"#,
+        &[
+            "m: 0 0 210 75",
+            "a: 0 0 100 75 | 110 0 100 75",
+            "b: 0 0 100 50",
+            "c: 0 50 100 25 | 110 0 100 25",
+            "d: 110 25 100 50",
+        ],
+    ),
+    (
+        "grid",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="display:grid"><div id=b style="height:50px"></div><div id=c style="height:50px"></div><div id=d style="height:50px"></div></div></div>"#,
+        &[
+            "m: 0 0 210 75",
+            "a: 0 0 100 75 | 110 0 100 75",
+            "b: 0 0 100 50",
+            "c: 0 50 100 25 | 110 0 100 25",
+            "d: 110 25 100 50",
+        ],
+    ),
+    (
+        "flt",
+        r#"<div id=m style="columns:2;width:310px;column-gap:10px;line-height:20px"><div id=f style="float:left;width:50px;height:70px"></div><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 310 80", "f: 0 0 50 70"],
+    ),
+    (
+        "rel",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="height:50px;position:relative;top:30px;left:5px"></div><div id=b style="height:50px;position:relative"><div id=x style="position:absolute;top:5px;left:5px;width:10px;height:10px"></div></div></div>"#,
+        &[
+            "m: 0 0 210 50",
+            "a: 5 30 100 50",
+            "b: 110 0 100 50",
+            "x: 115 5 10 10",
+        ],
+    ),
+    (
+        "absstat",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;position:relative"><div id=a style="height:50px"></div><div id=b style="height:50px"><div id=x style="position:absolute;width:10px;height:10px"></div></div></div>"#,
+        &[
+            "m: 0 0 210 50",
+            "a: 0 0 100 50",
+            "b: 110 0 100 50",
+            "x: 110 0 10 10",
+        ],
+    ),
+    (
+        "abscb",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;position:relative"><div id=a style="height:50px"></div><div id=b style="height:50px"><div id=x style="position:absolute;top:0;right:0;width:10px;height:10px"></div></div></div>"#,
+        &[
+            "m: 0 0 210 50",
+            "a: 0 0 100 50",
+            "b: 110 0 100 50",
+            "x: 200 0 10 10",
+        ],
+    ),
+    (
+        "span",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px"><div id=a style="height:50px"></div><div id=s style="column-span:all;height:20px;margin:5px 0"></div><div id=b style="height:70px"></div></div>"#,
+        &[
+            "m: 0 0 210 90",
+            "a: 0 0 100 25 | 110 0 100 25",
+            "s: 0 30 210 20",
+            "b: 0 55 100 35 | 110 55 100 35",
+        ],
+    ),
+    (
+        "span2",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><h2 id=s style="column-span:all;margin:5px 0">x</h2><h2 id=s2 style="column-span:all;margin:15px 0">x</h2><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 210 155", "s: 0 45 210 20", "s2: 0 80 210 20"],
+    ),
+    (
+        "spanh",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;height:100px;column-fill:auto"><div id=a style="height:50px"></div><div id=s style="column-span:all;height:20px"></div><div id=b style="height:70px"></div></div>"#,
+        &[
+            "m: 0 0 210 100",
+            "a: 0 0 100 25 | 110 0 100 25",
+            "s: 0 25 210 20",
+            "b: 0 45 100 55 | 110 45 100 15",
+        ],
+    ),
+    (
+        "rtl",
+        r#"<div id=m style="columns:3;width:320px;column-gap:10px;line-height:20px;direction:rtl"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
+        &["m: 0 0 320 60"],
+    ),
+    (
+        "mincn",
+        r#"<div style="width:0"><div id=m style="columns:3;float:left;column-gap:10px;line-height:20px"><div id=a style="width:40px;height:90px"></div></div></div>"#,
+        &["m: 0 0 140 30", "a: 0 0 40 30 | 50 0 40 30 | 100 0 40 30"],
+    ),
+    (
+        "mincw",
+        r#"<div style="width:0"><div id=m style="column-width:30px;float:left;column-gap:10px;line-height:20px"><div id=a style="width:40px;height:90px"></div></div></div>"#,
+        &["m: 0 0 30 90", "a: 0 0 40 90"],
+    ),
+    (
+        "mincwc",
+        r#"<div style="width:0"><div id=m style="columns:3 60px;float:left;column-gap:10px;line-height:20px"><div id=a style="width:40px;height:90px"></div></div></div>"#,
+        &["m: 0 0 40 90", "a: 0 0 40 90"],
+    ),
+    (
+        "orph",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;line-height:20px;column-fill:auto;height:100px"><div style="height:80px"></div><p id=p style="margin:0"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></p></div>"#,
+        &["m: 0 0 210 100", "p: 110 0 100 80"],
+    ),
+    (
+        "wid",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;line-height:20px;column-fill:auto;height:100px"><div style="height:20px"></div><p id=p style="margin:0"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></p></div>"#,
+        &["m: 0 0 210 100", "p: 0 20 100 80 | 110 0 100 40"],
+    ),
+    (
+        "pct",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;height:100px"><div id=a style="height:50%;width:50%"></div></div>"#,
+        &["m: 0 0 210 100", "a: 0 0 50 25 | 110 0 50 25"],
+    ),
+    (
+        "ovf",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;height:50px;column-fill:auto;overflow:auto"><div id=a style="height:220px"></div></div>"#,
+        &[
+            "m: 0 0 210 50",
+            "a: 0 0 100 50 | 110 0 100 50 | 220 0 100 50 | 330 0 100 50 | 440 0 100 20",
+        ],
+    ),
+    (
+        "vert",
+        r#"<div id=m style="columns:2;height:210px;column-gap:10px;writing-mode:vertical-rl;line-height:20px"><div id=a style="width:50px"></div><div id=b style="width:50px"></div><div id=c style="width:50px"></div></div>"#,
+        &[
+            "m: 0 0 75 210",
+            "a: 25 0 50 100",
+            "b: 0 0 25 100 | 50 110 25 100",
+            "c: 0 110 50 100",
+        ],
+    ),
+    (
+        "padsplit",
+        r#"<div id=m style="columns:2;width:210px;column-gap:10px;line-height:20px"><div id=a style="padding:15px;border:5px solid"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div></div>"#,
+        &["m: 0 0 210 80", "a: 0 0 100 80 | 110 0 100 60"],
+    ),
+];
+
+fn load(html: &str) -> BaseDocument {
+    let config = DocumentConfig {
+        viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+        ..DocumentConfig::default()
+    };
+    let page = format!(
+        "<!doctype html><style>body {{ margin: 0; font: 16px sans-serif }}</style>\
+         <div style='position: absolute; top: 0; left: 0; width: 600px'>{html}</div>"
+    );
+    let mut doc: BaseDocument = crate::test_html::load(&page, config);
+    doc.resolve(0.0);
+    doc
+}
+
+fn by_id(doc: &BaseDocument, name: &str) -> NodeId {
+    let id = markup5ever::local_name!("id");
+    let mut nodes = doc.nodes.iter();
+    nodes
+        .find(|(_, node)| node.attr(id.clone()) == Some(name))
+        .unwrap()
+        .0
+}
+
+fn rects(doc: &BaseDocument, name: &str) -> String {
+    let number = |v: f64| format!("{}", (v * 100.0).round() / 100.0 + 0.0);
+    let rects = doc.node_client_rects(by_id(doc, name));
+    let rects: Vec<String> = (rects.iter())
+        .map(|r| [r.x, r.y, r.width, r.height].map(number).join(" "))
+        .collect();
+    rects.join(" | ")
+}
+
+#[test]
+fn boxes_are_in_columns_as_in_chrome() {
+    let mut wrong = Vec::new();
+    for (what, html, expected) in CASES {
+        // (the default features have neither)
+        let is_left_out = !cfg!(feature = "floats") && html.contains("float:")
+            || !cfg!(feature = "writing-mode") && html.contains("writing-mode:");
+        if is_left_out {
+            continue;
+        }
+        let doc = load(html);
+        for line in *expected {
+            let (name, place) = line.split_once(": ").unwrap();
+            let own = rects(&doc, name);
+            if own != place {
+                wrong.push(format!("{what} {name}\n  ours   {own}\n  chrome {place}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+const TEXT: &str =
+    "aaa bbb ccc ddd eee ggg hhh iii lll nnn aaa bbb ccc ddd eee ggg hhh iii lll nnn";
+
+/// What the page is, and which styles then change, one after the other
+type Changes = (&'static str, &'static [(&'static str, &'static str)]);
+
+const CHANGES: &[Changes] = &[
+    (
+        "<div id=m style='columns:3;width:300px;line-height:20px'><p id=a>TEXT</p><p id=b>TEXT</p></div>",
+        &[
+            ("m", "columns:2;width:300px;line-height:20px"),
+            ("m", "width:300px;line-height:20px"),
+            ("m", "columns:3;width:300px;line-height:20px"),
+            ("a", "padding:10px"),
+            ("b", "display:none"),
+            ("m", "columns:3;width:240px;line-height:20px"),
+            ("m", "columns:3;width:240px;line-height:20px;column-gap:0"),
+            ("b", "column-span:all"),
+            ("b", ""),
+            (
+                "m",
+                "columns:3;width:240px;line-height:20px;column-gap:0;height:50px",
+            ),
+            (
+                "m",
+                "columns:3;width:240px;line-height:20px;column-gap:0;column-fill:auto;height:50px",
+            ),
+        ],
+    ),
+    (
+        "<div id=m style='columns:2;width:300px'><div id=a>TEXT<div id=b style='height:200px'><div id=c style='height:50px'></div></div></div></div>",
+        &[
+            ("c", "height:150px"),
+            ("c", "height:150px;break-before:column"),
+            ("b", "height:200px;overflow:hidden"),
+            ("b", "height:200px;display:flex"),
+            ("a", "display:grid"),
+            ("a", "position:absolute"),
+            ("a", ""),
+            ("m", "display:none"),
+            ("m", "columns:2;width:300px"),
+        ],
+    ),
+    (
+        "<div id=m style='columns:2'><div style='display:flex'></div><div style='display:grid'></div><div style='display:table'></div></div><div style='display:table-row-group'></div>",
+        &[("m", "display:table-row-group")],
+    ),
+    (
+        "<div id=m><div id=a style='columns:2'><div style='display:flex'></div><div style='display:grid'></div><div style='display:table'></div></div></div>",
+        &[
+            ("m", "columns:2;display:inline-table"),
+            ("a", "display:table-footer-group"),
+        ],
+    ),
+    (
+        "<div id=m style='columns:2;width:300px;line-height:20px'><div id=a style='columns:2'><div>a</div><p id=s style='display:none;margin:20px 0'>TEXT</p><div>b</div></div><div style='columns:2'><div id=c>c</div><p id=d style='column-span:all;margin:20px 0'>d</p><div id=e>e</div></div></div>",
+        &[
+            ("s", "column-span:all;margin:20px 0"),
+            ("s", "display:none"),
+            ("a", ""),
+        ],
+    ),
+];
+
+/// The elements with an `id`, and where they are
+fn places(doc: &BaseDocument) -> Vec<String> {
+    let id = markup5ever::local_name!("id");
+    let names = doc
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.attr(id.clone()));
+    let mut names: Vec<String> = names.map(str::to_owned).collect();
+    names.sort();
+    (names.iter())
+        .map(|name| format!("{name}: {}", rects(doc, name)))
+        .collect()
+}
+
+#[test]
+fn a_change_lays_columns_out_as_loading_the_changed_page_does() {
+    let style_name =
+        || markup5ever::QualName::new(None, markup5ever::ns!(), markup5ever::local_name!("style"));
+    let mut wrong = Vec::new();
+    for (html, changes) in CHANGES {
+        let html = html.replace("TEXT", TEXT);
+        let mut doc = load(&html);
+        let mut styles = std::collections::BTreeMap::new();
+        for (step, (name, style)) in changes.iter().enumerate() {
+            let set = |doc: &mut BaseDocument, name: &str, style: &str| {
+                let node = by_id(doc, name);
+                doc.mutate().set_attribute(node, style_name(), style);
+            };
+            styles.insert(*name, *style);
+            set(&mut doc, name, style);
+            doc.resolve(0.0);
+            // (what is in a hidden box is where it was)
+            if *style == "display:none" && *name == "m" {
+                continue;
+            }
+            let mut fresh = load(&html);
+            for (name, style) in &styles {
+                set(&mut fresh, name, style);
+            }
+            fresh.resolve(0.0);
+            let mut anew = fresh;
+            for node in anew.nodes.iter().map(|(id, _)| id).collect::<Vec<_>>() {
+                anew.nodes[node].clear_layout_cache();
+            }
+            anew.resolve(0.0);
+            let (own, anew) = (places(&doc), places(&anew));
+            if own != anew {
+                wrong.push(format!(
+                    "{name} {style:?} (step {step})\n  changed {own:?}\n  anew    {anew:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn columns_with_no_room_end() {
+    let boxes = "<div style='height:5000000px'></div>";
+    let pages = [
+        "<div style='columns:10;column-gap:0;height:0;width:200px'><div style='float:left;height:10px;width:100%'></div></div>",
+        "<div style='columns:3;height:0'><div style='border-top:solid'><span style='position:relative'>a</span></div></div>",
+        "<div style='columns:2;height:0;column-fill:auto'><div style='display:flex;width:100px'><div style='width:50px;contain:size;height:10px;margin-top:5px'></div><div style='width:50px;contain:size;height:20px'></div></div></div>",
+        "<div style='columns:1;max-height:0'><table><tr><td>a</td></tr></table><p>a</p><math><mspace></mspace></math></div>",
+        "<div style='columns:2;column-gap:0;height:0'>BOX<p style='column-span:all'>a</p>BOX</div>",
+        "<div style='columns:1000000000;width:min-content;padding:4348105909px;border:300000000px solid'>a</div>",
+        "<div style='columns:0.001px;height:1px'>BOX BOX</div>",
+    ];
+    for page in pages {
+        load(&page.replace("BOX", boxes));
+    }
+}
+
+/// Where text is hit and where a stretch of it is, by the lines of its columns: at the points and
+/// for the text from 3 to 38 of Chrome 159's `caretRangeFromPoint` and `Range.getClientRects`
+#[test]
+fn text_is_found_in_its_column() {
+    let doc = load(
+        "<div style='columns:3;width:320px;column-gap:10px;line-height:20px'><p id=p style='margin:0'>TEXT</p></div>"
+            .replace("TEXT", TEXT)
+            .as_str(),
+    );
+    let node = &doc.nodes[by_id(&doc, "p")];
+    let lines = &node.element_data().unwrap().inline_layout_data;
+    let lines = lines.as_deref().unwrap();
+    let mut columns = std::collections::BTreeSet::new();
+    for line in lines.layout.lines() {
+        let metrics = line.metrics();
+        let start = metrics.inline_min_coord;
+        let middle = f32::midpoint(metrics.block_min_coord, metrics.block_max_coord);
+        columns.insert(start as i32);
+        let text = line.text_range();
+        assert_eq!(
+            node.text_offset_at_point(start + 0.5, middle),
+            Some(text.start)
+        );
+        let mut found = Vec::new();
+        crate::node::text_range_geometry(&lines.layout, text, |at, index| found.push((at, index)));
+        let [(at, index)] = found[..] else {
+            panic!("{found:?}");
+        };
+        assert!(lines.layout.get(index).unwrap().text_range() == line.text_range());
+        assert!(
+            (at.x0 as f32 - start).abs() < 0.01 && at.y0 < middle.into() && at.y1 > middle.into()
+        );
+    }
+    assert_eq!(columns.into_iter().collect::<Vec<_>>(), [0, 110, 220]);
+}
+
+/// In lines that are one under the other, `text_range_geometry` is Parley's
+#[test]
+fn a_range_of_text_is_where_parley_has_it() {
+    let doc = load(
+        "<div id=p style='width:120px;white-space:pre-wrap'>one two three four\nfive\n\nsix seven eight nine ten eleven twelve\n</div>",
+    );
+    let node = &doc.nodes[by_id(&doc, "p")];
+    let lines = &node.element_data().unwrap().inline_layout_data;
+    let layout = &lines.as_deref().unwrap().layout;
+    let end = layout.lines().last().unwrap().text_range().end;
+    for (from, to) in (0..=end).flat_map(|from| (from + 1..=end).map(move |to| (from, to))) {
+        let at =
+            |index| parley::Cursor::from_byte_index(layout, index, parley::Affinity::Downstream);
+        let theirs = parley::Selection::new(at(from), at(to)).geometry(layout);
+        let mut ours = Vec::new();
+        crate::node::text_range_geometry(layout, from..to, |at, line| ours.push((at, line)));
+        assert_eq!(ours, theirs, "{from}..{to}");
+    }
+}

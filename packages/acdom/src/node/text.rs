@@ -65,6 +65,12 @@ pub struct TextLayout {
     pub(crate) empty_spans: std::collections::HashMap<NodeId, SpanStart>,
     /// acrender: the tabs in `text`, in order, with the widths they were given (`layout::inline::tabs`)
     pub(crate) tabs: Vec<crate::layout::inline::Tab>,
+    /// acrender: what the lines were last laid out with, to break them again into the columns they
+    /// are in (`layout::multicol`): the box, and the lines that end after so many characters
+    pub(crate) laid_out_with: Option<taffy::LayoutInput>,
+    pub(crate) forced_lines: Vec<(usize, u32)>,
+    /// acrender: whether the lines are in more than one column, so not each under the one before
+    pub(crate) in_columns: bool,
 }
 
 /// acrender: where in an inline root's text an inline element starts: after `text` bytes of it, and
@@ -147,6 +153,59 @@ impl LinePiece {
 impl TextLayout {
     pub fn new() -> Self {
         Default::default()
+    }
+
+    /// acrender: the cluster at `(x, y)` of the layout, or the nearest on the nearest line, and the
+    /// side of it that is at
+    pub fn cluster_near(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Option<(parley::Cluster<'_, TextBrush>, parley::layout::ClusterSide)> {
+        use parley::layout::ClusterSide;
+        if !self.in_columns {
+            return parley::Cluster::from_point(&self.layout, x, y);
+        }
+        let past = |v: f32, start: f32, end: f32| (start - v).max(v - end).max(0.0);
+        let line = self.layout.lines().min_by(|a, b| {
+            let away = |line: &parley::Line<'_, TextBrush>| {
+                let line = line.metrics();
+                (
+                    past(x, line.inline_min_coord, line.inline_max_coord),
+                    past(y, line.block_min_coord, line.block_max_coord),
+                )
+            };
+            let (a, b) = (away(a), away(b));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        })?;
+        let mut edge = line.metrics().offset + line.metrics().inline_min_coord;
+        let mut last = None;
+        for run in line.runs() {
+            for cluster in run.visual_clusters() {
+                let half = edge + cluster.advance() / 2.0;
+                edge += cluster.advance();
+                if x <= half {
+                    return Some((cluster, ClusterSide::Left));
+                }
+                if x <= edge {
+                    return Some((cluster, ClusterSide::Right));
+                }
+                last = Some((cluster, ClusterSide::Right));
+            }
+        }
+        last
+    }
+
+    /// acrender: whether a line break ends the content: parley has an empty line after it for a
+    /// caret, which is no line box
+    pub(crate) fn ends_with_no_line(&self) -> bool {
+        let mut lines = self.layout.lines().rev();
+        let (Some(last), Some(previous)) = (lines.next(), lines.next()) else {
+            return false;
+        };
+        previous.break_reason() == parley::BreakReason::Explicit
+            && last.text_range().is_empty()
+            && last.items().next().is_none()
     }
 
     /// acrender: how far relative positioning moves what the inline element, text or box `id` (in

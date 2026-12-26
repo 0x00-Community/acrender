@@ -171,6 +171,10 @@ impl Node {
         if self.gives_overflow_to_viewport() {
             flags |= acss_taffy::StyleFlags::VIEWPORT_OVERFLOW;
         }
+        // acrender: so does a multi-column container
+        if self.is_multicol() {
+            flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
+        }
         if let Some(el) = self.data.downcast_element() {
             if crate::layout::replaced::is_replaced_element(el) {
                 flags |= acss_taffy::StyleFlags::IS_REPLACED;
@@ -192,7 +196,7 @@ impl Node {
             }
             // acrender: a fieldset establishes a new block formatting context
             if el.name.local == local_name!("fieldset") {
-                flags |= acss_taffy::StyleFlags::IS_FIELDSET;
+                flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
             }
             if self.is_svg_foreign_object() {
                 flags |= acss_taffy::StyleFlags::SPAN_ABSOLUTE_CB

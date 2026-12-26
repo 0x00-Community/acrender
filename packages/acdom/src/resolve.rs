@@ -293,6 +293,18 @@ impl BaseDocument {
         let h = self.nodes[node_id].final_layout().size.height as f64 * scale;
         let mut overflow = Rect::new(0.0, 0.0, w, h);
         let (mut ink, lines) = self.own_ink(node_id, overflow, scale);
+        // acrender: a box in more than one column is where its parts are, its shadows around them
+        if let Some(parts) = &self.nodes[node_id].layout_data().parts {
+            let places = parts.iter().map(|part| {
+                let place = part.place().map(f64::from);
+                Rect::new(place.left, place.top, place.right, place.bottom).scale_from_origin(scale)
+            });
+            overflow = places.fold(Rect::ZERO, |all, place| all.union(place));
+            let outsets = self.nodes[node_id].style();
+            ink = ink.union(outsets.map_or(overflow, |style| {
+                crate::layout::ink::box_outsets(style).grow(overflow, scale)
+            }));
+        }
         // acrender: the text of an inline root past its box (a long word) is in its overflow, as
         // its children's boxes are: hit testing looks for it there
         if let Some(lines) = lines {

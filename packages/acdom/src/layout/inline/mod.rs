@@ -8,6 +8,7 @@ mod layout;
 mod line_ends; // acrender
 mod tabs; // acrender
 
+pub(crate) use boxes::overflow_reach; // acrender
 pub(crate) use build::build_inline_layout_into;
 #[cfg(test)]
 pub(crate) use layout::ceil_to_layout_unit;

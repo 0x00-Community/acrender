@@ -269,7 +269,7 @@ impl LayoutPassState<'_> {
 }
 
 /// How far `position: relative` moves a box of `style`
-fn relative_offset(style: &impl taffy::CoreStyle) -> taffy::Point<f32> {
+pub(super) fn relative_offset(style: &impl taffy::CoreStyle) -> taffy::Point<f32> {
     if style.position() != taffy::Position::Relative {
         return taffy::Point::ZERO;
     }

@@ -28,8 +28,9 @@ bitflags! {
         const IS_BUTTON = 1 << 3;
         /// The node is a button-type input whose label always uses block layout
         const IS_BUTTON_INPUT = 1 << 4;
-        /// The node is a fieldset, which establishes a new block formatting context
-        const IS_FIELDSET = 1 << 5;
+        /// The node (a fieldset, a multi-column container) establishes a new block formatting
+        /// context whatever its `display`
+        const IS_FLOW_ROOT = 1 << 5;
         /// The node is a table cell in the collapsed borders model: its border is not its own
         /// `border-*` but half of the borders around it (`collapsed_border`; none without it)
         const COLLAPSED_BORDERS = 1 << 6;
@@ -46,6 +47,8 @@ bitflags! {
         /// The node is as large as its contents whatever `width`, `height` and their limits and
         /// `aspect-ratio` say: an `<img>` in a line that has no picture to show, which is as text
         const SIZED_BY_CONTENTS = 1 << 10;
+        /// acrender: set for a box after one that spans all columns: no float before that is beside it
+        const CLEARS_FLOATS = 1 << 12;
         /// The node is a form control: as a block in a block container its `width: auto` is
         /// `fit-content`, as in Chrome (`AutoWidthShouldFitContent`)
         const IS_CONTROL = 1 << 11;
@@ -400,7 +403,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
     fn is_block(&self) -> bool {
         !self
             .flags
-            .intersects(StyleFlags::IS_BUTTON_INPUT | StyleFlags::IS_FIELDSET)
+            .intersects(StyleFlags::IS_BUTTON_INPUT | StyleFlags::IS_FLOW_ROOT)
             && convert::is_block(self.effective_display())
     }
 
@@ -720,6 +723,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockItemStyle for TaffyAcssStyle<
     #[cfg(feature = "floats")]
     #[inline]
     fn clear(&self) -> taffy::Clear {
+        if self.flags.contains(StyleFlags::CLEARS_FLOATS) {
+            return taffy::Clear::Both;
+        }
         self.layout_wm()
             .logical_clear(convert::clear(*self.style.groups.clear()))
     }

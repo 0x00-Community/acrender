@@ -33,7 +33,7 @@ fn subtract_margins(mut child_inputs: LayoutInput, margin: taffy::Rect<f32>) -> 
 /// where its `overflow` (and `contain`) let that out. `frame` is the root's padding box (its border
 /// widths), which the root's overflow is measured from. `None` for an empty box, or one wholly
 /// before the scroll origin of a root that is a scroll container (`in_scroll_container`)
-pub(super) fn overflow_reach(
+pub(crate) fn overflow_reach(
     layout: &taffy::Layout,
     frame: taffy::Point<f32>,
     (overflow, contain): (taffy::Point<Overflow>, taffy::Contain),

@@ -102,6 +102,11 @@ impl Node {
     /// Whether `(x, y)`, in this box's border-box space, is in its border box: its top and left
     /// edges are, its bottom and right ones are not, as in Chrome
     pub(super) fn border_box_contains(&self, x: f32, y: f32) -> bool {
+        // acrender: a box in more than one column is where its parts are
+        if let Some(parts) = &self.layout_data().parts {
+            let mut seen = parts.iter().filter_map(|part| part.seen_at(x, y));
+            return seen.any(|(x, y)| self.is_inside_corners(x, y, taffy::Rect::zero()));
+        }
         let size = self.final_layout().size;
         (0.0..size.width).contains(&x)
             && (0.0..size.height).contains(&y)

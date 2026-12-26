@@ -18,7 +18,7 @@ use bitflags::bitflags;
 use keyboard_types::Modifiers;
 use kurbo::{Affine, Rect as KurboRect};
 use markup5ever::{LocalName, local_name};
-use parley::{BreakReason, Cluster, ClusterSide};
+use parley::{Cluster, ClusterSide};
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -1234,12 +1234,12 @@ impl Node {
         self.style()
             .map(|style| {
                 let display = Display::from_acss(*style.groups.display());
-                if self.element_data().is_some_and(|el| el.is_button_input())
+                let is_button = self.element_data().is_some_and(|el| el.is_button_input())
                     && !matches!(
                         display.inside(),
                         DisplayInside::None | DisplayInside::Contents
-                    )
-                {
+                    );
+                if self.is_multicol() || is_button {
                     taffy::Display::FlowRoot
                 } else if display.inside() == DisplayInside::Flow
                     && self
@@ -1915,31 +1915,15 @@ impl Node {
         // acrender: text a relatively positioned span moves is found where it is drawn first
         let (cluster, side) = match self.moved_cluster_at(inline_layout, x, y) {
             Some((cluster, side, _)) => (cluster, side),
-            None => Cluster::from_point(layout, x * scale, y * scale)?,
+            None => inline_layout.cluster_near(x * scale, y * scale)?,
         };
 
-        // Determine byte offset based on which side of the cluster was clicked
-        // For LTR text: left side = start of cluster, right side = end of cluster
-        // For RTL text: left side = end of cluster, right side = start of cluster
-        // Also, explicit line breaks should always use start to avoid cursor appearing on next line
-        let is_leading = side == ClusterSide::Left;
         // acrender: collapsible white space a line ends with is out of the line (Chrome): a caret
         // over it, or past the line's end, goes before it
         let offset = if self.is_taken_out(inline_layout, &cluster) {
             cluster.text_range().start
-        } else if cluster.is_rtl() {
-            if is_leading {
-                cluster.text_range().end
-            } else {
-                cluster.text_range().start
-            }
         } else {
-            // LTR text
-            if is_leading || cluster.is_line_break() == Some(BreakReason::Explicit) {
-                cluster.text_range().start
-            } else {
-                cluster.text_range().end
-            }
+            super::caret_beside(&cluster, side)
         };
 
         Some(offset)

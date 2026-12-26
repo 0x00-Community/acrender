@@ -109,6 +109,7 @@ mod web_fonts;
 pub use crate::layout::collapsed_borders::{CollapsedBorders, CollapsedEdge}; // acrender
 pub use crate::layout::display::{Display as BoxDisplay, DisplayInside, DisplayOutside}; // acrender
 pub use crate::layout::ink::draws_outline; // acrender
+pub use crate::layout::multicol::{ColumnRule, Columns, Part}; // acrender
 pub use crate::layout::paint_tree::{
     HoistedPaintChild, LayerClip, StackingContext, hoisted_child_position,
 };

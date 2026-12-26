@@ -18,6 +18,7 @@ mod state; // acrender
 #[cfg(feature = "svg")]
 mod svg;
 mod text;
+mod text_range; // acrender
 
 pub use attributes::{Attribute, Attributes};
 pub(crate) use baseline::shifts_off_baseline; // acrender
@@ -44,3 +45,4 @@ pub use svg::{InlineSvg, SvgContent, SvgHits, SvgImageData, SvgIntrinsicDimensio
 pub(crate) use text::shift_work;
 pub(crate) use text::{LinePiece, SpanStart};
 pub use text::{SpanLayers, TextBrush, TextInputData, TextLayout};
+pub use text_range::{caret_beside, text_range_geometry}; // acrender

@@ -194,6 +194,17 @@ pub struct LayoutData {
     pub disturbed: bool,
     /// acrender: where the box is seen, when it is in space (see `layout::space`)
     pub space: Option<Box<crate::layout::space::Space>>,
+    /// acrender: the layout of a box in the columns of a multi-column container as it was in the one
+    /// column its content was laid out in (see `layout::multicol`)
+    pub strip: Option<Box<Layout>>,
+    /// acrender: the parts of a box that is in more than one column
+    pub fragments: Option<Box<[crate::layout::multicol::Fragment]>>,
+    /// acrender: those as painted and hit, on whole pixels
+    pub parts: Option<Box<[crate::layout::multicol::Part]>>,
+    /// acrender: whether the lines of an inline root were moved to their columns
+    pub lines_moved: bool,
+    /// acrender: the rows of columns of a multi-column container
+    pub columns: Option<Box<crate::layout::multicol::Columns>>,
     /// acrender: how far `position: sticky` moves the box from its place in the flow, in physical
     /// CSS pixels; included in `final_layout`'s location, not in `unrounded_layout`'s
     pub sticky_offset: taffy::Point<f32>,
@@ -257,6 +268,11 @@ impl LayoutData {
             laid_out: false,
             disturbed: false,
             space: None,
+            strip: None,
+            fragments: None,
+            parts: None,
+            lines_moved: false,
+            columns: None,
             sticky_offset: taffy::Point { x: 0.0, y: 0.0 },
             #[cfg(feature = "writing-mode")]
             writing_mode: acss_taffy::Frame(acss::properties::WritingAxes {

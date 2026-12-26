@@ -1,6 +1,6 @@
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::TextWrapStyle;
-use parley::{AlignmentOptions, BreakReason, IndentOptions};
+use parley::{AlignmentOptions, IndentOptions};
 use taffy::{
     AvailableSpace, AxisStaticPosition, BlockContainerStyle, BlockContext, BlockFormattingContext,
     BoxSizing, CollapsibleMarginSet, CoreStyle as _, Direction, LayoutInput, LayoutOutput,
@@ -509,8 +509,21 @@ impl LayoutPassState<'_> {
             super::balance::balanced_lines(inline, clamp, [narrowest, width], scale)
         };
 
+        // acrender: the lines are where they were broken before, moved to their columns
+        let places = self.line_places.take_if(|places| places.root == node_id);
+        if let Some(places) = &places {
+            place_lines(&mut inline_layout, &places.moved, width, scale);
+            inline_layout.in_columns = true;
+        } else if inputs.run_mode == RunMode::PerformLayout {
+            self.nodes[node_id].layout_data_mut().lines_moved = false;
+            inline_layout.laid_out_with = Some(inputs);
+        }
+        if places.is_none() {
+            inline_layout.in_columns = false;
+        }
+
         #[cfg(not(feature = "floats"))]
-        loop {
+        while places.is_none() {
             // acrender: a shrink-to-fit box measured its max-content width, but the known width it is laid out at
             // comes back through percentages / padding sums in f32 (82.2 - 60.2 = 21.999998 for 22px of text):
             // the last word then wraps. Breaking only needs to tolerate that rounding, not any real overflow.
@@ -553,6 +566,9 @@ impl LayoutPassState<'_> {
         // acrender: the room left above lines that moved down past floats, and above the last line
         #[cfg(feature = "floats")]
         let (skipped, skipped_last) = loop {
+            if places.is_some() {
+                break (0.0, 0.0);
+            }
             // acrender: a float is placed once, the first time the lines are broken; later times
             // (with forced lines, which come before any float) take the room it left
             let floats_placed = !forced_lines.is_empty();
@@ -630,6 +646,9 @@ impl LayoutPassState<'_> {
             forced_lines = balanced;
         };
         self.nodes[node_id].element_data_mut().unwrap().line_starts = line_starts;
+        if places.is_none() {
+            inline_layout.forced_lines = forced_lines;
+        }
 
         // Propagate the height consumed by floats placed within this container to the
         // enclosing block context (so that the BFC root can contain them)
@@ -670,15 +689,8 @@ impl LayoutPassState<'_> {
         // content ends the final line box without starting a new one. Parley still emits an
         // empty line after it (so that editors have a line to place the cursor on), so that
         // line is excluded from the measured height.
-        let line_count = inline_layout.layout.len();
-        if line_count >= 2
-            && let (Some(prev_line), Some(last_line)) = (
-                inline_layout.layout.get(line_count - 2),
-                inline_layout.layout.get(line_count - 1),
-            )
-            && prev_line.break_reason() == BreakReason::Explicit
-            && last_line.text_range().is_empty()
-            && last_line.items().next().is_none()
+        if inline_layout.ends_with_no_line()
+            && let Some(last_line) = inline_layout.layout.lines().next_back()
         {
             height -= last_line.metrics().line_height;
             #[cfg(feature = "floats")]
@@ -1131,6 +1143,45 @@ fn next_forced_line(
         return true;
     }
     false
+}
+
+/// acrender: breaks the lines of `inline` where they are broken, `width` wide, each as far from its
+/// place as `moved` says (CSS pixels)
+fn place_lines(inline: &mut crate::node::TextLayout, moved: &[Point<f32>], width: f32, scale: f32) {
+    let lines: Vec<(f32, f32, f32)> = inline
+        .layout
+        .lines()
+        .map(|line| {
+            let line = line.metrics();
+            let start = line.inline_min_coord;
+            (start, line.inline_max_coord - start, line.block_min_coord)
+        })
+        .collect();
+    let forced = std::mem::take(&mut inline.forced_lines);
+    let mut breaker = inline.layout.break_lines();
+    breaker.state_mut().set_layout_max_advance(width + 0.01);
+    'lines: for (index, (start, advance, top)) in lines.into_iter().enumerate() {
+        let moved = moved.get(index).copied().unwrap_or(Point::ZERO);
+        let state = breaker.state_mut();
+        state.set_line_x(start + moved.x * scale);
+        state.set_line_max_advance(advance);
+        state.set_line_y(f64::from(top + moved.y * scale));
+        if let Some((_, chars)) = forced.iter().find(|(line, _)| *line == index) {
+            if breaker.break_next_with_length(*chars).is_none() {
+                break;
+            }
+            continue;
+        }
+        loop {
+            match breaker.break_next() {
+                Some(parley::YieldData::LineBreak(_)) => break,
+                Some(_) => {}
+                None => break 'lines,
+            }
+        }
+    }
+    breaker.finish();
+    inline.forced_lines = forced;
 }
 
 /// acrender: how wide the content of a file input is by itself: 34 times the "0" of its font, as in Chrome

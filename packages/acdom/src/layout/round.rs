@@ -251,6 +251,48 @@ impl LayoutPassState<'_> {
             overflow.is_reversed(),
         );
 
+        // acrender: the parts of a box in more than one column, each on whole pixels where it is
+        let fragments = &self.nodes[dom_node_id(node_id)];
+        let fragments = fragments.layout_data().fragments.as_deref();
+        let parts = fragments.map(|fragments| {
+            #[cfg(feature = "writing-mode")]
+            let wm = placer.wm;
+            #[cfg(not(feature = "writing-mode"))]
+            let wm = acss_taffy::Frame::default();
+            let end = Size {
+                width: layout.size.width,
+                height: layout.size.height,
+            };
+            super::multicol::physical_parts(fragments, wm, unrounded.size)
+                .map(|part| {
+                    let (area, place) = (part.area, part.place());
+                    let across = (from_left(place.left), from_left(place.right));
+                    let down = (from_top(place.top), from_top(place.bottom));
+                    // The end of the box is that of its last part, its start that of its first
+                    let moved = |place: (f32, f32), start: f32, last: bool, end: f32| match last {
+                        true => place.1 - end,
+                        false => place.0 - start,
+                    };
+                    let to_right = area.right >= unrounded.size.width && area.left > 0.0;
+                    let to_bottom = area.bottom >= unrounded.size.height && area.top > 0.0;
+                    let moved = Point {
+                        x: moved(across, from_left(area.left), to_right, end.width),
+                        y: moved(down, from_top(area.top), to_bottom, end.height),
+                    };
+                    super::multicol::Part {
+                        area: taffy::Rect {
+                            left: across.0 - moved.x,
+                            right: across.1 - moved.x,
+                            top: down.0 - moved.y,
+                            bottom: down.1 - moved.y,
+                        },
+                        moved,
+                    }
+                })
+                .collect::<Box<[_]>>()
+        });
+        self.nodes[dom_node_id(node_id)].layout_data_mut().parts = parts;
+
         // acrender: `unrounded_layout` is left as the placer wrote it: Taffy's cache may skip placing
         // this node again on a later layout, and only `final_layout` is read downstream
         self.set_final_layout(node_id, &layout);

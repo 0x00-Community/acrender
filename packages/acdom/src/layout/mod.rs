@@ -30,6 +30,7 @@ pub(crate) mod ink; // acrender
 pub(crate) mod inline;
 pub(crate) mod limits; // acrender
 pub(crate) mod list;
+pub mod multicol; // acrender
 pub(crate) mod overflow; // acrender
 pub(crate) mod paint_tree;
 mod ratio; // acrender
@@ -102,6 +103,10 @@ pub(crate) struct LayoutPassState<'doc> {
     /// acrender: the flex container that lays out its items, with the width of its content box
     /// where that is not of its contents (`ReplacedContext::flex_room`)
     flex_room: Option<(crate::NodeId, f32)>,
+    /// acrender: the multi-column containers whose content is being laid out in one column
+    column_flows: Vec<multicol::ColumnFlow>,
+    /// acrender: where the lines of an inline root go that are in more than one column
+    pub(crate) line_places: Option<multicol::LinePlaces>,
 }
 
 impl<'doc> LayoutPassState<'doc> {
@@ -146,6 +151,8 @@ impl<'doc> LayoutPassState<'doc> {
             cell_of_height: None,
             in_least_width: None,
             flex_room: None,
+            column_flows: Vec::new(),
+            line_places: None,
         }
     }
 }
@@ -193,7 +200,11 @@ impl LayoutPassState<'_> {
     ) -> taffy::tree::LayoutOutput {
         // acrender: its overflow is worked out again (`resolve_transforms`)
         if inputs.run_mode == RunMode::PerformLayout {
-            self.nodes[dom_node_id(node_id)].layout_data_mut().laid_out = true;
+            let data = self.nodes[dom_node_id(node_id)].layout_data_mut();
+            data.laid_out = true;
+            // (where what is around it puts it is not in a column yet)
+            data.strip = None;
+            data.fragments = None;
             self.disturbances += 1;
         }
         let disturbances = self.disturbances;
@@ -399,7 +410,8 @@ impl LayoutPassState<'_> {
         }
         let (parent, height) = self.basis_of_height?;
         let child = node.layout_parent.get() == Some(parent) && !node.is_out_of_flow();
-        (child && is_no_containing_block(&self.nodes[parent])).then_some(height)
+        let through = is_no_containing_block(&self.nodes[parent]) || self.is_in_one_column(parent);
+        (child && through).then_some(height)
     }
 
     /// acrender: an anonymous block, or an inline element around blocks, is not the containing block of what
@@ -793,6 +805,13 @@ impl LayoutPassState<'_> {
                     return self.compute_table_layout(node_id, inputs);
                 }
 
+                // acrender: its content is in columns, or was
+                if node.is_multicol() {
+                    return self.compute_multicol_layout(node_id, inputs);
+                }
+                self.leave_columns(dom_node_id(node_id));
+                let node = &self.nodes[dom_node_id(node_id)];
+
                 if node.flags.is_inline_root() {
                     return self.compute_inline_layout(dom_node_id(node_id), inputs, block_ctx);
                 }
@@ -856,6 +875,10 @@ impl TraversePartialTree for LayoutPassState<'_> {
 
     fn child_ids(&self, node_id: NodeId) -> Self::ChildIter<'_> {
         let layout_children = self.node_from_id(node_id).layout_children.borrow(); //.unwrap().as_ref();
+        // acrender: what spans all columns is laid out on its own
+        if let Some(children) = self.children_in_flow(dom_node_id(node_id)) {
+            return RefCellChildIter::new(children);
+        }
         let mut iter = RefCellChildIter::new(Ref::map(layout_children, |children| {
             children.as_ref().map(|c| c.as_slice()).unwrap_or(&[])
         }));
@@ -874,12 +897,18 @@ impl TraversePartialTree for LayoutPassState<'_> {
             .as_ref()
             .map(|c| c.len())
             .unwrap_or(0);
+        if let Some(children) = self.children_in_flow(dom_node_id(node_id)) {
+            return children.len();
+        }
         count - usize::from(self.fieldset_frame(dom_node_id(node_id)).is_some())
     }
 
     fn get_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
         let children = self.node_from_id(node_id).layout_children.borrow();
         let children = children.as_ref().unwrap();
+        if let Some(children) = self.children_in_flow(dom_node_id(node_id)) {
+            return taffy_node_id(children[index]);
+        }
         match self.fieldset_frame(dom_node_id(node_id)) {
             Some(frame) => taffy_node_id(
                 children
@@ -914,6 +943,9 @@ impl LayoutPartialTree for LayoutPassState<'_> {
                 .layout_style_in(&self.nodes[dom_id], self.layout_wm_of(dom_id));
             style.set_percent_basis(self.orthogonal_percent_basis_of(dom_id));
             style.legend_band = self.fieldset_frame(dom_id).map(|frame| frame.band);
+            if self.is_in_one_column(dom_id) {
+                style.flags |= acss_taffy::StyleFlags::SIZED_BY_CONTENTS;
+            }
             style
         }
         #[cfg(not(feature = "writing-mode"))]
@@ -922,12 +954,19 @@ impl LayoutPartialTree for LayoutPassState<'_> {
             style.legend_band = self
                 .fieldset_frame(dom_node_id(node_id))
                 .map(|frame| frame.band);
+            if self.is_in_one_column(dom_node_id(node_id)) {
+                style.flags |= acss_taffy::StyleFlags::SIZED_BY_CONTENTS;
+            }
             style
         }
     }
 
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        *self.node_from_id_mut(node_id).unrounded_layout_mut() = *layout;
+        let data = self.node_from_id_mut(node_id).layout_data_mut();
+        data.unrounded_layout = *layout;
+        // acrender: it is where it was not moved to a column yet
+        data.strip = None;
+        data.fragments = None;
     }
 
     fn resolve_calc_value(&self, calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
@@ -1002,7 +1041,9 @@ impl taffy::CacheTree for LayoutPassState<'_> {
     ) -> Option<taffy::LayoutOutput> {
         let data = self.node_from_id(node_id).try_layout_data()?;
         // acrender: see `LayoutData::disturbed`
-        if data.disturbed && inputs.run_mode == RunMode::PerformLayout {
+        // and `LayoutData::strip`: what is in it is still where another container's columns had it
+        let moved = data.strip.is_some() || data.lines_moved;
+        if (data.disturbed || moved) && inputs.run_mode == RunMode::PerformLayout {
             return None;
         }
         let mut output = data.cache.get(inputs)?;
@@ -1068,7 +1109,12 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
     }
 
     fn get_block_child_style(&self, child_node_id: NodeId) -> Self::BlockItemStyle<'_> {
-        self.child_layout_style(self.node_from_id(child_node_id))
+        let mut style = self.child_layout_style(self.node_from_id(child_node_id));
+        // acrender: the columns before what spans all of them are not those after it
+        if self.follows_spanner(dom_node_id(child_node_id)) {
+            style.flags |= acss_taffy::StyleFlags::CLEARS_FLOATS;
+        }
+        style
     }
 
     #[inline(always)]
