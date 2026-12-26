@@ -787,6 +787,8 @@ impl BaseDocument {
     /// The fonts text is laid out with, or those it waits for, are others
     fn fonts_changed(&mut self) {
         self.font_generation += 1;
+        // The sizes given in units of a font (`ch`, `ex`, `lh`)
+        self.acss.engine.get_mut().font_metrics_changed();
         self.invalidate_inline_contexts();
     }
 
@@ -1127,11 +1129,29 @@ mod tests {
             match path.split('.').next() {
                 Some("regular") => handler.bytes(url, Bytes::from_static(REGULAR)),
                 Some("mono") => handler.bytes(url, Bytes::from_static(MONO)),
+                Some("tall") => handler.bytes(url, tall()),
                 Some("broken") => handler.bytes(url, Bytes::from_static(b"no font at all")),
                 _ => handler.failed(url),
             }
             self.0.lock().unwrap().push(path);
         }
+    }
+
+    /// Go Regular, whose small letters are said to be as high as its em
+    fn tall() -> Bytes {
+        let mut font = REGULAR.to_vec();
+        let word = |font: &[u8], at: usize| {
+            u32::from_be_bytes(font[at..at + 4].try_into().unwrap()) as usize
+        };
+        let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+        let table = |tag: &[u8]| {
+            let entry = (0..tables).map(|i| 12 + 16 * i);
+            let entry = entry.into_iter().find(|at| &font[*at..at + 4] == tag);
+            word(&font, entry.unwrap() + 8)
+        };
+        let (os2, head) = (table(b"OS/2"), table(b"head"));
+        font.copy_within(head + 18..head + 20, os2 + 86);
+        font.into()
     }
 
     /// A page of `css` with `body`, whose own fonts are Go Mono as `sans-serif` alone
@@ -1190,6 +1210,20 @@ mod tests {
         doc.set_style_property(t, "font-style", "normal");
         settle(&mut doc);
         assert_eq!(net.asked(), [""; 0]);
+    }
+
+    #[test]
+    fn sizes_in_units_of_a_font_follow_the_face_that_arrives() {
+        let css = "@font-face { font-family: A; src: url(tall.ttf) }
+             span { font-family: A, sans-serif; width: 10ex }";
+        let (mut doc, net) = styled(css, "<span id=t>i</span>");
+        assert_eq!(net.asked(), ["tall.ttf"]);
+        assert!((width_of(&doc, "t") - 200.0).abs() < 0.1);
+        let t = doc.get_element_by_id("t").unwrap();
+        doc.set_style_property(t, "font-family", "sans-serif");
+        settle(&mut doc);
+        let short = width_of(&doc, "t");
+        assert!((short - 106.0).abs() < 1.0, "{short}");
     }
 
     #[test]
