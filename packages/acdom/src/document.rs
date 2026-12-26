@@ -1764,6 +1764,9 @@ impl BaseDocument {
             .collect();
         for id in dead {
             if let Some(sheet) = self.node_sheets.remove(&id) {
+                if let Some(key) = sheet.key {
+                    self.adopted.node_keys.remove(&key);
+                }
                 self.acss.engine.get_mut().remove_sheet(sheet.id);
                 self.font_faces_changed();
             }

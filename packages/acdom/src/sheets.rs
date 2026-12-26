@@ -89,6 +89,10 @@ pub(crate) struct NodeSheet {
     pub(crate) id: acss::SheetId,
     /// The `@import`s already requested (rule path, URL), so each is fetched once
     requested: HashSet<(Vec<usize>, String)>,
+    /// The key scripts have of it (see `cssom.rs`)
+    pub(crate) key: Option<u32>,
+    pub(crate) media: String,
+    url: String,
 }
 
 impl BaseDocument {
@@ -155,6 +159,7 @@ impl BaseDocument {
         // new text replaces the rules in place, and acss restyles only what the rules that
         // changed touch (identical text: nothing). A new sheet would make acss rebuild its rule
         // index and confirm every rule again, or restyle the whole page (`@keyframes`)
+        self.part_from_script(node_id);
         if is_style && let Some(id) = self.node_sheet(node_id) {
             let engine = self.acss.engine.get_mut();
             engine.set_sheet_base_url(id, Some(url.as_str()));
@@ -165,6 +170,7 @@ impl BaseDocument {
                 // the new rules' `@import`s are fetched anew, as for a new sheet
                 if let Some(sheet) = self.node_sheets.get_mut(&node_id) {
                     sheet.requested.clear();
+                    sheet.url = url.to_string();
                 }
                 self.stylesheet_generation += 1;
                 self.request_imports(node_id, load);
@@ -201,6 +207,9 @@ impl BaseDocument {
             NodeSheet {
                 id,
                 requested: HashSet::new(),
+                key: None,
+                media,
+                url: url.to_string(),
             },
         );
         if let Some(element) = self.nodes[node_id].element_data_mut() {
@@ -211,8 +220,30 @@ impl BaseDocument {
         self.font_faces_changed();
     }
 
+    /// `node_id` is about to lose the sheet it has: a script that has the sheet's key keeps it as a
+    /// sheet of its own, with the rules it has now
+    fn part_from_script(&mut self, node_id: NodeId) {
+        let Some(sheet) = self.node_sheets.get_mut(&node_id) else {
+            return;
+        };
+        let Some(key) = sheet.key.take() else {
+            return;
+        };
+        let engine = self.acss.engine.get_mut();
+        let text = engine.sheet_css_text(sheet.id).unwrap_or_default();
+        let disabled = engine.sheet_disabled(sheet.id).unwrap_or(false);
+        let (media, url) = (sheet.media.clone(), sheet.url.clone());
+        let opaque = self
+            .stylesheet_source(node_id)
+            .is_some_and(|(_, opaque, _)| opaque);
+        self.adopted.quirks = self.quirks_mode();
+        self.adopted
+            .take_over(key, text, media, disabled, url, opaque);
+    }
+
     /// Take the sheet of a `<style>` / `<link>` out of acss
     pub(crate) fn remove_stylesheet_of_node(&mut self, node_id: NodeId) {
+        self.part_from_script(node_id);
         let Some(sheet) = self.node_sheets.remove(&node_id) else {
             return;
         };
@@ -243,6 +274,9 @@ impl BaseDocument {
         };
         let media = self.sheet_media_text(node_id);
         self.acss.engine.get_mut().set_sheet_media(id, &media);
+        if let Some(sheet) = self.node_sheets.get_mut(&node_id) {
+            sheet.media = media;
+        }
         self.stylesheet_generation += 1;
         self.font_faces_changed();
     }
@@ -463,7 +497,7 @@ mod tests {
 
     #[test]
     fn an_opaque_import_applies_but_its_rules_are_not_readable() {
-        let (doc, _) = page_with(
+        let (mut doc, _) = page_with(
             "<style id=s>@import 'x.css'; @import 'y.css';</style><div id=t></div>",
             &[
                 ("/x.css", "#t { width: 5px }"),
@@ -473,10 +507,11 @@ mod tests {
         );
         assert_eq!(value(&doc, "t", "width"), "5px");
         let style = doc.get_element_by_id("s").unwrap();
-        assert!(!doc.stylesheet_rules_readable(style, &[0]));
-        assert_eq!(doc.stylesheet_rule_count(style, &[0]), None);
-        assert!(doc.stylesheet_rules_readable(style, &[1]));
-        assert_eq!(doc.stylesheet_rule_count(style, &[1]), Some(1));
+        let sheet = doc.sheet_key_of(style).unwrap();
+        assert!(!doc.stylesheet_rules_readable(sheet, &[0]));
+        assert_eq!(doc.stylesheet_rule_count(sheet, &[0]), None);
+        assert!(doc.stylesheet_rules_readable(sheet, &[1]));
+        assert_eq!(doc.stylesheet_rule_count(sheet, &[1]), Some(1));
     }
 
     #[test]
@@ -842,11 +877,14 @@ mod tests {
             last.elements - before.elements
         );
 
-        assert!(doc.set_stylesheet_disabled(style, true));
+        let key = doc.sheet_key_of(style).unwrap();
+        assert!(doc.set_stylesheet_disabled(key, true));
         doc.resolve(0.0);
         assert_eq!(value(&doc, "u", "color"), "rgb(0, 0, 0)");
         set_text(&mut doc, "div { color: blue }");
-        assert!(!doc.stylesheet_disabled(style));
+        assert!(doc.stylesheet_disabled(key));
+        let key = doc.sheet_key_of(style).unwrap();
+        assert!(!doc.stylesheet_disabled(key));
         assert_eq!(value(&doc, "u", "color"), "rgb(0, 0, 255)");
 
         let parent = doc.get_node(style).unwrap().parent.unwrap();

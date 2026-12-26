@@ -526,7 +526,7 @@ impl DocumentMutator<'_> {
             self.doc.link_preload_changed(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "disabled") {
             // acrender: the disabled attribute disables the link's style sheet
-            self.doc.set_stylesheet_disabled(node_id, true);
+            self.doc.set_node_sheet_disabled(node_id, true);
         } else if (tag, attr) == tag_and_attr!("iframe", "src")
             || (tag, attr) == tag_and_attr!("iframe", "srcdoc")
         {
@@ -639,7 +639,7 @@ impl DocumentMutator<'_> {
             self.load_linked_stylesheet(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "disabled") {
             // acrender
-            self.doc.set_stylesheet_disabled(node_id, false);
+            self.doc.set_node_sheet_disabled(node_id, false);
         } else if (tag, attr) == tag_and_attr!("link", "media") && node_is_in_document {
             // acrender: see set_attribute_inner
             self.doc.update_stylesheet_media(node_id);

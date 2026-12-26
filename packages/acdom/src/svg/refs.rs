@@ -348,7 +348,7 @@ mod tests {
             set(doc, "d", "style", "--c: lime");
         });
         drawn_again(&with("b { color: red }"), |doc| {
-            let sheet = by_id(doc, "css");
+            let sheet = doc.sheet_key_of(by_id(doc, "css")).unwrap();
             doc.stylesheet_insert_rule(sheet, &[], ".s { stop-color: lime }", 0)
                 .unwrap();
         });
