@@ -4,10 +4,12 @@ mod build;
 #[cfg(feature = "floats")]
 mod floats; // acrender
 mod layout;
+mod tabs; // acrender
 
 pub(crate) use build::build_inline_layout_into;
 #[cfg(test)]
 pub(crate) use layout::ceil_to_layout_unit;
+pub(crate) use tabs::Tab;
 
 /// acrender: the line count after which the inline content of `id` is clamped (css-overflow-4
 /// `max-lines` with `continue: collapse` / `discard` / `-webkit-legacy`, which `line-clamp` and

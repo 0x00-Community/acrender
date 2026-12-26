@@ -860,6 +860,33 @@ fn glyph_text(
     acde_scene::GlyphText::new(text, clusters, count).map(std::sync::Arc::new)
 }
 
+/// acrender: which glyphs of `glyph_run` (in visual order) stand for a tab of `source` that its font has
+/// no glyph for, which would show as a box. The text of an inline root is shaped with spaces in their
+/// place (`acdom`'s `layout::inline::tabs`), but not that of a text field
+fn tab_glyphs(glyph_run: &parley::GlyphRun<'_, TextBrush>, source: &str) -> Vec<usize> {
+    let run = glyph_run.run();
+    let has_tabs = source
+        .get(run.text_range())
+        .is_some_and(|text| text.contains('\t'));
+    if !has_tabs {
+        return Vec::new();
+    }
+    let of_tabs: Vec<bool> = run
+        .visual_clusters()
+        .flat_map(|cluster| {
+            let is_tab = source.get(cluster.text_range()) == Some("\t");
+            cluster.glyphs().map(move |glyph| is_tab && glyph.id == 0)
+        })
+        .collect();
+    if of_tabs.len() != glyph_run.glyphs().count() {
+        return Vec::new();
+    }
+    let tabs = of_tabs.into_iter().enumerate();
+    tabs.filter(|(_, is_tab)| *is_tab)
+        .map(|(at, _)| at)
+        .collect()
+}
+
 /// acrender: draws the "…" marker run starting at `x` on the line with baseline `baseline`.
 fn draw_ellipsis_marker(
     scene: &mut impl PaintScene,
@@ -923,6 +950,7 @@ pub(crate) fn stroke_text<'a>(
     let part = LinePart::of_root(doc, inline_root_id, layer.take());
     // acrender: a printed document's glyph runs carry their text, so its PDF gives copy and search the source text
     // (ligatures included) as Chrome's does
+    let typed = source.filter(|text| text.contains('\t'));
     let source = source.filter(|_| mask.is_none() && doc.printing().is_some());
     let color = match mask {
         Some(_) => Some(Color::BLACK),
@@ -1096,9 +1124,13 @@ pub(crate) fn stroke_text<'a>(
                 }
 
                 let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
+                let blank = typed.map_or(Vec::new(), |text| tab_glyphs(&glyph_run, text));
                 let glyphs = || {
                     glyph_run
                         .positioned_glyphs()
+                        .enumerate()
+                        .filter(|(index, _)| !blank.contains(index))
+                        .map(|(_, glyph)| glyph)
                         .take_while(|g| cut_here.is_none_or(|(limit, _)| g.x + g.advance <= limit))
                         .map(|glyph| acde_scene::Glyph {
                             id: glyph.id as _,
@@ -1165,6 +1197,7 @@ pub(crate) fn stroke_text<'a>(
                     }
                 }
                 let shown = glyphs().count();
+                let source = source.filter(|_| blank.is_empty());
                 match source.and_then(|source| glyph_text(&glyph_run, source, shown)) {
                     Some(text) => scene.draw_glyph_run(acde_scene::GlyphRunCommand {
                         font_data: font.clone(),

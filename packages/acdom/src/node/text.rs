@@ -59,6 +59,8 @@ pub struct TextLayout {
     /// without edges): they are on no line, but have a place there (see
     /// [`Node::inline_fragment_boxes`](crate::Node::inline_fragment_boxes))
     pub(crate) empty_spans: std::collections::HashMap<NodeId, SpanStart>,
+    /// acrender: the tabs in `text`, in order, with the widths they were given (`layout::inline::tabs`)
+    pub(crate) tabs: Vec<crate::layout::inline::Tab>,
 }
 
 /// acrender: where in an inline root's text an inline element starts: after `text` bytes of it, and

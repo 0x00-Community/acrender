@@ -443,7 +443,7 @@ pub(crate) fn vertical_align_in(
 }
 
 /// A length-percentage's used px: percentages of `basis` (already used px), lengths zoomed
-fn used_lp(lp: &ComputedLp, basis: f32, zoom: f32) -> f32 {
+pub(crate) fn used_lp(lp: &ComputedLp, basis: f32, zoom: f32) -> f32 {
     lp.zoomed(zoom).resolve(basis)
 }
 
@@ -452,6 +452,15 @@ fn spacing(value: &SpacingOf<ComputedLp>, font_size: f32, zoom: f32) -> f32 {
         SpacingOf::Normal => 0.0,
         SpacingOf::Lp(lp) => used_lp(lp, font_size, zoom),
     }
+}
+
+/// The used `word-spacing` in px
+pub(crate) fn word_spacing(style: &ComputedStyle) -> f32 {
+    spacing(
+        style.groups.word_spacing(),
+        font_size(style),
+        style.effective_zoom(),
+    )
 }
 
 /// The used `letter-spacing` in px
@@ -534,7 +543,7 @@ pub(crate) fn style(
         locale: language,
         line_height,
         vertical_align: vertical_align(style),
-        word_spacing: spacing(groups.word_spacing(), font_size, zoom),
+        word_spacing: word_spacing(style),
         letter_spacing: letter_spacing(style),
         text_wrap_mode: text_wrap_mode(style),
         white_space_collapse: white_space_collapse(style),

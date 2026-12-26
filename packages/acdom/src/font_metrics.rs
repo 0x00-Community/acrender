@@ -166,7 +166,6 @@ pub(crate) struct LineMetrics {
     pub underline: (f64, f64),
 }
 
-#[cfg(feature = "svg")]
 /// acrender: the fonts of text styled `style`, the first available one first
 fn query_for<'a>(font_ctx: &'a mut FontContext, style: &acss::ComputedStyle) -> Query<'a> {
     use crate::acss_to_parley as convert;
@@ -181,6 +180,15 @@ fn query_for<'a>(font_ctx: &'a mut FontContext, style: &acss::ComputedStyle) -> 
         style: convert::font_style(style),
     });
     query
+}
+
+/// acrender: the advance of a space in text of an element styled `style`, in px
+pub(crate) fn space_advance(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyle) -> f32 {
+    let mut fonts = (font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    let size = crate::acss_to_parley::font_size(style);
+    let variations = crate::acss_to_parley::font_variations(style);
+    let advance = advance_of(&mut query_for(&mut fonts, style), ' ', size, &variations);
+    advance.unwrap_or(size * 0.5)
 }
 
 #[cfg(feature = "svg")]

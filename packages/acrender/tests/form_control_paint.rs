@@ -741,3 +741,20 @@ fn a_range_thumb_and_a_meter_snap_to_device_pixels_at_scale_2() {
         "track",
     );
 }
+
+/// Fonts have no glyph for a tab, and the box for a missing one is not to be seen in text or a field
+#[test]
+fn tabs_draw_no_glyph() {
+    let html = "<style>pre, textarea { font: 20px monospace }</style><pre>\ta\tb</pre><textarea>\ta\tb</textarea>";
+    let (_, scene) = scene_of(html, None, ColorScheme::Light);
+    let runs: Vec<_> = scene
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            RenderCommand::GlyphRun(run) => Some(run.glyphs.iter().map(|glyph| glyph.id)),
+            _ => None,
+        })
+        .collect();
+    assert!(runs.len() >= 2);
+    assert!(runs.into_iter().flatten().all(|id| id != 0));
+}

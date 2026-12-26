@@ -6,6 +6,7 @@ use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, Whi
 use std::rc::Rc;
 
 use super::breaks::{Object, Sources, tailored};
+use super::tabs::Tabs;
 use crate::{
     NodeData, acss_to_parley,
     layout::display::{Display, DisplayInside, DisplayOutside},
@@ -90,11 +91,17 @@ pub(crate) fn build_inline_layout_into(
     let mut breaks = Sources::default(); // acrender
     let mut empty_spans = std::mem::take(&mut text_layout.empty_spans); // acrender
     empty_spans.clear();
+    let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
 
     if let Some(before_id) = root_node.before() {
         build_inline_layout_recursive(
             &mut builder,
-            (&mut text_transformer, &mut empty_spans, &mut breaks),
+            (
+                &mut text_transformer,
+                &mut empty_spans,
+                &mut breaks,
+                &mut tabs,
+            ),
             nodes,
             before_id,
             &text_transform,
@@ -104,7 +111,12 @@ pub(crate) fn build_inline_layout_into(
     for child_id in root_node.children.iter().copied() {
         build_inline_layout_recursive(
             &mut builder,
-            (&mut text_transformer, &mut empty_spans, &mut breaks),
+            (
+                &mut text_transformer,
+                &mut empty_spans,
+                &mut breaks,
+                &mut tabs,
+            ),
             nodes,
             child_id,
             &text_transform,
@@ -114,7 +126,12 @@ pub(crate) fn build_inline_layout_into(
     if let Some(after_id) = root_node.after() {
         build_inline_layout_recursive(
             &mut builder,
-            (&mut text_transformer, &mut empty_spans, &mut breaks),
+            (
+                &mut text_transformer,
+                &mut empty_spans,
+                &mut breaks,
+                &mut tabs,
+            ),
             nodes,
             after_id,
             &text_transform,
@@ -146,6 +163,7 @@ pub(crate) fn build_inline_layout_into(
     text_layout.generation = nodes.next_text_generation(); // acrender
     text_layout.pieces.clear(); // acrender: of lines no longer there
     text_layout.empty_spans = empty_spans; // acrender
+    text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
 
     // acrender: `text-overflow: ellipsis` marker, see `TextLayout::ellipsis`
     // the end side (the second value, or the only one) of `text-overflow`
@@ -196,6 +214,10 @@ pub(crate) fn build_inline_layout_into(
             scripts.add(text);
             if let Some(style) = styled.and_then(crate::Node::style) {
                 nodes.web_fonts.want_styled(font_ctx, style, text);
+                // tabs are as wide as spaces
+                if text.contains('\t') {
+                    nodes.web_fonts.want_styled(font_ctx, style, " ");
+                }
             }
         };
         let mut pending = vec![(node_id, root)];
@@ -249,10 +271,11 @@ pub(crate) fn build_inline_layout_into(
     /// holds frames: an element's span is closed once its content is in
     fn build_inline_layout_recursive(
         builder: &mut TreeBuilder<TextBrush>,
-        (text_transformer, empty_spans, breaks): (
+        (text_transformer, empty_spans, breaks, tabs): (
             &mut TextTransformer,
             &mut std::collections::HashMap<NodeId, crate::node::SpanStart>,
             &mut Sources<NodeId>,
+            &mut Tabs,
         ),
         nodes: &crate::NodeTree,
         node_id: NodeId,
@@ -462,9 +485,19 @@ pub(crate) fn build_inline_layout_into(
                     let text =
                         text_transformer.transform(&data.content, &parent_text_transform, builder);
                     let start = builder.text().len();
-                    builder.push_text(text);
                     // acrender: the style the text has is its parent's
                     let parent = node.parent.unwrap_or(node_id);
+                    let keeps_tabs = text.contains('\t')
+                        && nodes[parent].style().is_some_and(|style| {
+                            matches!(
+                                acss_to_parley::white_space_collapse(style),
+                                WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces
+                            )
+                        });
+                    match keeps_tabs {
+                        true => tabs.push(builder, text, parent),
+                        false => builder.push_text(text),
+                    }
                     let anywhere = nodes[parent].style().is_some_and(|style| {
                         *style.groups.word_break() == WordBreak::BreakAll
                             || *style.groups.line_break() == LineBreak::Anywhere

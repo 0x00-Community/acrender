@@ -339,10 +339,14 @@ impl LayoutPassState<'_> {
             _ => 0.0,
         };
         // Percentage indents do not contribute to intrinsic widths.
-        inline_layout.layout.set_text_indent(
-            (text_indent.resolve(0.0) * indent_zoom + icon) * scale,
-            indent_options,
-        );
+        let intrinsic_indent = (text_indent.resolve(0.0) * indent_zoom + icon) * scale;
+        if known_dimensions.width.is_none() {
+            let indent = (intrinsic_indent, indent_options);
+            self.settle_tabs(node_id, &mut inline_layout, None, indent);
+        }
+        inline_layout
+            .layout
+            .set_text_indent(intrinsic_indent, indent_options);
 
         let pbw = container_pb.horizontal_components().sum() * scale;
         let width = known_dimensions
@@ -469,6 +473,9 @@ impl LayoutPassState<'_> {
 
         let resolved_text_indent =
             text_indent.resolve((width / scale).max(0.0) / indent_zoom) * indent_zoom + icon;
+        // (the same tolerance as below)
+        let indent = (resolved_text_indent * scale, indent_options);
+        self.settle_tabs(node_id, &mut inline_layout, Some(width + 0.01), indent);
         inline_layout
             .layout
             .set_text_indent(resolved_text_indent * scale, indent_options);
