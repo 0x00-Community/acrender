@@ -258,6 +258,41 @@ fn a_floor_ends_at_the_eye() {
 }
 
 #[test]
+fn boxes_cut_in_boxes_that_are_cut_do_not_multiply() {
+    let frame = |levels: usize| {
+        let mut html = "<div class='b r' style='inset: 0'></div>".to_owned();
+        for _ in 0..levels {
+            html = format!(
+                "<div class='b deep' style='left: 0; top: 0'><div class='b g' style='transform: rotateY(40deg)'></div>\
+                 <div class='b' style='transform: rotateY(-40deg)'>{html}</div></div>"
+            );
+        }
+        Page::new(&html).frame().len()
+    };
+    let (one, two, twenty) = (frame(1), frame(2), frame(20));
+    assert!(
+        two > one + 6,
+        "{one} {two}: what is cut is painted once a part"
+    );
+    assert!(twenty < 4000, "{twenty}");
+}
+
+#[test]
+fn what_is_out_of_sight_in_a_plane_is_painted_once_it_comes_into_view() {
+    let mut page = Page::new(
+        "<div style='position: absolute; inset: 0; perspective: 400px'><div id=belt style='position: absolute; \
+         top: 100px; left: 0; width: 60000px; height: 100px; transform: translateX(0) rotateX(30deg)'>\
+         <div class=r style='position: absolute; left: 100px; width: 100px; height: 100px'></div>\
+         <div class=g style='position: absolute; left: 50100px; width: 100px; height: 100px'></div></div></div>",
+    );
+    page.shows(&[(150, 150, RED, "")]);
+    let near = page.frame().len();
+    page.set("belt", "transform", "translateX(-50000px) rotateX(30deg)");
+    page.shows(&[(150, 150, GREEN, "")]);
+    assert_eq!(page.frame().len(), near, "only what is near is drawn");
+}
+
+#[test]
 fn a_gradient_has_no_seams() {
     let mut page = Page::new(
         "<div style='position: absolute; inset: 0; perspective: 120px'>\

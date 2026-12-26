@@ -20,7 +20,7 @@ const CLOSE: f64 = 0.35;
 /// The same for a glyph, against the ones around it
 const CLOSE_GLYPHS: f64 = 0.1;
 /// How far (device px) around the area that shows is drawn too
-const AROUND: f64 = 512.0;
+pub(crate) const AROUND: f64 = 512.0;
 /// What the renderers can tell apart
 const LARGEST: Rect = Rect::new(-32000.0, -32000.0, 32000.0, 32000.0);
 /// A piece this small (device px) is not cut up any further

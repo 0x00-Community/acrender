@@ -10,6 +10,9 @@ const TOUCHING: f64 = 0.05;
 const SLIVER: f64 = 0.5;
 /// Up to so many planes are compared with each other; more go by how far their middles are
 const COMPARED: usize = 64;
+/// Planes are cut into up to so many pieces; those that would make more are not cut, and go by how
+/// far their middles are
+const MOST_PIECES: usize = 512;
 
 /// A convex piece of a plane, where it is seen, with how near it is (`z`, larger is nearer)
 #[derive(Clone, Debug)]
@@ -35,22 +38,24 @@ pub(super) fn order(planes: Vec<Vec<[f64; 3]>>) -> Option<Vec<Placed>> {
         .filter_map(|(plane, points)| Piece::new(plane, points))
         .collect();
     let order = match pieces.len() > COMPARED {
-        true => by_middle(&pieces),
+        true => Some(by_middle(&pieces)),
         false => by_overlap(&pieces),
     };
+    let whole = |order: Vec<usize>| order.into_iter().map(|i| (pieces[i].plane, None)).collect();
     let placed: Vec<Placed> = match order {
-        Some(order) => (order.into_iter())
-            .map(|i| (pieces[i].plane, None))
-            .collect(),
+        Some(order) => whole(order),
         None => {
             let mut out = Vec::new();
-            split(pieces, &mut out);
-            out.into_iter()
-                .map(|piece| {
-                    let part = || piece.points.iter().map(|p| Point::new(p[0], p[1]));
-                    (piece.plane, (!piece.whole).then(|| part().collect()))
-                })
-                .collect()
+            let mut more = MOST_PIECES.saturating_sub(pieces.len());
+            match split(pieces.clone(), &mut more, &mut out) {
+                Some(()) => (out.into_iter())
+                    .map(|piece| {
+                        let part = || piece.points.iter().map(|p| Point::new(p[0], p[1]));
+                        (piece.plane, (!piece.whole).then(|| part().collect()))
+                    })
+                    .collect(),
+                None => whole(by_middle(&pieces)),
+            }
         }
     };
     let as_in_page = placed.len() == count
@@ -176,19 +181,19 @@ fn by_overlap(pieces: &[Piece]) -> Option<Vec<usize>> {
     Some(out)
 }
 
-fn by_middle(pieces: &[Piece]) -> Option<Vec<usize>> {
+fn by_middle(pieces: &[Piece]) -> Vec<usize> {
     let middle =
         |piece: &Piece| piece.points.iter().map(|p| p[2]).sum::<f64>() / piece.points.len() as f64;
     let mut out: Vec<usize> = (0..pieces.len()).collect();
     out.sort_by(|a, b| middle(&pieces[*a]).total_cmp(&middle(&pieces[*b])));
-    Some(out)
+    out
 }
 
 /// The pieces from the back, cut where one goes through another: the first cuts the rest into what
-/// is behind it and what is in front of it
-fn split(mut pieces: Vec<Piece>, out: &mut Vec<Piece>) {
+/// is behind it and what is in front of it. `None` when that makes `more` pieces than there are
+fn split(mut pieces: Vec<Piece>, more: &mut usize, out: &mut Vec<Piece>) -> Option<()> {
     if pieces.is_empty() {
-        return;
+        return Some(());
     }
     let first = pieces.remove(0);
     let (mut above, mut below) = (Vec::new(), Vec::new());
@@ -205,23 +210,24 @@ fn split(mut pieces: Vec<Piece>, out: &mut Vec<Piece>) {
         } else if most <= TOUCHING {
             below.push(piece);
         } else {
+            *more = more.checked_sub(1)?;
             // the further part goes on a little under the nearer one, so that nothing shows
             // through between them
             let slant = 1.0 - dot(&first.normal, &piece.normal).powi(2);
-            let more = slant.max(0.0).sqrt();
-            let part = |side: f64, more: f64| {
+            let further = slant.max(0.0).sqrt();
+            let part = |side: f64, further: f64| {
                 let between = |a: &[f64; 3], b: &[f64; 3], t: f64| {
                     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
                 };
                 Piece {
-                    points: clip(&piece.points, |p| first.above(p) * side + more, between),
+                    points: clip(&piece.points, |p| first.above(p) * side + further, between),
                     whole: false,
                     ..piece.clone()
                 }
             };
             let (over, under) = match nearer_above {
-                true => (0.0, more),
-                false => (more, 0.0),
+                true => (0.0, further),
+                false => (further, 0.0),
             };
             above.push(part(1.0, over));
             below.push(part(-1.0, under));
@@ -231,9 +237,9 @@ fn split(mut pieces: Vec<Piece>, out: &mut Vec<Piece>) {
         true => (below, above),
         false => (above, below),
     };
-    split(back, out);
+    split(back, more, out)?;
     out.append(&mut level);
-    split(front, out);
+    split(front, more, out)
 }
 
 #[cfg(test)]
@@ -312,6 +318,35 @@ mod tests {
             front.x0 == 0.0 && (front.x1 - 5.0).abs() < 1e-9,
             "{front:?}"
         );
+    }
+
+    #[test]
+    fn planes_that_would_be_cut_too_often_are_not_cut() {
+        // walls across and along, turned a little so that they are seen: each cuts all others
+        let wall = |i: u32, along: bool| {
+            let at = f64::from(i) * 10.0;
+            let turn = |[x, y, z]: [f64; 3]| match along {
+                true => [x + z * 0.1, y, z],
+                false => [y, x + z * 0.1, z],
+            };
+            [
+                [at, 0.0, 0.0],
+                [at, 400.0, 0.0],
+                [at, 400.0, 400.0],
+                [at, 0.0, 400.0],
+            ]
+            .map(turn)
+            .to_vec()
+        };
+        let few: Vec<_> = (0..4)
+            .flat_map(|i| [wall(i, true), wall(i, false)])
+            .collect();
+        let few = order(few).unwrap();
+        assert!(few.iter().any(|(_, part)| part.is_some()));
+        let many: Vec<_> = (0..32)
+            .flat_map(|i| [wall(i, true), wall(i, false)])
+            .collect();
+        assert_eq!(order(many), None, "all their middles are as far");
     }
 
     #[test]

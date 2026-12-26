@@ -1,12 +1,12 @@
 //! acrender: a frame from the fragments it is made of (see `cache`): each goes where the boxes
 //! around it put it, or where it is seen when they are in space (see acdom `layout::space`)
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use acde_scene::{ClipCommand, RenderCommand};
-use acdom::{BaseDocument, Homography, Node, NodeId};
+use acdom::{BaseDocument, Homography, Node, NodeId, Plane};
 use kurbo::{Affine, BezPath, Point, Rect};
 use peniko::Fill;
 
@@ -70,6 +70,11 @@ impl Seat {
     }
 }
 
+/// How often a box may be painted in one frame, a part at a time, because other planes go through
+/// the one it is in: contexts in contexts multiply. A plane that would be painted more often is
+/// not cut
+const MOST_PARTS: usize = 64;
+
 /// The frame being put together
 pub(crate) struct Flattening<'f> {
     cache: &'f PaintCache,
@@ -78,6 +83,8 @@ pub(crate) struct Flattening<'f> {
     scale: f64,
     /// What shows of the frame
     area: Rect,
+    /// How many parts what is being appended is painted in
+    parts: usize,
     at: usize,
     pub pieces: Vec<Piece>,
     /// Each run of a fragment's own commands, with where the fragment is placed (there is none for
@@ -101,6 +108,7 @@ impl<'f> Flattening<'f> {
             pinned: &painter.pinned,
             scale: painter.scale,
             area,
+            parts: 1,
             at,
             pieces: Vec::new(),
             runs: Vec::new(),
@@ -123,29 +131,48 @@ impl<'f> Flattening<'f> {
             };
             return self.fragment(id, phase, seat, boxes);
         };
-        for plane in planes {
+        let parts_of = parts_of(planes);
+        for (i, plane) in planes.iter().enumerate() {
             let Some(own) = self.dom.get_node(plane.node).and_then(|node| node.space()) else {
                 continue;
             };
-            if let Some(part) = &plane.part {
-                self.clip(part, around);
+            let before = self.parts;
+            let part = match parts_of.get(&plane.node) {
+                Some(parts) if before * parts.count <= MOST_PARTS => {
+                    self.parts *= parts.count;
+                    plane.part.as_deref()
+                }
+                Some(parts) if parts.largest != i => continue,
+                _ => None,
+            };
+            if part.is_some_and(|part| !self.clip(part, around)) {
+                self.parts = before;
+                continue;
             }
             let seat = Seat {
                 place: around.after_seen(&own.map),
                 space: Some(around),
             };
             self.fragment(plane.node, Phase::All, seat, Boxes::Own);
-            if plane.part.is_some() {
+            self.parts = before;
+            if part.is_some() {
                 self.push(Arc::new([RenderCommand::PopLayer]), Affine::IDENTITY);
             }
         }
     }
 
-    fn clip(&mut self, part: &[Point], around: Place) {
+    /// Cuts what follows to `part`, and says whether any of that shows
+    fn clip(&mut self, part: &[Point], around: Place) -> bool {
         let (transform, points) = match around {
             Place::Flat(affine) => (affine, part.to_vec()),
             Place::Seen(seen) => (Affine::IDENTITY, seen.polygon(part)),
         };
+        let shown = (points.iter().map(|point| transform * *point))
+            .map(|at| Rect::from_points(at, at))
+            .reduce(|all, at| all.union(at));
+        if !shown.is_some_and(|shown| shown.overlaps(self.area)) {
+            return false;
+        }
         let mut clip = BezPath::new();
         for (i, point) in points.into_iter().enumerate() {
             match i {
@@ -153,9 +180,7 @@ impl<'f> Flattening<'f> {
                 _ => clip.line_to(point),
             }
         }
-        if !clip.is_empty() {
-            clip.close_path();
-        }
+        clip.close_path();
         let fill = Fill::NonZero;
         let command = RenderCommand::PushClipLayer(ClipCommand {
             fill,
@@ -163,6 +188,7 @@ impl<'f> Flattening<'f> {
             clip,
         });
         self.push(Arc::new([command]), Affine::IDENTITY);
+        true
     }
 
     fn push(&mut self, commands: Arc<[RenderCommand]>, transform: Affine) {
@@ -253,6 +279,39 @@ impl<'f> Flattening<'f> {
             Place::Seen(_) => {}
         }
     }
+}
+
+/// The parts a plane is cut into: how many, and which of the planes is the largest of them
+struct Parts {
+    count: usize,
+    largest: usize,
+    area: f64,
+}
+
+/// The planes among `planes` that are cut
+fn parts_of(planes: &[Plane]) -> HashMap<NodeId, Parts> {
+    let mut all: HashMap<NodeId, Parts> = HashMap::new();
+    for (i, plane) in planes.iter().enumerate() {
+        let Some(part) = &plane.part else {
+            continue;
+        };
+        let next = part.iter().cycle().skip(1);
+        let twice: f64 = part
+            .iter()
+            .zip(next)
+            .map(|(a, b)| a.x * b.y - b.x * a.y)
+            .sum();
+        let parts = all.entry(plane.node).or_insert(Parts {
+            count: 0,
+            largest: i,
+            area: 0.0,
+        });
+        parts.count += 1;
+        if twice.abs() > parts.area {
+            (parts.largest, parts.area) = (i, twice.abs());
+        }
+    }
+    all
 }
 
 /// What of a box that is in space goes into the frame with it

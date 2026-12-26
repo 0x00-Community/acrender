@@ -109,7 +109,10 @@ impl Node {
         let layers = self.stacking_context.as_deref()?.children.iter().rev();
         layers
             .filter_map(|layer| self.tree().get(layer.node_id))
-            .find_map(|node| node.hit_plane(node.space_of_other()?, scale, walk))
+            .find_map(|node| {
+                let space = node.space_of_other()?;
+                crate::with_stack(|| node.hit_plane(space, scale, walk))
+            })
     }
 
     /// Whether `pointer-events` or `visibility` keeps this node's own boxes and text from hits

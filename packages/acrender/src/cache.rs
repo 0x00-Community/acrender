@@ -216,10 +216,11 @@ pub(crate) struct Fragment {
     inks: Vec<InkDep>,
     volatile: bool,
     last_used: u64,
-    /// Where it was recorded (local space → scene), whether culling left anything out there, and
-    /// the bounds of what it paints (local space): a fragment that culled something is only right
-    /// at that placement; one that culled nothing, wherever all of it stays in view
+    /// Where it was recorded (local space → scene) and what of the screen for, whether culling
+    /// left anything out there, and the bounds of what it paints (local space): a fragment that
+    /// culled something is only right there; one that culled nothing, wherever all of it stays in view
     placement: Affine,
+    viewport: Rect,
     culled: bool,
     content: Rect,
     /// It paints a `background-attachment: fixed` layer: placed against the viewport, so only
@@ -573,6 +574,12 @@ impl PaintCache {
         }
     }
 
+    /// What of the screen the fragment of `node` was recorded for, when it was at `placement`
+    pub(crate) fn recorded_for(&self, node: NodeId, placement: Affine) -> Option<Rect> {
+        let fragment = self.fragments.get(&node)?;
+        Self::close(fragment.placement, placement).then_some(fragment.viewport)
+    }
+
     /// Whether `node`'s fragment can be reused this frame (and marks it used).
     pub(crate) fn reuse(
         &mut self,
@@ -589,7 +596,8 @@ impl PaintCache {
         let Some(fragment) = self.fragments.get_mut(&node) else {
             return false;
         };
-        let same_place = Self::close(fragment.placement, placement);
+        let same_place =
+            Self::close(fragment.placement, placement) && fragment.viewport == viewport;
         let in_view = || {
             let r = placement.transform_rect_bbox(fragment.content);
             viewport.contains(r.origin()) && viewport.contains(Point::new(r.x1, r.y1))
@@ -630,6 +638,7 @@ impl PaintCache {
             deps,
             inks,
             placement,
+            viewport,
             culled,
             content,
             fixed,
@@ -647,6 +656,7 @@ impl PaintCache {
                 volatile,
                 last_used,
                 placement,
+                viewport,
                 culled,
                 content,
                 fixed,

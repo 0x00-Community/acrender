@@ -21,6 +21,7 @@ use crate::color::Color;
 use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers;
+use crate::project::AROUND;
 use crate::sizing::compute_object_fit;
 use crate::text::DrawTextContext;
 use acde_scene::{PaintScene, Scene};
@@ -28,7 +29,7 @@ use acdom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
     TextLayout, TextNodeData,
 };
-use acdom::{BaseDocument, ElementData, Node, NodeId, local_name};
+use acdom::{BaseDocument, ElementData, Homography, Node, NodeId, local_name};
 #[cfg(feature = "scrollbars")]
 use kurbo::Stroke;
 
@@ -228,7 +229,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 let root = &self.dom.as_ref().tree()[root_id];
                 let place = PaintCache::place(root, root_transform, self.scale);
                 let place = Seat::of(root, Place::Flat(place), None);
-                self.ensure(cache, root_id, place);
+                self.ensure(cache, root_id, place, self.viewport());
                 let recorded = cache.borrow();
                 let area = self.shown();
                 let mut frame = Flattening::new(&recorded, self, area, scene.commands.len());
@@ -376,13 +377,11 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 
     /// acrender: makes `node_id`'s fragment current (reused or re-recorded) for `placement` (its
     /// local space → the scene), then those it references (once each: a box painted in phases is
-    /// referenced in each)
-    fn ensure(&self, cache: &RefCell<PaintCache>, node_id: NodeId, seat: Seat) {
-        // what is seen in perspective is recorded whole: where it is cut is not where the viewport
-        // ends in its own space
+    /// referenced in each). `area`: what of the screen it is for
+    fn ensure(&self, cache: &RefCell<PaintCache>, node_id: NodeId, seat: Seat, area: Rect) {
         let (placement, viewport) = match seat.place {
-            Place::Flat(placement) => (placement, self.viewport()),
-            Place::Seen(_) => (Affine::IDENTITY, EVERYWHERE),
+            Place::Flat(placement) => (placement, area),
+            Place::Seen(seen) => self.plane_shown(&cache.borrow(), node_id, &seen, area),
         };
         if !cache.borrow_mut().reuse(
             self.dom,
@@ -407,9 +406,33 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             }
             if let Some(child) = self.dom.get_node(r.node) {
                 let seat = seat.of_child(child, r.transform, self.scale);
-                acdom::with_stack(|| self.ensure(cache, r.node, seat));
+                acdom::with_stack(|| self.ensure(cache, r.node, seat, area));
             }
         }
+    }
+
+    /// What the fragment of `node_id`, seen in perspective, is recorded for: the part of its own
+    /// space that shows in `area`, and more around it, so that it is not recorded anew each time
+    /// it turns a little
+    fn plane_shown(
+        &self,
+        cache: &PaintCache,
+        node_id: NodeId,
+        seen: &Homography,
+        area: Rect,
+    ) -> (Affine, Rect) {
+        let initial = Vec2::new(self.initial_x, self.initial_y);
+        let placement = Affine::translate(initial);
+        let around = (area + initial).inflate(AROUND, AROUND);
+        let shown = (seen.inverse())
+            .map_or(Rect::ZERO, |back| back.rect_bbox(around))
+            .intersect(EVERYWHERE)
+            - initial;
+        let before = cache.recorded_for(node_id, placement);
+        let viewport = before
+            .filter(|before| before.union(shown) == *before)
+            .unwrap_or_else(|| shown.inflate(shown.width() / 4.0, shown.height() / 4.0));
+        (placement, viewport)
     }
 
     /// acrender: paints just the element `node_id` and its subtree, without the document background
@@ -432,13 +455,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     pub(crate) fn paint_in_space(&self, scene: &mut Scene, node: &Node, place: Affine) {
         let cache = RefCell::new(PaintCache::default());
         let seat = Seat::of(node, Place::Flat(place), None);
-        self.ensure(&cache, node.id, seat);
+        let area = (self.screen()).part(Affine::IDENTITY, EVERYWHERE, 0.0);
+        let initial = Vec2::new(self.initial_x, self.initial_y);
+        self.ensure(&cache, node.id, seat, area - initial);
         let cache = cache.borrow();
-        // (what goes into a fragment is kept for where the fragment goes next)
-        let area = match self.recording.borrow().is_empty() {
-            true => self.shown(),
-            false => EVERYWHERE,
-        };
         let mut frame = Flattening::new(&cache, self, area, 0);
         frame.add(node.id, Phase::All, seat);
         for piece in frame.pieces {
