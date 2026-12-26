@@ -110,6 +110,8 @@ pub struct Group {
     pub items: Vec<Item>,
     /// see [`Kind::holds_boxes`]
     pub holds_boxes: bool,
+    /// `pointer-events: bounding-box`: all of the bounding box takes hits
+    pub takes_all: bool,
 }
 
 /// What is done with an element's picture as a whole: in order, filtered, clipped, masked, made

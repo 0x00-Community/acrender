@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use acde_scene::peniko::{BlendMode, Compose, Mix};
 use acss::ComputedStyle;
-use acss::properties::keywords::{Isolation, Overflow, TransformBox, VectorEffect};
+use acss::properties::keywords::{Isolation, Overflow, PointerEvents, TransformBox, VectorEffect};
 use acss::values::effects::ComputedFilterFunction;
 use acss::values::image::ImageOf;
 use acss::values::shape::ClipPathOf;
@@ -845,6 +845,10 @@ impl<'d> Builder<'d> {
         self.filtering.pop();
         let filter = effects.as_ref().and_then(|e| e.filter.as_ref());
         let ink = filter.map_or(drawn.ink, |filter| Some(filter.region));
+        let mut kind = drawn.kind;
+        if let Kind::Group(group) = &mut kind {
+            group.takes_all = *style.groups.pointer_events() == PointerEvents::BoundingBox;
+        }
         Some(Item {
             node,
             owner: cx.owner.unwrap_or(node),
@@ -852,7 +856,7 @@ impl<'d> Builder<'d> {
             bounds: drawn.bounds,
             ink,
             effects,
-            kind: drawn.kind,
+            kind,
         })
     }
 
@@ -928,6 +932,7 @@ impl<'d> Builder<'d> {
                 transform,
                 items,
                 holds_boxes,
+                takes_all: false,
             }),
             bounds,
             ink,

@@ -11,6 +11,7 @@ mod node;
 pub(crate) mod scrollbar;
 mod select; // acrender
 mod serialize;
+mod shape; // acrender
 mod state; // acrender
 #[cfg(feature = "svg")]
 mod svg;

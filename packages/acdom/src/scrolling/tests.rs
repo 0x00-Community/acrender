@@ -433,3 +433,28 @@ fn an_inline_box_is_hit_on_its_padding() {
     assert_eq!(page.hits(5.0, 45.0)[..2], ["a", "s"]);
     assert_eq!(page.hits(80.0, 45.0)[0], "s");
 }
+
+#[test]
+fn what_is_cut_off_a_box_is_not_hit() {
+    let page = Page::new(
+        "<style>div { position: absolute; width: 100px; height: 100px }</style><body id=body>\
+         <div id=under></div><div id=round style='border-radius: 50%'></div>\
+         <div id=square style='left: 100px; border-radius: 50% / 0'></div>\
+         <div id=bevel style='left: 200px; border-radius: 40px; corner-shape: bevel'></div>\
+         <div id=clip style='top: 100px; clip-path: inset(0 50px 0 0)'><div id=in style='left: 40px'></div></div>\
+         <div id=rect style='left: 200px; top: 100px; clip: rect(0, 100px, 30px, 0)'></div>\
+         <div id=big style='top: 200px; border: 10px solid; border-radius: 60px; overflow: hidden'><div id=all></div></div>",
+    );
+    let top = |x, y| page.hits(x, y)[0].clone();
+    assert_eq!(top(10.0, 10.0), "under");
+    assert_eq!(top(16.0, 16.0), "round");
+    assert_eq!(top(101.0, 1.0), "square");
+    assert_eq!(top(215.0, 20.0), "html");
+    assert_eq!(top(225.0, 20.0), "bevel");
+    assert_eq!(top(45.0, 150.0), "in");
+    assert_eq!(top(60.0, 150.0), "html");
+    assert_eq!(top(250.0, 120.0), "rect");
+    assert_eq!(top(250.0, 140.0), "html");
+    assert_eq!(top(21.0, 221.0), "big", "the inner corner is round too");
+    assert_eq!(top(30.0, 230.0), "all");
+}

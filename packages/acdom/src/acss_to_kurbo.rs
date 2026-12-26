@@ -1,7 +1,8 @@
 //! acrender: an element's 2D transform from acss's computed values, as a kurbo [`Affine`].
 //!
 //! css-transforms-2's individual `translate`, `rotate` and `scale`, then the `transform` list, all
-//! about `transform-origin`; 3D transforms are not applied (`None` from the list). acss's lengths are
+//! about `transform-origin`; transforms that turn a box out of the screen's plane are not applied
+//! (`None` from the list). acss's lengths are
 //! unzoomed, the box is laid out zoomed: everything is resolved against the unzoomed box and the
 //! translations scaled by the effective zoom.
 
@@ -65,7 +66,7 @@ pub(crate) fn transform_about(style: &ComputedStyle, reference: Rect) -> Option<
         None
     } else {
         list.to_matrix(w, h)
-            .filter(is_2d)
+            .filter(is_2d_flattened)
             .map(|m| Affine::new([m[0], m[1], m[4], m[5], m[12], m[13]].map(f64::from)))
     };
     if translate.is_none() && rotate.is_none() && scale.is_none() && transform.is_none() {
@@ -93,19 +94,12 @@ pub(crate) fn transform_about(style: &ComputedStyle, reference: Rect) -> Option<
     Some(origin * resolved * origin.inverse())
 }
 
-/// A 4×4 matrix (row-major, translation in the last row) that only has 2D components
-fn is_2d(m: &[f32; 16]) -> bool {
+/// Whether a 4×4 matrix (row-major, translation in the last row) leaves the plane of a box parallel
+/// to the screen, undistorted by perspective. How far it moves that plane to or from the viewer is
+/// not seen, so its 2D components are all there is to it then
+fn is_2d_flattened(m: &[f32; 16]) -> bool {
     let zero = |i: usize| m[i] == 0.0;
-    zero(2)
-        && zero(3)
-        && zero(6)
-        && zero(7)
-        && zero(8)
-        && zero(9)
-        && m[10] == 1.0
-        && zero(11)
-        && zero(14)
-        && m[15] == 1.0
+    zero(2) && zero(3) && zero(6) && zero(7) && m[15] == 1.0
 }
 
 #[cfg(test)]
@@ -160,6 +154,10 @@ mod tests {
         assert!(close(
             transform_of("scale: 2; transform-origin: 0 0").unwrap(),
             [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]
+        ));
+        assert!(close(
+            transform_of("transform: translate3d(10px, 50%, 7px) scale3d(1, 1, 3)").unwrap(),
+            [1.0, 0.0, 0.0, 1.0, 10.0, 25.0]
         ));
         assert!(close(
             transform_of("translate: 5px 6px").unwrap(),

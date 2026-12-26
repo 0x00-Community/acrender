@@ -1396,6 +1396,9 @@ impl Node {
             local_y = (p.y / scale) as f32;
         }
 
+        if self.cuts_off(local_x, local_y) {
+            return None;
+        }
         let matches_self = self.border_box_contains(local_x, local_y);
 
         // acrender: what overflow clips is painted only inside the padding box (blitz-paint
@@ -1560,15 +1563,6 @@ impl Node {
     fn hit_svg_tree(&self, _: f32, _: f32, _: f64, _: &mut HitWalk) -> Option<HitResult> {
         None
     }
-
-    /// acrender: whether `(x, y)`, in this box's border-box space, is in its border box: from its
-    /// left and top edges up to but not including its right and bottom ones, as Chrome hits a box
-    /// (a point on the edge two boxes share is in the one to its right or below it)
-    fn border_box_contains(&self, x: f32, y: f32) -> bool {
-        let size = self.final_layout().size;
-        (0.0..size.width).contains(&x) && (0.0..size.height).contains(&y)
-    }
-
     /// acrender: whether `(x, y)`, in this box's border-box space with its scroll applied, is where
     /// it or what it holds can be: in its scrollable overflow, or in its ink, which the boxes of the
     /// inline elements in its lines are in with their vertical padding and border
@@ -1577,17 +1571,6 @@ impl Node {
         let area = self.scrollable_overflow().union(*self.ink_overflow());
         let (x, y) = (f64::from(x) * scale, f64::from(y) * scale);
         (area.x0..area.x1).contains(&x) && (area.y0..area.y1).contains(&y)
-    }
-
-    /// acrender: whether `(x, y)`, in this box's border-box space, is inside its overflow clip:
-    /// its padding box, where what it clips is painted, with the same edges as
-    /// [`border_box_contains`](Self::border_box_contains) (Chrome 159: a 100px scroller's content
-    /// is hit at 109.6px from its top when its top is at 10px, the box under it at 110px)
-    pub(crate) fn overflow_clip_contains(&self, x: f32, y: f32) -> bool {
-        let layout = self.final_layout();
-        let (size, border) = (layout.size, layout.border);
-        (border.left..size.width - border.right).contains(&x)
-            && (border.top..size.height - border.bottom).contains(&y)
     }
 
     /// acrender: where a hit on this box's own box reports the point: an inline root's in its
@@ -1660,6 +1643,9 @@ impl Node {
         use acss::properties::keywords::Visibility;
         let layout = self.final_layout();
         let (local_x, local_y) = (x - layout.location.x, y - layout.location.y);
+        if self.cuts_off(local_x, local_y) {
+            return None;
+        }
         let matches_self = self.border_box_contains(local_x, local_y);
         let clipped_out = self.clips_overflow() && !self.overflow_clip_contains(local_x, local_y);
         let x = local_x + self.scroll_offset().x as f32;

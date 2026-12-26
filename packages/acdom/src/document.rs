@@ -2136,6 +2136,17 @@ impl BaseDocument {
         }
     }
 
+    /// acrender: whether `elementsFromPoint` has the element of `hit`: a run of text is not one, so
+    /// the element around it is there for its own box, below what else is over that. Only that of
+    /// a `<slot>`, which has no box, stands for it, as in Chrome
+    fn tells_of_hit(&self, hit: &HitResult) -> bool {
+        !hit.is_text
+            || self.element_at_hit(hit.node_id).is_some_and(|id| {
+                let element = self.nodes[id].element_data();
+                element.is_some_and(|element| element.name.local == local_name!("slot"))
+            })
+    }
+
     /// All elements at viewport coordinates (x, y), from topmost to bottommost,
     /// as for `document.elementsFromPoint()`.
     ///
@@ -2155,6 +2166,7 @@ impl BaseDocument {
         root.hit_inner(x, y, self.viewport().scale_f64(), &mut walk);
         let hits = walk.all.unwrap_or_default();
         let mut elements: Vec<NodeId> = (hits.iter())
+            .filter(|hit| self.tells_of_hit(hit))
             .filter_map(|hit| self.element_at_hit(hit.node_id))
             .collect();
         // the root element covers the viewport

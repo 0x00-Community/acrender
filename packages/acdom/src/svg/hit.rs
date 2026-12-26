@@ -201,8 +201,11 @@ fn hit(items: &[Item], p: Point, met: &mut dyn FnMut(SvgHit) -> bool) -> bool {
                 if group.clip.is_some_and(|clip| !clip.contains(p)) {
                     return false;
                 }
-                let p = group.transform.inverse() * p;
-                return crate::with_stack(|| hit(&group.items, p, met));
+                let inside = group.transform.inverse() * p;
+                if crate::with_stack(|| hit(&group.items, inside, met)) {
+                    return true;
+                }
+                group.takes_all && item.bounds.is_some_and(|r| r.contains(p))
             }
             Kind::Shape(shape) => shape.is_at(p, item.bounds),
             Kind::Text(text) => text.is_at(p, item.bounds),
