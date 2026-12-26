@@ -55,6 +55,7 @@ mod base;
 mod config;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
+mod details; // acrender
 mod device; // acrender
 mod font_file;
 mod font_metrics;

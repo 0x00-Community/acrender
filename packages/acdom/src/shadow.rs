@@ -42,6 +42,8 @@ pub struct ShadowLinks {
     host: Option<NodeId>,
     /// Of a shadow root: what its slots are given is set by `HTMLSlotElement.assign`
     manual: bool,
+    /// Of a shadow root: it is this crate's, of which neither the page nor the embedder knows
+    own: bool,
     /// Of a shadow root: the slots in it, in tree order
     slots: Vec<NodeId>,
     /// Of a shadow root: `slots` is out of date
@@ -108,6 +110,21 @@ impl Node {
     #[inline]
     pub fn shadow_root(&self) -> Option<NodeId> {
         self.shadow.as_ref()?.root
+    }
+
+    /// Whether this is a shadow root this crate made (of a `<details>`), of which a page sees nothing
+    #[inline]
+    pub fn is_own_shadow_root(&self) -> bool {
+        self.shadow.as_ref().is_some_and(|links| links.own)
+    }
+
+    pub(crate) fn set_own_shadow_root(&mut self) {
+        self.links_mut().own = true;
+    }
+
+    /// Whether a slot may be given this child of a host
+    pub(crate) fn is_slottable(&self) -> bool {
+        self.slot_name().is_some()
     }
 
     /// The host of this shadow root
@@ -330,6 +347,9 @@ impl BaseDocument {
             return;
         };
         let links = self.nodes[root].links_mut();
+        if links.own {
+            return;
+        }
         let slot = if links.manual {
             let node = &self.nodes[child];
             node.parent.filter(|_| node.dom_parent() != node.parent)
@@ -549,7 +569,17 @@ impl BaseDocument {
         }
 
         let slots = self.nodes[root].links_mut().slots.clone();
-        let mut given = self.slottables(root, host, &slots);
+        let own = self.nodes[root].is_own_shadow_root();
+        let mut given = match own {
+            true => self.details_slottables(host),
+            false => self.slottables(root, host, &slots),
+        };
+        given.resize_with(slots.len(), ThinVec::new);
+        if own
+            && let (Some([]), Some(&slot)) = (given.first().map(|nodes| &nodes[..]), slots.first())
+        {
+            self.fill_in_summary(host, slot);
+        }
         let changed: Vec<usize> = (0..slots.len())
             .filter(|&at| {
                 let now = self.nodes[slots[at]].assigned_nodes();
@@ -660,6 +690,13 @@ impl BaseDocument {
     }
 
     fn slot_changed(&mut self, slot: NodeId) {
+        let tree = self.nodes[slot].links_mut().tree;
+        if tree
+            .and_then(|root| self.nodes.get(root))
+            .is_some_and(Node::is_own_shadow_root)
+        {
+            return;
+        }
         let links = self.nodes[slot].links_mut();
         if !std::mem::replace(&mut links.told, true) {
             self.shadows.changes.push(slot);

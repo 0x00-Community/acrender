@@ -92,6 +92,9 @@ pub struct DocumentMutator<'doc> {
     /// The (latest) node which has been mounted in and had autofocus=true, if any
     /// acrender: see `defer_image_updates`
     defers_images: bool,
+    /// acrender: `<details>` that came into the document, whose shadow trees are to be made
+    details: Vec<NodeId>,
+
     #[cfg(feature = "autofocus")]
     node_to_autofocus: Option<NodeId>,
 }
@@ -113,6 +116,7 @@ impl DocumentMutator<'_> {
             eager_op_queue: Vec::new(),
             title_node: None,
             style_nodes: HashSet::new(),
+            details: Vec::new(),
             mutations_occurred: false,
             #[cfg(feature = "autofocus")]
             node_to_autofocus: None,
@@ -872,6 +876,9 @@ impl DocumentMutator<'_> {
         for child_id in child_ids.iter().rev().copied() {
             self.doc.acss_attached(child_id);
         }
+        for details in mem::take(&mut self.details) {
+            self.doc.attach_details_tree(details);
+        }
 
         // Transfer :focus-within from the old ancestor chain to the new one (the
         // shared prefix stays). If the subtree left the document, the focus was
@@ -1098,6 +1105,9 @@ impl<'doc> DocumentMutator<'doc> {
                 doc.add_to_name_map(&name, node_id);
             }
 
+            if doc.nodes[node_id].is_details() {
+                self.details.push(node_id);
+            }
             if crate::base::is_base(&doc.nodes[node_id]) {
                 has_base = true;
                 doc.base_element_moved(node_id, true);

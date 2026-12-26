@@ -1151,8 +1151,7 @@ iframe:fullscreen {
 /* Details and summary
  * https://html.spec.whatwg.org/#the-details-and-summary-elements
  *
- * Note that these rules need to be duplicated in details.css for the anonymous
- * summary, which wouldn't match otherwise.
+ * acrender: the summary of an element without one has these rules in src/details.rs.
  *
  * The spec here says something different, see
  * https://github.com/whatwg/html/issues/8610
@@ -1167,10 +1166,13 @@ details[open]>summary:first-of-type {
     list-style-type: disclosure-open;
 }
 
-/* When a <details> is closed, only its first <summary> is shown. Everything
- * else (including any additional summaries) is hidden. */
-details:not([open])>:not(summary:first-of-type) {
-    display: none !important;
+/* acrender: the slot of everything but the first <summary> (src/details.rs) */
+details::details-content {
+    display: block;
+}
+
+details:not([open])::details-content {
+    content-visibility: hidden;
 }
 
 /* media elements */
