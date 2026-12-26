@@ -610,10 +610,16 @@ mod secret_tests {
         let mut layouts = parley::LayoutContext::new();
         let mut driver = field.editor.driver(&mut fonts, &mut layouts);
         driver.select_byte_range(4, 3);
-        assert_eq!(field.set_mask(Some('\u{2022}')), Some(12..9));
+        assert_eq!(
+            field.set_mask(Some('\u{2022}')),
+            Some(std::ops::Range { start: 12, end: 9 })
+        );
         let mut driver = field.editor.driver(&mut fonts, &mut layouts);
         driver.select_byte_range(12, 9);
-        assert_eq!(field.set_mask(None), Some(6..5));
+        assert_eq!(
+            field.set_mask(None),
+            Some(std::ops::Range { start: 6, end: 5 })
+        );
         assert_eq!(field.editor.raw_text(), "a\u{1f600}bc");
         assert!(field.set_value("x"));
         assert_eq!(field.value(), "x");
