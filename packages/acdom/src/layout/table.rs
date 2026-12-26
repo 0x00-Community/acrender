@@ -19,7 +19,7 @@ use thin_vec::ThinVec;
 
 use super::collapsed_borders::CollapsedBorders;
 use super::columns::{ColumnLayout, WidthSpec};
-use super::construct::create_anonymous_box_node;
+use super::construct::{create_anonymous_box_node, forget_boxes};
 use super::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC};
 use super::resolve_calc_value;
 use super::rows::{SpecifiedHeight, TableSection};
@@ -1370,6 +1370,7 @@ fn collect_table_cells(
         | DisplayInside::TableHeaderGroup
         | DisplayInside::TableFooterGroup => {
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+            forget_boxes(doc, node_id);
             let first_row = rows.len();
             end_rows_between_groups(sections, first_row, cursor);
             with_fixed_up_children(
@@ -1412,6 +1413,7 @@ fn collect_table_cells(
         }
         DisplayInside::TableRow => {
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+            forget_boxes(doc, node_id);
             *row += 1;
             cursor.start_row();
 

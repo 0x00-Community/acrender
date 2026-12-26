@@ -303,9 +303,9 @@ fn push_hoisted_child(
 }
 
 /// acrender: drops the boxes `node_id` was laid out as when it had one of its own: a span that no
-/// longer has a block in it is part of its inline root's text, and a `display: contents` element's
-/// children are laid out in its parent
-fn forget_boxes(doc: &mut BaseDocument, node_id: NodeId) {
+/// longer has a block in it is part of its inline root's text, a `display: contents` element's
+/// children are laid out in its parent, and those of a table's rows and row groups in the table
+pub(super) fn forget_boxes(doc: &mut BaseDocument, node_id: NodeId) {
     let node = &mut doc.nodes[node_id];
     *node.layout_children.borrow_mut() = None;
     *node.paint_children.borrow_mut() = None;
