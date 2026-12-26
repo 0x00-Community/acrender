@@ -354,6 +354,21 @@ impl TextInputData {
         (content - viewport).max(0.0)
     }
 
+    /// acrender: `max_scroll_offset`, or somewhat more when the caret at the end of the text is seen
+    pub(crate) fn farthest_scroll_offset(&self, width: f32, height: f32) -> f32 {
+        let most = self.max_scroll_offset(width, height);
+        let (Some(layout), Some(caret)) =
+            (self.editor.try_layout(), self.editor.cursor_geometry(1.5))
+        else {
+            return most;
+        };
+        let end = match self.is_multiline {
+            true => caret.y1 as f32 / layout.scale() - height,
+            false => caret.x1 as f32 / layout.scale() - width,
+        };
+        most.max(end)
+    }
+
     /// Scroll the input's text content by `delta` CSS pixels along its scroll axis (horizontal
     /// for single-line inputs, vertical for multi-line inputs), clamping to the scrollable
     /// range.

@@ -8,6 +8,7 @@ use taffy::AbsoluteAxis;
 use web_time::Duration;
 
 use super::Node;
+use crate::Point;
 
 /// How long overlay scrollbars stay fully opaque after their last activity
 /// (a scroll, or the pointer leaving the thumb), and how long the fade-out
@@ -84,14 +85,50 @@ impl Node {
         }
         // acrender: by its used overflow (the element whose overflow the viewport takes has none)
         let overflow = self.used_overflow();
-        let (overflow, scroll_extent) = match axis {
-            AbsoluteAxis::Horizontal => (overflow.x, self.final_layout().scroll_width() as f64),
-            AbsoluteAxis::Vertical => (overflow.y, self.final_layout().scroll_height() as f64),
+        let overflow = match axis {
+            AbsoluteAxis::Horizontal => overflow.x,
+            AbsoluteAxis::Vertical => overflow.y,
         };
         match overflow {
             Overflow::Scroll => true,
-            Overflow::Auto => scroll_extent > 0.5,
+            Overflow::Auto => self.scrolled(axis).1 > 0.5,
             _ => false,
+        }
+    }
+
+    /// acrender: how far a text field has scrolled its text and how far it can, which its layout does
+    /// not know; none for any other element
+    pub(crate) fn text_field_scroll(&self) -> Option<(Point<f64>, Point<f64>)> {
+        let input = self.element_data()?.text_input_data()?;
+        let content = self.final_layout().content_box_size();
+        let most = input.max_scroll_offset(content.width, content.height);
+        let along = |v: f32| match input.is_multiline {
+            true => Point {
+                x: 0.0,
+                y: f64::from(v),
+            },
+            false => Point {
+                x: f64::from(v),
+                y: 0.0,
+            },
+        };
+        Some((along(input.scroll_offset), along(most)))
+    }
+
+    /// acrender: how far the node is scrolled in an axis, and how much farther than its scrollport
+    /// its content reaches there
+    fn scrolled(&self, axis: AbsoluteAxis) -> (f64, f64) {
+        let layout = self.final_layout();
+        let (at, extent) = self.text_field_scroll().unwrap_or_else(|| {
+            let extent = Point {
+                x: f64::from(layout.scroll_width()),
+                y: f64::from(layout.scroll_height()),
+            };
+            (*self.scroll_offset(), extent)
+        });
+        match axis {
+            AbsoluteAxis::Horizontal => (at.x, extent.x),
+            AbsoluteAxis::Vertical => (at.y, extent.y),
         }
     }
 
@@ -119,10 +156,7 @@ impl Node {
         const MIN_THUMB_LENGTH: f64 = 32.0;
 
         let layout = self.final_layout();
-        let scroll_extent = match axis {
-            AbsoluteAxis::Horizontal => layout.scroll_width() as f64,
-            AbsoluteAxis::Vertical => layout.scroll_height() as f64,
-        };
+        let (scroll_offset, scroll_extent) = self.scrolled(axis);
         if scroll_extent <= 0.5 {
             return None;
         }
@@ -133,9 +167,9 @@ impl Node {
         };
 
         let port = self.scrollport();
-        let (viewport_len, scroll_offset) = match axis {
-            AbsoluteAxis::Horizontal => (port.width(), self.scroll_offset().x),
-            AbsoluteAxis::Vertical => (port.height(), self.scroll_offset().y),
+        let viewport_len = match axis {
+            AbsoluteAxis::Horizontal => port.width(),
+            AbsoluteAxis::Vertical => port.height(),
         };
         let thumb_len = (viewport_len * viewport_len / (viewport_len + scroll_extent))
             .max(MIN_THUMB_LENGTH)
@@ -177,17 +211,10 @@ impl Node {
             return 0.0;
         };
         let port = self.scrollport();
-        let (scroll_extent, viewport_len, thumb_len) = match axis {
-            AbsoluteAxis::Horizontal => (
-                self.final_layout().scroll_width() as f64,
-                port.width(),
-                thumb.width(),
-            ),
-            AbsoluteAxis::Vertical => (
-                self.final_layout().scroll_height() as f64,
-                port.height(),
-                thumb.height(),
-            ),
+        let scroll_extent = self.scrolled(axis).1;
+        let (viewport_len, thumb_len) = match axis {
+            AbsoluteAxis::Horizontal => (port.width(), thumb.width()),
+            AbsoluteAxis::Vertical => (port.height(), thumb.height()),
         };
         let track_play = viewport_len - thumb_len;
         if track_play <= 0.0 {
