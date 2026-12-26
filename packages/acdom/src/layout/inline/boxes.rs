@@ -143,7 +143,12 @@ impl LayoutPassState<'_> {
         let root = &self.nodes[root_id];
         let rtl = self.child_layout_style(root).direction() == taffy::Direction::Rtl;
         let mut shifts = HashMap::new();
-        let mut layers = crate::node::SpanLayers::default();
+        let font_reach =
+            |node: &crate::Node| 2.0 * node.style().map_or(0.0, |style| style.font_size());
+        let mut layers = crate::node::SpanLayers {
+            reach: font_reach(root),
+            ..Default::default()
+        };
         let mut boxes: Vec<(NodeId, u32)> = Vec::new();
         let mut place = 0u32;
         // (node, the shift of its parent, the layer it is in); the children of a node are pushed
@@ -168,6 +173,11 @@ impl LayoutPassState<'_> {
             let contents = node
                 .display_style()
                 .is_some_and(|display| display.inside() == DisplayInside::Contents);
+            if span {
+                let edges = node.inline_padding_border(content.width);
+                let reach = font_reach(node) + edges.top.max(edges.bottom);
+                layers.reach = layers.reach.max(reach);
+            }
             let shift = match span {
                 true => self
                     .relative_offset(id, content, definite_height, rtl)

@@ -131,6 +131,74 @@ fn node_list_item_child(
     Some(ListItemLayout { marker, position })
 }
 
+impl crate::Node {
+    /// acrender: the outside marker of this list item, if it has one
+    fn outside_marker(&self) -> Option<(&Marker, &parley::Layout<crate::node::TextBrush>)> {
+        match self.element_data()?.list_item_data.as_deref()? {
+            ListItemLayout {
+                marker,
+                position: ListItemLayoutPosition::Outside(layout),
+            } => Some((marker, layout)),
+            _ => None,
+        }
+    }
+
+    /// acrender: where the text of this list item's outside marker starts, from the top left of
+    /// its content box (CSS px): outside its border box, before its start edge, on the baseline of
+    /// its first line
+    pub fn outside_marker_place(&self) -> Option<taffy::Point<f32>> {
+        let (marker, layout) = self.outside_marker()?;
+        let scale = layout.scale();
+        // a bullet is set off from the item, a counter ends with a space
+        let gap = match marker {
+            Marker::Char(_) => 8.0,
+            Marker::String(_) => 0.0,
+        };
+        let geometry = self.final_layout();
+        let inset = geometry.padding + geometry.border;
+        let rtl = self.style().is_some_and(|style| {
+            *style.groups.direction() == acss::properties::keywords::Direction::Rtl
+        });
+        let x = match rtl {
+            true => geometry.size.width - inset.left + gap,
+            false => -(layout.full_width() / scale + gap + inset.left),
+        };
+        let baseline = layout.lines().next()?.metrics().baseline;
+        let element = self.element_data()?;
+        let first_line = |text: &crate::node::TextLayout| {
+            let line = text.layout.lines().next()?;
+            Some((line.metrics().baseline - baseline) / scale + text.block_offset)
+        };
+        let y = match element.unplaced_marker_line {
+            // with no line box in the item, on the baseline of the line of its own that it was
+            // given at the top of the content box
+            Some((_, own)) => own - baseline / scale,
+            None => (element.inline_layout_data.as_deref())
+                .and_then(first_line)
+                .unwrap_or(0.0),
+        };
+        Some(taffy::Point { x, y })
+    }
+
+    /// acrender: the area of this list item's outside marker in its border-box space (CSS px):
+    /// across the marker's text and as tall as a line of it
+    pub(crate) fn outside_marker_area(&self) -> Option<taffy::Rect<f32>> {
+        let at = self.outside_marker_place()?;
+        let (_, layout) = self.outside_marker()?;
+        let metrics = *layout.lines().next()?.metrics();
+        let scale = layout.scale();
+        let geometry = self.final_layout();
+        let left = geometry.padding.left + geometry.border.left + at.x;
+        let top = geometry.padding.top + geometry.border.top + at.y;
+        Some(taffy::Rect {
+            left,
+            right: left + layout.full_width() / scale,
+            top: top + metrics.block_min_coord / scale,
+            bottom: top + metrics.block_max_coord / scale,
+        })
+    }
+}
+
 /// acrender: the struts of a layout pass's list items (`LayoutPassState::strut_of`), by what
 /// they are of: the font properties of a style (its `font` group, which holds `line-height`), the
 /// zoom they are used at and the language, which picks the first available font. The scale and

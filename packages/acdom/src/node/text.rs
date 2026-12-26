@@ -213,6 +213,10 @@ pub struct SpanLayers {
     /// `layout::ink`), as `bounds`; worked out with the box's ink overflow, so that a change to
     /// a shadow or an outline, which needs no layout, updates it
     pub ink: std::collections::HashMap<NodeId, kurbo::Rect>,
+    /// How far above and below their lines text and the boxes of inline elements reach at most
+    /// (CSS px), by their fonts (no font is taller than two ems on either side) and their vertical
+    /// padding and border: the lines hit testing looks at
+    pub reach: f32,
 }
 
 impl std::fmt::Debug for TextLayout {

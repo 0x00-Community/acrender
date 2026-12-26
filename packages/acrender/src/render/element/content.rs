@@ -428,40 +428,12 @@ impl ElementCx<'_, '_> {
             position: ListItemLayoutPosition::Outside(layout),
         }) = self.list_item
         {
-            // Right align and pad the bullet when rendering outside
-            let x_padding = match marker {
-                Marker::Char(_) => 8.0,
-                Marker::String(_) => 0.0,
+            let Some(at) = self.node.outside_marker_place() else {
+                return;
             };
-            // Outside markers are placed outside the list item's border box
-            // (`pos` is the origin of its content box)
-            let item_layout = self.node.final_layout();
-            let x_offset = -(layout.full_width() / layout.scale()
-                + x_padding
-                + item_layout.padding.left
-                + item_layout.border.left);
-
-            // Align the marker with the baseline of the first line of text in the list item
-            let marker_baseline = layout.lines().next().unwrap().metrics().baseline;
-            let y_offset = if let Some((_, baseline)) = self.element.unplaced_marker_line {
-                // acrender: with no line box in the item, on the baseline of the line of its own
-                // that acdom gave it at the top of the content box (see acdom `layout::list`)
-                baseline - marker_baseline / layout.scale()
-            } else if let Some((text_layout, first_text_line)) = &self
-                .element
-                .inline_layout_data
-                .as_ref()
-                .and_then(|text_layout| Some((text_layout, text_layout.layout.lines().next()?)))
-            {
-                (first_text_line.metrics().baseline - marker_baseline) / layout.scale()
-                    + text_layout.block_offset
-            } else {
-                0.0
-            };
-
             let pos = Point {
-                x: pos.x + x_offset as f64,
-                y: pos.y + y_offset as f64,
+                x: pos.x + at.x as f64,
+                y: pos.y + at.y as f64,
             };
 
             let marker_text = match marker {

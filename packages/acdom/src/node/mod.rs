@@ -5,6 +5,7 @@ mod baseline; // acrender
 mod element;
 mod gauge; // acrender
 mod hanging; // acrender
+mod hit; // acrender
 mod inline_edge; // acrender
 mod node;
 pub(crate) mod scrollbar;
@@ -26,6 +27,7 @@ pub use element::{
 pub(crate) use element::{InputPart, MarkerStrut}; // acrender
 pub use gauge::{Gauge, GaugeRegion}; // acrender
 pub use hanging::{hanging_white_space, is_taken_out, outside_hanging}; // acrender
+pub(crate) use hit::HitWalk; // acrender
 pub use inline_edge::InlineEdge;
 pub use node::*;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};

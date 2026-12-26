@@ -2088,6 +2088,17 @@ impl BaseDocument {
     /// Hit testing consults layout, so [`resolve`](Self::resolve) should be called
     /// before this method to ensure layout is up to date.
     pub fn element_from_point(&self, x: f32, y: f32) -> Option<NodeId> {
+        let (x, y) = self.point_in_page(x, y)?;
+        let Some(hit) = self.hit(x, y) else {
+            // The point is within the viewport but over no box: the root element
+            // (which covers the viewport in an HTML document) is the hit target
+            return self.try_root_element().map(|root| root.id);
+        };
+        self.element_at_hit(hit.node_id)
+    }
+
+    /// acrender: where the point (x, y) of the viewport is in the page; none outside the viewport
+    fn point_in_page(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         let viewport = self.viewport();
         let scale = viewport.scale();
         let (viewport_width, viewport_height) = (
@@ -2109,14 +2120,13 @@ impl BaseDocument {
         // viewport scrolls), so the viewport's scroll offset is added; without it a scrolled page
         // answered with whatever lay at that point before scrolling
         let scroll = self.viewport_scroll();
-        let Some(hit) = self.hit(x + scroll.x as f32, y + scroll.y as f32) else {
-            // The point is within the viewport but over no box: the root element
-            // (which covers the viewport in an HTML document) is the hit target
-            return self.try_root_element().map(|root| root.id);
-        };
+        Some((x + scroll.x as f32, y + scroll.y as f32))
+    }
 
-        // Resolve anonymous boxes / pseudo-elements, then text nodes, to elements
-        let mut node_id = self.nearest_non_anonymous_ancestor(hit.node_id)?;
+    /// acrender: the element the hit on `node_id` is: anonymous boxes and pseudo-elements, then text
+    /// nodes, are resolved to theirs
+    fn element_at_hit(&self, node_id: NodeId) -> Option<NodeId> {
+        let mut node_id = self.nearest_non_anonymous_ancestor(node_id)?;
         loop {
             let node = self.get_node(node_id)?;
             if node.is_element() {
@@ -2129,33 +2139,30 @@ impl BaseDocument {
     /// All elements at viewport coordinates (x, y), from topmost to bottommost,
     /// as for `document.elementsFromPoint()`.
     ///
-    /// The spec's paint-order list is approximated with the hit element followed
-    /// by its ancestor elements (which is correct for non-overlapping content).
+    /// acrender: all boxes, runs of text and shapes at the point, from the top; an element is there
+    /// more than once when something else is between its own box and that of a pseudo-element of
+    /// its, as in Chrome.
     /// As with [`element_from_point`](Self::element_from_point), layout should be
     /// resolved before calling this method.
     pub fn elements_from_point(&self, x: f32, y: f32) -> Vec<NodeId> {
-        use acss::properties::keywords::Visibility;
-        let mut element_ids = Vec::new();
-        let mut current = self.element_from_point(x, y);
-        while let Some(node_id) = current {
-            // acrender: an ancestor with `visibility: hidden` is not a hit-test target (only the visible
-            // box inside it was hit)
-            let hidden = self
-                .get_node(node_id)
-                .and_then(|node| node.style())
-                .is_some_and(|style| *style.groups.visibility() != Visibility::Visible);
-            if !hidden {
-                element_ids.push(node_id);
-            }
-            current = self
-                .get_node(node_id)
-                .and_then(|node| node.parent)
-                .filter(|parent_id| {
-                    self.get_node(*parent_id)
-                        .is_some_and(|node| node.is_element())
-                });
+        let Some((x, y)) = self.point_in_page(x, y) else {
+            return Vec::new();
+        };
+        let Some(root) = self.try_root_element() else {
+            return Vec::new();
+        };
+        let mut walk = crate::node::HitWalk::of_all();
+        root.hit_inner(x, y, self.viewport().scale_f64(), &mut walk);
+        let hits = walk.all.unwrap_or_default();
+        let mut elements: Vec<NodeId> = (hits.iter())
+            .filter_map(|hit| self.element_at_hit(hit.node_id))
+            .collect();
+        // the root element covers the viewport
+        if elements.last() != Some(&root.id) {
+            elements.push(root.id);
         }
-        element_ids
+        elements.dedup();
+        elements
     }
 
     /// Walk up the tree to the nearest DOM node whose id is stable across
@@ -2377,11 +2384,11 @@ impl BaseDocument {
             tracing::warn!("No DOM - not resolving hit test");
             return (None, None);
         }
-        let mut scrollbar = None;
+        let mut walk = crate::node::HitWalk::default();
         let hit = self
             .root_element()
-            .hit_inner(x, y, self.viewport().scale_f64(), &mut scrollbar);
-        (hit, scrollbar)
+            .hit_inner(x, y, self.viewport().scale_f64(), &mut walk);
+        (hit, walk.scrollbar)
     }
 
     pub fn set_hover_to(&mut self, x: f32, y: f32) -> bool {

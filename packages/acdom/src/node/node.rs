@@ -1,5 +1,7 @@
-use super::{ElementState, TextBrush, TextLayout};
+use super::{ElementState, HitWalk, TextBrush, TextLayout};
 use crate::Document;
+#[cfg(feature = "svg")]
+use crate::svg::SvgHit;
 use crate::layout::damage::RestyleDamage;
 use crate::layout::display::{Display, DisplayInside, DisplayOutside};
 use crate::layout::paint_tree::{HoistedPaintChild, StackingContext};
@@ -1346,11 +1348,11 @@ impl Node {
     /// TODO: z-index
     /// (If multiple children are positioned at the position then a random one will be recursed into)
     pub fn hit(&self, x: f32, y: f32, scale: f64) -> Option<HitResult> {
-        self.hit_inner(x, y, scale, &mut None)
+        self.hit_inner(x, y, scale, &mut HitWalk::default())
     }
 
     /// [`hit`](Self::hit), also resolving the innermost overlay scrollbar
-    /// thumb under the point into `scrollbar` during the same descent (so
+    /// thumb under the point into `walk` during the same descent (so
     /// thumb hit-testing shares the exact coordinate handling — transforms
     /// included — of every other hit test).
     pub(crate) fn hit_inner(
@@ -1358,7 +1360,7 @@ impl Node {
         x: f32,
         y: f32,
         scale: f64,
-        scrollbar: &mut Option<crate::node::ScrollbarRef>,
+        walk: &mut HitWalk,
     ) -> Option<HitResult> {
         use acss::properties::keywords::PointerEvents;
         use acss::properties::keywords::Visibility;
@@ -1366,7 +1368,7 @@ impl Node {
         // acrender: a positioned inline span, a layer of its stacking context, is hit where it draws
         // its part of its inline root's lines (`hit_layer` gives the root it has noted)
         if self.is_layered_inline() {
-            return self.hit_span_layer(self.inline_root_ancestor()?, x, y);
+            return self.hit_span_layer(self.inline_root_ancestor()?, x, y, walk);
         }
 
         // pointer-events:none makes this element transparent to hits, but its
@@ -1400,13 +1402,14 @@ impl Node {
         // render/element/tree.rs), so a point outside it reaches none of the descendants: a
         // scrolled card above its scroller's top edge is not under the point any more
         let clipped_out = self.clips_overflow() && !self.overflow_clip_contains(local_x, local_y);
-        let own_hit = |x, y| {
-            (matches_self && !pointer_events_none).then_some(HitResult {
+        let own_hit = |x, y, walk: &mut HitWalk| match matches_self && !pointer_events_none {
+            true => walk.met(HitResult {
                 node_id: self.id,
                 x,
                 y,
                 is_text: false,
-            })
+            }),
+            false => None,
         };
 
         // acrender: `(x, y)` is in this box's border-box space with its scroll applied, where its
@@ -1418,12 +1421,12 @@ impl Node {
         // acrender: the layers in reverse paint order; with this box's overflow clip around the
         // point (`clipped_out`), only those adopted from a containing block outside it (a fixed
         // submenu nested in a scrolling fixed menu), which paint outside the clip
-        let layers = |negative: bool, scrollbar: &mut Option<crate::node::ScrollbarRef>| {
+        let layers = |negative: bool, walk: &mut HitWalk| {
             sc?.layers(negative)
                 .iter()
                 .rev()
                 .filter(|child| !clipped_out || child.escapes_overflow_of(self.tree(), self.id))
-                .find_map(|child| self.hit_layer(child, x, y, scale, scrollbar))
+                .find_map(|child| self.hit_layer(child, x, y, scale, walk))
         };
 
         // acrender: the areas below take in their top-left edges, not their bottom-right ones, as
@@ -1444,19 +1447,12 @@ impl Node {
             None => false,
         };
 
-        // `scrollable_overflow` is stored in device (scaled) pixels, whereas the
-        // coordinates here are in CSS pixels, so unscale it before comparing.
-        let overflow = *self.scrollable_overflow();
-
-        let matches_overflow = x >= (overflow.x0 / scale) as f32
-            && x < (overflow.x1 / scale) as f32
-            && y >= (overflow.y0 / scale) as f32
-            && y < (overflow.y1 / scale) as f32;
+        let matches_overflow = self.overflow_contains(x, y, scale);
 
         // acrender: what the tree of an `<svg>` has there, in it or past it
         let in_svg = match clipped_out {
             true => None,
-            false => self.hit_svg_tree(x, y, scale, scrollbar),
+            false => self.hit_svg_tree(x, y, scale, walk),
         };
         if !matches_self
             && !matches_content
@@ -1470,20 +1466,20 @@ impl Node {
         // Descendants overwrite, so the innermost scroll container's thumb
         // wins. Thumb coords are border-box relative (unscrolled).
         if matches_self && let Some(sb) = self.scrollbar_at_local(local_x as f64, local_y as f64) {
-            *scrollbar = Some(sb);
+            walk.scrollbar = Some(sb);
         }
 
         // acrender: layers with z-index >= 0, positioned boxes with z-index: auto among them in tree order
         // (CSS 2.1 Appendix E steps 8 and 9)
-        if matches_hoisted_content && let Some(hit) = layers(false, scrollbar) {
+        if matches_hoisted_content && let Some(hit) = layers(false, walk) {
             return Some(hit);
         }
 
         if clipped_out {
-            if matches_hoisted_content && let Some(hit) = layers(true, scrollbar) {
+            if matches_hoisted_content && let Some(hit) = layers(true, walk) {
                 return Some(hit);
             }
-            return own_hit(x, y);
+            return own_hit(x, y, walk);
         }
 
         if in_svg.is_some() {
@@ -1493,28 +1489,28 @@ impl Node {
         // acrender: in reverse paint order (CSS 2.1 Appendix E steps 7 to 4): the inline content of
         // the in-flow boxes painted in phases, later over earlier, then this box's own; their
         // floats; their backgrounds and borders
-        if let Some(hit) = self.hit_flow(x, y, scale, scrollbar, FlowPhase::InlineContent) {
+        if let Some(hit) = self.hit_flow(x, y, scale, walk, FlowPhase::InlineContent) {
             return Some(hit);
         }
-        if let Some(hit) = self.hit_text(x, y) {
+        if let Some(hit) = self.hit_marker_and_lines(x, y, walk) {
             return Some(hit);
         }
-        if let Some(hit) = self.hit_flow(x, y, scale, scrollbar, FlowPhase::Floats) {
+        if let Some(hit) = self.hit_flow(x, y, scale, walk, FlowPhase::Floats) {
             return Some(hit);
         }
-        if let Some(hit) = self.hit_flow(x, y, scale, scrollbar, FlowPhase::Backgrounds) {
+        if let Some(hit) = self.hit_flow(x, y, scale, walk, FlowPhase::Backgrounds) {
             return Some(hit);
         }
 
         // acrender: negative z-index layers paint above this box's background and borders, below
         // all else it paints (CSS 2.1 Appendix E step 3)
-        if matches_hoisted_content && let Some(hit) = layers(true, scrollbar) {
+        if matches_hoisted_content && let Some(hit) = layers(true, walk) {
             return Some(hit);
         }
 
         // Self (this node)
         let (x, y) = self.own_hit_point(x, y);
-        own_hit(x, y)
+        own_hit(x, y, walk)
     }
 
     /// acrender: the tree an inline `<svg>` is drawn from
@@ -1535,7 +1531,7 @@ impl Node {
         x: f32,
         y: f32,
         scale: f64,
-        scrollbar: &mut Option<crate::node::ScrollbarRef>,
+        walk: &mut HitWalk,
     ) -> Option<HitResult> {
         let svg = self.svg_tree()?;
         let layout = self.final_layout();
@@ -1543,20 +1539,25 @@ impl Node {
             f64::from(x - layout.border.left - layout.padding.left),
             f64::from(y - layout.border.top - layout.padding.top),
         );
-        let mut in_box = None;
-        let shape = svg.hit(at, &mut |id| {
-            let node = self.tree().get(id);
-            in_box = node.and_then(|node| node.hit_inner(x, y, scale, scrollbar));
-            in_box.is_some()
+        let mut met = None;
+        svg.hit(at, &mut |target| {
+            met = match target {
+                SvgHit::Box(id) => (self.tree().get(id))
+                    .and_then(|node| node.hit_inner(x, y, scale, walk)),
+                // all that is there names the shapes too
+                SvgHit::Shape(shape) => walk.met(HitResult {
+                    node_id: match walk.all {
+                        Some(_) => shape,
+                        None => self.id,
+                    },
+                    x,
+                    y,
+                    is_text: false,
+                }),
+            };
+            met.is_some()
         });
-        in_box.or_else(|| {
-            shape.map(|_| HitResult {
-                node_id: self.id,
-                x,
-                y,
-                is_text: false,
-            })
-        })
+        met
     }
 
     #[cfg(not(feature = "svg"))]
@@ -1566,7 +1567,7 @@ impl Node {
         _: f32,
         _: f32,
         _: f64,
-        _: &mut Option<crate::node::ScrollbarRef>,
+        _: &mut HitWalk,
     ) -> Option<HitResult> {
         None
     }
@@ -1577,6 +1578,16 @@ impl Node {
     fn border_box_contains(&self, x: f32, y: f32) -> bool {
         let size = self.final_layout().size;
         (0.0..size.width).contains(&x) && (0.0..size.height).contains(&y)
+    }
+
+    /// acrender: whether `(x, y)`, in this box's border-box space with its scroll applied, is where
+    /// it or what it holds can be: in its scrollable overflow, or in its ink, which the boxes of the
+    /// inline elements in its lines are in with their vertical padding and border
+    fn overflow_contains(&self, x: f32, y: f32, scale: f64) -> bool {
+        // both are in device pixels
+        let area = self.scrollable_overflow().union(*self.ink_overflow());
+        let (x, y) = (f64::from(x) * scale, f64::from(y) * scale);
+        (area.x0..area.x1).contains(&x) && (area.y0..area.y1).contains(&y)
     }
 
     /// acrender: whether `(x, y)`, in this box's border-box space, is inside its overflow clip:
@@ -1606,37 +1617,6 @@ impl Node {
         }
     }
 
-    /// acrender: hit-test this box's own inline content at `(x, y)` (its border-box space with its
-    /// scroll applied): the text under the point, by the element whose text it is
-    fn hit_text(&self, x: f32, y: f32) -> Option<HitResult> {
-        use acss::properties::keywords::PointerEvents;
-        use acss::properties::keywords::Visibility;
-        if !self.flags.is_inline_root() {
-            return None;
-        }
-        // acrender: the text is relative to the content box
-        let layout = self.final_layout();
-        let x = x - layout.padding.left - layout.border.left;
-        let y = y - layout.padding.top - layout.border.top;
-        let ild = self.element_data()?.inline_layout_data.as_ref()?;
-        let y = y - ild.block_offset;
-        let cluster = self.cluster_at(ild, x, y)?;
-        let node_id = cluster.style().brush.id;
-        let element = self.with(node_id);
-        let text_pointer_events_none = element.style().is_some_and(|style| {
-            *style.groups.pointer_events() == PointerEvents::None
-                || *style.groups.visibility() != Visibility::Visible
-        });
-        // acrender: text a slot was given is that of the host
-        let node_id = element.host_of_given().unwrap_or(node_id);
-        (!text_pointer_events_none).then_some(HitResult {
-            node_id,
-            x,
-            y,
-            is_text: true,
-        })
-    }
-
     /// acrender: hit-test in `phase` the in-flow children of this box (its paint children), in
     /// reverse paint order, at `(x, y)` (this box's border-box space with its scroll applied): each
     /// painted in phases in that phase, each painted whole ([`Node::painted_whole_in`]) in its
@@ -1646,7 +1626,7 @@ impl Node {
         x: f32,
         y: f32,
         scale: f64,
-        scrollbar: &mut Option<crate::node::ScrollbarRef>,
+        walk: &mut HitWalk,
         phase: FlowPhase,
     ) -> Option<HitResult> {
         // acrender: the boxes in the tree of an `<svg>` are hit with its shapes (`hit_svg_tree`)
@@ -1662,10 +1642,10 @@ impl Node {
             };
             let hit = match child.painted_whole_in(self) {
                 Some(whole) if whole == phase => {
-                    crate::with_stack(|| child.hit_inner(x, y, scale, scrollbar))
+                    crate::with_stack(|| child.hit_inner(x, y, scale, walk))
                 }
                 Some(_) => None,
-                None => crate::with_stack(|| child.hit_phase(x, y, scale, scrollbar, phase)),
+                None => crate::with_stack(|| child.hit_phase(x, y, scale, walk, phase)),
             };
             if hit.is_some() {
                 return hit;
@@ -1684,7 +1664,7 @@ impl Node {
         x: f32,
         y: f32,
         scale: f64,
-        scrollbar: &mut Option<crate::node::ScrollbarRef>,
+        walk: &mut HitWalk,
         phase: FlowPhase,
     ) -> Option<HitResult> {
         use acss::properties::keywords::PointerEvents;
@@ -1695,14 +1675,10 @@ impl Node {
         let clipped_out = self.clips_overflow() && !self.overflow_clip_contains(local_x, local_y);
         let x = local_x + self.scroll_offset().x as f32;
         let y = local_y + self.scroll_offset().y as f32;
-        let overflow = *self.scrollable_overflow();
-        let matches_overflow = x >= (overflow.x0 / scale) as f32
-            && x < (overflow.x1 / scale) as f32
-            && y >= (overflow.y0 / scale) as f32
-            && y < (overflow.y1 / scale) as f32;
+        let matches_overflow = self.overflow_contains(x, y, scale);
         // acrender: what the tree of an `<svg>` has there, in it or past it
         let in_svg = match phase {
-            FlowPhase::InlineContent if !clipped_out => self.hit_svg_tree(x, y, scale, scrollbar),
+            FlowPhase::InlineContent if !clipped_out => self.hit_svg_tree(x, y, scale, walk),
             _ => None,
         };
         if in_svg.is_some() {
@@ -1711,18 +1687,21 @@ impl Node {
         if !matches_self && !matches_overflow {
             return None;
         }
-        let own_hit = || {
+        let own_hit = |walk: &mut HitWalk| {
             let pointer_events_none = self.style().is_some_and(|style| {
                 *style.groups.pointer_events() == PointerEvents::None
                     || *style.groups.visibility() != Visibility::Visible
             });
             let (x, y) = self.own_hit_point(x, y);
-            (matches_self && !pointer_events_none).then_some(HitResult {
-                node_id: self.id,
-                x,
-                y,
-                is_text: false,
-            })
+            match matches_self && !pointer_events_none {
+                true => walk.met(HitResult {
+                    node_id: self.id,
+                    x,
+                    y,
+                    is_text: false,
+                }),
+                false => None,
+            }
         };
         match phase {
             FlowPhase::InlineContent => {
@@ -1731,29 +1710,29 @@ impl Node {
                 if matches_self
                     && let Some(sb) = self.scrollbar_at_local(local_x as f64, local_y as f64)
                 {
-                    *scrollbar = Some(sb);
+                    walk.scrollbar = Some(sb);
                 }
                 if clipped_out {
                     return None;
                 }
-                if let Some(hit) = self.hit_flow(x, y, scale, scrollbar, phase) {
+                if let Some(hit) = self.hit_flow(x, y, scale, walk, phase) {
                     return Some(hit);
                 }
-                if let Some(hit) = self.hit_text(x, y) {
+                if let Some(hit) = self.hit_marker_and_lines(x, y, walk) {
                     return Some(hit);
                 }
                 let replaced = self
                     .element_data()
                     .is_some_and(crate::layout::replaced::is_replaced_element);
-                if replaced { own_hit() } else { None }
+                if replaced { own_hit(walk) } else { None }
             }
             FlowPhase::Floats if clipped_out => None,
-            FlowPhase::Floats => self.hit_flow(x, y, scale, scrollbar, phase),
+            FlowPhase::Floats => self.hit_flow(x, y, scale, walk, phase),
             FlowPhase::Backgrounds => {
-                if !clipped_out && let Some(hit) = self.hit_flow(x, y, scale, scrollbar, phase) {
+                if !clipped_out && let Some(hit) = self.hit_flow(x, y, scale, walk, phase) {
                     return Some(hit);
                 }
-                own_hit()
+                own_hit(walk)
             }
         }
     }
@@ -1790,7 +1769,7 @@ impl Node {
         x: f32,
         y: f32,
         scale: f64,
-        scrollbar: &mut Option<crate::node::ScrollbarRef>,
+        walk: &mut HitWalk,
     ) -> Option<HitResult> {
         let tree = self.tree();
         let node = tree.get(child.node_id)?;
@@ -1804,14 +1783,14 @@ impl Node {
             let location = node.final_layout().location;
             let (local_x, local_y) = (x - pos.x - location.x, y - pos.y - location.y);
             if let Some(thumb) = node.scrollbar_at_local(local_x as f64, local_y as f64) {
-                *scrollbar = Some(thumb);
+                walk.scrollbar = Some(thumb);
             }
             return None;
         }
         if let Some(root) = child.inline_root {
-            return node.hit_span_layer(tree.get(root)?, x - pos.x, y - pos.y);
+            return node.hit_span_layer(tree.get(root)?, x - pos.x, y - pos.y, walk);
         }
-        crate::with_stack(|| node.hit_inner(x - pos.x, y - pos.y, scale, scrollbar))
+        crate::with_stack(|| node.hit_inner(x - pos.x, y - pos.y, scale, walk))
     }
 
     /// Find the inline root ancestor of this node (or self if this is an inline root).
@@ -1827,130 +1806,6 @@ impl Node {
         }
     }
 
-    /// acrender: the cluster of this inline root's text at `(x, y)` (relative to its first line),
-    /// where it is drawn: moved by the relatively positioned spans it is in. Text such a span moves
-    /// comes first, as it paints above the text that stays (a positioned box)
-    fn cluster_at<'a>(
-        &self,
-        text: &'a TextLayout,
-        x: f32,
-        y: f32,
-    ) -> Option<Cluster<'a, TextBrush>> {
-        let scale = text.layout.scale();
-        // acrender: only within the lines (Parley takes a point above or below them to the first
-        // or last line); Chrome hits the box under the lines' text there
-        let mut lines = text.layout.lines().map(|line| {
-            (
-                line.metrics().block_min_coord,
-                line.metrics().block_max_coord,
-            )
-        });
-        let (top, mut bottom) = lines.next()?;
-        if let Some((_, last)) = lines.next_back() {
-            bottom = last;
-        }
-        if !(top..bottom).contains(&(y * scale)) {
-            return None;
-        }
-        let (cluster, _) = Cluster::from_point_exact(&text.layout, x * scale, y * scale)?;
-        // acrender: the text of a positioned span (all text relative positioning moves is in one)
-        // is hit with its layer (`hit_span_layer`), not with the lines
-        let layered = text.layer_of(cluster.style().brush.id).is_some();
-        // acrender: collapsible white space a line ends with is out of the line (Chrome): no text
-        // is hit over it
-        let taken_out = self.is_taken_out(text, &cluster);
-        (!layered && !taken_out).then_some(cluster)
-    }
-
-    /// acrender: the hit on this positioned inline span (see
-    /// [`is_layered_inline`](Self::is_layered_inline)) at `(x, y)` in the border-box space of
-    /// `root`, its inline root: the text it draws itself (not that of the positioned spans in it, nor its boxes,
-    /// which are layers of their own), moved by its offsets, the last drawn of it there. Its
-    /// bounds are checked first, so that a point away from it costs no walk of the lines
-    fn hit_span_layer(&self, root: &Node, x: f32, y: f32) -> Option<HitResult> {
-        use acss::properties::keywords::{PointerEvents, Visibility};
-        let text = root.element_data()?.inline_layout_data.as_deref()?;
-        let layout = root.final_layout();
-        let x = x - layout.padding.left - layout.border.left;
-        let y = y - layout.padding.top - layout.border.top;
-        let line_y = y - text.block_offset;
-        let bounds = text.span_layers.bounds.get(&self.id)?;
-        let inside = (bounds.left..bounds.right).contains(&x)
-            && (bounds.top..bounds.bottom).contains(&line_y);
-        if !inside {
-            return None;
-        }
-        let scale = text.layout.scale();
-        let rtl = text.layout.is_rtl();
-        let own_shift = text.shift_of(self.id);
-        // Whether each layer met is this span's or one in it (memoised up the spans they are in)
-        let mut inside: std::collections::HashMap<NodeId, bool> = std::collections::HashMap::new();
-        inside.insert(self.id, true);
-        let mut is_inside = |layer: NodeId| -> bool {
-            let mut chain = Vec::new();
-            let mut at = Some(layer);
-            let found = loop {
-                let Some(layer) = at else {
-                    break false;
-                };
-                if let Some(&known) = inside.get(&layer) {
-                    break known;
-                }
-                chain.push(layer);
-                at = text.span_layers.outer.get(&layer).copied();
-            };
-            for layer in chain {
-                inside.insert(layer, found);
-            }
-            found
-        };
-        let mut found = None;
-        for line in text.layout.lines() {
-            let metrics = line.metrics();
-            let strip = crate::node::hanging_white_space(&line, rtl);
-            let mut edge = metrics.offset + metrics.inline_min_coord;
-            for run in line.runs() {
-                for cluster in run.visual_clusters() {
-                    #[cfg(test)]
-                    crate::node::shift_work::step();
-                    let start = edge;
-                    let advance = cluster.advance();
-                    edge += advance;
-                    let id = cluster.style().brush.id;
-                    let Some(layer) = text.layer_of(id) else {
-                        continue;
-                    };
-                    // acrender: where a positioned span in this one would be without its own
-                    // offsets is this span's (its background is under it), as Chrome hits it
-                    let (id, shift) = match layer == self.id {
-                        true => (id, text.shift_of(id)),
-                        false if is_inside(layer) => (self.id, own_shift),
-                        false => continue,
-                    };
-                    let (px, py) = ((x - shift.x) * scale, (line_y - shift.y) * scale);
-                    let across = (start..start + advance).contains(&px);
-                    let down = (metrics.block_min_coord..metrics.block_max_coord).contains(&py);
-                    let taken_out = crate::node::outside_hanging(start, edge, strip).is_none()
-                        && !self.with(id).preserves_white_space();
-                    if across && down && !taken_out {
-                        found = Some(id);
-                    }
-                }
-            }
-        }
-        let id = found?;
-        let hidden = self.with(id).style().is_some_and(|style| {
-            *style.groups.pointer_events() == PointerEvents::None
-                || *style.groups.visibility() != Visibility::Visible
-        });
-        (!hidden).then_some(HitResult {
-            node_id: id,
-            x,
-            y,
-            is_text: true,
-        })
-    }
-
     /// acrender: whether `cluster` of `text` is collapsible white space its line ends with, which
     /// Chrome takes out of the line (see [`is_taken_out`](crate::node::is_taken_out))
     fn is_taken_out(&self, text: &TextLayout, cluster: &Cluster<'_, TextBrush>) -> bool {
@@ -1960,7 +1815,7 @@ impl Node {
     }
 
     /// acrender: the cluster at `(x, y)` that a relatively positioned span moves there, with the
-    /// side of it the point is on and how far it is moved (see [`cluster_at`](Self::cluster_at)):
+    /// side of it the point is on and how far it is moved:
     /// of those there, the one drawn last. One pass over the clusters, each moved by its own shift
     /// (one lookup), so many spans moved by many different offsets cost no more than one
     fn moved_cluster_at<'a>(
@@ -2436,6 +2291,19 @@ impl Node {
         origin: taffy::Point<f32>,
         basis: f32,
     ) -> impl Iterator<Item = taffy::Rect<f32>> + 'a {
+        let lines = 0..text.layout.len();
+        self.inline_fragment_boxes_on(inline_root, text, origin, basis, lines)
+    }
+
+    /// acrender: [`inline_fragment_boxes_in`](Self::inline_fragment_boxes_in) on `lines` only
+    pub(crate) fn inline_fragment_boxes_on<'a>(
+        &'a self,
+        inline_root: &'a Node,
+        text: &'a crate::node::TextLayout,
+        origin: taffy::Point<f32>,
+        basis: f32,
+        lines: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = taffy::Rect<f32>> + 'a {
         use parley::PositionedLayoutItem;
 
         let layout = &text.layout;
@@ -2469,7 +2337,7 @@ impl Node {
 
         // A rect per line box (the target's fragments on that line), and one more for preserved
         // white space it has hanging at the line's end
-        layout.lines().flat_map(move |line| {
+        lines.filter_map(|index| layout.get(index)).flat_map(move |line| {
             // acrender: the white space hanging at the line's end: collapsible white space there
             // is in no fragment (an element with nothing else there gets an empty one where it
             // starts), preserved white space is a fragment of its own
@@ -2627,7 +2495,7 @@ impl Node {
 
     /// acrender: the padding + border of each side of this inline element (CSS px); percentages of
     /// `basis`, its containing block's width
-    fn inline_padding_border(&self, basis: f32) -> taffy::Rect<f32> {
+    pub(crate) fn inline_padding_border(&self, basis: f32) -> taffy::Rect<f32> {
         use acss::properties::keywords::BorderStyle;
         use acss::values::calc::ComputedLp;
         let Some(style) = self.style() else {

@@ -152,11 +152,19 @@ impl Text {
     }
 }
 
+/// What [`SvgTree::hit`] finds at a point
+pub(crate) enum SvgHit {
+    /// Where the box of this `<foreignObject>` is laid out: what is in it is hit as boxes are
+    Box(NodeId),
+    /// A shape, picture or text of this element
+    Shape(NodeId),
+}
+
 impl SvgTree {
-    /// The element that takes a hit at `p`, in CSS px (zoomed) from the origin of the content box;
-    /// `boxes` tells whether the box of a `<foreignObject>` where it is laid out does
-    pub(crate) fn hit(&self, p: Point, boxes: &mut dyn FnMut(NodeId) -> bool) -> Option<NodeId> {
-        hit(&self.items, self.transform.inverse() * p, boxes)
+    /// Goes through what is at `p`, in CSS px (zoomed) from the origin of the content box, from the
+    /// top, until `met` says to stop
+    pub(crate) fn hit(&self, p: Point, met: &mut dyn FnMut(SvgHit) -> bool) {
+        hit(&self.items, self.transform.inverse() * p, met);
     }
 
     /// The box of the element `node` itself, not of a copy of it, and the transform from its user
@@ -179,20 +187,22 @@ fn bounds(items: &[Item]) -> Option<Rect> {
     })
 }
 
-fn hit(items: &[Item], p: Point, boxes: &mut dyn FnMut(NodeId) -> bool) -> Option<NodeId> {
-    items.iter().rev().find_map(|item| {
+/// Goes through what of `items` is at `p`, from the top, until `met` says to stop, and whether it
+/// did
+fn hit(items: &[Item], p: Point, met: &mut dyn FnMut(SvgHit) -> bool) -> bool {
+    items.iter().rev().any(|item| {
         let p = item.transform.inverse() * p;
         let clips = item.effects.as_ref().map(|effects| &effects.clips);
         if clips.is_some_and(|clips| !clips.iter().all(|clip| clip.shows(p))) {
-            return None;
+            return false;
         }
         let at = match &item.kind {
             Kind::Group(group) => {
                 if group.clip.is_some_and(|clip| !clip.contains(p)) {
-                    return None;
+                    return false;
                 }
                 let p = group.transform.inverse() * p;
-                return crate::with_stack(|| hit(&group.items, p, boxes));
+                return crate::with_stack(|| hit(&group.items, p, met));
             }
             Kind::Shape(shape) => shape.is_at(p, item.bounds),
             Kind::Text(text) => text.is_at(p, item.bounds),
@@ -201,14 +211,14 @@ fn hit(items: &[Item], p: Point, boxes: &mut dyn FnMut(NodeId) -> bool) -> Optio
                     .is_some_and(|on| on.takes_picture(picture.visible))
                     && item.bounds.is_some_and(|r| r.contains(p))
             }
-            Kind::Foreign(foreign) if foreign.placed => boxes(item.node),
+            Kind::Foreign(foreign) if foreign.placed => return met(SvgHit::Box(item.node)),
             Kind::Foreign(foreign) => {
                 Takes::of(foreign.pointer_events)
                     .is_some_and(|on| on.takes_picture(foreign.visible))
                     && item.bounds.is_some_and(|r| r.contains(p))
             }
         };
-        at.then_some(item.owner)
+        at && met(SvgHit::Shape(item.owner))
     })
 }
 

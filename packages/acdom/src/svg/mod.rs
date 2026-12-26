@@ -40,7 +40,7 @@ pub(crate) use external::{Files, User};
 pub use filter::{Filter, Op, Step};
 pub use foreign::Foreign;
 pub(crate) use foreign::{Placement, laid_out_by};
-pub(crate) use hit::bounds_of;
+pub(crate) use hit::{SvgHit, bounds_of};
 pub use image::Picture;
 pub(crate) use ledger::{Ledger, MOST_WORK};
 pub(crate) use refs::{Refs, Uses};

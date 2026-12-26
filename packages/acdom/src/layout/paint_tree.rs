@@ -276,8 +276,8 @@ impl HoistedPaintChild {
     }
 
     /// acrender: the area the child paints, in CSS pixels relative to the border box of its
-    /// stacking-context root `sc_root_id` (unscrolled): its scrollable overflow, transformed, or a
-    /// span's part of its inline root's lines; `None` for an entry whose node was removed since the
+    /// stacking-context root `sc_root_id` (unscrolled): its scrollable overflow and its ink,
+    /// transformed, or a span's part of its inline root's lines; `None` for an entry whose node was removed since the
     /// lists were built. `scale` is the device pixel ratio `scrollable_overflow` is stored in.
     pub fn area(&self, tree: &NodeTree, sc_root_id: NodeId, scale: f64) -> Option<Rect<f32>> {
         self.area_or_ink(tree, sc_root_id, scale, false)
@@ -306,15 +306,12 @@ impl HoistedPaintChild {
                 .element_data()?
                 .inline_layout_data
                 .as_deref()?;
-            let bounds = match ink {
-                true => text.span_layers.ink.get(&self.node_id).map(|r| Rect {
-                    left: r.x0 as f32,
-                    top: r.y0 as f32,
-                    right: r.x1 as f32,
-                    bottom: r.y1 as f32,
-                }),
-                false => None,
-            };
+            let bounds = text.span_layers.ink.get(&self.node_id).map(|r| Rect {
+                left: r.x0 as f32,
+                top: r.y0 as f32,
+                right: r.x1 as f32,
+                bottom: r.y1 as f32,
+            });
             let bounds = &bounds.or_else(|| text.span_layers.bounds.get(&self.node_id).copied())?;
             let (x, y) = (
                 position.x + text.padding_border.left,
@@ -330,7 +327,8 @@ impl HoistedPaintChild {
         let location = node.final_layout().location;
         let mut overflow = match ink {
             true => *node.filtered_ink(),
-            false => *node.scrollable_overflow(),
+            // the boxes of the inline elements in its lines can be past its scrollable overflow
+            false => (node.scrollable_overflow()).union(*node.ink_overflow()),
         };
         if let Some(transform) = node.transform().as_deref() {
             overflow = transform.transform_rect_bbox(overflow);

@@ -232,8 +232,14 @@ impl SvgHits {
         }
         let p = kurbo::Point::new(f64::from(fx * w), f64::from(fy * h));
         // what is in a <foreignObject> is hit as a box of the page (`Node::hit`), not in here
-        let target = self.painted.tree.hit(p, &mut |_| false)?;
-        doc.get_node(target).map(|n| n.id)
+        let mut target = None;
+        self.painted.tree.hit(p, &mut |hit| {
+            if let crate::svg::SvgHit::Shape(id) = hit {
+                target = Some(id);
+            }
+            target.is_some()
+        });
+        doc.get_node(target?).map(|n| n.id)
     }
 }
 
