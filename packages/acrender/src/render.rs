@@ -332,23 +332,23 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         let Some(node) = self.canvas_background.and_then(|id| self.dom.get_node(id)) else {
             return;
         };
-        let root = self.dom.try_root_element().map_or(Size::ZERO, |r| {
-            let s = r.final_layout().size;
-            Size::new(s.width as f64, s.height as f64)
-        });
         // positioned against the root element's box, painting the whole canvas (at least the viewport)
         let Some(root_element) = self.dom.try_root_element() else {
             return;
         };
-        let mut layout = *root_element.final_layout();
-        layout.location = taffy::Point::ZERO;
+        let layout = *root_element.final_layout();
+        let place = Vec2::new(layout.location.x.into(), layout.location.y.into()) * self.scale;
+        let end =
+            place + Vec2::new(layout.size.width.into(), layout.size.height.into()) * self.scale;
+        // (in the space of the root element's box, which its margins move)
         let canvas = Rect::new(
             0.0,
             0.0,
-            (self.width as f64).max(root.width * self.scale),
-            (self.height as f64).max(root.height * self.scale),
-        );
-        let Some(mut cx) = self.element_cx(node, layout, root_transform) else {
+            (self.width as f64).max(end.x),
+            (self.height as f64).max(end.y),
+        ) - place;
+        let transform = root_transform.pre_translate(place);
+        let Some(mut cx) = self.element_cx(node, layout, transform) else {
             return;
         };
         cx.canvas = Some(canvas);
