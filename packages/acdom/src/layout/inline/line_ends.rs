@@ -146,7 +146,7 @@ impl LineEnds {
 /// Whether there is something to come before the line ends
 fn goes_on(nodes: &NodeTree, pending: &[Step]) -> bool {
     let visits = pending.iter().rev().filter_map(|step| match step {
-        Step::Visit(node, _) => Some(*node),
+        Step::Visit(node, _) | Step::Hoisted(node) => Some(*node),
         Step::Close(_) | Step::CloseAt(..) => None,
     });
     let mut inside: Vec<NodeId> = Vec::new();

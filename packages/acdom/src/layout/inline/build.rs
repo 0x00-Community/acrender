@@ -20,11 +20,13 @@ use crate::{
 
 /// acrender: one step of [`build_inline_layout_into`]: a node to add, with the text
 /// transform of its parent, or the end of an element's span (and the box of its end edge, or
-/// for an element without edges where in the text it starts)
+/// for an element without edges where in the text it starts), or the text of a `display: contents`
+/// element that is laid out as if it were around it
 pub(super) enum Step {
     Visit(NodeId, Rc<CaseTransform>),
     Close(Option<InlineBox>),
     CloseAt(NodeId, crate::node::SpanStart),
+    Hoisted(NodeId),
 }
 
 pub(crate) fn build_inline_layout_into(
@@ -273,9 +275,28 @@ pub(crate) fn build_inline_layout_into(
             acss_to_parley::vertical_align_in(style, parent_box_font_size(nodes, node), scale)
         };
         let text_transform = Rc::new(parent_text_transform.clone());
+        let of_contents = |id: NodeId| {
+            let node = &nodes[id];
+            let parent = node.parent.and_then(|parent| nodes.get(parent));
+            matches!(node.data, NodeData::Text(_))
+                && parent
+                    .and_then(|parent| parent.display_style())
+                    .is_some_and(|display| display.is_contents())
+        };
         let mut pending: Vec<Step> = (content.into_iter().rev())
-            .map(|node| Step::Visit(node, text_transform.clone()))
+            .map(|node| match of_contents(node) {
+                true => Step::Hoisted(node),
+                false => Step::Visit(node, text_transform.clone()),
+            })
             .collect();
+        // the text of an element with `display: contents` is its own, in the box around it
+        let own = |node: &crate::Node| {
+            let style = node.style().map(|s| parley::TextStyle {
+                vertical_align: Default::default(),
+                ..acss_to_parley::style(node.id, s, node.language())
+            });
+            style.unwrap_or_default()
+        };
         let mut line_ends = LineEnds::new(builder.text());
         while let Some(step) = pending.pop() {
             let (node_id, parent_text_transform) = match step {
@@ -294,6 +315,18 @@ pub(crate) fn build_inline_layout_into(
                     }
                     builder.pop_style_span();
                     continue;
+                }
+                Step::Hoisted(node_id) => {
+                    let Some(parent) = nodes[node_id].parent.map(|parent| &nodes[parent]) else {
+                        continue;
+                    };
+                    builder.push_style_span(own(parent));
+                    pending.push(Step::Close(None));
+                    let transform = parent.style();
+                    let transform = transform.map_or(CaseTransform::NONE, |s| {
+                        CaseTransform::from_style(s, parent.language())
+                    });
+                    (node_id, Rc::new(transform))
                 }
             };
             let node = &nodes[node_id];
@@ -331,21 +364,16 @@ pub(crate) fn build_inline_layout_into(
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                         }
                         (DisplayOutside::None, DisplayInside::Contents) => {
-                            // its text is its own, in the box around it
-                            let own = style
-                                .map(|s| parley::TextStyle {
-                                    vertical_align: Default::default(),
-                                    ..acss_to_parley::style(node.id, s, node.language())
-                                })
-                                .unwrap_or_default();
-                            builder.push_style_span(own);
+                            builder.push_style_span(own(node));
                             pending.push(Step::Close(None));
                             let text_transform = Rc::new(text_transform);
+                            let inside = (node.before().into_iter())
+                                .chain(node.children.iter().copied())
+                                .chain(node.after());
+                            let inside: Vec<NodeId> = inside.collect();
                             pending.extend(
-                                node.children
-                                    .iter()
-                                    .rev()
-                                    .map(|&child| Step::Visit(child, text_transform.clone())),
+                                (inside.into_iter().rev())
+                                    .map(|child| Step::Visit(child, text_transform.clone())),
                             );
                         }
                         (DisplayOutside::Inline, DisplayInside::Flow) => {

@@ -541,6 +541,7 @@ fn collect_layout_children_with_wrap(
     }
 
     flush_pseudo_elements(doc, container_node_id);
+    flush_pseudo_elements_of_contents(doc, container_node_id);
 
     let checkbox = doc.nodes[container_node_id]
         .data
@@ -824,6 +825,29 @@ fn pe_content_text(style: &acss::ComputedStyle) -> Option<String> {
             has_string.then_some(text)
         }
         _ => None,
+    }
+}
+
+/// acrender: the `::before` / `::after` of the elements with `display: contents` in `container_id`
+/// are boxes of the container's, which is laid out by what they are
+fn flush_pseudo_elements_of_contents(doc: &mut BaseDocument, container_id: NodeId) {
+    let mut pending = vec![container_id];
+    while let Some(node_id) = pending.pop() {
+        let contents: Vec<NodeId> = doc.nodes[node_id]
+            .children
+            .iter()
+            .copied()
+            .filter(|&child| {
+                doc.nodes[child].is_element()
+                    && doc.nodes[child]
+                        .display_style()
+                        .is_some_and(|display| display.inside() == DisplayInside::Contents)
+            })
+            .collect();
+        for child in contents {
+            flush_pseudo_elements(doc, child);
+            pending.push(child);
+        }
     }
 }
 
@@ -1360,7 +1384,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
             // Set layout_parent for node.
             node.layout_parent.set(Some(parent_id));
 
-            let inside: Option<(NodeId, bool)> = match &node.data {
+            let inside: Option<NodeId> = match &node.data {
                 NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
                     // if the input type is hidden, hide it
                     if *element_data.name.local == *"input"
@@ -1378,7 +1402,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                         }
                         (DisplayOutside::None, DisplayInside::Contents) => {
                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                            Some((parent_id, false))
+                            Some(parent_id)
                         }
                         (DisplayOutside::Inline, DisplayInside::Flow) => {
                             let tag_name = &element_data.name.local;
@@ -1402,7 +1426,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                                 if let Some(element) = node.element_data_mut() {
                                     element.take_inline_layout();
                                 }
-                                Some((node_id, true))
+                                Some(node_id)
                             }
                         }
                         // Inline box
@@ -1418,15 +1442,12 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                 }
                 NodeData::Document(_) => unreachable!(),
             };
-            // its content, to go through next: a `display: contents` element's children (laid
-            // out in its parent), an inline's `::before`, children and `::after`
-            if let Some((layout_parent, pseudos)) = inside {
+            // its content, to go through next: that of a `display: contents` element is laid out in
+            // its parent
+            if let Some(layout_parent) = inside {
                 forget_boxes(doc, node_id);
                 let node = &doc.nodes[node_id];
-                let (before, after) = match pseudos {
-                    true => (node.before(), node.after()),
-                    false => (None, None),
-                };
+                let (before, after) = (node.before(), node.after());
                 pending.extend(after.map(|after| (layout_parent, after)));
                 pending.extend(
                     node.children
@@ -1618,6 +1639,80 @@ mod tests {
             let rect = doc.get_client_bounding_rect(by_id(&doc, "a")).unwrap();
             let rect = [rect.x, rect.y, rect.width, rect.height];
             assert_eq!(rect, [0.0, 0.0, 600.0, 40.0], "{style}");
+        }
+    }
+
+    /// The texts in the lines of `id` and of the boxes in it, with the font sizes in them
+    fn lines_in(doc: &BaseDocument, id: &str) -> Vec<(String, Vec<f32>)> {
+        let root = by_id(doc, id);
+        let mut lines = Vec::new();
+        for (_, node) in doc.nodes.iter() {
+            let mut around = Some(node.id);
+            while let Some(id) = around.filter(|&id| id != root) {
+                around = doc.nodes[id].parent;
+            }
+            let inline = node
+                .element_data()
+                .and_then(|e| e.inline_layout_data.as_ref());
+            if let (Some(_), Some(inline)) = (around, inline) {
+                let mut sizes = Vec::new();
+                for line in inline.layout.lines() {
+                    sizes.extend(line.runs().map(|run| run.font_size()));
+                }
+                lines.push((inline.text.clone(), sizes));
+            }
+        }
+        lines
+    }
+
+    /// Chrome 159: text right in an element with `display: contents` is that element's, whatever
+    /// box holds it, and its `::before` and `::after` are there with it
+    #[test]
+    fn text_in_an_element_without_a_box_looks_as_the_element_does() {
+        let flex = |display: &str| format!("<div id=t style=display:{display}>C</div>");
+        for (around, before, texts) in [
+            (
+                "<div id=t>C<div></div></div>".to_owned(),
+                "none",
+                &["AB"][..],
+            ),
+            (
+                "<div id=t>C<div></div></div>".to_owned(),
+                "'cd'",
+                &["CDABCD"],
+            ),
+            (flex("flex"), "none", &["AB"]),
+            (flex("flex"), "'cd'", &["AB", "CD", "CD"]),
+            (flex("grid"), "none", &["AB"]),
+        ] {
+            let html = around.replace('C', "<span class=c>ab</span>");
+            let mut doc = load(&format!(
+                "<!doctype html><style>body {{ font: 16px sans-serif }} \
+                 .c {{ display: contents; font-size: 32px; text-transform: uppercase }} \
+                 .c::before, .c::after {{ content: {before} }}</style>{html}",
+            ));
+            doc.resolve(0.0);
+            let mut lines = lines_in(&doc, "t");
+            lines.sort_by(|a, b| a.0.cmp(&b.0));
+            let shown: Vec<&str> = lines.iter().map(|(text, _)| text.as_str()).collect();
+            assert_eq!(shown, texts, "{around} {before}");
+            let sizes = || lines.iter().flat_map(|(_, sizes)| sizes);
+            assert!(sizes().all(|&size| size == 32.0), "{around}: {lines:?}");
+        }
+    }
+
+    /// Two boxes on one line, as they are around text
+    #[test]
+    fn what_is_before_and_after_nothing_in_an_element_without_a_box_shares_a_line() {
+        let mut doc = load(
+            "<!doctype html><style>body { font: 16px/20px sans-serif } .c { display: contents } \
+             .c::before { content: 'ab' } .c::after { content: 'cd' }</style>\
+             <div id=t><span class=c></span></div><div id=u><i class=c><b class=c></b></i></div>",
+        );
+        doc.resolve(0.0);
+        for id in ["t", "u"] {
+            let rect = doc.get_client_bounding_rect(by_id(&doc, id)).unwrap();
+            assert_eq!(rect.height, 20.0, "{id}");
         }
     }
 }
