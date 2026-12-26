@@ -1966,11 +1966,21 @@ impl Node {
         let Some(element) = self.element_data() else {
             return false;
         };
-        if self.flags.is_inline_root() || crate::layout::replaced::is_inline_box_element(element) {
-            return false;
-        }
-        self.style()
-            .is_some_and(|style| Display::from_acss(*style.groups.display()).is_inline_flow())
+        !self.flags.is_inline_root() && self.is_styled_inline(element)
+    }
+
+    /// acrender: whether the element is an inline one of its text by its style, also when it is
+    /// laid out as a box because it holds blocks: such an element has no client size (cssom-view)
+    pub fn is_inline_by_style(&self) -> bool {
+        self.element_data()
+            .is_some_and(|element| self.is_styled_inline(element))
+    }
+
+    fn is_styled_inline(&self, element: &ElementData) -> bool {
+        !crate::layout::replaced::is_inline_box_element(element)
+            && self
+                .style()
+                .is_some_and(|style| Display::from_acss(*style.groups.display()).is_inline_flow())
     }
 
     /// The node whose box this node's `Layout.location` is relative to: the
