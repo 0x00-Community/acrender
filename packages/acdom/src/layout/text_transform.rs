@@ -152,6 +152,11 @@ pub fn security_mask(style: &acss::ComputedStyle) -> Option<char> {
     }
 }
 
+/// acrender: `text` with `mask` in the place of each UTF-16 unit of it
+pub(crate) fn masked(text: &str, mask: char) -> String {
+    text.encode_utf16().map(|_| mask).collect()
+}
+
 /// Language-specific case mapping rules don't apply if an explicit script subtag contradicts
 /// the language's script (e.g. `tr-Cyrl`).
 ///
@@ -224,8 +229,7 @@ impl TextTransformer {
         preceding: &str,
     ) -> &'a str {
         if let Some(mask) = transform.mask {
-            self.output.clear();
-            self.output.extend(text.encode_utf16().map(|_| mask));
+            self.output = masked(text, mask);
             return &self.output;
         }
         if transform.text_transform.is_empty() {

@@ -124,6 +124,10 @@ input[type="hidden" i] {
 /* acrender: native widgets until the page sets `appearance: none` (https://drafts.csswg.org/css-ui-4/#appearance-switching);
    like Chrome they take no input border, padding or background, so a page's own box starts clean, and html.css's
    margins; a box is 13px large by itself, no `width` of a rule (layout/mod.rs), so it stretches where others do */
+input[type="password" i] {
+    -webkit-text-security: disc !important;
+}
+
 input[type="checkbox" i] {
     appearance: auto;
     box-sizing: border-box;

@@ -1117,6 +1117,12 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         unreachable!();
     };
 
+    // acrender: what is shown for the text is of the style
+    let mask = style
+        .as_ref()
+        .and_then(|s| super::text_transform::security_mask(s));
+    let selected = text_input_data.set_mask(mask);
+
     let scale = doc.viewport.scale_f64() as f32;
     let configure = |editor: &mut parley::PlainEditor<TextBrush>| {
         editor.set_scale(scale);
@@ -1178,6 +1184,10 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         }
     }
     text_input_data.editor.refresh_layout(font_ctx, layout_ctx);
+    if let Some(selected) = selected {
+        let mut driver = text_input_data.editor.driver(font_ctx, layout_ctx);
+        driver.select_byte_range(selected.start, selected.end);
+    }
     if let Some(placeholder) = text_input_data.placeholder.as_mut() {
         placeholder.refresh_layout(font_ctx, layout_ctx);
     }

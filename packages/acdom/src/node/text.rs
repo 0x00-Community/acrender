@@ -1,3 +1,6 @@
+use std::ops::Range;
+
+use crate::layout::text_transform::masked; // acrender
 use crate::traits::node_id::NodeId;
 use parley::{ContentWidths, FontContext, LayoutContext};
 
@@ -289,7 +292,7 @@ impl std::fmt::Debug for TextLayout {
 }
 
 pub struct TextInputData {
-    /// A parley TextEditor instance
+    /// A parley TextEditor instance, with the text as it is shown ([`Self::value`] is what it is)
     pub editor: Box<parley::PlainEditor<TextBrush>>,
     /// Whether the input is a singleline or multiline input
     pub is_multiline: bool,
@@ -310,6 +313,8 @@ pub struct TextInputData {
     /// acrender: one line of the field's text (CSS px), from its font's metrics when
     /// `line-height` is `normal`
     pub line_height: f32,
+    /// acrender: the character `-webkit-text-security` shows for each of the text's, and the text
+    secret: Option<(char, String)>,
 }
 
 // FIXME: Implement Clone for PlainEditor
@@ -330,7 +335,67 @@ impl TextInputData {
             char_width: 0.0,
             extra_width: 0.0,
             line_height: 0.0,
+            secret: None,
         }
+    }
+
+    /// acrender: the text of the field, whatever is shown for it
+    pub fn value(&self) -> &str {
+        match &self.secret {
+            Some((_, value)) => value,
+            None => self.editor.raw_text(),
+        }
+    }
+
+    /// acrender: makes `value` the text of the field, which is to be laid out again if it was
+    /// another
+    pub fn set_value(&mut self, value: &str) -> bool {
+        if self.value() == value {
+            return false;
+        }
+        match &mut self.secret {
+            Some((mask, text)) => {
+                value.clone_into(text);
+                self.editor.set_text(&masked(value, *mask));
+            }
+            None => self.editor.set_text(value),
+        }
+        true
+    }
+
+    /// acrender: shows `mask` for each character of the text, or the text. What it returns is to be
+    /// selected once that is laid out: the characters that are selected now
+    pub(crate) fn set_mask(&mut self, mask: Option<char>) -> Option<Range<usize>> {
+        if mask == self.secret.as_ref().map(|(mask, _)| *mask) {
+            return None;
+        }
+        let selected = self.editor.raw_selection();
+        let units = [selected.anchor(), selected.focus()].map(|cursor| {
+            let before = self.editor.raw_text().get(..cursor.index());
+            before.map_or(0, |text| text.encode_utf16().count())
+        });
+        let value = self.value().to_owned();
+        match mask {
+            Some(mask) => {
+                self.editor.set_text(&masked(&value, mask));
+                self.secret = Some((mask, value));
+            }
+            None => {
+                self.editor.set_text(&value);
+                self.secret = None;
+            }
+        }
+        let shown = self.editor.raw_text();
+        let [anchor, focus] = units.map(|units| {
+            let mut left = units;
+            let rest = shown.char_indices().find(|(_, c)| {
+                let before = left == 0;
+                left = left.saturating_sub(c.len_utf16());
+                before
+            });
+            rest.map_or(shown.len(), |(byte, _)| byte)
+        });
+        Some(anchor..focus)
     }
 
     pub fn set_text(
@@ -339,9 +404,9 @@ impl TextInputData {
         layout_ctx: &mut LayoutContext<TextBrush>,
         text: &str,
     ) {
-        if self.editor.text() != text {
-            crate::fonts::seed_fallbacks(&mut font_ctx.collection, text); // acrender
-            self.editor.set_text(text);
+        // acrender: the text may be shown as other characters
+        if self.set_value(text) {
+            crate::fonts::seed_fallbacks(&mut font_ctx.collection, self.editor.raw_text());
             self.editor.driver(font_ctx, layout_ctx).refresh_layout();
         }
     }
@@ -520,5 +585,37 @@ pub(crate) mod shift_work {
     /// The steps counted on this thread since the last call
     pub(crate) fn take() -> u64 {
         STEPS.with(|steps| steps.replace(0))
+    }
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::TextInputData;
+
+    /// Chrome 159: a field whose text becomes secret, or is no more, has the same characters
+    /// selected
+    #[test]
+    fn a_mask_keeps_the_value_and_the_selected_characters() {
+        let mut field = TextInputData::new(false);
+        assert!(field.set_value("a\u{1f600}bc"));
+        assert_eq!(field.set_mask(Some('*')), Some(0..0));
+        assert_eq!(
+            (field.editor.raw_text(), field.value()),
+            ("*****", "a\u{1f600}bc")
+        );
+        assert_eq!(field.set_mask(Some('*')), None);
+        assert!(!field.set_value("a\u{1f600}bc"));
+
+        let mut fonts = parley::FontContext::new();
+        let mut layouts = parley::LayoutContext::new();
+        let mut driver = field.editor.driver(&mut fonts, &mut layouts);
+        driver.select_byte_range(4, 3);
+        assert_eq!(field.set_mask(Some('\u{2022}')), Some(12..9));
+        let mut driver = field.editor.driver(&mut fonts, &mut layouts);
+        driver.select_byte_range(12, 9);
+        assert_eq!(field.set_mask(None), Some(6..5));
+        assert_eq!(field.editor.raw_text(), "a\u{1f600}bc");
+        assert!(field.set_value("x"));
+        assert_eq!(field.value(), "x");
     }
 }
