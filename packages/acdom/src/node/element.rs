@@ -201,6 +201,8 @@ pub struct LayoutData {
     pub disturbed: bool,
     /// acrender: where the box is seen, when it is in space (see `layout::space`)
     pub space: Option<Box<crate::layout::space::Space>>,
+    /// acrender: what it scrolls over, when transforms change that (see `layout::reach`)
+    pub moved: Option<Box<crate::layout::reach::Moved>>,
     /// acrender: the layout of a box in the columns of a multi-column container as it was in the one
     /// column its content was laid out in (see `layout::multicol`)
     pub strip: Option<Box<Layout>>,
@@ -275,6 +277,7 @@ impl LayoutData {
             laid_out: false,
             disturbed: false,
             space: None,
+            moved: None,
             strip: None,
             fragments: None,
             parts: None,

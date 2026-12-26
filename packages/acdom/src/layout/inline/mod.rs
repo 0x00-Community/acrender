@@ -1,6 +1,6 @@
 mod balance; // acrender
 mod bidi; // acrender
-mod boxes;
+pub(super) mod boxes;
 mod breaks; // acrender
 mod build;
 #[cfg(feature = "floats")]

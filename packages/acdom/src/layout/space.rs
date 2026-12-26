@@ -57,6 +57,8 @@ struct Context {
     bare: Vec<NodeId>,
     /// The area they take and the area they may paint, where `Space::map` puts them
     reach: [Rect; 2],
+    /// The area they take in what is scrolled (see `layout::reach`)
+    scrolled: Rect,
     /// Where the root is in the box around it, when it is seen in the perspective of that one
     seen_from: Option<taffy::Point<f32>>,
 }
@@ -71,6 +73,11 @@ pub struct Plane {
 }
 
 impl Space {
+    /// The area that the 3D rendering context it is the root of takes in what is scrolled
+    pub(super) fn scrolled_area(&self) -> Option<Rect> {
+        Some(self.context.as_ref()?.scrolled)
+    }
+
     /// The boxes of the 3D rendering context it is the root of, in the order they paint, when that
     /// is not the order of the page
     pub fn planes(&self) -> Option<&[Plane]> {
@@ -286,6 +293,11 @@ impl BaseDocument {
         self.nodes[id].space().is_some() || self.role_in_space(id, scale) != Role::Plain
     }
 
+    /// Whether the root of a 3D rendering context places the box `id`, which is not that root
+    pub(super) fn is_placed_in_space(&self, id: NodeId, scale: f64) -> bool {
+        self.role_in_space(id, scale) == Role::Member
+    }
+
     /// Works out the transform of the box `id`, with where it is in space when it has a 3D
     /// rendering context of its own: what it holds has been worked out
     pub(crate) fn place_box(&mut self, id: NodeId, scale: f64) {
@@ -378,6 +390,12 @@ impl BaseDocument {
             }
         }
         let reach = reach.map(Option::unwrap_or_default);
+        let scrolled = shown.iter().filter_map(|&member| {
+            let map = self.nodes[member].space()?.map;
+            let area = map.rect_bbox(self.reach_in_space(member, scale));
+            (area.is_finite() && !area.is_zero_area()).then_some(area)
+        });
+        let scrolled = scrolled.reduce(|all, area| all.union(area));
 
         // the order of the page unless something is in front of what comes after it
         let (bare, drawn): (Vec<NodeId>, Vec<NodeId>) = match members.len() {
@@ -411,6 +429,7 @@ impl BaseDocument {
                 planes,
                 bare,
                 reach,
+                scrolled: scrolled.unwrap_or_default(),
                 seen_from,
             }));
         }

@@ -172,6 +172,13 @@ impl BaseDocument {
 
         // Resolve transforms
         self.resolve_transforms(root_node_id);
+        // acrender: what scrolls may end before the offset it has now
+        if std::mem::take(&mut self.scrolled_areas_moved) {
+            if self.clamp_scroll_offsets() {
+                self.follow_anchors();
+            }
+            self.nodes.bump_geometry_generation();
+        }
         self.follow_scroll_in_space(); // acrender
         self.scroll_to_initial_targets(); // acrender
         self.snap_after_layout(); // acrender
@@ -362,12 +369,13 @@ impl BaseDocument {
             false => ink.union(overflow),
         };
         *self.nodes[node_id].scrollable_overflow_mut() = overflow;
+        *self.nodes[node_id].layout_children.get_mut() = layout_children;
+        self.scrolled_areas_moved |= self.settle_scrolled_area(node_id, scale); // acrender
         let laid_out = laid_out(&self.nodes[node_id]);
         let data = self.nodes[node_id].layout_data_mut();
         data.ink_overflow = ink;
         data.overflow_of = laid_out;
         data.laid_out = false;
-        *self.nodes[node_id].layout_children.get_mut() = layout_children;
         let filtered = self.ink_through_filter(node_id, ink, scale);
         self.nodes[node_id].layout_data_mut().filtered_ink = filtered.map(Box::new);
         let ink = filtered.unwrap_or(ink);

@@ -34,6 +34,7 @@ pub mod multicol; // acrender
 pub(crate) mod overflow; // acrender
 pub(crate) mod paint_tree;
 mod ratio; // acrender
+pub(crate) mod reach; // acrender
 pub(crate) mod replaced;
 mod root; // acrender
 mod round; // acrender
@@ -1189,7 +1190,13 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        *self.node_from_id_mut(node_id).final_layout_mut() = *layout;
+        let data = self.node_from_id_mut(node_id).layout_data_mut();
+        data.final_layout = *layout;
+        // acrender: until the transforms are worked out (layout::reach)
+        if let Some(moved) = &mut data.moved {
+            moved.laid = layout.scrollable_overflow_rect;
+            data.final_layout.scrollable_overflow_rect = moved.shown;
+        }
         // acrender: rounding visits every box, so this lists the sticky ones; a table's rows and
         // row groups are not among the boxes it visits in every build, so the table lists them
         let id = dom_node_id(node_id);
