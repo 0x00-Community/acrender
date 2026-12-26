@@ -472,7 +472,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         if self.flags.contains(StyleFlags::IS_SPLIT_INLINE) {
             return taffy::Contain::NONE;
         }
-        convert::contain(*self.style.groups.contain(), self.effective_display())
+        convert::contain((*self.style).containment(), self.effective_display())
     }
 
     #[inline]

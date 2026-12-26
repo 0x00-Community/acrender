@@ -507,6 +507,7 @@ pub(crate) fn style_damage(
             || o.float() != n.float()
             || o.position() != n.position()
             || o.contain() != n.contain()
+            || o.content_visibility() != n.content_visibility()
             || o.visibility() != n.visibility()
             // acrender: `appearance: none` makes a widget an ordinary box
             || o.appearance() != n.appearance()

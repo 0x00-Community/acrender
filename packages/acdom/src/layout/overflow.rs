@@ -422,28 +422,16 @@ impl Node {
     /// containment (`contain: style`, `content`, `strict`, a size `container-type`, a
     /// `content-visibility` other than `visible`) applies to every element; layout, paint and
     /// size containment only to a box that is not a non-atomic inline or an internal table box
-    fn applies_any_containment(&self) -> bool {
-        use acss::properties::keywords::ContentVisibility;
-        use acss::values::effects::Contain;
+    pub fn applies_any_containment(&self) -> bool {
         let Some(style) = self.style() else {
             return false;
         };
         let g = &style.groups;
-        let (style_containment, other) = match g.contain() {
-            Contain::None => (false, false),
-            Contain::Strict | Contain::Content => (true, true),
-            Contain::Flags(flags) => (
-                flags.style,
-                flags.layout || flags.paint || flags.size || flags.inline_size,
-            ),
-        };
-        if style_containment
-            || g.container_type().size.is_some()
-            || *g.content_visibility() != ContentVisibility::Visible
-        {
+        let flags = style.containment();
+        if flags.style || g.container_type().size.is_some() {
             return true;
         }
-        other
+        (flags.layout || flags.paint || flags.size || flags.inline_size)
             && !self.is_non_atomic_inline()
             && self.display_style().is_some_and(|display| {
                 display.outside() != crate::layout::display::DisplayOutside::InternalTable

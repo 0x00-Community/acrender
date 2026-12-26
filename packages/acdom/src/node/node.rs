@@ -11,7 +11,7 @@ use crate::traits::events::{
 use crate::traits::node_id::NodeId;
 use crate::traits::shell::ShellProvider;
 use acss::properties::keywords;
-use acss::properties::keywords::{Direction, Position, WhiteSpaceCollapse};
+use acss::properties::keywords::{ContentVisibility, Direction, Position, WhiteSpaceCollapse};
 use acss::values::number::ComputedZIndex;
 use acss::values::transform::{ComputedRotate, ComputedScale, ComputedTranslate};
 use bitflags::bitflags;
@@ -2060,25 +2060,45 @@ impl Node {
                     || self.data.is_element_with_tag_name(&local_name!("table"))))
     }
 
-    /// acrender: the size containment of this element's box (css-contain-2 §3.1), from `contain`
-    /// or a size `container-type`: `Some(true)` in its inline axis only (`inline-size`),
+    /// acrender: whether what is in this element is skipped (`content-visibility: hidden`): it is
+    /// laid out, for the script that asks where it is, but neither painted nor hit nor focused.
+    /// It is an element that size containment applies to (css-contain-2 §4.1)
+    pub fn skips_contents(&self) -> bool {
+        self.style()
+            .is_some_and(|styles| *styles.groups.content_visibility() == ContentVisibility::Hidden)
+            && self.takes_size_containment()
+    }
+
+    /// acrender: whether what this node is in is skipped
+    pub fn is_skipped(&self) -> bool {
+        let parent = |node: &Node| node.parent.map(|id| self.with(id));
+        std::iter::successors(parent(self), |node| parent(node)).any(Node::skips_contents)
+    }
+
+    /// acrender: the size containment of this element's box (css-contain-2 §3.1), from `contain`,
+    /// `content-visibility` or a size `container-type`: `Some(true)` in its inline axis only (`inline-size`),
     /// `Some(false)` in both, none where it has no effect (no principal box, a table, an internal
     /// table box or a non-atomic inline)
     pub(crate) fn size_containment(&self) -> Option<bool> {
-        use acss::values::effects::Contain;
         let styles = self.style()?;
-        let contain = match styles.groups.contain() {
-            Contain::Strict => Some(false),
-            Contain::Flags(flags) if flags.size => Some(false),
-            Contain::Flags(flags) if flags.inline_size => Some(true),
+        let contain = match styles.containment() {
+            flags if flags.size => Some(false),
+            flags if flags.inline_size => Some(true),
             _ => None,
         };
         let inline_only = match (contain, styles.groups.container_type().size) {
             (Some(false), _) | (_, Some(false)) => false,
             (contain, container) => contain.or(container)?,
         };
-        let display = self.display_style()?;
-        let applies = self.is_element()
+        self.takes_size_containment().then_some(inline_only)
+    }
+
+    /// acrender: whether size containment has an effect on this node
+    fn takes_size_containment(&self) -> bool {
+        let Some(display) = self.display_style() else {
+            return false;
+        };
+        self.is_element()
             && !self.is_non_atomic_inline()
             && !matches!(
                 display.inside(),
@@ -2086,8 +2106,7 @@ impl Node {
                     | crate::layout::display::DisplayInside::Contents
                     | crate::layout::display::DisplayInside::Table
             )
-            && display.outside() != crate::layout::display::DisplayOutside::InternalTable;
-        applies.then_some(inline_only)
+            && display.outside() != crate::layout::display::DisplayOutside::InternalTable
     }
 
     /// acrender: whether this element is not positioned (`position: static`), which decides the
@@ -2864,16 +2883,12 @@ pub(crate) fn style_forms_stacking_context(
     transformable: bool,
 ) -> bool {
     let groups = &style.groups;
-    use acss::values::effects::Contain;
     use acss::values::image::ImageOf;
     use acss::values::shape::ClipPathOf;
     use acss::values::ui::WillChange;
 
-    let contains = match groups.contain() {
-        Contain::None => false,
-        Contain::Strict | Contain::Content => true,
-        Contain::Flags(flags) => flags.layout || flags.paint,
-    } && {
+    let containment = style.containment();
+    let contains = (containment.layout || containment.paint) && {
         let display = Display::from_acss(*groups.display());
         let inline_flow =
             display.outside() == DisplayOutside::Inline && display.inside() == DisplayInside::Flow;

@@ -561,7 +561,10 @@ fn html_hints(
                     let _ = write!(out, "background-color:{color};");
                 }
             }
-            "hidden" if !value.eq_ignore_ascii_case("until-found") => out.push_str("display:none;"),
+            "hidden" if value.eq_ignore_ascii_case("until-found") => {
+                out.push_str("content-visibility:hidden;")
+            }
+            "hidden" => out.push_str("display:none;"),
             _ => {}
         }
     }

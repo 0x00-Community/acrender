@@ -13,7 +13,7 @@ use acss::values::align::AlignValue;
 use acss::values::calc::ComputedLp;
 use acss::values::calc_size::{Basis, CalcSize, SizeKeyword};
 use acss::values::display::{Display, Inside, Internal, Outside};
-use acss::values::effects::Contain;
+use acss::values::effects::ContainFlags;
 use acss::values::flex::{FlexBasisOf, FlexWrap, GapOf};
 use acss::values::length::{ComputedMargin, Range, SizeOf};
 use acss::values::svg::BaselineShiftOf;
@@ -472,14 +472,6 @@ pub fn position(input: keywords::Position) -> taffy::Position {
     }
 }
 
-fn contain_flags(contain: Contain) -> (bool, bool) {
-    match contain {
-        Contain::None => (false, false),
-        Contain::Strict | Contain::Content => (true, true),
-        Contain::Flags(f) => (f.layout, f.paint),
-    }
-}
-
 /// Whether a style establishes a containing block for `position: fixed` (and therefore also
 /// `position: absolute`) descendants, independently of its `position` value (acss decides:
 /// a change of it is also relayout in acss's change list).
@@ -543,7 +535,7 @@ pub fn overflow(input: keywords::Overflow) -> taffy::Overflow {
 }
 
 #[inline]
-pub fn contain(input: Contain, display: Display) -> taffy::Contain {
+pub fn contain(input: ContainFlags, display: Display) -> taffy::Contain {
     if matches!(
         display,
         Display::Pair {
@@ -554,12 +546,11 @@ pub fn contain(input: Contain, display: Display) -> taffy::Contain {
     ) {
         return taffy::Contain::NONE;
     }
-    let (layout, paint) = contain_flags(input);
     let mut result = taffy::Contain::NONE;
-    if layout {
+    if input.layout {
         result |= taffy::Contain::LAYOUT;
     }
-    if paint {
+    if input.paint {
         result |= taffy::Contain::PAINT;
     }
     result
@@ -1112,7 +1103,7 @@ pub fn to_taffy_style(
         overflow: self::used_overflow(style, flags),
         direction: self::direction(*g.direction()),
         scrollbar_width: 0.0,
-        contain: self::contain(*g.contain(), display),
+        contain: self::contain(style.containment(), display),
 
         #[cfg(feature = "floats")]
         float: self::float(*g.r#float()),

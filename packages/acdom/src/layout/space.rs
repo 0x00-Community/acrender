@@ -14,9 +14,10 @@ mod order;
 
 use acss::properties::Groups;
 use acss::properties::keywords::{
-    BackfaceVisibility, Isolation, MixBlendMode, Overflow, Position, TransformStyle,
+    BackfaceVisibility, ContentVisibility, Isolation, MixBlendMode, Overflow, Position,
+    TransformStyle,
 };
-use acss::values::effects::{ClipOf, Contain};
+use acss::values::effects::ClipOf;
 use acss::values::image::ImageOf;
 use acss::values::number::ComputedZIndex;
 use acss::values::shape::ClipPathOf;
@@ -113,11 +114,8 @@ pub(crate) fn keeps_depth(groups: &Groups) -> bool {
         && (groups.mask_image().0.iter()).all(|image| matches!(image, ImageOf::None))
         && *groups.isolation() != Isolation::Isolate
         && *groups.mix_blend_mode() == MixBlendMode::Normal
-        && match groups.contain() {
-            Contain::None => true,
-            Contain::Strict | Contain::Content => false,
-            Contain::Flags(flags) => !flags.paint,
-        }
+        && !groups.contain().flags().paint
+        && *groups.content_visibility() == ContentVisibility::Visible
 }
 
 fn has_transform(groups: &Groups) -> bool {

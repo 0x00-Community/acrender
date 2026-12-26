@@ -627,6 +627,7 @@ impl BaseDocument {
             entries
         };
 
+        let skipped = self.nodes[node_id].skips_contents();
         let children = self.nodes[node_id].layout_children.borrow_mut().take();
         if let Some(children) = children {
             let is_flex_or_grid =
@@ -647,7 +648,10 @@ impl BaseDocument {
             // acrender: the positioned inline spans of an inline root are layers (see
             // `TextLayout::span_layers`), put among its boxes in tree order, and the boxes in them
             // are layers too, after them, not painted with the lines
-            let layered = self.span_layer_entries(node_id, &children);
+            let layered = match skipped {
+                true => None,
+                false => self.span_layer_entries(node_id, &children),
+            };
             // acrender: where each child's entries start and the span it is in, when a span is a
             // stacking context (`stack_span_contexts`)
             let mut child_starts: Vec<(usize, Option<NodeId>)> = Vec::new();
@@ -678,8 +682,14 @@ impl BaseDocument {
                 if span_contexts {
                     child_starts.push((entries.len(), self.span_of(node_id, child_id)));
                 }
-                // acrender: nothing of what `position-visibility` hides is painted, its lists are kept
-                if self.is_hidden_by_anchor(child_id) {
+                // acrender: nothing of what `position-visibility` hides or `content-visibility` skips
+                // is painted, its lists are kept
+                let child = &self.nodes[child_id];
+                // of a `::backdrop` its element counts, whose own contents it is not in
+                let shown = child.parent.filter(|_| child.is_anonymous());
+                let shown = shown.map_or(child, |element| &self.nodes[element]);
+                let skipped = skipped || child.is_in_top_layer() && shown.is_skipped();
+                if skipped || self.is_hidden_by_anchor(child_id) {
                     let mut hidden = ThinVec::new();
                     crate::with_stack(|| self.build_paint_tree_impl(child_id, Some(&mut hidden)));
                     continue;
@@ -746,7 +756,7 @@ impl BaseDocument {
             let node = &self.nodes[node_id];
             *node.paint_children.borrow_mut() = Some(paint_children);
             *node.layout_children.borrow_mut() = Some(children);
-        } else if let Some((spans, _)) = self.span_layer_entries(node_id, &[]) {
+        } else if !skipped && let Some((spans, _)) = self.span_layer_entries(node_id, &[]) {
             for &(span, _, z_index) in &spans {
                 entries.push(HoistedPaintChild::span(span, z_index, node_id));
             }

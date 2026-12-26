@@ -40,7 +40,6 @@ use acdom::acss::properties::keywords::{
 };
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::display::{Display, Inside, Internal, Outside};
-use acdom::acss::values::effects::Contain;
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::outline::AutoOr;
 use acdom::acss::values::transform::ComputedPositionPair;
@@ -296,7 +295,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     }
 
     /// acrender: the element whose background is the canvas's (CSS Backgrounds 3 §2.11.2): the root
-    /// element when it has a background (a color or an image layer), else its <body>.
+    /// element when it has a background (a color or an image layer), else its <body>, unless
+    /// either applies any containment (css-contain-2 §2).
     fn canvas_background_node(dom: &BaseDocument) -> Option<NodeId> {
         let has_background = |node: &Node| {
             node.style().is_some_and(|s| {
@@ -312,11 +312,14 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         if has_background(root) {
             return Some(root.id);
         }
+        if root.applies_any_containment() {
+            return None;
+        }
         root.children
             .iter()
             .filter_map(|id| dom.get_node(*id))
             .find(|n| n.data.is_element_with_tag_name(&local_name!("body")))
-            .filter(|body| has_background(body))
+            .filter(|body| has_background(body) && !body.applies_any_containment())
             .map(|body| body.id)
     }
 
@@ -462,15 +465,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 .commands
                 .extend(commands.map(|command| command.transformed(piece.transform)));
         }
-    }
-}
-
-/// Whether `contain` includes paint containment (`paint`, `strict`, `content`)
-fn contains_paint(contain: &Contain) -> bool {
-    match contain {
-        Contain::None => false,
-        Contain::Strict | Contain::Content => true,
-        Contain::Flags(flags) => flags.paint,
     }
 }
 

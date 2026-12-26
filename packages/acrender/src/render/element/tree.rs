@@ -176,7 +176,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // `contain: paint` (and stronger values like `strict`/`content`) clips the element's
         // contents to its padding box. Paint containment does not apply to non-atomic inlines
         // or internal table boxes other than table-cell.
-        let contain_paint = contains_paint(style.groups.contain()) && {
+        let contain_paint = style.containment().paint && {
             let display = *style.groups.display();
             let is_inline_flow = matches!(
                 display,
@@ -785,7 +785,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 fn has_inline_outlines(node: &Node) -> bool {
     node.element_data()
         .and_then(|e| e.inline_layout_data.as_deref())
-        .is_some_and(|text| text.outlines)
+        .is_some_and(|text| text.outlines && !node.skips_contents())
 }
 
 /// acrender: whether `node` paints in its stacking context's phases (see [`Phase`]) rather than
@@ -847,6 +847,10 @@ impl ElementCx<'_, '_> {
         content_position: Point,
         #[cfg_attr(not(feature = "svg"), allow(unused_variables))] clip_rect: Rect,
     ) {
+        // acrender: `content-visibility: hidden` leaves the box itself
+        if self.node.skips_contents() {
+            return;
+        }
         // acrender: what is in the tree of an <svg> has a `visibility` of its own
         #[cfg(feature = "svg")]
         self.draw_svg_items(scene, clip_rect);

@@ -187,6 +187,9 @@ impl ElementCx<'_, '_> {
         let scale = self.scale;
         let snap = |v: f32| (f64::from(v) * scale).round() / scale;
         let mut visible = None;
+        if self.node.skips_contents() {
+            return;
+        }
         for rule in self.node.column_rules() {
             let (index, count) = (rule.index, rule.count);
             let style = value_at(g.column_rule_style(), index, count).copied();

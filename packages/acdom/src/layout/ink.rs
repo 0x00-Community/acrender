@@ -174,16 +174,9 @@ pub fn refers_to_filter(style: &acss::properties::Groups) -> bool {
 /// than `visible`) or contains its paint (`contain: paint`, which a non-atomic inline does not
 /// take), as Chrome's ink overflow stops at an overflow clip
 pub(crate) fn clips_ink(node: &crate::Node) -> bool {
-    use acss::values::effects::Contain;
     node.clips_overflow()
         || (!node.is_non_atomic_inline()
-            && node
-                .style()
-                .is_some_and(|style| match style.groups.contain() {
-                    Contain::None => false,
-                    Contain::Strict | Contain::Content => true,
-                    Contain::Flags(flags) => flags.paint,
-                }))
+            && node.style().is_some_and(|style| style.containment().paint))
 }
 
 /// Whether a box in `style` draws an outline (`outline-style: auto` draws a focus ring)

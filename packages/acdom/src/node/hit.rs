@@ -153,7 +153,7 @@ impl Node {
     ///
     /// [`hit_span_layer`]: Self::hit_span_layer
     fn hit_lines(&self, x: f32, y: f32, walk: &mut HitWalk) -> Option<HitResult> {
-        if !self.flags.is_inline_root() {
+        if !self.flags.is_inline_root() || self.skips_contents() {
             return None;
         }
         self.hit_lines_of(None, x, y, walk)
