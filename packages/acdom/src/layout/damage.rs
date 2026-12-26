@@ -640,11 +640,6 @@ pub(crate) fn sort_layout_children_by_order(
 
 impl BaseDocument {
     pub(crate) fn invalidate_inline_contexts(&mut self) {
-        let scale = self.viewport.scale();
-
-        let font_ctx = &self.font_ctx;
-        let layout_ctx = &mut self.layout_ctx;
-
         let mut anon_nodes = Vec::new();
 
         for (_, node) in self.nodes.iter_mut() {
@@ -666,15 +661,10 @@ impl BaseDocument {
                 // acrender: its text is laid out when it is built
                 element.repaint();
                 node.insert_damage(CONSTRUCT_BOX);
-            } else if let Some(input) = element.text_input_data_mut() {
-                input.editor.set_scale(scale);
-                let mut font_ctx = font_ctx.lock().unwrap();
-                input.editor.refresh_layout(&mut font_ctx, layout_ctx);
-                if let Some(placeholder) = input.placeholder.as_mut() {
-                    placeholder.set_scale(scale);
-                    placeholder.refresh_layout(&mut font_ctx, layout_ctx);
-                }
-                node.insert_damage(ONLY_RELAYOUT);
+            } else if element.text_input_data().is_some() {
+                // acrender: built again (it keeps its text and selection), as a face declared since
+                // is asked for there and the widths that size the field are measured there
+                node.insert_damage(ALL_DAMAGE);
             }
         }
 

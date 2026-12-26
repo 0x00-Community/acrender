@@ -1227,6 +1227,31 @@ mod tests {
     }
 
     #[test]
+    fn fields_take_the_face_declared_after_them() {
+        let css = "input { font: 20px A, sans-serif; padding: 0; border: 0 }
+             .content { field-sizing: content }";
+        let body = format!(
+            "<style id=s></style><input id=hint class=content placeholder={WIDE}><br>
+             <input id=value class=content value={WIDE}>"
+        );
+        let (mut doc, net) = styled(css, &body);
+        let [hint, value] = ["hint", "value"].map(|field| width_of(&doc, field));
+        assert!(net.asked().is_empty());
+        let sheet = doc.get_element_by_id("s").unwrap();
+        let mut mutator = doc.mutate();
+        let face = mutator.create_text_node("@font-face { font-family: A; src: url(regular.ttf) }");
+        mutator.append_children(sheet, &[face]);
+        drop(mutator);
+        settle(&mut doc);
+        assert_eq!(net.asked(), ["regular.ttf"]);
+        assert!(
+            width_of(&doc, "hint") < hint * 0.6,
+            "a narrow letter in place of one of 12 px"
+        );
+        assert!(width_of(&doc, "value") < value * 0.6);
+    }
+
+    #[test]
     fn a_font_that_only_measures_is_loaded() {
         let face = "@font-face { font-family: A; src: url(tall.ttf) } ";
         let sized = "span { font-family: A, sans-serif; width: 10ex }";
