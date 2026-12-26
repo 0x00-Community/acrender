@@ -387,6 +387,14 @@ pub(crate) fn build_inline_layout_into(
                             } else if *tag_name == local_name!("br") {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                                 // TODO: update span id for br spans
+                                // acrender: on the line it ends, it has a place but no width there
+                                empty_spans.insert(
+                                    node_id,
+                                    crate::node::SpanStart {
+                                        text: builder.text().len(),
+                                        space: false,
+                                    },
+                                );
                                 builder.push_style_modification_span(&[
                                     parley::StyleProperty::WhiteSpaceCollapse(
                                         WhiteSpaceCollapse::Preserve,

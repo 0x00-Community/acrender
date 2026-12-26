@@ -2137,10 +2137,14 @@ impl BaseDocument {
     }
 
     /// acrender: whether `elementsFromPoint` has the element of `hit`: a run of text is not one, so
-    /// the element around it is there for its own box, below what else is over that. Only that of
-    /// a `<slot>`, which has no box, stands for it, as in Chrome
+    /// the element around it is there for its own box, below what else is over that, and so with an
+    /// anonymous box. Only a `<slot>`, which has no box, is there for its text, as in Chrome
     fn tells_of_hit(&self, hit: &HitResult) -> bool {
-        !hit.is_text
+        let anonymous = self
+            .nodes
+            .get(hit.node_id)
+            .is_some_and(|n| n.is_anonymous());
+        !hit.is_text && !anonymous
             || self.element_at_hit(hit.node_id).is_some_and(|id| {
                 let element = self.nodes[id].element_data();
                 element.is_some_and(|element| element.name.local == local_name!("slot"))
