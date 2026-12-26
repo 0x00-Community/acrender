@@ -19,6 +19,9 @@ pub(super) const MOST_ROWS: usize = 1000;
 /// About how many columns of a row are filled at most
 const MOST_COLUMNS: usize = 10_000;
 
+/// The last column of a row that is told from the ones after it, whatever the content is
+const LAST_COLUMN: usize = 1 << 20;
+
 /// What rounding may put past the end of a column
 const SLACK: f64 = 1.0 / 128.0;
 
@@ -118,6 +121,8 @@ pub(super) struct Piece {
     pub runs: Vec<(f64, f64)>,
     /// How far what cannot be broken in it reaches past the end of its column
     pub over: Vec<(Column, f64)>,
+    /// How far down what is in it goes, as laid out in one column
+    pub extent: f64,
 }
 
 /// A column: the row it is in, and how many are before it there
@@ -147,21 +152,21 @@ impl Shape {
 
     /// The column that `y` is in
     pub fn of(&self, y: f64) -> Column {
-        let row = ((y + SLACK) / ROW).floor().max(0.0);
+        let row = ((y + SLACK) / ROW).floor().clamp(0.0, MOST_ROWS as f64);
         let index = (y - row * ROW + SLACK) / self.height(row as usize);
         Column {
             row: row as usize,
-            index: index.floor().max(0.0) as usize,
+            index: (index.floor().max(0.0) as usize).min(LAST_COLUMN),
         }
     }
 
     /// The column that a box from `top` to `end` ends in
     pub fn last(&self, top: f64, end: f64) -> Column {
-        let row = (((end - SLACK) / ROW).ceil() - 1.0).max(0.0);
+        let row = (((end - SLACK) / ROW).ceil() - 1.0).clamp(0.0, MOST_ROWS as f64);
         let index = (end - row * ROW - SLACK) / self.height(row as usize);
         let last = Column {
             row: row as usize,
-            index: (index.ceil() - 1.0).max(0.0) as usize,
+            index: ((index.ceil() - 1.0).max(0.0) as usize).min(LAST_COLUMN),
         };
         last.max(self.of(top))
     }
@@ -393,13 +398,8 @@ pub(super) fn fill_columns(
     let endless = flow(root, &Shape::default(), before);
     let rows = endless.rows.len();
     // (columns as low as nothing would never end)
-    let highest = endless
-        .rows
-        .iter()
-        .map(|row| row.filled() * row.ends.len() as f64);
-    let least = highest.fold(0.0, f64::max) / MOST_COLUMNS as f64;
-    let least = least.max(1.0);
-    let limit = wanted.limit.unwrap_or(ENDLESS).max(least);
+    let least = (root.extent / MOST_COLUMNS as f64).clamp(1.0, ENDLESS);
+    let limit = wanted.limit.unwrap_or(ENDLESS).clamp(least, ENDLESS);
     let mut shape = Shape::default();
     let in_order = |row: usize| wanted.in_order && row + 1 == rows;
     let columns_in = |row: usize| wanted.count.max(endless.rows[row].ends.len());
@@ -578,6 +578,9 @@ impl Walk<'_> {
         // Where the flow before each piece ends, and the floats before it
         let mut ends = vec![(at, at); pieces.len() + 1];
         let mut moved_before = None;
+        // The last piece gone back to, to break before it: what does not fit after it in the next
+        // column either is not worth that again, or the walk would go back for ever
+        let mut gone_back = None;
         let mut index = 0;
         while index < pieces.len() {
             let (end, floats) = ends[index];
@@ -642,8 +645,8 @@ impl Walk<'_> {
                     }
                     let next = if first { to } else { self.end_of(to) };
                     match self.break_before(pieces, index, at, desperate) {
-                        Some(earlier) if earlier < index => {
-                            moved_before = Some(earlier);
+                        Some(earlier) if earlier < index && Some(earlier) > gone_back => {
+                            (moved_before, gone_back) = (Some(earlier), Some(earlier));
                             index = earlier;
                             continue;
                         }
@@ -662,8 +665,8 @@ impl Walk<'_> {
                         .then(|| self.break_before(pieces, index, at, desperate))
                         .flatten()
                     {
-                        Some(earlier) if earlier < index => {
-                            moved_before = Some(earlier);
+                        Some(earlier) if earlier < index && Some(earlier) > gone_back => {
+                            (moved_before, gone_back) = (Some(earlier), Some(earlier));
                             index = earlier;
                             continue;
                         }
@@ -869,6 +872,7 @@ impl Piece {
 
     /// Finds out what of it is not broken, once what is in it is there
     pub fn measure(&mut self) {
+        self.bound();
         let whole = Chunks {
             first: self.height,
             last: self.height,
@@ -940,6 +944,42 @@ impl Piece {
                 runs.all()
             }
         };
+    }
+
+    /// Keeps its lengths to what a coordinate can tell apart, and finds how far down it goes
+    fn bound(&mut self) {
+        let bound = |length: &mut f64| {
+            *length = match length.is_nan() {
+                true => 0.0,
+                false => length.clamp(-ENDLESS, ENDLESS),
+            }
+        };
+        let lengths = [
+            &mut self.top,
+            &mut self.height,
+            &mut self.margin_top,
+            &mut self.margin_bottom,
+            &mut self.edges.0,
+            &mut self.edges.1,
+        ];
+        lengths.into_iter().for_each(bound);
+        let below = |pieces: &[Piece]| {
+            let ends = pieces.iter().map(|piece| piece.top + piece.extent);
+            ends.fold(0.0, f64::max)
+        };
+        let inside = match &mut self.inside {
+            Inside::Whole => 0.0,
+            Inside::Stacked(pieces) | Inside::Beside(pieces) => below(pieces),
+            Inside::Lines(lines) => {
+                for (top, bottom) in &mut lines.at {
+                    bound(top);
+                    bound(bottom);
+                }
+                let last = lines.at.last().map_or(0.0, |line| line.1);
+                last.max(below(&lines.floats))
+            }
+        };
+        self.extent = self.height.max(inside).max(below(&self.positioned));
     }
 
     fn in_flow(&self) -> bool {

@@ -502,9 +502,17 @@ fn columns_with_no_room_end() {
         "<div style='columns:2;column-gap:0;height:0'>BOX<p style='column-span:all'>a</p>BOX</div>",
         "<div style='columns:1000000000;width:min-content;padding:4348105909px;border:300000000px solid'>a</div>",
         "<div style='columns:0.001px;height:1px'>BOX BOX</div>",
+        "<div style='columns:2'><div style='height:1e20px'></div>a</div>",
+        "<div style='columns:2;height:1e30px;column-fill:auto'><div style='margin:1e30px 0 -1e30px;height:1e30px'>a</div><p style='column-span:all'>a</p>a</div>",
+        "<div style='columns:3;height:10px'><div style='height:0'>BOXES</div><div style='height:0;break-before:column'>BOXES</div></div>",
+        "<div style='columns:2;column-fill:auto;height:100px'><div style='height:20px'></div><div style='break-before:column;margin-top:30px;height:50px;break-after:avoid'></div><div style='height:60px;contain:size'></div><div style='height:60px;contain:size'></div></div>",
+        "<div style='columns:2;column-fill:auto;height:100px'><div style='height:20px'></div><div style='break-before:column;margin-top:30px;height:50px;break-after:avoid'></div><p style='orphans:4'>TEXT</p></div>",
     ];
     for page in pages {
-        load(&page.replace("BOX", boxes));
+        let page = page
+            .replace("BOXES", &boxes.repeat(20))
+            .replace("BOX", boxes);
+        load(&page.replace("TEXT", &"a<br>".repeat(9)));
     }
 }
 
