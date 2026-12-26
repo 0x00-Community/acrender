@@ -127,17 +127,19 @@ impl LinesBesideFloats {
 
     /// Whether `line`, just broken, does not fit where it is, in width or beside all of its
     /// height, and is to be broken again: the breaker is back at its start then, in the next room.
+    /// The hyphen it ends with is `hyphen` wide.
     pub fn moves_down(
         &mut self,
         breaker: &mut BreakLines<'_, TextBrush>,
         block: &BlockContext<'_>,
         line: &LineBreakData,
+        hyphen: f32,
     ) -> bool {
         let Some(start) = &self.start else {
             return false;
         };
         let metrics = &line.metrics;
-        let width = metrics.indent.max(0.0) + metrics.advance - metrics.hanging_advance;
+        let width = metrics.indent.max(0.0) + metrics.advance - metrics.hanging_advance + hyphen;
         let height = metrics.line_height / self.scale;
         let fits = |slot: &ContentSlot| {
             !self.wraps

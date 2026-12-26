@@ -9,7 +9,6 @@ use taffy::{
     Size, SizingMode,
 };
 
-#[cfg(feature = "floats")]
 use parley::YieldData;
 #[cfg(feature = "floats")]
 use taffy::{BlockItemStyle as _, Float};
@@ -301,6 +300,12 @@ impl LayoutPassState<'_> {
             scale,
         );
 
+        // acrender: no line ends with a hyphen until they are broken (they are already when they are
+        // only moved to their columns)
+        if (self.line_places.as_ref()).is_none_or(|places| places.root != node_id) {
+            super::hyphens::hide(&mut inline_layout);
+        }
+
         // the indent (unzoomed, resolved later against the line width) and its zoom
         let (text_indent, indent_zoom, indent_options) = self.nodes[node_id]
             .style()
@@ -358,7 +363,7 @@ impl LayoutPassState<'_> {
                 } else if inline_layout.layout.inline_boxes().len() == 0 {
                     inline_layout.content_widths()
                 } else {
-                    inline_layout.layout.calculate_content_widths()
+                    super::hyphens::content_widths(&mut inline_layout)
                 };
                 let min_content_width = content_sizes.min;
                 let max_content_width = content_sizes.max;
@@ -515,7 +520,7 @@ impl LayoutPassState<'_> {
             if !std::mem::take(&mut balance) || inline.layout.len() < 2 {
                 return Vec::new();
             }
-            let narrowest = inline.layout.calculate_content_widths().min;
+            let narrowest = super::hyphens::content_widths(inline).min;
             super::balance::balanced_lines(inline, clamp, [narrowest, width], scale)
         };
 
@@ -537,18 +542,41 @@ impl LayoutPassState<'_> {
             // acrender: a shrink-to-fit box measured its max-content width, but the known width it is laid out at
             // comes back through percentages / padding sums in f32 (82.2 - 60.2 = 21.999998 for 22px of text):
             // the last word then wraps. Breaking only needs to tolerate that rounding, not any real overflow.
+            let mut hyphens = super::hyphens::Lines::new(&inline_layout.hyphens);
             let mut breaker = inline_layout.layout.break_lines();
             let state = breaker.state_mut();
             state.set_layout_max_advance(width + 0.01);
             state.set_line_max_advance(width + 0.01);
             let mut lines_done = 0;
+            if let Some(hyphens) = &mut hyphens {
+                hyphens.start(&breaker);
+            }
             loop {
-                let broke = match forced_lines.iter().find(|(line, _)| *line == lines_done) {
-                    Some(&(_, chars)) => breaker.break_next_with_length(chars).is_some(),
-                    None => breaker.break_next().is_some(),
+                let broken = match forced_line(&forced_lines, lines_done) {
+                    Some(chars) => match breaker.break_next_with_length(chars) {
+                        Some(()) => None,
+                        None => break,
+                    },
+                    None => match breaker.break_next() {
+                        Some(YieldData::LineBreak(line)) => Some(line),
+                        Some(YieldData::FloatedBox(found)) => {
+                            if let Some(hyphens) = &mut hyphens {
+                                hyphens.meets(&found);
+                            }
+                            continue;
+                        }
+                        Some(YieldData::MaxHeightExceeded(_)) => continue,
+                        None => break,
+                    },
                 };
-                if !broke {
-                    break;
+                if let Some(hyphens) = &mut hyphens {
+                    if let Some(line) = &broken
+                        && hyphens.refuses(&mut breaker, line)
+                    {
+                        continue;
+                    }
+                    breaker.state_mut().set_line_max_advance(width + 0.01);
+                    hyphens.start(&breaker);
                 }
                 lines_done += 1;
             }
@@ -583,15 +611,18 @@ impl LayoutPassState<'_> {
             // (with forced lines, which come before any float) take the room it left
             let floats_placed = !forced_lines.is_empty();
             let mut lines = LinesBesideFloats::new(width, scale, wraps);
+            let mut hyphens = super::hyphens::Lines::new(&inline_layout.hyphens);
             let mut breaker = inline_layout.layout.break_lines();
             breaker.state_mut().set_layout_max_advance(width + 0.01);
             lines.start(&mut breaker, &block_ctx);
+            if let Some(hyphens) = &mut hyphens {
+                hyphens.start(&breaker);
+            }
 
             let mut lines_done = 0;
             loop {
-                let forced = forced_lines.iter().find(|(line, _)| *line == lines_done);
-                let yield_data = match forced {
-                    Some(&(_, chars)) => match breaker.break_next_with_length(chars) {
+                let yield_data = match forced_line(&forced_lines, lines_done) {
+                    Some(chars) => match breaker.break_next_with_length(chars) {
                         Some(()) => None,
                         None => break,
                     },
@@ -603,6 +634,9 @@ impl LayoutPassState<'_> {
                 let line = match yield_data {
                     Some(YieldData::MaxHeightExceeded(_)) => continue,
                     Some(YieldData::FloatedBox(found)) => {
+                        if (hyphens.as_mut()).is_some_and(|hyphens| hyphens.meets(&found)) {
+                            continue;
+                        }
                         let float = NodeId::from_u64(found.id);
                         if floats_placed || lines.has_placed(found.index) {
                             continue;
@@ -631,9 +665,19 @@ impl LayoutPassState<'_> {
                     None => None,
                 };
 
-                if let Some(line) = &line
-                    && lines.moves_down(&mut breaker, &block_ctx, line)
+                if let (Some(line), Some(hyphens)) = (&line, &mut hyphens)
+                    && hyphens.refuses(&mut breaker, line)
                 {
+                    continue;
+                }
+                let hyphen = (line.as_ref().zip(hyphens.as_ref()))
+                    .map_or(0.0, |(line, hyphens)| hyphens.adds(line));
+                if let Some(line) = &line
+                    && lines.moves_down(&mut breaker, &block_ctx, line, hyphen)
+                {
+                    if let Some(hyphens) = &mut hyphens {
+                        hyphens.start(&breaker);
+                    }
                     continue;
                 }
                 lines_done += 1;
@@ -644,6 +688,9 @@ impl LayoutPassState<'_> {
                     lines.placed = index + 1;
                 }
                 lines.start(&mut breaker, &block_ctx);
+                if let Some(hyphens) = &mut hyphens {
+                    hyphens.start(&breaker);
+                }
             }
             breaker.finish();
             if next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
@@ -657,7 +704,12 @@ impl LayoutPassState<'_> {
         };
         self.nodes[node_id].element_data_mut().unwrap().line_starts = line_starts;
         if places.is_none() {
+            // acrender: the hyphens the lines end with, whose lines stay where they are
+            let hyphenated = super::hyphens::show(&mut inline_layout, &mut forced_lines);
             inline_layout.forced_lines = forced_lines;
+            if hyphenated {
+                place_lines(&mut inline_layout, &[], width, scale);
+            }
         }
 
         // Propagate the height consumed by floats placed within this container to the
@@ -829,7 +881,10 @@ impl LayoutPassState<'_> {
                 boxes_overflow = Some(boxes_overflow.map_or(reach, |r| r.union(reach)));
             }
         };
-        let extracted_boxes = inline_layout.layout.floated_boxes().map(|ibox| {
+        let extracted_boxes = inline_layout.layout.floated_boxes();
+        let extracted_boxes =
+            extracted_boxes.filter(|ibox| crate::node::InlineEdge::of(ibox.id).is_none());
+        let extracted_boxes = extracted_boxes.map(|ibox| {
             let (line, x) = inline_layout
                 .layout
                 .primary_caret(ibox.index)
@@ -1115,6 +1170,12 @@ pub(crate) fn ceil_to_layout_unit(width: f32, scale: f32) -> f32 {
     ((width / scale * 64.0 - 0.001).ceil() / 64.0) * scale
 }
 
+/// acrender: how many characters the line `line` keeps, if `forced` (in the order of the lines) says
+fn forced_line(forced: &[(usize, u32)], line: usize) -> Option<u32> {
+    let at = forced.binary_search_by_key(&line, |(line, _)| *line);
+    Some(forced[at.ok()?].1)
+}
+
 /// acrender: adds to `forced` the first line of `inline` that one of `starts` falls inside, with the
 /// characters it keeps (from its start to that offset), so that broken again the next line starts
 /// there; false when no start falls inside a line not forced already.
@@ -1127,7 +1188,11 @@ fn next_forced_line(
     starts: &[usize],
     forced: &mut Vec<(usize, u32)>,
 ) -> bool {
-    let last_float = inline.layout.floated_boxes().map(|float| float.index).max();
+    let floats = inline.layout.floated_boxes();
+    let last_float = floats
+        .filter(|float| crate::node::InlineEdge::hyphen_of(float.id).is_none())
+        .map(|float| float.index)
+        .max();
     for &start in starts {
         if start == 0 || start >= inline.text.len() || !inline.text.is_char_boundary(start) {
             continue;
@@ -1145,11 +1210,11 @@ fn next_forced_line(
         let Some((index, range)) = line else {
             continue;
         };
-        if forced.iter().any(|(line, _)| *line == index) {
+        let Err(at) = forced.binary_search_by_key(&index, |(line, _)| *line) else {
             continue;
-        }
+        };
         let chars = inline.text[range.start..start].chars().count();
-        forced.push((index, u32::try_from(chars).unwrap_or(u32::MAX)));
+        forced.insert(at, (index, u32::try_from(chars).unwrap_or(u32::MAX)));
         return true;
     }
     false
@@ -1176,8 +1241,8 @@ fn place_lines(inline: &mut crate::node::TextLayout, moved: &[Point<f32>], width
         state.set_line_x(start + moved.x * scale);
         state.set_line_max_advance(advance);
         state.set_line_y(f64::from(top + moved.y * scale));
-        if let Some((_, chars)) = forced.iter().find(|(line, _)| *line == index) {
-            if breaker.break_next_with_length(*chars).is_none() {
+        if let Some(chars) = forced_line(&forced, index) {
+            if breaker.break_next_with_length(chars).is_none() {
                 break;
             }
             continue;

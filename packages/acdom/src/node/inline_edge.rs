@@ -4,8 +4,9 @@
 //! rounded background), layout gives each the width of its side's margin + border + padding, and paint
 //! draws the element's background and border between them, per line (blitz-paint `text.rs`).
 //! Their ids are the element's node id with bit 63 set (bit 62 for the end, bit 61 for the room of a
-//! list item's inside marker, which is no edge but as little a box of its own); slotmap versions (the high
-//! 32 bits of a node id) are odd counters that never get near bit 63.
+//! list item's inside marker and bit 60 for the hyphen a line may end with, which are no edges but as
+//! little boxes of their own); slotmap versions (the high 32 bits of a node id) are odd counters that
+//! never get near bit 60.
 use crate::traits::node_id::NodeId;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,6 +19,19 @@ impl InlineEdge {
     const FLAG: u64 = 1 << 63;
     const END: u64 = 1 << 62;
     const MARKER: u64 = 1 << 61;
+    const HYPHEN: u64 = 1 << 60;
+    const FLAGS: u64 = Self::FLAG | Self::END | Self::MARKER | Self::HYPHEN;
+
+    /// The inline box id of the hyphen of the element `node`, behind a soft hyphen in its text
+    pub(crate) fn hyphen_id(node: NodeId) -> u64 {
+        node.as_u64() | Self::FLAG | Self::HYPHEN
+    }
+
+    /// The element whose hyphen an inline box id stands for, if it does
+    pub fn hyphen_of(id: u64) -> Option<NodeId> {
+        (id & (Self::FLAG | Self::HYPHEN) == Self::FLAG | Self::HYPHEN)
+            .then(|| NodeId::from_u64(id & !Self::FLAGS))
+    }
 
     /// The inline box id of the room that the inside marker of the list item `item` takes before
     /// its content: a symbol, or the gap after an image
@@ -28,7 +42,7 @@ impl InlineEdge {
     /// The list item whose inside marker an inline box id stands for, if it does
     pub fn marker_of(id: u64) -> Option<NodeId> {
         (id & (Self::FLAG | Self::MARKER) == Self::FLAG | Self::MARKER)
-            .then(|| NodeId::from_u64(id & !(Self::FLAG | Self::MARKER)))
+            .then(|| NodeId::from_u64(id & !Self::FLAGS))
     }
 
     /// The inline box id of this edge
@@ -36,10 +50,11 @@ impl InlineEdge {
         self.node.as_u64() | Self::FLAG | if self.end { Self::END } else { 0 }
     }
 
-    /// The edge an inline box id stands for, if it is one
+    /// The edge an inline box id stands for, if it is one (or a marker's room or a hyphen, which count
+    /// as a start edge here)
     pub fn of(id: u64) -> Option<Self> {
         (id & Self::FLAG != 0).then(|| Self {
-            node: NodeId::from_u64(id & !(Self::FLAG | Self::END | Self::MARKER)),
+            node: NodeId::from_u64(id & !Self::FLAGS),
             end: id & Self::END != 0,
         })
     }

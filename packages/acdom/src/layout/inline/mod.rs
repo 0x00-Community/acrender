@@ -5,12 +5,14 @@ mod breaks; // acrender
 mod build;
 #[cfg(feature = "floats")]
 mod floats; // acrender
+mod hyphens; // acrender
 mod layout;
 mod line_ends; // acrender
 mod tabs; // acrender
 
 pub(crate) use boxes::overflow_reach; // acrender
 pub(crate) use build::build_inline_layout_into;
+pub use hyphens::SoftHyphens; // acrender
 #[cfg(test)]
 pub(crate) use layout::ceil_to_layout_unit;
 pub(crate) use tabs::Tab;
@@ -1009,11 +1011,17 @@ mod tests {
                     .unwrap();
                 let mut boxes = text.layout.inline_boxes();
                 let mut shown = |c: char| match c {
-                    '\u{FFFC}' => match crate::node::InlineEdge::of(boxes.next().unwrap().id) {
-                        Some(edge) if edge.end => ']',
-                        Some(_) => '[',
-                        None => '*',
-                    },
+                    '\u{FFFC}' => {
+                        let ibox = boxes.next().unwrap();
+                        match crate::node::InlineEdge::of(ibox.id) {
+                            _ if crate::node::InlineEdge::hyphen_of(ibox.id).is_some() => {
+                                if ibox.width > 0.0 { '-' } else { '~' }
+                            }
+                            Some(edge) if edge.end => ']',
+                            Some(_) => '[',
+                            None => '*',
+                        }
+                    }
                     '\u{A0}' => '_',
                     c => c,
                 };

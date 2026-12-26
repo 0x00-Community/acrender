@@ -7,6 +7,9 @@
 //! them (both as for the edges of an inline element, see `breaks` and `line_ends`), and those who map
 //! the text back to that of the document skip them (`TextLayout::bidi_controls`). A forced break ends
 //! the paragraph and with it what is open, so all of it is closed before one and opened again after.
+//! Tabs that are kept part the text of a line in the same way: each goes in the direction of the
+//! paragraph (UAX #9 L1). They are shaped as spaces, so the text says it in this way, with a mark of
+//! that direction before one where what is on its two sides may go in the other.
 use super::breaks::{Object, Sources};
 use crate::NodeId;
 use crate::node::{InlineEdge, TextBrush};
@@ -33,6 +36,9 @@ type Controls = (&'static str, &'static str);
 #[derive(Default)]
 pub(super) struct Bidi {
     marks: Marks,
+    base: BaseDirection,
+    /// Where what comes after the last tab starts
+    part: usize,
     open: Vec<Controls>,
     /// Whether what is open is closed for a forced break
     suspended: bool,
@@ -45,9 +51,10 @@ fn is_paragraph_break(c: char) -> bool {
 }
 
 impl Bidi {
-    pub(super) fn with(marks: Marks) -> Self {
+    pub(super) fn with(marks: Marks, base: BaseDirection) -> Self {
         Self {
             marks,
+            base,
             ..Self::default()
         }
     }
@@ -147,30 +154,75 @@ impl Bidi {
         collapse: WhiteSpaceCollapse,
         builder: &mut TreeBuilder<TextBrush>,
         breaks: &mut Sources<NodeId>,
-        mut add: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
+        mut add: impl FnMut(&mut TreeBuilder<TextBrush>, &mut Sources<NodeId>, &str),
     ) {
         // (white space around the break goes with it: Parley looks for the break next to it)
         let collapsible: &[char] = match collapse {
             WhiteSpaceCollapse::PreserveBreaks => &[' ', '\t'],
             _ => &[],
         };
+        let breaks_end = collapse != WhiteSpaceCollapse::Collapse && !self.open.is_empty();
+        let tabs_part = matches!(
+            collapse,
+            WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces
+        );
         let mut rest = text;
-        while collapse != WhiteSpaceCollapse::Collapse
-            && !self.open.is_empty()
-            && let Some(at) = rest.find(is_paragraph_break)
+        while let Some(at) =
+            rest.find(|c| breaks_end && is_paragraph_break(c) || tabs_part && c == '\t')
         {
             let (line, from) = rest.split_at(at);
+            if from.starts_with('\t') {
+                // (the spaces before it go with it)
+                let line = line.trim_end_matches(' ');
+                let after = from.trim_start_matches([' ', '\t']);
+                let blank = &rest[line.len()..rest.len() - after.len()];
+                let blank = blank.trim_end_matches(' ');
+                if !line.is_empty() {
+                    add(builder, breaks, line);
+                }
+                self.suspend(builder, breaks);
+                self.part(builder, breaks);
+                add(builder, breaks, blank);
+                self.part = builder.text().len();
+                self.resume(builder, breaks);
+                rest = &rest[line.len() + blank.len()..];
+                continue;
+            }
             let end = match from.starts_with("\r\n") {
                 true => 2,
                 false => from.chars().next().map_or(0, char::len_utf8),
             };
-            add(builder, line.trim_end_matches(collapsible));
+            add(builder, breaks, line.trim_end_matches(collapsible));
             self.suspend(builder, breaks);
-            add(builder, &from[..end]);
+            add(builder, breaks, &from[..end]);
             self.resume(builder, breaks);
             rest = from[end..].trim_start_matches(collapsible);
         }
-        add(builder, rest);
+        add(builder, breaks, rest);
+    }
+
+    /// Before a tab: if what is there since the last one may not go in the direction of the
+    /// paragraph, a mark that does comes before the tab
+    fn part(&mut self, builder: &mut TreeBuilder<TextBrush>, breaks: &mut Sources<NodeId>) {
+        let is_control = |c| matches!(c, '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        let text = builder.text();
+        let part = text.get(self.part..).unwrap_or(text);
+        let mark = match self.base {
+            BaseDirection::Ltr if part.contains(|c| is_right_to_left(c) || is_control(c)) => {
+                "\u{200e}"
+            }
+            BaseDirection::Rtl
+                if part.contains(|c: char| {
+                    c.is_alphanumeric() && !is_right_to_left(c) || is_control(c)
+                }) =>
+            {
+                "\u{200f}"
+            }
+            _ => return,
+        };
+        if self.at.len() < MAX_CONTROLS {
+            self.push(mark, Object::EndEdge, builder, breaks);
+        }
     }
 
     /// `text` up to the controls it ends with
@@ -229,7 +281,7 @@ impl Levels {
     /// that stand in what is written from right to left (see `TextLayout::rtl_edges`)
     pub(super) fn rtl_edges(&self, boxes: impl Iterator<Item = (u64, usize)>) -> Option<Vec<u64>> {
         let mut edges = boxes
-            .filter(|(id, _)| InlineEdge::of(*id).is_some())
+            .filter(|(id, _)| InlineEdge::of(*id).is_some() && InlineEdge::hyphen_of(*id).is_none())
             .peekable();
         edges.peek()?;
         let mut found: Vec<u64> = edges
@@ -256,7 +308,9 @@ impl Levels {
         let mut marks = Marks::new();
         let mut controls = controls.iter().peekable();
         let mut edges = boxes
-            .filter(|(id, _)| InlineEdge::marker_of(*id).is_none())
+            .filter(|(id, _)| {
+                InlineEdge::marker_of(*id).is_none() && InlineEdge::hyphen_of(*id).is_none()
+            })
             .filter_map(|(id, at)| Some((InlineEdge::of(id)?, at)))
             .peekable();
         // the elements around the character: the level of the start edge, and the lowest in it so far
@@ -398,6 +452,37 @@ mod tests {
         let doc = load("<div id=d><bdi> </bdi><bdo dir=rtl></bdo></div>");
         let id = doc.query_selector("#d").unwrap().unwrap();
         assert_eq!(doc.nodes[id].final_layout().size.height, 0.0);
+    }
+
+    #[test]
+    fn tabs_go_in_the_direction_of_the_paragraph() {
+        let doc = load(
+            "<style>div { font: 20px monospace; white-space: pre; tab-size: 4; width: 480px;\
+             text-align: left }</style>\
+             <div id=a>a\tb\tc</div>\
+             <div id=b><bdo dir=rtl>a\tb\tc</bdo></div>\
+             <div id=c>\u{5d0}\t\u{5d1} \t<i dir=rtl>\u{5d2}</i></div>\
+             <div id=d dir=rtl>\u{5d0}\t\u{5d1}\t\u{5d2}</div>\
+             <div id=e dir=rtl><bdi>a\tb</bdi>\tc</div>",
+        );
+        let lefts = |selector: &str| -> Vec<f32> {
+            let id = doc.query_selector(selector).unwrap().unwrap();
+            let text = doc.nodes[id].element_data().unwrap();
+            let text = text.inline_layout_data.as_ref().unwrap();
+            let letters = text.text.char_indices().filter(|(_, c)| c.is_alphabetic());
+            letters
+                .map(|(at, _)| {
+                    let cluster = Cluster::from_byte_index(&text.layout, at).unwrap();
+                    cluster.visual_offset().unwrap().round()
+                })
+                .collect()
+        };
+        for selector in ["#a", "#b", "#c"] {
+            assert_eq!(lefts(selector), [0.0, 48.0, 96.0], "{selector}");
+        }
+        for selector in ["#d", "#e"] {
+            assert_eq!(lefts(selector), [96.0, 48.0, 0.0], "{selector}");
+        }
     }
 
     #[test]

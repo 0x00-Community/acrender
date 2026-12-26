@@ -3364,10 +3364,19 @@ impl BaseDocument {
             if !result.is_empty() {
                 result.push(' ');
             }
-            // acrender: without the controls that `unicode-bidi` stands for
+            // acrender: without the controls that `unicode-bidi` stands for, and the edges of inline
+            // elements and the hyphens
             let controls = &inline_layout.bidi_controls;
+            let boxes = inline_layout.layout.inline_boxes();
+            let edges: std::collections::HashSet<usize> = boxes
+                .filter(|ibox| crate::node::InlineEdge::of(ibox.id).is_some())
+                .map(|ibox| ibox.index)
+                .collect();
             let text = inline_layout.text[*start..*end].char_indices();
-            let own = text.filter(|(at, _)| controls.binary_search(&(start + at)).is_err());
+            let own = text.filter(|(at, _)| {
+                let at = start + at;
+                controls.binary_search(&at).is_err() && !edges.contains(&at)
+            });
             result.extend(own.map(|(_, c)| c));
         }
 

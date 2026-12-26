@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use super::bidi::{Bidi, Levels, Marks};
 use super::breaks::{Object, Sources, tailored};
+use super::hyphens::{self, Hyphenation, SOFT_HYPHEN};
 use super::line_ends::{LineEnds, has_content};
 use super::tabs::Tabs;
 use crate::{
@@ -34,6 +35,26 @@ pub(super) enum Step {
 fn breaks_anywhere(style: &acss::ComputedStyle) -> bool {
     *style.groups.word_break() == WordBreak::BreakAll
         || *style.groups.line_break() == LineBreak::Anywhere
+}
+
+/// acrender: adds `item` where the letters are `spacing` apart, which is none of its own: Parley has
+/// inline boxes be letters there, Chrome does not
+pub(super) fn push_box(builder: &mut TreeBuilder<TextBrush>, item: InlineBox, spacing: f32) {
+    if spacing == 0.0 {
+        builder.push_inline_box(item);
+        return;
+    }
+    builder.push_style_modification_span(&[
+        parley::StyleProperty::LetterSpacing(0.0),
+        parley::StyleProperty::VerticalAlign(Default::default()),
+    ]);
+    builder.push_inline_box(item);
+    builder.pop_style_span();
+}
+
+fn letter_spacing_of(nodes: &crate::NodeTree, id: NodeId) -> f32 {
+    let style = nodes.get(id).and_then(|node| node.style());
+    style.map_or(0.0, |style| acss_to_parley::letter_spacing(style))
 }
 
 /// acrender: an inside marker of `item`, before its content: a text as a span of its own, a symbol as
@@ -74,7 +95,7 @@ fn push_inside_marker(
             let image = matches!(marker, Marker::Image { .. }).then(|| node.as_u64());
             let room = crate::node::InlineEdge::marker_id(item.id);
             for id in image.into_iter().chain([room]) {
-                builder.push_inline_box(place(id));
+                push_box(builder, place(id), acss_to_parley::letter_spacing(style));
                 breaks.object(builder.text(), Object::StartEdge);
             }
         }
@@ -171,7 +192,7 @@ fn build_with_marks(
         .chain(root_node.after())
         .collect();
     // acrender
-    let mut bidi = Bidi::with(marks);
+    let mut bidi = Bidi::with(marks, base_direction);
     let overridden = (block_style.map(|style| acss_to_parley::own_bidi_controls(style)))
         .filter(|(start, _)| !start.is_empty() && has_content(nodes, content.iter().copied()))
         .is_some_and(|controls| bidi.open(controls, &mut builder, &mut breaks));
@@ -201,6 +222,7 @@ fn build_with_marks(
                 (
                     acss_to_parley::line_break_config(style, node.language()),
                     acss_to_parley::white_space_collapse(style) == WhiteSpaceCollapse::BreakSpaces,
+                    hyphens::are_off(style),
                 )
             })
             .unwrap_or_default()
@@ -219,6 +241,7 @@ fn build_with_marks(
     text_layout.empty_spans = empty_spans; // acrender
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
     text_layout.bidi_controls = bidi.done(); // acrender
+    text_layout.hyphens = hyphens::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale); // acrender
     let boxes = || (text_layout.layout.inline_boxes()).map(|ibox| (ibox.id, ibox.index));
     let levels = match boxes().len() {
         0 => None,
@@ -379,13 +402,18 @@ fn build_with_marks(
             style.unwrap_or_default()
         };
         let mut line_ends = LineEnds::new(builder.text());
+        let mut hyphenation = Hyphenation::default();
         while let Some(step) = pending.pop() {
+            if !matches!(step, Step::Close(..) | Step::CloseAt(..)) {
+                hyphenation.settle(builder);
+            }
             let (node_id, parent_text_transform) = match step {
                 Step::Visit(node_id, text_transform) => (node_id, text_transform),
                 Step::Close(edge, in_bidi) => {
                     if let Some(edge) = edge {
                         let of = crate::node::InlineEdge::of(edge.id);
-                        builder.push_inline_box(edge);
+                        let spacing = of.map_or(0.0, |edge| letter_spacing_of(nodes, edge.node));
+                        push_box(builder, edge, spacing);
                         breaks.object(builder.text(), Object::EndEdge);
                         if let Some(of) = of {
                             bidi.hold(of, builder, breaks);
@@ -475,19 +503,24 @@ fn build_with_marks(
                                     });
                                 } else {
                                     text_transformer.word_break(builder);
-                                    builder.push_inline_box(InlineBox {
-                                        id: node_id.as_u64(),
-                                        // Overridden by push_inline_box method
-                                        index: 0,
-                                        // Width and height are set during layout
-                                        width: 0.0,
-                                        height: 0.0,
-                                        baseline: None,
-                                        vertical_align: node
-                                            .style()
-                                            .map(|s| vertical_align(node, s))
-                                            .unwrap_or_default(),
-                                    });
+                                    push_box(
+                                        builder,
+                                        InlineBox {
+                                            id: node_id.as_u64(),
+                                            // Overridden by push_inline_box method
+                                            index: 0,
+                                            // Width and height are set during layout
+                                            width: 0.0,
+                                            height: 0.0,
+                                            baseline: None,
+                                            vertical_align: node
+                                                .style()
+                                                .map(|s| vertical_align(node, s))
+                                                .unwrap_or_default(),
+                                        },
+                                        node.parent
+                                            .map_or(0.0, |parent| letter_spacing_of(nodes, parent)),
+                                    );
                                     breaks.object(builder.text(), Object::Atomic);
                                     line_ends.added(builder.text());
                                 }
@@ -556,7 +589,11 @@ fn build_with_marks(
                                 pending.push(match edges {
                                     true => {
                                         bidi.hold(of(false), builder, breaks);
-                                        builder.push_inline_box(edge(false));
+                                        push_box(
+                                            builder,
+                                            edge(false),
+                                            letter_spacing_of(nodes, node_id),
+                                        );
                                         breaks.object(builder.text(), Object::StartEdge);
                                         Step::Close(Some(edge(true)), in_bidi)
                                     }
@@ -589,19 +626,24 @@ fn build_with_marks(
                                 });
                             } else {
                                 text_transformer.word_break(builder);
-                                builder.push_inline_box(InlineBox {
-                                    id: node_id.as_u64(),
-                                    // Overridden by push_inline_box method
-                                    index: 0,
-                                    // Width and height are set during layout
-                                    width: 0.0,
-                                    height: 0.0,
-                                    baseline: None,
-                                    vertical_align: node
-                                        .style()
-                                        .map(|s| vertical_align(node, s))
-                                        .unwrap_or_default(),
-                                });
+                                push_box(
+                                    builder,
+                                    InlineBox {
+                                        id: node_id.as_u64(),
+                                        // Overridden by push_inline_box method
+                                        index: 0,
+                                        // Width and height are set during layout
+                                        width: 0.0,
+                                        height: 0.0,
+                                        baseline: None,
+                                        vertical_align: node
+                                            .style()
+                                            .map(|s| vertical_align(node, s))
+                                            .unwrap_or_default(),
+                                    },
+                                    node.parent
+                                        .map_or(0.0, |parent| letter_spacing_of(nodes, parent)),
+                                );
                                 breaks.object(builder.text(), Object::Atomic);
                                 line_ends.added(builder.text());
                             }
@@ -628,23 +670,38 @@ fn build_with_marks(
                             collapse,
                             WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces
                         );
-                    bidi.text(
-                        text,
-                        collapse,
-                        builder,
-                        breaks,
-                        |builder, text| match keeps_tabs {
+                    let soft = text.contains(SOFT_HYPHEN);
+                    let style = nodes[parent].style().filter(|_| soft);
+                    let hyphenated = style.is_some_and(|style| Hyphenation::applies(style));
+                    let unhyphenated = style.is_some_and(|style| hyphens::are_off(style));
+                    let mut push =
+                        |builder: &mut TreeBuilder<TextBrush>, text: &str| match keeps_tabs {
                             true => tabs.push(builder, text, parent),
                             false => builder.push_text(text),
-                        },
-                    );
+                        };
+                    bidi.text(text, collapse, builder, breaks, |builder, breaks, text| {
+                        match hyphenated {
+                            true => hyphenation.text(
+                                text,
+                                (parent, letter_spacing_of(nodes, parent)),
+                                builder,
+                                breaks,
+                                &mut push,
+                            ),
+                            false => push(builder, text),
+                        }
+                    });
                     if builder.text().len() > start {
                         line_ends.added_text(builder.text());
                     }
                     let anywhere = nodes[parent]
                         .style()
                         .is_some_and(|style| breaks_anywhere(style));
-                    breaks.text(start..builder.text().len(), parent, anywhere);
+                    breaks.text(
+                        start..builder.text().len(),
+                        parent,
+                        anywhere || unhyphenated,
+                    );
                 }
                 NodeData::Comment { .. } => {
                     // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);

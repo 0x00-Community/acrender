@@ -26,7 +26,9 @@ pub(super) fn balanced_lines(
 ) -> Vec<(usize, u32)> {
     const ROUNDING: f32 = 0.01;
     // the room beside a float is known for the lines there were when it was placed
-    if inline.layout.floated_boxes().any(|float| float.index > 0) {
+    let is_float = |id| crate::node::InlineEdge::hyphen_of(id).is_none();
+    let beside = |float: &parley::FloatedBox| float.index > 0 && is_float(float.id);
+    if inline.layout.floated_boxes().any(beside) {
         return Vec::new();
     }
     let lines: Vec<Line> = inline
@@ -45,15 +47,28 @@ pub(super) fn balanced_lines(
         .collect();
 
     let mut balanced: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut hyphens = super::hyphens::Lines::new(&inline.hyphens);
     let mut breaker = inline.layout.break_lines();
     breaker.state_mut().set_layout_max_advance(width + ROUNDING);
     // Breaks the lines of one paragraph in no more than `room`; whether that was all of it
-    let fill = |breaker: &mut parley::BreakLines<'_, _>, lines: &[Line], room: f32| {
+    let mut fill = |breaker: &mut parley::BreakLines<'_, _>, lines: &[Line], room: f32| {
         for line in lines {
             let state = breaker.state_mut();
             state.set_line_max_advance(line.room.min(room) + ROUNDING);
+            if let Some(hyphens) = &mut hyphens {
+                hyphens.start(breaker);
+            }
             loop {
                 match breaker.break_next() {
+                    Some(YieldData::FloatedBox(found)) => {
+                        if let Some(hyphens) = &mut hyphens {
+                            hyphens.meets(&found);
+                        }
+                    }
+                    Some(YieldData::LineBreak(line))
+                        if hyphens
+                            .as_mut()
+                            .is_some_and(|hyphens| hyphens.refuses(breaker, &line)) => {}
                     Some(YieldData::LineBreak(line)) => match line.reason {
                         BreakReason::Explicit | BreakReason::None => return true,
                         _ => break,

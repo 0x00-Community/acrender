@@ -32,7 +32,10 @@ pub(super) enum Step<'a> {
 /// The edge that `item` is
 fn edge_of(item: &PositionedLayoutItem<'_, TextBrush>) -> Option<InlineEdge> {
     match item {
-        PositionedLayoutItem::InlineBox(ibox) if InlineEdge::marker_of(ibox.id).is_none() => {
+        PositionedLayoutItem::InlineBox(ibox)
+            if InlineEdge::marker_of(ibox.id).is_none()
+                && InlineEdge::hyphen_of(ibox.id).is_none() =>
+        {
             InlineEdge::of(ibox.id)
         }
         _ => None,
@@ -99,8 +102,14 @@ pub(super) fn steps<'a>(
 
     // (white space hanging at the end of the line is beside the end edge of its element)
     let shown = |item: &PositionedLayoutItem<'_, TextBrush>| match item {
-        PositionedLayoutItem::GlyphRun(run) => super::covered(doc, run, strip).is_some(),
-        PositionedLayoutItem::InlineBox(_) => true,
+        PositionedLayoutItem::GlyphRun(run) => {
+            let place = (run.offset(), run.advance());
+            super::covered(doc, run.style().brush.id, place, strip).is_some()
+        }
+        // (a soft hyphen in a line is not seen)
+        PositionedLayoutItem::InlineBox(ibox) => {
+            ibox.width > 0.0 || InlineEdge::hyphen_of(ibox.id).is_none()
+        }
     };
     let innermost = |item: &PositionedLayoutItem<'_, TextBrush>| match item {
         PositionedLayoutItem::GlyphRun(run) => Some(run.style().brush.id),

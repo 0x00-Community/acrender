@@ -22,6 +22,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use super::hyphens::SOFT_HYPHEN;
+
 const OBJECT: char = '\u{FFFC}';
 const NO_BREAK_SPACE: char = '\u{A0}';
 
@@ -37,6 +39,8 @@ pub(crate) enum Object {
 pub(crate) fn tailored(pair: LineBreakContext) -> Option<bool> {
     match (pair.before, pair.after) {
         (OBJECT, NO_BREAK_SPACE) | (NO_BREAK_SPACE, OBJECT) => Some(false),
+        // (since Unicode 15.1; the rules Parley has keep a Hebrew word with a hyphen in it together)
+        (SOFT_HYPHEN, '\u{5D0}'..='\u{5F2}' | '\u{FB1D}'..='\u{FB4F}') => Some(true),
         _ => CHROMIUM_LINE_BREAK_OVERRIDE(pair),
     }
 }
@@ -53,12 +57,13 @@ pub(crate) struct Sources<S> {
 }
 
 impl<S: Copy + PartialEq> Sources<S> {
-    /// Text of `source` is at `range`; `anywhere` if its style lets lines break inside words
-    pub(crate) fn text(&mut self, range: Range<usize>, source: S, anywhere: bool) {
+    /// Text of `source` is at `range`; `own` if the table does not tell where its lines may break: its
+    /// style lets them end inside words, or not at its soft hyphens
+    pub(crate) fn text(&mut self, range: Range<usize>, source: S, own: bool) {
         if range.is_empty() {
             return;
         }
-        self.planned |= anywhere;
+        self.planned |= own;
         match self.runs.last_mut() {
             Some((last, of)) if last.end == range.start && *of == source => last.end = range.end,
             _ => self.runs.push((range, source)),
@@ -72,11 +77,12 @@ impl<S: Copy + PartialEq> Sources<S> {
     }
 
     /// The answers for `text`, when [`tailored`] is not enough; `config` gives the line breaking
-    /// style of a stretch, and whether its white space is `break-spaces`
+    /// style of a stretch, whether its white space is `break-spaces`, and whether lines do not end at
+    /// its soft hyphens
     pub(crate) fn plan(
         &self,
         text: &str,
-        config: impl Fn(S) -> (LineBreakConfig, bool),
+        config: impl Fn(S) -> (LineBreakConfig, bool, bool),
     ) -> Option<Plan> {
         if !self.planned {
             return None;
@@ -107,17 +113,21 @@ impl<S: Copy + PartialEq> Sources<S> {
         let in_bare = |at: usize| at - edges.partition_point(|&edge| edge < at) * OBJECT.len_utf8();
         let mut configs = Vec::new();
         let mut break_spaces: Vec<Range<usize>> = Vec::new();
+        let mut unhyphenated: Vec<Range<usize>> = Vec::new();
         for (range, source) in &self.runs {
             let range = in_bare(range.start)..in_bare(range.end.min(text.len()));
             if range.is_empty() {
                 continue;
             }
-            let (config, spaces) = config(*source);
+            let (config, spaces, no_hyphens) = config(*source);
             if spaces {
                 match break_spaces.last_mut() {
                     Some(last) if last.end == range.start => last.end = range.end,
                     _ => break_spaces.push(range.clone()),
                 }
+            }
+            if no_hyphens {
+                unhyphenated.push(range.clone());
             }
             configs.push((range, config));
         }
@@ -151,6 +161,7 @@ impl<S: Copy + PartialEq> Sources<S> {
         let mut table = table.into_iter().peekable();
         let mut before = None;
         let mut styles = configs.iter().peekable();
+        let mut unhyphenated = unhyphenated.iter().peekable();
         for ((at, after), info) in bare.char_indices().zip(analysis.char_info()) {
             while styles.next_if(|(range, _)| range.end <= at).is_some() {}
             let style = styles
@@ -163,12 +174,22 @@ impl<S: Copy + PartialEq> Sources<S> {
             let own = before
                 .and_then(|before| table.next_if(|&(b, a, _)| (b, a) == (before, after)))
                 .and_then(|(_, _, own)| own);
-            allowed.push(match own {
-                Some(own) if style.line_break != parley::LineBreak::Anywhere => {
-                    own || (usual && style.word_break == WordBreak::BreakAll)
-                }
-                _ => usual,
-            });
+            // (where the soft hyphen before is)
+            let last = at.saturating_sub(SOFT_HYPHEN.len_utf8());
+            while unhyphenated.next_if(|range| range.end <= last).is_some() {}
+            let hyphenated = before != Some(SOFT_HYPHEN)
+                || unhyphenated
+                    .peek()
+                    .is_none_or(|range| !range.contains(&last));
+            allowed.push(
+                hyphenated
+                    && match own {
+                        Some(own) if style.line_break != parley::LineBreak::Anywhere => {
+                            own || (usual && style.word_break == WordBreak::BreakAll)
+                        }
+                        _ => usual,
+                    },
+            );
             before = Some(after);
         }
 

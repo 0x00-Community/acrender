@@ -25,6 +25,7 @@ use crate::values;
 
 mod decoration;
 mod ink;
+mod line_run; // acrender
 mod order; // acrender
 mod pieces;
 mod shadow;
@@ -35,6 +36,7 @@ use decoration::{
     resolve_decoration_entry,
 };
 use ink::{InkCache, InkRun, east_asian_glyphs};
+use line_run::LineRun;
 
 pub(crate) use shadow::{TextShadow, text_shadows};
 
@@ -195,10 +197,11 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     let rtl = layout.is_rtl();
     // acrender: where text goes from right to left, the edges do not say between them what an
     // element takes of a line
-    let reordered = root
+    let text = root
         .element_data()
-        .and_then(|data| data.inline_layout_data.as_deref())
-        .filter(|text| text.is_reordered());
+        .and_then(|data| data.inline_layout_data.as_deref());
+    let hyphens = text.map(|text| &text.hyphens);
+    let reordered = text.filter(|text| text.is_reordered());
     for (line_index, line) in layout.lines().enumerate() {
         if part.skips_line(line_index) {
             continue;
@@ -268,7 +271,9 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                 // acrender: a list item's marker, drawn with the text
                 PositionedLayoutItem::InlineBox(ibox)
                     if InlineEdge::marker_of(ibox.id).is_some() => {}
-                PositionedLayoutItem::InlineBox(ibox) => {
+                PositionedLayoutItem::InlineBox(ibox)
+                    if InlineEdge::hyphen_of(ibox.id).is_none() =>
+                {
                     // an image or an inline block: the elements it is in are under it, as under a
                     // run of text
                     let id = NodeId::from_u64(ibox.id);
@@ -293,11 +298,16 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     });
                     painters.add_run(run, cover, &open, &mut runs_of);
                 }
-                PositionedLayoutItem::GlyphRun(glyph_run) => {
+                item => LineRun::of(item, hyphens).for_each(|glyph_run| {
                     let run_metrics = glyph_run.run().font_metrics();
                     let baseline = glyph_run.baseline() as f64;
-                    let Some((x0, x1)) = covered(doc, &glyph_run, strip) else {
-                        continue;
+                    let Some((x0, x1)) = covered(
+                        doc,
+                        glyph_run.style().brush.id,
+                        (glyph_run.offset(), glyph_run.advance()),
+                        strip,
+                    ) else {
+                        return;
                     };
                     let (x0, x1) = (x0 as f64, x1 as f64);
                     let node_id = glyph_run.style().brush.id;
@@ -331,7 +341,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                         )
                     });
                     painters.add_run(run, cover, &open, &mut runs_of);
-                }
+                }),
             }
         }
         painters.end_line(&open, &mut runs_of);
@@ -433,15 +443,16 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     }
 }
 
-/// acrender: where `run` starts and ends across without the white space that `strip` leaves out at
-/// the end of its line; none for one that is all of it
+/// acrender: where a run of the element `id`, `advance` long from `x0` on, starts and ends across without
+/// the white space that `strip` leaves out at the end of its line; none for one that is all of it
 fn covered(
     doc: &BaseDocument,
-    run: &parley::GlyphRun<'_, TextBrush>,
+    id: NodeId,
+    (x0, advance): (f32, f32),
     strip: Option<(f32, f32)>,
 ) -> Option<(f32, f32)> {
-    let (x0, x1) = (run.offset(), run.offset() + run.advance());
-    let node = doc.get_node(run.style().brush.id);
+    let x1 = x0 + advance;
+    let node = doc.get_node(id);
     match node.is_some_and(|node| node.preserves_white_space()) {
         true => Some((x0, x1)),
         false => acdom::node::outside_hanging(x0, x1, strip),
@@ -902,7 +913,7 @@ fn embolden(font_size: f32, scale: f64, synthetic: bool) -> kurbo::Vec2 {
 }
 
 /// acrender: where `run`'s glyphs that fit before `limit` end (the run's start if none does).
-fn kept_end(run: &parley::GlyphRun<'_, TextBrush>, limit: f32) -> f32 {
+fn kept_end(run: &LineRun<'_>, limit: f32) -> f32 {
     run.positioned_glyphs()
         .take_while(|g| g.x + g.advance <= limit)
         .last()
@@ -1087,11 +1098,12 @@ pub(crate) fn stroke_text<'a>(
     // Chrome takes out of the line (see draw_inline_backgrounds). It hangs on the side of the
     // inline root's layout direction; lines of a text control's editor (no inline layout of the
     // root's) hold no such white space, as inputs do not wrap and text areas preserve it
-    let rtl = doc
+    let root_text = doc
         .get_node(inline_root_id)
         .and_then(|root| root.element_data())
-        .and_then(|element| element.inline_layout_data.as_deref())
-        .is_some_and(|text| text.layout.is_rtl());
+        .and_then(|element| element.inline_layout_data.as_deref());
+    let rtl = root_text.is_some_and(|text| text.layout.is_rtl());
+    let hyphens = root_text.map(|text| &text.hyphens);
     let root_style = doc.get_node(inline_root_id).and_then(|node| node.style());
     for (index, line) in lines.enumerate() {
         // acrender: lines after the one `-webkit-line-clamp` ends on are not painted (as in Firefox;
@@ -1130,14 +1142,9 @@ pub(crate) fn stroke_text<'a>(
             (true, Some(limit), Some((e, marker))) => {
                 let kept_end = line
                     .items()
-                    .find_map(|item| match item {
-                        PositionedLayoutItem::GlyphRun(run)
-                            if run.offset() + run.advance() > limit =>
-                        {
-                            Some(kept_end(&run, limit))
-                        }
-                        _ => None,
-                    })
+                    .flat_map(|item| LineRun::of(item, hyphens))
+                    .find(|run| run.offset() + run.advance() > limit)
+                    .map(|run| kept_end(&run, limit))
                     .unwrap_or(line_end);
                 let start = line.metrics().offset;
                 let width = kept_end + marker.advance() - start;
@@ -1164,7 +1171,7 @@ pub(crate) fn stroke_text<'a>(
                 let at = kurbo::Point::new(x.into(), line.metrics().baseline.into());
                 crate::marker::draw(scene, symbol, doc, marker.node, transform, at);
             }
-            if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
+            for glyph_run in LineRun::of(item, hyphens) {
                 if cut.is_some_and(f32::is_nan) {
                     continue;
                 }
@@ -1240,7 +1247,9 @@ pub(crate) fn stroke_text<'a>(
                 }
 
                 let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
-                let blank = typed.map_or(Vec::new(), |text| tab_glyphs(&glyph_run, text));
+                let blank = typed
+                    .filter(|_| !glyph_run.hyphen)
+                    .map_or(Vec::new(), |text| tab_glyphs(&glyph_run, text));
                 // acrender: the look of this run's selected glyphs, and which those are
                 let look = selected
                     .as_ref()
@@ -1343,7 +1352,8 @@ pub(crate) fn stroke_text<'a>(
                     }
                 }
                 let shown = glyphs(None).count();
-                let source = source.filter(|_| blank.is_empty() && look.is_none());
+                let source =
+                    source.filter(|_| blank.is_empty() && look.is_none() && !glyph_run.hyphen);
                 match source.and_then(|source| glyph_text(&glyph_run, source, shown)) {
                     Some(text) => scene.draw_glyph_run(acde_scene::GlyphRunCommand {
                         font_data: font.clone(),
@@ -1426,7 +1436,9 @@ pub(crate) fn stroke_text<'a>(
                             embolden,
                             limit: cut_here.map(|(limit, _)| limit),
                             through: all_text
-                                .filter(|_| skips == TextDecorationSkipInk::Auto)
+                                .filter(|_| {
+                                    skips == TextDecorationSkipInk::Auto && !glyph_run.hyphen
+                                })
                                 .map_or(Vec::new(), |text| east_asian_glyphs(&glyph_run, text)),
                         });
                         Some(inks.len() - 1)
@@ -1500,10 +1512,7 @@ pub(crate) fn stroke_text<'a>(
 
 /// acrender: which glyphs of a run are selected: those with their middle in one of the selected
 /// stretches of the line; a glyph without an advance (a combining mark) goes with its base
-fn selected_glyphs(
-    run: &parley::GlyphRun<'_, TextBrush>,
-    places: &[(usize, f64, f64)],
-) -> Vec<bool> {
+fn selected_glyphs(run: &LineRun<'_>, places: &[(usize, f64, f64)]) -> Vec<bool> {
     let mut chosen: Vec<Option<bool>> = run
         .positioned_glyphs()
         .scan(run.offset(), |x, glyph| {

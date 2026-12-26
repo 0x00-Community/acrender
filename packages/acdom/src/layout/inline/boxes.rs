@@ -474,6 +474,10 @@ impl LayoutPassState<'_> {
         let box_count = layout.inline_boxes().len();
         for index in 0..box_count {
             layout.edit_inline_box(index, |ibox| {
+                // acrender: as wide as the lines need it (`hyphens`)
+                if crate::node::InlineEdge::hyphen_of(ibox.id).is_some() {
+                    return;
+                }
                 // acrender: a symbol before a list item's content, or the gap after an image there
                 if let Some(item) = crate::node::InlineEdge::marker_of(ibox.id) {
                     let marker = self.nodes[item].element_data();

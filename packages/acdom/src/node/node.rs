@@ -2486,6 +2486,10 @@ impl Node {
                         PositionedLayoutItem::InlineBox(inline_box) => {
                             // acrender: a span's edges count for the span (its padding / border)
                             let edge = crate::node::InlineEdge::of(inline_box.id);
+                            let hyphen = crate::node::InlineEdge::hyphen_of(inline_box.id);
+                            if hyphen.is_some() && inline_box.width <= 0.0 {
+                                continue;
+                            }
                             let id = edge.map_or(NodeId::from_u64(inline_box.id), |e| e.node);
                             if !inside.contains_key(&id) {
                                 continue;
@@ -2493,7 +2497,7 @@ impl Node {
                             let (x0, x1) = (inline_box.x, inline_box.x + inline_box.width);
                             // acrender: the element's own edges hold its margins too, on the outside,
                             // and no fragment covers those
-                            match edge.filter(|_| id == self.id) {
+                            match edge.filter(|_| id == self.id && hyphen.is_none()) {
                                 Some(edge) => match text.is_right_side(edge) {
                                     true => widen(x0, x0 + edges.right),
                                     false => widen(x1 - edges.left, x1),

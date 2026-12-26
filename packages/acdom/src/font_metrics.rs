@@ -191,6 +191,19 @@ fn query_for<'a>(font_ctx: &'a mut FontContext, style: &acss::ComputedStyle) -> 
     query
 }
 
+/// acrender: whether the first available font of text styled `style` has a glyph for `ch`
+pub(crate) fn first_font_has(
+    font_ctx: &mut FontContext,
+    style: &acss::ComputedStyle,
+    ch: char,
+) -> bool {
+    let font = find_font_for(&mut query_for(font_ctx, style), ' ');
+    font.is_some_and(|font| {
+        skrifa::FontRef::from_index(font.blob.as_ref(), font.index)
+            .is_ok_and(|font| font.charmap().map(ch).is_some())
+    })
+}
+
 /// acrender: the advance of a space in text of an element styled `style`, in px
 pub(crate) fn space_advance(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyle) -> f32 {
     let mut fonts = (font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);

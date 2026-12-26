@@ -15,7 +15,7 @@ use skrifa::{FontRef, GlyphId, MetadataProvider as _};
 
 /// A run whose glyphs lines are left out around
 pub(super) struct InkRun<'a> {
-    pub(super) run: GlyphRun<'a, TextBrush>,
+    pub(super) run: super::LineRun<'a>,
     pub(super) synthetic: Synthetic,
     /// How much its outlines are grown on each side
     pub(super) embolden: Vec2,

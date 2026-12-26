@@ -71,6 +71,8 @@ pub struct TextLayout {
     /// acrender: where in `text` the control characters are that `unicode-bidi` stands for, which are
     /// not in the text of the document (`layout::inline::bidi`)
     pub bidi_controls: Vec<usize>,
+    /// acrender: the soft hyphens in `text` that a line may end with, and what is drawn there
+    pub hyphens: super::SoftHyphens,
     /// acrender: the edges of inline elements (their inline box ids, sorted) that stand in what is
     /// written from right to left, where the start edge is on the right of the element's content;
     /// `None` when nothing in the text is
@@ -137,6 +139,12 @@ impl LinePiece {
                 run.offset() + run.advance(),
             ),
             parley::PositionedLayoutItem::InlineBox(b) => match super::InlineEdge::of(b.id) {
+                Some(edge) if super::InlineEdge::hyphen_of(b.id).is_some() => {
+                    if b.width <= 0.0 {
+                        return;
+                    }
+                    (edge.node, true, b.x, b.x + b.width)
+                }
                 Some(edge) => (edge.node, false, b.x, b.x + b.width),
                 None => return,
             },
