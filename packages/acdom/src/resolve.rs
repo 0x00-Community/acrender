@@ -135,6 +135,14 @@ impl BaseDocument {
                 laid_out = true;
                 // acrender: acss re-evaluates container queries against the new sizes
                 root_damage |= self.acss_settle_containers(root_node_id);
+                // acrender: and a file input cuts a name that does not fit
+                #[cfg(feature = "file-input")]
+                if self.fit_file_names() {
+                    root_damage |= self.propagate_damage_flags(root_node_id);
+                    self.resolve_layout_children();
+                    self.resolve_deferred_tasks();
+                    self.resolve_layout();
+                }
             }
             timer.record_time("layout");
             if laid_out {

@@ -340,7 +340,13 @@ impl DocumentMutator<'_> {
             self.doc.editable_changed(node_id);
             return;
         }
-        if name.local != local_name!("value") && name.local != local_name!("type") {
+        if ![
+            local_name!("value"),
+            local_name!("type"),
+            local_name!("multiple"),
+        ]
+        .contains(&name.local)
+        {
             return;
         }
         let node = &mut self.doc.nodes[node_id];

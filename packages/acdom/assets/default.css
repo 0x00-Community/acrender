@@ -344,6 +344,8 @@ input[type="file" i] {
     border: none;
     padding: 0;
     background-color: transparent;
+    text-overflow: ellipsis;
+    white-space: pre;
 }
 
 /* acrender: a file input's button starts from the font and spacing of a `button`, whatever the input's, but
@@ -357,6 +359,8 @@ input[type="file" i] {
     text-transform: none;
     text-indent: 0;
     text-shadow: none;
+    white-space: nowrap;
+    margin-inline-end: 4px;
 }
 
 /* acrender: like Chrome, an image button is its image (or alt text) alone */

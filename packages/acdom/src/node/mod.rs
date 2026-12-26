@@ -3,6 +3,8 @@
 mod attributes;
 mod baseline; // acrender
 mod element;
+#[cfg(feature = "file-input")]
+mod file_input; // acrender
 mod gauge; // acrender
 mod hanging; // acrender
 mod hit; // acrender

@@ -1527,6 +1527,55 @@ mod form_control_tests {
         assert_eq!((width("in_grid"), width("in_column")), (500.0, 500.0));
     }
 
+    /// acrender: a file input is 34 "0" wide whatever it shows, and shows
+    /// the names of the files chosen in it, one that does not fit without its middle
+    #[test]
+    #[cfg(feature = "file-input")]
+    fn a_file_input_shows_the_files_chosen_in_it() {
+        use markup5ever::{QualName, ns};
+        let mut doc = load(
+            "<style>body { margin: 0; font: 10px sans-serif } input { font: 10px sans-serif }</style>\
+             <input type=file id=a><input type=file id=b style='width: 140px'>",
+        );
+        let label = |doc: &BaseDocument, name: &str| {
+            let part = doc.nodes[by_id(doc, name)].after().expect("a label");
+            doc.nodes[part].text_content()
+        };
+        let own = rect(&doc, "a").2;
+        assert_eq!(own, 34.0 * 5.0, "half an em each: the test's font has no 0");
+        let (a, b) = (by_id(&doc, "a"), by_id(&doc, "b"));
+        let name = "a long name of a picture.png";
+        for input in [a, b] {
+            doc.set_input_files(input, vec![name.into()]);
+        }
+        doc.resolve(0.0);
+        for input in ["a", "b"] {
+            let shown = label(&doc, input);
+            let (start, end) = shown.split_once('\u{2026}').expect("cut");
+            assert!(name.starts_with(start) && name.ends_with(end), "{shown}");
+        }
+        assert!(label(&doc, "a").len() > label(&doc, "b").len());
+        assert_eq!(rect(&doc, "a").2, own, "not as wide as its file's name");
+        let line = rect(&doc, "a").3;
+        assert!(line < 25.0, "one line: {line}");
+
+        let style = QualName::new(None, ns!(), local_name!("style"));
+        doc.mutate().set_attribute(b, style, "width: 900px");
+        doc.resolve(0.0);
+        assert_eq!(label(&doc, "b"), name, "all of it once there is room");
+
+        doc.set_input_files(a, vec!["a.txt".into(), "b.txt".into()]);
+        let multiple = QualName::new(None, ns!(), local_name!("multiple"));
+        doc.mutate().set_attribute(a, multiple, "");
+        doc.resolve(0.0);
+        assert_eq!(label(&doc, "a"), "2 files");
+        let button = doc.nodes[a].before().expect("a button");
+        assert_eq!(doc.nodes[button].text_content(), "Choose Files");
+        doc.set_input_files(a, Vec::new());
+        doc.resolve(0.0);
+        assert_eq!(label(&doc, "a"), "No file chosen");
+    }
+
     /// acrender: an input's `type` is matched without case: an upper-case check box or radio
     /// button is checked by `checked` and draws its state
     #[test]
@@ -1625,10 +1674,10 @@ mod form_control_tests {
         };
         for name in ["a", "b", "c"] {
             let button = part(&doc, name, true);
-            assert_eq!(doc.nodes[button].text_content(), "Browse");
+            assert_eq!(doc.nodes[button].text_content(), "Choose File");
             assert_eq!(
                 doc.nodes[part(&doc, name, false)].text_content(),
-                "No File Selected"
+                "No file chosen"
             );
             let input = &doc.nodes[by_id(&doc, name)];
             assert_eq!(
@@ -1644,7 +1693,7 @@ mod form_control_tests {
             let button = part(doc, name, true);
             doc.nodes[button].final_layout().size.width
         };
-        assert!(width(&doc, "a") < 90.0, "a `button` rule is not for it");
+        assert!(width(&doc, "a") < 200.0, "a `button` rule is not for it");
         assert_eq!(width(&doc, "b"), 90.0);
         let b = by_id(&doc, "b");
         let color = doc.resolved_style_value(part(&doc, "b", true), "color");

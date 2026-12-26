@@ -978,9 +978,19 @@ impl ElementData {
         if let Some(text) = self.image_text() {
             return before.then_some((InputPart::Label, text));
         }
-        self.is_file_input().then_some(match before {
-            true => (InputPart::FileButton, "Browse"),
-            false => (InputPart::Label, "No File Selected"),
+        if !self.is_file_input() {
+            return None;
+        }
+        #[cfg(feature = "file-input")]
+        let label = self.file_data().and_then(FileData::shown);
+        #[cfg(not(feature = "file-input"))]
+        let label = None;
+        Some(match before {
+            true if self.has_attr(local_name!("multiple")) => {
+                (InputPart::FileButton, "Choose Files")
+            }
+            true => (InputPart::FileButton, "Choose File"),
+            false => (InputPart::Label, label.unwrap_or("No file chosen")),
         })
     }
 
@@ -1220,32 +1230,7 @@ impl std::fmt::Debug for ListItemLayout {
 }
 
 #[cfg(feature = "file-input")]
-mod file_data {
-    use std::ops::{Deref, DerefMut};
-    use std::path::PathBuf;
-
-    #[derive(Clone, Debug)]
-    pub struct FileData(pub Vec<PathBuf>);
-    impl Deref for FileData {
-        type Target = Vec<PathBuf>;
-
-        fn deref(&self) -> &Self::Target {
-            &self.0
-        }
-    }
-    impl DerefMut for FileData {
-        fn deref_mut(&mut self) -> &mut Self::Target {
-            &mut self.0
-        }
-    }
-    impl From<Vec<PathBuf>> for FileData {
-        fn from(files: Vec<PathBuf>) -> Self {
-            Self(files)
-        }
-    }
-}
-#[cfg(feature = "file-input")]
-pub use file_data::FileData;
+pub use crate::node::file_input::FileData;
 
 #[cfg(test)]
 mod tests {

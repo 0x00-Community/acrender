@@ -207,7 +207,6 @@ pub(crate) fn x_height(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyl
     line_metrics(&mut fonts, style, style.font_size()).x_height
 }
 
-#[cfg(feature = "svg")]
 /// acrender: `1ch` of an element styled `style`, in unzoomed px
 pub(crate) fn zero_advance(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyle) -> f64 {
     let mut fonts = (font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);

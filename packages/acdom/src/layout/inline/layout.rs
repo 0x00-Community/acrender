@@ -343,7 +343,13 @@ impl LayoutPassState<'_> {
                 // we need to store both a min-content and max-content size on each box.
                 // acrender: without inline boxes they only depend on the text and the style, so the
                 // cached widths hold (cleared with the layout cache, see Node::invalidate_layout_cache)
-                let content_sizes = if inline_layout.layout.inline_boxes().len() == 0 {
+                // acrender: a file input is as wide by itself whatever it shows
+                let content_sizes = if let Some(width) = file_input_width(self, node_id) {
+                    parley::ContentWidths {
+                        min: width * scale,
+                        max: width * scale,
+                    }
+                } else if inline_layout.layout.inline_boxes().len() == 0 {
                     inline_layout.content_widths()
                 } else {
                     inline_layout.layout.calculate_content_widths()
@@ -1101,4 +1107,17 @@ fn next_forced_line(
         return true;
     }
     false
+}
+
+/// acrender: how wide the content of a file input is by itself: 34 times the "0" of its font, as in Chrome
+fn file_input_width(doc: &crate::BaseDocument, node_id: NodeId) -> Option<f32> {
+    const CHARS: f32 = 34.0;
+    let node = &doc.nodes[node_id];
+    if !node.element_data()?.is_file_input() {
+        return None;
+    }
+    let style = node.style()?;
+    let zero = crate::font_metrics::zero_advance(&doc.font_ctx, style) as f32;
+    let spacing = crate::acss_to_parley::letter_spacing(style);
+    Some((CHARS * (zero * style.effective_zoom() + spacing)).ceil())
 }
