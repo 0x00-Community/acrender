@@ -472,16 +472,23 @@ impl super::LayoutPassState<'_> {
         let inset = padding + border;
         // how far the content goes down, and where the baseline is then
         let first = output.baselines.first.filter(|_| holds_a_line);
-        let (down, baseline) = match first.map(|first| first - inset.top) {
-            Some(first) => ((own - first).max(0.0), first.max(own)),
-            None => (0.0, own),
-        };
-
         let inherent = inputs.sizing_mode == taffy::SizingMode::InherentSize;
         let resolved = (style.size().height)
             .maybe_resolve(parent.height, super::resolve_calc_value)
             .filter(|_| inherent);
         let definite = inputs.known_dimensions.height.or(resolved).is_some();
+        // `align-content` moves the content after the marker has made room in it
+        let align = taffy::BlockContainerStyle::align_content(&style);
+        let moved = align.keyword() != taffy::AlignContentKeyword::Normal
+            && (definite || !style.min_size().height.is_auto())
+            && [-1.0, 1.0]
+                .into_iter()
+                .any(|free| taffy::compute_block_align_content_offset(align, free) != 0.0);
+        let (down, baseline) = match first.map(|first| first - inset.top) {
+            Some(first) if moved => (0.0, first),
+            Some(first) => ((own - first).max(0.0), first.max(own)),
+            None => (0.0, own),
+        };
         let mut height = match holds_a_line {
             true => output.size.height + down,
             false => line + inset.vertical_axis_sum(),
@@ -914,6 +921,18 @@ mod unplaced_marker_tests {
             boxes(&doc, &["a", "l", "b"]),
             vec![(0.0, 10.0), (17.0, 20.0), (44.0, 10.0)]
         );
+    }
+
+    /// Content that `align-content` takes above its item's top is not pushed down for the marker,
+    /// as in Chrome 159: 10px of text with margins of 10px and 5px in 5px, aligned at the end
+    #[test]
+    fn a_marker_leaves_content_where_align_content_put_it() {
+        let doc = load(
+            "<style>#l { height: 5px; margin-top: 40px; align-content: unsafe end } \
+             #c { margin: 10px 0 5px; line-height: 10px }</style>\
+             <ul style='display: flow-root'><li id=l><div id=c>a</div></li></ul>",
+        );
+        assert_eq!(boxes(&doc, &["l", "c"]), vec![(40.0, 5.0), (30.0, 10.0)]);
     }
 
     /// The empty items of one font shape one strut in a layout pass, and none when laid out
