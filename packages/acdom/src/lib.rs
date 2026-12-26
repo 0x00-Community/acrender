@@ -121,7 +121,7 @@ pub use crate::layout::writing_mode::physical_overflow; // acrender
 pub use crate::traits::node_id::NodeId;
 // Re-export taffy: it is part of blitz-dom's public API (e.g. `Node::style`,
 // `Node::final_layout`)
-pub use ::acss::{container_conditions, media_queries}; // acrender
+pub use ::acss::{container_conditions, media_queries, property_names}; // acrender
 pub use acss_sync::InlineEdit; // acrender
 pub use acss_sync::StandaloneStyle; // acrender
 pub use acss_sync::acss_audit_totals; // acrender

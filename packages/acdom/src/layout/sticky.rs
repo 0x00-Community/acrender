@@ -18,11 +18,11 @@ const ZERO: taffy::Point<f32> = taffy::Point { x: 0.0, y: 0.0 };
 
 /// Physical edges, in document coordinates at the current scroll offsets
 #[derive(Clone, Copy, Debug)]
-struct Edges {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
+pub(crate) struct Edges {
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) right: f32,
+    pub(crate) bottom: f32,
 }
 
 impl BaseDocument {
@@ -192,37 +192,11 @@ impl BaseDocument {
             .map_or(ZERO, |part| part.sticky_offset())
     }
 
-    /// The sticky offset `id` takes at the current scroll offsets (zero for a box that is no
-    /// longer sticky); `None` for a node dropped since the layout.
-    fn sticky_offset_of(&self, id: NodeId) -> Option<taffy::Point<f32>> {
-        const NONE: taffy::Point<f32> = ZERO;
-        let node = self.nodes.get(id)?;
-        let Some((inputs, _)) = self.acss_answer_inputs(node) else {
-            return Some(NONE);
-        };
-        if inputs.position() != UsedPosition::Sticky {
-            return Some(NONE);
-        }
-        let Some(containing_block) = node.containing_block() else {
-            return Some(NONE);
-        };
-
-        let (at, layout) = self.physical_unrounded_geometry(id);
-        let carried = self.carried_sticky_offset(id);
-        let own = node.sticky_offset();
-        let own = taffy::Point {
-            x: own.x - carried.x,
-            y: own.y - carried.y,
-        };
-        let sticky = Edges {
-            left: at.x - own.x,
-            top: at.y - own.y,
-            right: at.x - own.x + layout.size.width,
-            bottom: at.y - own.y + layout.size.height,
-        };
-
+    /// The scroller the sticky box `node` sticks in (`None`: the page) and the box its insets are
+    /// measured from; `None` without a containing block
+    pub(crate) fn sticky_view(&self, node: &crate::node::Node) -> Option<(Option<NodeId>, Edges)> {
         let mut scroller = None;
-        let mut current = Some(containing_block);
+        let mut current = Some(node.containing_block()?);
         while let Some(ancestor) = current.and_then(|id| self.nodes.get(id)) {
             if ancestor.is_scroll_container() {
                 scroller = Some(ancestor.id);
@@ -257,6 +231,39 @@ impl BaseDocument {
                 }
             }
         };
+        Some((scroller, view))
+    }
+
+    /// The sticky offset `id` takes at the current scroll offsets (zero for a box that is no
+    /// longer sticky); `None` for a node dropped since the layout.
+    fn sticky_offset_of(&self, id: NodeId) -> Option<taffy::Point<f32>> {
+        const NONE: taffy::Point<f32> = ZERO;
+        let node = self.nodes.get(id)?;
+        let Some((inputs, _)) = self.acss_answer_inputs(node) else {
+            return Some(NONE);
+        };
+        if inputs.position() != UsedPosition::Sticky {
+            return Some(NONE);
+        }
+        let Some(containing_block) = node.containing_block() else {
+            return Some(NONE);
+        };
+
+        let (at, layout) = self.physical_unrounded_geometry(id);
+        let carried = self.carried_sticky_offset(id);
+        let own = node.sticky_offset();
+        let own = taffy::Point {
+            x: own.x - carried.x,
+            y: own.y - carried.y,
+        };
+        let sticky = Edges {
+            left: at.x - own.x,
+            top: at.y - own.y,
+            right: at.x - own.x + layout.size.width,
+            bottom: at.y - own.y + layout.size.height,
+        };
+
+        let (scroller, view) = self.sticky_view(node)?;
 
         // acrender: a scroller's content box is its scrolled content, all of it
         let block = &self.nodes[containing_block];

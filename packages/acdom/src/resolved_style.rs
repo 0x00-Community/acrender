@@ -37,12 +37,12 @@ pub fn css_property_is_supported(name: &str) -> bool {
 
 /// The names of the properties exposed by the `CSSStyleDeclaration` returned
 /// from `getComputedStyle()` (its indexed properties): every longhand,
-/// sorted alphabetically.
+/// sorted alphabetically, those of a vendor (`-webkit-…`) after the others.
 pub fn resolved_style_property_names() -> &'static [&'static str] {
     static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
         let mut names: Vec<&'static str> = LonghandId::ALL.iter().map(|id| id.name()).collect();
-        names.sort_unstable();
+        names.sort_unstable_by_key(|name| (name.starts_with('-'), *name));
         names.dedup();
         names
     })
@@ -170,7 +170,7 @@ impl BaseDocument {
                     || *tag == local_name!("button"))
             });
         let generates_box = node.flags.is_in_document() && !display.none && stored;
-        let has_layout_box = generates_box && !is_non_atomic_inline;
+        let has_layout_box = generates_box && !is_non_atomic_inline && !display.contents;
 
         let original_name = property_name;
         // Logical longhands resolve as the physical longhand they map to
@@ -314,11 +314,16 @@ impl BaseDocument {
                     };
                 }
             }
-            "top" | "right" | "bottom" | "left" if has_layout_box => {
-                let parent_layout = node
-                    .containing_block()
-                    .and_then(|id| self.get_node(id))
-                    .map(|parent| self.physical_unrounded_geometry(parent.id).1);
+            // acrender: an inline element is moved like a block, by percentages of the block
+            // that holds its lines
+            "top" | "right" | "bottom" | "left" if generates_box && !display.contents => {
+                let mut block = node.containing_block().and_then(|id| self.get_node(id));
+                let relative = matches!(inputs.position(), UsedPosition::Relative);
+                while let Some(inline) = block.filter(|b| relative && b.is_inline_by_style()) {
+                    block = inline.containing_block().and_then(|id| self.get_node(id));
+                }
+                let parent_layout =
+                    block.map(|parent| self.physical_unrounded_geometry(parent.id).1);
 
                 match inputs.position() {
                     // Used value: the relative offset. An `auto` side resolves
@@ -422,8 +427,22 @@ impl BaseDocument {
                             return format_used_px(in_layout_units(used));
                         }
                     }
-                    // `static` and `sticky` boxes resolve to the computed value
-                    UsedPosition::Static | UsedPosition::Sticky => {}
+                    // acrender: percentages are of the box it sticks in; `auto` stays
+                    UsedPosition::Sticky => {
+                        if let Some((_, view)) = self.sticky_view(node) {
+                            let (side, basis) = match property_name {
+                                "top" => (InsetSide::Top, view.bottom - view.top),
+                                "bottom" => (InsetSide::Bottom, view.bottom - view.top),
+                                "left" => (InsetSide::Left, view.right - view.left),
+                                "right" => (InsetSide::Right, view.right - view.left),
+                                _ => unreachable!(),
+                            };
+                            if let Some(value) = inputs.inset(side, basis) {
+                                return format_used_px(value);
+                            }
+                        }
+                    }
+                    UsedPosition::Static => {}
                 }
             }
             // `min-width: auto` / `min-height: auto` resolve to `auto` only for
@@ -536,4 +555,35 @@ fn serialize_sides(sides: &[String]) -> String {
         _ => sides.len(),
     };
     sides[..len].join(" ")
+}
+
+#[cfg(test)]
+mod inset_tests {
+    use crate::{BaseDocument, DocumentConfig};
+
+    fn insets(doc: &BaseDocument, id: &str) -> [String; 4] {
+        let node = doc.get_element_by_id(id).unwrap();
+        ["top", "right", "bottom", "left"].map(|side| doc.resolved_style_value(node, side))
+    }
+
+    #[test]
+    fn insets_of_inline_and_sticky_boxes_are_used_lengths() {
+        let mut doc: BaseDocument = crate::test_html::load(
+            r#"<!DOCTYPE html><style>body { margin: 0 } .block { width: 100px; height: 40px }</style>
+<div class="block" style="border: solid"><span id="inline" style="position: relative; top: 50%; left: 75%">X</span></div>
+<div class="block"><span><div id="inner" style="position: relative; top: 50%; left: 75%">A</div></span></div>
+<div style="overflow: auto; width: 200px; height: 100px; padding: 5px">
+<div class="block"><div id="sticky" style="position: sticky; top: 10%; left: calc(10% - 1px)">S</div></div></div>
+<style>#none::before { content: "x"; display: contents; width: 20px }</style><p id="none"></p>"#,
+            DocumentConfig::default(),
+        );
+        doc.resolve(0.0);
+        assert_eq!(insets(&doc, "inline"), ["20px", "-75px", "-20px", "75px"]);
+        assert_eq!(insets(&doc, "inner"), ["20px", "-75px", "-20px", "75px"]);
+        assert_eq!(insets(&doc, "sticky"), ["10px", "auto", "auto", "19px"]);
+        let none = doc.get_element_by_id("none").unwrap();
+        let before = doc.get_node(none).unwrap().before().unwrap();
+        assert_eq!(doc.resolved_style_value(before, "width"), "20px");
+        assert_eq!(doc.resolved_style_value(before, "height"), "auto");
+    }
 }
