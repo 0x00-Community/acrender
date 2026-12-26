@@ -888,6 +888,16 @@ impl ElementData {
         ) || crate::layout::replaced::is_replaced_element(self)
     }
 
+    /// acrender: what the element's own `contenteditable` says; `None` when it is as its parent
+    pub(crate) fn own_editable(&self) -> Option<bool> {
+        let value = self.attr(local_name!("contenteditable"))?;
+        let is = |keyword| value.eq_ignore_ascii_case(keyword);
+        match value.is_empty() || is("true") || is("plaintext-only") {
+            true => Some(true),
+            false => is("false").then_some(false),
+        }
+    }
+
     pub(crate) fn is_button_input(&self) -> bool {
         self.button_input_label().is_some()
     }

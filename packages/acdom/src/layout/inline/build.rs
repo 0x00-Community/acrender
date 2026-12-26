@@ -1,3 +1,4 @@
+use crate::layout::editable::holds_line_when_empty;
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::{Float, LineBreak, Position as PositionProperty, WordBreak};
 use acss::values::text::OverflowSide;
@@ -146,6 +147,16 @@ pub(crate) fn build_inline_layout_into(
     text_layout.pieces.clear(); // acrender: of lines no longer there
     text_layout.empty_spans = empty_spans; // acrender
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
+
+    // acrender: see `TextLayout::empty_line`
+    let empty_line =
+        text_layout.text.is_empty() && holds_line_when_empty(nodes, inline_context_root_node_id);
+    text_layout.empty_line = empty_line.then(|| {
+        let builder = layout_ctx.tree_builder(font_ctx, scale, true, &parley_style);
+        let mut layout = builder.build().0;
+        layout.break_all_lines(None);
+        layout.height()
+    });
 
     // acrender: `text-overflow: ellipsis` marker, see `TextLayout::ellipsis`
     // the end side (the second value, or the only one) of `text-overflow`

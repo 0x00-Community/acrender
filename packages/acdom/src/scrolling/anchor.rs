@@ -382,10 +382,7 @@ impl BaseDocument {
     fn shown_editor(&self, root: NodeId, view: &View) -> Option<NodeId> {
         let node = self.nodes.get(self.focus_node_id?)?;
         let element = node.element_data()?;
-        let editable = element.text_input_data().is_some()
-            || element
-                .attr(markup5ever::local_name!("contenteditable"))
-                .is_some_and(|value| !value.eq_ignore_ascii_case("false"));
+        let editable = element.text_input_data().is_some() || element.own_editable() == Some(true);
         let inside = node.id != root && self.scroller_of(node.id) == Some(view.scroller);
         let shown = self.shown_in(self.reach_of(node.id, view)?, view);
         (editable && inside && shown != Shown::None).then_some(node.id)

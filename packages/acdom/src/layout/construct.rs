@@ -1,3 +1,4 @@
+use crate::layout::editable::holds_line_when_empty;
 use crate::traits::node_id::NodeId;
 use core::str;
 use std::sync::Arc;
@@ -570,13 +571,15 @@ fn collect_layout_children_with_wrap(
     }
 
     // Skip further construction if the node has no children or psuedo-children
-    // acrender: or an inside marker, which is a box of its own content
+    // acrender: or an inside marker, which is a box of its own content, or a line to type in
+    let holds_line = holds_line_when_empty(&doc.nodes, container_node_id);
     {
         let node = &doc.nodes[container_node_id];
         if node.children.is_empty()
             && node.before().is_none()
             && node.after().is_none()
             && !has_inside_marker(node)
+            && !holds_line
         {
             return;
         }
@@ -632,6 +635,10 @@ fn collect_layout_children_with_wrap(
                 );
             }
 
+            if holds_line && out.children.is_empty() {
+                return push_inline_layout(doc, container_node_id, out);
+            }
+
             // Flex/grid items are laid out in order-modified document order.
             sort_layout_children_by_order(&doc.nodes, &mut out.children);
         }
@@ -680,9 +687,10 @@ fn collect_layout_children_with_wrap(
             // acrender: an input's own parts are one line of inline content; a button input keeps
             // it even for an empty label (Chrome's `-internal-empty-line-height: fabricated`)
             let fabricated_line = classification.all_out_of_flow
-                && doc.nodes[container_node_id]
-                    .element_data()
-                    .is_some_and(|e| e.input_part(true).is_some());
+                && (holds_line
+                    || doc.nodes[container_node_id]
+                        .element_data()
+                        .is_some_and(|e| e.input_part(true).is_some()));
 
             if classification.all_out_of_flow && !fabricated_line {
                 // Contents-transparent: a display:contents child may be
@@ -697,23 +705,7 @@ fn collect_layout_children_with_wrap(
 
             // TODO: fix display:contents
             if classification.all_inline || fabricated_line {
-                let existing_layout = doc.nodes[container_node_id]
-                    .element_data_mut()
-                    .and_then(|el| el.inline_layout_data.take());
-                let layout = existing_layout.unwrap_or_else(|| Box::new(TextLayout::new()));
-
-                // Queue node for inline layout construction. Deferring construction of inline layouts to a
-                // dedicated phase allows us to multithread the expensive text shaping step.
-                doc.deferred_construction_nodes.push(ConstructionTask {
-                    node_id: container_node_id,
-                    data: ConstructionTaskData::InlineLayout(layout),
-                });
-                doc.nodes[container_node_id]
-                    .flags
-                    .insert(NodeFlags::IS_INLINE_ROOT);
-
-                find_inline_layout_embedded_boxes(doc, container_node_id, &mut out.children);
-                return;
+                return push_inline_layout(doc, container_node_id, out);
             }
 
             // If the children are either all inline or all block then simply return the regular children
@@ -742,6 +734,26 @@ fn collect_layout_children_with_wrap(
             );
         }
     }
+}
+
+/// Lays out the node's children as inline content
+fn push_inline_layout(doc: &mut BaseDocument, container_node_id: NodeId, out: &mut LayoutChildren) {
+    let existing_layout = doc.nodes[container_node_id]
+        .element_data_mut()
+        .and_then(|el| el.inline_layout_data.take());
+    let layout = existing_layout.unwrap_or_else(|| Box::new(TextLayout::new()));
+
+    // Queue node for inline layout construction. Deferring construction of inline layouts to a
+    // dedicated phase allows us to multithread the expensive text shaping step.
+    doc.deferred_construction_nodes.push(ConstructionTask {
+        node_id: container_node_id,
+        data: ConstructionTaskData::InlineLayout(layout),
+    });
+    doc.nodes[container_node_id]
+        .flags
+        .insert(NodeFlags::IS_INLINE_ROOT);
+
+    find_inline_layout_embedded_boxes(doc, container_node_id, &mut out.children);
 }
 
 /// acrender: whether the node is a list item with an inside marker

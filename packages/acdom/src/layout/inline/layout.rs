@@ -615,16 +615,18 @@ impl LayoutPassState<'_> {
         // but a line box containing no text, inline boxes or other in-flow content is a
         // zero-height line box in CSS (CSS2 §9.4.2).
         // acrender: a button input keeps that line for an empty label (Chrome's html.css gives it
-        // `-internal-empty-line-height: fabricated`)
-        let fabricated_line = self.nodes[node_id]
-            .element_data()
-            .is_some_and(|e| e.is_button_input());
+        // `-internal-empty-line-height: fabricated`), an editable element one to type in
+        let empty_line = inline_layout.empty_line;
+        let fabricated_line = empty_line.is_some()
+            || self.nodes[node_id]
+                .element_data()
+                .is_some_and(|e| e.is_button_input());
         let has_inline_content = !inline_layout.text.is_empty()
             || inline_layout.layout.inline_boxes().len() > 0
             || fabricated_line;
 
         let mut height = if has_inline_content {
-            inline_layout.layout.height()
+            inline_layout.layout.height().max(empty_line.unwrap_or(0.0))
         } else {
             0.0
         };
@@ -975,7 +977,7 @@ impl LayoutPassState<'_> {
             |line: parley::Line<'_, _>| (line.metrics().baseline / scale) + line_box_top;
         let exports_baseline = has_inline_content && !suppresses_baseline;
         // acrender: from lines with content (an empty line box does not exist, CSS2 §9.4.2), or a
-        // button input's line for its empty label
+        // button input's line for its empty label, or an editable element's to type in
         let content_lines = || {
             let lines = inline_layout.layout.lines();
             let lines = exports_baseline.then_some(lines).into_iter().flatten();

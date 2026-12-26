@@ -334,6 +334,10 @@ impl DocumentMutator<'_> {
             }
             return;
         }
+        if name.local == local_name!("contenteditable") {
+            self.doc.editable_changed(node_id);
+            return;
+        }
         if name.local != local_name!("value") && name.local != local_name!("type") {
             return;
         }

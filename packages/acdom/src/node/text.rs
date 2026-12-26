@@ -38,6 +38,10 @@ pub struct TextLayout {
     /// and are hit as layers of their stacking context (CSS 2.1 Appendix E step 8, as in Chrome),
     /// not with the lines (see [`SpanLayers`]). Set with [`span_shifts`](Self::span_shifts)
     pub span_layers: SpanLayers,
+    /// acrender: the height of the line an editable root without text has room for (in the
+    /// layout's pixels), which holds none of its own when all that is in it is out of flow (see
+    /// `layout::editable`)
+    pub(crate) empty_line: Option<f32>,
     /// acrender: "…" shaped in the root's own style, when the root has `text-overflow: ellipsis` (the
     /// marker uses the box's first available font, not that of the text it replaces).
     pub ellipsis: Option<parley::layout::Layout<TextBrush>>,
