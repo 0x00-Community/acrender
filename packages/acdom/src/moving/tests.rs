@@ -133,7 +133,7 @@ fn at(doc: &mut BaseDocument, now: f64) {
 fn epoch(doc: &BaseDocument, id: &str) -> (NodeId, u64) {
     let node = doc.get_element_by_id(id).unwrap();
     let element = doc.nodes[node].element_data().unwrap();
-    (node, u64::from(element.paint_epoch))
+    (node, element.paint_epoch)
 }
 
 fn shown(raster: Option<&RasterImageData>) -> char {
