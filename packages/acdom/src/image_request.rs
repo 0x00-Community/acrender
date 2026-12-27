@@ -69,6 +69,10 @@ pub(crate) fn state_of(name: &LocalName, value: Option<&str>) -> Option<&'static
     ];
     match &**name {
         "crossorigin" => Some(ImageKey::cors_of(value)),
+        "type" => Some(match value {
+            Some(kind) if kind.eq_ignore_ascii_case("image") => "image",
+            _ => "other",
+        }),
         "referrerpolicy" => {
             let same =
                 |policy: &&str| value.is_some_and(|value| value.eq_ignore_ascii_case(policy));
@@ -93,7 +97,7 @@ impl BaseDocument {
             .is_some_and(|e| e.name.local == *tag && e.name.ns == ns!(html))
     }
 
-    pub(crate) fn is_img(&self, node_id: NodeId) -> bool {
+    fn is_img(&self, node_id: NodeId) -> bool {
         self.get_node(node_id)
             .and_then(|node| node.element_data())
             .is_some_and(|e| e.name.local == local_name!("img"))
@@ -110,12 +114,16 @@ impl BaseDocument {
     /// clears `src` sees at once that the picture is gone
     pub(crate) fn image_changed(&mut self, node_id: NodeId) {
         let node = &self.nodes[node_id];
-        let plain = node
-            .attr(local_name!("srcset"))
-            .is_none_or(|srcset| srcset.trim().is_empty())
+        let img = self.is_img(node_id);
+        let plain = (!img
+            || node
+                .attr(local_name!("srcset"))
+                .is_none_or(|srcset| srcset.trim().is_empty()))
             && self.picture_of(node_id).is_none();
         let here = plain
-            && match node.element_data().and_then(ElementData::image_source) {
+            && match (node.element_data().filter(|e| e.is_picture()))
+                .and_then(ElementData::image_source)
+            {
                 None | Some("") => true,
                 Some(src) => self.url.resolve_relative(src).is_some_and(|url| {
                     let cors = ImageKey::cors_of(node.attr(local_name!("crossorigin")));
@@ -128,6 +136,21 @@ impl BaseDocument {
             false => {
                 self.image_updates.insert(node_id);
             }
+        }
+    }
+
+    /// `<input>` `node_id` became an image button, or is none any more: what it held as the other
+    /// control goes, and its picture is asked for, or goes too
+    pub(crate) fn image_button_changed(&mut self, node_id: NodeId) {
+        let Some(element) = self.nodes[node_id].element_data() else {
+            return;
+        };
+        if element.is_image_button() {
+            self.set_picture(node_id, SpecialElementData::None, |_| {});
+            self.image_changed(node_id);
+        } else {
+            self.lazy_images.remove(&node_id);
+            self.update_image(node_id, ImageUpdate::Element);
         }
     }
 
@@ -246,8 +269,13 @@ impl BaseDocument {
             let link = self.nodes[node_id].element_data()?.image_source()?;
             return (!link.is_empty()).then(|| (link.to_owned(), 1.0));
         }
-        let picture = self.picture_of(node_id);
-        let own = self.nodes[node_id].attr(local_name!("srcset")).is_some();
+        let element = self.nodes[node_id].element_data()?;
+        if !element.is_picture() {
+            return None;
+        }
+        let img = self.is_img(node_id);
+        let picture = self.picture_of(node_id).filter(|_| img);
+        let own = img && element.attr(local_name!("srcset")).is_some();
         match own || picture.is_some() {
             true => self.responsive_images.insert(node_id),
             false => {
@@ -451,8 +479,7 @@ impl BaseDocument {
             }
         }
         let asks = source.is_some()
-            || (element.name.local == local_name!("img")
-                && element.attr(local_name!("src")).is_some());
+            || (element.is_picture() && element.attr(local_name!("src")).is_some());
         let cors = ImageKey::cors_of(element.attr(local_name!("crossorigin")));
         // a picture that is shown follows the screen however far the page is from it
         let lazy = !matches!(why, ImageUpdate::Wanted | ImageUpdate::Eager)
@@ -1011,5 +1038,45 @@ mod tests {
             }
             assert_eq!(page.size("i"), (10.0, 10.0), "{display}");
         }
+    }
+
+    #[test]
+    fn an_image_button_shows_its_picture() {
+        let mut page = Page::new(
+            "<style>input{font:20px monospace;border:0;padding:0}</style>\
+             <input id=a type=image src=30x20.png width=60><input id=b type=IMAGE src=no.png alt=''>\
+             <input id=c src=10x10.png srcset='7x7.png'><input id=d type=image>",
+            1.0,
+        );
+        assert_eq!(page.asked(), ["30x20.png", "no.png"]);
+        page.answer();
+        assert_eq!(page.size("a"), (60.0, 40.0));
+        assert_eq!(page.size("b"), (0.0, 0.0));
+        assert_eq!(page.shown("a"), (Some("30x20.png".into()), 1.0, 1));
+        let text = |page: &Page, id: &str| {
+            let node = page.doc.get_node(page.id(id)).unwrap();
+            let element = node.element_data().unwrap();
+            element.input_button_text().map(str::to_owned)
+        };
+        assert_eq!(text(&page, "d").as_deref(), Some("Submit"));
+        let (width, _) = page.size("d");
+        assert!(width > 16.0, "{width}");
+
+        let field = page.size("c");
+        page.set("c", "type", "image");
+        page.answer();
+        assert_eq!(page.size("c"), (10.0, 10.0));
+        page.set("c", "type", "text");
+        assert_eq!(page.size("c"), field);
+        assert_eq!(page.shown("c").0, None);
+        page.set("c", "type", "image");
+        assert_eq!(page.size("c"), (10.0, 10.0));
+        let c = page.id("c");
+        page.doc.mutate().clear_attribute(c, qual_name!("src"));
+        assert_eq!(text(&page, "c").as_deref(), Some("Submit"));
+        page.set("c", "value", "Go");
+        assert_eq!(text(&page, "c").as_deref(), Some("Go"));
+        page.set("c", "alt", "Send");
+        assert_eq!(text(&page, "c").as_deref(), Some("Send"));
     }
 }

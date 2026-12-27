@@ -1044,6 +1044,20 @@ impl ElementData {
         })
     }
 
+    /// acrender: whether this is an `<input type=image>`, which shows a picture as an `<img>` does
+    pub fn is_image_button(&self) -> bool {
+        self.name.local == local_name!("input")
+            && self.name.ns == ns!(html)
+            && self
+                .attr(local_name!("type"))
+                .is_some_and(|t| t.eq_ignore_ascii_case("image"))
+    }
+
+    /// acrender: whether the element is there to show the picture its `src` names
+    pub fn is_picture(&self) -> bool {
+        self.name.local == local_name!("img") || self.is_image_button()
+    }
+
     /// acrender: whether this is an `<input type=file>`
     pub(crate) fn is_file_input(&self) -> bool {
         cfg!(feature = "file-input")
@@ -1056,7 +1070,7 @@ impl ElementData {
     /// acrender: what stands in for the picture of an `<img>` that has none to show and waits for none
     /// (https://html.spec.whatwg.org/#images-3); `None` for every other element
     pub fn missing_image(&self) -> Option<MissingImage<'_>> {
-        if self.name.local != local_name!("img")
+        if !self.is_picture()
             || self.name.ns != ns!(html)
             || matches!(self.special_data, SpecialElementData::Image(_))
             || self.content_image().is_some()
@@ -1067,12 +1081,20 @@ impl ElementData {
         match &self.image_request {
             Some(request) if !request.failed => return None,
             // it is about to ask
-            None if src.is_some() || self.has_attr(local_name!("srcset")) => return None,
+            None if src.is_some() => return None,
+            None if self.name.local == local_name!("img")
+                && self.has_attr(local_name!("srcset")) =>
+            {
+                return None;
+            }
             _ => {}
         }
         // Chrome says what `title` has when there is no `alt`
         let alt = self.attr(local_name!("alt"));
-        let text = alt.or_else(|| self.attr(local_name!("title")));
+        let mut text = alt.or_else(|| self.attr(local_name!("title")));
+        if text.is_none() && self.is_image_button() {
+            text = Some(self.attr(local_name!("value")).unwrap_or("Submit"));
+        }
         Some(match text.filter(|text| !text.is_empty()) {
             Some(text) => MissingImage::Text(text),
             None if alt.is_none() && src.is_some_and(|src| !src.is_empty()) => MissingImage::Icon,

@@ -16,7 +16,7 @@ pub(crate) fn is_replaced_element(element: &ElementData) -> bool {
     let tag_name = &element.name.local;
     element.content_image().is_some()
         || (*tag_name == local_name!("object") && (element.shows_document || element.shows_image))
-        || (*tag_name == local_name!("img") && element.image_text().is_none())
+        || (element.is_picture() && element.image_text().is_none())
         || *tag_name == local_name!("svg")
         || *tag_name == local_name!("canvas")
         || *tag_name == local_name!("video")
@@ -380,7 +380,10 @@ fn tag_intrinsic_sizes(
     tag_name: &LocalName,
     attr_size: taffy::Size<Option<f32>>,
 ) -> (IntrinsicSizes, taffy::Size<f32>) {
-    if *tag_name == local_name!("img") || *tag_name == local_name!("svg") {
+    if matches!(
+        *tag_name,
+        local_name!("img") | local_name!("input") | local_name!("svg")
+    ) {
         return (IntrinsicSizes::default(), taffy::Size::ZERO);
     }
     if *tag_name == local_name!("canvas") {

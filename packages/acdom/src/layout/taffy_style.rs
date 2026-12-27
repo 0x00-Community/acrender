@@ -66,11 +66,16 @@ impl crate::BaseDocument {
     /// One with both given keeps its place when it says nothing, or in quirks mode
     pub(super) fn is_image_as_text(&self, node: &Node, style: &ComputedStyle) -> bool {
         use acss::values::length::SizeOf;
-        let missing = node.element_data().and_then(|e| e.missing_image());
-        missing.is_some_and(|missing| {
+        let element = node.element_data();
+        element.is_some_and(|element| {
+            if element.missing_image().is_none() {
+                return false;
+            }
             let (width, height) = (style.groups.width(), style.groups.height());
             let given = !matches!(width, SizeOf::Auto) && !matches!(height, SizeOf::Auto);
-            let says = matches!(missing, crate::node::MissingImage::Text(_));
+            let says = element
+                .attr(local_name!("alt"))
+                .is_some_and(|alt| !alt.is_empty());
             node.display_style().is_some_and(|d| {
                 d.outside() == DisplayOutside::Inline && d.inside() == DisplayInside::Flow
             }) && !(given && (!says || self.quirks_mode()))

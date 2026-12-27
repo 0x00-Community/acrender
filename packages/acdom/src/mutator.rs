@@ -369,8 +369,11 @@ impl DocumentMutator<'_> {
     /// acrender: what an attribute whose values are keywords says about the picture of an `<img>`
     fn image_attribute_state(&self, node_id: NodeId, name: &QualName) -> Option<&'static str> {
         let element = self.doc.nodes[node_id].element_data()?;
-        image_request::state_of(&name.local, element.attr(name.local.clone()))
-            .filter(|_| element.name.local == local_name!("img"))
+        let says = match name.local == local_name!("type") {
+            true => element.name.local == local_name!("input"),
+            false => element.is_picture(),
+        };
+        image_request::state_of(&name.local, element.attr(name.local.clone())).filter(|_| says)
     }
 
     /// acrender: an attribute was set or removed that says what picture an `<img>` shows
@@ -388,10 +391,13 @@ impl DocumentMutator<'_> {
         if name.ns != markup5ever::ns!() || same {
             return;
         }
-        let tag = self.doc.nodes[node_id]
-            .element_data()
-            .map(|e| e.name.local.clone());
-        if tag == Some(local_name!("img")) {
+        let element = self.doc.nodes[node_id].element_data();
+        let tag = element.map(|e| e.name.local.clone());
+        if name.local == local_name!("type") {
+            if tag == Some(local_name!("input")) {
+                self.doc.image_button_changed(node_id);
+            }
+        } else if element.is_some_and(|e| e.is_picture()) {
             if image_request::of_image(&name.local) {
                 self.doc.image_changed(node_id);
             } else if name.local == local_name!("loading")
@@ -414,7 +420,7 @@ impl DocumentMutator<'_> {
         let image_source = matches!(&*name.local, "src" | "srcset" | "sizes")
             && self.doc.nodes[node_id]
                 .element_data()
-                .is_some_and(|e| e.name.local == local_name!("img"));
+                .is_some_and(|e| e.is_picture());
         if !matches!(&*name.local, "value" | "style")
             && !image_source
             && self.doc.nodes[node_id]
@@ -1139,7 +1145,9 @@ impl<'doc> DocumentMutator<'doc> {
                     self.eager_op_queue.push(SpecialOp::NoteStyle(node_id));
                 }
                 "link" => self.eager_op_queue.push(SpecialOp::LoadStylesheet(node_id)),
-                "img" if !image_known => self.eager_op_queue.push(SpecialOp::LoadImage(node_id)),
+                "img" | "input" if element.is_picture() && !image_known => {
+                    self.eager_op_queue.push(SpecialOp::LoadImage(node_id))
+                }
                 _ if is_linked_picture && !image_known => {
                     self.eager_op_queue.push(SpecialOp::LoadImage(node_id));
                 }
@@ -1310,9 +1318,7 @@ impl<'doc> DocumentMutator<'doc> {
             return;
         }
         node.flags.set(NodeFlags::IN_INERT_DOCUMENT, inert);
-        let is_img = node
-            .element_data()
-            .is_some_and(|e| e.name.local == local_name!("img"));
+        let is_img = node.element_data().is_some_and(|e| e.is_picture());
         let is_img = is_img || self.doc.shows_linked_picture(node_id);
         if !inert && is_img && !self.doc.image_known(node_id) {
             self.load_image(node_id);
