@@ -1241,6 +1241,16 @@ dialog:not([open]) {
     display: none;
 }
 
+/* https://drafts.csswg.org/css-ui-4/#interactivity */
+[inert] {
+    interactivity: inert !important;
+}
+
+dialog:modal,
+:fullscreen {
+    interactivity: auto;
+}
+
 dialog:modal {
     position: fixed;
     overflow: auto;

@@ -1,4 +1,4 @@
-use super::{ElementState, HitWalk, TextBrush, TextLayout};
+use super::{ElementState, HitWalk, TextBrush, TextLayout, pointer_events};
 use crate::Document;
 use crate::layout::damage::RestyleDamage;
 use crate::layout::display::{Display, DisplayInside, DisplayOutside};
@@ -1539,7 +1539,7 @@ impl Node {
         // acrender: so does `visibility: hidden` / `collapse` (CSS 2.1 §11.2: a visible descendant
         // of a hidden box is shown, and hit)
         let pointer_events_none = self.style().is_some_and(|style| {
-            *style.groups.pointer_events() == PointerEvents::None
+            pointer_events(style) == PointerEvents::None
                 || *style.groups.visibility() != Visibility::Visible
         });
 
@@ -1819,7 +1819,7 @@ impl Node {
         }
         let own_hit = |walk: &mut HitWalk| {
             let pointer_events_none = self.style().is_some_and(|style| {
-                *style.groups.pointer_events() == PointerEvents::None
+                pointer_events(style) == PointerEvents::None
                     || *style.groups.visibility() != Visibility::Visible
             });
             let (x, y) = self.own_hit_point(x, y);
@@ -2156,6 +2156,12 @@ impl Node {
     /// ([`Self::skips_contents`]) or in a collapsed row or column of a table
     pub fn hides_contents(&self) -> bool {
         self.skips_contents() || self.is_in_collapsed_track()
+    }
+
+    /// acrender: whether this element is inert (`interactivity: inert`)
+    pub fn is_inert(&self) -> bool {
+        self.style()
+            .is_some_and(|style| *style.groups.interactivity() == keywords::Interactivity::Inert)
     }
 
     /// acrender: whether what this node is in is skipped

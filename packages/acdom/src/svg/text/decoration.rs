@@ -154,7 +154,7 @@ impl<'d> Builder<'d> {
                     order: order(groups.paint_order()),
                     markers: Vec::new(),
                     visible: true,
-                    pointer_events: *groups.pointer_events(),
+                    pointer_events: crate::node::pointer_events(style),
                 };
                 match kind {
                     LINE_THROUGH => over.push(shape),

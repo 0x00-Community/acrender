@@ -105,7 +105,7 @@ impl Builder<'_> {
                 transform,
                 placed: false,
                 visible: *groups.visibility() == Visibility::Visible,
-                pointer_events: *groups.pointer_events(),
+                pointer_events: crate::node::pointer_events(style),
             }),
         })
     }

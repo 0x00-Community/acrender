@@ -691,7 +691,7 @@ impl<'d> Builder<'d> {
                 over,
                 shadows,
                 visible,
-                pointer_events: *groups.pointer_events(),
+                pointer_events: crate::node::pointer_events(&span.style),
                 cells,
             })),
         })

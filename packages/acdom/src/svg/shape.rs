@@ -377,7 +377,7 @@ impl Builder<'_> {
                 order: order(groups.paint_order()),
                 markers,
                 visible,
-                pointer_events: *groups.pointer_events(),
+                pointer_events: crate::node::pointer_events(style),
             })),
             bounds: Some(bounds),
             ink,

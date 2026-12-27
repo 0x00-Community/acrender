@@ -1,7 +1,8 @@
 //! acrender: what a hit test meets on its way down, and what of the lines of an inline root is at
 //! a point
 
-use acss::properties::keywords::{PointerEvents, Visibility};
+use acss::ComputedStyle;
+use acss::properties::keywords::{Interactivity, PointerEvents, Visibility};
 use kurbo::Point;
 use parley::PositionedLayoutItem;
 
@@ -73,6 +74,14 @@ fn is_in(part: &[Point], at: Point) -> bool {
     sides.all(|other| other * side >= 0.0)
 }
 
+/// What of an element with this style takes hits: nothing of an inert one
+pub(crate) fn pointer_events(style: &ComputedStyle) -> PointerEvents {
+    match *style.groups.interactivity() {
+        Interactivity::Inert => PointerEvents::None,
+        Interactivity::Auto => *style.groups.pointer_events(),
+    }
+}
+
 impl Node {
     /// [`hit_inner`](Self::hit_inner) for a box in space, `at` in device pixels from the top left
     /// of its border box before any transform
@@ -131,7 +140,7 @@ impl Node {
     fn lets_hits_through(&self) -> bool {
         self.is_in_collapsed_track()
             || self.style().is_some_and(|style| {
-                *style.groups.pointer_events() == PointerEvents::None
+                pointer_events(style) == PointerEvents::None
                     || *style.groups.visibility() != Visibility::Visible
             })
     }

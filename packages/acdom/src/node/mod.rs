@@ -35,7 +35,7 @@ pub use element::{
 };
 pub use gauge::{Gauge, GaugeRegion}; // acrender
 pub use hanging::{hanging_white_space, is_taken_out, outside_hanging}; // acrender
-pub(crate) use hit::HitWalk; // acrender
+pub(crate) use hit::{HitWalk, pointer_events}; // acrender
 pub use inline_edge::InlineEdge;
 pub use node::*;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};

@@ -918,7 +918,7 @@ impl<'d> Builder<'d> {
         let ink = filter.map_or(drawn.ink, |filter| Some(filter.region));
         let mut kind = drawn.kind;
         if let Kind::Group(group) = &mut kind {
-            group.takes_all = *style.groups.pointer_events() == PointerEvents::BoundingBox;
+            group.takes_all = crate::node::pointer_events(style) == PointerEvents::BoundingBox;
         }
         Some(Item {
             node,

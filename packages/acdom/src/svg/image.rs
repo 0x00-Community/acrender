@@ -154,7 +154,7 @@ impl Builder<'_> {
                     scheme => scheme.is_dark(self.doc.prefers_dark()),
                 },
                 visible: *groups.visibility() == Visibility::Visible,
-                pointer_events: *groups.pointer_events(),
+                pointer_events: crate::node::pointer_events(style),
             })),
         })
     }
