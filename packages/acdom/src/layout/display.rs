@@ -36,6 +36,27 @@ pub enum DisplayInside {
     TableCell,
 }
 
+impl DisplayInside {
+    /// Whether it is a row, a row group, a column, a column group or a cell
+    pub fn is_table_part(self) -> bool {
+        matches!(
+            self,
+            Self::TableRowGroup
+                | Self::TableHeaderGroup
+                | Self::TableFooterGroup
+                | Self::TableColumn
+                | Self::TableColumnGroup
+                | Self::TableRow
+                | Self::TableCell
+        )
+    }
+
+    /// Whether it is a table or a part of one
+    pub fn is_in_a_table(self) -> bool {
+        self == Self::Table || self.is_table_part()
+    }
+}
+
 /// A box's display: its outer and inner display types and whether it is a list item
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Display {

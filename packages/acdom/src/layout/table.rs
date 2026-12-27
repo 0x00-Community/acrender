@@ -853,19 +853,28 @@ pub(crate) fn build_table_context(
         sizes: mut column_sizes,
         boxes: mut column_boxes,
     } = collected;
-    // Header row groups are laid out before other rows, and footer row groups after
-    let row_group_order = |doc: &BaseDocument, child_id: NodeId| -> u8 {
-        let display = doc.nodes[child_id].display_style();
-        match display.map(|d| d.inside()) {
-            Some(DisplayInside::TableHeaderGroup) => 0,
-            Some(DisplayInside::TableFooterGroup) => 2,
+    // The first header row group is laid out before other rows, and the first footer row group
+    // after them (CSS 2.1 17.2)
+    let first_of = |group: DisplayInside| {
+        let is_one = |id: &&NodeId| {
+            let display = doc.nodes[**id].display_style();
+            display.is_some_and(|display| display.inside() == group)
+        };
+        children.iter().find(is_one).copied()
+    };
+    let header = first_of(DisplayInside::TableHeaderGroup);
+    let footer = first_of(DisplayInside::TableFooterGroup);
+    let row_group_order = |child_id: NodeId| -> u8 {
+        match Some(child_id) {
+            child if child == header => 0,
+            child if child == footer => 2,
             _ => 1,
         }
     };
     let mut sections: Vec<TableSection> = Vec::new();
     for order in 0..3 {
         for child_id in children.iter().copied() {
-            if row_group_order(doc, child_id) != order {
+            if row_group_order(child_id) != order {
                 continue;
             }
             collect_table_cells(
@@ -953,9 +962,20 @@ pub(crate) fn build_table_context(
     if let Some(collapsed) = &collapsed {
         style.border = collapsed.table.map(style_helpers::length);
         style.padding = taffy::Rect::zero();
+        let data = doc.nodes[table_root_node_id].element_data();
+        let before = data.and_then(|element| match &element.special_data {
+            crate::node::SpecialElementData::TableRoot(before) => Some(Arc::clone(before)),
+            _ => None,
+        });
+        let before = before.as_ref().and_then(|table| table.collapsed.as_ref());
         for cell in &mut cells {
-            if let Some(border) = collapsed.cell(cell.node_id) {
-                cell.style.border = border.map(style_helpers::length);
+            let Some(border) = collapsed.cell(cell.node_id) else {
+                continue;
+            };
+            cell.style.border = border.map(style_helpers::length);
+            // It is laid out with borders that others have a say in
+            if before.is_none_or(|before| before.cell(cell.node_id) != Some(border)) {
+                doc.nodes[cell.node_id].invalidate_layout_cache();
             }
         }
     }
@@ -1256,7 +1276,12 @@ impl LayoutPassState<'_> {
                 return false;
             }
             if display.outside() == DisplayOutside::Inline {
-                return display.inside() == DisplayInside::FlowRoot;
+                let style = self.nodes[parent].style();
+                let first = style.is_some_and(|style| {
+                    *style.groups.baseline_source()
+                        == acss::properties::keywords::BaselineSource::First
+                });
+                return display.inside() == DisplayInside::FlowRoot && !first;
             }
             at = parent;
         }
@@ -1577,7 +1602,13 @@ fn collect_columns(
             });
             let children = std::mem::take(&mut doc.nodes[node_id].children);
             for child_id in children.iter().copied() {
+                let boxes = collected.boxes.len();
                 collect_columns(doc, child_id, wm, calcs, is_fixed, collected);
+                // What is not a column has no box in a column group
+                let element = doc.nodes[child_id].element_data_mut();
+                if let Some(element) = element.filter(|_| collected.boxes.len() == boxes) {
+                    element.layout_data = None;
+                }
             }
             doc.nodes[node_id].children = children;
             if collected.boxes.len() == at + 1 {
@@ -2245,7 +2276,7 @@ mod tests {
     use crate::traits::shell::{ColorScheme, Viewport};
     use markup5ever::{QualName, local_name, ns};
 
-    use crate::layout::display::{DisplayInside, DisplayOutside};
+    use crate::layout::display::{Display, DisplayInside, DisplayOutside};
     use crate::node::{NodeFlags, SpecialElementData};
     use crate::{BaseDocument, DocumentConfig, NodeId, test_html};
 
@@ -2817,9 +2848,13 @@ mod tests {
     // (getBoundingClientRect, the same page); empty cells of fixed sizes, so fonts play no part
     const ROWS: &str = "<!doctype html><style>body { margin: 0 } td { padding: 0; width: 40px; height: 20px } table { margin: 5px; padding: 3px; border: 2px solid }</style><table id=sep style=\"border-spacing: 6px 4px\"><tbody id=sepb><tr id=sr1><td></td><td></td><td rowspan=2 style=\"height: 50px\"></td></tr><tr id=sr2><td></td></tr><tr id=sr3></tr><tr id=sr4><td></td><td></td><td></td></tr></tbody></table><table id=col style=\"border-collapse: collapse; padding: 0\"><tfoot id=cf><tr id=cfr><td></td><td></td></tr></tfoot><thead id=ch><tr id=chr><td></td><td></td></tr></thead><tbody id=cb><tr id=cbr1><td></td><td></td></tr><tr id=cbr2><td></td><td></td></tr></tbody></table><table id=rtl dir=rtl style=\"border-spacing: 4px\"><tr id=rr><td></td><td style=\"width: 60px\"></td></tr></table><div style=\"display: table\" id=anon><div id=ab style=\"height: 10px; width: 30px\"></div></div><style>#col td { border: 2px solid }</style>";
 
+    fn client_rect_of(doc: &BaseDocument, name: &str) -> Option<(f64, f64, f64, f64)> {
+        let r = doc.get_client_bounding_rect(by_id(doc, name))?;
+        Some((r.x, r.y, r.width, r.height))
+    }
+
     fn client_rect(doc: &BaseDocument, name: &str) -> (f64, f64, f64, f64) {
-        let r = doc.get_client_bounding_rect(by_id(doc, name)).unwrap();
-        (r.x, r.y, r.width, r.height)
+        client_rect_of(doc, name).unwrap()
     }
 
     #[test]
@@ -3488,6 +3523,260 @@ td,th{width:20px;height:20px;padding:0} .a{position:absolute}</style>
         assert_eq!(
             (hit(5.0), hit(25.0)),
             (by_id(&doc, "in"), by_id(&doc, "out"))
+        );
+    }
+
+    /// acrender: a table whose parts are given a style later is laid out as one that had it all
+    /// along, and as it was once the style is gone
+    #[test]
+    fn a_table_changed_later_is_as_one_made_so() {
+        let ids = ["t", "cap", "cg", "c", "h", "g", "r", "d", "s", "e", "x"];
+        let page = |collapse: &str, fixed: &str, id: &str, style: &str| {
+            let of = |own: &str| match own == id {
+                true => format!("id={own} style=\"{style}\""),
+                false => format!("id={own}"),
+            };
+            let [t, cap, cg, c, h, g, r, d, s, e, x] = ids.map(of);
+            format!(
+                "<style>body {{ margin: 0 }} table {{ border-collapse: {collapse}; {fixed} }}\
+                 td {{ border: 2px solid; }} i {{ display: block; width: 20px; height: 10px }}</style>\
+                 <table {t}><caption {cap}><i></i></caption>\
+                 <colgroup {cg}><col {c}><col></colgroup><thead {h}><tr><td><i></i></td></tr></thead>\
+                 <tbody {g}><tr {r}><td {d}><i {x}></i></td><td {s}><i></i></td></tr>\
+                 <tr><td {e} colspan=2><i></i></td></tr></tbody></table>"
+            )
+        };
+        let rects = |doc: &BaseDocument| {
+            let mut all: Vec<_> = (ids.iter())
+                .filter(|id| {
+                    let node = &doc.nodes[by_id(doc, id)];
+                    let mut around = std::iter::successors(Some(node), |node| node.parent_node());
+                    !around.any(|node| node.display_style() == Some(Display::NONE))
+                })
+                .map(|id| client_rect_of(doc, id).unwrap_or_default())
+                .collect();
+            let data = &doc.nodes[by_id(doc, "t")]
+                .element_data()
+                .unwrap()
+                .special_data;
+            let collapsed = match data {
+                SpecialElementData::TableRoot(context) => context.collapsed.as_ref(),
+                _ => None,
+            };
+            let collapsed = collapsed.map(|borders| borders.table);
+            let sides = collapsed.unwrap_or(taffy::Rect::ZERO).map(f64::from);
+            let sides = (sides.left, sides.right, sides.top, sides.bottom);
+            all.push(sides);
+            all
+        };
+        let styles = [
+            "padding: 7px",
+            "border: 10px solid red",
+            "border: hidden",
+            "border-right: 20px solid",
+            "width: 90px",
+            "width: 50%",
+            "min-width: 80px",
+            "height: 60px",
+            "vertical-align: bottom",
+            "visibility: collapse",
+            "display: none",
+            "position: relative; top: 5px",
+            "position: absolute",
+            "float: left",
+            "border-spacing: 9px",
+            "border-collapse: separate",
+            "border-collapse: collapse",
+            "table-layout: fixed; width: 200px",
+            "caption-side: bottom",
+            "direction: rtl",
+            "margin: 6px",
+            "box-sizing: border-box; padding: 4px; height: 40px",
+            "font-size: 30px",
+            "display: block",
+            "writing-mode: vertical-lr",
+            "zoom: 1.5",
+            "padding-left: 10%",
+            "line-height: 40px",
+        ];
+        let mut wrong = Vec::new();
+        for (collapse, fixed) in [
+            ("separate", ""),
+            ("collapse", ""),
+            ("separate", "table-layout: fixed; width: 150px"),
+        ] {
+            for id in ids {
+                for style in styles {
+                    let fresh = rects(&load(&page(collapse, fixed, id, style)));
+                    let mut doc = load(&page(collapse, fixed, "", ""));
+                    let before = rects(&doc);
+                    let node = by_id(&doc, id);
+                    let name = || QualName::new(None, ns!(), local_name!("style"));
+                    doc.mutate().set_attribute(node, name(), style);
+                    doc.resolve(0.0);
+                    if rects(&doc) != fresh {
+                        wrong.push(format!("{collapse} {fixed} {id} {style}"));
+                    }
+                    doc.mutate().set_attribute(node, name(), "");
+                    doc.resolve(0.0);
+                    if rects(&doc) != before {
+                        wrong.push(format!("{collapse} {fixed} {id} {style}, taken away"));
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
+    /// acrender: a table that loses a part, and has it back, is laid out as one that was made so,
+    /// the anonymous tables of parts outside one too
+    #[test]
+    fn a_table_that_loses_a_part_is_as_one_made_so() {
+        let parts = [
+            ("cap", "<caption id=cap><i></i></caption>"),
+            (
+                "cg",
+                "<colgroup id=cg ><col style='width: 50px'><col id=c style='width: 60px'></colgroup>",
+            ),
+            ("c", "<col id=c style='width: 60px'>"),
+            ("h", "<thead id=h><tr><td><i></i></td></tr></thead>"),
+            (
+                "g",
+                "<tbody id=g><tr id=r><td id=d colspan=2><i></i></td><td id=s ><i></i></td></tr></tbody>",
+            ),
+            (
+                "r",
+                "<tr id=r><td id=d colspan=2><i></i></td><td id=s ><i></i></td></tr>",
+            ),
+            ("d", "<td id=d colspan=2><i></i></td>"),
+            ("s", "<td id=s ><i></i></td>"),
+            (
+                "e",
+                "<td id=e rowspan=2 style='border: 9px solid'><i></i></td>",
+            ),
+            (
+                "f",
+                "<tfoot id=f><tr><td style='border: 6px solid'><i></i></td></tr></tfoot>",
+            ),
+            ("m", "<b id=m>Remove me</b>"),
+            ("n", "<p id=n>Remove me</p>"),
+        ];
+        let ids = parts.map(|(id, _)| id);
+        let table = "<table id=t ><caption id=cap><i></i></caption>\
+             <colgroup id=cg ><col style='width: 50px'><col id=c style='width: 60px'></colgroup>\
+             <thead id=h><tr><td><i></i></td></tr></thead>\
+             <tbody id=g><tr id=r><td id=d colspan=2><i></i></td><td id=s ><i></i></td></tr></tbody>\
+             <tbody><tr><td id=e rowspan=2 style='border: 9px solid'><i></i></td><td><i></i></td></tr>\
+             <tr><td><i></i></td></tr></tbody>\
+             <tfoot id=f><tr><td style='border: 6px solid'><i></i></td></tr></tfoot></table>";
+        let loose = "<div id=t><u><tr id=r><td id=d colspan=2><i></i></td><td id=s ><i></i></td></tr>\
+             <b id=m>Remove me</b><tr><td><i></i></td></tr></u></div>\
+             <div><tr><td><i></i></td></tr><p id=n>Remove me</p><tr><td><i></i></td></tr></div>\
+             <u><b id=m>Remove me</b><td id=e rowspan=2 style='border: 9px solid'><i></i></td></u>";
+        let rects = |doc: &BaseDocument| {
+            let all = doc.nodes.iter().filter_map(|(id, node)| {
+                let name = node.element_data()?.name.local.to_string();
+                let shown = node.flags.is_in_document()
+                    && !node.is_anonymous()
+                    && !["style", "head"].contains(&&*name);
+                let r = shown.then(|| doc.get_client_bounding_rect(id))??;
+                Some((name, format!("{} {} {} {}", r.x, r.y, r.width, r.height)))
+            });
+            let mut all: Vec<_> = all.collect();
+            all.sort();
+            all
+        };
+        // (the parser leaves the parts out where there is no table)
+        let as_boxes = |html: &str| {
+            let html = html
+                .replace("<tr", "<s class=tr")
+                .replace("<td", "<s class=td");
+            html.replace("</tr>", "</s>").replace("</td>", "</s>")
+        };
+        let loose = as_boxes(loose);
+        let mut wrong = Vec::new();
+        for body in [table, &loose] {
+            for collapse in ["separate", "collapse"] {
+                let page = |body: &str| {
+                    let style = format!(
+                        "body {{ margin: 0; border-collapse: {collapse}; border-spacing: 3px }}\
+                         table {{ border-collapse: {collapse} }} .tr {{ display: table-row }}\
+                         .td {{ display: table-cell }} td, .td {{ border: 2px solid }} i {{ display: block; width: 20px; height: 10px }}"
+                    );
+                    format!("<style>{style}</style>{body}")
+                };
+                for (id, part) in ids.into_iter().zip(parts.map(|(_, part)| part)) {
+                    let part = match body == table {
+                        true => part.to_string(),
+                        false => as_boxes(part),
+                    };
+                    if !body.contains(&part) {
+                        continue;
+                    }
+                    let without = rects(&load(&page(&body.replacen(&part, "", 1))));
+                    let mut doc = load(&page(body));
+                    let before = rects(&doc);
+                    let node = by_id(&doc, id);
+                    let parent = doc.nodes[node].parent.unwrap();
+                    let children = &doc.nodes[parent].children;
+                    let at = children.iter().position(|child| *child == node).unwrap();
+                    let next = children.get(at + 1).copied();
+                    doc.mutate().remove_node(node);
+                    doc.resolve(0.0);
+                    if rects(&doc) != without {
+                        wrong.push(format!("{collapse} without {part}"));
+                    }
+                    match next {
+                        Some(next) => doc.mutate().insert_nodes_before(next, &[node]),
+                        None => doc.mutate().append_children(parent, &[node]),
+                    }
+                    doc.resolve(0.0);
+                    if rects(&doc) != before {
+                        wrong.push(format!("{collapse} with {part} back"));
+                    }
+                }
+                for (id, name, value) in [
+                    ("c", "span", "3"),
+                    ("cg", "span", "3"),
+                    ("d", "colspan", "3"),
+                    ("s", "rowspan", "2"),
+                    ("s", "colspan", "2"),
+                    ("e", "rowspan", "1"),
+                    ("t", "cellspacing", "7"),
+                    ("t", "cellpadding", "7"),
+                    ("t", "border", "3"),
+                    ("t", "width", "300"),
+                    ("s", "width", "90"),
+                    ("s", "height", "90"),
+                    ("s", "valign", "bottom"),
+                ] {
+                    let of = |id: &str| format!("id={id} ");
+                    if !body.contains(&of(id)) {
+                        continue;
+                    }
+                    let made = body.replacen(&of(id), &format!("id={id} {name}={value} "), 1);
+                    let fresh = rects(&load(&page(&made)));
+                    let mut doc = load(&page(body));
+                    let node = by_id(&doc, id);
+                    let name = QualName::new(None, ns!(), name.into());
+                    doc.mutate().set_attribute(node, name.clone(), value);
+                    doc.resolve(0.0);
+                    if rects(&doc) != fresh {
+                        wrong.push(format!("{collapse} {id} {} {value}", name.local));
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
         );
     }
 }

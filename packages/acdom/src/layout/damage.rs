@@ -39,6 +39,12 @@ pub(crate) const ONLY_RELAYOUT: RestyleDamage =
 pub(crate) const REORDER_CHILDREN: RestyleDamage =
     RestyleDamage::from_bits_retain(0b_0000_0000_0001_0000);
 
+/// acrender: a table, or a row, row group, column or cell, changed in what the table keeps of it
+/// (`layout::table::TableContext`: sizes, borders, spacing): the table is constructed again.
+/// Handed up to it in `propagate_damage_flags`, and no further. Not part of `ALL_DAMAGE`.
+pub(crate) const REBUILD_TABLE: RestyleDamage =
+    RestyleDamage::from_bits_retain(0b_0000_0001_0000_0000);
+
 pub(crate) const CONSTRUCT_BOX: RestyleDamage =
     RestyleDamage::from_bits_retain(0b_0000_0000_0010_0000);
 pub(crate) const CONSTRUCT_FC: RestyleDamage =
@@ -204,7 +210,32 @@ impl BaseDocument {
                 DisplayInside::Flex | DisplayInside::Grid
             );
         damage_from_children.remove(REORDER_CHILDREN);
+        // acrender: what a table keeps of its parts changed: those hand it to their table, or to the
+        // box that holds an anonymous one
+        let part_changed = damage_from_children.contains(REBUILD_TABLE);
+        let itself_changed = own_damage.contains(REBUILD_TABLE);
+        damage_from_children.remove(REBUILD_TABLE);
+        damage.remove(REBUILD_TABLE);
         damage |= damage_from_children;
+        let mut table_part = false;
+        let mut rebuild_table = false;
+        if part_changed || itself_changed {
+            let display = self.nodes[node_id].display_style().unwrap_or_default();
+            match display.inside() {
+                DisplayInside::Table => rebuild_table = true,
+                DisplayInside::TableCell => {
+                    table_part = itself_changed;
+                    if part_changed {
+                        damage.insert(CONSTRUCT_BOX);
+                    }
+                }
+                inside if inside.is_table_part() || inside == DisplayInside::Contents => {
+                    table_part = true;
+                }
+                _ if part_changed => damage.insert(CONSTRUCT_BOX),
+                _ => {}
+            }
+        }
 
         // acrender: a select's rows are built from its options (layout::select): a change below it
         // (an option's text, label or state) rebuilds its box
@@ -249,9 +280,12 @@ impl BaseDocument {
             }
         }
 
-        if reorder {
+        if reorder || rebuild_table {
             damage.insert(CONSTRUCT_BOX);
             damage_for_parent.insert(CONSTRUCT_DESCENDENT);
+        }
+        if table_part {
+            damage_for_parent.insert(REBUILD_TABLE);
         }
 
         // An inline `<svg>` is rendered from a snapshot of its subtree (with
@@ -392,6 +426,14 @@ impl BaseDocument {
             let Some(mut damage) = node.damage() else {
                 continue;
             };
+            // acrender: what an anonymous table is built from (its inherited spacing) changed; its
+            // anonymous parts have nothing of their own that a table keeps
+            if damage.contains(REBUILD_TABLE) {
+                damage.remove(REBUILD_TABLE);
+                if (node.display_style()).is_some_and(|d| d.inside() == DisplayInside::Table) {
+                    damage.insert(CONSTRUCT_BOX);
+                }
+            }
             if !damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC) && !damage.is_empty() {
                 damage |= self.anonymous_block_damage(anonymous_id);
             }
@@ -609,6 +651,9 @@ pub(crate) fn style_damage(
                     && !matches!(n.position(), Position::Absolute | Position::Fixed) =>
             {
                 RestyleDamage::RELAYOUT | REORDER_CHILDREN
+            }
+            Affects::Layout if Display::from_acss(*n.display()).inside().is_in_a_table() => {
+                RestyleDamage::RELAYOUT | REBUILD_TABLE
             }
             Affects::Layout => RestyleDamage::RELAYOUT,
             Affects::Overflow => RestyleDamage::RECALCULATE_OVERFLOW,

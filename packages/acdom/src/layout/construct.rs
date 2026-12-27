@@ -545,8 +545,15 @@ fn collect_layout_children_with_wrap(
     doc.nodes[container_node_id]
         .flags
         .reset_construction_flags();
+    let is_table = doc.nodes[container_node_id]
+        .display_style()
+        .is_some_and(|display| display.inside() == DisplayInside::Table);
     if let Some(element_data) = doc.nodes[container_node_id].element_data_mut() {
         element_data.take_inline_layout();
+        // acrender: a table that is something else now has the borders of that
+        if !is_table && matches!(element_data.special_data, SpecialElementData::TableRoot(_)) {
+            element_data.special_data = SpecialElementData::None;
+        }
     }
 
     build_marker(doc, container_node_id);
