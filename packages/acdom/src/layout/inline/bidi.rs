@@ -465,7 +465,8 @@ mod tests {
              <div id=d dir=rtl>\u{5d0}\t\u{5d1}\t\u{5d2}</div>\
              <div id=e dir=rtl><bdi>a\tb</bdi>\tc</div>",
         );
-        let lefts = |selector: &str| -> Vec<f32> {
+        // the letters that are not in the tests' font are not as wide as those that are
+        let sides = |selector: &str| -> Vec<(f32, f32)> {
             let id = doc.query_selector(selector).unwrap().unwrap();
             let text = doc.nodes[id].element_data().unwrap();
             let text = text.inline_layout_data.as_ref().unwrap();
@@ -473,15 +474,19 @@ mod tests {
             letters
                 .map(|(at, _)| {
                     let cluster = Cluster::from_byte_index(&text.layout, at).unwrap();
-                    cluster.visual_offset().unwrap().round()
+                    let left = cluster.visual_offset().unwrap();
+                    (left.round(), left + cluster.advance())
                 })
                 .collect()
         };
         for selector in ["#a", "#b", "#c"] {
-            assert_eq!(lefts(selector), [0.0, 48.0, 96.0], "{selector}");
+            let lefts: Vec<f32> = sides(selector).iter().map(|side| side.0).collect();
+            assert_eq!(lefts, [0.0, 48.0, 96.0], "{selector}");
         }
         for selector in ["#d", "#e"] {
-            assert_eq!(lefts(selector), [96.0, 48.0, 0.0], "{selector}");
+            let sides = sides(selector);
+            let from_first = sides.iter().map(|side| (sides[0].1 - side.1).round());
+            assert!(from_first.eq([0.0, 48.0, 96.0]), "{selector} {sides:?}");
         }
     }
 
