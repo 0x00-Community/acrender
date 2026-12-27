@@ -415,6 +415,12 @@ pub(crate) fn white_space_collapse(style: &ComputedStyle) -> parley::WhiteSpaceC
     }
 }
 
+/// The used `line-height` in px; `None` if it is `normal`, the font's
+pub(crate) fn line_height(style: &ComputedStyle) -> Option<f32> {
+    let normal = matches!(style.groups.line_height(), ComputedLineHeight::Normal);
+    (!normal).then(|| used_line_height(style, font_size(style), style.effective_zoom()))
+}
+
 /// The used `line-height` in px (`normal` approximated as 1.2em, as Stylo's conversion did)
 fn used_line_height(style: &ComputedStyle, font_size: f32, zoom: f32) -> f32 {
     match *style.groups.line_height() {

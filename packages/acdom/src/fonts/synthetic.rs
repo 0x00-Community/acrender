@@ -7,7 +7,7 @@ use kurbo::Affine;
 
 use crate::node::TextBrush;
 
-const SLOPE: f64 = 0.25;
+pub(crate) const SLOPE: f64 = 0.25;
 /// The least angle taken for a slope (degrees)
 const LEAST: f32 = 14.0;
 

@@ -9,7 +9,9 @@
 //! the boxes are built ([`BaseDocument::resolve_first_letters`]), in the blocks acss has a style for.
 //! What counts as the letter and what is looked through for it is as in Chrome 159.
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
+use acss::ComputedStyle;
 use acss::properties::keywords::Float;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 use icu_segmenter::GraphemeClusterSegmenter;
@@ -19,6 +21,7 @@ use parley::WhiteSpaceCollapse;
 use super::construct::{DUMMY_NAME, create_generated, flush_pseudo_elements};
 use super::damage::ALL_DAMAGE;
 use super::display::{DisplayInside, DisplayOutside};
+use super::inline::{InitialLetter, initial_letter};
 use super::replaced::is_inline_box_element;
 use super::text_transform::GENERAL_CATEGORY;
 use crate::node::TextNodeData;
@@ -44,6 +47,8 @@ pub(crate) struct FirstLetters {
     letters: HashMap<NodeId, Letter>,
     /// The text each box has the letter of
     texts: HashMap<NodeId, NodeId>,
+    /// The boxes that are initial letters
+    initial: HashMap<NodeId, InitialLetter>,
 }
 
 impl FirstLetters {
@@ -58,6 +63,19 @@ impl NodeTree {
     pub(crate) fn text_in_lines<'a>(&self, node: NodeId, data: &'a TextNodeData) -> &'a str {
         let len = (self.first_letters.letters.get(&node)).map_or(0, |letter| letter.len);
         data.content.get(len..).unwrap_or_default()
+    }
+
+    /// The initial letter `boxed` is
+    pub(crate) fn initial_letter(&self, boxed: NodeId) -> Option<&InitialLetter> {
+        self.first_letters.initial.get(&boxed)
+    }
+
+    pub(crate) fn initial_letter_mut(&mut self, boxed: NodeId) -> Option<&mut InitialLetter> {
+        self.first_letters.initial.get_mut(&boxed)
+    }
+
+    pub(crate) fn has_initial_letters(&self) -> bool {
+        !self.first_letters.initial.is_empty()
     }
 
     /// See [`BaseDocument::first_letter_in`]
@@ -262,6 +280,43 @@ impl BaseDocument {
         };
     }
 
+    /// The style of the first letter `boxed`, which is in `inside`, that acss gives as `asked`: that
+    /// of an initial letter depends on the lines of the text
+    pub(crate) fn first_letter_style(
+        &mut self,
+        (boxed, inside): (NodeId, NodeId),
+        asked: Arc<ComputedStyle>,
+    ) -> Arc<ComputedStyle> {
+        let mut around = Some(inside);
+        let paragraph = loop {
+            let Some(node) = around.and_then(|id| self.nodes.get(id)) else {
+                break None;
+            };
+            let display = node.display_style();
+            let inline = |display: super::display::Display| {
+                display.is_contents()
+                    || (display.outside(), display.inside())
+                        == (DisplayOutside::Inline, DisplayInside::Flow)
+            };
+            if !display.is_none_or(inline) {
+                break node.style();
+            }
+            around = node.parent;
+        };
+        let initial = paragraph.and_then(|text| initial_letter(self, &asked, text));
+        let letters = &mut self.nodes.first_letters.initial;
+        match initial {
+            Some((letter, style)) => {
+                letters.insert(boxed, letter);
+                style
+            }
+            None => {
+                letters.remove(&boxed);
+                asked
+            }
+        }
+    }
+
     /// The text that has the first letter of `block`, and how much of it that is
     fn find_first_letter(&mut self, block: NodeId) -> Option<(NodeId, usize)> {
         let node = &self.nodes[block];
@@ -408,6 +463,10 @@ impl BaseDocument {
             self.nodes[letter.boxed].parent = None;
             self.remove_and_drop_pe(letter.boxed);
         }
+        let letters = &mut self.nodes.first_letters;
+        letters
+            .initial
+            .retain(|boxed, _| letters.texts.contains_key(boxed));
         for boxed in boxes {
             self.acss_refresh_box(boxed);
         }

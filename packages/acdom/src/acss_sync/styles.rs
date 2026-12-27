@@ -100,12 +100,14 @@ impl BaseDocument {
             }
             BoxKind::FirstLetter(block, inside) => {
                 let pseudo = acss::Pseudo::FirstLetter;
-                if block == inside {
-                    return self.acss.engine.borrow().pseudo_style(id(block), pseudo);
-                }
-                let parent = self.nodes.get(inside)?.style()?.clone();
-                let mut engine = self.acss.engine.borrow_mut();
-                engine.pseudo_style_in(&super::Facts(self), id(block), pseudo, &parent)
+                let style = if block == inside {
+                    self.acss.engine.borrow().pseudo_style(id(block), pseudo)
+                } else {
+                    let parent = self.nodes.get(inside)?.style()?.clone();
+                    let mut engine = self.acss.engine.borrow_mut();
+                    engine.pseudo_style_in(&super::Facts(self), id(block), pseudo, &parent)
+                };
+                Some(self.first_letter_style((node_id, inside), style?))
             }
             BoxKind::Anonymous(owner) => {
                 let display = if node.flags.is_anonymous_table() {

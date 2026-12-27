@@ -4,9 +4,9 @@
 
 use parley::layout::{BreakLines, BreakerState, LineBreakData};
 use taffy::{
-    AvailableSpace, BlockContext, BlockItemStyle as _, Clear, ContentSlot, CoreStyle as _,
-    Direction, Float, FloatDirection, LayoutInput, LayoutOutput, LayoutPartialTree as _,
-    MaybeResolve as _, OofCandidates, Point, ResolveOrZero as _, Size,
+    AvailableSpace, BlockContext, BlockFormattingContext, BlockItemStyle as _, Clear, ContentSlot,
+    CoreStyle as _, Direction, Float, FloatDirection, LayoutInput, LayoutOutput,
+    LayoutPartialTree as _, MaybeResolve as _, OofCandidates, Point, ResolveOrZero as _, Size,
 };
 
 use crate::layout::{LayoutPassState, resolve_calc_value};
@@ -20,13 +20,47 @@ const SLACK: f32 = 0.01;
 
 /// A float of an inline root that is measured but not placed yet.
 pub(super) struct MeasuredFloat {
-    node: NodeId,
-    output: LayoutOutput,
-    direction: FloatDirection,
+    pub node: NodeId,
+    pub output: LayoutOutput,
+    pub direction: FloatDirection,
     clear: Clear,
-    margin: taffy::Rect<f32>,
+    pub margin: taffy::Rect<f32>,
     /// How far `position: relative` moves it.
     offset: Point<f32>,
+    /// Where an initial letter goes, which is not at the top of its room.
+    pub beside_lines: Option<BesideLines>,
+}
+
+/// Where a box beside lines goes that is placed by them, from the top of the first of them.
+pub(super) struct BesideLines {
+    pub top: f32,
+    /// How far down it takes room from them.
+    pub extent: f32,
+    /// How far it is out of its room at the start of the lines.
+    pub out: f32,
+    /// Where the text of the first of them starts beside it (`LineLetter::edge`), and how far both
+    /// are moved from the side the lines start at.
+    pub edge: f32,
+    pub aligned: f32,
+}
+
+/// The room an initial letter takes above a float placed before it: no float goes above an earlier
+/// one, so the block formatting context has none of the letter there.
+pub(super) struct AboveFloats {
+    pub side: FloatDirection,
+    pub edge: f32,
+    pub bottom: f32,
+}
+
+/// The initial letter of the line being broken, which goes where that line comes to be.
+pub(super) struct LineLetter {
+    pub side: FloatDirection,
+    /// Where the line's text starts beside it.
+    pub edge: f32,
+    /// How far it has been moved from the side the lines start at, if it has its place already.
+    pub aligned: f32,
+    /// The letter, and the top of its room, while it has no place.
+    pub waiting: Option<(MeasuredFloat, f32)>,
 }
 
 /// Where the line being broken goes, among the floats placed so far.
@@ -50,6 +84,11 @@ pub(super) struct LinesBesideFloats {
     pub skipped: f32,
     /// How many of the root's floats (in tree order) are placed.
     pub placed: usize,
+    /// Where the line of an initial letter starts, which nothing is beside, in device pixels.
+    pub letter: Option<f32>,
+    /// The initial letter the line starts with.
+    pub initial: Option<LineLetter>,
+    pub above_floats: Option<AboveFloats>,
     /// The floats met in the line that go below it.
     pub waiting: Vec<(usize, MeasuredFloat)>,
 }
@@ -67,6 +106,9 @@ impl LinesBesideFloats {
             skipped_last: 0.0,
             skipped: 0.0,
             placed: 0,
+            letter: None,
+            initial: None,
+            above_floats: None,
             waiting: Vec::new(),
         }
     }
@@ -84,10 +126,11 @@ impl LinesBesideFloats {
 
     /// Keeps the breaker as it is, before anything in the line, to break the line again from.
     fn keep_start(&mut self, breaker: &BreakLines<'_, TextBrush>) {
-        match (self.slot.segment_id, &mut self.start) {
-            (None, start) => *start = None,
-            (Some(_), Some(start)) => start.clone_from(breaker.state()),
-            (Some(_), start) => *start = Some(breaker.state().clone()),
+        let beside = self.slot.segment_id.is_some() || self.initial.is_some();
+        match (beside, &mut self.start) {
+            (false, start) => *start = None,
+            (true, Some(start)) => start.clone_from(breaker.state()),
+            (true, start) => *start = Some(breaker.state().clone()),
         }
     }
 
@@ -118,11 +161,103 @@ impl LinesBesideFloats {
         block: &BlockContext<'_>,
         advance: f32,
     ) {
+        self.look_for_letter(block);
         self.slot = block.find_content_slot(self.slot.y, self.height, Clear::None, None);
         self.take(breaker);
         if advance == 0.0 {
             self.keep_start(breaker);
         }
+    }
+
+    /// Finds where the line's text starts beside the initial letter it waits for.
+    pub fn look_for_letter(&mut self, block: &BlockContext<'_>) {
+        let Some(letter) = &mut self.initial else {
+            return;
+        };
+        let Some((float, y)) = &letter.waiting else {
+            return;
+        };
+        let beside = float.beside_lines.as_ref();
+        let (extent, out) = beside.map_or((0.0, 0.0), |beside| (beside.extent, beside.out));
+        let width = float.output.size.width + float.margin.left + float.margin.right - out;
+        let slot = block.find_content_slot(*y, extent, Clear::None, None);
+        let (start, end) = match slot.segment_id {
+            Some(_) => (slot.x, slot.x + slot.width.max(0.0)),
+            None => (0.0, self.width / self.scale),
+        };
+        letter.edge = match letter.side {
+            FloatDirection::Left => start + width,
+            FloatDirection::Right => end - width,
+        };
+    }
+
+    /// Moves the line, which has nothing in it yet, down to `y`.
+    pub fn move_down(
+        &mut self,
+        breaker: &mut BreakLines<'_, TextBrush>,
+        block: &BlockContext<'_>,
+        y: f32,
+    ) {
+        let slot = block.find_content_slot(y, 0.0, Clear::None, None);
+        self.moved += ((slot.y - self.slot.y) * self.scale).max(0.0);
+        self.slot = slot;
+        self.take(breaker);
+        self.keep_start(breaker);
+    }
+
+    /// The room `line` takes, with a hyphen `hyphen` wide at its end.
+    fn width_of(line: &LineBreakData, hyphen: f32) -> f32 {
+        let metrics = &line.metrics;
+        metrics.indent.max(0.0) + metrics.advance - metrics.hanging_advance + hyphen
+    }
+
+    /// Whether `line` fits beside its initial letter, and how much room is left there then, in CSS
+    /// pixels.
+    pub fn fits_letter(&self, line: &LineBreakData, hyphen: f32) -> Option<f32> {
+        let (_, room) = self.room(&self.slot)?;
+        let left = room - Self::width_of(line, hyphen) / self.scale;
+        (left >= -2.0 * SLACK || !self.wraps).then_some(left.max(0.0))
+    }
+
+    /// Breaks the line from its start again, in the room there is now.
+    pub fn break_again(
+        &mut self,
+        breaker: &mut BreakLines<'_, TextBrush>,
+        block: &BlockContext<'_>,
+    ) {
+        if let Some(start) = &self.start {
+            breaker.revert_to(start.clone());
+        }
+        self.waiting.clear();
+        self.look_again(breaker, block, 0.0);
+    }
+
+    /// Where the line starts in `slot` and how wide it can be; `None` for all of the root's width.
+    fn room(&self, slot: &ContentSlot) -> Option<(f32, f32)> {
+        let (start, end) = match slot.segment_id {
+            Some(_) => (slot.x, slot.x + slot.width.max(0.0)),
+            None => (0.0, self.width / self.scale),
+        };
+        let (start, end) = match &self.initial {
+            None => match (self.above_floats.as_ref()).filter(|above| slot.y < above.bottom) {
+                Some(above) if above.side == FloatDirection::Left => (start.max(above.edge), end),
+                Some(above) => (start, end.min(above.edge)),
+                None => {
+                    slot.segment_id?;
+                    (start, end)
+                }
+            },
+            // (its own room is not in the way of the line it goes with, which is aligned with it)
+            Some(letter) if letter.side == FloatDirection::Left => {
+                let own = start <= letter.edge + letter.aligned + SLACK;
+                (if own { letter.edge } else { start }, end)
+            }
+            Some(letter) => {
+                let own = end >= letter.edge - letter.aligned - SLACK;
+                (start, if own { letter.edge } else { end })
+            }
+        };
+        Some((start, (end - start).max(0.0)))
     }
 
     /// Whether `line`, just broken, does not fit where it is, in width or beside all of its
@@ -138,12 +273,13 @@ impl LinesBesideFloats {
         let Some(start) = &self.start else {
             return false;
         };
-        let metrics = &line.metrics;
-        let width = metrics.indent.max(0.0) + metrics.advance - metrics.hanging_advance + hyphen;
-        let height = metrics.line_height / self.scale;
+        let width = Self::width_of(line, hyphen);
+        let height = line.metrics.line_height / self.scale;
+        // (nothing goes on for a line with an initial letter that does not fit: `fits_letter`)
         let fits = |slot: &ContentSlot| {
             !self.wraps
                 || slot.segment_id.is_none()
+                || self.initial.is_some()
                 || width <= slot.width.max(0.0) * self.scale + 2.0 * SLACK
         };
         let mut slot = self.slot;
@@ -175,13 +311,18 @@ impl LinesBesideFloats {
     /// Puts the breaker's line in `slot`.
     fn take(&self, breaker: &mut BreakLines<'_, TextBrush>) {
         let slot = &self.slot;
+        let room = self.room(slot);
         let state = breaker.state_mut();
-        if slot.segment_id.is_none() {
+        if let Some(start) = self.letter {
+            state.set_line_x(start);
+            state.set_layout_max_advance(f32::INFINITY);
+            state.set_line_max_advance(f32::INFINITY);
+        } else if let Some((x, width)) = room {
+            state.set_line_x(x * self.scale);
+            state.set_line_max_advance(width * self.scale + SLACK);
+        } else {
             state.set_line_x(0.0);
             state.set_line_max_advance(self.width + SLACK);
-        } else {
-            state.set_line_x(slot.x * self.scale);
-            state.set_line_max_advance(slot.width.max(0.0) * self.scale + SLACK);
         }
         let top = f64::from(slot.y * self.scale);
         if top > state.line_y() + f64::from(SLACK) {
@@ -230,6 +371,7 @@ impl LayoutPassState<'_> {
             clear,
             margin,
             offset,
+            beside_lines: None,
         })
     }
 
@@ -249,19 +391,47 @@ impl LayoutPassState<'_> {
             clear,
             margin,
             offset,
+            beside_lines,
         } = float;
+        let mut room = output.size + margin.sum_axes();
+        let mut top = top;
+        match &beside_lines {
+            Some(letter) => {
+                let none = BlockFormattingContext::new()
+                    .root_block_context()
+                    .float_mark();
+                let floats = block.floats_placed_since(none).map(|(_, place)| place.y);
+                let above = floats.fold(0.0, |above: f32, y| above.max(y - top));
+                room.height = (letter.extent - above).max(0.0);
+                room.width += letter.aligned - letter.out;
+            }
+            None => {
+                let letters = self.initial_letters_bottom(block, Some(direction));
+                top = letters.map_or(top, |bottom| bottom.max(top));
+            }
+        }
         // (relative to the content box)
         let place = block.place_floated_box(
             crate::taffy_node_id(node).into(),
-            output.size + margin.sum_axes(),
+            room,
             top,
             direction,
             clear,
             false,
         );
+        let (x, y) = match (&beside_lines, direction) {
+            (Some(letter), FloatDirection::Left) => {
+                let width = output.size.width + margin.left + margin.right;
+                (letter.edge + letter.aligned - width, top + letter.top)
+            }
+            (Some(letter), FloatDirection::Right) => {
+                (letter.edge - letter.aligned, top + letter.top)
+            }
+            (None, _) => (place.x, place.y + margin.top),
+        };
         let location = Point {
-            x: place.x + margin.left + inset.left + offset.x,
-            y: place.y + margin.top + inset.top + offset.y,
+            x: x + margin.left + inset.left + offset.x,
+            y: y + inset.top + offset.y,
         };
         let layout = self.nodes[node].unrounded_layout_mut();
         layout.size = output.size;

@@ -342,10 +342,28 @@ impl LayoutPassState<'_> {
             .layout
             .set_text_indent(intrinsic_indent, indent_options);
 
+        // acrender: an initial letter is as large as what it shows
+        let ink = (self.nodes.initial_letter(node_id).is_some())
+            .then(|| super::initial_letter::ink(&mut inline_layout.layout));
+        // (its own indent is on the side the lines start at)
+        let rtl = container_direction.is_rtl();
+        if let Some((letter, (ink, indent, end))) = self.nodes.initial_letter_mut(node_id).zip(ink)
+        {
+            let out = if rtl {
+                ink.right - end
+            } else {
+                indent - ink.left
+            };
+            letter.out = (out / scale).max(0.0);
+        }
+        let letter_indent = ink.map_or(0.0, |(_, indent, _)| indent);
+        let ink = ink.map(|(ink, ..)| ink);
+
         let pbw = container_pb.horizontal_components().sum() * scale;
         let width = known_dimensions
             .width
             .map(|w| (w * scale) - pbw)
+            .or(ink.map(|ink| ink.right - ink.left + letter_indent))
             .unwrap_or_else(|| {
                 // TODO: Cache content widths.
                 //
@@ -495,6 +513,11 @@ impl LayoutPassState<'_> {
             })
             .unwrap_or((parley::layout::Alignment::Start, None));
 
+        // acrender: an initial letter is where it shows, in the box's start (`ink`)
+        let alignment = match ink {
+            Some(_) => parley::layout::Alignment::Left,
+            None => alignment,
+        };
         inline_layout.layout.set_alignment(
             alignment,
             AlignmentOptions {
@@ -610,13 +633,21 @@ impl LayoutPassState<'_> {
             // acrender: a float is placed once, the first time the lines are broken; later times
             // (with forced lines, which come before any float) take the room it left
             let floats_placed = !forced_lines.is_empty();
+            let placed_letter = (floats_placed.then_some(&inline_layout.layout))
+                .and_then(|layout| self.initial_letter_of(layout));
             let mut lines = LinesBesideFloats::new(width, scale, wraps);
+            lines.letter = ink.map(|ink| if rtl { 0.0 } else { letter_indent } - ink.left);
             let mut hyphens = super::hyphens::Lines::new(&inline_layout.hyphens);
             let mut breaker = inline_layout.layout.break_lines();
             breaker.state_mut().set_layout_max_advance(width + 0.01);
             lines.start(&mut breaker, &block_ctx);
             if let Some(hyphens) = &mut hyphens {
                 hyphens.start(&breaker);
+            }
+
+            if let Some(letter) = placed_letter {
+                let inputs = (float_child_inputs, container_direction);
+                self.meet_initial_letter(letter, (&mut lines, &mut breaker), inputs, &block_ctx);
             }
 
             let mut lines_done = 0;
@@ -639,6 +670,17 @@ impl LayoutPassState<'_> {
                         }
                         let float = NodeId::from_u64(found.id);
                         if floats_placed || lines.has_placed(found.index) {
+                            continue;
+                        }
+                        if let Some(mut letter) = self.initial_letter_in_line(float) {
+                            letter.place = None;
+                            self.meet_initial_letter(
+                                (float, letter),
+                                (&mut lines, &mut breaker),
+                                (float_child_inputs, container_direction),
+                                &block_ctx,
+                            );
+                            lines.placed = found.index + 1;
                             continue;
                         }
                         let Some(float) =
@@ -672,6 +714,20 @@ impl LayoutPassState<'_> {
                 }
                 let hyphen = (line.as_ref().zip(hyphens.as_ref()))
                     .map_or(0.0, |(line, hyphens)| hyphens.adds(line));
+                // acrender: a line that has no room beside its initial letter goes below that
+                if let Some(line) = &line
+                    && lines.initial.is_some()
+                    && lines.fits_letter(line, hyphen).is_none()
+                {
+                    let candidates = &mut oof_candidates;
+                    let place = (container_pb, &mut block_ctx, candidates);
+                    self.place_initial_letter(&mut lines, 0.0, place);
+                    lines.break_again(&mut breaker, &block_ctx);
+                    if let Some(hyphens) = &mut hyphens {
+                        hyphens.start(&breaker);
+                    }
+                    continue;
+                }
                 if let Some(line) = &line
                     && lines.moves_down(&mut breaker, &block_ctx, line, hyphen)
                 {
@@ -681,6 +737,20 @@ impl LayoutPassState<'_> {
                     continue;
                 }
                 lines_done += 1;
+                if lines.initial.is_some() {
+                    let left = (line.as_ref()).and_then(|line| lines.fits_letter(line, hyphen));
+                    let last = breaker.is_done().then_some(last_line_alignment).flatten();
+                    let alignment = last.unwrap_or(alignment);
+                    let rtl = container_direction.is_rtl();
+                    let moved = super::initial_letter::aligned(alignment, rtl, left.unwrap_or(0.0));
+                    let indent = if indent_options.hanging {
+                        0.0
+                    } else {
+                        resolved_text_indent
+                    };
+                    let place = (container_pb, &mut block_ctx, &mut oof_candidates);
+                    self.place_initial_letter(&mut lines, moved + indent, place);
+                }
                 let bottom = breaker.state().line_y() as f32 / scale;
                 for (index, float) in std::mem::take(&mut lines.waiting) {
                     let candidates = &mut oof_candidates;
@@ -733,12 +803,18 @@ impl LayoutPassState<'_> {
             || self.nodes[node_id]
                 .element_data()
                 .is_some_and(|e| e.is_button_input());
-        let has_inline_content = !inline_layout.text.is_empty()
+        // acrender: an initial letter with no text after it is in a line all the same
+        let letter_line = self
+            .initial_letter_of(&inline_layout.layout)
+            .map(|(_, letter)| letter.line.height * scale);
+        let has_inline_content = letter_line.is_some()
+            || !inline_layout.text.is_empty()
             || inline_layout.layout.inline_boxes().len() > 0
             || fabricated_line;
 
         let mut height = if has_inline_content {
-            inline_layout.layout.height().max(empty_line.unwrap_or(0.0))
+            let line = empty_line.or(letter_line).unwrap_or(0.0);
+            inline_layout.layout.height().max(line)
         } else {
             0.0
         };
@@ -775,6 +851,10 @@ impl LayoutPassState<'_> {
             .and_then(|n| inline_layout.layout.get(n - 1))
         {
             height = line.metrics().block_max_coord;
+        }
+
+        if let Some(ink) = ink {
+            height = ink.bottom - ink.top;
         }
 
         // Note: `width` and `height` are content-box measurements of the inline content.
@@ -819,6 +899,7 @@ impl LayoutPassState<'_> {
                 final_size.height - content_box_inset.vertical_axis_sum() - measured_size.height;
             taffy::compute_block_align_content_offset(align_content, free_space)
         };
+        let block_offset = ink.map_or(block_offset, |ink| -ink.top / scale);
         inline_layout.block_offset = block_offset;
         let line_box_top = container_pb.top + block_offset;
 

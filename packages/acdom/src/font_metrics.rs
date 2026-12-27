@@ -213,6 +213,55 @@ pub(crate) fn space_advance(font_ctx: &Mutex<FontContext>, style: &acss::Compute
     advance.unwrap_or(size * 0.5)
 }
 
+/// acrender: a line of text with nothing else in it, in used px
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct TextLine {
+    pub height: f32,
+    /// How far down its baseline is
+    pub baseline: f32,
+    pub cap_height: f32,
+}
+
+/// acrender: a line of text styled `style`, as Parley makes it on a screen of `scale`: with ascent,
+/// descent and leading of whole device pixels
+pub(crate) fn text_line(
+    font_ctx: &mut FontContext,
+    style: &acss::ComputedStyle,
+    scale: f32,
+) -> TextLine {
+    let size = crate::acss_to_parley::font_size(style);
+    let variations = crate::acss_to_parley::font_variations(style);
+    let font = find_font_for(&mut query_for(font_ctx, style), ' ');
+    let metrics = font.and_then(|font| {
+        let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+        let location = font.axes().location(
+            variations
+                .iter()
+                .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
+        );
+        Some(Metrics::new(&font, Size::new(size * scale), &location))
+    });
+    let (ascent, descent, leading, cap_height) = match metrics {
+        Some(metrics) => (
+            metrics.ascent,
+            -metrics.descent,
+            metrics.leading,
+            metrics.cap_height.filter(|height| *height > 0.0),
+        ),
+        None => (size * scale * 0.8, size * scale * 0.2, 0.0, None),
+    };
+    let cap_height = cap_height.unwrap_or(ascent);
+    let (ascent, descent) = (ascent.round(), descent.round());
+    let height = crate::acss_to_parley::line_height(style)
+        .map_or(ascent + descent + leading.round(), |height| height * scale);
+    let over = ((height - ascent - descent) / 2.0).floor();
+    TextLine {
+        height: height / scale,
+        baseline: (ascent + over) / scale,
+        cap_height: cap_height / scale,
+    }
+}
+
 #[cfg(feature = "svg")]
 /// acrender: `1ex` of an element styled `style`, in unzoomed px
 pub(crate) fn x_height(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyle) -> f64 {

@@ -6,6 +6,7 @@ mod build;
 #[cfg(feature = "floats")]
 mod floats; // acrender
 mod hyphens; // acrender
+mod initial_letter; // acrender
 mod layout;
 mod line_ends; // acrender
 mod tabs; // acrender
@@ -13,6 +14,7 @@ mod tabs; // acrender
 pub(crate) use boxes::overflow_reach; // acrender
 pub(crate) use build::build_inline_layout_into;
 pub use hyphens::SoftHyphens; // acrender
+pub(crate) use initial_letter::{InitialLetter, initial_letter}; // acrender
 #[cfg(test)]
 pub(crate) use layout::ceil_to_layout_unit;
 pub(crate) use tabs::Tab;

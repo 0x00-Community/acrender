@@ -453,6 +453,15 @@ fn classify_flow_children(
             ) && matches!(float, Float::None);
 
             if !is_in_flow {
+                // acrender: an initial letter is in the first line, which is there for it
+                if doc
+                    .nodes
+                    .initial_letter(child_id)
+                    .is_some_and(|letter| letter.in_line)
+                {
+                    classification.all_out_of_flow = false;
+                    classification.all_block = false;
+                }
                 continue;
             }
 

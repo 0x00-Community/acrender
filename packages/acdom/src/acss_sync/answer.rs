@@ -51,7 +51,10 @@ impl BaseDocument {
                     acss::Pseudo::Marker
                 } else {
                     self.nodes.first_letters.block_of(node.id)?;
-                    return node.style().cloned();
+                    let initial = self.nodes.initial_letter(node.id);
+                    return initial
+                        .map(|letter| letter.asked.clone())
+                        .or(node.style().cloned());
                 };
                 self.acss.engine.borrow().pseudo_style(id(parent), pseudo)
             }
