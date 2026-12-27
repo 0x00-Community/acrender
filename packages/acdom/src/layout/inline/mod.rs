@@ -10,6 +10,7 @@ mod first_line; // acrender
 mod floats; // acrender
 mod hyphens; // acrender
 mod initial_letter; // acrender
+mod justify; // acrender
 mod layout;
 mod line_ends; // acrender
 mod ruby; // acrender

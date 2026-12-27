@@ -368,6 +368,13 @@ impl Pair {
 }
 
 impl Rubies {
+    /// The indices of the boxes the annotations are, in order
+    pub(super) fn annotations(&self) -> Vec<usize> {
+        let mut boxes: Vec<usize> = self.pairs.iter().map(|pair| pair.boxes[2]).collect();
+        boxes.sort_unstable();
+        boxes
+    }
+
     pub(super) fn placed(&self) -> &[Annotation] {
         &self.placed
     }

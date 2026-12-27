@@ -22,6 +22,7 @@ use skrifa::raw::TableProvider as _;
 use skrifa::raw::tables::gpos::{PositionSubtables, SinglePos};
 
 use super::breaks::is_wide;
+use super::justify::Widened;
 use crate::acss_to_parley;
 use crate::layout::LayoutPassState;
 use crate::node::{InlineEdge, TextBrush, TextLayout};
@@ -165,6 +166,8 @@ pub(crate) struct Spacing {
     passed_over: Vec<usize>,
     /// The places at the edges of lines that are otherwise there than inside of one, and whether narrow
     at_edges: Vec<(usize, bool)>,
+    /// What has more room after it for a line to be justified
+    pub(super) widened: Widened,
 }
 
 impl Spacing {
@@ -210,15 +213,19 @@ pub(super) struct Building {
     places: Vec<(usize, Sort, TextSpacingTrim, Built)>,
     /// How many of them it is known of where
     located: usize,
+    pub(super) widened: Widened,
 }
 
 impl Building {
     pub(super) fn new(before: Spacing, known: Option<Known>) -> Self {
+        // (only the room in the lines is another one then)
+        let as_before = || before.places.iter().map(|place| place.built).collect();
         Self {
-            known,
+            known: known.or_else(|| (!before.widened.is_empty()).then(as_before)),
             at_edges: before.at_edges,
             places: Vec::new(),
             located: 0,
+            widened: before.widened,
         }
     }
 
@@ -236,14 +243,17 @@ impl Building {
         }
     }
 
-    /// Adds `text`, in the style of `source`, with `push`
+    /// Adds `text`, in the style of `source` with its letters `spacing` apart, with `push`
     pub(super) fn push(
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         text: &str,
-        source: &crate::Node,
+        (source, spacing): (&crate::Node, f32),
         mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) {
+        let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str, widened: &Widened| {
+            widened.push(builder, text, spacing, &mut push);
+        };
         // (quotation marks among letters are as narrow as these)
         let quotes = !text.contains(|c: char| c.is_ascii_alphanumeric()) || text.contains(is_wide);
         let is_place = |c: char| Sort::of(c).filter(|_| quotes || !is_quote(c));
@@ -252,7 +262,7 @@ impl Building {
             .flatten()
             .and_then(|style| Some((style, trim_of(style)?)));
         let Some((style, trim)) = trimmed else {
-            push(builder, text);
+            push(builder, text, &self.widened);
             return;
         };
         let wraps = acss_to_parley::text_wrap_mode(style) == parley::TextWrapMode::Wrap;
@@ -323,10 +333,10 @@ impl Building {
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         text: &str,
-        push: &mut impl FnMut(&mut TreeBuilder<TextBrush>, &str),
+        push: &mut impl FnMut(&mut TreeBuilder<TextBrush>, &str, &Widened),
     ) {
         let start = builder.text().len();
-        push(builder, text);
+        push(builder, text, &self.widened);
         let added = builder.text()[start..].char_indices();
         let mut found = added.filter_map(|(at, c)| Some((start + at, Sort::of(c)?)));
         for place in &mut self.places[self.located..] {
@@ -345,6 +355,7 @@ impl Building {
     ) -> (Spacing, (Known, bool)) {
         let mut spacing = Spacing {
             at_edges: self.at_edges,
+            widened: self.widened,
             ..Spacing::default()
         };
         if self.places.is_empty() {
@@ -809,7 +820,9 @@ impl LayoutPassState<'_> {
     /// Before the lines of `text`, that of the inline root `node_id`, are broken: all in it is as wide as
     /// inside of a line
     pub(super) fn open_lines(&mut self, node_id: NodeId, text: &mut TextLayout) {
-        if !text.spacing.at_edges.is_empty() {
+        let spacing = &mut text.spacing;
+        if !spacing.at_edges.is_empty() || !spacing.widened.is_empty() {
+            spacing.widened = Widened::default();
             text.spacing.at_edges.clear();
             self.disturbances += 1;
             self.build_again(node_id, text);

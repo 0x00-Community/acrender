@@ -107,6 +107,13 @@ fn push_wide_spaces(
     }
 }
 
+/// What the letters of a text are apart by: the tabs in it, the ruby and the punctuation
+type Spaced<'a> = (
+    &'a mut Tabs,
+    &'a mut Building,
+    &'a mut super::spacing::Building,
+);
+
 /// acrender: adds a forced break
 fn add_break(builder: &mut TreeBuilder<TextBrush>, bidi: &mut Bidi, breaks: &mut Sources<NodeId>) {
     bidi.suspend(builder, breaks);
@@ -204,7 +211,7 @@ fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
 fn push_inside_marker(
     builder: &mut TreeBuilder<TextBrush>,
     breaks: &mut Sources<NodeId>,
-    nodes: &crate::NodeTree,
+    (nodes, widened): (&crate::NodeTree, &super::justify::Widened),
     item: &crate::Node,
 ) {
     let Some(ListItemLayout {
@@ -230,7 +237,10 @@ fn push_inside_marker(
     match marker {
         Marker::String(text) => {
             let start = builder.text().len();
-            builder.push_text(text);
+            let spacing = acss_to_parley::letter_spacing(style);
+            widened.push(builder, text, spacing, |builder, text| {
+                builder.push_text(text);
+            });
             breaks.text(start..builder.text().len(), *node, breaks_anywhere(style));
         }
         Marker::Symbol(_) | Marker::Image { .. } => {
@@ -365,7 +375,10 @@ fn build_with_marks(
 
     // Render position-inside list items
     let mut breaks = Sources::default(); // acrender
-    push_inside_marker(&mut builder, &mut breaks, nodes, root_node);
+    let before = std::mem::take(&mut text_layout.spacing);
+    let mut spacing = super::spacing::Building::new(before, narrow); // acrender
+    let own = (nodes, &spacing.widened);
+    push_inside_marker(&mut builder, &mut breaks, own, root_node);
     // The marker is a separate box, so words in the content don't continue from it.
     let mut text_transformer = TextTransformer::default();
     text_transformer.word_break(&builder);
@@ -378,8 +391,6 @@ fn build_with_marks(
     let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
     let annotation = super::ruby::is_annotation(nodes, root_node);
     let mut ruby = Building::new(std::mem::take(&mut text_layout.rubies), annotation); // acrender
-    let before = std::mem::take(&mut text_layout.spacing);
-    let mut spacing = super::spacing::Building::new(before, narrow); // acrender
 
     let content = root_node.boxes_and_pseudos();
     // acrender
@@ -601,7 +612,7 @@ fn build_with_marks(
             &mut TextTransformer,
             Marked<'_>,
             &mut Sources<NodeId>,
-            (&mut Tabs, &mut Building, &mut super::spacing::Building),
+            Spaced<'_>,
             &mut Bidi,
         ),
         nodes: &crate::NodeTree,
@@ -871,7 +882,8 @@ fn build_with_marks(
                                     ),
                                 });
                                 if starts {
-                                    push_inside_marker(builder, breaks, nodes, node);
+                                    let own = (nodes, &spacing.widened);
+                                    push_inside_marker(builder, breaks, own, node);
                                 }
                                 let inside: Vec<NodeId> = inside().collect();
                                 let is_ruby = super::ruby::is_ruby(node);
@@ -994,7 +1006,7 @@ fn build_with_marks(
                         spacing.push(
                             builder,
                             text,
-                            &nodes[parent],
+                            (&nodes[parent], letter_spacing_of(styles, styled)),
                             |builder, text| match keeps_tabs {
                                 true => tabs.push(builder, text, parent),
                                 false => {

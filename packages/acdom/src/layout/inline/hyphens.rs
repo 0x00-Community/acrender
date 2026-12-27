@@ -138,7 +138,7 @@ impl Hyphenation {
 
 /// Whether `c` is of a script whose letters join. Parley shapes what is on the two sides of an
 /// inline box apart
-fn joins(c: char) -> bool {
+pub(super) fn joins(c: char) -> bool {
     matches!(c, '\u{600}'..='\u{8ff}' | '\u{1800}'..='\u{18af}' | '\u{a840}'..='\u{a87f}'
         | '\u{10ac0}'..='\u{10aff}' | '\u{10d00}'..='\u{10d3f}' | '\u{1e900}'..='\u{1e95f}')
 }

@@ -585,12 +585,23 @@ impl LayoutPassState<'_> {
             .unwrap_or((parley::layout::Alignment::Start, None));
 
         // acrender: an initial letter is where it shows, in the box's start (`ink`)
+        let how = (self.nodes[node_id].style()).map_or(acss::values::TextJustify::Auto, |style| {
+            *style.groups.text_justify()
+        });
+        let is_stretched = how != acss::values::TextJustify::None;
         let alignment = match ink {
             Some(_) => parley::layout::Alignment::Left,
             None if is_annotation => (self.nodes[node_id].style())
                 .map_or(alignment, |style| super::ruby::alignment(style)),
+            None if alignment == parley::Alignment::Justify && !is_stretched => {
+                parley::Alignment::Start
+            }
             None => alignment,
         };
+        let last_line_alignment = last_line_alignment.map(|alignment| match alignment {
+            parley::Alignment::Justify if !is_stretched => parley::Alignment::Start,
+            _ => alignment,
+        });
         let set_lines = |layout: &mut parley::Layout<crate::node::TextBrush>| {
             layout.set_text_indent(resolved_text_indent * scale, indent_options);
             layout.set_alignment(
@@ -1111,6 +1122,18 @@ impl LayoutPassState<'_> {
             inline_layout.forced_lines = forced_lines;
             if hyphenated {
                 place_lines(&mut inline_layout, &[], width, scale);
+            }
+            // acrender: justified lines are stretched between ideographs too
+            let justified = super::justify::Justified {
+                how,
+                lines: (alignment, last_line_alignment),
+            };
+            if inputs.run_mode == taffy::RunMode::PerformLayout && !is_annotation {
+                let lines = self.stretch_lines(node_id, &mut inline_layout, justified);
+                if let Some(lines) = lines {
+                    set_lines(&mut inline_layout.layout);
+                    place_as(&mut inline_layout, lines, &[], (width, scale));
+                }
             }
             let free = (padding.top + margin_above) * scale;
             super::ruby::place(&mut inline_layout);
@@ -1789,15 +1812,29 @@ fn next_forced_line(
 /// acrender: breaks the lines of `inline` where they are broken, `width` wide, each as far from its
 /// place as `moved` says (CSS pixels)
 fn place_lines(inline: &mut crate::node::TextLayout, moved: &[Point<f32>], width: f32, scale: f32) {
-    let lines: Vec<(f32, f32, f32)> = inline
-        .layout
+    let lines = lines_of(inline);
+    place_as(inline, lines, moved, (width, scale));
+}
+
+/// acrender: where the lines of `inline` start, how wide they are and where their tops are
+pub(super) fn lines_of(inline: &crate::node::TextLayout) -> Vec<(f32, f32, f32)> {
+    (inline.layout)
         .lines()
         .map(|line| {
             let line = line.metrics();
             let start = line.inline_min_coord;
             (start, line.inline_max_coord - start, line.block_min_coord)
         })
-        .collect();
+        .collect()
+}
+
+/// acrender: breaks the lines of `inline` as [`place_lines`] does, for ones that were at `lines`
+fn place_as(
+    inline: &mut crate::node::TextLayout,
+    lines: Vec<(f32, f32, f32)>,
+    moved: &[Point<f32>],
+    (width, scale): (f32, f32),
+) {
     let forced = std::mem::take(&mut inline.forced_lines);
     let mut breaker = inline.layout.break_lines();
     breaker.state_mut().set_layout_max_advance(width + 0.01);
