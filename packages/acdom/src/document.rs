@@ -2613,6 +2613,10 @@ impl BaseDocument {
 
     pub fn set_viewport(&mut self, viewport: Viewport) {
         let changes = DeviceChanges::from_viewports(&self.viewport, &viewport);
+        if viewport.scale() != self.viewport.scale() {
+            // (`lh`: lines are whole device pixels high)
+            self.acss.engine.get_mut().font_metrics_changed();
+        }
         self.viewport = viewport;
         self.queue_device_changes(changes);
     }

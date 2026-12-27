@@ -728,7 +728,7 @@ impl acss::Host for Facts<'_> {
             &self.0.font_ctx,
             &self.0.nodes.web_fonts,
             face,
-            size,
+            (size, self.0.viewport.scale()),
         )
     }
 

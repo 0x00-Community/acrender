@@ -59,7 +59,7 @@ fn advance_of(
 fn metrics_of(
     query: &mut Query,
     ch: char,
-    font_size: Size,
+    (font_size, scale): (f32, f32),
     variations: &[FontVariation],
 ) -> Option<(f32, Option<f32>, Option<f32>)> {
     let font = find_font_for(query, ch)?;
@@ -70,9 +70,12 @@ fn metrics_of(
             .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
     );
     let location_ref = LocationRef::from(&location);
-    let metrics = Metrics::new(&font_ref, font_size, location_ref);
-    // Line spacing as Parley's LineHeight::NORMAL lays out a line: ascent + descent + leading
-    let spacing = metrics.ascent - metrics.descent + metrics.leading;
+    let metrics = Metrics::new(&font_ref, Size::new(font_size), location_ref);
+    // Line spacing as Parley's LineHeight::NORMAL lays out a line: ascent + descent + leading, each
+    // in whole device pixels
+    let in_layout = Metrics::new(&font_ref, Size::new(font_size * scale), location_ref);
+    let (ascent, descent) = (in_layout.ascent.round(), in_layout.descent.round());
+    let spacing = (ascent - descent + in_layout.leading.round()) / scale;
     Some((spacing, metrics.x_height, metrics.cap_height))
 }
 
@@ -84,11 +87,15 @@ struct Measured {
     ic_advance: Option<f32>,
 }
 
-fn measure(query: &mut Query, font_size: f32, variations: &[FontVariation]) -> Measured {
+fn measure(
+    query: &mut Query,
+    (font_size, scale): (f32, f32),
+    variations: &[FontVariation],
+) -> Measured {
     let zero_advance = advance_of(query, '0', font_size, variations);
     let ic_advance = advance_of(query, '\u{6C34}', font_size, variations);
     let (line_spacing, x_height, cap_height) =
-        match metrics_of(query, ' ', Size::new(font_size), variations) {
+        match metrics_of(query, ' ', (font_size, scale), variations) {
             Some((spacing, x_height, cap_height)) => (Some(spacing), x_height, cap_height),
             None => (None, None, None),
         };
@@ -104,12 +111,12 @@ fn measure(query: &mut Query, font_size: f32, variations: &[FontVariation]) -> M
 /// acrender: font metrics for acss (`ex`, `ch`, `cap`, `ic`); the font is described by acss's
 /// computed font values. `ch` / `ic` advances are scaled like Parley's shaped glyph advances, so
 /// those lengths match the width of the laid-out text. A web font they would be measured in is
-/// asked for, as if text used it.
+/// asked for, as if text used it. `scale`: the device pixels of a px.
 pub(crate) fn acss_font_metrics(
     font_ctx: &Mutex<FontContext>,
     web_fonts: &crate::web_fonts::WebFonts,
     face: &acss::FontFace,
-    font_size: f32,
+    (font_size, scale): (f32, f32),
 ) -> Option<acss::FontMetrics> {
     use crate::acss_to_parley::parley::{FontStyle, FontWeight, FontWidth, Tag};
     use parley::fontique::Attributes;
@@ -153,7 +160,7 @@ pub(crate) fn acss_font_metrics(
             })
         })
         .collect();
-    let measured = measure(&mut query, font_size, &variations);
+    let measured = measure(&mut query, (font_size, scale), &variations);
     Some(acss::FontMetrics {
         line_spacing: measured.line_spacing,
         x_height: measured.x_height.filter(|xh| *xh != 0.0),
@@ -342,4 +349,34 @@ pub(crate) fn rounded_font_lines<B: parley::Brush>(
     let height = metrics.ascent.round() + (-metrics.descent).round();
     let spacing = height + metrics.leading.max(0.0).round();
     (height > 0.0).then(|| (height / scale, spacing / scale))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig};
+
+    /// As in Chrome 159, where a line is a whole number of device pixels high
+    #[test]
+    fn lh_is_as_high_as_a_line() {
+        let html = "<!DOCTYPE html><div id=a style='font: 15px Go Mono'>\
+            <div id=b>x<br>x<br>x</div><div id=c style='height: 3lh'></div></div>";
+        let at = |scale| Viewport::new(800, 600, scale, ColorScheme::Light);
+        let config = DocumentConfig {
+            viewport: Some(at(1.0)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        let height = |doc: &BaseDocument, selector: &str| {
+            let id = doc.query_selector(selector).unwrap().unwrap();
+            doc.nodes[id].unrounded_layout().size.height
+        };
+        for scale in [1.0, 1.3, 2.0, 1.0] {
+            doc.set_viewport(at(scale));
+            doc.resolve(0.0);
+            let (lines, lh) = (height(&doc, "#b"), height(&doc, "#c"));
+            assert!((lines - lh).abs() < 0.01, "at {scale}: {lines} and {lh}");
+        }
+    }
 }
