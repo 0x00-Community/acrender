@@ -135,6 +135,11 @@ impl BaseDocument {
             true => self.update_image(node_id, ImageUpdate::Element),
             false => {
                 self.image_updates.insert(node_id);
+                // which `<source>` it takes its sides from does not wait: they are in its computed
+                // style
+                if img && self.picture_of(node_id).is_some() {
+                    self.select_image_source(node_id);
+                }
             }
         }
     }
@@ -857,6 +862,22 @@ mod tests {
             "what is here is shown at once"
         );
         assert!(!page.doc.is_image_pending(id));
+    }
+
+    #[test]
+    fn the_sides_of_another_source_do_not_wait_for_its_picture() {
+        let mut page = Page::new(
+            "<picture><source id=s srcset=1x1.png width=100 height=100><source srcset=1x1.png width=300 height=150>\
+             <img id=i></picture>",
+            1.0,
+        );
+        let source = page.id("s");
+        let mut m = page.doc.mutate();
+        m.defer_image_updates(true);
+        m.set_attribute(source, qual_name!("type"), "x-foo/x-bar");
+        drop(m);
+        assert!(page.doc.has_image_updates());
+        assert_eq!(page.size("i"), (300.0, 150.0));
     }
 
     #[test]

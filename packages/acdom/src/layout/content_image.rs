@@ -1,6 +1,6 @@
 //! acrender: an image that `content` puts in place of what is in an element (css-content-3 §2.1): the element is laid
 //! out and painted as an `<img>` of it. As in Chrome, `content` says nothing of the elements that are replaced
-//! themselves, but for `<img>`, nor of form controls.
+//! themselves, but for `<img>`, nor of form controls, but for image buttons.
 
 use acss::ComputedStyle;
 use acss::values::content::{ContentOf, ItemOf};
@@ -30,7 +30,9 @@ pub(crate) fn puts_one(style: &ComputedStyle) -> bool {
 
 /// Whether `content` has a say in what `element` shows
 fn may_be_replaced(element: &ElementData) -> bool {
+    let control = element.name.local == local_name!("input") && !element.is_image_button();
     element.name.ns == ns!(html)
+        && !control
         && !matches!(
             element.name.local,
             local_name!("audio")
@@ -39,7 +41,6 @@ fn may_be_replaced(element: &ElementData) -> bool {
                 | local_name!("embed")
                 | local_name!("fieldset")
                 | local_name!("iframe")
-                | local_name!("input")
                 | local_name!("meter")
                 | local_name!("object")
                 | local_name!("progress")
@@ -185,6 +186,16 @@ mod tests {
         assert_eq!(at(&doc, "img")[2..], [5.0, 20.0]);
         let span = doc.get_element_by_id("span").unwrap();
         assert!(doc.nodes[span].is_non_atomic_inline());
+    }
+
+    #[test]
+    fn an_image_is_in_place_of_that_of_an_image_button() {
+        let doc = page(&format!(
+            "<style>input {{ content: {WIDE} }}</style>
+             <input id=button type=image src=\"{TALL}\"><input id=text>"
+        ));
+        assert_eq!(place(&doc, "button")[2..], [30.0, 10.0]);
+        assert!(place(&doc, "text")[2] > 30.0);
     }
 
     #[test]

@@ -393,10 +393,8 @@ impl DocumentMutator<'_> {
         }
         let element = self.doc.nodes[node_id].element_data();
         let tag = element.map(|e| e.name.local.clone());
-        if name.local == local_name!("type") {
-            if tag == Some(local_name!("input")) {
-                self.doc.image_button_changed(node_id);
-            }
+        if name.local == local_name!("type") && tag == Some(local_name!("input")) {
+            self.doc.image_button_changed(node_id);
         } else if element.is_some_and(|e| e.is_picture()) {
             if image_request::of_image(&name.local) {
                 self.doc.image_changed(node_id);
