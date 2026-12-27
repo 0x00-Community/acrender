@@ -11,7 +11,11 @@
 //! the end edges that come first and before the start edges that follow. Parley takes no such
 //! wish per box, only an override called for one pair of characters after another, so with edges
 //! (or with `break-all` and `anywhere`, which the table must not hold back) the answers are worked
-//! out for the whole text first and handed to Parley in the order it asks ([`Plan`]).
+//! out for the whole text first and handed to Parley in the order it asks ([`Plan`]). So they are where
+//! quotation marks stand beside East Asian characters: whether one opens or closes what is quoted then
+//! depends on more than the pair ([`with_told_quotes`]).
+use icu_properties::props::EastAsianWidth;
+use icu_properties::{CodePointMapData, CodePointMapDataBorrowed};
 use parley::{CHROMIUM_LINE_BREAK_OVERRIDE, LineBreakContext, WordBreak};
 use parley_engine::{
     Analysis, AnalysisDataSources, AnalysisOptions, Analyzer, InlineObject, LineBreakConfig,
@@ -43,6 +47,70 @@ pub(crate) fn tailored(pair: LineBreakContext) -> Option<bool> {
         (SOFT_HYPHEN, '\u{5D0}'..='\u{5F2}' | '\u{FB1D}'..='\u{FB4F}') => Some(true),
         _ => CHROMIUM_LINE_BREAK_OVERRIDE(pair),
     }
+}
+
+const EAST_ASIAN_WIDTH: CodePointMapDataBorrowed<'static, EastAsianWidth> =
+    CodePointMapData::<EastAsianWidth>::new();
+
+pub(super) fn is_wide(c: char) -> bool {
+    matches!(
+        EAST_ASIAN_WIDTH.get(c),
+        EastAsianWidth::Wide | EastAsianWidth::Fullwidth | EastAsianWidth::Halfwidth
+    )
+}
+
+/// Whether the quotation mark `c` opens what is quoted, or closes it
+fn opens(c: char) -> Option<bool> {
+    match c {
+        '\u{2018}' | '\u{201C}' => Some(true),
+        '\u{2019}' | '\u{201D}' => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether there is a quotation mark beside an East Asian character in `text`
+fn has_wide_quotes(text: &str) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
+    let mut last = None;
+    text.chars().any(|c| {
+        let before = last.replace(c);
+        before.is_some_and(|before| {
+            (opens(c).is_some() && is_wide(before)) || (opens(before).is_some() && is_wide(c))
+        })
+    })
+}
+
+/// `text` with brackets for the quotation marks that lines break around as around those: ones between
+/// East Asian characters (LB19a of UAX #14, since Unicode 16, which the rules Parley has do not know), and
+/// all in Chinese, as Chrome has it. The brackets are no East Asian ones, and take as many bytes
+fn with_told_quotes(text: String, configs: &[(Range<usize>, LineBreakConfig)]) -> String {
+    if !has_wide_quotes(&text) {
+        return text;
+    }
+    let mut told = String::with_capacity(text.len());
+    let mut configs = configs.iter().peekable();
+    let mut rest = text.char_indices().peekable();
+    let mut before = None;
+    while let Some((at, c)) = rest.next() {
+        let last = before.replace(c);
+        let Some(opens) = opens(c) else {
+            told.push(c);
+            continue;
+        };
+        while configs.next_if(|(range, _)| range.end <= at).is_some() {}
+        let config = configs.peek().filter(|(range, _)| range.contains(&at));
+        let language = config.and_then(|(_, config)| config.language);
+        let is_told = language.is_some_and(|language| language.language() == "zh")
+            || (last.is_some_and(is_wide) && rest.peek().is_some_and(|(_, next)| is_wide(*next)));
+        told.push(match (is_told, opens) {
+            (true, true) => '\u{2045}',
+            (true, false) => '\u{2046}',
+            (false, _) => c,
+        });
+    }
+    told
 }
 
 /// What the text of an inline root is made of, noted as it is built
@@ -92,7 +160,7 @@ impl<S: Copy + PartialEq> Sources<S> {
         text: &str,
         config: impl Fn(S) -> (LineBreakConfig, bool, bool),
     ) -> Option<Plan> {
-        if !self.planned {
+        if !self.planned && !has_wide_quotes(text) {
             return None;
         }
         // the text without the edges, and what is known of it
@@ -139,6 +207,7 @@ impl<S: Copy + PartialEq> Sources<S> {
             }
             configs.push((range, config));
         }
+        let bare = with_told_quotes(bare, &configs);
         // what the table says of each pair, next to what UAX #14 and the styles do
         // (Parley only takes an override that owns what it uses)
         let table = Arc::new(Mutex::new(Vec::new()));
@@ -276,5 +345,52 @@ impl Plan {
             .position(|&(before, after, _)| (before, after) == (pair.before, pair.after))?;
         self.next.store(from + found + 1, Ordering::Relaxed);
         Some(self.answers[from + found].2)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{DocumentConfig, test_html};
+
+    /// `content` in lines that end wherever they may
+    fn lines(lang: &str, content: &str) -> String {
+        let html = format!("<div id=t lang='{lang}' style='width: 1px'>{content}</div>");
+        let config = DocumentConfig {
+            font_ctx: Some(test_html::punctuation_font_ctx()),
+            ..Default::default()
+        };
+        let mut doc = test_html::load(&html, config);
+        doc.resolve(0.0);
+        let node = &doc.nodes[doc.get_element_by_id("t").unwrap()];
+        let text = node.element_data().unwrap().inline_layout_data.as_ref();
+        let text = text.unwrap();
+        let lines = text
+            .layout
+            .lines()
+            .map(|line| &text.text[line.text_range()]);
+        lines.collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn lines_break_around_quotes_among_ideographs() {
+        // (what Chrome 159 does)
+        for (lang, content, expected) in [
+            ("", "国国“国国”国", "国|国|“国|国”|国"),
+            ("", "“国”，“国”。", "“国”，|“国”。"),
+            ("", "国，“国", "国，|“国"),
+            ("", "国。’国", "国。’|国"),
+            ("", "国）“（国", "国）|“（国"),
+            // the ones around other letters stay with what is on both sides
+            ("", "国国“ab”国国", "国|国“ab”国|国"),
+            ("ja", "国“a", "国“a"),
+            // but Chinese tells which side they belong to by themselves
+            ("zh", "国国“ab”国国", "国|国|“ab”|国|国"),
+            ("zh-Hant", "ab“国国”ab", "ab“国|国”|ab"),
+            ("zh", "“‘国’”国", "“‘国’”|国"),
+            ("zh", "国<b>“</b>国", "国|“国"),
+            ("en", "it’s “it”", "it’s |“it”"),
+        ] {
+            assert_eq!(lines(lang, content), expected, "{lang} {content}");
+        }
     }
 }
