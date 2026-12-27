@@ -34,6 +34,13 @@ pub(super) enum Step {
     Hoisted(NodeId),
 }
 
+/// acrender: what the content of a layout is asked about later: where its empty spans start, and
+/// the boxes out of flow that come after something on their line
+type Marked<'a> = (
+    &'a mut std::collections::HashMap<NodeId, crate::node::SpanStart>,
+    &'a mut std::collections::HashSet<NodeId>,
+);
+
 /// acrender: whether text in this style may break between any two characters
 fn breaks_anywhere(style: &acss::ComputedStyle) -> bool {
     *style.groups.word_break() == WordBreak::BreakAll
@@ -224,6 +231,8 @@ fn build_with_marks(
     text_transformer.word_break(&builder);
     let mut empty_spans = std::mem::take(&mut text_layout.empty_spans); // acrender
     empty_spans.clear();
+    let mut after_boxes = std::mem::take(&mut text_layout.after_boxes);
+    after_boxes.clear();
     let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
 
     let content: Vec<NodeId> = (root_node.before().into_iter())
@@ -241,7 +250,7 @@ fn build_with_marks(
         (
             &mut spans,
             &mut text_transformer,
-            &mut empty_spans,
+            (&mut empty_spans, &mut after_boxes),
             &mut breaks,
             &mut tabs,
             &mut bidi,
@@ -281,6 +290,7 @@ fn build_with_marks(
     text_layout.generation = nodes.next_text_generation(); // acrender
     text_layout.pieces.clear(); // acrender: of lines no longer there
     text_layout.empty_spans = empty_spans; // acrender
+    text_layout.after_boxes = after_boxes; // acrender
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
     text_layout.bidi_controls = bidi.done(); // acrender
     text_layout.hyphens = hyphens::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale); // acrender
@@ -404,10 +414,10 @@ fn build_with_marks(
     /// holds frames: an element's span is closed once its content is in
     fn build_inline_layout_recursive(
         builder: &mut TreeBuilder<TextBrush>,
-        (spans, text_transformer, empty_spans, breaks, tabs, bidi): (
+        (spans, text_transformer, (empty_spans, after_boxes), breaks, tabs, bidi): (
             &mut OpenSpans<'_>,
             &mut TextTransformer,
-            &mut std::collections::HashMap<NodeId, crate::node::SpanStart>,
+            Marked<'_>,
             &mut Sources<NodeId>,
             &mut Tabs,
             &mut Bidi,
@@ -417,6 +427,8 @@ fn build_with_marks(
         root: NodeId,
         scale: f32,
     ) {
+        // acrender: where in the text the last atomic box was added
+        let mut last_box = None;
         // acrender: `vertical-align` of a box in the line, against its parent box's font
         let vertical_align =
             |styles: Styles<'_>, node: &crate::Node, style: &acss::ComputedStyle| {
@@ -469,6 +481,7 @@ fn build_with_marks(
                     continue;
                 }
                 Step::CloseAt(node_id, start) => {
+                    last_box = Some(builder.text().len());
                     if builder.text().len() == start.text {
                         empty_spans.insert(node_id, start);
                     }
@@ -541,6 +554,9 @@ fn build_with_marks(
 
                             if is_inline_box_element(element_data) {
                                 if is_out_of_flow {
+                                    if last_box == Some(builder.text().len()) {
+                                        after_boxes.insert(node_id);
+                                    }
                                     builder.push_floated_box(FloatedBox {
                                         id: node_id.as_u64(),
                                         index: 0,
@@ -564,6 +580,7 @@ fn build_with_marks(
                                         },
                                         letter_spacing_of(styles, styled),
                                     );
+                                    last_box = Some(builder.text().len());
                                     breaks.object(builder.text(), Object::Atomic);
                                     line_ends.added(builder.text());
                                 }
@@ -659,6 +676,9 @@ fn build_with_marks(
                         // Inline box
                         (_, _) => {
                             if is_out_of_flow {
+                                if last_box == Some(builder.text().len()) {
+                                    after_boxes.insert(node_id);
+                                }
                                 builder.push_floated_box(FloatedBox {
                                     id: node_id.as_u64(),
                                     index: 0,
@@ -682,6 +702,7 @@ fn build_with_marks(
                                     },
                                     letter_spacing_of(styles, styled),
                                 );
+                                last_box = Some(builder.text().len());
                                 breaks.object(builder.text(), Object::Atomic);
                                 line_ends.added(builder.text());
                             }

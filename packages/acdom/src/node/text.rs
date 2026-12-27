@@ -72,6 +72,9 @@ pub struct TextLayout {
     /// without edges): they are on no line, but have a place there (see
     /// [`Node::inline_fragment_boxes`](crate::Node::inline_fragment_boxes))
     pub(crate) empty_spans: std::collections::HashMap<NodeId, SpanStart>,
+    /// acrender: the floated and out-of-flow boxes with no text between them and an atomic box
+    /// before them
+    pub(crate) after_boxes: std::collections::HashSet<NodeId>,
     /// acrender: the tabs in `text`, in order, with the widths they were given (`layout::inline::tabs`)
     pub(crate) tabs: Vec<crate::layout::inline::Tab>,
     /// acrender: where in `text` the control characters are that `unicode-bidi` stands for, which are

@@ -973,7 +973,7 @@ impl LayoutPassState<'_> {
                 if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = &item
                     && crate::node::InlineEdge::of(ibox.id).is_none()
                 {
-                    ordinary_boxes.push((Some(line), ibox.id, ibox.x, ibox.y));
+                    ordinary_boxes.push((None, Some(line), ibox.id, ibox.x, ibox.y));
                 }
                 let parent = |id: NodeId| {
                     let node = self.nodes.get(id)?;
@@ -1030,14 +1030,37 @@ impl LayoutPassState<'_> {
         let extracted_boxes = inline_layout.layout.floated_boxes();
         let extracted_boxes =
             extracted_boxes.filter(|ibox| crate::node::InlineEdge::of(ibox.id).is_none());
+        // acrender: where a line would be, were there anything on it
+        let no_line = inline_layout.text.is_empty() && ordinary_boxes.is_empty();
+        let empty_x = {
+            let align = (self.nodes[node_id].style()).map_or(parley::Alignment::Start, |style| {
+                acss_to_parley::text_align(style)
+            });
+            let free = (final_size.width - content_box_inset.horizontal_axis_sum()).max(0.0);
+            let rtl = container_direction.is_rtl();
+            scale
+                * match align {
+                    parley::Alignment::Center => free / 2.0,
+                    parley::Alignment::Right => free,
+                    parley::Alignment::Left => 0.0,
+                    parley::Alignment::End if !rtl => free,
+                    parley::Alignment::End => 0.0,
+                    parley::Alignment::Start | parley::Alignment::Justify if rtl => free,
+                    parley::Alignment::Start | parley::Alignment::Justify => 0.0,
+                }
+        };
         let extracted_boxes = extracted_boxes.map(|ibox| {
+            if no_line {
+                return (Some(ibox.index), None, ibox.id, empty_x, 0.0);
+            }
             let (line, x) = inline_layout
                 .layout
                 .primary_caret(ibox.index)
                 .map_or((None, 0.0), |(line, x)| (Some(line), x));
-            (line, ibox.id, x, 0.0)
+            (Some(ibox.index), line, ibox.id, x, 0.0)
         });
-        for (line, box_id, box_x, box_y) in ordinary_boxes.into_iter().chain(extracted_boxes) {
+        for (index, line, box_id, box_x, box_y) in ordinary_boxes.into_iter().chain(extracted_boxes)
+        {
             if crate::node::InlineEdge::of(box_id).is_some() {
                 continue;
             }
@@ -1106,7 +1129,8 @@ impl LayoutPassState<'_> {
                 //   within the line (`box_y` is the baseline as out-of-flow boxes are
                 //   zero-sized) and spans the line box in the block axis.
                 // - A block-level box's rectangle spans the containing block's content
-                //   box in the inline axis and is zero-height below the line box.
+                //   box in the inline axis and is zero-height below the line box
+                //   (acrender: or at its top when nothing on the line is before it, as in Chrome).
                 let (line_top, line_bottom) =
                     line.as_ref().map_or((line_box_top, line_box_top), |line| {
                         let metrics = line.metrics();
@@ -1128,14 +1152,21 @@ impl LayoutPassState<'_> {
                         },
                     )
                 } else {
+                    let follows = index.zip(line.as_ref()).is_none_or(|(index, line)| {
+                        index > line.text_range().start
+                            || inline_layout
+                                .after_boxes
+                                .contains(&NodeId::from_u64(box_id))
+                    });
+                    let top = if follows { line_bottom } else { line_top };
                     (
                         taffy::Line {
                             start: container_pb.left,
                             end: final_size.width - container_pb.right,
                         },
                         taffy::Line {
-                            start: line_bottom,
-                            end: line_bottom,
+                            start: top,
+                            end: top,
                         },
                     )
                 };

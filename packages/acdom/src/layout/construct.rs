@@ -366,6 +366,8 @@ struct FlowClassification {
     all_block: bool,
     all_inline: bool,
     all_out_of_flow: bool,
+    /// acrender: a box is out of flow that would be in a line, were it not
+    has_inline_out_of_flow: bool,
     has_contents: bool,
     has_table_parts: bool,
 }
@@ -376,6 +378,7 @@ impl Default for FlowClassification {
             all_block: true,
             all_inline: true,
             all_out_of_flow: true,
+            has_inline_out_of_flow: false,
             has_contents: false,
             has_table_parts: false,
         }
@@ -462,6 +465,11 @@ fn classify_flow_children(
                     classification.all_out_of_flow = false;
                     classification.all_block = false;
                 }
+                classification.has_inline_out_of_flow |= child.is_out_of_flow()
+                    && style.is_some_and(|style| {
+                        let before = Display::from_acss(style.original_display);
+                        before.outside() == DisplayOutside::Inline
+                    });
                 continue;
             }
 
@@ -738,7 +746,13 @@ fn collect_layout_children_with_wrap(
                         .element_data()
                         .is_some_and(|e| e.input_part(true).is_some()));
 
-            if classification.all_out_of_flow && !fabricated_line {
+            // acrender: an inline box out of the flow is where it would be in the line, which
+            // `text-align` and `text-indent` say though there is nothing on it
+            let places_in_line = classification.all_out_of_flow
+                && classification.all_inline
+                && classification.has_inline_out_of_flow;
+
+            if classification.all_out_of_flow && !fabricated_line && !places_in_line {
                 // Contents-transparent: a display:contents child may be
                 // holding the out-of-flow elements (otherwise the contents
                 // node itself would be pushed as a layout box).
@@ -1643,6 +1657,39 @@ mod tests {
                     assert_eq!(ours.x, *x, "{id} at Chrome's x");
                 }
             }
+        }
+    }
+
+    /// Chrome 159: a block out of the flow is at the top of the line that nothing before it is on,
+    /// else below it; an inline box out of the flow is where it would be in the line, though
+    /// nothing is on it
+    #[test]
+    fn a_box_out_of_the_flow_is_where_it_would_be() {
+        let abs = |tag: &str, id: &str| format!("<{tag} class=abs id={id}></{tag}>");
+        let (block, box_) = (abs("div", "at"), "<b class=ib></b>");
+        let span = abs("span", "at");
+        let cases = [
+            (format!("{block}<b class=ib></b>"), (0.0, 0.0)),
+            (format!("<!-- x --> {block}text"), (0.0, 0.0)),
+            (format!("<i>{block}</i>text"), (0.0, 0.0)),
+            (format!("{box_}{block}"), (0.0, 20.0)),
+            (format!("{box_}{block}{box_}"), (0.0, 20.0)),
+            (format!("text{block}text"), (0.0, 20.0)),
+            (format!("text<br>{block}text"), (0.0, 20.0)),
+            (format!("<div class=r>{span}</div>"), (100.0, 0.0)),
+            (format!("<div class=c>{span}</div>"), (50.0, 0.0)),
+            (format!("<div class=c>{block}</div>"), (0.0, 0.0)),
+            (format!("<div class=c dir=rtl>{span}</div>"), (45.0, 0.0)),
+        ];
+        for (body, (x, y)) in cases {
+            let doc = load(&format!(
+                "<style>body {{ margin: 0; width: 100px; font: 10px/20px sans-serif }} \
+                 .r {{ text-align: right }} .c {{ text-align: center }} \
+                 .ib {{ display: inline-block; width: 9px; height: 5px }} \
+                 .abs {{ position: absolute; width: 5px; height: 5px }}</style>{body}"
+            ));
+            let at = doc.nodes[by_id(&doc, "at")].absolute_position(0.0, 0.0);
+            assert_eq!((at.x, at.y), (x, y), "{body}");
         }
     }
 
