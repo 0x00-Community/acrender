@@ -598,3 +598,23 @@ fn a_style_that_undoes_what_it_asks_for_comes_to_an_end() {
     page.after(0.1);
     assert!(!page.doc.is_animating());
 }
+
+#[test]
+fn a_part_of_an_element_is_shown_by_the_element_and_what_is_around_it() {
+    let mut page = Page::new(
+        "<div style='height: 400px'></div><div class=s id=s><div style='height: 500px'></div></div>\
+         <div style='height: 600px'></div>",
+    );
+    let id = page.id("s");
+    let line = |top: f64| kurbo::Rect::new(10.0, top, 11.0, top + 20.0);
+    page.doc.scroll_rect_into_view(id, line(650.0));
+    page.after(0.1);
+    assert_eq!((page.at("s").1, page.page_at()), (170.0, 200.0));
+    // it is seen now, and nothing moves
+    page.doc.scroll_rect_into_view(id, line(280.0));
+    page.after(0.1);
+    assert_eq!((page.at("s").1, page.page_at()), (170.0, 200.0));
+    page.doc.scroll_rect_into_view(id, line(180.0));
+    page.after(0.1);
+    assert_eq!((page.at("s").1, page.page_at()), (150.0, 200.0));
+}

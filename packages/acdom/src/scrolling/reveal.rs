@@ -174,4 +174,55 @@ impl BaseDocument {
         }
         started
     }
+
+    /// Scroll `node_id` and everything around it that scrolls so that `rect` (of the window, in
+    /// CSS pixels), which is in it, is seen: as little as that takes, and at once
+    pub fn scroll_rect_into_view(&mut self, node_id: NodeId, mut rect: Rect) {
+        let own = self.nodes.get(node_id).filter(|n| n.is_scroll_container());
+        let mut next = own.map(|n| ScrollTarget::Node(n.id));
+        let mut inside = node_id;
+        loop {
+            let found = next.take().or_else(|| self.scroller_of(inside));
+            let (scroller, moves) = match found {
+                Some(scroller) => (self.canonical_scroll_target(scroller), [true; 2]),
+                None => match self.follows_page(inside) {
+                    Some(moves) => (ScrollTarget::Viewport, moves),
+                    None => return,
+                },
+            };
+            let Some(origin) = self.content_origin(scroller) else {
+                return;
+            };
+            let area = rect - Vec2::new(origin.x, origin.y);
+            let region = self.scroll_region(scroller);
+            let current = self.scroll_state(scroller, true).0;
+            let to = |axis: usize| match moves[axis] {
+                true => aligned(
+                    along(current, axis),
+                    Span::of(region, axis),
+                    Span::of(area, axis),
+                    ScrollLogicalPosition::Nearest,
+                ),
+                false => along(current, axis),
+            };
+            let amount = ScrollAmount::To(Point { x: to(0), y: to(1) });
+            self.scroll(
+                ScrollRequest {
+                    target: scroller,
+                    amount,
+                    overflow: ScrollOverflow::Clamp,
+                    source: ScrollSource::Programmatic,
+                    behavior: ScrollBehavior::Instant,
+                    interrupt_animation: true,
+                },
+                &mut |_| {},
+            );
+            let now = self.scroll_state(scroller, true).0;
+            rect = rect - Vec2::new(now.x - current.x, now.y - current.y);
+            match scroller {
+                ScrollTarget::Node(id) => inside = id,
+                ScrollTarget::Viewport => return,
+            }
+        }
+    }
 }
