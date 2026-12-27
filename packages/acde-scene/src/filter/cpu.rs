@@ -1,6 +1,8 @@
 //! A filter on pixels in memory, for a host that has no GPU to run it on. What it makes is what the host's shaders make,
 //! but for rounding: colours are not premultiplied where an effect reads them, and are where they are spread
 
+mod pixels;
+
 use kurbo::{Affine, Vec2};
 use peniko::ImageAlphaType;
 
@@ -49,9 +51,11 @@ impl Picture {
         self.pixels.iter().flat_map(|px| px.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)).collect()
     }
 
-    /// `filter` on the picture, whose lengths `units` maps to pixels. What is past its edges is transparent, and what
-    /// reaches past them is cut off (see [`Filter::linear_bounds_expansion`])
-    pub fn apply(&mut self, filter: &Filter, units: Affine) {
+    /// `filter` on the picture, of a layer that `units` maps to its pixels. What is past its edges is transparent, and
+    /// what reaches past them is cut off (see [`Filter::linear_bounds_expansion`]). `others` are of the same pixels: what
+    /// [`Filter::others`] has, one that is missing is transparent
+    pub fn apply(&mut self, filter: &Filter, units: Affine, others: &[Self]) {
+        let mut others = others.iter();
         for effect in filter.effects() {
             match effect {
                 FilterEffect::GaussianBlur(b) => self.blur(units, [b.std_deviation; 2]),
@@ -74,6 +78,12 @@ impl Picture {
                     })
                 }),
                 FilterEffect::DropShadow(shadow) => self.drop_shadow(shadow, units),
+                FilterEffect::Morphology(m) => self.morphology(m, units),
+                FilterEffect::Convolution(c) => self.convolve(c, units),
+                FilterEffect::Displacement(d) => self.displace(d, units, others.next()),
+                FilterEffect::Arithmetic(a) => self.arithmetic(a, others.next()),
+                FilterEffect::Turbulence(t) => self.turbulence(t, units),
+                FilterEffect::Lighting(l) => self.lit(l, units),
             }
         }
     }
@@ -342,7 +352,7 @@ mod tests {
     fn a_blur_has_the_deviation_it_is_given_however_wide() {
         for sigma in [0.6f32, 1.0, 2.4, 2.5, 5.0, 12.0, 30.0] {
             let mut picture = dot((sigma * 10.0) as usize | 15);
-            picture.apply(&filter(GaussianBlur { std_deviation: sigma }), Affine::IDENTITY);
+            picture.apply(&filter(GaussianBlur { std_deviation: sigma }), Affine::IDENTITY, &[]);
             let (all, [xx, xy, yy]) = moments(&picture);
             assert!((all - 1.0).abs() < 1e-3, "sigma {sigma}: {all} of the light is left");
             assert!(xy.abs() < 1e-3);
@@ -362,7 +372,7 @@ mod tests {
         let (x, y) = (6.0f32, 2.0f32);
         for units in [Affine::scale_non_uniform(1.5, 0.5), Affine::rotate(0.6), Affine::new([1.0, 0.2, 0.7, 1.1, 40.0, 50.0])] {
             let mut picture = dot(121);
-            picture.apply(&filter(AxisBlur { x, y, linear: false }), units);
+            picture.apply(&filter(AxisBlur { x, y, linear: false }), units, &[]);
             let [a, b, c, d, _, _] = units.as_coeffs();
             let (xs, ys) = (f64::from(x * x), f64::from(y * y));
             let want = [a * a * xs + c * c * ys, a * b * xs + c * d * ys, b * b * xs + d * d * ys];
@@ -379,11 +389,11 @@ mod tests {
             [(0.0, Affine::IDENTITY), (-3.0, Affine::IDENTITY), (f32::NAN, Affine::IDENTITY), (3.0, Affine::scale(0.0)), (3.0, Affine::scale(f64::NAN))]
         {
             let mut picture = dot(9);
-            picture.apply(&filter(GaussianBlur { std_deviation: sigma }), units);
+            picture.apply(&filter(GaussianBlur { std_deviation: sigma }), units, &[]);
             assert_eq!(picture, dot(9), "{sigma} {units:?}");
         }
         let mut picture = dot(9);
-        picture.apply(&filter(GaussianBlur { std_deviation: f32::MAX }), Affine::IDENTITY);
+        picture.apply(&filter(GaussianBlur { std_deviation: f32::MAX }), Affine::IDENTITY, &[]);
         assert!(picture.pixels.iter().flatten().all(|v| v.is_finite()));
     }
 
@@ -439,7 +449,7 @@ mod tests {
             }
         }
         let mut picture = dot(41);
-        picture.apply(&filter(AxisBlur { x: 4096.0, y: 16.0, linear: true }), Affine::rotate(0.7));
+        picture.apply(&filter(AxisBlur { x: 4096.0, y: 16.0, linear: true }), Affine::rotate(0.7), &[]);
         assert!(picture.pixels.iter().flatten().all(|v| (0.0..=1.0).contains(v)));
     }
 
@@ -448,7 +458,7 @@ mod tests {
         let halves = |linear| {
             let mut picture = blank(40, 9);
             picture.pixels.iter_mut().enumerate().for_each(|(i, px)| *px = if i % 40 < 20 { [0.0, 0.0, 0.0, 1.0] } else { [1.0; 4] });
-            picture.apply(&filter(AxisBlur { x: 3.0, y: 0.0, linear }), Affine::IDENTITY);
+            picture.apply(&filter(AxisBlur { x: 3.0, y: 0.0, linear }), Affine::IDENTITY, &[]);
             let [low, high] = [19, 20].map(|x| picture.pixels[4 * 40 + x][0]);
             (low + high) / 2.0
         };
@@ -460,7 +470,7 @@ mod tests {
     fn colours_are_read_as_they_are_and_not_premultiplied() {
         let half = |effect: FilterEffect| {
             let mut picture = Picture::from_rgba8(&[200, 100, 50, 128], (1, 1), ImageAlphaType::Alpha).unwrap();
-            picture.apply(&filter(effect), Affine::IDENTITY);
+            picture.apply(&filter(effect), Affine::IDENTITY, &[]);
             picture.to_premultiplied_rgba8()
         };
         assert_eq!(half(ColorMatrix::IDENTITY.into()), [100, 50, 25, 128]);
@@ -473,7 +483,7 @@ mod tests {
         luminance[15..18].copy_from_slice(&[0.2126, 0.7152, 0.0722]);
         let bytes = [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 0];
         let mut picture = Picture::from_rgba8(&bytes, (3, 1), ImageAlphaType::Alpha).unwrap();
-        picture.apply(&filter(ColorMatrix(luminance)), Affine::IDENTITY);
+        picture.apply(&filter(ColorMatrix(luminance)), Affine::IDENTITY, &[]);
         assert_eq!(picture.to_premultiplied_rgba8(), [0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
@@ -482,7 +492,7 @@ mod tests {
         let mut flood = [0.0; 20];
         (flood[4], flood[19]) = (1.0, 0.5);
         let mut picture = blank(2, 1);
-        picture.apply(&filter(ColorMatrix(flood)), Affine::IDENTITY);
+        picture.apply(&filter(ColorMatrix(flood)), Affine::IDENTITY, &[]);
         assert_eq!(picture.to_premultiplied_rgba8(), [128, 0, 0, 128].repeat(2));
     }
 
@@ -492,12 +502,12 @@ mod tests {
         picture.pixels[4 * 9 + 4] = [0.0, 1.0, 0.0, 1.0];
         let shadow = DropShadow { dx: 1.0, dy: 0.0, std_deviation: 0.0, color: Color::from_rgba8(255, 0, 0, 255) };
         let turned = Affine::rotate(std::f64::consts::FRAC_PI_2) * Affine::scale(2.0);
-        picture.apply(&filter(shadow), turned);
+        picture.apply(&filter(shadow), turned, &[]);
         let at = |x: usize, y: usize| picture.pixels[y * 9 + x].map(|v| (v * 255.0).round() as u8);
         assert_eq!((at(4, 4), at(4, 6), at(6, 4)), ([0, 255, 0, 255], [255, 0, 0, 255], [0; 4]), "2 px down and not across");
         let between = DropShadow { dx: 1.5, ..shadow };
         let mut picture = dot(9);
-        picture.apply(&filter(between), Affine::IDENTITY);
+        picture.apply(&filter(between), Affine::IDENTITY, &[]);
         assert_eq!([5, 6].map(|x| picture.pixels[4 * 9 + x][3]), [0.5; 2], "half on each of two pixels");
     }
 

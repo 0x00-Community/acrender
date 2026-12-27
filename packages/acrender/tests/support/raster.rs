@@ -3,7 +3,7 @@
 //! pictures; what the host shows is drawn by libacde.
 
 use acde_scene::Picture as Filtered;
-use acde_scene::{Filter, LayerCommand, Paint, RenderCommand, Scene};
+use acde_scene::{Filter, LayerCommand, Paint, PaintScene as _, RenderCommand, Scene};
 use glifo::FontEmbolden;
 use kurbo::{Affine, Diagonal2, Rect};
 use peniko::{BlendMode, Color, Fill, ImageAlphaType, ImageData, ImageFormat, Style};
@@ -218,7 +218,14 @@ fn apply(pixels: &mut Pixmap, filter: &Filter, transform: Affine) {
     let premultiplied = ImageAlphaType::AlphaPremultiplied;
     let picture = Filtered::from_rgba8(pixels.data_as_u8_slice(), size, premultiplied);
     let mut picture = picture.expect("a pixmap is whole");
-    picture.apply(filter, transform);
+    let others = filter.others().map(|other| {
+        let mut placed = Scene::new();
+        placed.append_scene(Scene::clone(other), transform);
+        let other = rasterize(&placed, size);
+        Filtered::from_rgba8(&other.rgba, size, ImageAlphaType::Alpha).expect("a whole picture")
+    });
+    let others: Vec<Filtered> = others.collect();
+    picture.apply(filter, transform, &others);
     let bytes = picture.to_premultiplied_rgba8();
     pixels.data_as_u8_slice_mut().copy_from_slice(&bytes);
     pixels.set_may_have_transparency(true);

@@ -241,9 +241,9 @@ pub struct LayerCommand {
 
 impl LayerCommand {
     /// Whether a backdrop filter in the layer reads no more than what is in it. A layer that is only there to keep what
-    /// blends in it apart, whose alpha is one short of 1, is not one
+    /// blends in it apart, whose alpha is one short of 1, is one as well, as in Chrome
     pub fn is_backdrop_root(&self) -> bool {
-        self.alpha < 1.0 - 2.0 * f32::EPSILON
+        self.alpha < 1.0
             || self.blend != BlendMode::default()
             || self.filter.is_some()
             || self.backdrop_filter.is_some()
