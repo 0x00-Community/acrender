@@ -476,7 +476,8 @@ impl BaseDocument {
     /// flags to skip clean subtrees (mirroring `propagate_damage_flags`).
     ///
     /// Every node is visited exactly once: DOM nodes through their parent's
-    /// `children`, pseudo-elements through their owner's `before`/`after`,
+    /// `children`, pseudo-elements and what `content` puts in them through their owner's
+    /// `before`/`after`,
     /// anonymous boxes through their owner's `anonymous_blocks`. An anonymous
     /// box's `children` are DOM nodes already reached through its owner, so
     /// they are not recursed into.
@@ -509,12 +510,19 @@ impl BaseDocument {
             if !is_anonymous {
                 pending.extend(node.box_children());
             }
-            pending.extend(node.before());
-            pending.extend(node.after());
+            let pseudo_boxes = [node.before(), node.after()];
             pending.extend(node.backdrop());
             pending.extend(node.marker());
             node.clear_damage_mut();
             node.unset_damaged_descendants();
+            // acrender: the pictures `content` puts in are nobody else's children; one still marked
+            // as damaged would tell no ancestor when it is loaded
+            for pseudo_box in pseudo_boxes.into_iter().flatten() {
+                pending.push(pseudo_box);
+                if let Some(node) = self.nodes.get(pseudo_box) {
+                    pending.extend(node.children.iter().copied());
+                }
+            }
         }
     }
 }
