@@ -250,18 +250,19 @@ pub fn takes_mark(text: &str) -> bool {
 }
 
 /// How much of the em box of the font of `run` is over the baseline
-fn em_over(run: &parley::Run<'_, TextBrush>) -> f32 {
+pub(super) fn em_over(run: &parley::Run<'_, TextBrush>) -> f32 {
     let (font, metrics) = (run.font(), run.font_metrics());
     skrifa::FontRef::from_index(font.data.as_ref(), font.index).map_or(0.8, |font| {
         crate::font_metrics::em_over(&font, (metrics.ascent, metrics.descent))
     })
 }
 
-/// How far (CSS px) each line of `inline` goes down for the marks of the lines, and how much higher all of them
+/// How far (CSS px) each line of `inline` goes down for the marks and the ruby annotations of the lines, and how much higher all of them
 /// are then, when some do. `free`: the room over the first line, in the pixels of the layout
 pub(super) fn moved(inline: &TextLayout, free: f32, scale: f32) -> Option<(Vec<Point<f32>>, f32)> {
     let emphasis = &inline.emphasis;
-    if emphasis.is_empty() {
+    let annotations = &inline.rubies.placed();
+    if emphasis.is_empty() && annotations.is_empty() {
         return None;
     }
     let mut ems: HashMap<(u64, u32), f32> = HashMap::new();
@@ -270,10 +271,20 @@ pub(super) fn moved(inline: &TextLayout, free: f32, scale: f32) -> Option<(Vec<P
     let mut down = 0.0;
     // how far what is on the line before goes beyond it, or how far it stays inside
     let mut before = -free;
-    for line in inline.layout.lines().take(count) {
+    let mut annotations = annotations.to_vec();
+    annotations.sort_by_key(|annotation| annotation.line);
+    let mut annotations = annotations.into_iter().peekable();
+    for (index, line) in inline.layout.lines().take(count).enumerate() {
         let metrics = line.metrics();
         let [mut over, mut under] = [f32::NEG_INFINITY; 2];
         let mut has_marks = [false; 2];
+        while let Some(annotation) = annotations.next_if(|annotation| annotation.line <= index) {
+            match annotation.under {
+                false => over = over.max(annotation.beyond),
+                true => under = under.max(annotation.beyond),
+            }
+            has_marks[usize::from(annotation.under)] = true;
+        }
         for item in line.items() {
             let (top, bottom, room) = match &item {
                 PositionedLayoutItem::GlyphRun(run) => {
@@ -282,7 +293,14 @@ pub(super) fn moved(inline: &TextLayout, free: f32, scale: f32) -> Option<(Vec<P
                         .or_insert_with(|| em_over(run.run()));
                     let top = run.baseline() - part * size;
                     let mark = emphasis.marks.get(&run.style().brush);
-                    (top, top + size, mark.map(|mark| &mark.room))
+                    // (beyond the ruby annotation there, if there is one)
+                    let middle = run.offset() + run.advance() / 2.0;
+                    let ruby = |under| inline.rubies.beyond(metrics.baseline, middle, under);
+                    let (top, bottom) = match mark {
+                        Some(_) => (top - ruby(false), top + size + ruby(true)),
+                        None => (top, top + size),
+                    };
+                    (top, bottom, mark.map(|mark| &mark.room))
                 }
                 PositionedLayoutItem::InlineBox(ibox) if InlineEdge::of(ibox.id).is_none() => {
                     let room = emphasis.boxes.get(&ibox.id);

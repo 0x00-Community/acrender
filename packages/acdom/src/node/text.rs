@@ -89,6 +89,8 @@ pub struct TextLayout {
     pub hyphens: super::SoftHyphens,
     /// acrender: the marks of `text-emphasis`
     pub emphasis: super::Emphasis,
+    /// acrender: the bases with ruby annotations
+    pub rubies: super::Rubies,
     /// acrender: the edges of inline elements that are repeated on each of their lines
     pub clones: super::Clones,
     /// acrender: the edges of inline elements (their inline box ids, sorted) that stand in what is

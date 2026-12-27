@@ -48,11 +48,14 @@ impl<'a> Marks<'a> {
                 places.push((start, width));
             }
         }
+        // (beyond the ruby annotation there, if there is one)
+        let under = mark.baseline > 0.0;
+        let ruby = (text.rubies).beyond(run.baseline(), (from + to) / 2.0, under);
         Some(Self {
             mark,
             style: doc.text_style(brush).map(|style| &**style),
             places,
-            baseline: run.baseline(),
+            baseline: run.baseline() + if under { ruby } else { -ruby },
         })
     }
 

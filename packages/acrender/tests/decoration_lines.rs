@@ -123,3 +123,29 @@ fn a_wave_and_dots_are_clipped_to_the_line() {
     assert_eq!(layers(&commands("wavy")), layers(&commands("dotted")));
     assert!(layers(&commands("wavy")) > 0);
 }
+
+#[test]
+fn the_line_under_a_ruby_base_is_as_wide_as_its_annotation() {
+    let across = |text: &str| {
+        let lines = lines("text-decoration: none", text).0;
+        let [(x0, x1, _, _)] = lines[..] else {
+            panic!("{text}: {lines:?}");
+        };
+        (x0, x1)
+    };
+    let near = |(x0, x1): (f64, f64), (y0, y1): (f64, f64)| {
+        assert!((x0 - y0).abs() < 1.0 && (x1 - y1).abs() < 1.0, "{x0} {x1}");
+    };
+    let (_, four) = across("<u>HHHH</u>");
+    let ruby = "<ruby>H<rt>HHHHHHHH</rt></ruby>";
+    near(across(&format!("<u>{ruby}</u>")), (0.0, four));
+    // over the text next to it too, by half the size of the annotation
+    let before = across("<u>HH</u>").1;
+    near(
+        across(&format!("HH<u>{ruby}</u>HH")),
+        (before - 10.0, before - 10.0 + four),
+    );
+    // (what is only in the base is not wider than that is)
+    let (x0, x1) = across("<ruby><u>H</u><rt>HHHHHHHH</rt></ruby>");
+    near((x0, x1), (four * 0.375, four * 0.625));
+}

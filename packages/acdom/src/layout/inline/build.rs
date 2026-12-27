@@ -9,6 +9,7 @@ use super::bidi::{Bidi, Levels, Marks};
 use super::breaks::{Object, Sources, tailored};
 use super::hyphens::{self, Hyphenation, SOFT_HYPHEN};
 use super::line_ends::{LineEnds, has_content};
+use super::ruby::Building;
 use super::spans::{OpenSpans, Span};
 use super::tabs::Tabs;
 use crate::{
@@ -34,6 +35,8 @@ pub(super) enum Step {
     Hoisted(NodeId),
     /// With the `<br>` that it is, if it is one
     Break(Option<NodeId>),
+    /// The start of the base of a ruby annotation, or the end of both (`ruby`)
+    Ruby(NodeId, bool),
 }
 
 /// acrender: what the content of a layout is asked about later: where its empty spans start, and
@@ -122,6 +125,34 @@ fn mark_clone(
             index: 0,
         });
     }
+}
+
+/// acrender: what comes next for `children`, last first, whose text is styled as `styled`: those of a ruby
+/// element with where the bases of its annotations start and end. `is_text`: whether one is a text of a
+/// `display: contents` element around them
+fn steps(
+    nodes: &crate::NodeTree,
+    (children, styled, ruby): (Vec<NodeId>, NodeId, bool),
+    is_text: impl Fn(NodeId) -> bool,
+) -> Vec<Step> {
+    let mut steps = Vec::with_capacity(children.len());
+    let mut from = 0;
+    for child in children {
+        let annotates = ruby && super::ruby::is_annotation(nodes, &nodes[child]);
+        if annotates {
+            steps.insert(from, Step::Ruby(child, false));
+        }
+        steps.push(match is_text(child) {
+            true => Step::Hoisted(child),
+            false => Step::Visit(child, styled),
+        });
+        if annotates {
+            steps.push(Step::Ruby(child, true));
+            from = steps.len();
+        }
+    }
+    steps.reverse();
+    steps
 }
 
 fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
@@ -298,6 +329,8 @@ fn build_with_marks(
     let mut line_breaks = std::mem::take(&mut text_layout.breaks);
     line_breaks.clear();
     let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
+    let annotation = super::ruby::is_annotation(nodes, root_node);
+    let mut ruby = Building::new(std::mem::take(&mut text_layout.rubies), annotation); // acrender
 
     let content: Vec<NodeId> = (root_node.before().into_iter())
         .chain(root_node.box_children())
@@ -316,7 +349,7 @@ fn build_with_marks(
             &mut text_transformer,
             (&mut empty_spans, &mut after_boxes, &mut line_breaks),
             &mut breaks,
-            &mut tabs,
+            (&mut tabs, &mut ruby),
             &mut bidi,
         ),
         nodes,
@@ -361,6 +394,7 @@ fn build_with_marks(
     text_layout.hyphens = hyphens::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale); // acrender
     text_layout.emphasis = // acrender
         super::Emphasis::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale);
+    text_layout.rubies = ruby.done(&text_layout.layout); // acrender
     text_layout.clones = super::clones::Clones::find(&text_layout.layout); // acrender
     let boxes = || (text_layout.layout.inline_boxes()).map(|ibox| (ibox.id, ibox.index));
     let levels = match boxes().len() {
@@ -482,12 +516,19 @@ fn build_with_marks(
     /// holds frames: an element's span is closed once its content is in
     fn build_inline_layout_recursive(
         builder: &mut TreeBuilder<TextBrush>,
-        (spans, text_transformer, (empty_spans, after_boxes, line_breaks), breaks, tabs, bidi): (
+        (
+            spans,
+            text_transformer,
+            (empty_spans, after_boxes, line_breaks),
+            breaks,
+            (tabs, ruby),
+            bidi,
+        ): (
             &mut OpenSpans<'_>,
             &mut TextTransformer,
             Marked<'_>,
             &mut Sources<NodeId>,
-            &mut Tabs,
+            (&mut Tabs, &mut Building),
             &mut Bidi,
         ),
         nodes: &crate::NodeTree,
@@ -514,12 +555,15 @@ fn build_with_marks(
                     .and_then(|parent| parent.display_style())
                     .is_some_and(|display| display.is_contents())
         };
-        let mut pending: Vec<Step> = (content.into_iter().rev())
-            .map(|node| match of_contents(node) {
-                true => Step::Hoisted(node),
-                false => Step::Visit(node, root),
-            })
-            .collect();
+        let of_ruby = |id: NodeId| {
+            let node = &nodes[id];
+            let block = match node.is_anonymous() {
+                true => node.parent.and_then(|parent| nodes.get(parent)),
+                false => Some(node),
+            };
+            block.is_some_and(super::ruby::is_ruby)
+        };
+        let mut pending = steps(nodes, (content, root, of_ruby(root)), of_contents);
         // the text transform of the element that had it last, there
         let mut transforms: Option<(TextBrush, CaseTransform)> = None;
         let mut line_ends = LineEnds::new(builder.text());
@@ -555,6 +599,25 @@ fn build_with_marks(
                         empty_spans.insert(node_id, start);
                     }
                     spans.pop(builder);
+                    continue;
+                }
+                Step::Ruby(annotation, end) => {
+                    let room = InlineBox {
+                        id: crate::node::InlineEdge::ruby_id(annotation, end),
+                        index: 0,
+                        width: 0.0,
+                        height: 0.0,
+                        baseline: None,
+                        vertical_align: Default::default(),
+                    };
+                    push_box(builder, room, letter_spacing_of(spans.styles(), annotation));
+                    match end {
+                        true => breaks.object(builder.text(), Object::EndEdge),
+                        false => {
+                            breaks.object(builder.text(), Object::StartEdge);
+                            ruby.starts(builder.text());
+                        }
+                    }
                     continue;
                 }
                 Step::Break(element) => {
@@ -673,6 +736,11 @@ fn build_with_marks(
                                         space: false,
                                     },
                                 );
+                                // (in ruby it is as a space)
+                                if ruby.is_inside() {
+                                    builder.push_text(" ");
+                                    continue;
+                                }
                                 let edges = end_edges(nodes, &pending);
                                 let step = Step::Break(Some(node_id));
                                 pending.insert(pending.len() - edges, step);
@@ -733,12 +801,9 @@ fn build_with_marks(
                                 });
                                 push_inside_marker(builder, breaks, nodes, node);
                                 let inside: Vec<NodeId> = inside().collect();
-                                pending.extend(
-                                    inside
-                                        .into_iter()
-                                        .rev()
-                                        .map(|child| Step::Visit(child, node_id)),
-                                );
+                                let is_ruby = super::ruby::is_ruby(node);
+                                let inside = (inside, node_id, is_ruby);
+                                pending.extend(steps(nodes, inside, |_| false));
                             }
                         }
                         // Inline box
@@ -770,6 +835,13 @@ fn build_with_marks(
                                     },
                                     letter_spacing_of(styles, styled),
                                 );
+                                if super::ruby::is_annotation(nodes, node) {
+                                    breaks.object(builder.text(), Object::EndEdge);
+                                    if let Some(base) = ruby.ends(node_id, builder.text()) {
+                                        breaks.keep(base);
+                                    }
+                                    continue;
+                                }
                                 last_box = Some(builder.text().len());
                                 breaks.object(builder.text(), Object::Atomic);
                                 line_ends.added(builder.text());
@@ -845,7 +917,7 @@ fn build_with_marks(
                     let mut push =
                         |builder: &mut TreeBuilder<TextBrush>, text: &str| match keeps_tabs {
                             true => tabs.push(builder, text, parent),
-                            false => builder.push_text(text),
+                            false => ruby.push(builder, text, letter_spacing_of(styles, styled)),
                         };
                     bidi.text(text, collapse, builder, breaks, |builder, breaks, text| {
                         match hyphenated {

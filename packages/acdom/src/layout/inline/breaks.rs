@@ -52,6 +52,8 @@ pub(crate) struct Sources<S> {
     runs: Vec<(Range<usize>, S)>,
     /// The inline boxes: the byte each is at, in order
     objects: Vec<(usize, Object)>,
+    /// Where no line may end, whatever is there
+    kept: Vec<Range<usize>>,
     /// Whether the table alone does not tell where the lines may break
     planned: bool,
 }
@@ -68,6 +70,12 @@ impl<S: Copy + PartialEq> Sources<S> {
             Some((last, of)) if last.end == range.start && *of == source => last.end = range.end,
             _ => self.runs.push((range, source)),
         }
+    }
+
+    /// No line ends between two characters of `range`, or before the box behind it
+    pub(crate) fn keep(&mut self, range: Range<usize>) {
+        self.planned = true;
+        self.kept.push(range);
     }
 
     /// The text ends with the character of an inline box
@@ -217,6 +225,11 @@ impl<S: Copy + PartialEq> Sources<S> {
                     run.clear();
                 }
             }
+        }
+        for kept in &self.kept {
+            let from = text[..kept.start].chars().count();
+            let count = text[kept.clone()].chars().count();
+            before_char[from..=from + count].fill(false);
         }
 
         let pair = |after: usize| {

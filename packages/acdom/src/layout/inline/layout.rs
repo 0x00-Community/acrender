@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::PoisonError;
 
 use crate::traits::node_id::NodeId;
@@ -319,7 +320,7 @@ impl LayoutPassState<'_> {
         };
         self.size_inline_boxes(
             &mut inline_layout.layout,
-            inline_layout.rtl_edges.as_deref(),
+            (inline_layout.rtl_edges.as_deref(), &inline_layout.rubies),
             child_inputs,
             scale,
         );
@@ -328,7 +329,10 @@ impl LayoutPassState<'_> {
         // only moved to their columns)
         if !only_moved {
             super::hyphens::hide(&mut inline_layout);
+            self.settle_rubies(node_id, &mut inline_layout, child_inputs);
         }
+
+        let is_annotation = super::ruby::is_annotation(&self.nodes, &self.nodes[node_id]);
 
         // the indent (unzoomed, resolved later against the line width) and its zoom
         let (text_indent, indent_zoom, indent_options) = self.nodes[node_id]
@@ -357,7 +361,10 @@ impl LayoutPassState<'_> {
             _ => 0.0,
         };
         // Percentage indents do not contribute to intrinsic widths.
-        let intrinsic_indent = (text_indent.resolve(0.0) * indent_zoom + icon) * scale;
+        let intrinsic_indent = match is_annotation {
+            true => 0.0,
+            false => (text_indent.resolve(0.0) * indent_zoom + icon) * scale,
+        };
         if known_dimensions.width.is_none() {
             let indent = (intrinsic_indent, indent_options);
             self.settle_tabs(node_id, &mut inline_layout, None, indent);
@@ -406,7 +413,17 @@ impl LayoutPassState<'_> {
                     inline_layout.content_widths()
                 } else {
                     let widths = super::hyphens::content_widths(&mut inline_layout);
-                    super::clones::content_widths(&inline_layout, widths)
+                    let widths = super::clones::content_widths(&inline_layout, widths);
+                    super::ruby::content_widths(&mut inline_layout, widths)
+                };
+                // acrender: (an annotation is spread in the room it has)
+                let spread_by = inline_layout.rubies.spread_by() * scale;
+                let content_sizes = match is_annotation {
+                    true => parley::ContentWidths {
+                        min: content_sizes.min - spread_by,
+                        max: content_sizes.max - spread_by,
+                    },
+                    false => content_sizes,
                 };
                 let min_content_width = content_sizes.min;
                 let max_content_width = content_sizes.max;
@@ -449,7 +466,11 @@ impl LayoutPassState<'_> {
             Some(_) => Default::default(),
             None => self.nodes.text_box_trims.of(node_id),
         };
-        let (cut_at, cut_of_strut) = self.lines_cut_at(node_id, trim);
+        let (cut_at, cut_of_strut) = match is_annotation {
+            // (as high as the font, as an inline element is)
+            true => (self.font_area(node_id), 0.0),
+            false => self.lines_cut_at(node_id, trim),
+        };
         #[cfg(feature = "floats")]
         let line_inset = taffy::Rect {
             top: container_pb.top - cut_of_strut,
@@ -511,7 +532,7 @@ impl LayoutPassState<'_> {
             child_inputs.available_space.width = AvailableSpace::Definite(content_width);
             self.size_inline_boxes(
                 &mut inline_layout.layout,
-                inline_layout.rtl_edges.as_deref(),
+                (inline_layout.rtl_edges.as_deref(), &inline_layout.rubies),
                 child_inputs,
                 scale,
             );
@@ -532,11 +553,18 @@ impl LayoutPassState<'_> {
         // acrender: measuring breaks the lines too (see `LayoutData::disturbed`)
         self.disturbances += 1;
 
-        let resolved_text_indent =
-            text_indent.resolve((width / scale).max(0.0) / indent_zoom) * indent_zoom + icon;
+        let resolved_text_indent = match is_annotation {
+            true => 0.0,
+            false => {
+                text_indent.resolve((width / scale).max(0.0) / indent_zoom) * indent_zoom + icon
+            }
+        };
         // (the same tolerance as below)
         let indent = (resolved_text_indent * scale, indent_options);
         self.settle_tabs(node_id, &mut inline_layout, Some(width + 0.01), indent);
+        if is_annotation {
+            self.spread_annotation(node_id, &mut inline_layout, width);
+        }
         let (alignment, last_line_alignment) = self.nodes[node_id]
             .style()
             .map(|s| {
@@ -550,6 +578,8 @@ impl LayoutPassState<'_> {
         // acrender: an initial letter is where it shows, in the box's start (`ink`)
         let alignment = match ink {
             Some(_) => parley::layout::Alignment::Left,
+            None if is_annotation => (self.nodes[node_id].style())
+                .map_or(alignment, |style| super::ruby::alignment(style)),
             None => alignment,
         };
         let set_lines = |layout: &mut parley::Layout<crate::node::TextBrush>| {
@@ -703,6 +733,9 @@ impl LayoutPassState<'_> {
                 continue;
             }
             if next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
+                continue;
+            }
+            if forced_lines.is_empty() && super::ruby::bar(&mut inline_layout) {
                 continue;
             }
             let balanced = balanced_lines(&mut inline_layout);
@@ -943,6 +976,9 @@ impl LayoutPassState<'_> {
             if next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
                 continue;
             }
+            if forced_lines.is_empty() && super::ruby::bar(&mut inline_layout) {
+                continue;
+            }
             let balanced = balanced_lines(&mut inline_layout);
             if balanced.is_empty() {
                 break (lines.skipped, lines.skipped_last, lines.cleared);
@@ -960,6 +996,7 @@ impl LayoutPassState<'_> {
                 place_lines(&mut inline_layout, &[], width, scale);
             }
             let free = (padding.top + margin_above) * scale;
+            super::ruby::place(&mut inline_layout);
             if let Some((moved, height)) = super::emphasis::moved(&inline_layout, free, scale) {
                 place_lines(&mut inline_layout, &moved, width, scale);
                 for_marks = height;
@@ -1121,6 +1158,7 @@ impl LayoutPassState<'_> {
         pieces.clear();
         let mut ordinary_boxes = Vec::new();
         super::clones::Clones::place(&mut inline_layout);
+        super::ruby::place(&mut inline_layout);
         let clones = &inline_layout.clones;
         for (index, line) in inline_layout.layout.lines().enumerate() {
             clones.add_pieces(&mut pieces, (index, &line), false);
@@ -1215,6 +1253,11 @@ impl LayoutPassState<'_> {
                 .map_or((None, 0.0), |(line, x)| (Some(line), x));
             (Some(ibox.index), line, ibox.id, x, 0.0)
         });
+        // acrender: over the lines, or under them
+        let annotations: HashMap<u64, super::ruby::Annotation> =
+            (inline_layout.rubies.placed().iter())
+                .map(|annotation| (annotation.node.as_u64(), *annotation))
+                .collect();
         for (index, line, box_id, box_x, box_y) in ordinary_boxes.into_iter().chain(extracted_boxes)
         {
             if crate::node::InlineEdge::of(box_id).is_some() {
@@ -1274,7 +1317,11 @@ impl LayoutPassState<'_> {
                     .bottom
                     .maybe_resolve(container_content_size.height, resolve_calc_value),
             };
-            let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
+            let annotation = annotations.get(&box_id);
+            let box_inputs = match annotation {
+                Some(annotation) => annotation.inputs(child_inputs, margin, scale),
+                None => inline_box_inputs(style.size().width, margin, child_inputs),
+            };
             let clip = (style.overflow(), style.contain());
             drop(style);
 
@@ -1365,6 +1412,10 @@ impl LayoutPassState<'_> {
                 let mut output = self.compute_child_layout(taffy::NodeId::from(box_id), box_inputs);
                 let span_shift = inline_layout.shift_of(NodeId::from_u64(box_id));
                 let size = output.size;
+                let (box_x, box_y) = match annotation {
+                    Some(annotation) => (annotation.x, annotation.top(&output, margin, scale)),
+                    None => (box_x, box_y),
+                };
                 let node = &mut self.nodes[NodeId::from_u64(box_id)];
 
                 let is_relative = position == taffy::Position::Relative;
@@ -1492,6 +1543,16 @@ impl LayoutPassState<'_> {
 }
 
 impl LayoutPassState<'_> {
+    /// acrender: how far (device px) the font of the inline root `root` is over its baseline and under it
+    fn font_area(&self, root: NodeId) -> (Option<f32>, Option<f32>) {
+        let Some(style) = self.nodes[root].style() else {
+            return (None, None);
+        };
+        let mut fonts = (self.font_ctx.lock()).unwrap_or_else(PoisonError::into_inner);
+        let edges = crate::font_metrics::text_edges(&mut fonts, style, self.viewport.scale());
+        (Some(edges.ascent), Some(edges.descent))
+    }
+
     /// acrender: how far (device px) over the baseline the first line of the inline root `root` is cut
     /// off, and under it the last one, as `trim` has them; and how much that is of a first line with
     /// nothing in it but text, in CSS px

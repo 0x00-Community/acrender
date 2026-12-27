@@ -1379,6 +1379,8 @@ pub(crate) fn stroke_text<'a>(
         deco_at.clear();
         // acrender: the runs its decoration lines are left out around
         let mut inks: Vec<InkRun<'_>> = Vec::new();
+        // acrender: the rooms beside the bases of ruby annotations on this line
+        let mut rooms: Vec<(NodeId, f64, f64)> = Vec::new();
 
         // acrender: on a line that overflows the box, glyphs from the first one that no longer leaves room
         // for "…" onwards are dropped, and "…" drawn after the last glyph kept.
@@ -1425,6 +1427,18 @@ pub(crate) fn stroke_text<'a>(
                 };
                 let at = kurbo::Point::new(x.into(), line.metrics().baseline.into());
                 crate::marker::draw(scene, symbol, doc, marker.node, transform, at);
+            }
+            if let PositionedLayoutItem::InlineBox(ibox) = &item
+                && let Some(room) = acdom::node::InlineEdge::ruby_of(ibox.id)
+                && !cut.is_some_and(|limit| limit.is_nan() || ibox.x + ibox.width > limit)
+                && let Some(ruby) = doc.get_node(room.node).and_then(|node| node.parent)
+            {
+                let (x0, x1) = (ibox.x, ibox.x + ibox.width);
+                rooms.push((ruby, x0.into(), x1.into()));
+                let across = root_text.and_then(|text| text.rubies.across(room.node, index));
+                if let Some((x0, x1)) = across.filter(|_| !room.end) {
+                    rooms.push((ruby, x0.into(), x1.into()));
+                }
             }
             for glyph_run in LineRun::of(item, hyphens) {
                 if cut.is_some_and(f32::is_nan) {
@@ -1774,6 +1788,27 @@ pub(crate) fn stroke_text<'a>(
             let color = stack.first().map_or(Color::BLACK, |e| e.text_color);
             let at = (line_end, line.metrics().baseline);
             draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
+        }
+
+        // acrender: a line under a base goes on under the rooms beside it, and
+        // under the text next to those that its annotation is over
+        if !deco_boxes.is_empty() {
+            for (ruby, x0, x1) in rooms {
+                let moved = moves.of(ruby);
+                let shift = [(moved.x + 0.0).to_bits(), (moved.y + 0.0).to_bits()];
+                let mut at = Some(ruby);
+                while let Some(id) = at {
+                    for first_line in [false, true] {
+                        if let Some(&place) = deco_at.get(&(id, first_line, shift)) {
+                            deco_boxes[place].min_x = deco_boxes[place].min_x.min(x0);
+                            deco_boxes[place].max_x = deco_boxes[place].max_x.max(x1);
+                        }
+                    }
+                    at = (id != inline_root_id)
+                        .then(|| doc.get_node(id).and_then(|node| node.parent))
+                        .flatten();
+                }
+            }
         }
 
         flush_line_decorations(

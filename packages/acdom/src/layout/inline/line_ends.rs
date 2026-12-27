@@ -171,7 +171,9 @@ fn goes_on(nodes: &NodeTree, pending: &[Step]) -> bool {
     let before_break = (pending.iter().rev()).take_while(|step| !matches!(step, Step::Break(_)));
     let visits = before_break.filter_map(|step| match step {
         Step::Visit(node, _) | Step::Hoisted(node) => Some(*node),
-        Step::Rest(..) | Step::Close(..) | Step::CloseAt(..) | Step::Break(_) => None,
+        Step::Rest(..) | Step::Close(..) | Step::CloseAt(..) | Step::Break(_) | Step::Ruby(..) => {
+            None
+        }
     });
     first_content(nodes, visits).unwrap_or(false)
 }

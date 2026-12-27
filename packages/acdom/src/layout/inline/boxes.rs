@@ -465,7 +465,7 @@ impl LayoutPassState<'_> {
     pub(super) fn size_inline_boxes(
         &mut self,
         layout: &mut parley::Layout<TextBrush>,
-        rtl_edges: Option<&[u64]>,
+        (rtl_edges, rubies): (Option<&[u64]>, &crate::node::Rubies),
         child_inputs: LayoutInput,
         scale: f32,
     ) {
@@ -476,6 +476,16 @@ impl LayoutPassState<'_> {
             layout.edit_inline_box(index, |ibox| {
                 // acrender: as wide as the lines need it (`hyphens`)
                 if crate::node::InlineEdge::hyphen_of(ibox.id).is_some() {
+                    return;
+                }
+                // acrender: the rooms beside the base of a ruby annotation, and the annotation, which is
+                // over that (`ruby`)
+                if let Some(width) = rubies.width_of(ibox.id) {
+                    (ibox.width, ibox.height, ibox.baseline) = (width, 0.0, None);
+                    return;
+                }
+                if rubies.has(ibox.id) {
+                    (ibox.width, ibox.height, ibox.baseline) = (0.0, 0.0, None);
                     return;
                 }
                 // acrender: a symbol before a list item's content, or the gap after an image there

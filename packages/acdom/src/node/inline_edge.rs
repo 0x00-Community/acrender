@@ -4,9 +4,10 @@
 //! rounded background), layout gives each the width of its side's margin + border + padding, and paint
 //! draws the element's background and border between them, per line (blitz-paint `text.rs`).
 //! Their ids are the element's node id with bit 63 set (bit 62 for the end, bit 61 for the room of a
-//! list item's inside marker, bit 60 for the hyphen a line may end with and bit 59 for the mark behind an
+//! list item's inside marker, bit 58 with it for that beside the base of a ruby annotation, bit 60 for the
+//! hyphen a line may end with and bit 59 for the mark behind an
 //! edge that is repeated on each line, `layout::inline::clones`, which are no edges but as little boxes of
-//! their own); slotmap versions (the high 32 bits of a node id) are odd counters that never get near bit 59.
+//! their own); slotmap versions (the high 32 bits of a node id) are odd counters that never get near bit 58.
 use crate::traits::node_id::NodeId;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,7 +22,23 @@ impl InlineEdge {
     const MARKER: u64 = 1 << 61;
     const HYPHEN: u64 = 1 << 60;
     const MARK: u64 = 1 << 59;
-    const FLAGS: u64 = Self::FLAG | Self::END | Self::MARKER | Self::HYPHEN | Self::MARK;
+    const RUBY: u64 = 1 << 58;
+    const FLAGS: u64 =
+        Self::FLAG | Self::END | Self::MARKER | Self::HYPHEN | Self::MARK | Self::RUBY;
+
+    /// The inline box id of the room before the base that the ruby annotation `annotation` is over, or
+    /// after it. It is a room as that of an inside marker is
+    pub(crate) fn ruby_id(annotation: NodeId, end: bool) -> u64 {
+        let end = if end { Self::END } else { 0 };
+        annotation.as_u64() | Self::FLAG | Self::MARKER | Self::RUBY | end
+    }
+
+    /// The annotation whose room an inline box id stands for, if it does, and which one
+    pub fn ruby_of(id: u64) -> Option<Self> {
+        (id & (Self::FLAG | Self::RUBY) == Self::FLAG | Self::RUBY)
+            .then(|| Self::of(id))
+            .flatten()
+    }
 
     /// The id of the mark behind this edge
     pub(crate) fn mark_id(self) -> u64 {

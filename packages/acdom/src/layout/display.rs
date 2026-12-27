@@ -4,7 +4,7 @@
 //! from acss's computed `display`
 //! ([`Display::from_acss`]). acss's richer values map to what layout supports: `run-in` boxes are
 //! block boxes (css-display-3: a run-in that does not merge into a following block is a block box,
-//! and blitz does not merge them), `ruby`, `math` and the ruby-internal boxes lay out as flow, and `-webkit-box` as flex
+//! and blitz does not merge them), `ruby`, `math` and the ruby-internal boxes but annotations lay out as flow, and `-webkit-box` as flex
 //! (the legacy flexbox; a vertical one that clamps lines acss already computes as `flow-root`).
 
 use acss::values::display::{Display as AcssDisplay, Inside, Internal, Outside};
@@ -160,8 +160,9 @@ impl Display {
                     Internal::TableCaption => {
                         Display::new(DisplayOutside::TableCaption, DisplayInside::Flow)
                     }
+                    // (in the lines as a box, over what is before it: `layout::inline::ruby`)
+                    Internal::RubyText => Display::INLINE_BLOCK,
                     Internal::RubyBase
-                    | Internal::RubyText
                     | Internal::RubyBaseContainer
                     | Internal::RubyTextContainer => Display::INLINE,
                 }

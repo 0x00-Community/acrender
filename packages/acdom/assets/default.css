@@ -1269,66 +1269,26 @@ marquee:is([direction="up"], [direction="down"]) {
 
 /* Ruby */
 
+/* As in Chrome: only what is right in a `ruby` is an annotation, and there are no containers */
+
 ruby {
     display: ruby;
 }
 
-rb {
-    display: ruby-base;
-    white-space: nowrap;
+ruby,
+rt {
+    text-indent: 0;
 }
 
 rt {
-    display: ruby-text;
-}
-
-rtc {
-    display: ruby-text-container;
-}
-
-rtc,
-rt {
-    white-space: nowrap;
-    font-size: 50%;
-    line-height: 1;
-}
-
-@media not (-moz-platform: windows) {
-
-    rtc,
-    rt {
-        /* The widely-used Windows font Meiryo doesn't work fine with this
-    * setting, so disable this on Windows. We should re-enable it once
-    * Microsoft fixes this issue. See bug 1164279. */
-        font-variant-east-asian: ruby;
-    }
-}
-
-rtc,
-rt {
+    line-height: normal;
     text-emphasis: none;
 }
 
-rtc:lang(zh),
-rt:lang(zh) {
-    ruby-align: center;
-}
-
-rtc:lang(zh-TW),
-rt:lang(zh-TW) {
-    font-size: 30%;
-    /* bopomofo */
-}
-
-rtc>rt {
-    font-size: unset;
-}
-
-ruby,
-rb,
-rt,
-rtc {
-    unicode-bidi: isolate;
+ruby > rt {
+    display: ruby-text;
+    font-size: 50%;
+    text-align: start;
 }
 
 /* Shadow DOM v1

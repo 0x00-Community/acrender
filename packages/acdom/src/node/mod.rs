@@ -22,7 +22,7 @@ mod text_range; // acrender
 
 // acrender
 pub use crate::layout::inline::{
-    CloneSide, Clones, Emphasis, EmphasisMark, SoftHyphens, repeats_edges, takes_mark,
+    CloneSide, Clones, Emphasis, EmphasisMark, Rubies, SoftHyphens, repeats_edges, takes_mark,
 };
 pub use attributes::{Attribute, Attributes};
 pub(crate) use baseline::shifts_off_baseline; // acrender
