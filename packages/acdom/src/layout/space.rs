@@ -130,6 +130,7 @@ fn has_transform(groups: &Groups) -> bool {
         || !matches!(groups.translate(), ComputedTranslate::None)
         || !matches!(groups.rotate(), ComputedRotate::None)
         || !matches!(groups.scale(), ComputedScale::None)
+        || super::offset::has_offset(groups)
 }
 
 fn has_perspective(groups: &Groups) -> bool {
@@ -146,7 +147,7 @@ fn will_be_moved(groups: &Groups) -> bool {
         return false;
     };
     (features.iter()).any(|feature| {
-        ["transform", "translate", "rotate", "scale"]
+        ["transform", "translate", "rotate", "scale", "offset-path"]
             .iter()
             .any(|name| feature.eq_ignore_ascii_case(name))
     })
@@ -285,7 +286,9 @@ impl BaseDocument {
     fn own_matrix(&self, node: &Node, scale: f64) -> Option<Matrix4> {
         let style = node.style()?;
         let zoom = f64::from(style.effective_zoom());
-        Matrix4::of_box(style, node.transform_reference(), zoom).map(|own| own.zoomed(scale))
+        let reference = node.transform_reference();
+        let offset = self.offset_of(node, reference);
+        Matrix4::of_box(style, reference, offset, zoom).map(|own| own.zoomed(scale))
     }
 
     /// Whether the box `id` was in space, or is now: its place depends on more than itself
@@ -301,10 +304,13 @@ impl BaseDocument {
     /// Works out the transform of the box `id`, with where it is in space when it has a 3D
     /// rendering context of its own: what it holds has been worked out
     pub(crate) fn place_box(&mut self, id: NodeId, scale: f64) {
+        self.note_offset(id);
         match self.role_in_space(id, scale) {
             Role::Plain => {
                 self.nodes[id].set_space(None);
-                self.nodes[id].set_transform(scale as f32);
+                let node = &self.nodes[id];
+                let offset = self.offset_of(node, node.transform_reference());
+                self.nodes[id].set_transform(scale as f32, offset);
             }
             // (the root places it)
             Role::Member => *self.nodes[id].transform_mut() = None,

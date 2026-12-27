@@ -1,4 +1,4 @@
-//! The path a `<textPath>` puts its text on
+//! acrender: how far along a path what is on it is: the text of a `<textPath>`, a box with an `offset-path`
 
 use kurbo::{
     Affine, BezPath, ParamCurve as _, ParamCurveArclen as _, ParamCurveDeriv as _, PathSeg, Point,
@@ -8,7 +8,7 @@ use kurbo::{
 /// How exactly lengths are measured, as a fraction of the path's size
 const ACCURACY: f64 = 1e-5;
 
-pub(in crate::svg) struct Along {
+pub(crate) struct Along {
     /// the segments that have a length, each with how far along it starts and its length
     segments: Vec<(PathSeg, f64, f64)>,
     pub length: f64,
@@ -66,6 +66,7 @@ impl Along {
     }
 
     /// Where text after it goes on
+    #[cfg(feature = "svg")]
     pub fn end(&self) -> Point {
         let last = match self.backwards {
             true => self.segments.first().map(|(s, ..)| s.eval(0.0)),

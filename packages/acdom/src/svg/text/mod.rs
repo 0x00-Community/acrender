@@ -1,6 +1,5 @@
 //! `<text>`: its characters are shaped by Parley as one line and positioned one by one
 
-mod along;
 mod chars;
 mod decoration;
 mod place;
@@ -17,7 +16,6 @@ use markup5ever::LocalName;
 use parley::FontData;
 use skrifa::MetadataProvider as _;
 
-pub(in crate::svg) use self::along::Along;
 use self::chars::{Content, Part};
 pub(super) use self::decoration::{Decorating, MAX_MARKS, MAX_STRETCHES, with_lines};
 use self::place::Place;
@@ -29,6 +27,7 @@ use super::units::Length;
 use super::{Item, Kind, Layer, Paint, Pen, Shape, union};
 use crate::NodeId;
 use crate::acss_to_kurbo::transform_about;
+use crate::along::Along;
 use crate::font_metrics::LineMetrics;
 use crate::node::ElementData;
 

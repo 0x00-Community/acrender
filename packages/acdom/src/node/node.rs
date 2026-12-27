@@ -450,12 +450,17 @@ impl Node {
         }
     }
 
-    pub fn set_transform(&mut self, scale: f32) -> Option<Affine> {
+    pub(crate) fn set_transform(
+        &mut self,
+        scale: f32,
+        offset: Option<crate::layout::offset::Offset>,
+    ) -> Option<Affine> {
         let style = self.style().filter(|_| !self.is_split_inline());
         let transform = style.and_then(|s| {
             // Resolve the transform in CSS pixels, then convert it to device-pixel space
             // (S * T * S^-1): translation components are scaled, linear components are not.
-            crate::acss_to_kurbo::resolve_2d_transform(s, self.transform_reference()).map(|t| {
+            let reference = self.transform_reference();
+            crate::acss_to_kurbo::resolve_2d_transform(s, reference, offset).map(|t| {
                 let scale = scale as f64;
                 let [m11, m12, m21, m22, m41, m42] = t.as_coeffs();
                 Affine::new([m11, m12, m21, m22, m41 * scale, m42 * scale])
@@ -3047,6 +3052,7 @@ pub(crate) fn style_forms_stacking_context(
         || !matches!(groups.rotate(), ComputedRotate::None)
         || !matches!(groups.scale(), ComputedScale::None)
         || !matches!(groups.translate(), ComputedTranslate::None)
+        || crate::layout::offset::has_offset(groups)
         || !matches!(
             groups.perspective(),
             acss::values::transform::ComputedPerspective::None

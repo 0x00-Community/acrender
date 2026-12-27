@@ -47,7 +47,7 @@ pub(crate) use hit::SvgHit;
 pub use image::Picture;
 pub(crate) use ledger::{Ledger, MOST_WORK};
 pub use measure::Space;
-pub(crate) use measure::{bounds_of, box_of, characters_of, matrix_of, outline_of};
+pub(crate) use measure::{bounds_of, box_of, characters_of, matrix_of, outline_linked, outline_of};
 pub(crate) use refs::{Refs, Uses};
 pub use smil::{Phase, SvgAnimationEvent, SvgAwaited};
 pub use text::{Character, Face, Glyphs, Text, synthetic_bold};

@@ -61,11 +61,24 @@ pub fn basic_shape(
     reference: Rect,
     zoom: f64,
 ) -> BezPath {
+    let center = Point::new(reference.width() / 2.0, reference.height() / 2.0);
+    basic_shape_from(style, shape, reference, zoom, center)
+}
+
+/// The path of `shape` as [`basic_shape`] has it, with the center of a circle or ellipse that says none at
+/// `start` in the reference box
+pub(crate) fn basic_shape_from(
+    style: &ComputedStyle,
+    shape: &ComputedBasicShape,
+    reference: Rect,
+    zoom: f64,
+    start: Point,
+) -> BezPath {
     let (w, h) = (reference.width(), reference.height());
     let (ox, oy) = (reference.x0, reference.y0);
     let lp = |lp: &ComputedLp, basis: f64| lp_px(lp, basis, zoom);
     let center = |position: Option<&ComputedPositionPair>| match position {
-        None => Point::new(w / 2.0, h / 2.0),
+        None => start,
         Some(at) => Point::new(
             position_px(style, &at.x, w, zoom),
             position_px(style, &at.y, h, zoom),

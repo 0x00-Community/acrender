@@ -7,9 +7,9 @@ use markup5ever::LocalName;
 
 use super::super::build::{Builder, Cx};
 use super::super::units::{self, Length, Scanner};
-use super::along::Along;
 use super::chars::Content;
 use super::shape::{ByChar, Cell, Flow};
+use crate::along::Along;
 
 /// What the attributes say of a character, in the coordinates of its line: how far along it, and how
 /// far down from it

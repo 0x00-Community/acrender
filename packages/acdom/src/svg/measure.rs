@@ -258,6 +258,14 @@ pub(crate) fn outline_of(
     Some(outline(builder.svg_element(node)?, &style, &metrics, true)?.path)
 }
 
+/// The outline of the shape in this document that `link` is to, in its user space
+pub(crate) fn outline_linked(doc: &BaseDocument, link: &str) -> Option<BezPath> {
+    let node = Builder::new(doc).target_here(link)?;
+    let svg = doc.outermost_svg(node)?;
+    let content = crate::node::content_size(doc.nodes[svg].final_layout());
+    outline_of(doc, svg, content, node)
+}
+
 /// How large one `unit` is in px in an attribute of `node`, if that has a style and a viewport
 pub(super) fn unit_size(
     doc: &BaseDocument,

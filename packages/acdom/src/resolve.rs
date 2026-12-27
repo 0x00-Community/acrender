@@ -188,6 +188,7 @@ impl BaseDocument {
         }
 
         // Resolve transforms
+        self.follow_offset_paths(); // acrender
         self.resolve_transforms(root_node_id);
         // acrender: what scrolls may end before the offset it has now
         if std::mem::take(&mut self.scrolled_areas_moved) {

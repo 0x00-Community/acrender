@@ -2,9 +2,9 @@
 
 use kurbo::{Affine, BezPath, PathEl, Point, Vec2};
 
-use super::super::text::Along;
 use super::pace::Place;
 use crate::NodeId;
+use crate::along::Along;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Turn {

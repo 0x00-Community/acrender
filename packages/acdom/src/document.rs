@@ -3,6 +3,7 @@ use crate::device::DeviceChanges;
 use crate::image_request::ImageUpdate;
 use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::ALL_DAMAGE;
+use crate::layout::offset::Offset;
 use crate::layout::replaced::IntrinsicSizes;
 use crate::mutator::ViewportMut;
 use crate::net::{Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler};
@@ -364,6 +365,8 @@ pub struct BaseDocument {
     /// acrender: the boxes in space that are seen in the perspective of the box around them (see
     /// `layout::space`)
     pub(crate) spaces: HashSet<NodeId>,
+    /// acrender: the boxes with an `offset-path`, and where each is on it (`layout::offset`)
+    pub(crate) offsets: HashMap<NodeId, Option<Offset>>,
 
     /// Nodes that contain custom widgets
     /// Rendering resources allocated by custom widgets that should be deallocated during the next render
@@ -578,6 +581,7 @@ impl BaseDocument {
 
             deferred_construction_nodes: Vec::new(),
             spaces: HashSet::new(),
+            offsets: HashMap::new(),
             image_cache: HashMap::new(),
             laid_out_viewport: None,
             hover_geometry_generation: 0,

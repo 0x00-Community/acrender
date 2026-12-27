@@ -1,7 +1,7 @@
 //! acrender: an element's 2D transform from acss's computed values, as a kurbo [`Affine`].
 //!
-//! css-transforms-2's individual `translate`, `rotate` and `scale`, then the `transform` list, all
-//! about `transform-origin`; a box turned out of the screen's plane is as it looks from the front
+//! css-transforms-2's individual `translate`, `rotate` and `scale`, then the place on the
+//! `offset-path` (see `layout::offset`), then the `transform` list, all about `transform-origin`; a box turned out of the screen's plane is as it looks from the front
 //! (one seen in perspective has a `layout::space::Space` instead). acss's lengths are
 //! unzoomed, the box is laid out zoomed: everything is resolved against the unzoomed box and the
 //! translations scaled by the effective zoom.
@@ -9,27 +9,40 @@
 use acss::ComputedStyle;
 use kurbo::{Affine, Rect};
 
+use crate::layout::offset::Offset;
 use crate::layout::space::Matrix4;
 
 /// The transform of a box styled `style` whose reference box is `reference` (layout px, zoomed), in
-/// CSS px about the box's border-box origin; `None` when it is the identity
-pub fn resolve_2d_transform(style: &ComputedStyle, reference: Rect) -> Option<Affine> {
+/// CSS px about the box's border-box origin, when `offset` is where it is on its `offset-path`;
+/// `None` when it is the identity
+pub(crate) fn resolve_2d_transform(
+    style: &ComputedStyle,
+    reference: Rect,
+    offset: Option<Offset>,
+) -> Option<Affine> {
     let zoom = match f64::from(style.effective_zoom()) {
         zoom if zoom > 0.0 => zoom,
         _ => 1.0,
     };
-    let resolved = transform_about(style, reference.scale_from_origin(1.0 / zoom))?;
+    let reference = reference.scale_from_origin(1.0 / zoom);
+    let resolved = seen(Matrix4::of_reference(style, reference, offset)?);
     let [a, b, c, d, e, f] = resolved.as_coeffs();
     let resolved = Affine::new([a, b, c, d, e * zoom, f * zoom]);
     (resolved != Affine::IDENTITY).then_some(resolved)
 }
 
-/// The transform `style` gives in the reference box `reference`, all in unzoomed px, as it looks on
-/// the screen without perspective; `None` when it has none
+/// The transform `style` gives an element of an `<svg>` in the reference box `reference`, all in
+/// unzoomed px, as it looks on the screen without perspective; `None` when it has none
+#[cfg(feature = "svg")]
 pub(crate) fn transform_about(style: &ComputedStyle, reference: Rect) -> Option<Affine> {
-    let matrix = Matrix4::of_reference(style, reference)?;
+    let offset = Offset::of_style(style, reference);
+    Matrix4::of_reference(style, reference, offset).map(seen)
+}
+
+/// `matrix` as it looks on the screen without perspective
+fn seen(matrix: Matrix4) -> Affine {
     let seen = matrix.flattened();
-    Some((seen.as_affine()).unwrap_or_else(|| seen.without_perspective()))
+    (seen.as_affine()).unwrap_or_else(|| seen.without_perspective())
 }
 
 #[cfg(test)]
@@ -58,7 +71,7 @@ mod tests {
             .map(|(k, _)| k)
             .unwrap();
         let node = &doc.nodes[id];
-        super::resolve_2d_transform(node.style()?, node.transform_reference())
+        super::resolve_2d_transform(node.style()?, node.transform_reference(), None)
     }
 
     fn close(a: kurbo::Affine, b: [f64; 6]) -> bool {

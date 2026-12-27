@@ -5,10 +5,11 @@ use acss::values::angle::ComputedAngle;
 use acss::values::transform::{
     ComputedPerspective, ComputedRotate, ComputedRotateAxis, ComputedScale, ComputedTranslate,
 };
-use kurbo::{Point, Rect};
+use kurbo::{Point, Rect, Vec2};
 
 use super::Homography;
 use crate::css_values::position_px;
+use crate::layout::offset::Offset;
 
 /// A map of space to itself, for columns: `x`, `y`, `z` and 1 give where a point goes, with its
 /// distance from the eye
@@ -163,13 +164,23 @@ impl Matrix4 {
     /// The transform of a box styled `style` whose reference box is `reference`, from where that
     /// one is measured from; none without one. Lengths are `scale` times those of the style before
     /// zoom
-    pub(super) fn of_box(style: &ComputedStyle, reference: Rect, scale: f64) -> Option<Self> {
+    pub(super) fn of_box(
+        style: &ComputedStyle,
+        reference: Rect,
+        offset: Option<Offset>,
+        scale: f64,
+    ) -> Option<Self> {
         let reference = reference.scale_from_origin(1.0 / scale);
-        Self::of_reference(style, reference).map(|matrix| matrix.zoomed(scale))
+        Self::of_reference(style, reference, offset).map(|matrix| matrix.zoomed(scale))
     }
 
-    /// The transform `style` gives in the reference box `reference`; none without one
-    pub(crate) fn of_reference(style: &ComputedStyle, reference: Rect) -> Option<Self> {
+    /// The transform `style` gives in the reference box `reference`, when `offset` is where the box is on its
+    /// `offset-path`; none without one
+    pub(crate) fn of_reference(
+        style: &ComputedStyle,
+        reference: Rect,
+        offset: Option<Offset>,
+    ) -> Option<Self> {
         let groups = &style.groups;
         let (w, h) = (reference.width() as f32, reference.height() as f32);
         let mut out = Self::IDENTITY;
@@ -197,6 +208,19 @@ impl Matrix4 {
         if let ComputedScale::Factors(x, y, z) = *groups.scale() {
             then(Self::diagonal(x.into(), y.into(), z.into()));
         }
+        let origin = groups.transform_origin();
+        let origin = [
+            reference.x0 + f64::from(origin.x.resolve(w)),
+            reference.y0 + f64::from(origin.y.resolve(h)),
+            origin.z.into(),
+        ];
+        if let Some(offset) = offset {
+            let [x, y, _] = origin;
+            let anchor = offset.anchor.unwrap_or(Vec2::new(x, y));
+            then(Self::translate(offset.at.x - x, offset.at.y - y, 0.0));
+            then(Self::rotate([0.0, 0.0, 1.0], offset.degrees));
+            then(Self::translate(x - anchor.x, y - anchor.y, 0.0));
+        }
         let list = groups.transform();
         if !list.0.is_empty()
             && let Some(m) = list.to_matrix(w.into(), h.into())
@@ -207,12 +231,6 @@ impl Matrix4 {
                 [0, 1, 2, 3].map(|row| [0, 1, 2, 3].map(|column| cell(row, column))),
             ));
         }
-        let origin = groups.transform_origin();
-        let origin = [
-            reference.x0 + f64::from(origin.x.resolve(w)),
-            reference.y0 + f64::from(origin.y.resolve(h)),
-            origin.z.into(),
-        ];
         any.then(|| out.about(origin))
     }
 

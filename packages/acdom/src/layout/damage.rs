@@ -704,6 +704,7 @@ fn transform_changed(o: &acss::properties::Groups, n: &acss::properties::Groups)
         || o.scale() != n.scale()
         || o.transform_origin() != n.transform_origin()
         || o.transform_box() != n.transform_box()
+        || super::offset::offset_changed(o, n)
 }
 
 /// Stable-sort a flex/grid container's freshly constructed `layout_children`

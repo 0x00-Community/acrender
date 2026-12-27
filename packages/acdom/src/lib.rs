@@ -67,6 +67,7 @@ pub mod traits; // acrender // acrender
 pub use web_fonts::{DeclaredFontFace, FaceState, font_face_descriptor};
 mod acss_to_kurbo; // acrender
 mod acss_to_parley; // acrender
+mod along; // acrender
 pub mod blend; // acrender
 pub mod css_paths; // acrender
 pub mod css_values; // acrender
@@ -167,7 +168,6 @@ pub fn taffy_node_id(id: NodeId) -> taffy::NodeId {
 pub fn dom_node_id(id: taffy::NodeId) -> NodeId {
     NodeId::from_u64(u64::from(id))
 }
-pub use acss_to_kurbo::resolve_2d_transform;
 pub use html::{DummyHtmlParserProvider, HtmlParserProvider};
 pub use layout::space::{Homography, Plane, Space, clip_polygon};
 pub use node::ElementState; // acrender

@@ -317,7 +317,9 @@ impl BaseDocument {
         };
         let (at, layout) = self.physical_unrounded_geometry(node.id);
         let reference = node.transform_reference_in(&layout);
-        let Some(transform) = crate::acss_to_kurbo::resolve_2d_transform(style, reference) else {
+        let offset = self.offset_of(node, reference);
+        let transform = crate::acss_to_kurbo::resolve_2d_transform(style, reference, offset);
+        let Some(transform) = transform else {
             return area;
         };
         let rect = kurbo::Rect::new(
