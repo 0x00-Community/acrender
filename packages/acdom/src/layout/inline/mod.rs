@@ -25,6 +25,7 @@ pub(crate) use initial_letter::{InitialLetter, initial_letter}; // acrender
 #[cfg(test)]
 pub(crate) use layout::ceil_to_layout_unit;
 pub use ruby::Rubies; // acrender
+pub(crate) use ruby::is_ruby; // acrender
 pub(crate) use tabs::Tab;
 
 /// acrender: whether a line ends after `c`, whatever its room is, as Parley has it (one of the two

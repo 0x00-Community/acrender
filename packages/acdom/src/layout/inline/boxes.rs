@@ -154,13 +154,7 @@ impl LayoutPassState<'_> {
         // (node, the shift of its parent, the layer it is in); the children of a node are pushed
         // in reverse, so that they are taken in tree order
         let mut pending: Vec<(NodeId, taffy::Point<f32>, Option<NodeId>)> = Vec::new();
-        fn in_flow(node: &crate::Node) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
-            let children = node.box_children();
-            node.before()
-                .into_iter()
-                .chain(children)
-                .chain(node.after())
-        }
+        let in_flow = |node: &crate::Node| self.nodes.inline_content(root_id, node).into_iter();
         pending.extend(in_flow(root).rev().map(|id| (id, taffy::Point::ZERO, None)));
         while let Some((id, shift, layer)) = pending.pop() {
             #[cfg(test)]

@@ -158,6 +158,7 @@ impl Node {
             x,
             y,
             is_text: false,
+            inline_root: None,
         })
     }
 
@@ -222,6 +223,7 @@ impl Node {
             x: x - inset.left,
             y: y - inset.top,
             is_text,
+            inline_root: Some(self.id),
         };
         let shown = text.clamp.unwrap_or(layout.len()).min(layout.len());
         for index in (0..shown).rev() {

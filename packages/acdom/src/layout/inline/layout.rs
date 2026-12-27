@@ -18,7 +18,8 @@ use taffy::{BlockItemStyle as _, Float};
 
 use crate::acss_to_parley;
 use crate::layout::LayoutPassState;
-use crate::layout::display::{Display, DisplayOutside};
+use crate::layout::construct;
+use crate::layout::display::{Display, DisplayInside, DisplayOutside};
 use crate::layout::resolve_calc_value;
 use crate::layout::text_box::Trim;
 
@@ -344,6 +345,11 @@ impl LayoutPassState<'_> {
                     hanging: text_indent.hanging,
                 };
                 (text_indent.length.clone(), s.effective_zoom(), options)
+            })
+            // acrender: the lines behind a block have none of their container, whose first line is
+            // before them
+            .filter(|(_, _, options)| {
+                options.each_line || options.hanging || !self.is_behind_a_box(node_id)
             })
             .unwrap_or((
                 acss::values::calc::ComputedLp::Px(0.0),
@@ -1542,6 +1548,35 @@ impl LayoutPassState<'_> {
                 },
             }),
         }
+    }
+}
+
+impl LayoutPassState<'_> {
+    /// acrender: whether `node` is an anonymous block of a block container's with a box in the flow
+    /// before it, so that the container's first line is not in it
+    fn is_behind_a_box(&self, node: NodeId) -> bool {
+        let anonymous = &self.nodes[node];
+        let parent = anonymous.layout_parent.get();
+        let Some(parent) = parent.filter(|_| anonymous.is_anonymous()) else {
+            return false;
+        };
+        let parent = &self.nodes[parent];
+        let is_block = parent.display_style().is_some_and(|display| {
+            matches!(
+                display.inside(),
+                DisplayInside::Flow | DisplayInside::FlowRoot | DisplayInside::TableCell
+            )
+        });
+        let in_flow = |child: &NodeId| {
+            let child = &self.nodes[*child];
+            !construct::joins_inline_run(child)
+                && !child.display_style().is_some_and(|d| d.is_none())
+        };
+        let siblings = parent.layout_children.borrow();
+        let first = siblings
+            .as_ref()
+            .and_then(|s| s.iter().find(|s| in_flow(s)));
+        is_block && first.is_some_and(|&first| first != node)
     }
 }
 

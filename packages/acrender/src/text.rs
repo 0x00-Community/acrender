@@ -234,6 +234,16 @@ fn draw_inline_pieces<'dom>(
         .and_then(|data| data.inline_layout_data.as_deref());
     let hyphens = text.map(|text| &text.hyphens);
     let reordered = text.filter(|text| text.is_reordered());
+    // acrender: the elements that go on here after a block that splits them
+    if reordered.is_none() {
+        for node in doc.tree().goes_on_in(inline_root_id) {
+            let style = doc.get_node(node).and_then(|node| node.style());
+            if part.draws(node) && style.is_some_and(|style| InlineEdge::needed(style)) {
+                opened += 1;
+                carried.push((node, opened));
+            }
+        }
+    }
     for (line_index, line) in layout.lines().enumerate() {
         if part.skips_line(line_index) {
             continue;
@@ -395,14 +405,19 @@ fn draw_inline_pieces<'dom>(
         if let Some(&(first, last)) = lines_of.get(&fragment.node) {
             // (its first line has the side it starts on)
             let style = doc.get_node(fragment.node).and_then(|node| node.style());
-            let (first, last) = match style.map(|style| *style.groups.direction()) {
-                Some(acdom::acss::properties::keywords::Direction::Rtl) => (last, first),
-                _ => (first, last),
+            let is_rtl = style.is_some_and(|style| {
+                *style.groups.direction() == acdom::acss::properties::keywords::Direction::Rtl
+            });
+            let (starts, ends) = doc.tree().inline_ends(inline_root_id, fragment.node);
+            let ((first, starts), (last, ends)) = match is_rtl {
+                true => ((last, ends), (first, starts)),
+                false => ((first, starts), (last, ends)),
             };
-            if fragment.line != first {
+            // (nor has a part of it that is behind a block, or before one)
+            if fragment.line != first || !starts {
                 fragment.start = None;
             }
-            if fragment.line != last {
+            if fragment.line != last || !ends {
                 fragment.end = None;
             }
         }
@@ -473,7 +488,7 @@ fn draw_inline_pieces<'dom>(
         let content = own.get(&brush).copied().or_else(|| {
             let (ascent, descent) = doc
                 .get_node(fragment.node)?
-                .inline_content_metrics(layout, root?)?;
+                .inline_content_metrics(text?, root?)?;
             Some((ascent as f64, descent as f64))
         });
         let content = content.map(|(ascent, descent)| {
@@ -774,7 +789,8 @@ impl InlineFragment {
         use kurbo::Insets;
         let transform = transform * Affine::translate(moved);
         let style = doc.get_node(self.node)?.style()?;
-        if self.top > self.bottom {
+        // (one with nothing in it but its edges is as high as its font)
+        if self.top > self.bottom && (content.is_none() || self.baseline.is_none()) {
             return None;
         }
         let scale = doc.viewport().scale_f64();

@@ -185,6 +185,9 @@ impl BaseDocument {
             };
             let first = children.as_ref()?.iter().copied().find(in_flow)?;
             let child = &self.nodes[first];
+            if child.is_in_split_inline() {
+                return None;
+            }
             let display = child.display_style()?;
             let is_block = matches!(
                 (display.outside(), display.inside()),
@@ -238,9 +241,7 @@ impl BaseDocument {
         styles.insert(root, line.clone());
         let mut styled = vec![root];
         let inside = |node: &Node, style: &Arc<ComputedStyle>, pending: &mut Vec<_>| {
-            let children = (node.before().into_iter())
-                .chain(node.box_children())
-                .chain(node.after());
+            let children = self.nodes.inline_content(root, node).into_iter();
             let from = pending.len();
             pending.extend(children.map(|child| (child, style.clone())));
             pending[from..].reverse();

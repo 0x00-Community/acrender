@@ -3021,7 +3021,7 @@ impl BaseDocument {
         // Non-atomic inline elements have no layout box of their own: return
         // the union of their per-line-box fragment rects.
         if let Some(rects) = self.inline_fragment_rects(node_id) {
-            return rects.reduce(BoundingRect::union);
+            return bounds_of(rects, BoundingRect::has_area);
         }
 
         // acrender: the box around its parts in all columns it is in
@@ -3111,9 +3111,10 @@ impl BaseDocument {
         };
 
         // Union the per-line-box fragments into a single bounding box, placed at the first
+        // (an end without content of an element that blocks split takes no room)
         let mut rects = rects.peekable();
         let first = *rects.peek()?;
-        let bounds = rects.reduce(BoundingRect::union)?;
+        let bounds = bounds_of(rects, |rect| rect.width > 0.0 || rect.height > 0.0)?;
 
         // Fragment rects are viewport-relative; convert to document-relative
         let scroll = self.viewport_scroll();
@@ -3364,7 +3365,10 @@ impl BaseDocument {
     pub fn find_text_position(&self, x: f32, y: f32) -> Option<(NodeId, usize)> {
         let hit = self.hit(x, y)?;
         let hit_node = self.get_node(hit.node_id)?;
-        let inline_root = hit_node.inline_root_ancestor()?;
+        let inline_root = match hit.inline_root {
+            Some(root) => self.get_node(root)?,
+            None => hit_node.inline_root_ancestor()?,
+        };
         let byte_offset = inline_root.text_offset_at_point(hit.x, hit.y)?;
         Some((inline_root.id, byte_offset))
     }
@@ -3671,6 +3675,11 @@ pub struct BoundingRect {
 }
 
 impl BoundingRect {
+    /// acrender: whether it is wide and high
+    fn has_area(&self) -> bool {
+        self.width > 0.0 && self.height > 0.0
+    }
+
     /// The smallest rect containing both `self` and `other`.
     pub fn union(self, other: BoundingRect) -> BoundingRect {
         let x = self.x.min(other.x);
@@ -3682,6 +3691,16 @@ impl BoundingRect {
             height: (self.y + self.height).max(other.y + other.height) - y,
         }
     }
+}
+
+/// acrender: what holds those of `rects` that `counts` says, or the first of them when it says none
+fn bounds_of(
+    mut rects: impl Iterator<Item = BoundingRect>,
+    counts: impl Fn(&BoundingRect) -> bool,
+) -> Option<BoundingRect> {
+    let first = rects.next()?;
+    let bounds = std::iter::once(first).chain(rects).filter(counts);
+    Some(bounds.reduce(BoundingRect::union).unwrap_or(first))
 }
 
 /// Snap a CSSOM geometry value to a 1/64px grid (the precision of Blink's `LayoutUnit`).

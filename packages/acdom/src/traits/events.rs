@@ -456,6 +456,9 @@ pub struct HitResult {
     pub node_id: NodeId,
     /// Whether the hit content is text
     pub is_text: bool,
+    /// The inline root whose lines what was hit is in, when it is in lines: an element that blocks
+    /// split has a part in more than one
+    pub inline_root: Option<NodeId>,
     /// The x coordinate of the hit within the hit target's border-box
     pub x: f32,
     /// The y coordinate of the hit within the hit target's border-box

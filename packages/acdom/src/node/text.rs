@@ -75,6 +75,9 @@ pub struct TextLayout {
     /// without edges): they are on no line, but have a place there (see
     /// [`Node::inline_fragment_boxes`](crate::Node::inline_fragment_boxes))
     pub(crate) empty_spans: std::collections::HashMap<NodeId, SpanStart>,
+    /// acrender: the ascent and descent (layout units) of the first available fonts of the inline
+    /// elements that have no text of their own to tell them, where that is not the root's font
+    pub(crate) fonts_without_text: std::collections::HashMap<NodeId, (f32, f32)>,
     /// acrender: the floated and out-of-flow boxes with no text between them and an atomic box
     /// before them
     pub(crate) after_boxes: std::collections::HashSet<NodeId>,

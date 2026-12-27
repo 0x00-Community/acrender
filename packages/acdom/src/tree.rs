@@ -59,6 +59,8 @@ pub struct NodeTree {
     pub(crate) first_lines: crate::layout::first_line::FirstLines,
     /// acrender: what `text-box-trim` cuts off
     pub(crate) text_box_trims: crate::layout::text_box::TextBoxTrims,
+    /// acrender: the inline elements that blocks split
+    pub(crate) splits: crate::layout::split::Splits,
 }
 
 impl NodeTree {
@@ -75,6 +77,7 @@ impl NodeTree {
             first_letters: Default::default(),
             first_lines: Default::default(),
             text_box_trims: Default::default(),
+            splits: Default::default(),
         }
     }
 
@@ -145,6 +148,7 @@ impl NodeTree {
 
     /// Remove the node with the given id, returning it if it was still live.
     pub(crate) fn remove(&mut self, id: NodeId) -> Option<Node> {
+        self.splits.forget(id);
         self.map.remove(to_key(id))
     }
 

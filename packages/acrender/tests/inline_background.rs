@@ -500,3 +500,48 @@ fn an_inline_element_from_right_to_left_has_its_own_sides() {
         "the right side is on the first line only: {right:?}"
     );
 }
+
+/// Chrome 159: an inline element with nothing in it but padding or a border is painted (a dot, a
+/// badge), as high as its font and as wide as those are
+#[test]
+fn an_inline_with_nothing_but_padding_is_painted() {
+    for (html, across) in [
+        ("<i></i>", vec![(0.0, 10.0)]),
+        (
+            "<i></i><i style='margin-left: 20px'></i>",
+            vec![(0.0, 10.0), (30.0, 40.0)],
+        ),
+        ("<i><b></b></i>", vec![(0.0, 10.0)]),
+    ] {
+        let found = fills(
+            &format!(
+                "<style>body {{ margin: 0; font: 16px/20px sans-serif }} \
+                 i {{ background: rgb(255, 0, 0); padding: 0 5px }}</style>{html}"
+            ),
+            RED,
+        );
+        assert_eq!(covered(&found), across, "{html}");
+        assert!(found.iter().all(|rect| rect.height() > 10.0), "{found:?}");
+    }
+}
+
+/// Chrome 159: what a block splits an inline element into is painted as its pieces on lines are, with
+/// each side where the element starts or ends, and nothing of it is beside the block
+#[test]
+fn the_parts_of_an_inline_around_a_block_are_painted() {
+    let found = fills(
+        "<style>body { margin: 0; font: 20px/30px sans-serif } \
+         i { background: rgb(255, 0, 0); padding: 0 5px; border-radius: 4px } \
+         img { width: 20px; height: 10px } div { height: 40px }</style>\
+         <i><img><div></div><img><div></div><img></i>",
+        RED,
+    );
+    let places: Vec<_> = (found.iter())
+        .map(|rect| (rect.x0, rect.x1, (rect.center().y / 35.0) as i32))
+        .collect();
+    assert_eq!(
+        places,
+        [(0.0, 25.0, 0), (0.0, 20.0, 2), (0.0, 25.0, 4)],
+        "{found:?}"
+    );
+}

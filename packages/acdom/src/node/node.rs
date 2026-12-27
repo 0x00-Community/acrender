@@ -555,7 +555,11 @@ impl Node {
             match tree[id].block_level_in_flow() {
                 Some(true) => return true,
                 Some(false) => {}
-                None => pending.extend(tree[id].children.iter().copied()),
+                None => {
+                    let node = &tree[id];
+                    pending.extend(node.children.iter().copied());
+                    pending.extend(node.before().into_iter().chain(node.after()));
+                }
             }
         }
         false
@@ -1560,6 +1564,7 @@ impl Node {
                 x,
                 y,
                 is_text: false,
+                inline_root: None,
             }),
             false => None,
         };
@@ -1707,6 +1712,7 @@ impl Node {
                     x,
                     y,
                     is_text: false,
+                    inline_root: None,
                 }),
             };
             met.is_some()
@@ -1824,6 +1830,7 @@ impl Node {
                     x,
                     y,
                     is_text: false,
+                    inline_root: None,
                 }),
                 false => None,
             }
@@ -1928,6 +1935,9 @@ impl Node {
         loop {
             if node.flags.is_inline_root() {
                 return Some(node);
+            }
+            if node.is_in_parts() {
+                return node.first_split_root();
             }
             // (no line holds it, whatever is around it)
             if node.is_split_inline() {
@@ -2424,7 +2434,22 @@ impl Node {
             return None;
         }
 
-        let inline_root = self.inline_root_ancestor()?;
+        let (split, whole) = match self.is_in_parts() {
+            true => (Some(self.split_fragment_boxes()), None),
+            false => {
+                let root = self.inline_root_ancestor()?;
+                (None, Some(self.inline_fragment_boxes_of(root)?))
+            }
+        };
+        let (split, whole) = (split.into_iter(), whole.into_iter());
+        Some(split.flatten().chain(whole.flatten()))
+    }
+
+    /// acrender: those in the lines of `inline_root`, from its border box
+    pub(crate) fn inline_fragment_boxes_of<'a>(
+        &'a self,
+        inline_root: &'a Node,
+    ) -> Option<impl Iterator<Item = taffy::Rect<f32>> + 'a> {
         let inline_layout = inline_root.element_data()?.inline_layout_data.as_ref()?;
         let root_layout = inline_root.unrounded_layout();
         let content_box_inset = root_layout.padding + root_layout.border;
@@ -2494,7 +2519,7 @@ impl Node {
             .take_while(|line| line.text_range().start <= at)
             .last()?;
         let metrics = line.metrics();
-        let content = self.inline_content_metrics(layout, inline_root);
+        let content = self.inline_content_metrics(text, inline_root);
         let (top, bottom) = match content.map(|content| self.trimmed_content_area(content)) {
             Some((ascent, descent)) => (metrics.baseline - ascent, metrics.baseline + descent),
             None => (metrics.block_min_coord, metrics.block_max_coord),
@@ -2537,7 +2562,7 @@ impl Node {
         // acrender: what is in this element (and the element), each with whether it sits on the
         // element's baseline, found once rather than by a walk up from each item of the lines,
         // which went quadratic in the depth of nested spans
-        let inside = self.inline_content_on_baseline();
+        let inside = self.inline_content_on_baseline(inline_root.id);
         // acrender: with nothing on a line telling where its baseline is (only a `<sup>` there), an
         // element on its inline root's baseline has its baseline on the line's
         let on_root_baseline = super::BaselineChains::new(inline_root)
@@ -2549,7 +2574,7 @@ impl Node {
         // acrender: a line's fragment is as tall as the element's own content area (its first
         // available font's ascent and descent around its baseline) and its vertical padding and
         // border, as in Chrome: not the line box, and not what it holds (libacde#92)
-        let content = self.inline_content_metrics(layout, inline_root);
+        let content = self.inline_content_metrics(text, inline_root);
         let content = content.map(|content| self.trimmed_content_area(content));
         let edges = self.inline_padding_border(basis).map(|edge| edge * scale);
         let (above, below) = (edges.top, edges.bottom);
@@ -2695,10 +2720,14 @@ impl Node {
     /// root's span when the element has no text of its own and that span has the same font
     pub fn inline_content_metrics(
         &self,
-        layout: &parley::Layout<crate::node::TextBrush>,
+        text: &crate::node::TextLayout,
         inline_root: &Node,
     ) -> Option<(f32, f32)> {
         use parley::PositionedLayoutItem;
+        if let Some(&font) = text.fonts_without_text.get(&self.id) {
+            return Some(font);
+        }
+        let layout = &text.layout;
         let style = self.style()?;
         let of = |m: parley::SpanMetrics| (m.ascent, m.descent);
         let mut alike = None;
@@ -2799,11 +2828,11 @@ impl Node {
         false
     }
 
-    /// acrender: this inline element and the nodes in its part of its inline root's lines (through
+    /// acrender: this inline element and the nodes in its part of the lines of the inline root `root` (through
     /// inline elements and `display: contents`, not into atomic boxes, whose content has lines of
     /// its own), each with whether it and the elements between it and this one sit on the
     /// baseline (`vertical-align: baseline`). One walk down, with a stack of its own
-    fn inline_content_on_baseline(&self) -> std::collections::HashMap<NodeId, bool> {
+    fn inline_content_on_baseline(&self, root: NodeId) -> std::collections::HashMap<NodeId, bool> {
         let mut found = std::collections::HashMap::from([(self.id, true)]);
         let mut pending = vec![(self.id, true)];
         while let Some((id, on_baseline)) = pending.pop() {
@@ -2814,14 +2843,15 @@ impl Node {
             if id != self.id && !contents && !node.is_non_atomic_inline() {
                 continue;
             }
-            let pseudo = |id: Option<NodeId>| id.into_iter();
-            let children = node.box_children();
-            for child in pseudo(node.before())
-                .chain(children)
-                .chain(pseudo(node.after()))
-            {
+            let split = self.tree().is_part_in(root, id);
+            for child in self.tree().inline_content(root, node) {
                 let baseline = on_baseline && !super::shifts_off_baseline(self.with(child));
                 found.insert(child, baseline);
+                // (text in one with `display: contents` is that one's)
+                let parent = self.with(child).parent.filter(|_| split);
+                if let Some(parent) = parent {
+                    found.entry(parent).or_insert(on_baseline);
+                }
                 pending.push((child, baseline));
             }
         }
@@ -3012,7 +3042,7 @@ impl std::fmt::Debug for Node {
 
 /// acrender: whether text in styles `a` and `b` finds the same first available font: the same
 /// families, size, weight, slant and width
-fn same_first_font(a: &acss::ComputedStyle, b: &acss::ComputedStyle) -> bool {
+pub(crate) fn same_first_font(a: &acss::ComputedStyle, b: &acss::ComputedStyle) -> bool {
     use crate::acss_to_parley as to;
     let (x, y) = (&a.groups, &b.groups);
     x.font_family() == y.font_family()

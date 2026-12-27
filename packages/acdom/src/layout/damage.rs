@@ -2,7 +2,7 @@ use crate::traits::node_id::NodeId;
 
 use crate::layout::display::{Display, DisplayInside, DisplayOutside};
 use crate::net::ResourceHandler;
-use crate::node::{Node, NodeFlags};
+use crate::node::{InlineEdge, Node, NodeFlags};
 use crate::tree::NodeTree;
 use crate::{
     BaseDocument, net::ImageHandler, node::ImageResourceData, node::Status, util::ImageLayerKind,
@@ -342,6 +342,23 @@ impl BaseDocument {
         // the descent stops at them with the ink they had
         let overflow = damage.contains(RestyleDamage::RECALCULATE_OVERFLOW);
         if invalidate_anonymous_ancestors || construct || overflow {
+            // (an element that blocks split is in the lines of more than one of them)
+            let roots: Vec<NodeId> = self.nodes.splits.roots(node_id).collect();
+            for root in roots {
+                if let Some(root) = self.nodes.get_mut(root) {
+                    if invalidate_anonymous_ancestors {
+                        root.invalidate_layout_cache();
+                    }
+                    if let Some(damage) = root.damage() {
+                        let given = [
+                            (construct, CONSTRUCT_DESCENDENT),
+                            (overflow, RestyleDamage::RECALCULATE_OVERFLOW),
+                        ];
+                        let given = given.into_iter().filter(|(given, _)| *given);
+                        root.set_damage(given.fold(damage, |all, (_, one)| all | one));
+                    }
+                }
+            }
             let mut current = self.nodes[node_id].layout_parent.get();
             while let Some(ancestor) = current.and_then(|id| self.nodes.get_mut(id)) {
                 if !ancestor.is_anonymous() {
@@ -394,6 +411,13 @@ impl BaseDocument {
         };
         if !inline_content(&self.nodes[node_id]) {
             return;
+        }
+        let roots: Vec<NodeId> = self.nodes.splits.roots(node_id).collect();
+        for root in roots {
+            let root = self.nodes.get_mut(root);
+            if let Some(element) = root.and_then(Node::element_data_mut) {
+                element.repaint();
+            }
         }
         let mut current = self.nodes[node_id].layout_parent.get();
         while let Some(id) = current {
@@ -588,9 +612,12 @@ pub(crate) fn style_damage(
             return true;
         }
         let new_display = Display::from_acss(*n.display());
-        // acrender: an inline element that is a layer is told so where the lines are collected
+        // acrender: an inline element that is a layer is told so where the lines are collected,
+        // and the edges it has are put there
         if new_display.outside() == DisplayOutside::Inline
-            && crate::node::layers_inline(o) != crate::node::layers_inline(n)
+            && (crate::node::layers_inline(o) != crate::node::layers_inline(n)
+                || InlineEdge::needed(old) != InlineEdge::needed(new)
+                || InlineEdge::sides(old) != InlineEdge::sides(new))
         {
             return true;
         }

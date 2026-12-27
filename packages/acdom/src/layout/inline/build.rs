@@ -8,7 +8,7 @@ use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, Whi
 use super::bidi::{Bidi, Levels, Marks};
 use super::breaks::{Object, Sources, tailored};
 use super::hyphens::{self, Hyphenation, SOFT_HYPHEN};
-use super::line_ends::{LineEnds, has_content};
+use super::line_ends::{LineEnds, has_content, makes_line};
 use super::ruby::Building;
 use super::spans::{OpenSpans, Span};
 use super::tabs::Tabs;
@@ -300,7 +300,7 @@ fn build_with_marks(
     // acrender: the fallbacks of the text's scripts are ready before it is shaped (the builder
     // holds the font context until it is built)
     let mut scripts = crate::fonts::TextScripts::default();
-    add_text_scripts(
+    let without_text = add_text_scripts(
         nodes,
         inline_context_root_node_id,
         true,
@@ -308,6 +308,12 @@ fn build_with_marks(
         font_ctx,
     );
     scripts.seed(&mut font_ctx.collection);
+    text_layout.fonts_without_text = (without_text.into_iter())
+        .filter_map(|id| {
+            let line = crate::font_metrics::text_line(font_ctx, nodes[id].style()?, scale);
+            Some((id, (line.ascent * scale, line.descent * scale)))
+        })
+        .collect();
 
     // acrender: the first line, when it has styles of its own. Parley makes all lines at least as high
     // as the one style of the root: that is the one of the other lines where the first is higher both
@@ -375,7 +381,13 @@ fn build_with_marks(
     // acrender
     let mut bidi = Bidi::with(marks, base_direction);
     let overridden = (block_style.map(|style| acss_to_parley::own_bidi_controls(style)))
-        .filter(|(start, _)| !start.is_empty() && has_content(nodes, content.iter().copied()))
+        .filter(|(start, _)| {
+            !start.is_empty()
+                && has_content(
+                    (nodes, inline_context_root_node_id),
+                    content.iter().copied(),
+                )
+        })
         .is_some_and(|controls| bidi.open(controls, &mut builder, &mut breaks));
     let mut spans = OpenSpans::new(nodes, &mut builder, &parley_style, first_line, old_end);
     build_inline_layout_recursive(
@@ -489,14 +501,18 @@ fn build_with_marks(
     /// nodes, generated content and list markers, through inline elements and `display:
     /// contents`, not into inline boxes (their own contexts). In document order, with a stack of
     /// its own rather than recursively, as inline content can nest deeper than a thread's stack
-    /// holds frames. The document's faces it would be shown in are asked for
+    /// holds frames. The document's faces it would be shown in are asked for. Gives the inline
+    /// elements without text right in them whose font is not the root's
     fn add_text_scripts(
         nodes: &crate::NodeTree,
         node_id: NodeId,
         root: bool,
         scripts: &mut crate::fonts::TextScripts,
         font_ctx: &mut FontContext,
-    ) {
+    ) -> Vec<NodeId> {
+        let inline_root = node_id;
+        let root_style = nodes[inline_root].style();
+        let mut without_text = Vec::new();
         let mut add = |text: &str, styled: Option<&crate::Node>| {
             scripts.add(text);
             if let Some(style) = styled.and_then(crate::Node::style) {
@@ -538,13 +554,24 @@ fn build_with_marks(
                     {
                         add(marker, nodes.get(*drawn));
                     }
-                    pending.extend(node.after().map(|after| (after, false)));
-                    pending.extend(node.box_children().rev().map(|child| (child, false)));
-                    pending.extend(node.before().map(|before| (before, false)));
+                    let inside = nodes.inline_content(inline_root, node);
+                    let has_text = |id: &NodeId| {
+                        let node = &nodes[*id];
+                        node.is_text_node() && !node.is_whitespace_node()
+                    };
+                    if !root
+                        && let Some((style, of_root)) = node.style().zip(root_style)
+                        && !inside.iter().any(has_text)
+                        && !crate::node::same_first_font(style, of_root)
+                    {
+                        without_text.push(node_id);
+                    }
+                    pending.extend(inside.into_iter().rev().map(|child| (child, false)));
                 }
                 NodeData::Comment { .. } | NodeData::Document(_) => {}
             }
         }
+        without_text
     }
 
     /// acrender: adds `content` and what is in it to `builder` in document order, with a stack of
@@ -779,11 +806,12 @@ fn build_with_marks(
                                 pending.insert(pending.len() - edges, step);
                             } else {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                                let inside = || node.boxes_and_pseudos().into_iter();
+                                let inside = || nodes.inline_content(root, node).into_iter();
+                                let (starts, ends) = nodes.inline_ends(root, node_id);
                                 let in_bidi = (node.style())
                                     .map(|style| acss_to_parley::bidi_controls(style))
                                     .filter(|(start, _)| {
-                                        !start.is_empty() && has_content(nodes, inside())
+                                        !start.is_empty() && has_content((nodes, root), inside())
                                     })
                                     .is_some_and(|controls| bidi.open(controls, builder, breaks));
                                 let align = [true, false].map(|first_line| {
@@ -795,7 +823,8 @@ fn build_with_marks(
                                 // acrender: padding / border / margin of the span (see node::InlineEdge)
                                 let edges = node
                                     .style()
-                                    .is_some_and(|s| crate::node::InlineEdge::needed(s));
+                                    .is_some_and(|s| crate::node::InlineEdge::needed(s))
+                                    && makes_line((nodes, root), node);
                                 let of = |end| crate::node::InlineEdge { node: node_id, end };
                                 let edge = |end: bool| InlineBox {
                                     id: of(end).id(),
@@ -808,6 +837,9 @@ fn build_with_marks(
                                     vertical_align: Default::default(),
                                 };
                                 pending.push(match edges {
+                                    true if !starts => {
+                                        Step::Close(ends.then(|| edge(true)), in_bidi)
+                                    }
                                     true => {
                                         bidi.hold(of(false), builder, breaks);
                                         push_box(
@@ -817,7 +849,7 @@ fn build_with_marks(
                                         );
                                         breaks.object(builder.text(), Object::StartEdge);
                                         mark_clone(builder, nodes, of(false));
-                                        Step::Close(Some(edge(true)), in_bidi)
+                                        Step::Close(ends.then(|| edge(true)), in_bidi)
                                     }
                                     false if in_bidi => Step::Close(None, true),
                                     false => Step::CloseAt(
@@ -828,11 +860,16 @@ fn build_with_marks(
                                         },
                                     ),
                                 });
-                                push_inside_marker(builder, breaks, nodes, node);
+                                if starts {
+                                    push_inside_marker(builder, breaks, nodes, node);
+                                }
                                 let inside: Vec<NodeId> = inside().collect();
                                 let is_ruby = super::ruby::is_ruby(node);
                                 let inside = (inside, node_id, is_ruby);
-                                pending.extend(steps(nodes, inside, |_| false));
+                                pending.extend(steps(nodes, inside, |id| {
+                                    let of = nodes[id].parent;
+                                    of != Some(node_id) && of_contents(id)
+                                }));
                             }
                         }
                         // Inline box
@@ -906,7 +943,7 @@ fn build_with_marks(
                     };
                     let len = text.len();
                     let text = text_transformer.transform(text, transform, builder);
-                    let text = line_ends.trim(nodes, node, text, &pending);
+                    let text = line_ends.trim((nodes, root), node, text, &pending);
                     let added_from = start;
                     let start = builder.text().len();
                     // acrender: the style the text has is its parent's

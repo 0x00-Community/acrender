@@ -29,6 +29,7 @@ use super::{
     damage::ALL_DAMAGE,
     list::{build_marker, push_marker_image},
     replaced::is_inline_box_element,
+    split::split_inline,
     table::build_table_context,
 };
 
@@ -75,7 +76,7 @@ pub(crate) struct LayoutChildren {
 
 impl LayoutChildren {
     /// Append a single layout child.
-    fn push(&mut self, child_id: NodeId, doc: &mut BaseDocument) {
+    pub(super) fn push(&mut self, child_id: NodeId, doc: &mut BaseDocument) {
         self.maybe_push_anon_block(doc);
         self.children.push(child_id);
     }
@@ -106,7 +107,7 @@ impl LayoutChildren {
 
     /// acrender: whether the open anonymous block holds inline content, which a float or an
     /// out-of-flow box that follows joins
-    fn inline_run_open(&self, doc: &BaseDocument) -> bool {
+    pub(super) fn inline_run_open(&self, doc: &BaseDocument) -> bool {
         self.anonymous_block_id
             .is_some_and(|anon_id| !block_is_only_whitespace(doc, anon_id))
     }
@@ -117,19 +118,23 @@ impl LayoutChildren {
         child_id: NodeId,
         doc: &mut BaseDocument,
     ) {
+        let block = self.open_run(container_node_id, doc);
+        doc.nodes[block].children.push(child_id);
+    }
+
+    /// The open anonymous block, which is opened if there is none
+    pub(super) fn open_run(&mut self, container_node_id: NodeId, doc: &mut BaseDocument) -> NodeId {
         self.anonymous_table_id = None;
-        if self.anonymous_block_id.is_none() {
-            self.anonymous_block_id =
-                Some(self.create_anonymous_box(container_node_id, NodeFlags::empty(), doc));
-        }
-        doc.nodes[self.anonymous_block_id.unwrap()]
-            .children
-            .push(child_id);
+        let block = self.anonymous_block_id.unwrap_or_else(|| {
+            self.create_anonymous_box(container_node_id, NodeFlags::empty(), doc)
+        });
+        self.anonymous_block_id = Some(block);
+        block
     }
 
     /// Append a table part (row, row group, column, caption, cell) whose parent is not a
     /// table to the open anonymous table, opening one if needed (CSS 2.1 §17.2.1)
-    fn push_table_part(
+    pub(super) fn push_table_part(
         &mut self,
         container_node_id: NodeId,
         child_id: NodeId,
@@ -160,6 +165,16 @@ impl LayoutChildren {
         self.anonymous_block_id = Some(anon_id);
     }
 
+    /// acrender: puts `child_id`, which is no box, with the inline content or the parts of a table it is
+    /// among; `false` when it is among neither
+    fn push_not_displayed(&mut self, child_id: NodeId, doc: &mut BaseDocument) -> bool {
+        let open = self.anonymous_table_id.or(self.anonymous_block_id);
+        if let Some(open) = open {
+            doc.nodes[open].children.push(child_id);
+        }
+        open.is_some()
+    }
+
     fn create_anonymous_box(
         &mut self,
         container_node_id: NodeId,
@@ -177,10 +192,16 @@ fn block_is_only_whitespace(doc: &BaseDocument, node_id: NodeId) -> bool {
     let node = &doc.nodes[node_id];
     // acrender: the block holding a list item's inside marker has the marker in it
     !has_inside_marker(node)
-        && node
-            .children
-            .iter()
-            .all(|child_id| doc.nodes[*child_id].is_collapsible_whitespace_node())
+        && node.children.iter().all(|child_id| {
+            let child = &doc.nodes[*child_id];
+            child.is_collapsible_whitespace_node() || is_not_displayed(child)
+        })
+}
+
+/// acrender: whether `node` has `display: none`. It is no box, which among inline content ends no line
+/// (`a <script></script> b`) and between the parts of a table does not divide it
+fn is_not_displayed(node: &Node) -> bool {
+    (node.display_style()).is_some_and(|display| display.is_none())
 }
 
 /// acrender: whether `node` is a float or an absolutely or fixed positioned box. Among the
@@ -189,7 +210,7 @@ fn block_is_only_whitespace(doc: &BaseDocument, node_id: NodeId) -> bool {
 /// Blink's `LayoutBlockFlow::AddChild` puts it: it stays a placeholder on that line, and the
 /// inline content after it goes on in the same line instead of starting another anonymous block
 /// (an absolutely positioned inline-block, blockified, would otherwise end the line it sits on)
-fn joins_inline_run(node: &Node) -> bool {
+pub(crate) fn joins_inline_run(node: &Node) -> bool {
     node.style().is_some_and(|style| {
         *style.groups.float() != Float::None
             || matches!(
@@ -281,9 +302,21 @@ fn push_hoisted_child(
         collect_layout_children_with_wrap(doc, child_id, out, wrap);
         return;
     }
+    if is_not_displayed(child) && out.push_not_displayed(child_id, doc) {
+        return;
+    }
+    let child = &doc.nodes[child_id];
     if let Some(wrap_ctx) = wrap {
         let child_node_kind = child.data.kind();
-        let display_outside = if child.is_or_contains_block() {
+        let contains_block = child.is_or_contains_block();
+        if contains_block
+            && wraps_inline_boxes(wrap_ctx.needs_wrap)
+            && split_inline(doc, wrap_ctx.container_node_id, child_id, out)
+        {
+            return;
+        }
+        let child = &doc.nodes[child_id];
+        let display_outside = if contains_block {
             DisplayOutside::Block
         } else {
             child_display.outside()
@@ -304,6 +337,7 @@ fn push_hoisted_child(
 /// longer has a block in it is part of its inline root's text, a `display: contents` element's
 /// children are laid out in its parent, and those of a table's rows and row groups in the table
 pub(super) fn forget_boxes(doc: &mut BaseDocument, node_id: NodeId) {
+    doc.nodes.splits.forget(node_id);
     let node = &mut doc.nodes[node_id];
     *node.layout_children.borrow_mut() = None;
     *node.paint_children.borrow_mut() = None;
@@ -472,7 +506,9 @@ fn classify_flow_children(
                     classification.all_block = false;
 
                     // We need the "complex" tree fixing when an inline contains a block
-                    if child.is_or_contains_block() {
+                    // acrender: not when it is a part of one that holds none
+                    let is_part = doc.nodes.splits.part(container_node_id, child_id).is_some();
+                    if !is_part && child.is_or_contains_block() {
                         classification.all_inline = false;
                     }
                 }
@@ -483,7 +519,7 @@ fn classify_flow_children(
 
 /// acrender: whether what is in the flow of the inline `node_id`, which blocks split, is blocks
 /// alone, in it or in the inlines in it: no line has anything of it
-fn holds_only_blocks(nodes: &crate::NodeTree, node_id: NodeId) -> bool {
+pub(super) fn holds_only_blocks(nodes: &crate::NodeTree, node_id: NodeId) -> bool {
     let inside = |node: &Node| {
         let pseudos = node.before().into_iter().chain(node.after());
         pseudos
@@ -540,6 +576,7 @@ fn collect_layout_children_with_wrap(
     doc.nodes[container_node_id]
         .flags
         .reset_construction_flags();
+    doc.nodes.splits.forget(container_node_id); // acrender
     let is_table = doc.nodes[container_node_id]
         .display_style()
         .is_some_and(|display| display.inside() == DisplayInside::Table);
@@ -827,31 +864,53 @@ fn push_inline_layout(doc: &mut BaseDocument, container_node_id: NodeId, out: &m
 }
 
 /// acrender: whether the node is a list item with an inside marker
-fn has_inside_marker(node: &Node) -> bool {
+pub(super) fn has_inside_marker(node: &Node) -> bool {
     node.element_data()
         .and_then(|e| e.list_item_data.as_deref())
         .is_some_and(|item| matches!(item.position, ListItemLayoutPosition::Inside))
 }
 
 /// acrender: the `::before` / `::after` of the elements with `display: contents` in `container_id`
-/// are boxes of the container's, which is laid out by what they are
+/// are boxes of the container's, which is laid out by what they are, and so are blocks that are those
+/// of its inline elements, which they split. (An anonymous block has what its container was laid out by)
 fn flush_pseudo_elements_of_contents(doc: &mut BaseDocument, container_id: NodeId) {
     let mut pending = vec![container_id];
+    let mut found = Vec::new();
+    let is_anonymous = doc.nodes[container_id].is_anonymous();
     while let Some(node_id) = pending.pop() {
-        let contents: Vec<NodeId> = doc.nodes[node_id]
-            .children
-            .iter()
-            .copied()
-            .filter(|&child| {
-                doc.nodes[child].is_element()
-                    && doc.nodes[child]
-                        .display_style()
-                        .is_some_and(|display| display.inside() == DisplayInside::Contents)
-            })
-            .collect();
-        for child in contents {
+        for &child in &doc.nodes[node_id].children {
+            let node = &doc.nodes[child];
+            let Some(display) = node.display_style().filter(|_| node.is_element()) else {
+                continue;
+            };
+            let is_inline = !is_anonymous
+                && display.outside() == DisplayOutside::Inline
+                && display.inside() == DisplayInside::Flow;
+            if display.inside() == DisplayInside::Contents {
+                found.push(child);
+            } else if is_inline {
+                pending.push(child);
+                let is_block = |display: Display| display.outside() == DisplayOutside::Block;
+                let will_be = |before| {
+                    let style = doc.acss_pseudo_style(child, before);
+                    style.is_some_and(|style| is_block(Display::from_acss(*style.groups.display())))
+                };
+                let was = |pseudo: Option<NodeId>| {
+                    let display = pseudo.and_then(|pseudo| doc.nodes[pseudo].display_style());
+                    display.is_some_and(is_block)
+                };
+                if will_be(true) || will_be(false) || was(node.before()) || was(node.after()) {
+                    found.push(child);
+                }
+            }
+        }
+        for child in found.drain(..) {
             flush_pseudo_elements(doc, child);
-            pending.push(child);
+            if (doc.nodes[child].display_style())
+                .is_some_and(|display| display.inside() == DisplayInside::Contents)
+            {
+                pending.push(child);
+            }
         }
     }
 }
@@ -1040,11 +1099,21 @@ fn collect_complex_layout_children(
             out.push(child_id, doc);
             return;
         }
+        if is_not_displayed(&doc.nodes[child_id]) && out.push_not_displayed(child_id, doc) {
+            return;
+        }
         // Get node kind (text, element, comment, etc)
         let child_node_kind = doc.nodes[child_id].data.kind();
 
         // Get Display style. Default to inline because nodes without styles are probably text nodes
         let contains_block = doc.nodes[child_id].is_or_contains_block();
+        // acrender: what is in an inline element that blocks split is among this container's content
+        if contains_block
+            && wraps_inline_boxes(needs_wrap)
+            && split_inline(doc, container_node_id, child_id, out)
+        {
+            return;
+        }
         let child_display = &doc.nodes[child_id]
             .display_style()
             .unwrap_or(Display::inline());
@@ -1417,6 +1486,45 @@ fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {
     }
 }
 
+/// acrender: builds the list markers, `::before` and `::after` of the inline element `element` and of
+/// those in it
+pub(super) fn flush_inline_pseudos(doc: &mut BaseDocument, element: NodeId) {
+    build_marker(doc, element);
+    flush_pseudo_elements(doc, element);
+    flush_inline_pseudos_in(doc, element);
+}
+
+/// acrender: builds those of what is in the lines of `root`, an inline root or an inline element. It
+/// is gone through with a stack of its own rather than recursively, as it can nest deeper than a
+/// thread's stack holds frames
+fn flush_inline_pseudos_in(doc: &mut BaseDocument, root: NodeId) {
+    let mut pending = vec![root];
+    while let Some(node_id) = pending.pop() {
+        let children: Vec<NodeId> = match doc.nodes.splits.part(root, node_id) {
+            Some(part) => part.children.clone(),
+            None => doc.nodes[node_id].children.to_vec(),
+        };
+        for child_id in children {
+            build_marker(doc, child_id);
+            flush_pseudo_elements(doc, child_id);
+            // acrender: recurse on the child's display, not the parent's
+            // (upstream read `node_id`, so nested inline elements' pseudos
+            // were never built)
+            let display = doc.nodes[child_id]
+                .display_style()
+                .unwrap_or(Display::inline());
+            let do_recurse = match (display.outside(), display.inside()) {
+                (DisplayOutside::None, DisplayInside::Contents) => true,
+                (DisplayOutside::Inline, DisplayInside::Flow) => true,
+                (_, _) => false,
+            };
+            if do_recurse {
+                pending.push(child_id);
+            }
+        }
+    }
+}
+
 /// Find and return the "layout_children" (inline boxes) for an inline layout
 /// without actually constructing the layout. This allows us to defer the expensive
 /// construction of the Parley layout (which invokes text shaping) to a paralell phase.
@@ -1425,7 +1533,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
     inline_context_root_node_id: NodeId,
     layout_children: &mut ThinVec<NodeId>,
 ) {
-    flush_inline_pseudos_recursive(doc, inline_context_root_node_id);
+    flush_inline_pseudos_in(doc, inline_context_root_node_id);
 
     let root = inline_context_root_node_id;
     push_marker_image(doc, root, root, layout_children);
@@ -1434,49 +1542,32 @@ pub(crate) fn find_inline_layout_embedded_boxes(
         find_inline_layout_embedded_boxes_recursive(doc, root, child_id, layout_children);
     }
 
-    /// acrender: the inline content is gone through with a stack of its own rather than
-    /// recursively, as it can nest deeper than a thread's stack holds frames
-    fn flush_inline_pseudos_recursive(doc: &mut BaseDocument, node_id: NodeId) {
-        let mut pending = vec![node_id];
-        while let Some(node_id) = pending.pop() {
-            let children = doc.nodes[node_id].children.clone();
-            for child_id in children {
-                build_marker(doc, child_id);
-                flush_pseudo_elements(doc, child_id);
-                // acrender: recurse on the child's display, not the parent's
-                // (upstream read `node_id`, so nested inline elements' pseudos
-                // were never built)
-                let display = doc.nodes[child_id]
-                    .display_style()
-                    .unwrap_or(Display::inline());
-                let do_recurse = match (display.outside(), display.inside()) {
-                    (DisplayOutside::None, DisplayInside::Contents) => true,
-                    (DisplayOutside::Inline, DisplayInside::Flow) => true,
-                    (_, _) => false,
-                };
-                if do_recurse {
-                    pending.push(child_id);
-                }
-            }
-        }
-    }
-
     /// acrender: goes through `node_id` and what is in it in document order (a node's `::before`,
     /// children and `::after`), with a stack of its own rather than recursively, as inline content
     /// can nest deeper than a thread's stack holds frames
     fn find_inline_layout_embedded_boxes_recursive(
         doc: &mut BaseDocument,
-        parent_id: NodeId,
+        root: NodeId,
         node_id: NodeId,
         layout_children: &mut ThinVec<NodeId>,
     ) {
         // what is left to go through, last first, each with the node its layout parent is
-        let mut pending = vec![(parent_id, node_id)];
+        let mut pending = vec![(root, node_id)];
         while let Some((parent_id, node_id)) = pending.pop() {
             let node = &mut doc.nodes[node_id];
             if node.is_in_top_layer() {
                 continue;
             }
+            // acrender: a part of an element that blocks split
+            if let Some(part) = doc.nodes.splits.part(root, node_id) {
+                let inside = part.children.iter().rev();
+                pending.extend(inside.map(|&child| (root, child)));
+                if part.starts {
+                    push_marker_image(doc, node_id, root, layout_children);
+                }
+                continue;
+            }
+            let node = &mut doc.nodes[node_id];
 
             // Set layout_parent for node.
             node.layout_parent.set(Some(parent_id));
@@ -1495,6 +1586,11 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                     match (display.outside(), display.inside()) {
                         (DisplayOutside::None, DisplayInside::None) => {
                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                            // acrender: nothing is where its box was, or its parts
+                            doc.nodes.splits.forget(node_id);
+                            let node = &mut doc.nodes[node_id];
+                            *node.unrounded_layout_mut() = Default::default();
+                            *node.final_layout_mut() = Default::default();
                             None
                         }
                         (DisplayOutside::None, DisplayInside::Contents) => {
@@ -1652,7 +1748,7 @@ mod tests {
         assert!(b.x > a.x && a.y == b.y);
     }
 
-    /// acrender: a span a block was in is laid out as a block of its own, with anonymous boxes for
+    /// acrender: a span a block was in, a layer, is laid out as a block of its own, with anonymous boxes for
     /// the inline content around the block; without the block, or as `display: contents`, it has no
     /// box, and must not keep the boxes it had (every resolve of a debug build checks that a box's
     /// layout children point back at it)
@@ -1660,7 +1756,8 @@ mod tests {
     fn a_span_that_stops_being_a_box_keeps_none_of_its_boxes() {
         for change in ["", "class=c"] {
             let mut doc = load(
-                "<style>.c, .c div { display: contents }</style>text <span id=s>in \
+                "<style>.c, .c div { display: contents } span { opacity: .5 }</style>text \
+                 <span id=s>in \
                  <canvas width=5 height=5></canvas><b id=b><div>block</div></b></span> text",
             );
             let (s, b) = (by_id(&doc, "s"), by_id(&doc, "b"));
@@ -1794,7 +1891,7 @@ mod tests {
         }
     }
 
-    /// The same of one with text in it, whose padding is still that of a box around it all
+    /// The same of one with text in it
     #[test]
     fn an_inline_split_by_blocks_takes_no_size() {
         for style in ["width:50px;height:5px", "margin:10px 0", "overflow:hidden"] {
@@ -1805,7 +1902,8 @@ mod tests {
             doc.resolve(0.0);
             let rect = doc.get_client_bounding_rect(by_id(&doc, "a")).unwrap();
             let rect = [rect.x, rect.y, rect.width, rect.height];
-            assert_eq!(rect, [0.0, 0.0, 600.0, 40.0], "{style}");
+            assert_eq!((rect[0], rect[2]), (0.0, 600.0), "{style}");
+            assert_eq!(doc.nodes[by_id(&doc, "d")].final_layout().location.y, 20.0);
         }
     }
 

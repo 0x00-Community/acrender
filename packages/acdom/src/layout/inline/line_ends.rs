@@ -7,8 +7,10 @@
 //! next to. So that white space is left out of the text.
 use super::bidi::Bidi;
 use super::build::Step;
+use crate::layout::construct::has_inside_marker;
 use crate::layout::display::{Display, DisplayInside, DisplayOutside};
 use crate::layout::replaced::is_inline_box_element;
+use crate::node::InlineEdge;
 use crate::{Node, NodeData, NodeId, NodeTree, acss_to_parley};
 use acss::properties::keywords::Float;
 use parley::WhiteSpaceCollapse;
@@ -129,7 +131,7 @@ impl LineEnds {
     /// What of `text`, that of `node`, is on the line. `pending`: what comes after it, last first
     pub(super) fn trim<'t>(
         &mut self,
-        nodes: &NodeTree,
+        (nodes, root): (&NodeTree, NodeId),
         node: &Node,
         text: &'t str,
         pending: &[Step],
@@ -146,7 +148,7 @@ impl LineEnds {
         if !self.after_space {
             return text;
         }
-        let goes_on = *(self.goes_on).get_or_insert_with(|| goes_on(nodes, pending));
+        let goes_on = *(self.goes_on).get_or_insert_with(|| goes_on((nodes, root), pending));
         match goes_on {
             true => text,
             false => text.trim_end_matches(collapsible),
@@ -155,7 +157,7 @@ impl LineEnds {
 }
 
 /// Whether there is something to come before the line ends
-fn goes_on(nodes: &NodeTree, pending: &[Step]) -> bool {
+fn goes_on((nodes, root): (&NodeTree, NodeId), pending: &[Step]) -> bool {
     // (what comes after a part of a text is the rest of it)
     if let Some(Step::Rest(node, _, from)) = pending.last()
         && let Some(node) = nodes.get(*node)
@@ -175,16 +177,53 @@ fn goes_on(nodes: &NodeTree, pending: &[Step]) -> bool {
             None
         }
     });
-    first_content(nodes, visits).unwrap_or(false)
+    first_content((nodes, root), visits).unwrap_or(false)
 }
 
-/// Whether there is anything on a line in `visits`, nodes in the tree order
-pub(super) fn has_content(nodes: &NodeTree, visits: impl Iterator<Item = NodeId>) -> bool {
-    first_content(nodes, visits).is_some()
+/// Whether there is anything on a line of `root` in `visits`, nodes in the tree order
+pub(super) fn has_content(
+    (nodes, root): (&NodeTree, NodeId),
+    visits: impl Iterator<Item = NodeId>,
+) -> bool {
+    first_content((nodes, root), visits).is_some()
+}
+
+/// Whether the part in `root` of the inline element `node` can make a line: there is something in it,
+/// or padding, a border or a margin beside it (those above and below it make none, CSS2 §9.4.2).
+/// White space counts, whether or not it is on the line in the end
+pub(super) fn makes_line((nodes, root): (&NodeTree, NodeId), node: &Node) -> bool {
+    let mut inside = vec![node.id];
+    while let Some(node) = inside.pop().and_then(|node| nodes.get(node)) {
+        if let NodeData::Text(text) = &node.data {
+            match nodes.text_in_lines(node.id, text).is_empty() {
+                true => continue,
+                false => return true,
+            }
+        }
+        match Content::of(nodes, node) {
+            Content::None => {}
+            Content::Some | Content::Break => return true,
+            Content::Inside => {
+                let (starts, ends) = nodes.inline_ends(root, node.id);
+                let (before, after) = (node.style())
+                    .filter(|_| !node.display_constructed_as().is_contents())
+                    .map_or((false, false), |style| InlineEdge::sides(style));
+                let marker = starts && has_inside_marker(node);
+                if marker || before && starts || after && ends {
+                    return true;
+                }
+                inside.extend(nodes.inline_content(root, node));
+            }
+        }
+    }
+    false
 }
 
 /// Whether the first that `visits` have on a line is content or, `false`, a forced break
-fn first_content(nodes: &NodeTree, visits: impl Iterator<Item = NodeId>) -> Option<bool> {
+fn first_content(
+    (nodes, root): (&NodeTree, NodeId),
+    visits: impl Iterator<Item = NodeId>,
+) -> Option<bool> {
     let mut inside: Vec<NodeId> = Vec::new();
     for node in visits {
         inside.push(node);
@@ -194,9 +233,7 @@ fn first_content(nodes: &NodeTree, visits: impl Iterator<Item = NodeId>) -> Opti
                 Content::Some => return Some(true),
                 Content::Break => return Some(false),
                 Content::Inside => {
-                    inside.extend(node.after());
-                    inside.extend(node.box_children().rev());
-                    inside.extend(node.before());
+                    inside.extend(nodes.inline_content(root, node).into_iter().rev());
                 }
             }
         }
