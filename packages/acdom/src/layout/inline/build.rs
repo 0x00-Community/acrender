@@ -579,10 +579,12 @@ fn build_with_marks(
                                     },
                                 );
                                 bidi.suspend(builder, breaks);
+                                // (on the baseline of the element it is in, which is moved by itself)
                                 builder.push_style_modification_span(&[
                                     parley::StyleProperty::WhiteSpaceCollapse(
                                         WhiteSpaceCollapse::Preserve,
                                     ),
+                                    parley::StyleProperty::VerticalAlign(Default::default()),
                                 ]);
                                 builder.push_text("\n");
                                 builder.pop_style_span();
