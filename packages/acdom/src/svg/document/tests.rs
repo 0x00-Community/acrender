@@ -61,7 +61,8 @@ fn box_at(svg: &SvgImageData, look: Look) -> [f32; 4] {
     [x * width, y * height, w * width, h * height].map(|v| (v * 100.0).round() / 100.0)
 }
 
-/// As Chrome 159's `naturalWidth` and `naturalHeight`
+/// As Chrome 159's `naturalWidth` and `naturalHeight`, but with the ratio of a `viewBox` that is not to be kept, which
+/// Chrome counts since
 #[test]
 fn a_size_is_what_the_root_says_then_its_ratio_then_300_by_150() {
     for (root, fragment, size) in [
@@ -75,7 +76,7 @@ fn a_size_is_what_the_root_says_then_its_ratio_then_300_by_150() {
         (
             "viewBox='0 0 100 100' preserveAspectRatio='none'",
             None,
-            (300.0, 150.0),
+            (150.0, 150.0),
         ),
         ("viewBox='0 0 0 100'", None, (300.0, 150.0)),
         (

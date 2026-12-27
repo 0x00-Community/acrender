@@ -653,8 +653,6 @@ fn dimensions(
     shows: Option<Part>,
 ) -> SvgIntrinsicDimensions {
     let own = view_box(root.attribute("viewBox"));
-    let stretched =
-        AspectRatio::parse(root.attribute("preserveAspectRatio")) == AspectRatio::STRETCH;
     let whole = own.ok().flatten().or_else(|| match (width, height) {
         (Some(w), Some(h)) if (w.unit, h.unit) == (LengthUnit::Px, LengthUnit::Px) => {
             Some(Rect::new(0.0, 0.0, w.number, h.number))
@@ -675,7 +673,7 @@ fn dimensions(
     SvgIntrinsicDimensions {
         width,
         height,
-        view_box: shown.filter(|r| !stretched && r.width() > 0.0 && r.height() > 0.0),
+        view_box: shown.filter(|r| r.width() > 0.0 && r.height() > 0.0),
         preserve_aspect_ratio: Default::default(),
         degenerate_view_box: empty,
     }
