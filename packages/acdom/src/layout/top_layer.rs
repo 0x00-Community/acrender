@@ -28,6 +28,9 @@ impl BaseDocument {
         if new.difference(old).intersects(ElementState::TOP_LAYER) {
             self.enter_top_layer(node_id);
         }
+        if new.intersects(ElementState::TOP_LAYER) != old.intersects(ElementState::TOP_LAYER) {
+            self.hovered_in_other_layer(node_id);
+        }
     }
 
     fn enter_top_layer(&mut self, node_id: NodeId) {
@@ -62,8 +65,7 @@ impl BaseDocument {
             let Some(node) = self.nodes.get(id) else {
                 return false;
             };
-            let asked = (node.element_data())
-                .is_some_and(|e| e.element_state.intersects(ElementState::TOP_LAYER));
+            let asked = node.is_asked_into_top_layer();
             let there = node.flags.is_in_document()
                 && (node.style()).map_or(asked, |s| *s.groups.overlay() == Overlay::Auto);
             if there != node.is_in_top_layer() {
@@ -295,6 +297,41 @@ mod tests {
         set(&mut doc, "d", ElementState::MODAL, false);
         assert!(!doc.nodes[by_id(&doc, "a")].is_inert());
         assert!(hit(&doc, 5.0).is_some());
+    }
+
+    #[test]
+    fn what_is_around_the_top_layer_is_not_hovered_with_it() {
+        let mut doc = load(
+            "<style>body, p { margin: 0 } p, i { height: 40px; display: block }
+             p { position: absolute; inset: 0 auto auto 0; width: 100px }</style>
+             <div id=a><p id=p><i id=i>x</i></p></div><div id=b style=\"height: 90px\"></div>",
+        );
+        let states = |doc: &BaseDocument, is: fn(&crate::Node) -> bool| {
+            let ids = ["a", "p", "i"].map(|id| by_id(doc, id));
+            ids.map(|id| is(&doc.nodes[id]))
+        };
+        doc.set_hover_to(5.0, 5.0);
+        doc.active_node();
+        assert_eq!(states(&doc, crate::Node::is_hovered), [true; 3]);
+        assert_eq!(states(&doc, crate::Node::is_active), [true; 3]);
+        doc.unactive_node();
+        assert_eq!(states(&doc, crate::Node::is_active), [false; 3]);
+
+        set(&mut doc, "p", ElementState::POPOVER_OPEN, true);
+        assert_eq!(states(&doc, crate::Node::is_hovered), [false, true, true]);
+        doc.active_node();
+        assert_eq!(states(&doc, crate::Node::is_active), [false, true, true]);
+        // what was pressed goes away while it is
+        let i = by_id(&doc, "i");
+        doc.mutate().remove_node(i);
+        doc.unactive_node();
+        assert!(!doc.nodes[by_id(&doc, "p")].is_active());
+
+        set(&mut doc, "p", ElementState::POPOVER_OPEN, false);
+        doc.set_hover_to(5.0, 5.0);
+        assert!(doc.nodes[by_id(&doc, "a")].is_hovered());
+        doc.clear_hover();
+        assert!(!doc.nodes[by_id(&doc, "a")].is_hovered());
     }
 
     #[test]

@@ -418,6 +418,12 @@ impl Node {
         matches!(&self.data, NodeData::AnonymousBlock(element) if element.name.local == local_name!("img"))
     }
 
+    /// acrender: whether it is an open popover, a modal dialog or a fullscreen element
+    pub fn is_asked_into_top_layer(&self) -> bool {
+        let states = self.element_data().map(|e| e.element_state);
+        states.is_some_and(|states| states.intersects(ElementState::TOP_LAYER))
+    }
+
     /// acrender: whether its box is in the top layer (see `layout::top_layer`), not in its parent
     #[inline]
     pub fn is_in_top_layer(&self) -> bool {

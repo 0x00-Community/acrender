@@ -254,6 +254,10 @@ pub struct BaseDocument {
     pub(crate) focus_node_id: Option<NodeId>,
     /// The node which is currently active (if any)
     pub(crate) active_node_id: Option<NodeId>,
+    /// acrender: the elements that match `:hover` and those that match `:active`. They are kept,
+    /// not found from the two above, because the tree between them changes
+    hovered: Vec<NodeId>,
+    pressed: Vec<NodeId>,
     /// The node which recieved a mousedown event (if any)
     pub(crate) mousedown_node_id: Option<NodeId>,
     /// The scrollbar thumb currently under the pointer, if any
@@ -556,6 +560,8 @@ impl BaseDocument {
             last_client_pointer_position: None,
             focus_node_id: None,
             active_node_id: None,
+            hovered: Vec::new(),
+            pressed: Vec::new(),
             mousedown_node_id: None,
             has_active_animations: false,
             subdoc_is_animating: false,
@@ -2448,29 +2454,18 @@ impl BaseDocument {
                 .is_some_and(|node| !node.is_anonymous()),
             "interaction state must reference DOM nodes, not layout-generated nodes"
         );
-        let active_node_id = Some(hover_node_id);
-
-        let node_path = self.hover_path(active_node_id);
-        for &id in node_path.iter() {
-            self.change_state(id, |node| node.active());
-        }
-
-        self.active_node_id = active_node_id;
+        self.active_node_id = Some(hover_node_id);
+        let path = self.hover_path(self.active_node_id);
+        let before = std::mem::replace(&mut self.pressed, path.clone());
+        self.move_state(&before, &path, Node::unactive, Node::active);
 
         true
     }
 
     pub fn unactive_node(&mut self) -> bool {
-        let Some(active_node_id) = self.active_node_id.take() else {
-            return false;
-        };
-
-        let node_path = self.hover_path(Some(active_node_id));
-        for &id in node_path.iter() {
-            self.change_state(id, |node| node.unactive());
-        }
-
-        true
+        let before = std::mem::take(&mut self.pressed);
+        self.move_state(&before, &[], Node::unactive, Node::active);
+        self.active_node_id.take().is_some()
     }
 
     /// The scrollbar thumb currently under the pointer, if any.
@@ -2543,13 +2538,52 @@ impl BaseDocument {
         (hit, walk.scrollbar)
     }
 
-    /// The elements that are hovered with `node`, from the outermost one
+    /// The elements that are hovered with `node`, from the outermost one: what is around an element
+    /// in the top layer is not, nor is the picker of a select
     fn hover_path(&self, node: Option<NodeId>) -> Vec<NodeId> {
         let mut path = self.maybe_node_element_ancestors(node);
         if let Some(picker) = path.iter().rposition(|&id| self.is_select_picker(id)) {
             path.drain(..=picker);
         }
+        let on_top = |&id: &NodeId| self.nodes[id].is_asked_into_top_layer();
+        if let Some(top) = path.iter().rposition(on_top) {
+            path.drain(..top);
+        }
         path
+    }
+
+    /// Takes a state from those of `before` that are not in `after`, and gives it to the others
+    fn move_state(
+        &mut self,
+        before: &[NodeId],
+        after: &[NodeId],
+        take: fn(&mut Node),
+        give: fn(&mut Node),
+    ) {
+        for &id in before {
+            if !after.contains(&id) && self.nodes.contains_key(id) {
+                self.change_state(id, take);
+            }
+        }
+        for &id in after {
+            if !before.contains(&id) {
+                self.change_state(id, give);
+            }
+        }
+    }
+
+    /// Has the elements around the hovered one match `:hover`, and only those
+    fn settle_hovered(&mut self) {
+        let path = self.hover_path(self.hover_node_id);
+        let before = std::mem::replace(&mut self.hovered, path.clone());
+        self.move_state(&before, &path, Node::unhover, Node::hover);
+    }
+
+    /// `node_id` went into the top layer or left it
+    pub(crate) fn hovered_in_other_layer(&mut self, node_id: NodeId) {
+        if self.hovered.contains(&node_id) {
+            self.settle_hovered();
+        }
     }
 
     pub fn set_hover_to(&mut self, x: f32, y: f32) -> bool {
@@ -2598,21 +2632,8 @@ impl BaseDocument {
             return scrollbar_changed;
         }
 
-        let old_node_path = self.hover_path(self.hover_node_id);
-        let new_node_path = self.hover_path(hover_node_id);
-        let same_count = old_node_path
-            .iter()
-            .zip(&new_node_path)
-            .take_while(|(o, n)| o == n)
-            .count();
-        for &id in old_node_path.iter().skip(same_count) {
-            self.change_state(id, |node| node.unhover());
-        }
-        for &id in new_node_path.iter().skip(same_count) {
-            self.change_state(id, |node| node.hover());
-        }
-
         self.hover_node_id = hover_node_id;
+        self.settle_hovered();
 
         // Request redraw
         self.shell_provider.request_redraw();
@@ -2626,16 +2647,10 @@ impl BaseDocument {
         self.last_client_pointer_position = None;
         self.hover_hit_node_id = None;
 
-        let Some(hover_node_id) = self.hover_node_id else {
+        if self.hover_node_id.take().is_none() {
             return false;
-        };
-
-        let old_node_path = self.hover_path(Some(hover_node_id));
-        for &id in old_node_path.iter() {
-            self.change_state(id, |node| node.unhover());
         }
-
-        self.hover_node_id = None;
+        self.settle_hovered();
         self.hover_node_is_text = false;
 
         // Request redraw
