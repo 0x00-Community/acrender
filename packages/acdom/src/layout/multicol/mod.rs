@@ -625,8 +625,8 @@ impl LayoutPassState<'_> {
         let mut baselines = Vec::new();
         self.collect_baselines(root, &mut baselines);
         let mut ends: Option<((usize, f64), (usize, f64))> = None;
-        for at in baselines {
-            let own = (places.shape.of(at).row, places.place(at).1);
+        for (inside, below) in baselines {
+            let own = (places.shape.of(inside).row, places.place(inside).1 + below);
             let (first, last) = ends.unwrap_or((own, own));
             ends = Some((
                 match own.0 < first.0 || own.0 == first.0 && own.1 < first.1 {
@@ -642,11 +642,17 @@ impl LayoutPassState<'_> {
         ends.map(|((_, first), (_, last))| (first as f32, last as f32))
     }
 
-    fn collect_baselines(&self, piece: &Piece, baselines: &mut Vec<f64>) {
+    /// Those of what is in `piece`: a place in its column just above the baseline, which may be on the
+    /// edge that the next column starts at, and how far under that place it is
+    fn collect_baselines(&self, piece: &Piece, baselines: &mut Vec<(f64, f64)>) {
+        let above = |baseline: f64| {
+            let inside = (baseline - 1.0 / 64.0).max(piece.at.min(baseline));
+            (inside, baseline - inside)
+        };
         match &piece.inside {
             Inside::Lines(lines) => {
                 let own = lines.baselines.iter().zip(&lines.pushed);
-                baselines.extend(own.map(|(baseline, pushed)| piece.at + baseline + pushed));
+                baselines.extend(own.map(|(baseline, pushed)| above(piece.at + baseline + pushed)));
             }
             Inside::Stacked(pieces) | Inside::Beside(pieces) => {
                 for piece in pieces {
@@ -661,7 +667,7 @@ impl LayoutPassState<'_> {
                 };
                 let own = node.layout_data().baselines;
                 let own = [own.first, own.last].into_iter().flatten();
-                baselines.extend(own.map(|baseline| piece.at + f64::from(baseline)));
+                baselines.extend(own.map(|baseline| above(piece.at + f64::from(baseline))));
             }
         }
     }

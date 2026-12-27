@@ -149,6 +149,14 @@ mod tests {
         down
     }
 
+    /// That of a line that ends its column is not one of the next column
+    #[test]
+    fn a_line_at_the_end_of_a_column_is_in_that_column() {
+        let line = "<div style='height: 20px'><b style='display: inline-block; height: 20px; width: 9px'></b></div>";
+        let columns = format!("<div style='columns: 2; width: 100px'>{line}{line}</div>");
+        assert_eq!(beside("", &columns), beside("", line));
+    }
+
     /// The values are Chrome 159's
     #[test]
     fn a_box_of_blocks_sits_on_its_last_line() {
