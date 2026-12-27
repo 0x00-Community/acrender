@@ -91,6 +91,8 @@ pub(super) struct LinesBesideFloats {
     pub above_floats: Option<AboveFloats>,
     /// The floats met in the line that go below it.
     pub waiting: Vec<(usize, MeasuredFloat)>,
+    /// What the edges take that are repeated on the line, in device pixels.
+    pub edges: super::clones::Taken,
 }
 
 impl LinesBesideFloats {
@@ -110,6 +112,7 @@ impl LinesBesideFloats {
             initial: None,
             above_floats: None,
             waiting: Vec::new(),
+            edges: super::clones::Taken::default(),
         }
     }
 
@@ -206,16 +209,17 @@ impl LinesBesideFloats {
     }
 
     /// The room `line` takes, with a hyphen `hyphen` wide at its end.
-    fn width_of(line: &LineBreakData, hyphen: f32) -> f32 {
+    fn width_of(&self, line: &LineBreakData, hyphen: f32) -> f32 {
         let metrics = &line.metrics;
-        metrics.indent.max(0.0) + metrics.advance - metrics.hanging_advance + hyphen
+        let own = metrics.indent.max(0.0) + metrics.advance - metrics.hanging_advance + hyphen;
+        own + self.edges.taken
     }
 
     /// Whether `line` fits beside its initial letter, and how much room is left there then, in CSS
     /// pixels.
     pub fn fits_letter(&self, line: &LineBreakData, hyphen: f32) -> Option<f32> {
         let (_, room) = self.room(&self.slot)?;
-        let left = room - Self::width_of(line, hyphen) / self.scale;
+        let left = room - self.width_of(line, hyphen) / self.scale;
         (left >= -2.0 * SLACK || !self.wraps).then_some(left.max(0.0))
     }
 
@@ -273,7 +277,7 @@ impl LinesBesideFloats {
         let Some(start) = &self.start else {
             return false;
         };
-        let width = Self::width_of(line, hyphen);
+        let width = self.width_of(line, hyphen);
         let height = line.metrics.line_height / self.scale;
         // (nothing goes on for a line with an initial letter that does not fit: `fits_letter`)
         let fits = |slot: &ContentSlot| {
@@ -308,8 +312,17 @@ impl LinesBesideFloats {
         true
     }
 
+    /// How long the line can be, with the edges repeated on it, in device pixels.
+    pub fn all_room(&self) -> f32 {
+        match (self.letter, self.room(&self.slot)) {
+            (Some(_), _) => f32::INFINITY,
+            (None, Some((_, width))) => width * self.scale + SLACK,
+            (None, None) => self.width + SLACK,
+        }
+    }
+
     /// Puts the breaker's line in `slot`.
-    fn take(&self, breaker: &mut BreakLines<'_, TextBrush>) {
+    pub fn take(&self, breaker: &mut BreakLines<'_, TextBrush>) {
         let slot = &self.slot;
         let room = self.room(slot);
         let state = breaker.state_mut();
@@ -318,11 +331,11 @@ impl LinesBesideFloats {
             state.set_layout_max_advance(f32::INFINITY);
             state.set_line_max_advance(f32::INFINITY);
         } else if let Some((x, width)) = room {
-            state.set_line_x(x * self.scale);
-            state.set_line_max_advance(width * self.scale + SLACK);
+            let room = width * self.scale + SLACK;
+            (self.edges).give(state, x * self.scale, room, self.width + SLACK);
         } else {
-            state.set_line_x(0.0);
-            state.set_line_max_advance(self.width + SLACK);
+            let room = self.width + SLACK;
+            self.edges.give(state, 0.0, room, room);
         }
         let top = f64::from(slot.y * self.scale);
         if top > state.line_y() + f64::from(SLACK) {

@@ -82,6 +82,8 @@ pub struct TextLayout {
     pub bidi_controls: Vec<usize>,
     /// acrender: the soft hyphens in `text` that a line may end with, and what is drawn there
     pub hyphens: super::SoftHyphens,
+    /// acrender: the edges of inline elements that are repeated on each of their lines
+    pub clones: super::Clones,
     /// acrender: the edges of inline elements (their inline box ids, sorted) that stand in what is
     /// written from right to left, where the start edge is on the right of the element's content;
     /// `None` when nothing in the text is
@@ -165,6 +167,15 @@ impl LinePiece {
                 },
             },
         };
+        Self::add_part(pieces, (index, line), (node, run, x0, x1));
+    }
+
+    /// Adds what is of `node` from `x0` to `x1`, a glyph run or not, as [`Self::add`] does an item
+    pub(crate) fn add_part(
+        pieces: &mut Vec<LinePiece>,
+        (index, line): (usize, &parley::Line<'_, TextBrush>),
+        (node, run, x0, x1): (NodeId, bool, f32, f32),
+    ) {
         let metrics = line.metrics();
         let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
         match pieces.last_mut() {

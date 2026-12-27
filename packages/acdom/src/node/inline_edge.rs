@@ -4,9 +4,9 @@
 //! rounded background), layout gives each the width of its side's margin + border + padding, and paint
 //! draws the element's background and border between them, per line (blitz-paint `text.rs`).
 //! Their ids are the element's node id with bit 63 set (bit 62 for the end, bit 61 for the room of a
-//! list item's inside marker and bit 60 for the hyphen a line may end with, which are no edges but as
-//! little boxes of their own); slotmap versions (the high 32 bits of a node id) are odd counters that
-//! never get near bit 60.
+//! list item's inside marker, bit 60 for the hyphen a line may end with and bit 59 for the mark behind an
+//! edge that is repeated on each line, `layout::inline::clones`, which are no edges but as little boxes of
+//! their own); slotmap versions (the high 32 bits of a node id) are odd counters that never get near bit 59.
 use crate::traits::node_id::NodeId;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,7 +20,20 @@ impl InlineEdge {
     const END: u64 = 1 << 62;
     const MARKER: u64 = 1 << 61;
     const HYPHEN: u64 = 1 << 60;
-    const FLAGS: u64 = Self::FLAG | Self::END | Self::MARKER | Self::HYPHEN;
+    const MARK: u64 = 1 << 59;
+    const FLAGS: u64 = Self::FLAG | Self::END | Self::MARKER | Self::HYPHEN | Self::MARK;
+
+    /// The id of the mark behind this edge
+    pub(crate) fn mark_id(self) -> u64 {
+        self.id() | Self::MARK
+    }
+
+    /// The edge that the mark with this id is behind, if it is a mark
+    pub(crate) fn marked(id: u64) -> Option<Self> {
+        (id & (Self::FLAG | Self::MARK) == Self::FLAG | Self::MARK)
+            .then(|| Self::of(id))
+            .flatten()
+    }
 
     /// The inline box id of the hyphen of the element `node`, behind a soft hyphen in its text
     pub(crate) fn hyphen_id(node: NodeId) -> u64 {

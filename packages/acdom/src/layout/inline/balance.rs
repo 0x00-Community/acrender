@@ -26,7 +26,7 @@ pub(super) fn balanced_lines(
 ) -> Vec<(usize, u32)> {
     const ROUNDING: f32 = 0.01;
     // the room beside a float is known for the lines there were when it was placed
-    let is_float = |id| crate::node::InlineEdge::hyphen_of(id).is_none();
+    let is_float = |id| crate::node::InlineEdge::of(id).is_none();
     let beside = |float: &parley::FloatedBox| float.index > 0 && is_float(float.id);
     if inline.layout.floated_boxes().any(beside) {
         return Vec::new();
@@ -37,7 +37,11 @@ pub(super) fn balanced_lines(
         .map(|line| {
             let metrics = line.metrics();
             Line {
-                room: metrics.inline_max_coord - metrics.inline_min_coord,
+                room: match inline.clones.is_empty() {
+                    true => metrics.inline_max_coord - metrics.inline_min_coord,
+                    // (that is without the edges repeated on the line)
+                    false => width,
+                },
                 last: matches!(
                     line.break_reason(),
                     BreakReason::Explicit | BreakReason::None
@@ -48,13 +52,21 @@ pub(super) fn balanced_lines(
 
     let mut balanced: Vec<std::ops::Range<usize>> = Vec::new();
     let mut hyphens = super::hyphens::Lines::new(&inline.hyphens);
+    let mut clones = super::clones::Lines::new((&inline.clones, &inline.text), &inline.layout);
     let mut breaker = inline.layout.break_lines();
     breaker.state_mut().set_layout_max_advance(width + ROUNDING);
     // Breaks the lines of one paragraph in no more than `room`; whether that was all of it
-    let mut fill = |breaker: &mut parley::BreakLines<'_, _>, lines: &[Line], room: f32| {
+    let mut fill = |breaker: &mut parley::BreakLines<'_, _>,
+                    clones: &mut Option<super::clones::Lines<'_>>,
+                    lines: &[Line],
+                    room: f32| {
         for line in lines {
-            let state = breaker.state_mut();
-            state.set_line_max_advance(line.room.min(room) + ROUNDING);
+            let room = line.room.min(room) + ROUNDING;
+            let edges = (clones.as_ref()).map_or_else(Default::default, |clones| clones.taken());
+            edges.give(breaker.state_mut(), 0.0, room, width + ROUNDING);
+            if let Some(clones) = clones {
+                clones.start(breaker);
+            }
             if let Some(hyphens) = &mut hyphens {
                 hyphens.start(breaker);
             }
@@ -64,15 +76,31 @@ pub(super) fn balanced_lines(
                         if let Some(hyphens) = &mut hyphens {
                             hyphens.meets(&found);
                         }
+                        if let Some(clones) = clones {
+                            clones.meets(&found);
+                        }
                     }
                     Some(YieldData::LineBreak(line))
                         if hyphens
                             .as_mut()
                             .is_some_and(|hyphens| hyphens.refuses(breaker, &line)) => {}
-                    Some(YieldData::LineBreak(line)) => match line.reason {
-                        BreakReason::Explicit | BreakReason::None => return true,
-                        _ => break,
-                    },
+                    Some(YieldData::LineBreak(line)) => {
+                        if let Some(clones) = clones {
+                            if clones.refuses(breaker, &line, room) {
+                                let edges = clones.taken();
+                                edges.give(breaker.state_mut(), 0.0, room, width + ROUNDING);
+                                if let Some(hyphens) = &mut hyphens {
+                                    hyphens.start(breaker);
+                                }
+                                continue;
+                            }
+                            clones.end(Some(&line));
+                        }
+                        match line.reason {
+                            BreakReason::Explicit | BreakReason::None => return true,
+                            _ => break,
+                        }
+                    }
                     Some(_) => {}
                     None => return true,
                 }
@@ -87,16 +115,18 @@ pub(super) fn balanced_lines(
         let most = paragraph.iter().map(|line| line.room).fold(0.0, f32::max);
         let clamped = clamp.is_some_and(|clamp| range.end > clamp);
         if clamped || !(2..=MOST_LINES).contains(&paragraph.len()) || narrowest >= most {
-            fill(&mut breaker, paragraph, f32::INFINITY);
+            fill(&mut breaker, &mut clones, paragraph, f32::INFINITY);
             continue;
         }
         let start = breaker.state().clone();
+        let edges = clones.clone();
         let enough = least_room([narrowest, most], precision, |room| {
-            let all = fill(&mut breaker, paragraph, room);
+            let all = fill(&mut breaker, &mut clones, paragraph, room);
             breaker.revert_to(start.clone());
+            clones.clone_from(&edges);
             all
         });
-        fill(&mut breaker, paragraph, enough);
+        fill(&mut breaker, &mut clones, paragraph, enough);
         balanced.push(range);
     }
     breaker.finish();

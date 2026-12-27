@@ -406,6 +406,9 @@ fn draw_inline_pieces<'dom>(
             }
         }
     }
+    if let Some(text) = text {
+        repeat_edges(&mut fragments, (doc, inline_root_id), text);
+    }
     // line by line, outer elements first, so nested backgrounds sit on top: by how deep they are
     // in the inline root (an edge-less element is first seen at a run, maybe after an edge of an
     // element in it), then by when they opened
@@ -475,6 +478,7 @@ fn draw_inline_pieces<'dom>(
         let piece = fragment.edges(doc, transform, basis, (moved, content));
         if let Some(piece) = &piece
             && piece.has_images(what)
+            && !acdom::node::repeats_edges(piece.style)
         {
             let strip = strips.entry(fragment.node).or_default();
             strip.push((fragment.line, piece.width()));
@@ -647,6 +651,40 @@ impl Edges<'_> {
             InlinePaint::Backgrounds => has_images(&groups.background_image().0),
             InlinePaint::Outlines => false,
             InlinePaint::Masks => has_images(&groups.mask_image().0),
+        }
+    }
+}
+
+/// acrender: gives the pieces of the elements with `box-decoration-break: clone` the edges they have on each
+/// line, and has the pieces of those around them go around these
+fn repeat_edges(
+    fragments: &mut [InlineFragment],
+    (doc, root): (&BaseDocument, NodeId),
+    text: &acdom::node::TextLayout,
+) {
+    if text.clones.sides.is_empty() {
+        return;
+    }
+    let mut pieces: HashMap<(usize, NodeId), Vec<usize>> = HashMap::new();
+    for (index, fragment) in fragments.iter().enumerate() {
+        let of = pieces.entry((fragment.line, fragment.node)).or_default();
+        of.push(index);
+    }
+    for side in &text.clones.sides {
+        let (x0, x1) = (f64::from(side.x0), f64::from(side.x1));
+        let mut node = Some(side.node);
+        while let Some(id) = node {
+            for &index in pieces.get(&(side.line, id)).into_iter().flatten() {
+                let fragment = &mut fragments[index];
+                match (id == side.node, side.right) {
+                    (true, true) => fragment.end = fragment.end.or(Some(x1)),
+                    (true, false) => fragment.start = fragment.start.or(Some(x0)),
+                    (false, true) => fragment.right = fragment.right.max(x1),
+                    (false, false) => fragment.left = fragment.left.min(x0),
+                }
+            }
+            let around = doc.get_node(id).and_then(|node| node.parent);
+            node = around.filter(|&around| around != root);
         }
     }
 }

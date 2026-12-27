@@ -20,7 +20,7 @@ mod svg;
 mod text;
 mod text_range; // acrender
 
-pub use crate::layout::inline::SoftHyphens; // acrender
+pub use crate::layout::inline::{CloneSide, Clones, SoftHyphens, repeats_edges}; // acrender
 pub use attributes::{Attribute, Attributes};
 pub(crate) use baseline::shifts_off_baseline; // acrender
 pub use baseline::{BaselineChains, BaselinePlace}; // acrender

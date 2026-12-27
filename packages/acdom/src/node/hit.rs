@@ -284,8 +284,12 @@ impl Node {
                 y: inset.top + text.block_offset,
             };
             let basis = geometry.size.width - inset.left - inset.right;
-            let around = |(id, _): &(NodeId, _)| self.inline_elements_from(*id, layer);
-            for element in items.iter().flat_map(around) {
+            // acrender: and the edges repeated on the line
+            let repeated = (text.clones.on_line(index))
+                .filter(|side| meets(px, dx + side.x0, dx + side.x1))
+                .map(|side| side.node);
+            let there = items.iter().map(|(id, _)| *id).chain(repeated);
+            for element in there.flat_map(|id| self.inline_elements_from(id, layer)) {
                 let of_layer = text.layer_of(element.id) == layer_id;
                 if !of_layer || element.lets_hits_through() {
                     continue;

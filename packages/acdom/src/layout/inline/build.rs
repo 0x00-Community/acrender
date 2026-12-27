@@ -91,6 +91,21 @@ fn end_edges(nodes: &crate::NodeTree, pending: &[Step]) -> usize {
     edges
 }
 
+/// acrender: marks where `edge` is, just added, when the lines repeat it (`clones`)
+fn mark_clone(
+    builder: &mut TreeBuilder<TextBrush>,
+    nodes: &crate::NodeTree,
+    edge: crate::node::InlineEdge,
+) {
+    let style = nodes.get(edge.node).and_then(|node| node.style());
+    if style.is_some_and(|style| super::clones::repeats_edges(style)) {
+        builder.push_floated_box(FloatedBox {
+            id: edge.mark_id(),
+            index: 0,
+        });
+    }
+}
+
 fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
     let style = styles.nodes.get(id).and_then(|node| styles.of(node));
     style.map_or(0.0, |style| acss_to_parley::letter_spacing(style))
@@ -323,6 +338,7 @@ fn build_with_marks(
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
     text_layout.bidi_controls = bidi.done(); // acrender
     text_layout.hyphens = hyphens::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale); // acrender
+    text_layout.clones = super::clones::Clones::find(&text_layout.layout); // acrender
     let boxes = || (text_layout.layout.inline_boxes()).map(|ibox| (ibox.id, ibox.index));
     let levels = match boxes().len() {
         0 => None,
@@ -500,6 +516,7 @@ fn build_with_marks(
                         push_box(builder, edge, spacing);
                         breaks.object(builder.text(), Object::EndEdge);
                         if let Some(of) = of {
+                            mark_clone(builder, nodes, of);
                             bidi.hold(of, builder, breaks);
                         }
                     }
@@ -676,6 +693,7 @@ fn build_with_marks(
                                             letter_spacing_of(styles, node_id),
                                         );
                                         breaks.object(builder.text(), Object::StartEdge);
+                                        mark_clone(builder, nodes, of(false));
                                         Step::Close(Some(edge(true)), in_bidi)
                                     }
                                     false if in_bidi => Step::Close(None, true),

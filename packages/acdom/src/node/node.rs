@@ -2517,8 +2517,8 @@ impl Node {
         // A rect per line box (the target's fragments on that line), and one more for preserved
         // white space it has hanging at the line's end
         lines
-            .filter_map(|index| layout.get(index))
-            .flat_map(move |line| {
+            .filter_map(|index| Some((index, layout.get(index)?)))
+            .flat_map(move |(index, line)| {
                 // acrender: the white space hanging at the line's end: collapsible white space there
                 // is in no fragment (an element with nothing else there gets an empty one where it
                 // starts), preserved white space is a fragment of its own
@@ -2601,6 +2601,16 @@ impl Node {
                                 witness(3, inline_box.y + rise);
                             }
                         }
+                    }
+                }
+
+                // acrender: and what is repeated on the line of the edges of this element and those in it
+                let repeated = text.clones.on_line(index);
+                for side in repeated.filter(|side| inside.contains_key(&side.node)) {
+                    match (side.node == self.id, side.right) {
+                        (true, true) => widen(side.x0, side.x0 + edges.right),
+                        (true, false) => widen(side.x1 - edges.left, side.x1),
+                        (false, _) => widen(side.x0, side.x1),
                     }
                 }
 
