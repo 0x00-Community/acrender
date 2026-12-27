@@ -135,6 +135,11 @@ impl<'a> OpenSpans<'a> {
         }
     }
 
+    /// Whether the first line has a style of its own
+    pub(super) fn has_first_line(&self) -> bool {
+        self.line.is_some()
+    }
+
     /// What comes next is not in the first line
     pub(super) fn end_first_line(&mut self, builder: &mut TreeBuilder<TextBrush>) {
         let Some(open) = self.open.take() else {

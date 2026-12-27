@@ -1096,7 +1096,7 @@ mod tests {
             ("<i>ab </i><u></u>", "[ab ]*"),
             ("<i>ab </i> <b style='white-space: pre'> </b>", "[ab ] "),
             ("<i style='white-space: pre'> ab </i>", "[ ab ]"),
-            ("<i style='white-space: pre-line'> ab \n </i> c", "[ab\n|]c"),
+            ("<i style='white-space: pre-line'> ab \n </i> c", "[ab]\n|c"),
         ];
         assert_eq!(
             lines(&cases.map(|(row, _)| row)),

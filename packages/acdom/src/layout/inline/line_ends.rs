@@ -50,6 +50,15 @@ fn is_collapsible(collapse: WhiteSpaceCollapse) -> fn(char) -> bool {
     }
 }
 
+/// Whether `node` is not there at the start of a line, not even as a box out of flow
+pub(super) fn is_nothing(nodes: &NodeTree, node: NodeId) -> bool {
+    nodes.get(node).is_none_or(|node| {
+        matches!(Content::of(nodes, node), Content::None)
+            && !node.is_out_of_flow()
+            && (node.style()).is_none_or(|style| *style.groups.float() == Float::None)
+    })
+}
+
 fn is_break(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
@@ -158,9 +167,10 @@ fn goes_on(nodes: &NodeTree, pending: &[Step]) -> bool {
             return !is_break(first);
         }
     }
-    let visits = pending.iter().rev().filter_map(|step| match step {
+    let before_break = (pending.iter().rev()).take_while(|step| !matches!(step, Step::Break));
+    let visits = before_break.filter_map(|step| match step {
         Step::Visit(node, _) | Step::Hoisted(node) => Some(*node),
-        Step::Rest(..) | Step::Close(..) | Step::CloseAt(..) => None,
+        Step::Rest(..) | Step::Close(..) | Step::CloseAt(..) | Step::Break => None,
     });
     first_content(nodes, visits).unwrap_or(false)
 }

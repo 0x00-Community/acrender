@@ -25,13 +25,14 @@ use crate::{
 /// text has, or the end of an element's span (and the box of its end edge, whether
 /// it is one of [`Bidi`], or for an element without edges where in the text it starts), or the text of a `display: contents`
 /// element that is laid out as if it were around it, or what the first line leaves of a text, from so
-/// many bytes on
+/// many bytes on, or a line break that comes after the end edges behind it
 pub(super) enum Step {
     Visit(NodeId, NodeId),
     Rest(NodeId, NodeId, usize),
     Close(Option<InlineBox>, bool),
     CloseAt(NodeId, crate::node::SpanStart),
     Hoisted(NodeId),
+    Break,
 }
 
 /// acrender: what the content of a layout is asked about later: where its empty spans start, and
@@ -60,6 +61,34 @@ pub(super) fn push_box(builder: &mut TreeBuilder<TextBrush>, item: InlineBox, sp
     ]);
     builder.push_inline_box(item);
     builder.pop_style_span();
+}
+
+/// acrender: adds a forced break
+fn add_break(builder: &mut TreeBuilder<TextBrush>, bidi: &mut Bidi, breaks: &mut Sources<NodeId>) {
+    bidi.suspend(builder, breaks);
+    // (on the baseline of the element it is in, which is moved by itself)
+    builder.push_style_modification_span(&[
+        parley::StyleProperty::WhiteSpaceCollapse(WhiteSpaceCollapse::Preserve),
+        parley::StyleProperty::VerticalAlign(Default::default()),
+    ]);
+    builder.push_text("\n");
+    builder.pop_style_span();
+    bidi.resume(builder, breaks);
+}
+
+/// acrender: how many of the next steps of `pending` are up to the last end edge that a line break before
+/// them has on its line: as in Chrome, all those that nothing comes before
+fn end_edges(nodes: &crate::NodeTree, pending: &[Step]) -> usize {
+    let mut edges = 0;
+    for (nth, step) in pending.iter().rev().enumerate() {
+        match step {
+            Step::Close(Some(_), _) => edges = nth + 1,
+            Step::Close(None, _) | Step::CloseAt(..) => {}
+            Step::Visit(node, _) if super::line_ends::is_nothing(nodes, *node) => {}
+            _ => break,
+        }
+    }
+    edges
 }
 
 fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
@@ -488,6 +517,13 @@ fn build_with_marks(
                     spans.pop(builder);
                     continue;
                 }
+                Step::Break => {
+                    add_break(builder, bidi, breaks);
+                    line_ends.added(builder.text());
+                    text_transformer.word_break(builder);
+                    spans.end_first_line(builder);
+                    continue;
+                }
                 Step::Hoisted(node_id) => {
                     let Some(parent) = nodes[node_id].parent else {
                         continue;
@@ -595,20 +631,8 @@ fn build_with_marks(
                                         space: false,
                                     },
                                 );
-                                bidi.suspend(builder, breaks);
-                                // (on the baseline of the element it is in, which is moved by itself)
-                                builder.push_style_modification_span(&[
-                                    parley::StyleProperty::WhiteSpaceCollapse(
-                                        WhiteSpaceCollapse::Preserve,
-                                    ),
-                                    parley::StyleProperty::VerticalAlign(Default::default()),
-                                ]);
-                                builder.push_text("\n");
-                                builder.pop_style_span();
-                                line_ends.added(builder.text());
-                                bidi.resume(builder, breaks);
-                                text_transformer.word_break(builder);
-                                spans.end_first_line(builder);
+                                let edges = end_edges(nodes, &pending);
+                                pending.insert(pending.len() - edges, Step::Break);
                             } else {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                                 let inside = || {
@@ -747,6 +771,24 @@ fn build_with_marks(
                         .map_or(WhiteSpaceCollapse::Collapse, |style| {
                             acss_to_parley::white_space_collapse(style)
                         });
+                    // a line break at its end comes after the end edges behind it
+                    let is_blank = match collapse {
+                        WhiteSpaceCollapse::PreserveBreaks => |c| matches!(c, ' ' | '\t'),
+                        _ => |_| false,
+                    };
+                    let before = text.trim_end_matches(is_blank).strip_suffix('\n');
+                    let edges = match before {
+                        Some(_) if collapse == WhiteSpaceCollapse::Collapse => 0,
+                        Some(_) if !spans.has_first_line() => end_edges(nodes, &pending),
+                        _ => 0,
+                    };
+                    let text = match edges {
+                        0 => text,
+                        _ => {
+                            pending.insert(pending.len() - edges, Step::Break);
+                            before.unwrap_or(text).trim_end_matches(is_blank)
+                        }
+                    };
                     let keeps_tabs = text.contains('\t')
                         && matches!(
                             collapse,
