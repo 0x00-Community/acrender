@@ -3,7 +3,7 @@ use acss::properties::keywords::BaselineSource;
 use std::collections::HashMap;
 use taffy::{
     AvailableSpace, CompactLength, CoreStyle as _, LayoutInput, LayoutPartialTree as _,
-    MaybeMath as _, MaybeResolve as _, Overflow, ResolveOrZero as _, Size,
+    MaybeMath as _, MaybeResolve as _, Overflow, ResolveOrZero as _, RunMode, Size,
 };
 
 #[cfg(feature = "floats")]
@@ -13,7 +13,7 @@ use acss_taffy::StyleFlags;
 
 use crate::layout::LayoutPassState;
 use crate::layout::display::{Display, DisplayInside};
-use crate::layout::resolve_calc_value;
+use crate::layout::{dom_node_id, resolve_calc_value};
 use crate::node::TextBrush;
 
 /// Subtract a child's margins from the definite axes of the available space it is laid out in.
@@ -574,6 +574,7 @@ impl LayoutPassState<'_> {
                         padding.bottom + border.bottom
                     });
                 let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
+                let is_replaced = style.is_replaced();
                 drop(style);
 
                 if is_out_of_flow || is_floated {
@@ -581,8 +582,15 @@ impl LayoutPassState<'_> {
                     ibox.height = 0.0;
                     ibox.baseline = None;
                 } else {
-                    let output =
+                    let mut output =
                         self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
+                    if exports_baseline && !is_replaced {
+                        self.look_for_baselines(
+                            taffy::NodeId::from(ibox.id),
+                            box_inputs,
+                            &mut output,
+                        );
+                    }
                     ibox.width = (margin.left + margin.right + output.size.width) * scale;
                     ibox.baseline = if exports_baseline {
                         let baseline = if uses_last_baseline {
@@ -620,6 +628,40 @@ impl LayoutPassState<'_> {
                 }
             });
         }
+    }
+
+    /// acrender: taffy measures a flex or grid container, and any box whose size its style says,
+    /// without its baselines. A line puts such a box on its own bottom edge then, and what holds the
+    /// line is measured less high than it is laid out: a grid or flex item with a button in it. The
+    /// box is laid out for them, once for each size it is measured at
+    fn look_for_baselines(
+        &mut self,
+        node: taffy::NodeId,
+        inputs: LayoutInput,
+        output: &mut taffy::LayoutOutput,
+    ) {
+        let measured = inputs.run_mode == RunMode::ComputeSize
+            && inputs.axis != taffy::RequestedAxis::Horizontal;
+        if !measured || output.baselines != taffy::Baselines::NONE {
+            return;
+        }
+        let data = self.nodes[dom_node_id(node)].layout_data_mut();
+        if data.measured_baselines.knows(output.size) {
+            let known = data.measured_baselines.at(output.size);
+            output.baselines = known.unwrap_or(taffy::Baselines::NONE);
+            return;
+        }
+        let laid_out = self.compute_child_layout(
+            node,
+            LayoutInput {
+                run_mode: RunMode::PerformLayout,
+                axis: taffy::RequestedAxis::Both,
+                ..inputs
+            },
+        );
+        output.baselines = laid_out.baselines;
+        let data = self.nodes[dom_node_id(node)].layout_data_mut();
+        data.measured_baselines.store_laid_out(output);
     }
 
     #[cfg(feature = "floats")]

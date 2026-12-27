@@ -93,4 +93,40 @@ mod tests {
         assert_eq!(widths("auto", "20%"), [80.0, 100.0]);
         assert_eq!(widths("min-content", "20%"), [50.0, 70.0]);
     }
+
+    /// As high as the same line in a block, which is laid out without being measured before
+    #[test]
+    fn a_line_in_an_item_is_as_high_as_the_baselines_of_its_boxes_make_it() {
+        let boxes = [
+            "<button>x</button>",
+            "<button></button>",
+            "<b style='display: inline-block'>x</b>",
+            "<b style='display: inline-flex; height: 90px'>x</b>",
+            "<b style='display: inline-grid; height: auto'>x</b>",
+            "<b style='display: inline-block'></b>",
+            "<b style='display: inline-flex; contain: layout'>x</b>",
+        ];
+        for one in boxes {
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                font_ctx: Some(test_html::go_mono_font_ctx()),
+                ..Default::default()
+            };
+            let html = format!(
+                "<!doctype html><style>body {{ font: 20px/30px 'Go Mono' }}
+                 button, b {{ font: inherit; box-sizing: border-box; width: 60px; height: 20px; padding: 4px 8px 9px }}</style>
+                 <div id=a>{one}</div><div style='display: grid'><div id=b>{one}</div></div>
+                 <div style='display: flex'><div id=c>{one}</div></div>"
+            );
+            let mut doc = test_html::load(&html, config);
+            doc.resolve(0.0);
+            let height = |id| {
+                let id = doc.get_element_by_id(id).unwrap();
+                doc.nodes[id].final_layout().size.height
+            };
+            let alone = height("a");
+            assert!(alone > 20.0, "{one}: {alone}");
+            assert_eq!([height("b"), height("c")], [alone; 2], "{one}");
+        }
+    }
 }

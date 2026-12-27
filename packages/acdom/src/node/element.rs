@@ -241,14 +241,27 @@ impl MeasuredBaselines {
     const MOST: usize = 9;
 
     pub(crate) fn store(&mut self, output: &taffy::LayoutOutput) {
-        if output.baselines == taffy::Baselines::NONE && self.0.is_empty() {
+        // (none are known of a box taffy sized without looking at its lines: see `store_laid_out`)
+        if output.baselines == taffy::Baselines::NONE
+            && (self.0.is_empty() || self.knows(output.size))
+        {
             return;
         }
+        self.store_laid_out(output);
+    }
+
+    /// Keeps the baselines of a box that was laid out for them, also that it has none
+    pub(crate) fn store_laid_out(&mut self, output: &taffy::LayoutOutput) {
         self.0.retain(|(size, _)| *size != output.size);
         if self.0.len() == Self::MOST {
             self.0.remove(0);
         }
         self.0.push((output.size, output.baselines));
+    }
+
+    /// Whether something is kept for `size`
+    pub(crate) fn knows(&self, size: taffy::Size<f32>) -> bool {
+        self.0.iter().any(|(at, _)| *at == size)
     }
 
     /// The baselines at `size`; `None` when they are not known
