@@ -622,7 +622,9 @@ impl Walk<'_> {
                     to += piece.margin_top;
                 }
             } else {
-                if let Some(previous) = previous_at.filter(|_| in_flow) {
+                // (what floats keep it from, which is more than its margins)
+                let clearance = piece.clears && to - end > margin + piece.margin_top + SLACK;
+                if let Some(previous) = previous_at.filter(|_| in_flow && !clearance) {
                     // A margin that a column ends in ends with it
                     let next = self.shape.end(self.shape.last(previous, end));
                     if to > next && end <= next + SLACK {

@@ -115,6 +115,15 @@ const CASES: &[Case] = &[
         ],
     ),
     (
+        "clearance",
+        r#"<div id=m style="columns:3;width:320px;column-gap:10px;column-fill:auto;height:100px"><div><div id=f style="float:left;width:15px;height:250px"></div></div><div id=a style="clear:left;height:10px"></div></div>"#,
+        &[
+            "m: 0 0 320 100",
+            "f: 0 0 15 100 | 110 0 15 100 | 220 0 15 50",
+            "a: 220 50 100 10",
+        ],
+    ),
+    (
         "forcedlast",
         r#"<div id=m style="columns:3;width:320px;column-gap:10px;line-height:20px"><p id=a style="margin:0;break-after:column"><span>l</span><br></p><p id=b style="margin:0;break-after:column"><span>l</span><br></p><p id=c style="margin:0;break-after:column"><span>l</span><br></p><p id=d style="margin:0"><span>l</span><br></p></div>"#,
         &[
