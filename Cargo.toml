@@ -33,7 +33,7 @@ thin-vec = "=0.2.21"
 
 # Taffy + Parley + Fontations
 # DioxusLabs/taffy stable registry release
-taffy = { version = "=0.16.1", default-features = false, features = [
+taffy = { version = "=0.17.0", default-features = false, features = [
     "std",
     "flexbox",
     "flexbox_balance",
