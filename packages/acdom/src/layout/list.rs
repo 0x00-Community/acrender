@@ -9,13 +9,13 @@
 //! part of the layout of the item: it goes beside the item, on the baseline of the first line in it
 //! ([`LayoutPassState::place_marker`](super::LayoutPassState::place_marker)).
 
+use crate::generated::GeneratedImage;
 use crate::layout::construct::{create_generated, generated_image};
 use crate::layout::display::Display;
 use crate::layout::text_transform::{CaseTransform, TextTransformer};
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::{Direction, ListStylePosition, WritingMode};
 use acss::values::content::ContentOf;
-use acss::values::image::ImageOf;
 use acss::values::list::ListStyleType;
 use thin_vec::ThinVec;
 
@@ -69,7 +69,7 @@ pub(super) fn build_marker(doc: &mut BaseDocument, item: NodeId) {
 /// What the box of a marker is made for
 enum MarkerBox {
     Styled,
-    Image(String),
+    Image(GeneratedImage),
 }
 
 /// Gives `item` the box its marker needs, in the marker's style now, and says which it is
@@ -80,9 +80,7 @@ fn sync_marker_box(doc: &mut BaseDocument, item: NodeId, wanted: Option<MarkerBo
         match &wanted {
             None => false,
             Some(MarkerBox::Styled) => !node.is_generated_image(),
-            Some(MarkerBox::Image(url)) => {
-                node.is_generated_image() && node.attr(crate::local_name!("src")) == Some(url)
-            }
+            Some(MarkerBox::Image(image)) => image.is_shown_by(node),
         }
     };
     if let Some(id) = old {
@@ -101,7 +99,7 @@ fn sync_marker_box(doc: &mut BaseDocument, item: NodeId, wanted: Option<MarkerBo
             let name = crate::qual_name!("div", html);
             (ElementData::new(name, Vec::new()), false)
         }
-        Some(MarkerBox::Image(url)) => (generated_image(&url), true),
+        Some(MarkerBox::Image(image)) => (generated_image(&image), true),
     };
     let id = create_generated(doc, item, data);
     if let Some(element) = doc.nodes[item].element_data_mut() {
@@ -132,17 +130,16 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
     let image = match (&content, groups.list_style_image()) {
         (Some(pieces), _) => match &pieces[..] {
             [] => return None,
-            [Piece::Image(url)] => Some(url.clone()),
+            [Piece::Image(image)] => Some(image.clone()),
             _ => None,
         },
-        (None, ImageOf::Url(url)) => Some(url.href.to_string()),
-        _ => None,
+        (None, image) => doc.generated_image(image),
     };
     // an image that cannot be shown leaves the marker to `list-style-type`
-    let image = image.filter(|url| {
+    let image = image.filter(|image| {
         let shown = doc.nodes[item].marker().map(|id| &doc.nodes[id]);
         !shown.is_some_and(|node| {
-            node.attr(crate::local_name!("src")) == Some(url)
+            image.is_shown_by(node)
                 && (node.element_data())
                     .and_then(|e| e.image_request.as_ref())
                     .is_some_and(|request| request.failed)
@@ -209,7 +206,7 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
         (marker, _) => marker,
     };
     let wanted = match (image, &own) {
-        (Some(url), _) => Some(MarkerBox::Image(url)),
+        (Some(image), _) => Some(MarkerBox::Image(image)),
         (None, Some(_)) => Some(MarkerBox::Styled),
         (None, None) => None,
     };

@@ -340,7 +340,9 @@ impl ElementCx<'_, '_> {
     /// none (yet)
     fn border_picture(&self, area: Size) -> Option<Picture> {
         let number = self.scale_of_images();
-        let image = match self.style.groups.border_image_source() {
+        let source = self.style.groups.border_image_source();
+        let (source, density) = self.context.dom.used_image(source);
+        let image = match source {
             ImageOf::Gradient(gradient) => {
                 let (gradient, own) =
                     to_peniko_gradient(&self.style, gradient, area.to_rect(), self.scale);
@@ -360,7 +362,7 @@ impl ElementCx<'_, '_> {
                 let quality = to_image_quality(*self.style.groups.image_rendering());
                 Some(Picture {
                     size: Size::new(raster.width.into(), raster.height.into()),
-                    number: 1.0,
+                    number: density.into(),
                     device: number,
                     source: Source::Raster(raster.clone(), quality),
                 })

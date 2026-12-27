@@ -1,3 +1,4 @@
+use crate::generated::GeneratedImage;
 use crate::layout::editable::holds_line_when_empty;
 use crate::traits::node_id::NodeId;
 use core::str;
@@ -948,15 +949,16 @@ pub(super) fn create_generated(
 
 /// acrender: what an image that CSS puts in the page is made as: an `<img>` that says nothing when
 /// it cannot be shown
-pub(super) fn generated_image(url: &str) -> ElementData {
+pub(super) fn generated_image(image: &GeneratedImage) -> ElementData {
     let name = |local| QualName::new(None, ns!(html), local);
     let attr = |local: LocalName, value: &str| crate::Attribute {
         name: QualName::new(None, ns!(), local),
         value: value.into(),
     };
+    let (source, value) = image.attribute();
     ElementData::new(
         name(local_name!("img")),
-        vec![attr(local_name!("src"), url), attr(local_name!("alt"), "")],
+        vec![attr(source, &value), attr(local_name!("alt"), "")],
     )
 }
 
@@ -969,9 +971,7 @@ fn sync_pieces(doc: &mut BaseDocument, box_id: NodeId, pieces: &[Piece]) -> bool
             let child = &doc.nodes[child];
             match piece {
                 Piece::Text(_) => child.is_text_node(),
-                Piece::Image(url) => {
-                    child.is_generated_image() && child.attr(local_name!("src")) == Some(url)
-                }
+                Piece::Image(image) => image.is_shown_by(child),
             }
         });
     if same_kinds {
@@ -1001,8 +1001,8 @@ fn sync_pieces(doc: &mut BaseDocument, box_id: NodeId, pieces: &[Piece]) -> bool
                 doc.nodes[child].parent = Some(box_id);
                 child
             }
-            Piece::Image(url) => {
-                let child = create_generated(doc, box_id, generated_image(url));
+            Piece::Image(image) => {
+                let child = create_generated(doc, box_id, generated_image(image));
                 doc.acss_refresh_box(child);
                 doc.update_image(child, ImageUpdate::Element);
                 child

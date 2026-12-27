@@ -12,10 +12,10 @@ use std::collections::{HashMap, HashSet};
 
 use acss::properties::Affects;
 use acss::values::content::{ContentOf, CounterStyle, ItemOf, Quotes};
-use acss::values::image::ImageOf;
+use acss::values::image::{ComputedImage, ImageOf};
 use acss::values::list::ListStyleType;
 use acss::{ComputedStyle, Pseudo};
-use markup5ever::local_name;
+use markup5ever::{LocalName, local_name};
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::traits::node_id::NodeId;
@@ -46,7 +46,31 @@ pub(crate) struct Generated {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Piece {
     Text(String),
-    Image(String),
+    Image(GeneratedImage),
+}
+
+/// A picture that `content` or `list-style-image` puts in the page
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GeneratedImage {
+    pub url: String,
+    /// image px per CSS px, which an `image-set()` says
+    pub density: f32,
+}
+
+impl GeneratedImage {
+    /// The attribute of an `<img>` that shows it, and its value
+    pub(crate) fn attribute(&self) -> (LocalName, String) {
+        match self.density {
+            1.0 => (local_name!("src"), self.url.clone()),
+            density => (local_name!("srcset"), format!("{} {density}x", self.url)),
+        }
+    }
+
+    /// Whether `node` was made to show it
+    pub(crate) fn is_shown_by(&self, node: &Node) -> bool {
+        let (name, value) = self.attribute();
+        node.is_generated_image() && node.attr(name) == Some(&value)
+    }
 }
 
 fn writes_values(style: &ComputedStyle) -> bool {
@@ -540,6 +564,17 @@ impl BaseDocument {
         format!("{}{}{}", text.prefix, text.text, text.suffix)
     }
 
+    /// The picture `image` shows, when it is one from a URL
+    pub(crate) fn generated_image(&self, image: &ComputedImage) -> Option<GeneratedImage> {
+        match self.used_image(image) {
+            (ImageOf::Url(url), density) => Some(GeneratedImage {
+                url: url.href.to_string(),
+                density,
+            }),
+            _ => None,
+        }
+    }
+
     /// The pieces of the `content` of a pseudo-element of `node_id`, text next to text as one;
     /// `None` when it is `normal` or `none`
     pub(crate) fn content_pieces(
@@ -557,11 +592,10 @@ impl BaseDocument {
         for item in items {
             let text = match item {
                 ItemOf::String(text) => text,
-                ItemOf::Image(ImageOf::Url(url)) => {
-                    pieces.push(Piece::Image(url.href.to_string()));
+                ItemOf::Image(image) => {
+                    pieces.extend(self.generated_image(image).map(Piece::Image));
                     continue;
                 }
-                ItemOf::Image(_) => continue,
                 _ => match written.next() {
                     Some(text) => text,
                     None => continue,
