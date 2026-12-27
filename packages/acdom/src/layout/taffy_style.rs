@@ -112,16 +112,21 @@ impl Node {
             })
     }
 
-    /// acrender: whether the node is a table cell (`display: table-cell`)
+    /// acrender: whether the node is a table cell (`display: table-cell`, which form controls and
+    /// images do not become)
     pub fn is_table_cell(&self) -> bool {
-        self.style().is_some_and(|style| {
-            matches!(
-                *style.groups.display(),
-                acss::values::display::Display::Internal(
-                    acss::values::display::Internal::TableCell
+        let never = self
+            .element_data()
+            .is_some_and(|element| element.is_never_of_table());
+        !never
+            && self.style().is_some_and(|style| {
+                matches!(
+                    *style.groups.display(),
+                    acss::values::display::Display::Internal(
+                        acss::values::display::Internal::TableCell
+                    )
                 )
-            )
-        })
+            })
     }
 
     /// acrender: whether this is a table cell that `empty-cells: hide` leaves unpainted: one of the
