@@ -36,6 +36,68 @@ pub(super) fn keyword<L>(size: &SizeOf<L>) -> Option<Keyword> {
     }
 }
 
+/// The size, in terms of its `box-sizing`, a positioned box in `area` has that fills the room between its
+/// insets with its margins
+fn room_between_insets(
+    style: &super::taffy_style::LayoutStyle<'_>,
+    candidate: &taffy::OofCandidate,
+    area: taffy::OofPositioningArea,
+) -> Size<f32> {
+    let basis = Some(area.size.width);
+    let inset = style.inset();
+    let inset = taffy::Rect {
+        left: inset.left.maybe_resolve(basis, resolve_calc_value),
+        right: inset.right.maybe_resolve(basis, resolve_calc_value),
+        top: inset
+            .top
+            .maybe_resolve(area.size.height, resolve_calc_value),
+        bottom: inset
+            .bottom
+            .maybe_resolve(area.size.height, resolve_calc_value),
+    };
+    // Without an inset the room is from where the box would be in the flow
+    let room = |size: f32, at: taffy::AxisStaticPosition, offset: f32, insets: [Option<f32>; 2]| {
+        let [None, None] = insets else {
+            return size - insets[0].unwrap_or(0.0) - insets[1].unwrap_or(0.0);
+        };
+        let (start, end) = (at.area.start - offset, at.area.end - offset);
+        match at.align.keyword {
+            taffy::AxisStaticEdge::Start => size - start,
+            taffy::AxisStaticEdge::End => end,
+            taffy::AxisStaticEdge::Center => {
+                let center = (start + end) / 2.0;
+                2.0 * center.min(size - center)
+            }
+        }
+    };
+    let at = candidate.static_position;
+    let margin = style.margin().resolve_or_zero(basis, resolve_calc_value);
+    let around = match style.box_sizing() {
+        taffy::BoxSizing::ContentBox => {
+            let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
+            let border = style.border().resolve_or_zero(basis, resolve_calc_value);
+            (padding + border + margin).sum_axes()
+        }
+        taffy::BoxSizing::BorderBox => margin.sum_axes(),
+    };
+    let width = room(
+        area.size.width,
+        at.x,
+        area.offset.x,
+        [inset.left, inset.right],
+    );
+    let height = room(
+        area.size.height,
+        at.y,
+        area.offset.y,
+        [inset.top, inset.bottom],
+    );
+    Size {
+        width: (width - around.width).max(0.0),
+        height: (height - around.height).max(0.0),
+    }
+}
+
 /// The keywords of a box's limits, in the axes of the algorithm laying it out
 #[derive(Clone, Copy)]
 struct Keywords {
@@ -428,8 +490,61 @@ impl LayoutPassState<'_> {
         if output.oof_candidates.is_empty() {
             return;
         }
+        self.stretch_positioned_limits(output, area, claims);
         self.size_positioned_by_ratio(node_id, output, area, claims);
         self.measure_positioned_tables(output, area, claims);
+    }
+
+    /// The limits of `stretch` of positioned boxes, which are as large as the room between their insets
+    /// (css-position-3 §4.1)
+    fn stretch_positioned_limits(
+        &mut self,
+        output: &taffy::LayoutOutput,
+        area: taffy::OofPositioningArea,
+        claims: taffy::ContainingBlockClaims,
+    ) {
+        for candidate in output.oof_candidates.as_slice() {
+            let child = dom_node_id(candidate.node);
+            let node = &self.nodes[child];
+            let Some(placed) = self.doc.placed_style(node) else {
+                continue;
+            };
+            let stretched = |size: Size<Option<Keyword>>| {
+                size.map(|keyword| (keyword == Some(Keyword::Stretch)).then_some(()))
+            };
+            let frame = self.layout_frame();
+            let min = frame.logical_size(stretched(Size {
+                width: keyword(placed.groups.min_width()),
+                height: keyword(placed.groups.min_height()),
+            }));
+            let max = frame.logical_size(stretched(Size {
+                width: keyword(placed.groups.max_width()),
+                height: keyword(placed.groups.max_height()),
+            }));
+            if [min.width, min.height, max.width, max.height] == [None; 4] {
+                continue;
+            }
+            let style = self.child_layout_style(node);
+            let claimed = match style.position() {
+                taffy::Position::Fixed => claims.fixed,
+                _ => claims.absolute,
+            };
+            if !claimed {
+                continue;
+            }
+            let room = room_between_insets(&style, candidate, area);
+            drop(style);
+            let given = |to: Option<()>, room: f32| to.map(|()| room);
+            let limits = self.doc.content_limits.entry(child).or_default();
+            let of = |limit: Size<Option<()>>, before: Size<Option<f32>>| {
+                let before = frame.logical_size(before);
+                frame.logical_size(Size {
+                    width: given(limit.width, room.width).or(before.width),
+                    height: given(limit.height, room.height).or(before.height),
+                })
+            };
+            (limits.min, limits.max) = (of(min, limits.min), of(max, limits.max));
+        }
     }
 
     /// The same of the boxes that nothing in the page contains, left at its root `node_id`: Taffy

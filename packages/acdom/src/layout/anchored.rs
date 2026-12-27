@@ -1641,6 +1641,33 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_that_stretches_is_the_room_between_the_insets() {
+        let body = "<div id=block><div id=anchor></div><div id=box><p></div></div>";
+        for (css, expected) in [
+            ("max-height: stretch; top: 20px", [0.0, 20.0, 50.0, 280.0]),
+            (
+                "max-height: stretch; bottom: 20px; margin: 5px",
+                [5.0, 5.0, 50.0, 270.0],
+            ),
+            (
+                "max-height: stretch; position-area: bottom",
+                [105.0, 160.0, 50.0, 140.0],
+            ),
+            (
+                "max-height: stretch; position: fixed; top: 50px",
+                [0.0, 50.0, 50.0, 550.0],
+            ),
+            (
+                "min-width: stretch; left: 30px; top: 0; max-height: 10px",
+                [30.0, 0.0, 370.0, 10.0],
+            ),
+        ] {
+            let css = format!("p {{ margin: 0; height: 900px }} #box {{ height: auto; {css} }}");
+            assert_eq!(rect(&page(&css, body), "box"), expected, "{css}");
+        }
+    }
+
+    #[test]
     fn an_area_is_around_the_anchor() {
         assert_eq!(placed("position-area: bottom"), [105.0, 160.0, 50.0, 30.0]);
         assert_eq!(placed("position-area: top left"), [50.0, 90.0, 50.0, 30.0]);
