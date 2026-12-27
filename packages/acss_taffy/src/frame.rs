@@ -8,7 +8,12 @@
 //! A [`Frame`] maps physical values into those axes. Without the `writing-mode` feature every
 //! frame is horizontal and the mappings are the identity.
 
+#[cfg(feature = "floats")]
+use acss::properties::keywords;
 use acss::properties::{LogicalSide, PhysicalSide, WritingAxes};
+
+#[cfg(feature = "floats")]
+use crate::convert;
 
 /// The writing mode of the algorithm laying a box out
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -191,6 +196,34 @@ impl Frame {
             taffy::Float::Left if self.line_left_is_bottom() => taffy::Float::Right,
             taffy::Float::Right if self.line_left_is_bottom() => taffy::Float::Left,
             other => other,
+        }
+    }
+
+    /// `float` of a box in this frame, whose `direction` its `inline-start` and `inline-end` go by
+    #[cfg(feature = "floats")]
+    #[inline]
+    pub fn float(self, float: keywords::Float) -> taffy::Float {
+        let starts_left = self.direction() == taffy::Direction::Ltr;
+        match float {
+            keywords::Float::InlineStart if starts_left => taffy::Float::Left,
+            keywords::Float::InlineStart => taffy::Float::Right,
+            keywords::Float::InlineEnd if starts_left => taffy::Float::Right,
+            keywords::Float::InlineEnd => taffy::Float::Left,
+            float => self.logical_float(convert::float(float)),
+        }
+    }
+
+    /// `clear` of a box in this frame, as [`float`](Self::float) has its sides
+    #[cfg(feature = "floats")]
+    #[inline]
+    pub fn clear(self, clear: keywords::Clear) -> taffy::Clear {
+        let starts_left = self.direction() == taffy::Direction::Ltr;
+        match clear {
+            keywords::Clear::InlineStart if starts_left => taffy::Clear::Left,
+            keywords::Clear::InlineStart => taffy::Clear::Right,
+            keywords::Clear::InlineEnd if starts_left => taffy::Clear::Right,
+            keywords::Clear::InlineEnd => taffy::Clear::Left,
+            clear => self.logical_clear(convert::clear(clear)),
         }
     }
 

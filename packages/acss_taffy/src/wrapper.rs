@@ -768,8 +768,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockItemStyle for TaffyAcssStyle<
     #[cfg(feature = "floats")]
     #[inline]
     fn float(&self) -> taffy::Float {
-        self.layout_wm()
-            .logical_float(convert::float(*self.style.groups.r#float()))
+        self.layout_wm().float(*self.style.groups.r#float())
     }
 
     #[cfg(feature = "floats")]
@@ -778,8 +777,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockItemStyle for TaffyAcssStyle<
         if self.flags.contains(StyleFlags::CLEARS_FLOATS) {
             return taffy::Clear::Both;
         }
-        self.layout_wm()
-            .logical_clear(convert::clear(*self.style.groups.clear()))
+        self.layout_wm().clear(*self.style.groups.clear())
     }
 }
 
