@@ -107,6 +107,7 @@ impl Content {
 impl LineEnds {
     /// At the end of `text`
     pub(super) fn new(text: &str) -> Self {
+        let text = Bidi::trim_end(text);
         Self {
             at_start: text.is_empty() || text.ends_with(is_break),
             after_space: false,
