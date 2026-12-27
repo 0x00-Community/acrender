@@ -40,7 +40,7 @@ fn entries(of: &[&str]) -> Vec<Entry> {
 fn started(of: &[&str]) -> Timeline {
     let mut timeline = Timeline::default();
     timeline.set(entries(of));
-    timeline.start(0);
+    timeline.start(0, true);
     timeline
 }
 
@@ -238,6 +238,19 @@ fn scripts_begin_and_end() {
 }
 
 #[test]
+fn what_repeated_before_the_start_is_one_repetition() {
+    for (runs, events) in [(true, "a+ a*3 b+"), (false, "a+ b+")] {
+        let mut timeline = Timeline::default();
+        timeline.set(entries(&[
+            "dur=1s | repeatCount=5",
+            "begin=a.repeat(3) | dur=1s",
+        ]));
+        timeline.start(from_seconds(3.5), runs);
+        assert_eq!(told(&mut timeline), events);
+    }
+}
+
+#[test]
 fn going_somewhere_at_once_tells_only_the_difference() {
     let mut timeline = started(&[
         "begin=5s | dur=1s | repeatCount=2",
@@ -251,6 +264,37 @@ fn going_somewhere_at_once_tells_only_the_difference() {
     assert_eq!(told(&mut timeline), "a+ b-");
     timeline.seek(from_seconds(4.0));
     assert_eq!(told(&mut timeline), "a-");
+}
+
+#[test]
+fn many_animations_that_wait_for_one_another_take_no_long_time() {
+    let start = std::time::Instant::now();
+    let all = "a.begin;a.end;a.repeat(1);".repeat(1_000);
+    let list = format!("begin=0s;{all} | end={all} | dur=1s | repeatCount=9");
+    let mut timeline = started(&vec![list.as_str(); 40]);
+    timeline.advance(from_seconds(1e5));
+    assert!(
+        timeline
+            .animations
+            .iter()
+            .all(|a| a.begins.0.len() <= GIVEN + 1)
+    );
+    // each is told once in a while, however many there are
+    let entries = (1..=5_000).map(|i| Entry {
+        node: node(i),
+        spec: Spec {
+            begin: conditions(&format!("{i}s")),
+            dur: Some(from_seconds(0.5)),
+            ..Spec::default()
+        },
+        bases: [vec![None], Vec::new()],
+    });
+    let mut timeline = Timeline::default();
+    timeline.set(entries.collect());
+    timeline.start(0, true);
+    timeline.advance(from_seconds(6e3));
+    assert_eq!(timeline.take_fired().len(), 10_000);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 #[test]

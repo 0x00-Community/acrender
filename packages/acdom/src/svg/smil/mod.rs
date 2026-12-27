@@ -224,7 +224,9 @@ impl BaseDocument {
             }
             self.acss_animated_attributes_changed(node, class(old) != class(new));
         }
-        if attributes || old.motions != new.motions {
+        // nobody sees that the style of what is not displayed is another one; it may be drawn by a <use>
+        let unseen = old.styles != new.styles && self.nodes[node].style().is_none();
+        if attributes || unseen || old.motions != new.motions {
             self.svg_drawn_anew(node);
         }
     }
@@ -426,7 +428,7 @@ impl Fragment {
                     zero: now - seconds(at),
                 },
             };
-            self.timeline.start(at);
+            self.timeline.start(at, !paused);
         }
     }
 }

@@ -713,7 +713,9 @@ impl<'d> Builder<'d> {
             let text = node.text_data().map_or(0, |text| text.content.len());
             // (where its characters are, and the path they are on)
             let attributes = node.element_data().map_or(0, |element| {
-                element.attrs().iter().map(|a| a.value.len()).sum()
+                let own = element.attrs().iter().map(|a| a.value.len());
+                let animated = element.animated.iter().flatten().map(|(_, v)| v.len());
+                own.chain(animated).sum()
             });
             if !self.pay(PARTS_OF_COPY + (text + attributes) / PARTS_OF_CHAR) {
                 return false;
@@ -830,7 +832,7 @@ impl<'d> Builder<'d> {
     /// The transform of `node` about `reference`; nothing when it leaves nothing of it to see
     #[inline(never)]
     fn placed(
-        &self,
+        &mut self,
         node: NodeId,
         style: &ComputedStyle,
         reference: Rect,
@@ -846,12 +848,16 @@ impl<'d> Builder<'d> {
     }
 
     /// The transform that `<animateMotion>` gives `node`, over that of its style
-    pub fn motion(&self, node: NodeId, viewport: Rect) -> Affine {
-        let motions = self.doc.svg_motions(node);
-        super::smil::motion_transform(motions, |path| {
+    pub fn motion(&mut self, node: NodeId, viewport: Rect) -> Affine {
+        let doc = self.doc;
+        super::smil::motion_transform(doc.svg_motions(node), |path| {
             let style = self.own_style(path)?;
+            let element = self.svg_element(path)?;
+            if !self.pay(super::shape::written(element, &style)) {
+                return None;
+            }
             let metrics = self.metrics(viewport);
-            Some(super::shape::outline(self.svg_element(path)?, &style, &metrics, true)?.path)
+            Some(super::shape::outline(element, &style, &metrics, true)?.path)
         })
     }
 

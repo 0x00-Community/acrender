@@ -13,6 +13,9 @@ use super::value::{self, Kind, Sizes, Value};
 use crate::NodeId;
 use crate::node::ElementData;
 
+/// The values that every property has
+const CSS_WIDE: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer"];
+
 /// The properties that have nothing between two values
 const DISCRETE: &[&str] = &[
     "alignment-baseline",
@@ -72,6 +75,14 @@ impl<T> Values<T> {
         match self {
             Self::List(list) => list.len(),
             _ => 2,
+        }
+    }
+
+    fn any(&self, of: impl Fn(&T) -> bool) -> bool {
+        match self {
+            Self::List(list) => list.iter().any(of),
+            Self::FromBy(one, other) => of(one) || of(other),
+            Self::By(one) | Self::To(one) => of(one),
         }
     }
 
@@ -251,8 +262,15 @@ impl Effect {
         }
         let count = values.count();
         let has_by = matches!(values, Values::By(_) | Values::FromBy(..));
-        let (subject, is_discrete) = match value::attribute(tag, name) {
-            Some((kind, initial)) => {
+        // a keyword of CSS is a value of the property that the attribute is
+        let property = crate::hints::svg_geometry_property(tag, name)
+            .filter(|_| values.any(|text| CSS_WIDE.contains(text)));
+        let (subject, is_discrete) = match (value::attribute(tag, name), property) {
+            (_, Some(property)) => {
+                let values = values.map(|text| Some(text.to_owned()))?;
+                (Subject::Style { property, values }, false)
+            }
+            (Some((kind, initial)), None) => {
                 let subject = Subject::Attribute {
                     name: name.into(),
                     kind,
@@ -261,7 +279,7 @@ impl Effect {
                 };
                 (subject, kind.is_discrete())
             }
-            None => {
+            (None, None) => {
                 let property = crate::hints::svg_property(name)?;
                 let is_discrete = DISCRETE.contains(&property);
                 let values = values.map(|text| Some(text.to_owned()))?;
@@ -462,6 +480,7 @@ impl Effect {
                     _ => Vec2::ZERO,
                 };
                 let (from, to, end) = (point(&from), point(&to), point(&last));
+                let at = from.lerp(to, part);
                 // at the end it still looks where it came from
                 let from = match progress.part >= 1.0 && self.pace.calc != Calc::Discrete {
                     true => values.before_last().map_or(Vec2::ZERO, point),
@@ -469,12 +488,7 @@ impl Effect {
                 };
                 self.moves(
                     Motion {
-                        way: Way::Points {
-                            at: from.lerp(to, part),
-                            from,
-                            to,
-                            end,
-                        },
+                        way: Way::Points { at, from, to, end },
                         turn: *turn,
                         adds: self.goes_on(values),
                         repeats,

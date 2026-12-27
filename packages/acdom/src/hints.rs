@@ -106,6 +106,14 @@ pub(crate) fn svg_property(name: &str) -> Option<&'static str> {
     SVG_PRESENTATION.iter().copied().find(|own| *own == name)
 }
 
+/// The property that the attribute `name`, which is of the geometry of SVG element `tag`, is
+#[cfg(feature = "svg")]
+pub(crate) fn svg_geometry_property(tag: &str, name: &str) -> Option<&'static str> {
+    let own = svg_geometry_attributes(tag).iter();
+    own.filter(|(property, _)| !matches!(*property, "transform" | "path-length"))
+        .find_map(|(property, attribute)| (*attribute == name).then_some(*property))
+}
+
 /// Whether the attribute `name` of the SVG element `tag` is a property
 #[cfg(feature = "svg")]
 pub(crate) fn is_svg_presentation(tag: &str, name: &str) -> bool {

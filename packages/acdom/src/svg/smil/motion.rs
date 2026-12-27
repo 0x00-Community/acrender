@@ -159,9 +159,13 @@ pub(super) fn spot(place: Place, points: Option<&[f64]>, count: usize, discrete:
 
 /// The transform of an element that `motions` move, the lowest first; `outline` is the outline of an
 /// element in the user space it is moved in
-pub(crate) fn transform(motions: &[Motion], outline: impl Fn(NodeId) -> Option<BezPath>) -> Affine {
+pub(crate) fn transform(
+    motions: &[Motion],
+    mut outline: impl FnMut(NodeId) -> Option<BezPath>,
+) -> Affine {
     let mut out = Affine::IDENTITY;
-    for motion in motions {
+    let first = motions.iter().rposition(|motion| !motion.adds).unwrap_or(0);
+    for motion in &motions[first..] {
         let track = |track: &Track, spot| {
             let (at, way) = track.at(spot);
             (at, way, track.end())

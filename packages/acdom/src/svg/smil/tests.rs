@@ -54,6 +54,15 @@ impl Page {
         self.doc.svg_bbox(self.id(id)).expect("a box")
     }
 
+    /// Its matrix in thousandths
+    fn place(&self, id: &str) -> [f64; 6] {
+        let matrix = self
+            .doc
+            .svg_matrix(self.id(id), crate::svg::Space::Viewport)
+            .expect("a matrix");
+        matrix.1.as_coeffs().map(|n| (n * 1000.0).round() / 1000.0)
+    }
+
     fn set(&mut self, id: &str, name: &str, value: &str) {
         let node = self.id(id);
         let name = QualName::new(None, ns!(), LocalName::from(name));
@@ -182,14 +191,7 @@ fn elements_move_along_points_and_paths() {
          <rect id=d width=10 height=10>\
          <animateMotion path='M0 0H100' keyPoints='1;0' keyTimes='0;1' dur=4s /></rect>",
     );
-    let place = |page: &Page, id: &str| {
-        let node = page.id(id);
-        let matrix = page
-            .doc
-            .svg_matrix(node, crate::svg::Space::Viewport)
-            .unwrap();
-        matrix.1.as_coeffs().map(|n| (n * 1000.0).round() / 1000.0)
-    };
+    let place = Page::place;
     page.at(1.0);
     assert_eq!(place(&page, "a"), [2.0, 0.0, 0.0, 2.0, 10.0, 20.0]);
     assert_eq!(place(&page, "b"), [1.0, 0.0, 0.0, 1.0, 50.0, 0.0]);
@@ -364,9 +366,8 @@ fn what_moved_keeps_its_direction_at_the_end() {
          <animateMotion by=0,100 rotate=auto dur=1s fill=freeze /></rect>",
     );
     page.at(2.0);
-    assert_eq!(page.bbox("r"), page.at(0.999_999).bbox("r"));
-    page.at(2.0);
-    assert_eq!(page.bbox("s"), page.bbox("r"));
+    assert_eq!(page.place("r"), [0.0, 1.0, -1.0, 0.0, 0.0, 100.0]);
+    assert_eq!(page.place("s"), page.place("r"));
 }
 
 #[test]
@@ -400,4 +401,13 @@ fn nothing_by_nothing_is_no_animation() {
          <animate attributeName=d from='' by='' dur=1s fill=freeze /></path>",
     );
     assert_eq!(page.bbox("p")[2], 9.0);
+}
+
+#[test]
+fn a_keyword_is_a_value_of_the_geometry() {
+    let mut page = Page::new(
+        "<g style='d: path(\"M 0 0 H 100\")'><path id=p>\
+         <animate attributeName=d values='M 0 0 H 50; inherit' dur=4s /></path></g>",
+    );
+    assert_eq!(page.at(2.0).bbox("p")[2], 75.0);
 }

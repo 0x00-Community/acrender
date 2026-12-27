@@ -389,6 +389,14 @@ mod tests {
     }
 
     #[test]
+    fn what_a_use_alone_draws_is_animated() {
+        let html = "<svg width=9 height=9><use href=#s /></svg><svg style='display: none'>\
+            <symbol id=s><rect width=9 height=9 fill=red>\
+            <set attributeName=fill to=lime begin=0.5s /></rect></symbol></svg>";
+        drawn_again(html, |_| {});
+    }
+
+    #[test]
     fn a_rule_for_what_is_not_displayed_changes() {
         let with = |style: &str| format!("<style id=css>{style}</style><div id=d>{GRADIENT}</div>");
         for (style, value) in [

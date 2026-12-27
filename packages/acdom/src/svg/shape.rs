@@ -280,7 +280,7 @@ pub(super) fn reach(stroke: &Stroke) -> f64 {
 }
 
 /// About how many elements the outline of `element` is written with
-fn written(element: &ElementData, style: &ComputedStyle) -> usize {
+pub(super) fn written(element: &ElementData, style: &ComputedStyle) -> usize {
     match &*element.name.local {
         "path" => match style.groups.d() {
             PathData::Path(commands) => commands.len(),

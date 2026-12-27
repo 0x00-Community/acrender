@@ -5,6 +5,8 @@ pub(crate) type Time = i64;
 
 /// Later than any other time
 pub(crate) const INDEFINITE: Time = i64::MAX;
+/// A list has no more conditions than this; the rest of them are left out
+const CONDITIONS: usize = 1_000;
 /// The latest time that is one
 const LAST: Time = 1 << 61;
 
@@ -124,6 +126,7 @@ pub(crate) struct Condition {
 pub(crate) fn conditions(list: &str) -> Vec<Condition> {
     list.split(';')
         .filter_map(|item| condition(item.trim_matches(is_space)))
+        .take(CONDITIONS)
         .collect()
 }
 

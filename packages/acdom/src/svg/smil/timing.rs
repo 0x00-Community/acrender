@@ -6,16 +6,19 @@
 //! to the next in the order of time, so the changes that follow from one another are seen whatever
 //! the time between two frames is.
 
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 use super::clock::{Condition, INDEFINITE, Moment, Time, after, clock_value, conditions, is_space};
 use crate::traits::node_id::NodeId;
 
-/// How many changes one step of the clock looks at; animations that begin one another without time
-/// passing would have no last one
-const CHANGES: usize = 100_000;
-/// How many times events and scripts give one list
+/// How much is looked at in one step of the clock, about; animations that begin one another without
+/// time passing would have no last change
+const WORK: usize = 400_000;
+/// How many times events and scripts give one list, and how many other animations do
 const GIVEN: usize = 1_000;
+/// So many instance times are gone through while one animation is looked at
+const TIMES_AT_ONCE: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Restart {
@@ -169,21 +172,28 @@ impl Instances {
         let mut out = Self::default();
         for condition in conditions {
             if condition.moment == Moment::Start {
-                out.insert(condition.offset, Origin::Written);
+                out.0.push(Instance {
+                    time: condition.offset,
+                    origin: Origin::Written,
+                });
             }
         }
+        out.0.sort_by_key(|i| i.time);
         out
     }
 
     fn insert(&mut self, time: Time, origin: Origin) {
         let at = self.0.partition_point(|i| i.time <= time);
         self.0.insert(at, Instance { time, origin });
-        if origin == Origin::Given {
-            let given = self.0.iter().filter(|i| i.origin == Origin::Given).count();
-            if given > GIVEN {
-                let first = self.0.iter().position(|i| i.origin == Origin::Given);
-                first.map(|first| self.0.remove(first));
-            }
+        if origin == Origin::Written {
+            return;
+        }
+        let is_given = origin == Origin::Given;
+        let is_like =
+            |i: &Instance| i.origin != Origin::Written && (i.origin == Origin::Given) == is_given;
+        if self.0.iter().filter(|i| is_like(i)).count() > GIVEN {
+            let first = self.0.iter().position(is_like);
+            first.map(|first| self.0.remove(first));
         }
     }
 
@@ -280,6 +290,9 @@ pub(crate) struct Timeline {
     now: Option<Time>,
     serial: u64,
     fired: Vec<(NodeId, Phase)>,
+    /// Those that were looked at again since [`Self::catch_up`] last asked when they change next
+    touched: Vec<usize>,
+    warned: bool,
 }
 
 impl Animation {
@@ -468,23 +481,20 @@ impl Timeline {
             .map(|(index, a)| (a.node, index))
             .collect();
         self.connect();
+        let mut left = WORK;
         for index in 0..self.animations.len() {
-            for dependent in self.animations[index].dependents.clone() {
-                if self.follow(index, dependent) && !fresh.contains(&dependent.index) {
-                    work.push_back(dependent.index);
-                }
-            }
+            work.extend(self.publish(index, &mut left));
         }
         work.extend(&fresh);
-        let mut left = CHANGES;
         self.settle(work, &mut left);
         if let Some(now) = self.now {
             let before = self.states(&fresh);
             self.catch_up(now, &mut left);
             // what the new ones went through before now happened to nobody
+            let is_new: HashSet<usize> = fresh.into_iter().collect();
             self.fired.retain(|(node, _)| {
                 let index = self.index.get(node);
-                index.is_none_or(|index| !fresh.contains(index))
+                index.is_none_or(|index| !is_new.contains(index))
             });
             self.tell_difference(&before);
         }
@@ -554,25 +564,46 @@ impl Timeline {
     }
 
     /// Tells the dependents of `base` about its interval
-    fn publish(&mut self, base: usize) -> Vec<usize> {
-        let dependents = self.animations[base].dependents.clone();
-        let changed = dependents.into_iter().filter(|&d| self.follow(base, d));
-        changed.map(|d| d.index).collect::<Vec<_>>()
+    fn publish(&mut self, base: usize, left: &mut usize) -> Vec<usize> {
+        let mut changed = Vec::new();
+        for dependent in self.animations[base].dependents.clone() {
+            if *left == 0 {
+                break;
+            }
+            self.pay_for(dependent.index, left);
+            if self.follow(base, dependent) {
+                changed.push(dependent.index);
+            }
+        }
+        changed
+    }
+
+    /// Takes off `left` what looking at the animation `index` once costs
+    fn pay_for(&self, index: usize, left: &mut usize) {
+        let animation = &self.animations[index];
+        let times = animation.begins.0.len() + animation.ends.0.len();
+        let cost = 1 + animation.dependents.len() + times / TIMES_AT_ONCE;
+        *left = left.saturating_sub(cost);
     }
 
     /// Looks for the intervals of the animations in `work`, whose instance times changed, and of
     /// those that depend on them
-    fn settle(&mut self, mut work: VecDeque<usize>, left: &mut usize) {
+    fn settle(&mut self, work: VecDeque<usize>, left: &mut usize) {
+        let mut waiting = HashSet::new();
+        let mut work: VecDeque<usize> = work.into_iter().filter(|i| waiting.insert(*i)).collect();
         while let Some(index) = work.pop_front() {
             if *left == 0 {
                 return;
             }
-            *left -= 1;
-            work.extend(self.revise(index));
+            waiting.remove(&index);
+            self.pay_for(index, left);
+            self.touched.push(index);
+            let changed = self.revise(index, left);
+            work.extend(changed.into_iter().filter(|i| waiting.insert(*i)));
         }
     }
 
-    fn revise(&mut self, index: usize) -> Vec<usize> {
+    fn revise(&mut self, index: usize, left: &mut usize) -> Vec<usize> {
         let now = self.now();
         let animation = &mut self.animations[index];
         if animation.active {
@@ -586,7 +617,7 @@ impl Timeline {
                 return Vec::new();
             }
             animation.current = Some(Interval { end, ..current });
-            return self.publish(index);
+            return self.publish(index, left);
         }
         let next = animation.next_interval();
         let old = animation.current;
@@ -605,7 +636,7 @@ impl Timeline {
                 end,
                 serial: self.serial,
             });
-            changed.extend(self.publish(index));
+            changed.extend(self.publish(index, left));
         }
         changed
     }
@@ -629,20 +660,30 @@ impl Timeline {
 
     /// Goes through the changes up to `to`
     fn catch_up(&mut self, to: Time, left: &mut usize) {
-        while *left > 0 {
-            let changes = (0..self.animations.len()).filter_map(|i| self.next_change(i));
-            let Some(time) = changes.min().filter(|&time| time <= to) else {
-                break;
-            };
-            // what ends at a time does before others begin at it
-            for active in [true, false] {
-                for index in 0..self.animations.len() {
-                    let is_due = self.next_change(index).is_some_and(|next| next <= time);
-                    if is_due && self.animations[index].active == active {
-                        *left = left.saturating_sub(1);
-                        self.step(index, time, left);
-                    }
-                }
+        // what ends at a time does before others begin at it
+        let due = |all: &Self, index: usize| {
+            let time = all.next_change(index).filter(|&time| time <= to)?;
+            Some(Reverse((time, !all.animations[index].active, index)))
+        };
+        let all = 0..self.animations.len();
+        let mut changes: BinaryHeap<_> = all.filter_map(|index| due(self, index)).collect();
+        self.touched.clear();
+        let mut time = Time::MIN;
+        while let Some(change) = changes.pop() {
+            if *left == 0 {
+                return;
+            }
+            let Reverse((at, _, index)) = change;
+            // it changed since, and is there again with what it is now
+            if due(self, index) != Some(change) {
+                continue;
+            }
+            time = time.max(at);
+            self.pay_for(index, left);
+            self.step(index, time, left);
+            changes.extend(due(self, index));
+            for other in std::mem::take(&mut self.touched) {
+                changes.extend(due(self, other).filter(|_| other != index));
             }
         }
     }
@@ -664,7 +705,7 @@ impl Timeline {
         if let Some(restart) = restart.filter(|&at| at <= time && at < current.end) {
             current.end = restart;
             animation.current = Some(current);
-            work.extend(self.publish(index));
+            work.extend(self.publish(index, left));
         }
         let animation = &mut self.animations[index];
         if current.end <= time {
@@ -713,11 +754,24 @@ impl Timeline {
         changed
     }
 
-    /// Starts the clock at `at`; what is over by then is over
-    pub(crate) fn start(&mut self, at: Time) {
-        if self.now.is_none() {
-            self.now = Some(at);
-            self.seek(at);
+    /// Starts the clock at `at`; what is over by then is over. What repeated before is one repetition
+    /// on a clock that runs, and none on one that was paused there
+    pub(crate) fn start(&mut self, at: Time, runs: bool) {
+        if self.now.is_some() {
+            return;
+        }
+        self.now = Some(at);
+        self.seek(at);
+        if !runs {
+            return;
+        }
+        for (node, phase) in std::mem::take(&mut self.fired) {
+            self.fired.push((node, phase));
+            let begun = self.index.get(&node).filter(|_| phase == Phase::Begin);
+            let repeated = begun.map_or(0, |&index| self.animations[index].told);
+            if repeated > 0 {
+                self.fired.push((node, Phase::Repeat(repeated)));
+            }
         }
     }
 
@@ -727,9 +781,9 @@ impl Timeline {
         if to < now {
             return self.seek(to);
         }
-        let mut left = CHANGES;
+        let mut left = WORK;
         self.catch_up(to, &mut left);
-        if left == 0 {
+        if left == 0 && !std::mem::replace(&mut self.warned, true) {
             log::warn!(
                 "acdom: SVG animations begin one another without end; some of it is left out"
             );
@@ -753,7 +807,7 @@ impl Timeline {
         let all: Vec<usize> = (0..self.animations.len()).collect();
         let before = self.states(&all);
         let fired = std::mem::take(&mut self.fired);
-        let mut left = CHANGES;
+        let mut left = WORK;
         if to < now {
             self.reset(&mut left);
         }
@@ -820,7 +874,7 @@ impl Timeline {
             false if animation.active => animation.ends.insert(time, Origin::Given),
             false => return,
         }
-        let mut left = CHANGES;
+        let mut left = WORK;
         self.settle(VecDeque::from([index]), &mut left);
     }
 
@@ -863,7 +917,7 @@ impl Timeline {
                 animation.ends.insert(end, Origin::Given);
             }
         }
-        let mut left = CHANGES;
+        let mut left = WORK;
         self.settle(VecDeque::from([index]), &mut left);
     }
 
