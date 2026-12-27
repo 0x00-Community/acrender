@@ -176,3 +176,27 @@ fn a_spans_filters_are_of_its_group() {
         (false, true, true, (1, 2))
     );
 }
+
+/// A positioned or faded span with nothing but an atomic inline box in it is on the lines the box
+/// is on: its background is under the box. acrender painted none, as no text of it was on a line
+#[test]
+fn a_span_with_only_a_box_in_it_has_its_background() {
+    let has_background = |style: &str, inside: &str| {
+        let list = commands(&format!(
+            "<style>body {{ margin: 0; font: 20px/20px monospace }}</style>\
+             <div>nnn <span style='background: rgb(0, 0, 200); {style}'>{inside}</span></div>"
+        ));
+        fill_of(&list, [0, 0, 200]).is_some()
+    };
+    let inner = "<i style='display: inline-block; width: 30px; height: 10px'></i>";
+    for style in [
+        "",
+        "position: relative",
+        "opacity: 0.5",
+        "filter: blur(1px)",
+    ] {
+        assert!(has_background(style, inner), "{style}");
+    }
+    let floated = "<i style='float: left; width: 30px; height: 10px'></i>";
+    assert!(!has_background("position: relative", floated));
+}

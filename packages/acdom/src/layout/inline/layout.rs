@@ -1,5 +1,5 @@
 use crate::traits::node_id::NodeId;
-use acss::properties::keywords::TextWrapStyle;
+use acss::properties::keywords::{self, TextWrapStyle};
 use parley::{AlignmentOptions, IndentOptions};
 use taffy::{
     AvailableSpace, AxisStaticPosition, BlockContainerStyle, BlockContext, BlockFormattingContext,
@@ -975,7 +975,13 @@ impl LayoutPassState<'_> {
                 {
                     ordinary_boxes.push((Some(line), ibox.id, ibox.x, ibox.y));
                 }
-                crate::node::LinePiece::add(&mut pieces, (index, &line), &item);
+                let parent = |id: NodeId| {
+                    let node = self.nodes.get(id)?;
+                    let floats = *node.style()?.groups.float() != keywords::Float::None;
+                    let is_in_line = !floats && !node.is_out_of_flow();
+                    node.parent.filter(|&at| is_in_line && at != node_id)
+                };
+                crate::node::LinePiece::add(&mut pieces, (index, &line), &item, parent);
             }
         }
 

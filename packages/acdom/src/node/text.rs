@@ -110,12 +110,12 @@ pub(crate) fn is_right_side(edge: super::InlineEdge, rtl_edges: Option<&[u64]>) 
 /// acrender: what items of an inline root's lines that follow each other and are of one inline
 /// element (its text, or the edges of its box) take: the bounds of their advances across and of
 /// their line boxes down, as parley places them (layout units, at the layout's scale), and the
-/// lines they are on. Atomic inline boxes in between are left out, as they are not of it
+/// lines they are on. So do the atomic inline boxes right in it, which its background is under
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LinePiece {
-    /// The element: the brush of a glyph run, the element of an edge
+    /// The element: the brush of a glyph run, the element of an edge, the parent of a box
     pub node: NodeId,
-    /// Whether the items are glyph runs, or edges of the element's box
+    /// Whether the items are glyph runs, or edges of the element's box and boxes in it
     pub run: bool,
     /// The least start of their advances along the line, and the greatest end
     pub x0: f32,
@@ -133,11 +133,13 @@ pub(crate) struct LinePiece {
 
 impl LinePiece {
     /// Adds to `pieces` the item `item` of the line `line` (the `index`th), to the last piece when
-    /// that is of the same element and kind; an atomic inline box is not added
+    /// that is of the same element and kind; `parent` is the inline element an atomic inline box is
+    /// right in, if it is in one and takes a place in the line
     pub(crate) fn add(
         pieces: &mut Vec<LinePiece>,
         (index, line): (usize, &parley::Line<'_, TextBrush>),
         item: &parley::PositionedLayoutItem<'_, TextBrush>,
+        parent: impl FnOnce(NodeId) -> Option<NodeId>,
     ) {
         let (node, run, x0, x1) = match item {
             parley::PositionedLayoutItem::GlyphRun(run) => (
@@ -154,7 +156,10 @@ impl LinePiece {
                     (edge.node, true, b.x, b.x + b.width)
                 }
                 Some(edge) => (edge.node, false, b.x, b.x + b.width),
-                None => return,
+                None => match parent(NodeId::from_u64(b.id)).filter(|_| b.width > 0.0) {
+                    Some(parent) => (parent, false, b.x, b.x + b.width),
+                    None => return,
+                },
             },
         };
         let metrics = line.metrics();
