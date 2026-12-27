@@ -914,6 +914,45 @@ mod tests {
             .unwrap()
     }
 
+    /// An element that is moved to where nothing is displayed keeps its boxes, one of which goes elsewhere
+    #[test]
+    fn a_box_moves_out_of_an_element_that_is_no_longer_displayed() {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(300, 300, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(
+            "<style>body { margin: 0 } td { padding: 0; width: 30px; height: 20px }</style>\
+            <div id=hidden style='display: none'></div><div id=other>x</div>\
+            <div id=around><table id=table cellspacing=0><tr id=row><td id=cell></table></div>",
+            config,
+        );
+        doc.resolve(0.0);
+        let [hidden, other, around, row, cell] =
+            ["hidden", "other", "around", "row", "cell"].map(|name| by_id(&doc, name));
+        let size = |doc: &BaseDocument, id: NodeId| {
+            let size = doc.nodes[id].final_layout().size;
+            (size.width, size.height)
+        };
+        let mut mutator = doc.mutate();
+        mutator.append_children(hidden, &[around]);
+        mutator.append_children(other, &[cell]);
+        drop(mutator);
+        doc.resolve(0.0);
+        assert_eq!(size(&doc, cell), (30.0, 20.0));
+
+        let style = crate::QualName::new(None, crate::ns!(), "style".into());
+        (doc.mutate()).set_attribute(hidden, style, "display: block");
+        doc.resolve(0.0);
+        assert_eq!(
+            (size(&doc, around), size(&doc, cell)),
+            ((300.0, 0.0), (30.0, 20.0))
+        );
+        doc.mutate().append_children(row, &[cell]);
+        doc.resolve(0.0);
+        assert_eq!(size(&doc, around), (300.0, 20.0));
+    }
+
     #[test]
     fn reordering_an_inline_flex_in_an_anonymous_block_moves_its_items() {
         let config = DocumentConfig {

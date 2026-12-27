@@ -610,17 +610,17 @@ impl BaseDocument {
     /// Every layout child must point back at its container via
     /// `layout_parent`, which `propagate_damage_flags` relies on to reach
     /// anonymous boxes.
+    ///
+    /// acrender: every one there is, from the document down. An element that is no longer displayed
+    /// keeps the boxes it had until it is again, and they may have gone elsewhere
     #[cfg(debug_assertions)]
     fn assert_layout_parents_consistent(&self) {
-        use crate::node::NodeFlags;
-
-        for (parent_id, node) in self.nodes.iter() {
-            if !node.flags.contains(NodeFlags::IS_IN_DOCUMENT) {
-                continue;
-            }
-            let Some(children) = node.layout_children.borrow().clone() else {
+        let mut parents = vec![self.root_node().id];
+        while let Some(parent_id) = parents.pop() {
+            let Some(children) = self.nodes[parent_id].layout_children.borrow().clone() else {
                 continue;
             };
+            parents.extend(children.iter().copied());
             for child_id in children {
                 let Some(child) = self.nodes.get(child_id) else {
                     panic!("layout child {child_id:?} of {parent_id:?} is not in the slab");
