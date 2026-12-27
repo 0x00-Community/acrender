@@ -575,6 +575,8 @@ impl LayoutPassState<'_> {
                     });
                 let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
                 let is_replaced = style.is_replaced();
+                let on_its_middle = *box_style.alignment_baseline()
+                    == acss::properties::keywords::AlignmentBaseline::WebkitBaselineMiddle;
                 drop(style);
                 let holds_blocks = (self.nodes[NodeId::from_u64(ibox.id)].layout_children)
                     .borrow()
@@ -625,6 +627,9 @@ impl LayoutPassState<'_> {
                     // the line breaker's `f32::MAX` height limit, and it then yields
                     // `MaxHeightExceeded` for this box forever without advancing.
                     let margin_box_height = margin.top + margin.bottom + output.size.height;
+                    if on_its_middle {
+                        ibox.baseline = Some(margin_box_height / 2.0 * scale);
+                    }
                     ibox.height = if ibox.baseline.is_some() {
                         (margin_box_height * scale).min(f32::MAX)
                     } else {

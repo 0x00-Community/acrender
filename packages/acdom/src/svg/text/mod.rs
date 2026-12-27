@@ -336,7 +336,7 @@ fn aligned(name: AlignmentBaseline) -> Option<DominantBaseline> {
         A::TextBottom => DominantBaseline::TextBottom,
         A::Ideographic => DominantBaseline::Ideographic,
         A::Middle => DominantBaseline::Middle,
-        A::Central => DominantBaseline::Central,
+        A::Central | A::WebkitBaselineMiddle => DominantBaseline::Central,
         A::Hanging => DominantBaseline::Hanging,
         A::Mathematical => DominantBaseline::Mathematical,
     })

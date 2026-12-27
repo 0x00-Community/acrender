@@ -440,7 +440,11 @@ pub(crate) fn font_size(style: &ComputedStyle) -> f32 {
 pub(crate) fn vertical_align(style: &ComputedStyle) -> parley::VerticalAlign {
     use keywords::AlignmentBaseline as A;
     let alignment = match style.groups.alignment_baseline() {
-        A::Baseline | A::Alphabetic | A::Mathematical => parley::AlignmentBaseline::Baseline,
+        // (what an atomic box with `-webkit-baseline-middle` has on the baseline is its middle, see
+        // `size_inline_boxes`)
+        A::Baseline | A::Alphabetic | A::Mathematical | A::WebkitBaselineMiddle => {
+            parley::AlignmentBaseline::Baseline
+        }
         A::TextBottom | A::Ideographic => parley::AlignmentBaseline::TextBottom,
         A::Middle | A::Central => parley::AlignmentBaseline::Middle,
         A::TextTop | A::Hanging => parley::AlignmentBaseline::TextTop,

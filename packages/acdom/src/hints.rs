@@ -504,6 +504,21 @@ fn html_hints(
                     let _ = write!(out, "text-align:{keyword};");
                 }
             }
+            // as Chrome maps it (the spec's `bottom` is not its)
+            "align" if is_image_input || matches!(tag, "embed" | "iframe" | "img" | "object") => {
+                let (float, align) = match value.to_ascii_lowercase().as_str() {
+                    "left" => ("float:left;", "top"),
+                    "right" => ("float:right;", "top"),
+                    "top" => ("", "top"),
+                    "middle" | "center" => ("", "-webkit-baseline-middle"),
+                    "absmiddle" | "abscenter" => ("", "middle"),
+                    "bottom" => ("", "baseline"),
+                    "absbottom" => ("", "bottom"),
+                    "texttop" => ("", "text-top"),
+                    _ => continue,
+                };
+                let _ = write!(out, "{float}vertical-align:{align};");
+            }
             "width" | "height" if source.is_none() => {
                 let width = name == "width";
                 let maps = if width {
