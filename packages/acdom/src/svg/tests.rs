@@ -526,7 +526,10 @@ fn what_boxes_refer_to_is_counted_at_their_size() {
     let shown = |node: &crate::NodeId| {
         let effects = doc.svg_effects(*node).expect("a mask");
         let mut elements = 0;
-        walk(&effects.masks[0].items, Affine::IDENTITY, &mut |item, _| {
+        let super::MaskSource::Element(mask) = &effects.masks[0].source else {
+            return 0;
+        };
+        walk(&mask.items, Affine::IDENTITY, &mut |item, _| {
             if let Kind::Shape(shape) = &item.kind {
                 elements += shape.path.elements().len();
             }
@@ -928,4 +931,152 @@ fn boxes_do_not_need_a_box_of_the_svg() {
     assert_eq!(doc.svg_bbox(p), None);
     let s = by_id(&doc, "s");
     assert_eq!(doc.svg_bbox(s), Some([100.0, 0.0, 10.0, 10.0]));
+}
+
+#[test]
+fn the_characters_of_a_text_are_where_they_are_drawn() {
+    let doc = page(
+        "<svg id=s width=200 height=200><text id=t x='10 50' y='40 60' rotate='0 90'>ab</text>\
+         <text id=u x=10 y=20>ab <tspan id=v dx=5>𝐚c</tspan></text><rect id=r /></svg>",
+    );
+    let characters = |id: &str| doc.svg_characters(by_id(&doc, id));
+    let two = characters("t").expect("a text");
+    let [a, b] = two[..] else { panic!("{two:?}") };
+    assert_eq!((a.start.x, a.start.y, a.angle), (10.0, 40.0, 0.0));
+    assert!((a.end.x - 10.0 - a.advance).abs() < 1e-6 && a.advance > 1.0);
+    assert!((b.start.x - 50.0).abs() < 1e-6 && (b.start.y - 60.0).abs() < 1e-6);
+    assert!((b.end.x - 50.0).abs() < 1e-6 && (b.end.y - 60.0 - b.advance).abs() < 1e-6);
+    assert!((b.angle - 90.0).abs() < 1e-6);
+    let all = characters("u").expect("a text");
+    let own = characters("v").expect("a tspan");
+    // one outside the basic plane is two units
+    assert_eq!((all.len(), own.len()), (6, 3));
+    assert_eq!(own[0].start, all[3].start);
+    assert_eq!(own[0].start, own[1].start);
+    assert!((own[0].start.x - all[2].end.x - 5.0).abs() < 1e-3);
+    // both units of it are there, but only the first is as wide as it
+    assert!(own[0].advance > 1.0 && own[1].advance == 0.0);
+    assert!(characters("r").is_none());
+}
+
+#[test]
+fn a_character_starts_where_it_was_put_whatever_its_baseline_and_stretch() {
+    let doc = page(
+        "<svg width=200 height=200><text id=a x=10 y=50>ab</text>\
+         <text id=m x=10 y=50 dominant-baseline=middle>ab</text>\
+         <text id=w x=10 y=50 textLength=100 lengthAdjust=spacingAndGlyphs>ab</text>\
+         <text id=s x=10 y=50 textLength=100>ab</text></svg>",
+    );
+    let characters = |id: &str| doc.svg_characters(by_id(&doc, id)).expect("a text");
+    let (plain, middle) = (characters("a"), characters("m"));
+    assert_eq!(plain[0].start, middle[0].start);
+    assert_eq!(plain[1].end, middle[1].end);
+    assert!(middle[0].extent.y0 > plain[0].extent.y0 + 1.0);
+    let wide = characters("w");
+    let sum: f64 = wide.iter().map(|c| c.advance).sum();
+    assert!((sum - 100.0).abs() < 1e-3);
+    assert!((wide[0].extent.width() - wide[0].advance).abs() < 1e-3);
+    assert!((wide[1].extent.x1 - 110.0).abs() < 1e-3);
+    let spaced = characters("s");
+    assert_eq!(spaced[0].advance, plain[0].advance);
+    assert!((spaced[1].end.x - 110.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_box_and_an_outline_are_those_of_the_used_geometry() {
+    let doc = page(
+        "<style>.r { width: 30px; height: 12px } #p { d: path('M0 0H7') }</style>\
+         <svg width=200 height=100 viewBox='0 0 100 50'>\
+         <rect id=pc x=10% y=10% width=50% height=50% /><rect id=css class=r x=3 y=4 /><path id=p d='M0 0H50' />\
+         <rect id=flat x=10 y=5 height=20 /><rect id=neg x=10 y=5 width=-4 height=20 /><circle id=c cx=5 cy=6 />\
+         <rect id=none width=5 height=5 display=none /><path id=point d='M4 5' /><defs><rect id=far width=4 height=5 /></defs>\
+         <g id=g><rect x=10 y=5 height=20 /><rect x=50 y=5 width=5 height=5 /></g>\
+         <ellipse id=thin cx=5 cy=6 rx=4 ry=0 /><image id=image x=5 y=6 width=20 height=10 /><polyline id=start points='1,2 3' />\
+         <g id=gone transform=scale(0)><rect width=5 height=5 /></g></svg>",
+    );
+    let boxes = [
+        ("thin", [1.0, 6.0, 8.0, 0.0]),
+        ("image", [5.0, 6.0, 20.0, 10.0]),
+        ("start", [1.0, 2.0, 0.0, 0.0]),
+        ("gone", [0.0, 0.0, 5.0, 5.0]),
+        ("pc", [10.0, 5.0, 50.0, 25.0]),
+        ("css", [3.0, 4.0, 30.0, 12.0]),
+        ("p", [0.0, 0.0, 7.0, 0.0]),
+        ("flat", [10.0, 5.0, 0.0, 20.0]),
+        ("neg", [10.0, 5.0, 0.0, 20.0]),
+        ("c", [5.0, 6.0, 0.0, 0.0]),
+        ("none", [0.0; 4]),
+        ("point", [4.0, 5.0, 0.0, 0.0]),
+        ("far", [0.0, 0.0, 4.0, 5.0]),
+        ("g", [50.0, 5.0, 5.0, 5.0]),
+    ];
+    for (id, expected) in boxes {
+        assert_eq!(doc.svg_bbox(by_id(&doc, id)), Some(expected), "{id}");
+    }
+    let outline = |id: &str| doc.svg_outline(by_id(&doc, id));
+    let length = |id: &str| kurbo::Shape::perimeter(&outline(id).expect("an outline"), 0.01);
+    for (id, expected) in [
+        ("pc", 150.0),
+        ("p", 7.0),
+        ("flat", 40.0),
+        ("none", 20.0),
+        ("thin", 16.0),
+    ] {
+        assert!((length(id) - expected).abs() < 1e-6, "{id}");
+    }
+    assert!(outline("c").is_none() && outline("g").is_none());
+}
+
+#[test]
+fn the_matrix_of_an_element_has_viewports_and_css_transforms() {
+    use super::Space::{Content, Viewport};
+    let doc = page(
+        "<style>.tr { transform: translate(5px, 6px) scale(2) }\
+         .to { transform: rotate(90deg); transform-origin: center; transform-box: fill-box }</style>\
+         <svg id=s width=200 height=100 viewBox='0 0 100 50'><g id=g transform='translate(10 20)'>\
+         <rect id=tr class=tr width=10 height=10 /><rect id=to class=to x=10 y=10 width=20 height=10 transform='translate(99)' /></g>\
+         <svg id=n x=10 y=10 width=20 height=20 viewBox='0 0 100 100'><rect id=nr width=100 height=50 />\
+         <svg id=n2 width=50% height=50%><rect id=n2r width=50% height=10 /></svg></svg>\
+         <svg id=n3 class=tr x=1 y=2 viewBox='0 0 10 20'><rect id=n3r width=5 height=5 /></svg>\
+         <symbol id=sy viewBox='0 0 10 10'><rect id=syr width=5 height=5 /></symbol></svg>\
+         <svg id=e width=0 height=0 viewBox='0 0 5 5'><rect id=er width=3 height=3 /></svg>",
+    );
+    // as Chrome's `getCTM()` and, without the place of the `<svg>` in the page, `getScreenCTM()`
+    let expected = [
+        ("s", [2.0, 0.0, 0.0, 2.0, 0.0, 0.0], None),
+        ("g", [2.0, 0.0, 0.0, 2.0, 20.0, 40.0], None),
+        ("tr", [4.0, 0.0, 0.0, 4.0, 30.0, 52.0], None),
+        ("to", [0.0, 2.0, -2.0, 0.0, 90.0, 30.0], None),
+        ("n", [0.4, 0.0, 0.0, 0.4, 20.0, 20.0], None),
+        (
+            "nr",
+            [0.2, 0.0, 0.0, 0.2, 10.0, 10.0],
+            Some([0.4, 0.0, 0.0, 0.4, 20.0, 20.0]),
+        ),
+        (
+            "n2r",
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            Some([0.4, 0.0, 0.0, 0.4, 20.0, 20.0]),
+        ),
+        ("n3", [10.0, 0.0, 0.0, 10.0, 164.0, 20.0], None),
+        (
+            "n3r",
+            [5.0, 0.0, 0.0, 5.0, 82.0, 10.0],
+            Some([10.0, 0.0, 0.0, 10.0, 164.0, 20.0]),
+        ),
+        (
+            "syr",
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            Some([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]),
+        ),
+        ("er", [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], None),
+    ];
+    for (id, viewport, content) in expected {
+        for (space, expected) in [(Viewport, viewport), (Content, content.unwrap_or(viewport))] {
+            let (_, matrix) = doc.svg_matrix(by_id(&doc, id), space).expect("a matrix");
+            let mut near = matrix.as_coeffs().into_iter().zip(expected);
+            let near = near.all(|(a, b)| (a - b).abs() < 1e-5);
+            assert!(near, "{id}: {matrix:?} is not {expected:?}");
+        }
+    }
 }

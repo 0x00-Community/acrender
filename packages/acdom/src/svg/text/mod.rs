@@ -12,7 +12,7 @@ use acde_scene::peniko::{Color, Fill};
 use acss::ComputedStyle;
 use acss::properties::keywords::{AlignmentBaseline, DominantBaseline, PointerEvents, Visibility};
 use acss::values::svg::BaselineShiftOf;
-use kurbo::{Affine, BezPath, Rect, Shape as _};
+use kurbo::{Affine, BezPath, Point, Rect, Shape as _};
 use markup5ever::LocalName;
 use parley::FontData;
 use skrifa::MetadataProvider as _;
@@ -49,6 +49,18 @@ pub struct Text {
     pub pointer_events: PointerEvents,
     /// the boxes of the characters, from the coordinates of each to the user space
     pub cells: Vec<(Rect, Affine)>,
+}
+
+/// A character of a `<text>` as scripts see it, in the user space
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Character {
+    /// where it starts and ends on its baseline
+    pub start: Point,
+    pub end: Point,
+    pub extent: Rect,
+    /// how far it is turned, in degrees
+    pub angle: f64,
+    pub advance: f64,
 }
 
 /// One of `text-shadow`
@@ -184,7 +196,7 @@ struct Laid<'d> {
     places: Vec<Option<Place>>,
     index: ByChar,
     /// of each span: the metrics of its font, and how far its baseline is below the line's
-    lines: Vec<(LineMetrics, f64)>,
+    lines: Vec<(LineMetrics, f64, f64)>,
     centered: bool,
     bounds: Option<Rect>,
 }
@@ -223,14 +235,19 @@ impl Laid<'_> {
     /// From the coordinates of a cell of `span` (its origin at its start, on its baseline) to the
     /// user space
     fn frame(&self, place: &Place, span: usize) -> Affine {
+        self.frame_at(place, self.lines[span].1)
+    }
+
+    /// From the coordinates of a cell whose origin is `down` below the line to the user space
+    fn frame_at(&self, place: &Place, down: f64) -> Affine {
         place.line
-            * Affine::translate((place.x, self.lines[span].1))
+            * Affine::translate((place.x, down))
             * Affine::rotate(place.rotate)
             * Affine::scale_non_uniform(place.stretch, 1.0)
     }
 
     /// The box of a cell in its coordinates
-    fn cell_box(&self, cell: &Cell, place: &Place, span: usize) -> Rect {
+    fn cell_box(&self, cell: &Cell, span: usize) -> Rect {
         let line = &self.lines[span].0;
         let advance = cell.advance;
         match cell.upright {
@@ -239,7 +256,7 @@ impl Laid<'_> {
                 let half = (line.ascent + line.descent) / 2.0;
                 Rect::new(0.0, middle - half, advance, middle + half).abs()
             }
-            None => Rect::new(0.0, -line.ascent, advance / place.stretch, line.descent).abs(),
+            None => Rect::new(0.0, -line.ascent, advance, line.descent).abs(),
         }
     }
 
@@ -373,6 +390,65 @@ impl<'d> Builder<'d> {
         Some((path, laid.bounds))
     }
 
+    /// The characters of `node`, the `<text>` element `whole` or one in it
+    pub(in crate::svg) fn text_characters(
+        &mut self,
+        (whole, element): (NodeId, &'d ElementData),
+        style: &Arc<ComputedStyle>,
+        node: NodeId,
+        cx: &Cx<'_>,
+    ) -> Option<Vec<Character>> {
+        let laid = self.lay_text(whole, element, style, cx)?;
+        let content = &laid.content;
+        let Some(index) = content.spans.iter().position(|span| span.node == node) else {
+            return Some(Vec::new());
+        };
+        // the cell of each character: that which starts with it or before it
+        let mut cells: Vec<Option<usize>> = vec![None; content.chars.len()];
+        for (index, cell) in laid.cells.iter().enumerate() {
+            cells[cell.first] = Some(index);
+        }
+        for at in 1..cells.len() {
+            cells[at] = cells[at].or(cells[at - 1]);
+        }
+        let mut out = Vec::new();
+        for at in content.counted(index) {
+            let shown = cells[at].and_then(|index| {
+                let (cell, place) = (&laid.cells[index], laid.places[index].as_ref()?);
+                let span = content.chars[cell.first].span;
+                let frame = laid.frame(place, span);
+                // where it was put: which of its baselines is there does not count
+                let line = &laid.lines[span];
+                let put = laid.frame_at(place, line.1 - line.2);
+                let [a, b, ..] = frame.as_coeffs();
+                let angle = b.atan2(a).to_degrees();
+                Some(Character {
+                    start: put * Point::ORIGIN,
+                    end: put * Point::new(cell.advance, 0.0),
+                    extent: frame.transform_rect_bbox(laid.cell_box(cell, span)),
+                    angle: if angle.abs() < 1e-9 { 0.0 } else { angle },
+                    // of a ligature, the first has all of it
+                    advance: if cell.first == at {
+                        cell.advance * place.stretch
+                    } else {
+                        0.0
+                    },
+                })
+            });
+            let units = content.text[content.chars[at].at..].chars().next();
+            let units = units.map_or(1, char::len_utf16);
+            let first = shown.unwrap_or_default();
+            out.push(first);
+            // the advance is that of the first unit
+            let others = Character {
+                advance: 0.0,
+                ..first
+            };
+            out.extend(std::iter::repeat_n(others, units - 1));
+        }
+        Some(out)
+    }
+
     fn lay_text(
         &mut self,
         node: NodeId,
@@ -405,22 +481,23 @@ impl<'d> Builder<'d> {
         };
         let all = 0..laid.content.chars.len();
         laid.bounds = laid.cells(&all).fold(None, |bounds, (cell, place, span)| {
-            let own = laid.cell_box(cell, place, span);
+            let own = laid.cell_box(cell, span);
             let own = laid.frame(place, span).transform_rect_bbox(own);
             union(bounds, own.is_finite().then_some(own))
         });
         Some(laid)
     }
 
-    /// The metrics of each span and how far its baseline is below the line's
-    fn baselines(&self, content: &Content<'_>) -> Vec<(LineMetrics, f64)> {
+    /// The metrics of each span, how far its baseline is below the line's, and how much of that is for
+    /// the baseline it is aligned by
+    fn baselines(&self, content: &Content<'_>) -> Vec<(LineMetrics, f64, f64)> {
         let fonts = &self.page.font_ctx;
         let mut fonts = fonts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // the shifts of the spans around each, itself included
         let mut shifts: Vec<f64> = Vec::with_capacity(content.spans.len());
-        let mut out: Vec<(LineMetrics, f64)> = Vec::with_capacity(content.spans.len());
+        let mut out: Vec<(LineMetrics, f64, f64)> = Vec::with_capacity(content.spans.len());
         let centered = shape::is_centered(&content.spans[0].style);
         for span in &content.spans {
             let groups = &span.style.groups;
@@ -441,7 +518,8 @@ impl<'d> Builder<'d> {
                 DominantBaseline::Auto if centered => DominantBaseline::Central,
                 other => *other,
             });
-            out.push((line, around + shift + above(name, &line)));
+            let above = above(name, &line);
+            out.push((line, around + shift + above, above));
         }
         out
     }
@@ -503,7 +581,7 @@ impl<'d> Builder<'d> {
                     // what its effects are in units of is the box of the whole text (SVG 2 §8.10)
                     let (own, bounds) = (drawn.bounds, laid.bounds);
                     let drawn = Drawn { bounds, ..drawn };
-                    let effects = self.effects(&span.style, cx, &drawn, true);
+                    let effects = self.effects((span.node, &span.style), cx, &drawn, true);
                     let filter = effects.as_ref().and_then(|e| e.filter.as_ref());
                     let ink = filter.map_or(drawn.ink, |filter| Some(filter.region));
                     out.push(Item {
@@ -542,7 +620,7 @@ impl<'d> Builder<'d> {
         let groups = &span.style.groups;
         let cells: Vec<(Rect, Affine)> = laid
             .cells(chars)
-            .map(|(cell, place, span)| (laid.cell_box(cell, place, span), laid.frame(place, span)))
+            .map(|(cell, place, span)| (laid.cell_box(cell, span), laid.frame(place, span)))
             .collect();
         if cells.is_empty() {
             return None;

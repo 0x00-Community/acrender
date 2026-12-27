@@ -786,6 +786,7 @@ impl BaseDocument {
     fn flush_image_layers_from_style(&mut self, node_id: NodeId, kind: ImageLayerKind) {
         let doc_id = self.id();
         let svg_images = self.svg_images(); // acrender
+        let viewport = self.viewport.clone();
         let first_line = match kind {
             ImageLayerKind::FirstLine => self.nodes.first_line_style(node_id).cloned(),
             _ => None,
@@ -798,9 +799,16 @@ impl BaseDocument {
         let Some(style) = node.style().cloned() else {
             return;
         };
-        // acrender: inside an <svg> a mask is a <mask>, not a picture to load, but on a CSS box
+        // acrender: what is inside an <svg> paints no pictures but as its mask, where a URL with a
+        // fragment is to a <mask>
         #[cfg(feature = "svg")]
-        let no_images = node.is_svg_content() && !node.is_svg_foreign_object();
+        let (no_images, is_svg_mask) = {
+            let is_mask = node.is_svg_content() && matches!(kind, ImageLayerKind::Mask);
+            let images = &style.groups.mask_image().0;
+            let no_mask = images.iter().all(|image| matches!(image, ImageOf::None));
+            let draws_others = !node.is_svg_content() || node.is_svg_foreign_object();
+            (!draws_others && (!is_mask || no_mask), is_mask)
+        };
         #[cfg(not(feature = "svg"))]
         let no_images = false;
         let Some(elem) = node.data.downcast_element_mut() else {
@@ -816,7 +824,7 @@ impl BaseDocument {
             ImageLayerKind::Border => {
                 let image = style.groups.border_image_source();
                 let images = match image {
-                    ImageOf::Url(_) => std::slice::from_ref(image),
+                    ImageOf::Url(_) | ImageOf::Set(_) => std::slice::from_ref(image),
                     _ => &[],
                 };
                 (images, &mut elem.border_images)
@@ -828,13 +836,16 @@ impl BaseDocument {
             }
         };
 
+        let used = |image| crate::preload::used_image(&viewport, image).0;
         let len = if no_images { 0 } else { style_images.len() };
         elem_images.resize(len, None);
         elem.paint_epoch += 1; // acrender: see ElementData::repaint
 
         for idx in 0..len {
-            let style_image = &style_images[idx];
+            let style_image = used(&style_images[idx]);
             let new_url = match style_image {
+                #[cfg(feature = "svg")]
+                ImageOf::Url(url) if is_svg_mask && crate::svg::refers(&url.href) => None,
                 ImageOf::Url(url) => url::Url::parse(&url.href).ok().map(std::sync::Arc::new),
                 _ => None,
             };

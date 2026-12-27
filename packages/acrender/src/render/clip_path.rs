@@ -1,9 +1,10 @@
-use super::ElementCx;
+use super::{ElementCx, create_css_box};
 use crate::values;
 use acdom::acss::properties::keywords::Position;
 use acdom::acss::values::effects::ClipOf;
 use acdom::acss::values::shape::{ClipPathOf, GeometryBox};
-use kurbo::{BezPath, Rect, Shape};
+use acdom::node::ClipFrame;
+use kurbo::{Affine, BezPath, Insets, Rect};
 use peniko::Fill;
 
 impl ElementCx<'_, '_> {
@@ -33,70 +34,43 @@ impl ElementCx<'_, '_> {
         Some(Rect::new(x0, y0, x1.max(x0), y1.max(y0)))
     }
 
-    /// The clip-path (if any) for this element, and the rule for what is inside it.
-    /// Returns `None` if clip-path is `none` or unsupported.
+    /// The clip-path (if any) for this element, and the rule for what is inside it, in device px from
+    /// the origin of [`Node::clip_frame`]. Returns `None` if clip-path is `none` or a `<clipPath>`,
+    /// which `svg_effects` has.
     pub(super) fn clip_path_shape(&self) -> Option<(Fill, BezPath)> {
-        match self.style.groups.clip_path() {
-            ClipPathOf::None => None,
-            // URL references (e.g. `clip-path: url(#myClip)`) are not yet supported
-            ClipPathOf::Url(_) => None,
-            ClipPathOf::Shape(shape, geometry_box) => {
-                let reference_box =
-                    self.resolve_geometry_box(geometry_box.unwrap_or(GeometryBox::BorderBox));
-                Some(match shape {
-                    Some(shape) => (
-                        acdom::css_paths::fill_rule(shape),
-                        acdom::css_paths::basic_shape(
-                            &self.style,
-                            shape,
-                            reference_box,
-                            f64::from(self.style.effective_zoom()),
-                        ),
-                    ),
-                    None => (Fill::NonZero, reference_box.into_path(0.1)),
-                })
-            }
-        }
+        let ClipPathOf::Shape(shape, geometry_box) = self.style.groups.clip_path() else {
+            return None;
+        };
+        let frame = self.node.clip_frame();
+        let of = geometry_box.unwrap_or(GeometryBox::BorderBox);
+        let Some(shape) = shape else {
+            // acrender: the box alone has the corners of the element's (CSS Shapes 1 §4)
+            return Some((Fill::NonZero, self.reference_box_path(&frame, of)));
+        };
+        let zoom = f64::from(self.style.effective_zoom());
+        let mut path = acdom::css_paths::basic_shape(&self.style, shape, frame.rect(of), zoom);
+        path.apply_affine(Affine::scale(self.scale));
+        Some((acdom::css_paths::fill_rule(shape), path))
     }
 
-    /// Resolve a geometry box to a concrete rectangle (x, y, width, height) in CSS px (zoomed)
-    ///
-    /// For SVG elements without associated CSS layout box, the used value for content-box and padding-box is fill-box and for border-box and margin-box is stroke-box.
-    /// For elements with associated CSS layout box, the used value for fill-box is content-box and for stroke-box and view-box is border-box.
-    fn resolve_geometry_box(&self, geometry_box: GeometryBox) -> Rect {
-        let border_box = Rect::from_origin_size(
-            (0.0, 0.0),
-            (
-                self.frame.border_box.width() / self.scale,
-                self.frame.border_box.height() / self.scale,
-            ),
-        );
-        match geometry_box {
-            GeometryBox::BorderBox | GeometryBox::StrokeBox | GeometryBox::ViewBox => border_box,
-            // acss parses `half-border-box` (not valid for clip-path); the border box
-            GeometryBox::HalfBorderBox => border_box,
-            GeometryBox::PaddingBox => Rect::from_origin_size(
-                (
-                    self.frame.border_width.x0 / self.scale,
-                    self.frame.border_width.y0 / self.scale,
-                ),
-                (
-                    self.frame.padding_box.width() / self.scale,
-                    self.frame.padding_box.height() / self.scale,
-                ),
-            ),
-            GeometryBox::FillBox | GeometryBox::ContentBox => Rect::from_origin_size(
-                (
-                    (self.frame.border_width.x0 + self.frame.padding_width.x0) / self.scale,
-                    (self.frame.border_width.y0 + self.frame.padding_width.y0) / self.scale,
-                ),
-                (
-                    self.frame.content_box.width() / self.scale,
-                    self.frame.content_box.height() / self.scale,
-                ),
-            ),
-            // Margin box is not tracked in CssBox, fall back to border box
-            GeometryBox::MarginBox => border_box,
+    /// acrender: the reference box `of` with its rounded corners, in device px
+    fn reference_box_path(&self, frame: &ClipFrame, of: GeometryBox) -> BezPath {
+        let sides = |of: Insets| taffy::Rect {
+            left: of.x0 as f32,
+            top: of.y0 as f32,
+            right: of.x1 as f32,
+            bottom: of.y1 as f32,
+        };
+        let (border, padding) = (sides(frame.border), sides(frame.padding));
+        let whole = create_css_box(&self.style, frame.border_box, border, padding, self.scale);
+        match of {
+            GeometryBox::PaddingBox => whole.padding_box_path(),
+            GeometryBox::FillBox | GeometryBox::ContentBox => whole.content_box_path(),
+            GeometryBox::MarginBox => whole.grown_path(frame.margin * self.scale),
+            GeometryBox::BorderBox
+            | GeometryBox::StrokeBox
+            | GeometryBox::ViewBox
+            | GeometryBox::HalfBorderBox => whole.border_box_path(),
         }
     }
 }

@@ -37,6 +37,7 @@ pub use inline_edge::InlineEdge;
 pub use node::*;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
 pub use select::{SelectData, SelectInset, SelectItem, SelectItemKind, SelectPicker};
+pub use shape::ClipFrame; // acrender
 pub use state::ElementState; // acrender
 #[cfg(feature = "svg")]
 pub(crate) use svg::content_size; // acrender

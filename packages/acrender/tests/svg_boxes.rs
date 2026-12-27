@@ -185,9 +185,64 @@ fn an_svg_is_clipped_only_when_something_leaves_it() {
 fn a_mask_that_is_not_there_hides_a_css_box_and_no_shape() {
     let mask = "style='mask: url(#none); background: green'";
     let hidden = painted(&format!("<div {mask}>x</div>"));
-    assert_eq!(hidden, "[g[]]");
+    assert_eq!(hidden, "[g[[]]]");
     let shown = painted(&format!(
         "<svg width=100 height=100><rect width=9 height=9 fill=red {mask} /></svg>"
     ));
     assert_eq!(shown, "r");
+}
+
+/// What a box refers to by a name that nothing has yet is not looked up once only
+#[test]
+fn a_reference_shows_in_the_cached_frame_once_there_is_something_of_its_name() {
+    let rows = |style: &str| -> String {
+        (0..20)
+            .map(|i| {
+                format!("<div id=r{i} style='height: 20px; background: green; {style}'></div>")
+            })
+            .collect()
+    };
+    let defs = "<svg width=0 height=0 style='position: absolute'>\
+         <clipPath id=c><rect width=9 height=9 /></clipPath>\
+         <filter id=f><feOffset dx=4 /></filter></svg>";
+    for (id, style) in [("c", "clip-path: url(#late)"), ("f", "filter: url(#late)")] {
+        let mut doc = page(&format!(
+            "{defs}<div style='width: 90px'>{}</div>",
+            rows(style)
+        ));
+        let mut cache = acrender::PaintCache::default();
+        let layers = |commands: &[RenderCommand]| {
+            (commands.iter())
+                .filter(|command| {
+                    matches!(
+                        command,
+                        RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_)
+                    )
+                })
+                .count()
+        };
+        let before = layers(&paint(&mut doc, &mut cache));
+        paint(&mut doc, &mut cache);
+        let named = support::by_id(&doc, id);
+        let name = acdom::qual_name!("id");
+        doc.mutate().set_attribute(named, name, "late");
+        doc.resolve(0.0);
+        assert_eq!(layers(&paint(&mut doc, &mut cache)), before + 20, "{style}");
+    }
+}
+
+/// An inline element with one of these is a stacking context, wherever it is positioned
+#[test]
+fn an_inline_element_is_cut_and_masked_with_what_is_in_it() {
+    let span = |style: &str| {
+        painted(&format!(
+            "<div>x<span style='background: green; {style}'>x<b style='background: blue'>x</b></span></div>"
+        ))
+    };
+    assert_eq!(span(""), "gb");
+    assert_eq!(span("clip-path: inset(2px)"), "[[gb]]");
+    assert_eq!(span("position: relative; clip-path: inset(2px)"), "[[gb]]");
+    assert!(span("mask: linear-gradient(red, blue)").starts_with("[[gb]["));
+    // (a reference to nothing: no clip, but a mask that lets nothing show)
+    assert_eq!(span("clip-path: url(#none)"), "[gb]");
 }

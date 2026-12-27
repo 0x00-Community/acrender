@@ -19,9 +19,11 @@ use thin_vec::ThinVec;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::layout::damage::RestyleDamage;
 use crate::layout::display::DisplayInside;
+use crate::node::has_mask_image;
 use crate::tree::NodeTree;
 use crate::{BaseDocument, Node};
 use acss::properties::keywords::Float;
+use acss::values::shape::ClipPathOf;
 use taffy::{Point, Rect};
 
 /// Offset of the hoisted child `child_id` from the border box of its
@@ -912,6 +914,8 @@ impl BaseDocument {
                     style.groups.opacity().0 < 1.0
                         || !style.groups.filter().0.is_empty()
                         || !style.groups.backdrop_filter().0.is_empty()
+                        || !matches!(style.groups.clip_path(), ClipPathOf::None)
+                        || has_mask_image(&style.groups)
                 })
         };
         let blends = |entry: &HoistedPaintChild| {

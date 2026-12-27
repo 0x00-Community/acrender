@@ -6,12 +6,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use acde_scene::corner::LayerShape;
-use acde_scene::{ColorMatrix, Filter, FilterEffect, GaussianBlur, PaintScene, Scene};
+use acde_scene::{Filter, FilterEffect, GaussianBlur, PaintScene, Scene};
 use acdom::NodeId;
 use acdom::node::ImageData;
 use acdom::svg::{
-    Clip, Effects, Filter as Filtered, Foreign, Glyphs, Item, Kind, Layer, Mask, Op, Paint,
-    Pattern, Pen, Picture, Shape, Step, SvgTree, Text,
+    Clip, Effects, Filter as Filtered, Foreign, Glyphs, Item, Kind, Layer, Mask, MaskContent,
+    MaskSource, Op, Paint, Pattern, Pen, Picture, PictureMask, Shape, Step, SvgTree, Text,
 };
 use kurbo::{Affine, BezPath, Rect, Shape as _, Size, Stroke};
 use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
@@ -28,15 +28,6 @@ const MARGIN: f64 = 2.0;
 
 /// The commands that the layers of an item or a mask take at most
 const LAYERS: usize = 16;
-
-/// The luminance of a colour as its alpha, over an opaque black so that it is multiplied by the
-/// colour's own (CSS Masking 1 §7.10.1)
-const LUMINANCE: ColorMatrix = ColorMatrix([
-    0.0, 0.0, 0.0, 0.0, 0.0, //
-    0.0, 0.0, 0.0, 0.0, 0.0, //
-    0.0, 0.0, 0.0, 0.0, 0.0, //
-    0.2125, 0.7154, 0.0721, 0.0, 0.0,
-]);
 
 /// What painting one tree shares
 struct Patterns<'s> {
@@ -66,6 +57,9 @@ pub(crate) trait Boxes {
     fn ink(&self, node: NodeId) -> Rect;
     /// Paints the box of `node`, which is `foreign`, in the user space that `at` maps to the canvas
     fn paint(&self, scene: &mut Scene, node: NodeId, foreign: &Foreign, at: Affine);
+    /// Paints the picture that is the `layer` of a mask, `mask`, in the user space that `at` maps to
+    /// the canvas, of which it covers `area` at most
+    fn mask(&self, scene: &mut Scene, mask: &PictureMask, layer: usize, at: Affine, area: Rect);
 }
 
 struct Painter<'s, 'p> {
@@ -76,6 +70,8 @@ struct Painter<'s, 'p> {
     /// it is not where it is in the document that is painted, but for something that refers to it: a
     /// marker, a mask, a pattern
     referred: bool,
+    /// the source of a filter is what is behind an element
+    behind: bool,
 }
 
 /// Paints `tree` with the origin of its content box at the origin of `at`; `again` pays for what in it
@@ -94,6 +90,7 @@ pub(crate) fn draw(
         boxes,
         depth: 0,
         referred: false,
+        behind: false,
     }
     .items(&tree.items, at * tree.transform);
 }
@@ -159,10 +156,26 @@ pub(crate) fn with_effects(
         boxes: None,
         depth: 0,
         referred: false,
+        behind: false,
     }
     .cut(&effects.clips, &effects.masks, at, area, |this| {
         this.filtered(effects.filter.as_ref(), at, |this| paint(this.scene));
     });
+}
+
+/// Paints the `<mask>` that is `mask` as a picture whose alpha is the mask; `at` maps its coordinates to
+/// the canvas, of which it covers `area` at most
+pub(crate) fn draw_mask(scene: &mut Scene, mask: &Mask, at: Affine, area: Rect, again: &Allowance) {
+    let mut patterns = Patterns::new(again);
+    Painter {
+        scene,
+        patterns: &mut patterns,
+        boxes: None,
+        depth: 0,
+        referred: false,
+        behind: false,
+    }
+    .mask(mask, at, area);
 }
 
 /// What is behind `path` put through `filter`, both in a user space that `at` maps to the canvas;
@@ -176,16 +189,25 @@ pub(crate) fn draw_backdrop(
     again: &Allowance,
 ) {
     let area = path.bounding_box();
-    if let Some(filter) = filter.chain(area) {
-        return layers::draw_backdrop(scene, at, path, Arc::new(filter), shape);
-    }
     let Some(last) = filter.steps.len().checked_sub(1) else {
         return;
     };
+    let mut patterns = Patterns::new(again);
+    let mut beside = Scene::new();
+    let mut painter = Painter {
+        scene: &mut beside,
+        patterns: &mut patterns,
+        boxes: None,
+        depth: 0,
+        referred: false,
+        behind: true,
+    };
+    if let Some(filter) = painter.chain_to(&filter.steps, last, area, at) {
+        return layers::draw_backdrop(scene, at, path, Arc::new(filter), shape);
+    }
     if !filter.keeps_source_in_place() || !again.pay(filter.steps.len() as u64) {
         return;
     }
-    let mut patterns = Patterns::new(again);
     scene.push_clip_layer(Fill::NonZero, at, path);
     let start = scene.commands.len();
     Painter {
@@ -194,10 +216,11 @@ pub(crate) fn draw_backdrop(
         boxes: None,
         depth: 0,
         referred: false,
+        behind: true,
     }
     .step(&filter.steps, last, at, &mut |this, step, at| {
         // what is done with no more than what is behind reads past its edges as a whole
-        let Some(filter) = Filtered::chain_to(&filter.steps, step, area) else {
+        let Some(filter) = this.chain_to(&filter.steps, step, area, at) else {
             return false;
         };
         let around = layers::open_after(&this.scene.commands[start..]);
@@ -281,6 +304,35 @@ impl<'p> Painter<'_, 'p> {
         });
     }
 
+    /// The effects that make the step `last` of a filter of what is behind `area`, a user space
+    /// that `at` maps to the canvas
+    fn chain_to(&mut self, steps: &[Step], last: usize, area: Rect, at: Affine) -> Option<Filter> {
+        Filtered::chain_to(steps, last, area, |other| {
+            self.beside(steps, other, at, &mut |_, _, _| false)
+        })
+    }
+
+    /// The step `index` of a filter as a picture in the user space that `at` maps to the canvas, for
+    /// an effect that reads it besides what it is of
+    fn beside(
+        &mut self,
+        steps: &[Step],
+        index: usize,
+        at: Affine,
+        source: &mut dyn FnMut(&mut Painter<'_, 'p>, usize, Affine) -> bool,
+    ) -> Option<Scene> {
+        if !(at.determinant().is_normal() && at.is_finite()) {
+            return None;
+        }
+        let picture = self.recorded(|this| this.step(steps, index, at, source));
+        if !self.patterns.budget.spend("SVG filter input", 1, &picture) {
+            return None;
+        }
+        let mut own = Scene::new();
+        own.append_scene(picture, at.inverse());
+        Some(own)
+    }
+
     /// What `paint` paints, as a scene of its own
     fn recorded(&mut self, paint: impl FnOnce(&mut Painter<'_, 'p>)) -> Scene {
         let mut scene = Scene::new();
@@ -290,6 +342,7 @@ impl<'p> Painter<'_, 'p> {
             boxes: self.boxes,
             depth: self.depth,
             referred: self.referred,
+            behind: self.behind,
         });
         scene
     }
@@ -327,6 +380,26 @@ impl<'p> Painter<'_, 'p> {
                     at,
                     reach,
                     Some(effects.clone()),
+                    None,
+                );
+                self.step(steps, *of, at, source);
+                self.scene.pop_layer();
+            }
+            Op::Paired(of, other, effect) => {
+                // there is nothing to read in a picture of its own of what is behind an element
+                let known = !self.behind || !Filtered::shows_source(steps, *other);
+                let other = known.then(|| self.beside(steps, *other, at, source));
+                let Some(other) = other.flatten() else {
+                    return self.step(steps, *of, at, source);
+                };
+                let effect = effect.clone().with_other(Arc::new(other));
+                self.scene.push_layer(
+                    Fill::NonZero,
+                    BlendMode::default(),
+                    1.0,
+                    at,
+                    reach,
+                    Some(Arc::new([effect].into_iter().collect())),
                     None,
                 );
                 self.step(steps, *of, at, source);
@@ -527,6 +600,20 @@ impl<'p> Painter<'_, 'p> {
 
     /// `mask` as a picture whose alpha is the mask
     fn mask(&mut self, mask: &Mask, at: Affine, area: Rect) {
+        match &mask.source {
+            MaskSource::Nothing => {}
+            MaskSource::Element(content) => self.mask_content(content, at, area),
+            MaskSource::Picture(picture) => {
+                if let Some(boxes) = self.boxes
+                    && self.patterns.again.pay(LAYERS as u64)
+                {
+                    boxes.mask(self.scene, picture, mask.layer, at, area);
+                }
+            }
+        }
+    }
+
+    fn mask_content(&mut self, mask: &MaskContent, at: Affine, area: Rect) {
         if mask.region.area() <= 0.0 || mask.clips.iter().any(shows_nothing) {
             return;
         }
@@ -535,18 +622,7 @@ impl<'p> Painter<'_, 'p> {
             return;
         }
         if mask.luminance {
-            let filter: Filter = [FilterEffect::from(LUMINANCE)].into_iter().collect();
-            self.scene.push_layer(
-                Fill::NonZero,
-                BlendMode::default(),
-                1.0,
-                Affine::IDENTITY,
-                &area,
-                Some(Arc::new(filter)),
-                None,
-            );
-            self.scene
-                .fill(Fill::NonZero, at, Color::BLACK, None, &mask.region);
+            layers::push_luminance(self.scene, &area, (at, &mask.region));
         }
         self.scene.push_clip_layer(Fill::NonZero, at, &mask.region);
         self.cut(&mask.clips, &mask.masks, at, area, |this| {
@@ -879,6 +955,7 @@ impl<'p> Painter<'_, 'p> {
             boxes: self.boxes,
             depth: self.depth + 1,
             referred: true,
+            behind: false,
         }
         .items(items, at);
         if size.is_some() {

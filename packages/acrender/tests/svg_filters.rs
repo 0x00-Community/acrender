@@ -30,6 +30,12 @@ fn pixels<const N: usize>(body: &str, places: [(usize, usize); N]) -> [[u8; 3]; 
     })
 }
 
+fn near<const N: usize>(shown: [[u8; 3]; N], expected: [[u8; 3]; N]) {
+    let close = |(a, b): (&u8, &u8)| a.abs_diff(*b) <= 2;
+    let all = shown.iter().flatten().zip(expected.iter().flatten());
+    assert!(all.clone().all(close), "{shown:?}, not {expected:?}");
+}
+
 /// A 20 px square in the middle with the filter of these primitives, whose region is the canvas
 fn square(primitives: &str) -> String {
     format!(
@@ -303,4 +309,96 @@ fn a_filter_and_a_blend_mode_are_both_of_the_element() {
          mix-blend-mode: multiply'></div>"
     );
     assert_eq!(pixels(&body, [(10, 10), (50, 10)]), [WHITE, LIME]);
+}
+
+/// Where Chrome 159 reads the pixel of a displaced square, and the noise that it has for a seed
+#[test]
+fn a_map_moves_pixels_and_noise_is_that_of_chrome() {
+    let by = "<feDisplacementMap in='SourceGraphic' in2='m' scale='20' \
+              xChannelSelector='R' yChannelSelector='G'/>";
+    let map = format!("<feFlood flood-color='#ff0' result='m'/>{by}");
+    let at = [(32, 32), (48, 48), (55, 55), (28, 28)];
+    assert_eq!(pixels(&square(&map), at), [LIME, LIME, WHITE, WHITE]);
+    // a map with the colour of the text says what a page may not know
+    for color in [
+        "currentcolor",
+        "color-mix(in srgb, currentcolor 99%, black)",
+    ] {
+        let map = format!("<feFlood flood-color='{color}' color='#ff0' result='m'/>{by}");
+        let at = [(42, 42), (58, 58), (35, 35)];
+        assert_eq!(pixels(&square(&map), at), [LIME, LIME, WHITE], "{color}");
+    }
+    let noise = "<feTurbulence type='fractalNoise' baseFrequency='.05' numOctaves='3' seed='2' \
+                 result='n'/><feFlood flood-color='#eee'/><feMerge><feMergeNode/>\
+                 <feMergeNode in='n'/></feMerge>";
+    let got = pixels(&square(noise), [(50, 50), (33, 81)]);
+    let known = [[161_u8, 172, 156], [153, 138, 170]];
+    let off = got.iter().zip(&known).flat_map(|(a, b)| a.iter().zip(b));
+    let off = off.map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(off <= Some(2), "{got:?}");
+}
+
+#[test]
+fn what_an_effect_fills_is_cut_to_its_subregion_however_it_is_turned() {
+    let filled = "<feColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1' \
+                  x='30' y='30' width='40' height='40'/>";
+    let turned = "<rect transform='rotate(45 50 50)'";
+    let body = square(filled).replace("<rect", turned);
+    let at = [IN, (50, 25), (33, 33), (67, 67)];
+    assert_eq!(pixels(&body, at), [BLUE, BLUE, WHITE, WHITE]);
+}
+
+#[test]
+fn a_surface_is_lit_as_far_as_the_primitive_reaches() {
+    let lit = "<feDiffuseLighting lighting-color='red' x='20' y='20' width='60' height='60'>\
+               <feDistantLight elevation='90'/></feDiffuseLighting>";
+    assert_eq!(
+        pixels(&square(lit), [IN, (21, 21), (78, 78), (15, 50)]),
+        [RED, RED, RED, WHITE]
+    );
+    let none = "<feSpecularLighting/>";
+    assert_eq!(pixels(&square(none), [IN]), [WHITE]);
+}
+
+#[test]
+fn a_filter_comes_before_the_opacity_the_clip_and_the_mask() {
+    let of = |style: &str| {
+        format!(
+            "<svg width='0' height='0' style='position: absolute' color-interpolation-filters='sRGB'>\
+             <filter id='twice'><feComposite in='SourceGraphic' in2='SourceGraphic' \
+             operator='arithmetic' k2='1' k3='1'/></filter>\
+             <filter id='wide' x='-1' y='-1' width='3' height='3'><feMorphology \
+             operator='dilate' radius='20'/></filter></svg>\
+             <div style='position: absolute; left: 30px; top: 30px; width: 40px; height: 40px; \
+             background: #400; {style}'></div>"
+        )
+    };
+    let faded = pixels(&of("filter: url(#twice); opacity: .5"), [(50, 50)]);
+    near(faded, [[196, 128, 128]]);
+    let places = [(50, 50), (50, 32), (50, 25)];
+    let (red, white) = ([68, 0, 0], [255; 3]);
+    for cut in [
+        "clip-path: inset(5px)",
+        "mask: linear-gradient(#000, #000) center / 30px 30px no-repeat",
+    ] {
+        let shown = pixels(&of(&format!("filter: url(#wide); {cut}")), places);
+        near(shown, [red, white, white]);
+    }
+    near(pixels(&of("filter: url(#wide)"), places), [red; 3]);
+}
+
+#[test]
+fn a_filter_can_make_something_of_a_box_with_nothing_in_it() {
+    let of = |style: &str| {
+        format!(
+            "<svg width='0' height='0' style='position: absolute'><filter id='lime' x='0' y='0' \
+             width='1' height='1'><feColorMatrix values='0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 1'/>\
+             </filter></svg><div style='position: absolute; left: 30px; top: 30px; width: 40px; \
+             height: 40px; filter: url(#lime); {style}'></div>"
+        )
+    };
+    for style in ["", "background: red", "opacity: .999"] {
+        let shown = pixels(&of(style), [(50, 50), (25, 50)]);
+        near(shown, [[0, 255, 0], [255; 3]]);
+    }
 }

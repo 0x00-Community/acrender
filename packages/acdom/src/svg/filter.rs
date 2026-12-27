@@ -1,16 +1,18 @@
 //! `filter`: the CSS functions and `<filter>`s, as steps the compositor can do: pictures painted again
-//! elsewhere, blurred, multiplied by a matrix and laid over one another. What needs the pixels around
-//! a pixel (feMorphology, feConvolveMatrix, feDisplacementMap, lighting) or a curve for each
-//! component is no such step yet; a filter with one is ignored
+//! elsewhere, put through effects and laid over one another
 
 use std::sync::Arc;
 
 use acde_scene::peniko::Color;
 use acde_scene::peniko::{BlendMode, Compose, Mix};
-use acde_scene::{AxisBlur, ColorMatrix, DropShadow, FilterEffect, GaussianBlur, Transfer};
+use acde_scene::{
+    Arithmetic, AxisBlur, ColorMatrix, Convolution, Displacement, DropShadow, FilterEffect,
+    GaussianBlur, LightSource, Lighting, Morphology, PastEdges, Scene, Transfer, Turbulence,
+};
 use acde_scene::{light, of_light};
 use acss::ComputedStyle;
 use acss::properties::keywords::ColorInterpolationFilters;
+use acss::values::ComputedColor;
 use acss::values::display::Display;
 use acss::values::effects::{AmountKind, ComputedFilter, ComputedFilterFunction};
 use kurbo::{Affine, Rect, Vec2};
@@ -29,9 +31,6 @@ pub(super) const ANYWHERE: Rect = Rect::new(-1e9, -1e9, 1e9, 1e9);
 
 /// How many steps painting a filter may take, one whose result is used twice counted twice
 const MOST_STEPS: u64 = 256;
-
-/// How many times feComposite's `arithmetic` lays a picture over itself
-const MOST_TIMES: f64 = 8.0;
 
 /// The opacity of a picture in black
 const ALPHA: ColorMatrix = ColorMatrix([
@@ -75,6 +74,8 @@ pub enum Op {
     /// a colour all over its reach
     Flood(Color),
     Effects(usize, Arc<acde_scene::Filter>),
+    /// an effect of the first and, besides, of the second: see [`FilterEffect::with_other`]
+    Paired(usize, usize, FilterEffect),
     Moved(usize, Vec2),
     /// what of it is within its reach
     Cut(usize),
@@ -100,6 +101,7 @@ impl Op {
             }
             Op::Stack(of) => ([None, None], of),
             Op::Blend { top, bottom, .. } => ([Some(*bottom), Some(*top)], &[]),
+            Op::Paired(of, other, _) => ([Some(*of), Some(*other)], &[]),
         };
         one.into_iter().flatten().chain(more.iter().copied())
     }
@@ -110,6 +112,7 @@ impl Op {
             Op::Effects(of, _) | Op::Moved(of, _) | Op::Cut(of) | Op::Tile(of, _) => *of = to[*of],
             Op::Stack(of) => of.iter_mut().for_each(|of| *of = to[*of]),
             Op::Blend { top, bottom, .. } => (*top, *bottom) = (to[*top], to[*bottom]),
+            Op::Paired(of, other, _) => (*of, *other) = (to[*of], to[*other]),
         }
     }
 }
@@ -125,15 +128,16 @@ impl Filter {
         self.paints_source(u64::MAX)
     }
 
-    /// The effects one after another that this is, in the element's user space, when it is no more
-    /// than those of the element's picture, for `area`
-    pub fn chain(&self, area: Rect) -> Option<acde_scene::Filter> {
-        Self::chain_to(&self.steps, self.steps.len().checked_sub(1)?, area)
-    }
-
-    /// The same of the step at `last`
-    pub fn chain_to(steps: &[Step], last: usize, area: Rect) -> Option<acde_scene::Filter> {
-        let mut effects = Vec::new();
+    /// The effects one after another that the step `last` is, in the element's user space, when it
+    /// is no more than those of the element's picture, for `area`. `other` is what a step shows
+    /// that is not of that picture
+    pub fn chain_to(
+        steps: &[Step],
+        last: usize,
+        area: Rect,
+        mut other: impl FnMut(usize) -> Option<Scene>,
+    ) -> Option<acde_scene::Filter> {
+        let mut effects: Vec<Arc<acde_scene::Filter>> = Vec::new();
         let mut at = last;
         loop {
             let Step { op, reach } = steps.get(at)?;
@@ -144,12 +148,35 @@ impl Filter {
                     effects.push(more.clone());
                     at = *of;
                 }
+                Op::Paired(of, with, effect) => {
+                    if !Self::shows_source(steps, *with) {
+                        let with = Arc::new(other(*with)?);
+                        let effect = effect.clone().with_other(with);
+                        effects.push(Arc::new([effect].into_iter().collect()));
+                    }
+                    at = *of;
+                }
                 Op::Cut(of) => at = *of,
                 _ => return None,
             }
         }
         let effects = effects.iter().rev().flat_map(|more| more.effects());
         Some(effects.cloned().collect())
+    }
+
+    /// Whether there is anything of the element's picture in the step at `last`
+    pub fn shows_source(steps: &[Step], last: usize) -> bool {
+        let mut used = vec![false; last + 1];
+        used[last] = true;
+        for index in (0..=last).rev().filter(|index| *index < steps.len()) {
+            if used[index] {
+                if matches!(steps[index].op, Op::Source) {
+                    return true;
+                }
+                steps[index].op.inputs().for_each(|of| used[of] = true);
+            }
+        }
+        false
     }
 
     /// Whether the element's picture is painted `most` times at most, where it is
@@ -179,13 +206,23 @@ struct Steps {
     all: Vec<Step>,
     /// for each, whether it has one colour, more or less of it
     plain: Vec<bool>,
+    /// for each, whether a page could learn from it what it may not know (Filter Effects 1 §16)
+    tainted: Vec<bool>,
 }
 
 impl Steps {
     fn add(&mut self, op: Op, reach: Rect) -> usize {
         self.plain.push(self.is_plain(&op));
+        let tainted = op.inputs().any(|of| self.tainted[of]);
+        self.tainted.push(tainted);
         self.all.push(Step { op, reach });
         self.all.len() - 1
+    }
+
+    /// `of`, that has the colour of the text in it if `color` is of that
+    fn colored(&mut self, of: usize, color: &ComputedColor) -> usize {
+        self.tainted[of] |= is_of_text(color);
+        of
     }
 
     fn reach(&self, of: usize) -> Rect {
@@ -196,6 +233,9 @@ impl Steps {
         match op {
             Op::Nothing | Op::Flood(_) => true,
             Op::Source | Op::Stack(_) | Op::Picture(..) => false,
+            Op::Paired(of, _, effect) => {
+                matches!(effect, FilterEffect::Displacement(_)) && self.plain[*of]
+            }
             Op::Moved(of, _) | Op::Cut(of) | Op::Tile(of, _) => self.plain[*of],
             Op::Blend { top, blend, .. } => {
                 let inside = matches!(blend.compose, Compose::SrcIn | Compose::SrcOut);
@@ -205,7 +245,12 @@ impl Steps {
                 [FilterEffect::ColorMatrix(m) | FilterEffect::LinearColorMatrix(m)] => {
                     self.plain[*of] || is_one_color(m)
                 }
-                [FilterEffect::DropShadow(_)] => false,
+                [
+                    FilterEffect::DropShadow(_)
+                    | FilterEffect::Convolution(_)
+                    | FilterEffect::Turbulence(_)
+                    | FilterEffect::Lighting(_),
+                ] => false,
                 _ => self.plain[*of],
             },
         }
@@ -216,24 +261,61 @@ impl Steps {
     }
 
     fn effect(&mut self, of: usize, effect: FilterEffect) -> usize {
-        let filter: acde_scene::Filter = [effect].into_iter().collect();
-        let (r, e) = (self.reach(of), filter.expansion());
-        let reach = Rect::new(r.x0 + e.x0, r.y0 + e.y0, r.x1 + e.x1, r.y1 + e.y1);
+        let reach = grown(self.reach(of), effect.expansion());
+        self.effect_over(of, effect, reach)
+    }
+
+    fn effect_over(&mut self, of: usize, effect: FilterEffect, reach: Rect) -> usize {
+        let filter = [effect].into_iter().collect();
         self.add(Op::Effects(of, Arc::new(filter)), reach)
     }
 
     /// `effect`, when it paints where there was nothing, all over `area`
     fn recolor(&mut self, of: usize, effect: FilterEffect, area: Rect) -> usize {
-        let fills = match &effect {
-            FilterEffect::ColorMatrix(m) | FilterEffect::LinearColorMatrix(m) => m.0[19] > 0.0,
-            FilterEffect::Transfer(t) => t.tables[3][0] > 0,
-            _ => false,
-        };
-        let step = self.effect(of, effect);
-        if fills {
-            self.all[step].reach = area;
+        match effect.fills() {
+            true => self.effect_over(of, effect, area),
+            false => self.effect(of, effect),
         }
-        step
+    }
+
+    /// `of` with each pixel read from where the colours of `map` say
+    fn displaced(&mut self, of: usize, map: usize, displacement: Displacement) -> usize {
+        if displacement.scale == 0.0 || self.tainted[map] {
+            return of;
+        }
+        let effect = FilterEffect::Displacement(displacement);
+        let reach = grown(self.reach(of), effect.expansion());
+        self.add(Op::Paired(of, map, effect), reach)
+    }
+
+    /// `k1 * a * b + k2 * a + k3 * b + k4`, of premultiplied colours
+    fn arithmetic(&mut self, a: usize, b: usize, k: [f64; 4], linear: bool, area: Rect) -> usize {
+        match k {
+            [0.0, 1.0, 0.0, 0.0] => return a,
+            [0.0, 0.0, 1.0, 0.0] => return b,
+            [0.0, k, 0.0, 0.0] if k > 0.0 && k < 1.0 => {
+                return self.effect(a, ColorMatrix::opacity(k as f32).into());
+            }
+            _ => {}
+        }
+        // where a term that is of one more than the other can make something
+        let both = self.reach(a).intersect(self.reach(b));
+        let shows = [
+            (k[0], Some(both).filter(|both| !both.is_zero_area())),
+            (k[1], Some(self.reach(a))),
+            (k[2], Some(self.reach(b))),
+            (k[3], Some(area)),
+        ];
+        let shows = shows.into_iter().filter(|(k, _)| *k > 0.0);
+        let Some(reach) = shows.filter_map(|(_, at)| at).reduce(|a, b| a.union(b)) else {
+            return self.nothing();
+        };
+        let effect = FilterEffect::Arithmetic(Arithmetic {
+            with: Arc::default(),
+            k: k.map(|k| k as f32),
+            linear,
+        });
+        self.add(Op::Paired(a, b, effect), reach)
     }
 
     /// `blur` user units along each axis, of `linear` light
@@ -262,7 +344,13 @@ impl Steps {
 
     fn cut(&mut self, of: usize, to: Rect) -> usize {
         let reach = self.reach(of);
-        if to.contains_rect(reach) {
+        // what fills does so on all pixels there are, which end elsewhere when they are turned
+        let fills = match &self.all[of].op {
+            Op::Effects(_, effects) => effects.fills(),
+            Op::Paired(_, _, effect) => effect.fills(),
+            _ => false,
+        };
+        if to.contains_rect(reach) && !fills {
             return of;
         }
         if !to.overlaps(reach) {
@@ -319,6 +407,10 @@ impl Steps {
                 && uses[*of] == 1
                 && let Some(before) = out.get_mut(to[*of])
                 && let Op::Effects(_, effects) = &mut before.op
+                // one that fills does so as far as there are pixels, which is past its reach
+                // where the next one reads there
+                && (!effects.fills()
+                    || (more.expansion() == Rect::ZERO && !more.is_placed()))
             {
                 let all = effects.effects().iter().chain(more.effects()).cloned();
                 *effects = Arc::new(all.collect());
@@ -352,18 +444,17 @@ fn bounded(steps: &mut [Step]) {
             continue;
         };
         let Step { op, reach } = &mut steps[index];
+        let read = |e: Rect| Rect::new(own.x0 - e.x1, own.y0 - e.y1, own.x1 - e.x0, own.y1 - e.y0);
         let of_inputs = match op {
             Op::Moved(_, by) => own - *by,
             Op::Tile(_, tile) => *tile,
-            Op::Effects(_, effects) => {
-                let e = effects.expansion();
-                Rect::new(own.x0 - e.x1, own.y0 - e.y1, own.x1 - e.x0, own.y1 - e.y0)
-            }
+            Op::Effects(_, effects) => read(effects.expansion()),
+            Op::Paired(_, _, effect) => read(effect.expansion()),
             _ => own,
         };
         // the effects are of what their layer holds, which is cut to this
         let shown = match op {
-            Op::Effects(..) => of_inputs,
+            Op::Effects(..) | Op::Paired(..) => of_inputs,
             _ => own,
         };
         *reach = match shown.overlaps(*reach) {
@@ -373,6 +464,30 @@ fn bounded(steps: &mut [Step]) {
         for of in op.inputs() {
             let all = needed[of].map_or(of_inputs, |other| other.union(of_inputs));
             needed[of] = Some(all);
+        }
+    }
+}
+
+/// `area` with as much more on each side
+fn grown(area: Rect, by: Rect) -> Rect {
+    Rect::new(
+        area.x0 + by.x0,
+        area.y0 + by.y0,
+        area.x1 + by.x1,
+        area.y1 + by.y1,
+    )
+}
+
+/// Whether `color` is made of the colour of the text
+fn is_of_text(color: &ComputedColor) -> bool {
+    match color {
+        ComputedColor::Absolute(_) => false,
+        ComputedColor::CurrentColor => true,
+        ComputedColor::Mix(mix) => mix.items.iter().any(|(color, _)| is_of_text(color)),
+        ComputedColor::Relative(relative) => is_of_text(&relative.origin),
+        ComputedColor::Contrast(of) => is_of_text(of),
+        ComputedColor::Interpolated(between) => {
+            is_of_text(&between.from) || is_of_text(&between.to)
         }
     }
 }
@@ -393,6 +508,8 @@ struct Graph<'s, 'd> {
     used: Option<Rect>,
     last: Slot,
     region: Rect,
+    /// what a primitive's numbers are of: those of a box, or user units
+    units: Option<Rect>,
     /// user units per unit of a primitive's numbers
     scale: (f64, f64),
     /// the primitive being added is worked out with the light of its colours
@@ -419,6 +536,9 @@ impl<'d> Builder<'d> {
         for function in functions {
             let ComputedFilterFunction::Url(url) = function else {
                 last = steps.effect(last, css_function(style, function)?);
+                if let ComputedFilterFunction::DropShadow(shadow) = function {
+                    last = steps.colored(last, &shadow.color);
+                }
                 continue;
             };
             let target = self.target(&url.href)?;
@@ -482,6 +602,7 @@ impl<'d> Builder<'d> {
             used: None,
             last: source,
             region,
+            units: of_box,
             scale: of_box.map_or((1.0, 1.0), |b| (b.width(), b.height())),
             linear: true,
         };
@@ -687,7 +808,8 @@ impl<'d> Graph<'_, 'd> {
             "feFlood" => match flood() {
                 color if color.components[3] > 0.0 => {
                     let all = self.subregion(sides);
-                    self.steps.add(Op::Flood(color), all)
+                    let step = self.steps.add(Op::Flood(color), all);
+                    self.steps.colored(step, groups.flood_color())
                 }
                 _ => self.steps.nothing(),
             },
@@ -700,7 +822,7 @@ impl<'d> Graph<'_, 'd> {
                 let by = offset(2.0);
                 let (x, y) = deviation(2.0);
                 let color = flood();
-                if (x - y).abs() <= 1e-3 * x.max(y) {
+                let step = if (x - y).abs() <= 1e-3 * x.max(y) {
                     let shadow = DropShadow {
                         dx: by.x as f32,
                         dy: by.y as f32,
@@ -720,7 +842,8 @@ impl<'d> Graph<'_, 'd> {
                     let reach = self.steps.reach(shadow) + by;
                     let shadow = self.steps.add(Op::Moved(shadow, by), reach);
                     self.steps.stack(vec![shadow, of])
-                }
+                };
+                self.steps.colored(step, groups.flood_color())
             }
             "feOffset" => {
                 let of = self.input(attr("in")).step;
@@ -774,12 +897,7 @@ impl<'d> Graph<'_, 'd> {
                         let k = ["k1", "k2", "k3", "k4"]
                             .map(|k| attr(k).and_then(number).unwrap_or(0.0));
                         let area = self.subregion(sides).intersect(self.region);
-                        let step = match linear && k[..3].iter().filter(|k| **k != 0.0).count() > 1
-                        {
-                            true => self
-                                .of_light(top, bottom, |this, a, b| this.arithmetic(a, b, k, area)),
-                            false => self.arithmetic(top, bottom, k, area),
-                        }?;
+                        let step = self.steps.arithmetic(top, bottom, k, linear, area);
                         self.finish(primitive, step, sides);
                         return Some(());
                     }
@@ -803,6 +921,102 @@ impl<'d> Graph<'_, 'd> {
                     false => self.steps.add(Op::Tile(of.step, of.subregion), all),
                 }
             }
+            "feTurbulence" => {
+                let all = self.subregion(sides).intersect(self.region);
+                let turbulence = turbulence(&attr, linear, all);
+                let of = self.steps.nothing();
+                self.steps.effect_over(of, turbulence.into(), all)
+            }
+            "feDisplacementMap" => {
+                let of = self.input(attr("in")).step;
+                let map = self.input(attr("in2")).step;
+                let channel = |name: &str| match attr(name) {
+                    Some("R") => 0,
+                    Some("G") => 1,
+                    Some("B") => 2,
+                    _ => 3,
+                };
+                let displacement = Displacement {
+                    map: Arc::default(),
+                    scale: attr("scale").and_then(number).unwrap_or(0.0) as f32,
+                    channels: [channel("xChannelSelector"), channel("yChannelSelector")],
+                    linear,
+                };
+                self.steps.displaced(of, map, displacement)
+            }
+            "feMorphology" => {
+                let of = self.input(attr("in")).step;
+                let radius = attr("radius").and_then(only_numbers).unwrap_or_default();
+                let (x, y) = match radius[..] {
+                    [both] => (both * sx, both * sy),
+                    [x, y] => (x * sx, y * sy),
+                    _ => (0.0, 0.0),
+                };
+                match x >= 0.0 && y >= 0.0 && x + y > 0.0 {
+                    true => {
+                        let morphology = Morphology {
+                            x: x as f32,
+                            y: y as f32,
+                            dilates: attr("operator") == Some("dilate"),
+                            linear: linear && !self.steps.plain[of],
+                        };
+                        self.steps.effect(of, morphology.into())
+                    }
+                    false => of,
+                }
+            }
+            "feConvolveMatrix" => {
+                let of = self.input(attr("in")).step;
+                let within = self.subregion(sides).intersect(self.region);
+                match convolution(&attr, linear, within) {
+                    Some(convolution) => {
+                        let own = self.steps.reach(of);
+                        let past = convolution.past != PastEdges::Clear;
+                        let bias = convolution.bias > 0.0;
+                        let keeps_alpha = convolution.keeps_alpha;
+                        let effect = FilterEffect::from(convolution);
+                        let reach = match keeps_alpha {
+                            true => own,
+                            false if past || bias => grown(within, effect.expansion()),
+                            false => grown(own, effect.expansion()),
+                        };
+                        self.steps.effect_over(of, effect, reach)
+                    }
+                    None => self.steps.nothing(),
+                }
+            }
+            kind @ ("feDiffuseLighting" | "feSpecularLighting") => {
+                let of = self.input(attr("in")).step;
+                let within = self.subregion(sides).intersect(self.region);
+                let value = |name: &str| attr(name).and_then(number).unwrap_or(1.0) as f32;
+                let (strength, shine) = match kind {
+                    "feDiffuseLighting" => (value("diffuseConstant"), None),
+                    _ => {
+                        let shine = value("specularExponent").clamp(1.0, 128.0);
+                        (value("specularConstant"), Some(shine))
+                    }
+                };
+                let [r, g, b, _] = style::color(style, groups.lighting_color(), 1.0).components;
+                match children.iter().find_map(|light| self.light(light)) {
+                    Some(from) if !within.is_zero_area() => {
+                        let lighting = Lighting {
+                            height: value("surfaceScale"),
+                            strength: strength.max(0.0),
+                            shine,
+                            from,
+                            color: [r, g, b],
+                            linear,
+                            within,
+                        };
+                        let effect = FilterEffect::from(lighting);
+                        // it lights all there are pixels of
+                        let reach = grown(within, effect.expansion());
+                        let step = self.steps.effect_over(of, effect, reach);
+                        self.steps.colored(step, groups.lighting_color())
+                    }
+                    _ => self.steps.nothing(),
+                }
+            }
             _ => return None,
         };
         self.finish(primitive, step, sides);
@@ -820,6 +1034,37 @@ impl<'d> Graph<'_, 'd> {
         let (a, b) = (self.steps.decoded(a), self.steps.decoded(b));
         let mixed = mix(self, a, b)?;
         Some(self.steps.encoded(mixed))
+    }
+
+    /// The light that `element` is, if it is one
+    fn light(&self, element: &ElementData) -> Option<LightSource> {
+        let attr = |name: &str| element.attr(LocalName::from(name)).and_then(number);
+        let value = |name: &str| attr(name).unwrap_or(0.0);
+        let at = |[x, y, z]: [&str; 3]| {
+            let (x, y, z) = (value(x), value(y), value(z));
+            let (x, y, z) = match self.units {
+                None => (x, y, z),
+                Some(units) => {
+                    let (w, h) = (units.width(), units.height());
+                    let diagonal = w.hypot(h) / std::f64::consts::SQRT_2;
+                    (units.x0 + x * w, units.y0 + y * h, z * diagonal)
+                }
+            };
+            [x as f32, y as f32, z as f32]
+        };
+        Some(match &*element.name.local {
+            "feDistantLight" => {
+                LightSource::distant(value("azimuth") as f32, value("elevation") as f32)
+            }
+            "fePointLight" => LightSource::Point(at(["x", "y", "z"])),
+            "feSpotLight" => LightSource::spot(
+                at(["x", "y", "z"]),
+                at(["pointsAtX", "pointsAtY", "pointsAtZ"]),
+                attr("specularExponent").unwrap_or(1.0) as f32,
+                attr("limitingConeAngle").map(|degrees| degrees as f32),
+            ),
+            _ => return None,
+        })
     }
 
     /// Adds an `<feImage>` that shows `picture`
@@ -864,60 +1109,70 @@ impl<'d> Graph<'_, 'd> {
             self.named.push((name.trim(), self.last));
         }
     }
+}
 
-    /// `k1 * a * b + k2 * a + k3 * b + k4`, of premultiplied colours
-    fn arithmetic(
-        &mut self,
-        a: usize,
-        b: usize,
-        [k1, k2, k3, k4]: [f64; 4],
-        area: Rect,
-    ) -> Option<usize> {
-        let white = |this: &mut Self, alpha: f64| {
-            let color = Color::WHITE.with_alpha(alpha as f32);
-            this.steps.add(Op::Flood(color), area)
-        };
-        // no input makes it less than all there is
-        if k4 + k1.min(0.0) + k2.min(0.0) + k3.min(0.0) >= 1.0 {
-            return Some(white(self, 1.0));
-        }
-        // what of one is outside the other: exact where that one is opaque or transparent, as what
-        // an inner shadow is cut out of
-        let out = BlendMode::new(Mix::Normal, Compose::SrcOut);
-        match (k1, k2, k3) {
-            _ if k4 > 0.0 && k1 >= 0.0 && k2 >= 0.0 && k3 >= 0.0 => {}
-            _ if k4 != 0.0 => return None,
-            (0.0, -1.0, 1.0) => return Some(self.steps.blend(b, a, out)),
-            (0.0, 1.0, -1.0) => return Some(self.steps.blend(a, b, out)),
-            _ if k1 < 0.0 || k2 < 0.0 || k3 < 0.0 => return None,
-            _ => {}
-        }
-        let mut terms = Vec::new();
-        let mut term = |steps: &mut Steps, of: usize, k: f64| {
-            // more than all of it is it on top of itself: only that way colours get lighter
-            let whole = k.min(MOST_TIMES).floor();
-            terms.extend((0..whole as usize).map(|_| of));
-            if k - whole > 0.0 {
-                let scaled = ColorMatrix::opacity((k - whole).min(1.0) as f32);
-                terms.push(steps.effect(of, scaled.into()));
-            }
-        };
-        if k1 > 0.0 {
-            let product = BlendMode::new(Mix::Multiply, Compose::SrcIn);
-            let product = self.steps.blend(a, b, product);
-            term(self.steps, product, k1);
-        }
-        term(self.steps, a, k2);
-        term(self.steps, b, k3);
-        if k4 > 0.0 {
-            terms.push(white(self, k4));
-        }
-        let plus = BlendMode::new(Mix::Normal, Compose::Plus);
-        let sum = terms
-            .into_iter()
-            .reduce(|sum, of| self.steps.blend(of, sum, plus));
-        Some(sum.unwrap_or_else(|| self.steps.nothing()))
+/// What the attributes of an `<feTurbulence>` say, whose subregion is `area`
+fn turbulence<'a>(attr: &impl Fn(&str) -> Option<&'a str>, linear: bool, area: Rect) -> Turbulence {
+    let frequency = attr("baseFrequency").and_then(only_numbers);
+    let frequency = match frequency.unwrap_or_default()[..] {
+        [both] if both >= 0.0 => [both as f32; 2],
+        [x, y] if x >= 0.0 && y >= 0.0 => [x as f32, y as f32],
+        _ => [0.0; 2],
+    };
+    let octaves = attr("numOctaves").and_then(number).unwrap_or(1.0);
+    let size = [area.width() as f32, area.height() as f32];
+    Turbulence {
+        frequency,
+        octaves: octaves.clamp(0.0, f64::from(Turbulence::MOST_OCTAVES)) as u32,
+        seed: attr("seed").and_then(number).unwrap_or(0.0) as i32,
+        fractal: attr("type") == Some("fractalNoise"),
+        stitch: (attr("stitchTiles") == Some("stitch")).then_some(size),
+        linear,
     }
+}
+
+/// What the attributes of an `<feConvolveMatrix>` say, whose subregion is `within`; none when they
+/// contradict one another
+fn convolution<'a>(
+    attr: &impl Fn(&str) -> Option<&'a str>,
+    linear: bool,
+    within: Rect,
+) -> Option<Convolution> {
+    let whole = |value: f64| (value.fract() == 0.0 && value >= 0.0).then_some(value as usize);
+    let order = attr("order").map_or(Some(vec![3.0]), only_numbers)?;
+    let (columns, rows) = match order[..] {
+        [both] => (whole(both)?, whole(both)?),
+        [columns, rows] => (whole(columns)?, whole(rows)?),
+        _ => return None,
+    };
+    let mut kernel = attr("kernelMatrix").and_then(only_numbers)?;
+    let count = columns.checked_mul(rows)?;
+    if count == 0 || count > Convolution::MOST || kernel.len() != count {
+        return None;
+    }
+    let target = |name: &str, count: usize| match attr(name).and_then(number) {
+        None => Some(count / 2),
+        Some(at) => whole(at).filter(|at| *at < count),
+    };
+    let target = (target("targetX", columns)?, target("targetY", rows)?);
+    let divisor = attr("divisor").and_then(number).filter(|by| *by != 0.0);
+    let sum: f64 = kernel.iter().sum();
+    let divisor = divisor.unwrap_or(if sum == 0.0 { 1.0 } else { sum });
+    kernel.reverse();
+    Some(Convolution {
+        kernel: kernel.into_iter().map(|k| (k / divisor) as f32).collect(),
+        columns: columns as u32,
+        target: (target.0 as u32, target.1 as u32),
+        bias: attr("bias").and_then(number).unwrap_or(0.0) as f32,
+        past: match attr("edgeMode") {
+            Some("wrap") => PastEdges::Wrap,
+            Some("none") => PastEdges::Clear,
+            _ => PastEdges::Duplicate,
+        },
+        within,
+        keeps_alpha: attr("preserveAlpha") == Some("true"),
+        linear,
+    })
 }
 
 /// Whether `matrix` makes one colour of all

@@ -1,13 +1,11 @@
-//! What is at a point of a tree, and the boxes scripts ask for
+//! What is at a point of a tree
 
-use acss::properties::keywords::{PointerEvents, TransformBox};
+use acss::properties::keywords::PointerEvents;
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _};
-use markup5ever::{LocalName, local_name};
 
-use super::build::{Builder, Cx};
 use super::near::is_on_stroke;
 use super::shape::reach;
-use super::{Clip, Group, Item, Kind, Shape, SvgTree, Text, union, view_box};
+use super::{Clip, Item, Kind, Shape, SvgTree, Text, union};
 use crate::{BaseDocument, NodeId};
 
 /// Which parts of a shape `pointer-events` lets a point hit (SVG 2 §16.6): the interior and the
@@ -101,6 +99,13 @@ impl Clip {
     }
 }
 
+impl super::Effects {
+    /// Whether its `clip-path`s let `p` show, a point of the user space of what they clip
+    pub(crate) fn clips_show(&self, p: Point) -> bool {
+        self.clips.iter().all(|clip| clip.shows(p))
+    }
+}
+
 impl Shape {
     fn is_at(&self, p: Point, bounds: Option<Rect>) -> bool {
         let Some(on) = Takes::of(self.pointer_events) else {
@@ -180,7 +185,7 @@ impl SvgTree {
     }
 }
 
-fn bounds(items: &[Item]) -> Option<Rect> {
+pub(super) fn bounds(items: &[Item]) -> Option<Rect> {
     items.iter().fold(None, |all, item| {
         let own = item.bounds.map(|r| item.transform.transform_rect_bbox(r));
         union(all, own)
@@ -192,8 +197,7 @@ fn bounds(items: &[Item]) -> Option<Rect> {
 fn hit(items: &[Item], p: Point, met: &mut dyn FnMut(SvgHit) -> bool) -> bool {
     items.iter().rev().any(|item| {
         let p = item.transform.inverse() * p;
-        let clips = item.effects.as_ref().map(|effects| &effects.clips);
-        if clips.is_some_and(|clips| !clips.iter().all(|clip| clip.shows(p))) {
+        if (item.effects.as_ref()).is_some_and(|effects| !effects.clips_show(p)) {
             return false;
         }
         let at = match &item.kind {
@@ -227,7 +231,12 @@ fn hit(items: &[Item], p: Point, met: &mut dyn FnMut(SvgHit) -> bool) -> bool {
 
 /// [`SvgTree::box_of`] in `items`, whose coordinates `at` maps to the content box; `around` is `node`
 /// and the elements it is in
-fn find(items: &[Item], at: Affine, node: NodeId, around: &[NodeId]) -> Option<(Rect, Affine)> {
+pub(super) fn find(
+    items: &[Item],
+    at: Affine,
+    node: NodeId,
+    around: &[NodeId],
+) -> Option<(Rect, Affine)> {
     items.iter().find_map(|item| {
         let own = at * item.transform;
         if item.node == node && item.owner == node {
@@ -240,114 +249,4 @@ fn find(items: &[Item], at: Affine, node: NodeId, around: &[NodeId]) -> Option<(
             _ => None,
         }
     })
-}
-
-/// The box of the element `node` in the `<svg>` element `svg`, whose content box is `content`, in its
-/// user space (that of its children for an `<svg>`), rendered there or not: in `<defs>`, say
-pub(crate) fn bounds_of(
-    doc: &BaseDocument,
-    svg: NodeId,
-    content: (f32, f32),
-    node: NodeId,
-) -> Option<Rect> {
-    box_of(doc, svg, content, node, &TransformBox::FillBox)
-}
-
-/// The box of `node`, found as in [`bounds_of`], that `reference` names
-pub(crate) fn box_of(
-    doc: &BaseDocument,
-    svg: NodeId,
-    content: (f32, f32),
-    node: NodeId,
-    reference: &TransformBox,
-) -> Option<Rect> {
-    let mut builder = Builder::new(doc);
-    builder.root = Some(svg);
-    let root = doc.nodes[svg].element_data()?;
-    let own = builder.own_style(node)?;
-    let zoom = f64::from(own.effective_zoom());
-    let size = (f64::from(content.0) / zoom, f64::from(content.1) / zoom);
-    let mut viewport = Rect::new(0.0, 0.0, size.0.max(0.0), size.1.max(0.0));
-    if let Ok(Some(view_box)) = view_box(root.attr(LocalName::from("viewBox"))) {
-        viewport = view_box;
-    }
-    if node == svg {
-        let cx = Cx::plain(builder.metrics(viewport));
-        return Some(bounds(&builder.children(svg, &own, &cx)).unwrap_or(Rect::ZERO));
-    }
-    let mut around = Vec::new();
-    let mut parent = doc.nodes[node].parent;
-    while let Some(id) = parent.filter(|&id| id != svg) {
-        around.push(id);
-        parent = doc.nodes[id].parent;
-    }
-    let tagged = |id: NodeId, tag: LocalName| {
-        let element = builder.svg_element(id)?;
-        (element.name.local == tag).then_some(element)
-    };
-    let is_svg = |id: NodeId| tagged(id, local_name!("svg"));
-    // what is in a `<text>` is laid out with all of it
-    let text = LocalName::from("text");
-    let whole = around
-        .iter()
-        .copied()
-        .find(|&id| tagged(id, text.clone()).is_some());
-    let whole = whole.unwrap_or(node);
-    let inner: Vec<_> = around
-        .iter()
-        .rev()
-        .filter_map(|&id| Some((id, is_svg(id)?)))
-        .collect();
-    for (id, element) in inner {
-        let style = builder.own_style(id)?;
-        viewport = match view_box(element.attr(LocalName::from("viewBox"))) {
-            Ok(Some(view_box)) => view_box,
-            _ => {
-                let metrics = builder.metrics(viewport);
-                let (w, h) = Builder::sides(element, &style, &metrics);
-                let (w, h) = (
-                    w.unwrap_or(viewport.width()),
-                    h.unwrap_or(viewport.height()),
-                );
-                Rect::new(0.0, 0.0, w, h)
-            }
-        };
-    }
-    if *reference == TransformBox::ViewBox {
-        // about the origin of the user space, wherever the `viewBox` begins
-        return Some(Rect::from_origin_size((0.0, 0.0), viewport.size()));
-    }
-    let cx = Cx::plain(builder.metrics(viewport));
-    let parent = builder.own_style(doc.nodes[whole].parent?)?;
-    let item = builder.element(whole, &parent, &cx)?;
-    if whole != node {
-        let part = find(
-            std::slice::from_ref(&item),
-            Affine::IDENTITY,
-            node,
-            &[&[node], &around[..]].concat(),
-        );
-        return Some(part.map_or(Rect::ZERO, |(rect, _)| rect));
-    }
-    let found = match reference {
-        TransformBox::StrokeBox | TransformBox::BorderBox => item.kind.stroke_box(item.bounds),
-        _ => item.box_for_scripts(doc),
-    };
-    Some(found.unwrap_or(Rect::ZERO))
-}
-
-impl Item {
-    /// What `getBBox()` gives for its element: the box of its fill in its user space, which for an
-    /// `<svg>` is that of its children
-    fn box_for_scripts(&self, doc: &BaseDocument) -> Option<Rect> {
-        let element = doc.nodes[self.node].element_data();
-        match &self.kind {
-            Kind::Group(Group { items, .. })
-                if element.is_some_and(|e| e.name.local == local_name!("svg")) =>
-            {
-                bounds(items)
-            }
-            _ => self.bounds,
-        }
-    }
 }

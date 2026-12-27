@@ -6,6 +6,7 @@ use acdom::node::MissingImage;
 use kurbo::{BezPath, Shape as _};
 
 use crate::render::element::glass::Backdrop;
+use crate::render::mask::Masked;
 
 use crate::render::*;
 
@@ -774,6 +775,19 @@ impl ElementCx<'_, '_> {
             let ink = transform.transform_rect_bbox(ink);
             self.context.svg_effects(node, placed, ink)
         });
+        let layers::Ordered {
+            clips: svg_clips,
+            masks: svg_masks,
+            filter: svg_effects,
+        } = layers::ordered(svg_effects);
+        // what the span is clipped by comes before how it blends, as for a box
+        let mut own_cx = (node.filter(|_| own.is_some())).and_then(|node| {
+            self.context
+                .element_cx(node, taffy::Layout::new(), transform)
+        });
+        let clip_path = own_cx.as_ref().and_then(|cx| cx.clip_path_shape());
+        let is_masked = own_cx.as_ref().is_some_and(|cx| cx.has_css_mask());
+        let is_cut = clip_path.is_some() || svg_clips.is_some() || is_masked;
         let backdrop = style
             .filter(|_| own.is_some())
             .and_then(|style| convert_filters(style, style.groups.backdrop_filter(), scale))
@@ -806,7 +820,10 @@ impl ElementCx<'_, '_> {
             Some(effects) => layers::area_with(effects, transform, device),
             None => device,
         };
-        let blend = blend.unwrap_or_default();
+        let (blend_around, blend) = match is_cut {
+            true => (blend, BlendMode::default()),
+            false => (None, blend.unwrap_or_default()),
+        };
         let own_layers = match svg_effects.as_ref().is_some_and(layers::are_recorded) {
             true => 0,
             false => scene.commands.len(),
@@ -815,31 +832,71 @@ impl ElementCx<'_, '_> {
             .context
             .reach
             .replace(self.context.reach.get().and(reach));
-        scene.push_layer(
-            Fill::NonZero,
-            blend,
-            opacity,
-            transform,
-            &device,
-            filter,
-            None,
-        );
-        layers::maybe_with_svg_effects(scene, svg_effects.as_ref(), |scene| {
-            let Some(backdrop) = &backdrop else {
-                return paint(scene, clip_rect);
-            };
-            let own = layers::open_after(&scene.commands[own_layers..]);
-            let shape = LayerShape {
-                own,
-                ..LayerShape::default()
-            };
-            backdrop.draw(scene, placed, border_box.to_path(0.1), shape);
-            layers::push_backdrop_root(scene, Fill::NonZero, transform, &ink);
-            paint(scene, clip_rect);
-            scene.pop_layer();
+        let masked = own.filter(|_| is_masked).map(|entry| Masked {
+            elements: svg_masks.as_ref(),
+            area: device.to_path(0.1),
+            pieces: Some(self.mask_pieces_of(entry, transform)),
         });
-        scene.pop_layer();
+        let rule = Fill::NonZero;
+        if let Some(blend) = blend_around {
+            scene.push_layer(rule, blend, 1.0, transform, &device, None, None);
+        }
+        layers::maybe_with_svg_effects(scene, svg_clips.as_ref(), |scene| {
+            layers::maybe_clipped(scene, clip_path.as_ref(), placed, |scene| {
+                let paint = |scene: &mut Scene| {
+                    scene.push_layer(rule, blend, opacity, transform, &device, filter, None);
+                    layers::maybe_with_svg_effects(scene, svg_effects.as_ref(), |scene| {
+                        let Some(backdrop) = &backdrop else {
+                            return paint(scene, clip_rect);
+                        };
+                        let own = layers::open_after(&scene.commands[own_layers..]);
+                        let shape = LayerShape {
+                            own,
+                            ..LayerShape::default()
+                        };
+                        backdrop.draw(scene, placed, border_box.to_path(0.1), shape);
+                        layers::push_backdrop_root(scene, Fill::NonZero, transform, &ink);
+                        paint(scene, clip_rect);
+                        scene.pop_layer();
+                    });
+                    scene.pop_layer();
+                };
+                match (&mut own_cx, &masked) {
+                    (Some(cx), Some(_)) => {
+                        cx.with_css_mask(scene, masked.as_ref(), |_, scene| paint(scene));
+                    }
+                    _ => paint(scene),
+                }
+            });
+        });
+        if blend_around.is_some() {
+            scene.pop_layer();
+        }
         self.context.reach.set(reach_around);
+    }
+
+    /// acrender: the pieces of the inline span of `entry` that its mask is painted on; `transform` is
+    /// this stacking-context root's
+    fn mask_pieces_of(
+        &self,
+        entry: &acdom::HoistedPaintChild,
+        transform: Affine,
+    ) -> Vec<crate::text::InlinePiece> {
+        let doc = self.context.dom;
+        let root = entry.inline_root.and_then(|root| doc.get_node(root));
+        let Some((root, text)) =
+            root.and_then(|root| Some((root, root.element_data()?.inline_layout_data.as_deref()?)))
+        else {
+            return Vec::new();
+        };
+        let at = entry.position(self.node.tree(), self.node.id);
+        let layout = root.final_layout();
+        let to_text = Vec2::new(
+            f64::from(at.x + layout.padding.left + layout.border.left),
+            f64::from(at.y + layout.padding.top + layout.border.top + text.block_offset),
+        );
+        let at = transform.pre_translate(to_text * self.scale);
+        crate::text::mask_pieces((&text.layout, at, root.id), self.context, entry.node_id)
     }
 
     /// acrender: this element's overlay scrollbars, unscrolled and outside its overflow clip (left
@@ -1026,17 +1083,23 @@ impl ElementCx<'_, '_> {
             return;
         };
         let inner = self.svg_tree_place();
+        let boxes = SvgBoxes {
+            cx: self,
+            clip_rect,
+        };
         if inline.tree.holds_boxes() {
-            let boxes = SvgBoxes {
-                cx: self,
-                clip_rect,
-            };
             let at = self.transform * inner;
             crate::svg_tree::draw(scene, &inline.tree, at, Some(&boxes), &self.context.again);
             return;
         }
         let mut local = Scene::new();
-        crate::svg_tree::draw(&mut local, &inline.tree, inner, None, &self.context.again);
+        crate::svg_tree::draw(
+            &mut local,
+            &inline.tree,
+            inner,
+            Some(&boxes),
+            &self.context.again,
+        );
         scene.append_scene(local, self.transform);
     }
 

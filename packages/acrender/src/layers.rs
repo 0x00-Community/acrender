@@ -3,7 +3,7 @@
 //! a whole-page one) and kept accounting nothing read.
 use crate::filters::Reach;
 use acde_scene::corner::LayerShape;
-use acde_scene::{Filter, PaintScene, RenderCommand};
+use acde_scene::{ColorMatrix, Filter, FilterEffect, PaintScene, RenderCommand, Scene};
 use kurbo::{Affine, BezPath, Shape};
 use peniko::{BlendMode, Fill, Mix};
 use std::sync::Arc;
@@ -67,6 +67,35 @@ pub(crate) fn maybe_clipped<S: PaintScene>(
     if clip.is_some() {
         scene.pop_layer();
     }
+}
+
+/// acrender: opens the layer of [`maybe_clipped`], if there is one
+pub(crate) fn push_clip(scene: &mut impl PaintScene, clip: Option<&(Fill, BezPath)>) {
+    if let Some((rule, path)) = clip {
+        push_backdrop_root(scene, *rule, Affine::IDENTITY, path);
+    }
+}
+
+/// acrender: the luminance of a colour as its alpha, over an opaque black so that it is multiplied by
+/// the colour's own (CSS Masking 1 §7.10.1)
+const LUMINANCE: ColorMatrix = ColorMatrix([
+    0.0, 0.0, 0.0, 0.0, 0.0, //
+    0.0, 0.0, 0.0, 0.0, 0.0, //
+    0.0, 0.0, 0.0, 0.0, 0.0, //
+    0.2125, 0.7154, 0.0721, 0.0, 0.0,
+]);
+
+/// acrender: opens a layer of `area` (canvas) that turns what is painted in it into a mask of its
+/// luminance; that is within `region`, which `at` maps to the canvas
+pub(crate) fn push_luminance(
+    scene: &mut impl PaintScene,
+    area: &kurbo::Rect,
+    (at, region): (Affine, &impl Shape),
+) {
+    let filter: Filter = [FilterEffect::from(LUMINANCE)].into_iter().collect();
+    let (rule, plain, here) = (Fill::NonZero, BlendMode::default(), Affine::IDENTITY);
+    scene.push_layer(rule, plain, 1.0, here, area, Some(Arc::new(filter)), None);
+    scene.fill(rule, at, crate::color::Color::BLACK, None, region);
 }
 
 /// acrender: like `maybe_with_layer`, for a layer that blends
@@ -143,6 +172,75 @@ pub(crate) enum SvgEffects {}
 pub(crate) type SvgBackdrop = (acdom::svg::Filter, Affine, crate::tiles::Allowance);
 #[cfg(not(feature = "svg"))]
 pub(crate) enum SvgBackdrop {}
+
+/// acrender: [`SvgEffects`] in the order they come from the outside in, with what CSS does among them
+#[derive(Default)]
+pub(crate) struct Ordered {
+    pub(crate) clips: Option<SvgEffects>,
+    /// see [`draw_mask`]
+    pub(crate) masks: Option<SvgEffects>,
+    /// before the opacity
+    pub(crate) filter: Option<SvgEffects>,
+}
+
+#[cfg_attr(not(feature = "svg"), allow(clippy::missing_const_for_fn))]
+pub(crate) fn ordered(effects: Option<SvgEffects>) -> Ordered {
+    #[cfg(feature = "svg")]
+    {
+        let Some((mut effects, at, area, again)) = effects else {
+            return Ordered::default();
+        };
+        let plain = || acdom::svg::Effects {
+            filter: None,
+            backdrop: None,
+            clips: Vec::new(),
+            masks: Vec::new(),
+            opacity: 1.0,
+            blend: BlendMode::default(),
+            isolate: false,
+        };
+        let of = |effects, area| (Box::new(effects), at, area, again.clone());
+        let filter = effects.filter.take();
+        let filtered = filter.as_ref().map_or(area, |filter| {
+            area.union(at.transform_rect_bbox(filter.region))
+        });
+        let masks = std::mem::take(&mut effects.masks);
+        Ordered {
+            clips: (!effects.clips.is_empty()).then(|| of(*effects, filtered)),
+            masks: (!masks.is_empty())
+                .then(|| of(acdom::svg::Effects { masks, ..plain() }, filtered)),
+            filter: filter.map(|filter| {
+                let filter = Some(filter);
+                of(acdom::svg::Effects { filter, ..plain() }, area)
+            }),
+        }
+    }
+    #[cfg(not(feature = "svg"))]
+    Ordered {
+        filter: effects,
+        ..Ordered::default()
+    }
+}
+
+/// acrender: paints the `<mask>` that is the `layer` of a mask of a box, if `masks` have one there, as a
+/// picture whose alpha is the mask; whether there is one
+pub(crate) fn draw_mask(scene: &mut Scene, masks: Option<&SvgEffects>, layer: usize) -> bool {
+    let Some(masks) = masks else { return false };
+    #[cfg(feature = "svg")]
+    {
+        let (effects, at, area, again) = masks;
+        let mask = effects.masks.iter().find(|mask| mask.layer == layer);
+        if let Some(mask) = mask {
+            crate::svg_tree::draw_mask(scene, mask, *at, *area, again);
+        }
+        mask.is_some()
+    }
+    #[cfg(not(feature = "svg"))]
+    {
+        let _ = (scene, layer);
+        match *masks {}
+    }
+}
 
 /// acrender: whether what is painted under `effects` is a picture of its own, for their filter
 #[cfg_attr(not(feature = "svg"), allow(clippy::missing_const_for_fn))]

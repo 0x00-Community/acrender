@@ -2073,7 +2073,17 @@ impl BaseDocument {
         let waiting_nodes = self.pending_images.remove(key).unwrap_or_default();
         for (node_id, image_type) in &waiting_nodes {
             match self.layer_image_mut(*node_id, *image_type) {
-                Some(layer) => layer.status = Status::Error,
+                Some(layer) => {
+                    layer.status = Status::Error;
+                    // acrender: an element in an `<svg>` may have no mask then
+                    #[cfg(feature = "svg")]
+                    if matches!(image_type, ImageType::Mask(_))
+                        && self.nodes[*node_id].is_svg_content()
+                        && let Some(svg) = self.outermost_svg(*node_id)
+                    {
+                        self.nodes[svg].insert_damage(crate::layout::damage::CONSTRUCT_BOX);
+                    }
+                }
                 None if matches!(image_type, ImageType::Image) => {
                     self.image_answered(*node_id, key, None);
                 }
@@ -2131,6 +2141,13 @@ impl BaseDocument {
                     if let Some(layer) = self.layer_image_mut(node_id, layer) {
                         layer.status = Status::Ok;
                         layer.image = image.clone();
+                    }
+                    // acrender: the mask of what is in an `<svg>`, which paints it
+                    #[cfg(feature = "svg")]
+                    if let Some(svg) = self.outermost_svg(node_id)
+                        && let Some(element) = self.nodes[svg].element_data_mut()
+                    {
+                        element.repaint();
                     }
                 }
             }
@@ -2250,7 +2267,7 @@ impl BaseDocument {
         let Some(root) = self.try_root_element() else {
             return Vec::new();
         };
-        let mut walk = crate::node::HitWalk::of_all();
+        let mut walk = crate::node::HitWalk::of_all(self);
         root.hit_inner(x, y, self.viewport().scale_f64(), &mut walk);
         let hits = walk.all.unwrap_or_default();
         let mut elements: Vec<NodeId> = (hits.iter())
@@ -2484,7 +2501,7 @@ impl BaseDocument {
             tracing::warn!("No DOM - not resolving hit test");
             return (None, None);
         }
-        let mut walk = crate::node::HitWalk::default();
+        let mut walk = crate::node::HitWalk::new(Some(self));
         let hit = self
             .root_element()
             .hit_inner(x, y, self.viewport().scale_f64(), &mut walk);
@@ -2790,6 +2807,47 @@ impl BaseDocument {
         // must be invalidated when the scale changes.
         if changes.contains(DeviceChanges::SCALE) {
             self.invalidate_inline_contexts();
+            self.choose_from_image_sets(); // acrender
+        }
+    }
+
+    /// acrender: the image that `image` shows, of an `image-set()` the one for this screen, and how
+    /// many of its px a CSS px has
+    pub fn used_image<'i>(
+        &self,
+        image: &'i acss::values::image::ComputedImage,
+    ) -> (&'i acss::values::image::ComputedImage, f32) {
+        crate::preload::used_image(&self.viewport, image)
+    }
+
+    /// acrender: the screen has another density, which `image-set()`s may have another image for
+    fn choose_from_image_sets(&mut self) {
+        use acss::values::content::{ContentOf, ItemOf};
+        use acss::values::image::ImageOf;
+        let mut generated = Vec::new();
+        for (id, node) in self.nodes.iter() {
+            let Some(style) = node.style() else { continue };
+            let groups = &style.groups;
+            let layers = (groups.background_image().0.iter())
+                .chain(&groups.mask_image().0)
+                .chain([groups.border_image_source()]);
+            let is_set =
+                |image: &acss::values::image::ComputedImage| matches!(image, ImageOf::Set(_));
+            if layers.into_iter().any(is_set) || self.nodes.first_line_style(id).is_some() {
+                self.pending_style_image_nodes.push(id);
+            }
+            let puts_set = match groups.content() {
+                ContentOf::Items(items, _) => {
+                    (items.iter()).any(|item| matches!(item, ItemOf::Image(image) if is_set(image)))
+                }
+                _ => false,
+            };
+            if puts_set || is_set(groups.list_style_image()) {
+                generated.extend([Some(id), node.parent].into_iter().flatten());
+            }
+        }
+        for id in generated {
+            self.nodes[id].insert_damage(crate::layout::damage::CONSTRUCT_BOX);
         }
     }
 

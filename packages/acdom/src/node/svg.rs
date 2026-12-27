@@ -267,6 +267,47 @@ impl crate::BaseDocument {
         Some([rect.x0, rect.y0, rect.width(), rect.height()].map(|v| v as f32))
     }
 
+    /// The transform of an element of an inline `<svg>`, or of the outermost `<svg>` itself: from its user space,
+    /// which for an `<svg>` is that of its children, to `space`; and that `<svg>`
+    pub fn svg_matrix(
+        &self,
+        node_id: NodeId,
+        space: crate::svg::Space,
+    ) -> Option<(NodeId, kurbo::Affine)> {
+        let svg = match self.outermost_svg(node_id) {
+            Some(svg) => svg,
+            None => self.inline_svg(node_id).map(|_| node_id)?,
+        };
+        let content = content_size(self.nodes[svg].final_layout());
+        let matrix = crate::svg::matrix_of(self, svg, content, node_id, space)?;
+        Some((svg, matrix))
+    }
+
+    /// How many px `1ex` and `1ch` are for the SVG element `node_id`
+    pub fn svg_font_units(&self, node_id: NodeId) -> Option<[f64; 2]> {
+        let style = self.svg_style(node_id)?;
+        let fonts = &self.font_ctx;
+        Some([
+            crate::font_metrics::x_height(fonts, &style),
+            crate::font_metrics::zero_advance(fonts, &style),
+        ])
+    }
+
+    /// The outline of the shape `node_id` of an inline `<svg>` in its user space, one without an area too
+    pub fn svg_outline(&self, node_id: NodeId) -> Option<kurbo::BezPath> {
+        let svg = self.outermost_svg(node_id)?;
+        let content = content_size(self.nodes[svg].final_layout());
+        crate::svg::outline_of(self, svg, content, node_id)
+    }
+
+    /// The characters of the `<text>`, `<tspan>` or `<textPath>` `node_id` of an inline `<svg>`, one for each
+    /// UTF-16 code unit that is addressable (SVG 2 §11.3), in its user space
+    pub fn svg_characters(&self, node_id: NodeId) -> Option<Vec<crate::svg::Character>> {
+        let svg = self.outermost_svg(node_id)?;
+        let content = content_size(self.nodes[svg].final_layout());
+        crate::svg::characters_of(self, svg, content, node_id)
+    }
+
     /// The size of the box that the transform of an element in an inline `<svg>` is about, in its user
     /// space
     pub(crate) fn svg_transform_box(

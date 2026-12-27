@@ -110,17 +110,20 @@ pub fn basic_shape(
             let (rx, ry) = (semi_axis(rx, at.x, w), semi_axis(ry, at.y, h));
             ellipse(reference.origin() + at.to_vec2(), rx, ry)
         }
-        ShapeOf::Polygon(_fill, _round, points) => {
+        ShapeOf::Polygon(_fill, radius, points) => {
+            let points = (points.iter()).map(|(x, y)| Point::new(ox + lp(x, w), oy + lp(y, h)));
+            if let Some(radius) = radius {
+                return rounded_polygon(&points.collect::<Vec<_>>(), lp(radius, either_way(w, h)));
+            }
             let mut path = BezPath::new();
-            for (i, (x, y)) in points.iter().enumerate() {
-                let point = Point::new(ox + lp(x, w), oy + lp(y, h));
+            for (i, point) in points.enumerate() {
                 if i == 0 {
                     path.move_to(point);
                 } else {
                     path.line_to(point);
                 }
             }
-            if !points.is_empty() {
+            if !path.is_empty() {
                 path.close_path();
             }
             path
@@ -174,6 +177,54 @@ pub fn basic_shape(
             p
         }
     }
+}
+
+/// The polygon through `points` with an arc of `radius` at each corner, less where the sides that meet
+/// there are too short: an arc takes no more than half of each (CSS Shapes 2, `polygon()`)
+fn rounded_polygon(points: &[Point], radius: f64) -> BezPath {
+    let mut path = BezPath::new();
+    let mut corners = points.to_vec();
+    corners.dedup();
+    while corners.len() > 1 && corners.first() == corners.last() {
+        corners.pop();
+    }
+    let count = corners.len();
+    for (index, &corner) in corners.iter().enumerate() {
+        let before = corners[(index + count - 1) % count] - corner;
+        let after = corners[(index + 1) % count] - corner;
+        // half the turn left between the two sides
+        let half = before.cross(after).abs().atan2(before.dot(after)) / 2.0;
+        let reach = (radius / half.tan()).min(before.hypot().min(after.hypot()) / 2.0);
+        // (nothing to round where a side goes on straight or back)
+        let is_sharp = !(reach > 1e-9 && half > 1e-9);
+        let (from, to) = match is_sharp {
+            true => (corner, corner),
+            false => (
+                corner + before.normalize() * reach,
+                corner + after.normalize() * reach,
+            ),
+        };
+        match index {
+            0 => path.move_to(from),
+            _ => path.line_to(from),
+        }
+        if !is_sharp {
+            let radius = reach * half.tan();
+            let middle =
+                corner + (before.normalize() + after.normalize()).normalize() * reach.hypot(radius);
+            let start = from - middle;
+            let turned = start.cross(to - middle).atan2(start.dot(to - middle));
+            let radii = Vec2::splat(radius);
+            add_arc(
+                &mut path,
+                &Arc::new(middle, radii, start.atan2(), turned, 0.0),
+            );
+        }
+    }
+    if count > 0 {
+        path.close_path();
+    }
+    path
 }
 
 /// What a percentage is of, in a box of `w` by `h`, for a length that is neither horizontal nor
@@ -539,6 +590,30 @@ mod tests {
     use super::*;
     use kurbo::{ParamCurve as _, Shape as _};
     use std::f64::consts::PI;
+
+    #[test]
+    fn the_corners_of_a_polygon_are_rounded_as_far_as_its_sides_let_them() {
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].map(Point::from);
+        let area = |radius: f64| rounded_polygon(&square, radius).area();
+        let cut = |radius: f64| 100.0 - (4.0 - PI) * radius * radius;
+        for (asked, got) in [(0.0, 0.0), (2.0, 2.0), (5.0, 5.0), (50.0, 5.0)] {
+            assert!((area(asked) - cut(got)).abs() < 1e-3, "{asked}");
+        }
+        // the other way round, with a point twice and one on a side
+        let turned = [
+            (0.0, 10.0),
+            (10.0, 10.0),
+            (10.0, 10.0),
+            (10.0, 0.0),
+            (5.0, 0.0),
+            (0.0, 0.0),
+        ];
+        let turned = rounded_polygon(&turned.map(Point::from), 2.0).area();
+        assert!((turned + cut(2.0)).abs() < 1e-3, "{turned}");
+        assert!(rounded_polygon(&[], 2.0).is_empty());
+        assert!(rounded_polygon(&square[..1], 2.0).is_finite());
+        assert!(rounded_polygon(&square[..2], 2.0).is_finite());
+    }
 
     #[test]
     fn an_arc_is_round_at_any_size_and_the_same_in_parts() {

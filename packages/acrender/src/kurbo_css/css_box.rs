@@ -315,26 +315,36 @@ impl CssBox {
     /// (https://drafts.csswg.org/css-backgrounds-3/#shadow-shape): by the spread, but by less when
     /// the radius is smaller than the spread, so a sharp corner stays sharp
     pub fn spread_path(&self, spread: f64) -> BezPath {
-        let grow = |r: f64| {
+        self.grown_path(Insets::uniform(spread))
+    }
+
+    /// acrender: [`spread_path`](Self::spread_path) by as much as `by` says for each side: the margin
+    /// box, whose corners are rounded alike (CSS Shapes 1 §4)
+    pub fn grown_path(&self, by: Insets) -> BezPath {
+        use Corner::*;
+        let grow = |r: f64, by: f64| {
             if r <= 0.0 {
                 0.0
-            } else if spread < 0.0 {
-                (r + spread).max(0.0)
-            } else if r < spread {
-                r + spread * (1.0 + (r / spread - 1.0).powi(3))
+            } else if by < 0.0 {
+                (r + by).max(0.0)
+            } else if r < by {
+                r + by * (1.0 + (r / by - 1.0).powi(3))
             } else {
-                r + spread
+                r + by
             }
         };
-        let grow = |v: Vec2| Vec2::new(grow(v.x), grow(v.y));
+        let grow = |v: Vec2, corner: Corner| {
+            let by = get_corner_insets(by, corner);
+            Vec2::new(grow(v.x, by.x), grow(v.y, by.y))
+        };
         let r = &self.border_radii;
         let radii = NonUniformRoundedRectRadii {
-            top_left: grow(r.top_left),
-            top_right: grow(r.top_right),
-            bottom_right: grow(r.bottom_right),
-            bottom_left: grow(r.bottom_left),
+            top_left: grow(r.top_left, TopLeft),
+            top_right: grow(r.top_right, TopRight),
+            bottom_right: grow(r.bottom_right, BottomRight),
+            bottom_left: grow(r.bottom_left, BottomLeft),
         };
-        let rect = self.border_box.inflate(spread, spread);
+        let rect = shrink(self.border_box, Insets::ZERO - by);
         CssBox::new(rect, Insets::ZERO, Insets::ZERO, 0.0, radii)
             .with_corner_shapes(self.corner_shapes)
             .border_box_path()

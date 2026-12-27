@@ -16,6 +16,7 @@ mod hit;
 mod image;
 mod ledger;
 mod marker;
+mod measure;
 mod near;
 mod paint;
 mod refs;
@@ -30,21 +31,24 @@ mod xml;
 use std::sync::Arc;
 
 use acde_scene::peniko::{BlendMode, Color, Compose, Fill, Gradient};
+use acss::ComputedStyle;
 use acss::properties::keywords::PointerEvents;
 use kurbo::{Affine, BezPath, Rect, Shape as _, Stroke};
 
-pub(crate) use build::build;
+pub(crate) use build::{build, refers};
 pub(crate) use document::View;
 pub use document::{Look, Painted, SvgDocument};
 pub(crate) use external::{Files, User};
 pub use filter::{Filter, Op, Step};
 pub use foreign::Foreign;
 pub(crate) use foreign::{Placement, laid_out_by};
-pub(crate) use hit::{SvgHit, bounds_of, box_of};
+pub(crate) use hit::SvgHit;
 pub use image::Picture;
 pub(crate) use ledger::{Ledger, MOST_WORK};
+pub use measure::Space;
+pub(crate) use measure::{bounds_of, box_of, characters_of, matrix_of, outline_of};
 pub(crate) use refs::{Refs, Uses};
-pub use text::{Face, Glyphs, Text, synthetic_bold};
+pub use text::{Character, Face, Glyphs, Text, synthetic_bold};
 pub(crate) use units::{AspectRatio, view_box};
 
 use markup5ever::ns;
@@ -146,9 +150,39 @@ pub struct ClipShape {
     pub clips: Vec<Clip>,
 }
 
-/// A `<mask>` on an element
+/// One layer of the mask of an element
 #[derive(Debug)]
 pub struct Mask {
+    /// which of its `mask-image`s it is
+    pub layer: usize,
+    /// how it goes with the layers under it (`mask-composite`)
+    pub compose: Compose,
+    pub source: MaskSource,
+}
+
+/// What a layer of a mask lets show
+#[derive(Debug)]
+pub enum MaskSource {
+    Nothing,
+    Element(Box<MaskContent>),
+    Picture(Box<PictureMask>),
+}
+
+/// A picture of CSS as a mask of an SVG element, which has no box of CSS
+#[derive(Debug)]
+pub struct PictureMask {
+    /// the element, which has the pictures ([`ElementData::mask_images`]), and its style
+    pub node: NodeId,
+    pub style: Arc<ComputedStyle>,
+    /// its `mask-origin`: the box the picture is placed in, in the element's user space
+    pub origin: Rect,
+    /// its `mask-clip`; none lets it go on everywhere
+    pub clip: Option<Rect>,
+}
+
+/// A `<mask>` on an element
+#[derive(Debug)]
+pub struct MaskContent {
     /// the mask is transparent outside it
     pub region: Rect,
     /// the mask is its content's luminance times alpha, else its alpha
@@ -160,8 +194,6 @@ pub struct Mask {
     /// the mask's own `clip-path` and `mask`
     pub clips: Vec<Clip>,
     pub masks: Vec<Mask>,
-    /// how it goes with the masks under it (`mask-composite`)
-    pub compose: Compose,
 }
 
 #[derive(Debug)]
@@ -258,6 +290,12 @@ impl crate::BaseDocument {
             ),
         };
         build::effects_of_box(self, node.id, size)
+    }
+
+    /// Whether the CSS box of `node` refers to a `<clipPath>`, `<mask>` or `<filter>`. One that is not there
+    /// does nothing, but may come later without a change to the box.
+    pub fn refers_to_svg(&self, node: NodeId) -> bool {
+        build::box_refers(self, node)
     }
 
     /// What the copies in its SVG take, as path elements

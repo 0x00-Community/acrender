@@ -1,8 +1,10 @@
 use super::{ElementCx, to_image_quality, to_peniko_image};
 use crate::color::Color;
 use crate::gradient::to_peniko_gradient;
+use crate::kurbo_css::CssBox;
 use crate::values::{self, ComputedStyle};
 use acde_scene::PaintScene;
+use acdom::BaseDocument;
 use acdom::acss::values::background::{
     Attachment, BlendMode as BackgroundMode, Clip, ComputedPosition, ComputedSize, Repeat,
     RepeatKeyword, SizeLength, SizeOf, VisualBox,
@@ -25,6 +27,16 @@ pub(super) enum BoxModelBox {
     BorderBox,
     PaddingBox,
     ContentBox,
+}
+
+impl BoxModelBox {
+    fn of(self, frame: &CssBox) -> Rect {
+        match self {
+            Self::BorderBox => frame.border_box,
+            Self::PaddingBox => frame.padding_box,
+            Self::ContentBox => frame.content_box,
+        }
+    }
 }
 
 impl From<VisualBox> for BoxModelBox {
@@ -79,8 +91,11 @@ pub(super) struct ImageLayerStyles<'a> {
     /// The box's style (lengths are zoomed with its effective zoom, logical positions resolved
     /// against its writing mode)
     pub style: &'a ComputedStyle,
-    /// The computed value of the `background-image`/`mask-image` layer
+    /// The computed value of the `background-image`/`mask-image` layer, of an `image-set()` the
+    /// image for this screen
     pub image: &'a ComputedImage,
+    /// acrender: how many px of it a CSS px has
+    pub density: f64,
     /// The loaded image resource if `image` is a `url()` image
     pub image_data: Option<&'a ImageResourceData>,
     pub position_x: &'a ComputedPosition,
@@ -97,11 +112,14 @@ impl<'a> ImageLayerStyles<'a> {
         style: &'a ComputedStyle,
         image_data: &'a [Option<ImageResourceData>],
         idx: usize,
+        doc: &BaseDocument,
     ) -> Self {
         let g = &style.groups;
+        let (image, density) = doc.used_image(&g.background_image().0[idx]);
         Self {
             style,
-            image: &g.background_image().0[idx],
+            image,
+            density: density.into(),
             image_data: image_data.get(idx).and_then(Option::as_ref),
             position_x: get_cyclic(&g.background_position_x().0, idx),
             position_y: get_cyclic(&g.background_position_y().0, idx),
@@ -117,11 +135,14 @@ impl<'a> ImageLayerStyles<'a> {
         style: &'a ComputedStyle,
         image_data: &'a [Option<ImageResourceData>],
         idx: usize,
+        doc: &BaseDocument,
     ) -> Self {
         let g = &style.groups;
+        let (image, density) = doc.used_image(&g.mask_image().0[idx]);
         Self {
             style,
-            image: &g.mask_image().0[idx],
+            image,
+            density: density.into(),
             image_data: image_data.get(idx).and_then(Option::as_ref),
             position_x: get_cyclic(&g._webkit_mask_position_x().0, idx),
             position_y: get_cyclic(&g._webkit_mask_position_y().0, idx),
@@ -182,7 +203,12 @@ impl ElementCx<'_, '_> {
         let economy = values::prints_economy(self.context.dom, style);
         if economy {
             let images = (0..layer_count).any(|idx| {
-                !layer_paints_nothing(&ImageLayerStyles::from_background(style, image_data, idx))
+                !layer_paints_nothing(&ImageLayerStyles::from_background(
+                    style,
+                    image_data,
+                    idx,
+                    self.context.dom,
+                ))
             });
             if color != Color::TRANSPARENT || images {
                 color = Color::WHITE;
@@ -207,7 +233,8 @@ impl ElementCx<'_, '_> {
 
         let modes = &style.groups.background_blend_mode().0;
         for idx in (0..layer_count).rev() {
-            let mut layer = ImageLayerStyles::from_background(style, image_data, idx);
+            let mut layer =
+                ImageLayerStyles::from_background(style, image_data, idx, self.context.dom);
             if layer_paints_nothing(&layer) {
                 continue;
             }
@@ -369,18 +396,14 @@ impl ElementCx<'_, '_> {
 
     /// The rect of the given CSS box model box for this element
     fn box_rect(&self, css_box: BoxModelBox) -> Rect {
-        match css_box {
-            BoxModelBox::BorderBox => self.frame.border_box,
-            BoxModelBox::PaddingBox => self.frame.padding_box,
-            BoxModelBox::ContentBox => self.frame.content_box,
-        }
+        css_box.of(&self.frame)
     }
 
     /// acrender: the area a layer is placed in: the box `origin`, or for a row or column of a table,
     /// which paints on its cells, its own
     fn origin_rect(&self, origin: BoxModelBox) -> Rect {
         self.positioning_area
-            .unwrap_or_else(|| self.box_rect(origin))
+            .unwrap_or_else(|| origin.of(self.strip.as_ref().unwrap_or(&self.frame)))
     }
 
     /// acrender: the area a layer paints (its clip box); the whole canvas for the canvas background
@@ -412,10 +435,8 @@ impl ElementCx<'_, '_> {
                 #[cfg(feature = "tracing")]
                 warn!("Implement image layer drawing for image()")
             }
-            ImageOf::Set(_) => {
-                #[cfg(feature = "tracing")]
-                warn!("Implement image layer drawing for image-set()")
-            }
+            // (`BaseDocument::used_image` gives what is in one)
+            ImageOf::Set(_) => {}
         }
     }
 
@@ -511,8 +532,12 @@ impl ElementCx<'_, '_> {
         // (https://drafts.csswg.org/css-images/#default-sizing). An SVG image
         // may lack an intrinsic width, height, and/or aspect ratio, so each is
         // passed separately.
-        let intrinsic_width = svg.intrinsic_width().filter(|w| w.is_finite() && *w > 0.0);
-        let intrinsic_height = svg.intrinsic_height().filter(|h| h.is_finite() && *h > 0.0);
+        let sized = |side: Option<f32>| {
+            let side = side.map(|side| side / layer.density as f32);
+            side.filter(|side| side.is_finite() && *side > 0.0)
+        };
+        let intrinsic_width = sized(svg.intrinsic_width());
+        let intrinsic_height = sized(svg.intrinsic_height());
         let aspect_ratio = match (intrinsic_width, intrinsic_height) {
             (Some(w), Some(h)) => Some(w / h),
             _ => svg.viewbox_aspect_ratio(),
@@ -617,7 +642,10 @@ impl ElementCx<'_, '_> {
             layer,
             origin_rect.width() / self.scale,
             origin_rect.height() / self.scale,
-            BackgroundSizeComputeMode::Size(image_width as f32, image_height as f32),
+            BackgroundSizeComputeMode::Size(
+                (image_width / layer.density) as f32,
+                (image_height / layer.density) as f32,
+            ),
         );
 
         let bg_pos = (bg_pos.to_vec2() * self.scale).to_point();

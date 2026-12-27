@@ -6,13 +6,15 @@ use kurbo::Point;
 use parley::PositionedLayoutItem;
 
 use super::{InlineEdge, Node, ScrollbarRef, hanging_white_space, outside_hanging};
+use crate::BaseDocument;
 use crate::traits::events::HitResult;
 use crate::traits::node_id::NodeId;
 
 /// What a hit test meets: it goes down from the top, and [`met`](Self::met) tells at each box, run
 /// of text and shape at the point whether it stops there
-#[derive(Default)]
-pub(crate) struct HitWalk {
+pub(crate) struct HitWalk<'d> {
+    /// The document of the boxes, in which a `clip-path` may refer to a `<clipPath>`
+    pub doc: Option<&'d BaseDocument>,
     /// The innermost overlay scrollbar thumb at the point
     pub scrollbar: Option<ScrollbarRef>,
     /// All that is at the point, from the top, each once, when all is asked for
@@ -24,12 +26,22 @@ pub(crate) struct HitWalk {
     pub alone: bool,
 }
 
-impl HitWalk {
+impl<'d> HitWalk<'d> {
+    pub fn new(doc: Option<&'d BaseDocument>) -> Self {
+        Self {
+            doc,
+            scrollbar: None,
+            all: None,
+            in_space: None,
+            alone: false,
+        }
+    }
+
     /// A hit test that goes on to the bottom and keeps all it meets
-    pub fn of_all() -> Self {
+    pub fn of_all(doc: &'d BaseDocument) -> Self {
         Self {
             all: Some(Vec::new()),
-            ..Self::default()
+            ..Self::new(Some(doc))
         }
     }
 
@@ -171,6 +183,11 @@ impl Node {
         y: f32,
         walk: &mut HitWalk,
     ) -> Option<HitResult> {
+        if let Some(bounds) = self.inline_bounds()
+            && self.cuts_off(x - bounds.x0 as f32, y - bounds.y0 as f32, walk)
+        {
+            return None;
+        }
         root.hit_lines_of(Some(self), x, y, walk)
     }
 

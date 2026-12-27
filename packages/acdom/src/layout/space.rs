@@ -118,7 +118,7 @@ pub(crate) fn keeps_depth(groups: &Groups) -> bool {
         && groups.backdrop_filter().0.is_empty()
         && matches!(groups.clip(), ClipOf::Auto)
         && matches!(groups.clip_path(), ClipPathOf::None)
-        && (groups.mask_image().0.iter()).all(|image| matches!(image, ImageOf::None))
+        && !crate::node::has_mask_image(groups)
         && *groups.isolation() != Isolation::Isolate
         && *groups.mix_blend_mode() == MixBlendMode::Normal
         && !groups.contain().flags().paint

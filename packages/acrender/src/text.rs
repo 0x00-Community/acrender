@@ -166,6 +166,32 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     layer: Option<NodeId>,
     what: InlinePaint,
 ) {
+    let of = (layout, transform, inline_root_id);
+    draw_inline_pieces(scene, of, painter, layer, what, &mut Vec::new());
+}
+
+/// acrender: the pieces of the lines that the `mask-image`s of the inline element `span`, a layer of
+/// `inline_root`, are painted on (see [`draw_inline_backgrounds`])
+pub(crate) fn mask_pieces<'dom>(
+    of: (&'dom Layout<TextBrush>, Affine, NodeId),
+    painter: &'dom crate::render::DocumentPainter<'dom, '_>,
+    span: NodeId,
+) -> Vec<InlinePiece> {
+    let mut pieces = Vec::new();
+    let (scene, what) = (&mut acde_scene::Scene::new(), InlinePaint::Masks);
+    draw_inline_pieces(scene, of, painter, Some(span), what, &mut pieces);
+    pieces
+}
+
+/// See [`draw_inline_backgrounds`]; what is not painted there is put in `kept`
+fn draw_inline_pieces<'dom>(
+    scene: &mut impl PaintScene,
+    (layout, transform, inline_root_id): (&'dom Layout<TextBrush>, Affine, NodeId),
+    painter: &'dom crate::render::DocumentPainter<'dom, '_>,
+    layer: Option<NodeId>,
+    what: InlinePaint,
+    kept: &mut Vec<InlinePiece>,
+) {
     let doc = painter.dom;
     use acdom::node::InlineEdge;
     use order::Step;
@@ -425,6 +451,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     if first_line && part.is_lines() && what == InlinePaint::Backgrounds {
         draw_first_line_background(scene, painter, (layout, transform, inline_root_id), &own);
     }
+    if what == InlinePaint::Masks {
+        fragments.retain(|fragment| Some(fragment.node) == layer);
+    }
+    let mut pieces = Vec::with_capacity(fragments.len());
+    // acrender: how wide the pieces of an element with images are in the order they follow each
+    // other: its images are placed as if it were in one line (`box-decoration-break: slice`)
+    let mut strips: HashMap<NodeId, Vec<(usize, f64)>> = HashMap::new();
     for fragment in &fragments {
         let brush = TextBrush {
             id: fragment.node,
@@ -439,13 +472,24 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                 .inline_content_metrics(layout, root?)?;
             Some((ascent as f64, descent as f64))
         });
+        let piece = fragment.edges(doc, transform, basis, (moved, content));
+        if let Some(piece) = &piece
+            && piece.has_images(what)
+        {
+            let strip = strips.entry(fragment.node).or_default();
+            strip.push((fragment.line, piece.width()));
+        }
+        pieces.push((piece, moved, doc.text_style(brush)));
+    }
+    for (fragment, (piece, moved, line_style)) in fragments.iter().zip(pieces) {
+        let Some(piece) = piece else { continue };
+        let strip = strips.get(&fragment.node).filter(|strip| strip.len() > 1);
         fragment.draw(
             scene,
             painter,
             (layout, transform, inline_root_id),
-            basis,
-            (moved, content),
-            (what, doc.text_style(brush), &mut rings),
+            (piece, strip.map(Vec::as_slice), moved),
+            (what, line_style, &mut rings, kept),
         );
     }
     for (node, pieces) in rings {
@@ -506,14 +550,13 @@ fn draw_first_line_background<'dom>(
     };
     let transform = transform * Affine::translate((x0, y0));
     let style = Some(style);
-    painter.draw_inline_fragment(
-        scene,
-        node,
-        (frame, None),
+    let piece = InlinePiece {
+        frame,
+        grown: None,
+        strip: None,
         transform,
-        text_clip,
-        (what, style),
-    );
+    };
+    painter.draw_inline_fragment(scene, node, piece, text_clip, (what, style));
 }
 
 /// acrender: where a run of the element `id`, `advance` long from `x0` on, starts and ends across without
@@ -547,6 +590,8 @@ pub(crate) enum InlinePaint {
     Backgrounds,
     /// Their outlines
     Outlines,
+    /// Nothing, only where the masks of the one that is the layer are
+    Masks,
 }
 
 impl InlinePaint {
@@ -557,13 +602,51 @@ impl InlinePaint {
         match self {
             InlinePaint::Backgrounds => {
                 values::color(style, g.background_color()) != Color::TRANSPARENT
-                    || g.background_image()
-                        .0
-                        .iter()
-                        .any(|i| !matches!(i, ImageOf::None))
+                    || has_images(&g.background_image().0)
                     || !g.box_shadow().0.is_empty()
             }
             InlinePaint::Outlines => acdom::draws_outline(style),
+            InlinePaint::Masks => has_images(&g.mask_image().0),
+        }
+    }
+}
+
+fn has_images(images: &[acdom::acss::values::image::ComputedImage]) -> bool {
+    !images.iter().all(|image| matches!(image, ImageOf::None))
+}
+
+/// acrender: one line's piece of an inline element as a box, whose corner `transform` puts in place
+pub(crate) struct InlinePiece {
+    pub(crate) frame: crate::kurbo_css::CssBox,
+    /// Where the element wraps: the box grown past the cuts, and the clip there, for its shadows
+    pub(crate) grown: Option<(crate::kurbo_css::CssBox, Rect)>,
+    /// Where the element wraps: all its pieces one after another, for its images
+    pub(crate) strip: Option<crate::kurbo_css::CssBox>,
+    pub(crate) transform: Affine,
+}
+
+/// The place of an [`InlineFragment`]'s border box in its layout, and the borders and padding of
+/// its element, both those of the piece and all of them
+struct Edges<'dom> {
+    style: &'dom values::Style,
+    at: [f64; 4],
+    border: kurbo::Insets,
+    padding: kurbo::Insets,
+    all: [kurbo::Insets; 2],
+}
+
+impl Edges<'_> {
+    fn width(&self) -> f64 {
+        let [x0, _, x1, _] = self.at;
+        x1 - x0
+    }
+
+    fn has_images(&self, what: InlinePaint) -> bool {
+        let groups = &self.style.groups;
+        match what {
+            InlinePaint::Backgrounds => has_images(&groups.background_image().0),
+            InlinePaint::Outlines => false,
+            InlinePaint::Masks => has_images(&groups.mask_image().0),
         }
     }
 }
@@ -632,42 +715,24 @@ impl InlineFragment {
     }
 
     /// basis: the containing block's width (CSS px), for percentage padding / margin; `transform`
-    /// places `layout` (the inline root's); acrender: `moved`, how far relative positioning moves
-    /// the element (device px), moves the piece (its text clip moves its runs itself); `content`,
-    /// the ascent and descent of the element's own content area, sets its height about its
-    /// baseline (else the runs it covers do); a piece of a focus ring (`outline-style: auto`) is
-    /// added to `rings`, to be ringed with the element's others, not drawn; `line_style`: the element's on
-    /// that line
-    fn draw<'dom>(
+    /// places the layout (the inline root's); acrender: `moved`, how far relative positioning moves
+    /// the element (device px), moves the piece; `content`, the ascent and descent of the element's
+    /// own content area, sets its height about its baseline (else the runs it covers do). None when
+    /// there is nothing of it
+    fn edges<'dom>(
         &self,
-        scene: &mut impl PaintScene,
-        painter: &'dom crate::render::DocumentPainter<'dom, '_>,
-        (layout, transform, inline_root): (&'dom Layout<TextBrush>, Affine, NodeId),
+        doc: &'dom BaseDocument,
+        transform: Affine,
         basis: f32,
         (moved, content): (Vec2, Option<(f64, f64)>),
-        (what, line_style, rings): (
-            InlinePaint,
-            Option<&Arc<values::ComputedStyle>>,
-            &mut FocusRings,
-        ),
-    ) {
-        use crate::kurbo_css::{CssBox, NonUniformRoundedRectRadii};
+    ) -> Option<Edges<'dom>> {
         use kurbo::Insets;
-        let unmoved = transform;
         let transform = transform * Affine::translate(moved);
-        let Some(node) = painter.dom.get_node(self.node) else {
-            return;
-        };
-        let Some(style) = node.style() else {
-            return;
-        };
-        if self.top > self.bottom
-            || !shown(style)
-            || (what == InlinePaint::Outlines && !what.paints(style))
-        {
-            return;
+        let style = doc.get_node(self.node)?.style()?;
+        if self.top > self.bottom {
+            return None;
         }
-        let scale = painter.dom.viewport().scale_f64();
+        let scale = doc.viewport().scale_f64();
         let zoom = style.effective_zoom();
         let g = &style.groups;
         let px = |l: &ComputedLp| values::resolve(l, basis, zoom) as f64 * scale;
@@ -680,27 +745,25 @@ impl InlineFragment {
             _ => values::zoomed(style, w) as f64 * scale,
         };
         let (at_start, at_end) = (self.start.is_some(), self.end.is_some());
-        // the left / right sides only at the ends that are on this line (`box-decoration-break: slice`)
         let border = Insets {
-            x0: if at_start {
-                width(g.border_left_width().0, g.border_left_style())
-            } else {
-                0.0
-            },
+            x0: width(g.border_left_width().0, g.border_left_style()),
             y0: width(g.border_top_width().0, g.border_top_style()),
-            x1: if at_end {
-                width(g.border_right_width().0, g.border_right_style())
-            } else {
-                0.0
-            },
+            x1: width(g.border_right_width().0, g.border_right_style()),
             y1: width(g.border_bottom_width().0, g.border_bottom_style()),
         };
         let padding = Insets {
-            x0: if at_start { px(g.padding_left()) } else { 0.0 },
+            x0: px(g.padding_left()),
             y0: px(g.padding_top()),
-            x1: if at_end { px(g.padding_right()) } else { 0.0 },
+            x1: px(g.padding_right()),
             y1: px(g.padding_bottom()),
         };
+        let all = [border, padding];
+        // the left / right sides only at the ends that are on this line (`box-decoration-break: slice`)
+        let [border, padding] = all.map(|sides| Insets {
+            x0: if at_start { sides.x0 } else { 0.0 },
+            x1: if at_end { sides.x1 } else { 0.0 },
+            ..sides
+        });
         // border box: the edge boxes hold margin + border + padding; vertically the content area grown
         let x0 = self
             .start
@@ -717,10 +780,57 @@ impl InlineFragment {
         let y0 = top - padding.y0 - border.y0;
         let y1 = bottom + padding.y1 + border.y1;
         // acrender: Blink paints the piece on whole device pixels (`ToPixelSnappedRect`)
-        let [x0, y0, x1, y1] = snap_to_device(transform, [x0, y0, x1, y1]);
-        if x1 <= x0 {
+        let at = snap_to_device(transform, [x0, y0, x1, y1]);
+        (at[2] > at[0]).then_some(Edges {
+            style,
+            at,
+            border,
+            padding,
+            all,
+        })
+    }
+
+    /// Draws the piece with the border box and edges of `edges`; `strip`: the width of each piece of
+    /// the element, by the line it is on, when it has images and is in more than one; acrender:
+    /// `moved`, how far relative positioning moves the element (its text clip moves its runs itself);
+    /// a piece of a focus ring (`outline-style: auto`) is added to `rings`, to be ringed with the
+    /// element's others, not drawn, and that of a mask to `kept`; `line_style`: the element's on that
+    /// line
+    fn draw<'dom>(
+        &self,
+        scene: &mut impl PaintScene,
+        painter: &'dom crate::render::DocumentPainter<'dom, '_>,
+        (layout, transform, inline_root): (&'dom Layout<TextBrush>, Affine, NodeId),
+        (edges, strip, moved): (Edges<'dom>, Option<&[(usize, f64)]>, Vec2),
+        (what, line_style, rings, kept): (
+            InlinePaint,
+            Option<&Arc<values::ComputedStyle>>,
+            &mut FocusRings,
+            &mut Vec<InlinePiece>,
+        ),
+    ) {
+        use crate::kurbo_css::{CssBox, NonUniformRoundedRectRadii};
+        let unmoved = transform;
+        let transform = transform * Affine::translate(moved);
+        let Edges {
+            style,
+            at: [x0, y0, x1, y1],
+            border,
+            padding,
+            all,
+        } = edges;
+        if (what != InlinePaint::Masks && !shown(style))
+            || (what == InlinePaint::Outlines && !what.paints(style))
+        {
             return;
         }
+        let Some(node) = painter.dom.get_node(self.node) else {
+            return;
+        };
+        let scale = painter.dom.viewport().scale_f64();
+        let zoom = style.effective_zoom();
+        let g = &style.groups;
+        let (at_start, at_end) = (self.start.is_some(), self.end.is_some());
         // acrender: a focus ring goes round all the element's pieces at once, those that touch
         // as one (`draw_inline_focus_ring`); the piece, where the unmoved lines are
         if what == InlinePaint::Outlines && *g.outline_style() == OutlineStyle::Auto {
@@ -747,14 +857,14 @@ impl InlineFragment {
         };
         let outline_width = match what {
             InlinePaint::Outlines => values::zoomed(style, g.outline_width().0) as f64 * scale,
-            InlinePaint::Backgrounds => 0.0,
+            InlinePaint::Backgrounds | InlinePaint::Masks => 0.0,
         };
         // acrender: a piece cut where the element wraps draws its box shadows as the whole box's,
         // cut there (`box-decoration-break: slice`, as Chrome): none along a cut side, and those
         // of the other sides running on to it. The box is drawn grown past each cut side by more
         // than its shadows reach, inside a clip at the cut
         let cut = (!at_start, !at_end);
-        let whole = (what == InlinePaint::Backgrounds && (cut.0 || cut.1))
+        let grown = (what == InlinePaint::Backgrounds && (cut.0 || cut.1))
             .then(|| {
                 let reach = g.box_shadow().0.iter().fold(0.0_f64, |reach, shadow| {
                     let px = |v: f32| values::zoomed(style, v) as f64 * scale;
@@ -792,6 +902,30 @@ impl InlineFragment {
             outline_width,
             radii,
         );
+        let strip = strip.map(|pieces| {
+            use acdom::acss::properties::keywords::Direction;
+            let is_rtl = *g.direction() == Direction::Rtl;
+            let is_before = |line: usize| match is_rtl {
+                true => line > self.line,
+                false => line < self.line,
+            };
+            let all_widths: f64 = pieces.iter().map(|(_, width)| width).sum();
+            let before = pieces.iter().filter(|(line, _)| is_before(*line));
+            let before: f64 = before.map(|(_, width)| width).sum();
+            let [border, padding] = all;
+            let radii = NonUniformRoundedRectRadii::default();
+            let area = Rect::new(-before, 0.0, all_widths - before, h);
+            CssBox::new(area, border, padding, 0.0, radii)
+        });
+        let piece = InlinePiece {
+            frame,
+            grown,
+            strip,
+            transform: transform * Affine::translate((x0, y0)),
+        };
+        if what == InlinePaint::Masks {
+            return kept.push(piece);
+        }
         let text_clip = TextClip {
             layout,
             line: self.line,
@@ -799,14 +933,7 @@ impl InlineFragment {
             inline_root,
             transform: unmoved,
         };
-        painter.draw_inline_fragment(
-            scene,
-            node,
-            (frame, whole),
-            transform * Affine::translate((x0, y0)),
-            text_clip,
-            (what, line_style),
-        );
+        painter.draw_inline_fragment(scene, node, piece, text_clip, (what, line_style));
     }
 }
 

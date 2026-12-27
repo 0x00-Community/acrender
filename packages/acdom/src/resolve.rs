@@ -157,6 +157,8 @@ impl BaseDocument {
             }
             timer.record_time("layout");
             if laid_out {
+                #[cfg(feature = "svg")]
+                self.settle_svg_sizes(); // acrender
                 let mut scrolled = self.follow_scroll_anchors(); // acrender
                 // acrender: a box whose content shrank keeps no scroll offset beyond its new end
                 scrolled |= self.clamp_scroll_offsets();

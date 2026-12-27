@@ -1475,7 +1475,7 @@ impl Node {
     /// TODO: z-index
     /// (If multiple children are positioned at the position then a random one will be recursed into)
     pub fn hit(&self, x: f32, y: f32, scale: f64) -> Option<HitResult> {
-        self.hit_inner(x, y, scale, &mut HitWalk::default())
+        self.hit_inner(x, y, scale, &mut HitWalk::new(None))
     }
 
     /// [`hit`](Self::hit), also resolving the innermost overlay scrollbar
@@ -1538,7 +1538,7 @@ impl Node {
                 || *style.groups.visibility() != Visibility::Visible
         });
 
-        if self.cuts_off(local_x, local_y) {
+        if self.cuts_off(local_x, local_y, walk) {
             return None;
         }
         let matches_self = self.border_box_contains(local_x, local_y);
@@ -1793,7 +1793,7 @@ impl Node {
         use acss::properties::keywords::Visibility;
         let layout = self.final_layout();
         let (local_x, local_y) = (x - layout.location.x, y - layout.location.y);
-        if self.cuts_off(local_x, local_y) {
+        if self.cuts_off(local_x, local_y, walk) {
             return None;
         }
         let matches_self = self.border_box_contains(local_x, local_y);
@@ -2032,7 +2032,7 @@ impl Node {
     }
 
     /// acrender: whether this is a positioned (relative or sticky) non-atomic inline element, or
-    /// one with `opacity` below 1, a filter or backdrop filter, a blend mode or `isolation` (a stacking context, painted
+    /// one with `opacity` below 1, a filter or backdrop filter, a clip path, a mask, a blend mode or `isolation` (a stacking context, painted
     /// as if it were positioned with `z-index: 0`, CSS Color 4 §3.2), which paints and is hit as a layer of its stacking context,
     /// with what is in it, rather than with its inline root's lines (CSS 2.1 Appendix E step 8;
     /// see [`TextLayout::span_layers`](crate::node::TextLayout::span_layers))
@@ -2675,14 +2675,22 @@ impl Node {
     /// acrender: the padding + border of each side of this inline element (CSS px); percentages of
     /// `basis`, its containing block's width
     pub(crate) fn inline_padding_border(&self, basis: f32) -> taffy::Rect<f32> {
+        let [_, border, padding] = self.inline_edges(basis);
+        border + padding
+    }
+
+    /// acrender: the margin, border and padding of this inline element, as
+    /// [`inline_padding_border`](Self::inline_padding_border)
+    pub(crate) fn inline_edges(&self, basis: f32) -> [taffy::Rect<f32>; 3] {
         use acss::properties::keywords::BorderStyle;
         use acss::values::calc::ComputedLp;
+        use acss::values::length::ComputedMargin;
         let Some(style) = self.style() else {
-            return taffy::Rect::ZERO;
+            return [taffy::Rect::ZERO; 3];
         };
         let g = &style.groups;
         let zoom = style.effective_zoom();
-        let padding = |lp: &ComputedLp| match lp {
+        let length = |lp: &ComputedLp| match lp {
             ComputedLp::Px(px) => px * zoom,
             ComputedLp::Percent(percent) => basis * percent / 100.0,
             _ if zoom == 1.0 => lp.resolve(basis),
@@ -2692,15 +2700,29 @@ impl Node {
             BorderStyle::None | BorderStyle::Hidden => 0.0,
             _ => width * zoom,
         };
-        taffy::Rect {
-            left: padding(g.padding_left())
-                + border(g.border_left_width().0, g.border_left_style()),
-            right: padding(g.padding_right())
-                + border(g.border_right_width().0, g.border_right_style()),
-            top: padding(g.padding_top()) + border(g.border_top_width().0, g.border_top_style()),
-            bottom: padding(g.padding_bottom())
-                + border(g.border_bottom_width().0, g.border_bottom_style()),
-        }
+        let margin = |margin: &ComputedMargin| match margin {
+            ComputedMargin::Lp(lp) => length(lp),
+            ComputedMargin::Auto => 0.0,
+        };
+        let margin = taffy::Rect {
+            left: margin(g.margin_left()),
+            right: margin(g.margin_right()),
+            top: margin(g.margin_top()),
+            bottom: margin(g.margin_bottom()),
+        };
+        let border = taffy::Rect {
+            left: border(g.border_left_width().0, g.border_left_style()),
+            right: border(g.border_right_width().0, g.border_right_style()),
+            top: border(g.border_top_width().0, g.border_top_style()),
+            bottom: border(g.border_bottom_width().0, g.border_bottom_style()),
+        };
+        let padding = taffy::Rect {
+            left: length(g.padding_left()),
+            right: length(g.padding_right()),
+            top: length(g.padding_top()),
+            bottom: length(g.padding_bottom()),
+        };
+        [margin, border, padding]
     }
 
     /// acrender: whether `id` is inside this element
@@ -2967,6 +2989,8 @@ pub(crate) fn layers_inline(groups: &acss::properties::Groups) -> bool {
         || groups.opacity().0 < 1.0
         || !groups.filter().0.is_empty()
         || !groups.backdrop_filter().0.is_empty()
+        || !matches!(groups.clip_path(), acss::values::shape::ClipPathOf::None)
+        || has_mask_image(groups)
         || *groups.mix_blend_mode() != MixBlendMode::Normal
         || *groups.isolation() == Isolation::Isolate
 }
@@ -2983,7 +3007,6 @@ pub(crate) fn style_forms_stacking_context(
     transformable: bool,
 ) -> bool {
     let groups = &style.groups;
-    use acss::values::image::ImageOf;
     use acss::values::shape::ClipPathOf;
     use acss::values::ui::WillChange;
 
@@ -3035,15 +3058,16 @@ pub(crate) fn style_forms_stacking_context(
         || !groups.filter().0.is_empty()
         || !groups.backdrop_filter().0.is_empty()
         || !matches!(groups.clip_path(), ClipPathOf::None)
-        || groups
-            .mask_image()
-            .0
-            .iter()
-            .any(|image| !matches!(image, ImageOf::None))
+        || has_mask_image(groups)
         || *groups.isolation() == keywords::Isolation::Isolate
         || *groups.mix_blend_mode() != keywords::MixBlendMode::Normal
         || contains
         || will_change
+}
+
+/// acrender: whether a mask layer in `groups` names a picture or a `<mask>`
+pub(crate) fn has_mask_image(groups: &acss::properties::Groups) -> bool {
+    (groups.mask_image().0.iter()).any(|image| !matches!(image, acss::values::image::ImageOf::None))
 }
 
 #[cfg(test)]

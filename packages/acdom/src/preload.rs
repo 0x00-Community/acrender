@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use crate::traits::node_id::NodeId;
+use crate::traits::shell::Viewport;
+use acss::values::image::ComputedImage;
 use markup5ever::{LocalName, local_name};
 use url::Url;
 
@@ -46,6 +48,15 @@ const JAVASCRIPT: [&str; 16] = [
 fn font_type(subtype: &str) -> bool {
     matches!(subtype, "ttf" | "otf" | "sfnt")
         || (matches!(subtype, "woff" | "woff2") && cfg!(feature = "woff"))
+}
+
+/// The image that `image` shows on the screen of `viewport` and how many of its px a CSS px has, of an
+/// `image-set()` the one that is best for it
+pub(crate) fn used_image<'i>(
+    viewport: &Viewport,
+    image: &'i ComputedImage,
+) -> (&'i ComputedImage, f32) {
+    image.used(viewport.scale(), |mime| type_supported("image", mime))
 }
 
 /// Whether a link's `type` names a type the resource of `destination` may have here: a type that

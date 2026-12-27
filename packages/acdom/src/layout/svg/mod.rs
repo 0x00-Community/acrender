@@ -64,9 +64,17 @@ mod inline {
     ) {
         // not those of the tree: there may be none for want of a content box yet
         out.children.extend(crate::svg::laid_out_by(doc, svg));
-        let content = crate::node::content_size(doc.nodes[svg].final_layout());
-        let built = InlineSvg::build(doc, svg, content);
+        build_again(doc, svg);
         settle_damage(doc, svg);
+    }
+
+    /// acrender: builds the tree of `svg` for the box it has
+    pub(crate) fn build_again(doc: &mut BaseDocument, svg: NodeId) {
+        let Some(node) = doc.nodes.get(svg) else {
+            return;
+        };
+        let content = crate::node::content_size(node.final_layout());
+        let built = InlineSvg::build(doc, svg, content);
         let element = doc.nodes[svg].element_data_mut().unwrap();
         let data = SvgImageData::inline(element, built);
         element.special_data = SpecialElementData::Image(Box::new(ImageData::Svg(data)));
@@ -205,7 +213,7 @@ mod inline {
 }
 
 #[cfg(feature = "svg")]
-pub(crate) use inline::construct_inline_svg;
+pub(crate) use inline::{build_again, construct_inline_svg};
 
 #[cfg(all(test, feature = "svg"))]
 mod tests {

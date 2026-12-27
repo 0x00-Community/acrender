@@ -45,7 +45,7 @@ use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::outline::AutoOr;
 use acdom::acss::values::transform::ComputedPositionPair;
 
-use kurbo::{self, Affine, Insets, Point, Rect, Size, Vec2};
+use kurbo::{self, Affine, BezPath, Insets, Point, Rect, Size, Vec2};
 use peniko::{self, BlendMode, Fill, ImageData, ImageSampler};
 use taffy::Layout;
 
@@ -218,13 +218,35 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             return;
         }
         let isolated = effects.is_some() || self.isolates_canvas(root_element);
-        if isolated {
-            let (blend, opacity, filter) =
-                effects.unwrap_or((peniko::Mix::Normal.into(), ALMOST_OPAQUE, None));
-            let (rule, area) = (Fill::NonZero, self.shown());
-            let place = Affine::IDENTITY;
-            scene.push_layer(rule, blend, opacity, place, &area, filter, None);
+        let clip = self.canvas_clip(root_element, root_transform);
+        if clip.as_ref().is_some_and(|(_, path)| path.is_empty()) {
+            return;
         }
+        let mut open = 0;
+        let mut layer = |scene: &mut Scene, (blend, opacity, filter)| {
+            let (rule, area) = (Fill::NonZero, self.shown());
+            scene.push_layer(rule, blend, opacity, Affine::IDENTITY, &area, filter, None);
+            open += 1;
+        };
+        if isolated {
+            let plain = BlendMode::default();
+            let (blend, opacity, filter) = effects.unwrap_or((plain, ALMOST_OPAQUE, None));
+            match filter {
+                // what is clipped is the filtered picture
+                Some(filter) if clip.is_some() => {
+                    layer(scene, (blend, opacity, None));
+                    layers::push_clip(scene, clip.as_ref());
+                    layer(scene, (plain, 1.0, Some(filter)));
+                }
+                filter => {
+                    layer(scene, (blend, opacity, filter));
+                    layers::push_clip(scene, clip.as_ref());
+                }
+            }
+        } else {
+            layers::push_clip(scene, clip.as_ref());
+        }
+        open += usize::from(clip.is_some());
         if self.canvas {
             self.draw_canvas_background(scene, root_transform);
         }
@@ -274,8 +296,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             }
             None => self.render_element(scene, root_id, root_transform, viewport_clip_rect),
         }
-        if isolated {
-            // (the pieces of the cached fragments are painted after the scene)
+        // (the pieces of the cached fragments are painted after the scene)
+        for _ in 0..open {
             match self.cache {
                 Some(_) => self.pieces.borrow_mut().push(Piece {
                     commands: Arc::new([RenderCommand::PopLayer]),
@@ -375,6 +397,21 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     /// is that of the page, as well (Compositing 1 §3.1)
     pub(in crate::render) fn has_canvas_effects(&self, node: NodeId) -> bool {
         self.canvas && (self.dom.try_root_element()).is_some_and(|root| root.id == node)
+    }
+
+    /// acrender: the shape the `clip-path` of the root element cuts the canvas to, if any, in the
+    /// space of the scene
+    fn canvas_clip(&self, root: &Node, root_transform: Affine) -> Option<(Fill, BezPath)> {
+        if !self.has_canvas_effects(root.id) {
+            return None;
+        }
+        let layout = *root.final_layout();
+        let place = Vec2::new(layout.location.x.into(), layout.location.y.into()) * self.scale;
+        let own = root.transform().as_deref().copied().unwrap_or_default();
+        let at = root_transform.pre_translate(place) * own;
+        let (rule, mut path) = self.element_cx(root, layout, at)?.clip_path_shape()?;
+        path.apply_affine(at);
+        Some((rule, path))
     }
 
     /// acrender: how the root element blends with what the page is over, its opacity and its filter,
@@ -668,6 +705,9 @@ struct ElementCx<'dom, 'a> {
     /// acrender: set for a row, a column or a group of them of a table, which paints its background
     /// on its cells (`frame`): the area its images are placed in (`table_parts`)
     positioning_area: Option<Rect>,
+    /// acrender: set for a piece of an inline element that wraps: all its pieces as one box, which
+    /// its images are placed in
+    strip: Option<CssBox>,
 }
 
 /// Converts parley BoundingBox into peniko Rect

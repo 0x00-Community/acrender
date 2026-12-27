@@ -15,6 +15,7 @@ use acss::values::svg::{PaintOf, UrlOrNone};
 use kurbo::{Affine, Rect};
 use markup5ever::{LocalName, ns};
 
+use super::clip::MaskOn;
 use super::filter::ANYWHERE;
 use super::paint::{Chain, Ramp, RampOf};
 use super::shape::MAX_DASHES;
@@ -126,6 +127,8 @@ pub(super) struct Builder<'d> {
     pub used_ctm: bool,
     /// what is built is only for its box, and built again after
     measuring: bool,
+    /// the element whose box is asked for, which it has whatever its transform: one that makes it a point too
+    pub measured: Option<NodeId>,
     /// something built used `Cx::context`
     pub used_context: bool,
     /// what [`Self::shared_content`] built, by element and viewport (percentages are of it)
@@ -143,6 +146,8 @@ pub(super) struct Builder<'d> {
     pub stretches: usize,
     /// the `<svg>` the tree is of, when it is of one
     pub root: Option<NodeId>,
+    /// the viewport the children of `root` are in, while it is built
+    pub shown: Option<Rect>,
     /// what of `page` that is drawn with
     uses: RefCell<Uses>,
     /// the `<foreignObject>`s built, wherever they are used
@@ -255,6 +260,7 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> (Sv
     if !(shown.width() > 0.0 && shown.height() > 0.0) {
         return (SvgTree::empty(), Needs::default());
     }
+    builder.shown = Some(shown);
     let transform = Affine::scale(zoom) * fit;
     let cx = Cx {
         ctm: transform,
@@ -282,7 +288,7 @@ pub(crate) fn is_mask(doc: &BaseDocument, url: &str) -> bool {
 }
 
 /// Whether the `url` of a mask image or a `<use>` may be to an element: none is in a `data:` URL
-fn refers(url: &str) -> bool {
+pub(crate) fn refers(url: &str) -> bool {
     url.contains('#')
         && !url
             .get(..5)
@@ -292,6 +298,18 @@ fn refers(url: &str) -> bool {
 /// Whether `filter` refers to a `<filter>`
 fn refers_to_filter(filter: &ComputedFilter) -> bool {
     (filter.0.iter()).any(|f| matches!(f, ComputedFilterFunction::Url(_)))
+}
+
+/// Whether the CSS box of `node` refers to a `<clipPath>`, `<mask>` or `<filter>`, which may not be there
+pub(crate) fn box_refers(doc: &BaseDocument, node: NodeId) -> bool {
+    doc.nodes[node].style().is_some_and(|style| {
+        let groups = &style.groups;
+        matches!(groups.clip_path(), ClipPathOf::Url(_))
+            || (groups.mask_image().0.iter())
+                .any(|image| matches!(image, ImageOf::Url(url) if refers(&url.href)))
+            || refers_to_filter(groups.filter())
+            || refers_to_filter(groups.backdrop_filter())
+    })
 }
 
 /// What in files the CSS box of `node` refers to
@@ -330,14 +348,9 @@ fn effects(
 ) -> Option<(Effects, Vec<external::Link>)> {
     let style = doc.nodes[node].style()?;
     let groups = &style.groups;
-    let any = matches!(groups.clip_path(), ClipPathOf::Url(_))
-        || (groups.mask_image().0.iter())
-            .any(|image| matches!(image, ImageOf::Url(url) if refers(&url.href)))
-        || refers_to_filter(groups.filter())
-        || refers_to_filter(groups.backdrop_filter());
     let zoom = f64::from(style.effective_zoom());
     let user = User::Box(node);
-    if !any || zoom.is_nan() || zoom <= 0.0 {
+    if !box_refers(doc, node) || zoom.is_nan() || zoom <= 0.0 {
         doc.svg_ledger.borrow_mut().set(user, 0);
         return None;
     }
@@ -370,7 +383,7 @@ fn effects(
         filter,
         backdrop,
         clips: clip.into_iter().collect(),
-        masks: builder.masks_of(style, &cx, Some(area), true),
+        masks: builder.masks_of(style, &cx, Some(area), MaskOn::Box),
         opacity: 1.0,
         blend: BlendMode::default(),
         isolate: false,
@@ -409,6 +422,7 @@ impl<'d> Builder<'d> {
             came_round: usize::MAX,
             used_ctm: false,
             measuring: false,
+            measured: None,
             used_context: false,
             shared: HashMap::new(),
             chains: HashMap::new(),
@@ -418,6 +432,7 @@ impl<'d> Builder<'d> {
             marks: MAX_MARKS.min(room / PARTS_OF_MARK),
             stretches: MAX_STRETCHES.min(room / PARTS_OF_STRETCH),
             root: None,
+            shown: None,
             uses: RefCell::default(),
             foreign: Vec::new(),
         }
@@ -570,6 +585,11 @@ impl<'d> Builder<'d> {
         let node = external::element_near(doc, root, id);
         self.uses.borrow_mut().refer(doc, root, id, node);
         node
+    }
+
+    /// The size `content` that the content box of `svg` has is one something built depends on
+    pub(super) fn sized_by(&self, svg: NodeId, content: (f32, f32)) {
+        self.uses.borrow_mut().measure(svg, content);
     }
 
     /// Whether what is being built is in a file, not in the document the tree is for
@@ -829,9 +849,11 @@ impl<'d> Builder<'d> {
             None => {
                 let view = Rect::new(0.0, 0.0, w, h);
                 let transform = transform_about(style, view).unwrap_or_default();
-                if !invertible(transform) {
-                    return None;
-                }
+                let transform = match invertible(transform) {
+                    true => transform,
+                    false if self.measured == Some(node) => Affine::IDENTITY,
+                    false => return None,
+                };
                 (transform, draw(self, &within(transform))?)
             }
             // the box is only known once the content is there
@@ -850,9 +872,11 @@ impl<'d> Builder<'d> {
                 };
                 let reference = reference.unwrap_or(Rect::ZERO);
                 let transform = transform_about(style, reference).unwrap_or_default();
-                if !invertible(transform) {
-                    return None;
-                }
+                let transform = match invertible(transform) {
+                    true => transform,
+                    false if self.measured == Some(node) => Affine::IDENTITY,
+                    false => return None,
+                };
                 match again {
                     true => (transform, draw(self, &within(transform))?),
                     false => (transform, drawn),
@@ -863,7 +887,7 @@ impl<'d> Builder<'d> {
         let place = (self.doc.id(), node);
         let filters = !self.filtering.contains(&place);
         self.filtering.push(place);
-        let effects = self.effects(style, &within(transform), &drawn, filters);
+        let effects = self.effects((node, style), &within(transform), &drawn, filters);
         self.filtering.pop();
         let filter = effects.as_ref().and_then(|e| e.filter.as_ref());
         let ink = filter.map_or(drawn.ink, |filter| Some(filter.region));
@@ -886,7 +910,7 @@ impl<'d> Builder<'d> {
     #[inline(never)]
     pub fn effects(
         &mut self,
-        style: &Arc<ComputedStyle>,
+        (node, style): (NodeId, &Arc<ComputedStyle>),
         cx: &Cx<'_>,
         drawn: &Drawn,
         filters: bool,
@@ -896,7 +920,8 @@ impl<'d> Builder<'d> {
             .clip_of(style, cx, drawn.bounds, &|| drawn.stroke_box())
             .into_iter()
             .collect();
-        let masks = self.masks_of(style, cx, drawn.bounds, false);
+        let on = MaskOn::Element(node, &|| drawn.stroke_box());
+        let masks = self.masks_of(style, cx, drawn.bounds, on);
         let filter = match filters {
             true => {
                 let ink = match drawn.kind.holds_boxes() {

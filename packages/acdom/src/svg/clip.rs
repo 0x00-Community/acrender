@@ -4,20 +4,21 @@ use std::sync::Arc;
 
 use acss::ComputedStyle;
 use acss::properties::keywords::{ClipRule, MaskType, TransformBox, Visibility};
-use acss::values::image::ImageOf;
-use acss::values::mask::{Composite, MaskMode};
+use acss::values::image::{ComputedImage, ImageOf};
+use acss::values::mask::{Composite, CoordBox, MaskClip, MaskMode};
 use acss::values::shape::{ClipPathOf, GeometryBox};
 use kurbo::{Affine, Rect, Shape as _};
 use markup5ever::LocalName;
 
 use acde_scene::peniko::{Compose, Fill};
 
-use super::build::{Builder, Cx, Link, Target, invertible, svg_element};
+use super::build::{Builder, Cx, Link, Target, invertible, refers, svg_element};
 use super::paint::box_units;
 use super::units::{Along, Length};
-use super::{Clip, ClipShape, Mask};
+use super::{Clip, ClipShape, Mask, MaskContent, MaskSource, PictureMask};
 use crate::NodeId;
 use crate::acss_to_kurbo::transform_about;
+use crate::node::Status;
 
 impl Builder<'_> {
     /// The `clip-path` of an element styled `style`, in its user space; `None` when nothing is clipped
@@ -71,6 +72,7 @@ impl Builder<'_> {
         if &*element.name.local != "clipPath" || self.comes_round(Link::Resource, target) {
             return None;
         }
+        let cx = &self.cx_of_definition(target, cx);
         let style = self.own_style(target)?;
         let of_box = element.attr(LocalName::from("clipPathUnits")) == Some("objectBoundingBox");
         let units = match of_box {
@@ -196,41 +198,81 @@ impl Builder<'_> {
         });
     }
 
-    /// The `<mask>`s of an element styled `style`, in its user space, the topmost first. A reference
-    /// to none is as if it were not there, on a CSS box (`of_box`) it lets nothing show (as Chrome;
-    /// css-masking-1 §7.1 has the latter for both)
+    /// The layers of the mask of an element styled `style`, in its user space, the topmost first. Of a
+    /// CSS box only the `<mask>`s: the painter has its pictures. A reference to no `<mask>` lets
+    /// nothing show, but is as if it were not there when it is all there is on an SVG element (as in
+    /// Chrome; css-masking-1 §7.1 has the former for both)
     pub(super) fn masks_of(
         &mut self,
         style: &Arc<ComputedStyle>,
         cx: &Cx<'_>,
         bounds: Option<Rect>,
-        of_box: bool,
+        on: MaskOn<'_>,
     ) -> Vec<Mask> {
-        let images = &style.groups.mask_image().0;
-        let modes = &style.groups.mask_mode().0;
-        let composites = &style.groups.mask_composite().0;
+        let groups = &style.groups;
+        let images = &groups.mask_image().0;
+        if images.iter().all(|image| matches!(image, ImageOf::None)) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
-        for (index, image) in images.iter().enumerate() {
-            let ImageOf::Url(url) = image else { continue };
-            if of_box && !self.is_mask(&url.href) {
-                continue;
-            }
-            let mode = modes.get(index % modes.len().max(1)).copied();
-            let mode = mode.unwrap_or(MaskMode::MatchSource);
-            let target = self.target(&url.href);
-            let mask = target.and_then(|target| {
-                self.within(target.doc, |this| this.mask(target.node, mode, cx, bounds))
-            });
-            let mask = mask.or_else(|| of_box.then(|| Mask::nothing(false)));
-            let compose = match composites.get(index % composites.len().max(1)) {
+        for (layer, image) in images.iter().enumerate() {
+            let image = self.page.used_image(image).0;
+            let source = match (image, on) {
+                (ImageOf::None, MaskOn::Element(..)) => MaskSource::Nothing,
+                (ImageOf::Url(url), _)
+                    if self.is_mask(&url.href)
+                        || !matches!(on, MaskOn::Box) && refers(&url.href) =>
+                {
+                    let mode = cyclic(&groups.mask_mode().0, layer).copied();
+                    let mode = mode.unwrap_or(MaskMode::MatchSource);
+                    let mask = self.target(&url.href).and_then(|target| {
+                        self.within(target.doc, |this| this.mask(target.node, mode, cx, bounds))
+                    });
+                    match mask {
+                        Some(mask) => mask,
+                        None if images.len() == 1 && !matches!(on, MaskOn::Box) => continue,
+                        None => MaskSource::Nothing,
+                    }
+                }
+                (_, MaskOn::Box) => continue,
+                (_, MaskOn::Element(node, stroke_box)) => {
+                    // what is in a file has no pictures loaded for it, and a mask of one picture
+                    // that cannot be had is as if it were not there
+                    if self.is_abroad() || images.len() == 1 && self.has_failed(node, image) {
+                        continue;
+                    }
+                    match picture_mask(node, style, layer, cx, bounds, stroke_box) {
+                        Some(picture) => MaskSource::Picture(Box::new(picture)),
+                        None => MaskSource::Nothing,
+                    }
+                }
+            };
+            let compose = match cyclic(&groups.mask_composite().0, layer) {
                 None | Some(Composite::Add) => Compose::SrcOver,
                 Some(Composite::Subtract) => Compose::SrcOut,
                 Some(Composite::Intersect) => Compose::SrcIn,
                 Some(Composite::Exclude) => Compose::Xor,
             };
-            out.extend(mask.map(|mask| Mask { compose, ..mask }));
+            out.push(Mask {
+                layer,
+                compose,
+                source,
+            });
         }
         out
+    }
+
+    /// Whether the picture `image`, the first of the mask of `node`, could not be loaded
+    fn has_failed(&self, node: NodeId, image: &ComputedImage) -> bool {
+        let ImageOf::Url(url) = image else {
+            return false;
+        };
+        let Ok(url) = url::Url::parse(&url.href) else {
+            return true;
+        };
+        let element = self.doc.nodes[node].element_data();
+        let picture = element.and_then(|e| e.mask_images.first()?.as_ref());
+        picture.is_some_and(|p| *p.url == url && matches!(p.status, Status::Error))
     }
 
     fn mask(
@@ -239,11 +281,12 @@ impl Builder<'_> {
         mode: MaskMode,
         cx: &Cx<'_>,
         bounds: Option<Rect>,
-    ) -> Option<Mask> {
+    ) -> Option<MaskSource> {
         let element = self.svg_element(target)?;
         if &*element.name.local != "mask" || self.comes_round(Link::Resource, target) {
             return None;
         }
+        let cx = &self.cx_of_definition(target, cx);
         let style = self.own_style(target)?;
         let luminance = match mode {
             MaskMode::MatchSource => *style.groups.mask_type() == MaskType::Luminance,
@@ -273,10 +316,10 @@ impl Builder<'_> {
             _ => Some(Affine::IDENTITY),
         };
         let (Some(region), Some(transform)) = (region, transform) else {
-            return Some(Mask::nothing(luminance));
+            return Some(MaskSource::Nothing);
         };
         if !(w > 0.0 && h > 0.0) {
-            return Some(Mask::nothing(luminance));
+            return Some(MaskSource::Nothing);
         }
         let inner = Cx {
             ctm: cx.ctm * transform,
@@ -287,40 +330,85 @@ impl Builder<'_> {
             ..*cx
         };
         let Some(items) = self.shared_content(target, &style, &inner) else {
-            return Some(Mask::nothing(luminance));
+            return Some(MaskSource::Nothing);
         };
         let (clips, masks) = self
             .following(Link::Resource, target, |this| {
                 let clip = this.clip_of(&style, cx, bounds, &|| bounds);
-                let masks = this.masks_of(&style, cx, bounds, false);
+                let on = MaskOn::Element(target, &|| bounds);
+                let masks = this.masks_of(&style, cx, bounds, on);
                 Some((clip.into_iter().collect(), masks))
             })
             .unwrap_or_default();
-        Some(Mask {
+        Some(MaskSource::Element(Box::new(MaskContent {
             region,
             luminance,
             transform,
             items,
             clips,
             masks,
-            compose: Compose::SrcOver,
-        })
+        })))
     }
 }
 
-impl Mask {
-    /// One that lets nothing show
-    fn nothing(luminance: bool) -> Self {
-        Self {
-            region: Rect::ZERO,
-            luminance,
-            transform: Affine::IDENTITY,
-            items: Arc::new([]),
-            clips: Vec::new(),
-            masks: Vec::new(),
-            compose: Compose::SrcOver,
+/// What a mask is on
+#[derive(Clone, Copy)]
+pub(super) enum MaskOn<'a> {
+    Box,
+    /// an SVG element, and its stroke bounding box
+    Element(NodeId, &'a dyn Fn() -> Option<Rect>),
+}
+
+/// The value for the layer `index`: the list over and over
+fn cyclic<T>(list: &[T], index: usize) -> Option<&T> {
+    list.get(index.checked_rem(list.len())?)
+}
+
+/// The picture in the `layer` of the mask of the SVG element `node`; none when it has no geometry to
+/// place one by. Without a box of CSS, `content-box` and `padding-box` are the `fill-box` and
+/// `border-box` is the `stroke-box` (CSS Masking 1)
+fn picture_mask(
+    node: NodeId,
+    style: &Arc<ComputedStyle>,
+    layer: usize,
+    cx: &Cx<'_>,
+    bounds: Option<Rect>,
+    stroke_box: &dyn Fn() -> Option<Rect>,
+) -> Option<PictureMask> {
+    let (w, h) = cx.metrics.viewport;
+    let rect = |of: CoordBox| match of {
+        CoordBox::ContentBox | CoordBox::PaddingBox | CoordBox::FillBox => bounds,
+        CoordBox::BorderBox | CoordBox::StrokeBox => stroke_box().or(bounds),
+        CoordBox::ViewBox => Some(Rect::new(0.0, 0.0, w, h)),
+    };
+    let groups = &style.groups;
+    // (from Chrome: css-masking-1 §4.6 has the stroke box)
+    let origin = match *cyclic(&groups.mask_origin().0, layer)? {
+        CoordBox::BorderBox => CoordBox::FillBox,
+        origin => origin,
+    };
+    let clip = match *cyclic(&groups.mask_clip().0, layer)? {
+        MaskClip::ContentBox => CoordBox::ContentBox,
+        MaskClip::PaddingBox => CoordBox::PaddingBox,
+        MaskClip::BorderBox => CoordBox::BorderBox,
+        MaskClip::FillBox => CoordBox::FillBox,
+        MaskClip::StrokeBox => CoordBox::StrokeBox,
+        MaskClip::ViewBox => CoordBox::ViewBox,
+        MaskClip::NoClip => {
+            return Some(PictureMask {
+                node,
+                style: style.clone(),
+                origin: rect(origin)?,
+                clip: None,
+            });
         }
-    }
+    };
+    Some(PictureMask {
+        node,
+        style: style.clone(),
+        origin: rect(origin)?,
+        clip: Some(rect(clip)?),
+    })
 }
 
 impl Clip {

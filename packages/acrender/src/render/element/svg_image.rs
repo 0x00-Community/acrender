@@ -187,6 +187,22 @@ impl crate::svg_tree::Boxes for SvgBoxes<'_, '_, '_> {
         Affine::scale(1.0 / painter.scale).transform_rect_bbox(node.seen_ink())
     }
 
+    fn mask(
+        &self,
+        scene: &mut Scene,
+        mask: &acdom::svg::PictureMask,
+        layer: usize,
+        at: Affine,
+        area: Rect,
+    ) {
+        let painter = self.cx.context;
+        let cx = (painter.dom.get_node(mask.node))
+            .and_then(|node| painter.element_cx(node, Layout::new(), at));
+        if let Some(mut cx) = cx {
+            cx.draw_svg_mask_picture(scene, (mask, layer), at, area);
+        }
+    }
+
     /// Where the document laid it out, the box is a boundary as any other: a fragment being recorded
     /// refers to its fragment. A copy is painted whole, since a fragment is only right where it was
     /// recorded, and what it depends on is not noted: what holds it is recorded every time

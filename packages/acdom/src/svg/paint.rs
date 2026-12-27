@@ -148,6 +148,7 @@ impl<'d> Builder<'d> {
         cx: &Cx<'_>,
         bounds: Option<Rect>,
     ) -> Option<Option<Paint>> {
+        let cx = &self.cx_of_definition(node, cx);
         match &*self.svg_element(node)?.name.local {
             "linearGradient" | "radialGradient" => self.gradient(node, opacity, cx, bounds),
             "pattern" => self.pattern(node, opacity, cx, bounds),

@@ -40,8 +40,14 @@ impl From<BezPath> for Outline {
     }
 }
 
-/// The outline of the shape `element`; `None` when it is not rendered (no geometry)
-fn outline(element: &ElementData, style: &ComputedStyle, metrics: &Metrics<'_>) -> Option<Outline> {
+/// The outline of the shape `element`; `None` when it is not rendered (no geometry). One with a side but
+/// no area is not either, but it is there when `flat` ones are asked for
+pub(super) fn outline(
+    element: &ElementData,
+    style: &ComputedStyle,
+    metrics: &Metrics<'_>,
+    flat: bool,
+) -> Option<Outline> {
     let groups = &style.groups;
     let lp = |value: &ComputedLp, along| f64::from(value.resolve(metrics.basis(along) as f32));
     let side = |value: &ComputedSize, along| match value {
@@ -53,6 +59,10 @@ fn outline(element: &ElementData, style: &ComputedStyle, metrics: &Metrics<'_>) 
         RadiusOf::Auto => None,
     };
     let attr = |name: &str| element.attr(LocalName::from(name));
+    let has_sides = |a: f64, b: f64| match flat {
+        true => a > 0.0 || b > 0.0,
+        false => a > 0.0 && b > 0.0,
+    };
     let center = || Point::new(lp(groups.cx(), Along::X), lp(groups.cy(), Along::Y));
     let path = match &*element.name.local {
         "path" => {
@@ -70,16 +80,21 @@ fn outline(element: &ElementData, style: &ComputedStyle, metrics: &Metrics<'_>) 
                 side(groups.width(), Along::X),
                 side(groups.height(), Along::Y),
             );
-            if !(w > 0.0 && h > 0.0) {
+            if !has_sides(w, h) {
                 return None;
             }
+            let (w, h) = (w.max(0.0), h.max(0.0));
             let (x, y) = (lp(groups.x(), Along::X), lp(groups.y(), Along::Y));
             let rx = radius(groups.rx(), Along::X);
             let ry = radius(groups.ry(), Along::Y);
             let (rx, ry) = (rx.or(ry).unwrap_or(0.0), ry.or(rx).unwrap_or(0.0));
             // a radius is cut to half of its side by itself, unlike `border-radius`
             let radii = Vec2::new(rx.min(w / 2.0), ry.min(h / 2.0));
-            rounded_rect(Rect::new(x, y, x + w, y + h), [radii; 4])
+            let area = Rect::new(x, y, x + w, y + h);
+            match w > 0.0 && h > 0.0 {
+                true => rounded_rect(area, [radii; 4]),
+                false => area.to_path(0.1),
+            }
         }
         "circle" => {
             let r = lp(groups.r(), Along::Other);
@@ -92,10 +107,22 @@ fn outline(element: &ElementData, style: &ComputedStyle, metrics: &Metrics<'_>) 
             let rx = radius(groups.rx(), Along::X);
             let ry = radius(groups.ry(), Along::Y);
             let (rx, ry) = (rx.or(ry)?, ry.or(rx)?);
-            if !(rx > 0.0 && ry > 0.0) {
+            if !has_sides(rx, ry) {
                 return None;
             }
-            ellipse(center(), rx, ry)
+            match rx > 0.0 && ry > 0.0 {
+                true => ellipse(center(), rx, ry),
+                false => {
+                    let (rx, ry) = (rx.max(0.0), ry.max(0.0));
+                    let ends = [(rx, 0.0), (0.0, ry), (-rx, 0.0), (0.0, -ry)];
+                    let ends = ends.map(|end| PathEl::LineTo(center() + Vec2::from(end)));
+                    let mut path =
+                        BezPath::from_vec(vec![PathEl::MoveTo(center() + Vec2::new(rx, 0.0))]);
+                    path.extend(ends.into_iter().skip(1));
+                    path.close_path();
+                    path
+                }
+            }
         }
         "line" => {
             let at = |name: &str, along| {
@@ -278,7 +305,7 @@ impl Builder<'_> {
         if !self.may_have(written) {
             return None;
         }
-        let outline = outline(element, style, metrics)?;
+        let outline = outline(element, style, metrics, false)?;
         let more = outline.path.elements().len().saturating_sub(written);
         self.may_have(more).then_some(outline)
     }
@@ -293,7 +320,7 @@ impl Builder<'_> {
         if !self.pay(written(element, style)) {
             return None;
         }
-        Some(outline(element, style, metrics)?.path)
+        Some(outline(element, style, metrics, false)?.path)
     }
 
     #[inline(never)]

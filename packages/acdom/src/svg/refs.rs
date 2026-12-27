@@ -25,9 +25,17 @@ pub(crate) struct Uses {
     roots: HashSet<NodeId>,
     /// the parents of the elements whose style was worked out although they are not displayed
     hidden: HashSet<NodeId>,
+    /// the outermost `<svg>`s whose viewport percentages were taken of, each with the content box it
+    /// had then
+    sizes: HashMap<NodeId, (f32, f32)>,
 }
 
 impl Uses {
+    /// The content box of `svg` is `content`, which matters
+    pub(super) fn measure(&mut self, svg: NodeId, content: (f32, f32)) {
+        self.sizes.insert(svg, content);
+    }
+
     /// `user` refers to the element `id`, which is `target`
     pub(super) fn refer(
         &mut self,
@@ -193,6 +201,21 @@ impl BaseDocument {
         self.build_svgs_again(self.stale_svgs(restyled, &touched, &ids));
     }
 
+    /// Builds the `<svg>`s again that percentages of the size of another are in, where that is not what
+    /// it was: they may be laid out before it. Their own size does not depend on it
+    pub(crate) fn settle_svg_sizes(&mut self) {
+        let has_changed = |(&svg, &size): (&NodeId, &(f32, f32))| {
+            let node = self.nodes.get(svg);
+            node.is_some_and(|node| crate::node::content_size(node.final_layout()) != size)
+        };
+        let users = self.svg_refs.users.iter();
+        let stale = users.filter(|(_, uses)| uses.sizes.iter().any(has_changed));
+        let stale: Vec<NodeId> = stale.map(|(&user, _)| user).collect();
+        for user in stale {
+            crate::layout::svg::build_again(self, user);
+        }
+    }
+
     fn build_svgs_again(&mut self, svgs: HashSet<NodeId>) {
         for user in svgs {
             let Some(node) = self.nodes.get_mut(user) else {
@@ -315,6 +338,28 @@ mod tests {
     const GRADIENT: &str = "<svg width=9 height=9><linearGradient id=g>\
         <stop id=s class=s stop-color=red /><stop offset=1 stop-color=blue /></linearGradient></svg>\
         <svg width=9 height=9><rect width=9 height=9 fill=url(#g) /></svg>";
+
+    /// Percentages in it are of the viewport it is in, which may be laid out after what uses it
+    #[test]
+    fn a_definition_in_another_svg_gets_another_size() {
+        let shape =
+            "<svg width=90 height=90><rect width=80 height=80 fill=red clip-path=url(#c) />";
+        let clip =
+            "<svg id=s width=40 height=20><clipPath id=c><rect width=50% height=50% /></clipPath>";
+        for html in [
+            format!("{shape}</svg>{clip}</svg>"),
+            format!("{clip}</svg>{shape}</svg>"),
+        ] {
+            let (kept, anew) = trees(&load(&html));
+            assert!(kept == anew, "{html}\n{kept:?}\n{anew:?}");
+            drawn_again(&html, |doc| set(doc, "s", "width", "60"));
+            drawn_again(&html, |doc| set(doc, "s", "viewBox", "0 0 10 10"));
+        }
+        // its own size it knows while it is laid out
+        drawn_again(&format!("{shape}{clip}</svg></svg>"), |doc| {
+            set(doc, "s", "width", "60");
+        });
+    }
 
     #[test]
     fn a_gradient_in_another_svg_changes() {
