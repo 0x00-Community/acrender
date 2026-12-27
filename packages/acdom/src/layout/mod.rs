@@ -1010,6 +1010,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
         let inputs = self.with_basis_of_height(node_id, inputs); // acrender
+        let inputs = self.with_width_of_flex(node_id, inputs); // acrender
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, None)
         })

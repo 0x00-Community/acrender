@@ -60,3 +60,37 @@ impl LayoutPassState<'_> {
         compute_flexbox_layout(self, node_id, inputs)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{DocumentConfig, test_html};
+
+    #[test]
+    fn padding_in_percent_counts_in_the_least_width_of_an_item() {
+        let widths = |basis: &str, padding: &str| {
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                ..Default::default()
+            };
+            let html = format!(
+                "<!doctype html><style>.f {{ display: flex }} .f > * {{ flex-basis: {basis}; padding-right: {padding} }}
+                 i {{ display: inline-block; width: 30px; height: 1px }}</style>
+                 <div class=f style='width: 100px'><div id=a><i></i><i></i></div></div>
+                 <div class=f style='width: 200px'><div id=b><i></i><i></i></div></div>"
+            );
+            let mut doc = test_html::load(&html, config);
+            doc.resolve(0.0);
+            ["a", "b"].map(|id| {
+                let id = doc.get_element_by_id(id).unwrap();
+                doc.nodes[id].final_layout().size.width
+            })
+        };
+        // Chrome 159
+        assert_eq!(widths("50%", "calc(100px - 50%)"), [100.0, 100.0]);
+        assert_eq!(widths("auto", "calc(100px - 50%)"), [100.0, 60.0]);
+        assert_eq!(widths("0", "50%"), [80.0, 130.0]);
+        assert_eq!(widths("auto", "20%"), [80.0, 100.0]);
+        assert_eq!(widths("min-content", "20%"), [50.0, 70.0]);
+    }
+}

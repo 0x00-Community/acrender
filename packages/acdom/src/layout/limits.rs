@@ -198,6 +198,22 @@ impl LayoutPassState<'_> {
         (!measured).then_some((dom_node_id(node_id), width))
     }
 
+    /// The width of the flex container around `node_id` that percentages in its padding are of while its
+    /// contents are measured, which Taffy leaves out for the main axis
+    pub(super) fn with_width_of_flex(&self, node_id: NodeId, inputs: LayoutInput) -> LayoutInput {
+        let measured = inputs.run_mode == RunMode::ComputeSize
+            && inputs.sizing_mode == SizingMode::ContentSize
+            && inputs.parent_size.width.is_none();
+        let Some((parent, width)) = self.flex_room.filter(|_| measured) else {
+            return inputs;
+        };
+        let mut inputs = inputs;
+        if self.nodes[dom_node_id(node_id)].layout_parent.get() == Some(parent) {
+            inputs.parent_size.width = Some(width);
+        }
+        inputs
+    }
+
     /// The content box of `node_id`, laid out in `inputs`; its height only where it is definite
     fn inner_size(&self, node_id: NodeId, inputs: LayoutInput) -> Size<AvailableSpace> {
         let style = self.get_core_container_style(node_id);
