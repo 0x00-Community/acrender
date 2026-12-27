@@ -576,6 +576,10 @@ impl LayoutPassState<'_> {
                 let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
                 let is_replaced = style.is_replaced();
                 drop(style);
+                let holds_blocks = (self.nodes[NodeId::from_u64(ibox.id)].layout_children)
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|children| !children.is_empty());
 
                 if is_out_of_flow || is_floated {
                     ibox.width = 0.0;
@@ -588,15 +592,16 @@ impl LayoutPassState<'_> {
                         self.look_for_baselines(
                             taffy::NodeId::from(ibox.id),
                             box_inputs,
+                            uses_last_baseline && is_flow && holds_blocks,
                             &mut output,
                         );
                     }
                     ibox.width = (margin.left + margin.right + output.size.width) * scale;
                     ibox.baseline = if exports_baseline {
-                        let baseline = if uses_last_baseline {
-                            output.baselines.last.or(output.baselines.first)
-                        } else {
-                            output.baselines.first.or(output.baselines.last)
+                        let baseline = match (uses_last_baseline, is_flow) {
+                            (true, true) if holds_blocks => output.baselines.last,
+                            (true, _) => output.baselines.last.or(output.baselines.first),
+                            (false, _) => output.baselines.first.or(output.baselines.last),
                         }
                         .or_else(|| {
                             synthesized_baseline_inset.map(|inset| output.size.height - inset)
@@ -638,17 +643,21 @@ impl LayoutPassState<'_> {
         &mut self,
         node: taffy::NodeId,
         inputs: LayoutInput,
+        wants_last: bool,
         output: &mut taffy::LayoutOutput,
     ) {
         let measured = inputs.run_mode == RunMode::ComputeSize
             && inputs.axis != taffy::RequestedAxis::Horizontal;
-        if !measured || output.baselines != taffy::Baselines::NONE {
+        let known = match wants_last {
+            true => output.baselines.last.is_some(),
+            false => output.baselines != taffy::Baselines::NONE,
+        };
+        if !measured || known {
             return;
         }
         let data = self.nodes[dom_node_id(node)].layout_data_mut();
-        if data.measured_baselines.knows(output.size) {
-            let known = data.measured_baselines.at(output.size);
-            output.baselines = known.unwrap_or(taffy::Baselines::NONE);
+        if let Some(known) = data.measured_baselines.laid_out_at(output.size) {
+            output.baselines = known;
             return;
         }
         let laid_out = self.compute_child_layout(

@@ -173,6 +173,8 @@ pub struct LayoutData {
     pub cache: Cache,
     /// acrender: the baselines of the sizes measured for it, which `cache` does not keep
     pub measured_baselines: MeasuredBaselines,
+    /// acrender: the baselines of the last layout
+    pub baselines: taffy::Baselines,
     /// acrender: the sizes of its contents alone (`layout::limits`), which `cache` has no place for:
     /// its entries are all of one sizing mode
     pub content_cache: Option<Box<Cache>>,
@@ -234,7 +236,15 @@ pub struct LayoutData {
 /// acrender: the baselines a box was measured with, by its size. An empty list is that of a box
 /// without any
 #[derive(Debug, Clone, Default)]
-pub struct MeasuredBaselines(Vec<(taffy::Size<f32>, taffy::Baselines)>);
+pub struct MeasuredBaselines(Vec<MeasuredBaseline>);
+
+#[derive(Debug, Clone)]
+struct MeasuredBaseline {
+    size: taffy::Size<f32>,
+    baselines: taffy::Baselines,
+    /// The box was laid out for them: they are all it has
+    laid_out: bool,
+}
 
 impl MeasuredBaselines {
     /// No more than the sizes [`Cache`] keeps
@@ -242,26 +252,38 @@ impl MeasuredBaselines {
 
     pub(crate) fn store(&mut self, output: &taffy::LayoutOutput) {
         // (none are known of a box taffy sized without looking at its lines: see `store_laid_out`)
-        if output.baselines == taffy::Baselines::NONE
-            && (self.0.is_empty() || self.knows(output.size))
+        let known = self.0.iter().find(|kept| kept.size == output.size);
+        if known.is_some_and(|kept| kept.laid_out)
+            || output.baselines == taffy::Baselines::NONE && (self.0.is_empty() || known.is_some())
         {
             return;
         }
-        self.store_laid_out(output);
+        self.keep(output, false);
     }
 
     /// Keeps the baselines of a box that was laid out for them, also that it has none
     pub(crate) fn store_laid_out(&mut self, output: &taffy::LayoutOutput) {
-        self.0.retain(|(size, _)| *size != output.size);
+        self.keep(output, true);
+    }
+
+    fn keep(&mut self, output: &taffy::LayoutOutput, laid_out: bool) {
+        self.0.retain(|kept| kept.size != output.size);
         if self.0.len() == Self::MOST {
             self.0.remove(0);
         }
-        self.0.push((output.size, output.baselines));
+        self.0.push(MeasuredBaseline {
+            size: output.size,
+            baselines: output.baselines,
+            laid_out,
+        });
     }
 
-    /// Whether something is kept for `size`
-    pub(crate) fn knows(&self, size: taffy::Size<f32>) -> bool {
-        self.0.iter().any(|(at, _)| *at == size)
+    /// The baselines at `size` of a box that was laid out for them
+    pub(crate) fn laid_out_at(&self, size: taffy::Size<f32>) -> Option<taffy::Baselines> {
+        let known = self.0.iter().find(|kept| kept.size == size);
+        known
+            .filter(|kept| kept.laid_out)
+            .map(|kept| kept.baselines)
     }
 
     /// The baselines at `size`; `None` when they are not known
@@ -269,8 +291,8 @@ impl MeasuredBaselines {
         if self.0.is_empty() {
             return Some(taffy::Baselines::NONE);
         }
-        let known = self.0.iter().find(|(at, _)| *at == size);
-        known.map(|(_, baselines)| *baselines)
+        let known = self.0.iter().find(|kept| kept.size == size);
+        known.map(|kept| kept.baselines)
     }
 }
 
@@ -285,6 +307,7 @@ impl LayoutData {
         Self {
             cache: Cache::new(),
             measured_baselines: MeasuredBaselines(Vec::new()),
+            baselines: taffy::Baselines::NONE,
             content_cache: None,
             cell_baseline: None,
             baseline_shift: taffy::Rect::ZERO,

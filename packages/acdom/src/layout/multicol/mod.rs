@@ -799,7 +799,7 @@ impl LayoutPassState<'_> {
         };
         match self.nodes[dom_node_id(node_id)].flags.is_inline_root() {
             true => self.compute_inline_layout(dom_node_id(node_id), inputs, None),
-            false => taffy::compute_block_layout(self, node_id, inputs, None),
+            false => self.compute_blocks(node_id, inputs, None),
         }
     }
 

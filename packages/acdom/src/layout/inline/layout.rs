@@ -1472,7 +1472,10 @@ impl LayoutPassState<'_> {
         let content_lines = || {
             let lines = inline_layout.layout.lines();
             let lines = exports_baseline.then_some(lines).into_iter().flatten();
-            lines.filter(|line| fabricated_line || line.items().next().is_some())
+            lines.filter(|line| {
+                let broken = line.break_reason() == parley::BreakReason::Explicit;
+                fabricated_line || broken || line.items().next().is_some()
+            })
         };
         let first_baseline = content_lines().next().map(line_baseline);
         let last_baseline = content_lines().next_back().map(line_baseline);

@@ -587,6 +587,10 @@ fn is_unsafe(value: AlignValue) -> bool {
 /// container positional keywords default to `safe`, opted out of by an explicit `unsafe`.
 #[inline]
 pub fn content_alignment(input: AlignValue, display: Display) -> taffy::AlignContent {
+    // (it applies to block containers, flex and grid containers alone)
+    if display == Display::Internal(Internal::RubyText) {
+        return taffy::AlignContent::NORMAL;
+    }
     let mut align = match input.value {
         "normal" | "auto" => return taffy::AlignContent::NORMAL,
         "start" | "left" => taffy::AlignContent::START,

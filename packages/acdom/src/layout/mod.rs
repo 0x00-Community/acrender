@@ -32,6 +32,7 @@ pub(crate) mod first_line; // acrender
 pub(crate) mod flex; // acrender
 pub(crate) mod ink; // acrender
 pub(crate) mod inline;
+mod last_baseline; // acrender
 pub(crate) mod limits; // acrender
 pub(crate) mod list;
 pub mod multicol; // acrender
@@ -227,6 +228,10 @@ impl LayoutPassState<'_> {
         // acrender: see `LayoutData::disturbed`
         if inputs.run_mode == RunMode::ComputeSize && self.disturbances != disturbances {
             self.nodes[dom_node_id(node_id)].layout_data_mut().disturbed = true;
+        }
+        if inputs.run_mode == RunMode::PerformLayout {
+            let data = self.nodes[dom_node_id(node_id)].layout_data_mut();
+            data.baselines = output.baselines; // acrender
         }
         output
     }
@@ -649,16 +654,13 @@ impl LayoutPassState<'_> {
                             .shown
                             .or_else(|| select.options().next().map(|(i, _)| i));
                         let scale = self.doc.viewport.scale();
-                        output.baselines.first =
-                            label.and_then(|i| select.items.get(i)).and_then(|item| {
-                                centred_baseline(
-                                    &item.layout,
-                                    scale,
-                                    output.size.height,
-                                    edges,
-                                    false,
-                                )
-                            });
+                        let baseline = label.and_then(|i| select.items.get(i)).and_then(|item| {
+                            centred_baseline(&item.layout, scale, output.size.height, edges, false)
+                        });
+                        output.baselines = taffy::Baselines {
+                            first: baseline,
+                            last: baseline,
+                        };
                     }
                     if let Some(rows) = rows {
                         let padding = style
@@ -769,9 +771,13 @@ impl LayoutPassState<'_> {
                                 false => i.editor.try_layout(),
                             });
                             let scale = self.doc.viewport.scale();
-                            output.baselines.first = text.and_then(|t| {
+                            let baseline = text.and_then(|t| {
                                 centred_baseline(t, scale, output.size.height, edges, true)
                             });
+                            output.baselines = taffy::Baselines {
+                                first: baseline,
+                                last: baseline,
+                            };
                             return output;
                         }
                         _ => {}
@@ -819,7 +825,7 @@ impl LayoutPassState<'_> {
                             },
                             ..inputs
                         };
-                        let contents = compute_block_layout(self, node_id, within, None);
+                        let contents = self.compute_blocks(node_id, within, None);
                         return taffy::LayoutOutput {
                             size: output.size,
                             baselines: output.baselines,
@@ -862,7 +868,7 @@ impl LayoutPassState<'_> {
                             |tree, id, inputs| tree.compute_flex_layout(id, inputs)
                         }
                         Display::Grid => |tree, id, inputs| compute_grid_layout(tree, id, inputs),
-                        _ => |tree, id, inputs| compute_block_layout(tree, id, inputs, None),
+                        _ => |tree, id, inputs| tree.compute_blocks(id, inputs, None),
                     };
                     return self.compute_fieldset_layout(node_id, legend, inputs, algorithm);
                 }
@@ -871,7 +877,7 @@ impl LayoutPassState<'_> {
                 match display {
                     Display::Block | Display::FlowRoot => {
                         let block_ctx = block_ctx.filter(|_| display == Display::Block);
-                        let mut output = compute_block_layout(self, node_id, inputs, block_ctx);
+                        let mut output = self.compute_blocks(node_id, inputs, block_ctx);
                         if inputs.run_mode == RunMode::PerformLayout {
                             self.add_margins_to_overflow(node_id, inputs, &mut output);
                         }

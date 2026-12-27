@@ -517,6 +517,12 @@ impl super::LayoutPassState<'_> {
                 *baseline = baseline.map(|baseline| baseline + down);
             }
         }
+        if first.is_none() {
+            output.baselines = taffy::Baselines {
+                first: Some(inset.top + own),
+                last: Some(inset.top + own),
+            };
+        }
         if !perform {
             return;
         }
