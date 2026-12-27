@@ -126,10 +126,18 @@ impl ElementCx<'_, '_> {
 
     /// The padding (or `content`) box, for a clip: of each part, cut where the box goes on
     pub(super) fn clip_of_parts(&self, content: bool) -> BezPath {
-        let path = |frame: &CssBox| match content {
-            true => frame.content_box_path(),
-            false => frame.padding_box_path(),
-        };
+        self.path_of_parts(match content {
+            true => CssBox::content_box_path,
+            false => CssBox::padding_box_path,
+        })
+    }
+
+    /// The border box of each part, cut where the box goes on
+    pub(super) fn border_of_parts(&self) -> BezPath {
+        self.path_of_parts(CssBox::border_box_path)
+    }
+
+    fn path_of_parts(&self, path: fn(&CssBox) -> BezPath) -> BezPath {
         let Some(parts) = self.node.layout_data().parts.as_deref() else {
             return path(&self.frame);
         };

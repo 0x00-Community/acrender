@@ -8,7 +8,7 @@ use std::sync::Arc;
 use acde_scene::peniko::{BlendMode, Compose, Mix};
 use acss::ComputedStyle;
 use acss::properties::keywords::{Isolation, Overflow, PointerEvents, TransformBox, VectorEffect};
-use acss::values::effects::ComputedFilterFunction;
+use acss::values::effects::{ComputedFilter, ComputedFilterFunction};
 use acss::values::image::ImageOf;
 use acss::values::shape::ClipPathOf;
 use acss::values::svg::{PaintOf, UrlOrNone};
@@ -289,14 +289,19 @@ fn refers(url: &str) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
 }
 
+/// Whether `filter` refers to a `<filter>`
+fn refers_to_filter(filter: &ComputedFilter) -> bool {
+    (filter.0.iter()).any(|f| matches!(f, ComputedFilterFunction::Url(_)))
+}
+
 /// What in files the CSS box of `node` refers to
 pub(crate) fn links_of_box(doc: &BaseDocument, node: NodeId) -> Vec<external::Link> {
     // which they are does not depend on its size
     effects(doc, node, (100.0, 100.0), &|| None).map_or(Vec::new(), |(_, links)| links)
 }
 
-/// What the `<clipPath>`, `<mask>`s and `<filter>` that the CSS box of `node` refers to do with its
-/// picture, in unzoomed CSS px from its border box (`size`, zoomed CSS px); none when it has none
+/// What the `<clipPath>`, `<mask>`s and `<filter>`s that the CSS box of `node` refers to do with its
+/// picture and with what is behind it, in unzoomed CSS px from its border box (`size`, zoomed CSS px); none when it has none
 pub(crate) fn effects_of_box(
     doc: &BaseDocument,
     node: NodeId,
@@ -304,7 +309,14 @@ pub(crate) fn effects_of_box(
 ) -> Option<Box<Effects>> {
     let layers = || doc.box_of_layers(node);
     let (effects, _) = effects(doc, node, size, &layers)?;
-    let none = effects.filter.is_none() && effects.clips.is_empty() && effects.masks.is_empty();
+    let Effects {
+        filter,
+        backdrop,
+        clips,
+        masks,
+        ..
+    } = &effects;
+    let none = filter.is_none() && backdrop.is_none() && clips.is_empty() && masks.is_empty();
     (!none).then(|| Box::new(effects))
 }
 
@@ -321,7 +333,8 @@ fn effects(
     let any = matches!(groups.clip_path(), ClipPathOf::Url(_))
         || (groups.mask_image().0.iter())
             .any(|image| matches!(image, ImageOf::Url(url) if refers(&url.href)))
-        || (groups.filter().0.iter()).any(|f| matches!(f, ComputedFilterFunction::Url(_)));
+        || refers_to_filter(groups.filter())
+        || refers_to_filter(groups.backdrop_filter());
     let zoom = f64::from(style.effective_zoom());
     let user = User::Box(node);
     if !any || zoom.is_nan() || zoom <= 0.0 {
@@ -339,16 +352,23 @@ fn effects(
         ClipPathOf::Url(_) => builder.clip_of(style, &cx, Some(area), &|| Some(area)),
         _ => None,
     };
-    let filter =
-        match (groups.filter().0.iter()).any(|f| matches!(f, ComputedFilterFunction::Url(_))) {
-            true => {
-                let area = layers().map_or(area, |r| r.scale_from_origin(zoom.recip()));
-                builder.filter_of(style, &cx, Some(area), Some(ANYWHERE))
-            }
-            false => None,
-        };
+    let filter = match refers_to_filter(groups.filter()) {
+        true => {
+            let area = layers().map_or(area, |r| r.scale_from_origin(zoom.recip()));
+            builder.filter_of(style, groups.filter(), &cx, Some(area), Some(ANYWHERE))
+        }
+        false => None,
+    };
+    let backdrop = match refers_to_filter(groups.backdrop_filter()) {
+        true => {
+            let filter = groups.backdrop_filter();
+            builder.filter_of(style, filter, &cx, Some(area), Some(ANYWHERE))
+        }
+        false => None,
+    };
     let effects = Effects {
         filter,
+        backdrop,
         clips: clip.into_iter().collect(),
         masks: builder.masks_of(style, &cx, Some(area), true),
         opacity: 1.0,
@@ -883,7 +903,7 @@ impl<'d> Builder<'d> {
                     true => Some(ANYWHERE),
                     false => drawn.ink,
                 };
-                self.filter_of(style, cx, drawn.bounds, ink)
+                self.filter_of(style, groups.filter(), cx, drawn.bounds, ink)
             }
             false => None,
         };
@@ -902,6 +922,7 @@ impl<'d> Builder<'d> {
         }
         Some(Box::new(Effects {
             filter,
+            backdrop: None,
             clips,
             masks,
             opacity,

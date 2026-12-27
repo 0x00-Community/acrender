@@ -490,6 +490,10 @@ impl BaseDocument {
             ink = ink.union(placed(lines));
         }
         let extent = ink_of_lines.extent.map(placed);
+        #[cfg(feature = "svg")]
+        for &(span, _) in &text.span_layers.spans {
+            ink = ink.union(self.span_filter_region(span, scale).unwrap_or(ink));
+        }
         if let Some(text) = self.nodes[node_id]
             .element_data_mut()
             .and_then(|e| e.inline_layout_data.as_deref_mut())
@@ -498,6 +502,19 @@ impl BaseDocument {
             text.outlines = ink_of_lines.outlines;
         }
         (ink, extent)
+    }
+
+    /// Where the `<filter>` that the inline element `span` refers to can paint, in its inline root
+    #[cfg(feature = "svg")]
+    fn span_filter_region(&self, span: NodeId, scale: f64) -> Option<Rect> {
+        let node = self.nodes.get(span)?;
+        let style = node
+            .style()
+            .filter(|style| crate::layout::ink::refers_to_filter(&style.groups))?;
+        let origin = node.inline_bounds()?.origin().to_vec2();
+        let region = self.svg_effects(span)?.filter?.region;
+        let placed = region.scale_from_origin(f64::from(style.effective_zoom())) + origin;
+        Some(placed.scale_from_origin(scale))
     }
 
     /// Ensure that the layout_children field is populated for all nodes

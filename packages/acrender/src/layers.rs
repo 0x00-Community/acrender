@@ -1,8 +1,9 @@
 //! acrender: pushing and popping layers. Upstream's `LayerManager` stopped pushing layers past 1024
 //! per painter (silently dropping those clips, and counted differently by a fragment's recording and
 //! a whole-page one) and kept accounting nothing read.
+use crate::filters::Reach;
 use acde_scene::corner::LayerShape;
-use acde_scene::{Filter, PaintScene};
+use acde_scene::{Filter, PaintScene, RenderCommand};
 use kurbo::{Affine, BezPath, Shape};
 use peniko::{BlendMode, Fill, Mix};
 use std::sync::Arc;
@@ -51,7 +52,8 @@ pub(crate) fn maybe_with_layer<S: PaintScene>(
     scene.pop_layer();
 }
 
-/// acrender: paints `paint` clipped to a path, filled by its rule, or as it is when there is none
+/// acrender: paints `paint` clipped to a path by a `clip-path`, filled by its rule, or as it is when
+/// there is none
 pub(crate) fn maybe_clipped<S: PaintScene>(
     scene: &mut S,
     clip: Option<&(Fill, BezPath)>,
@@ -59,7 +61,7 @@ pub(crate) fn maybe_clipped<S: PaintScene>(
     paint: impl FnOnce(&mut S),
 ) {
     if let Some((rule, path)) = clip {
-        scene.push_clip_layer(*rule, transform, path);
+        push_backdrop_root(scene, *rule, transform, path);
     }
     paint(scene);
     if clip.is_some() {
@@ -67,51 +69,58 @@ pub(crate) fn maybe_clipped<S: PaintScene>(
     }
 }
 
-/// acrender: like `maybe_with_layer`, but a layer with a backdrop filter also carries the element's
-/// shape (corners, system glass), so the area handed to the compositor has the element's corners and glass
-#[allow(
-    clippy::too_many_arguments,
-    reason = "maybe_with_layer's arguments and the corner shape"
-)]
-pub(crate) fn maybe_with_shaped_layer<S: PaintScene>(
+/// acrender: like `maybe_with_layer`, for a layer that blends
+pub(crate) fn maybe_with_blended_layer<S: PaintScene>(
     scene: &mut S,
     clip: Option<&impl Shape>,
     (blend, opacity): (BlendMode, f32),
     transform: Affine,
     filter: Option<Arc<Filter>>,
-    backdrop_filter: Option<Arc<Filter>>,
-    layer_shape: Option<LayerShape>,
     paint: impl FnOnce(&mut S),
 ) {
-    let (Some(clip), Some(layer_shape)) = (clip, layer_shape) else {
-        if let Some(clip) = clip.filter(|_| blend != BlendMode::default()) {
-            let (rule, none) = (Fill::NonZero, backdrop_filter);
-            scene.push_layer(rule, blend, opacity, transform, clip, filter, none);
-            paint(scene);
-            return scene.pop_layer();
-        }
-        return maybe_with_layer(
-            scene,
-            clip,
-            opacity,
-            transform,
-            filter,
-            backdrop_filter,
-            paint,
-        );
+    let Some(clip) = clip.filter(|_| blend != BlendMode::default()) else {
+        return maybe_with_layer(scene, clip, opacity, transform, filter, None, paint);
     };
-    scene.push_shaped_layer(
-        Fill::NonZero,
-        blend,
-        opacity,
-        transform,
-        clip,
-        filter,
-        backdrop_filter,
-        layer_shape,
-    );
+    let rule = Fill::NonZero;
+    scene.push_layer(rule, blend, opacity, transform, clip, filter, None);
     paint(scene);
     scene.pop_layer();
+}
+
+/// acrender: a layer that does no more than keep the backdrop filters in it to what is in it (Filter
+/// Effects 2, "Backdrop Root")
+pub(crate) fn push_backdrop_root(
+    scene: &mut impl PaintScene,
+    rule: Fill,
+    transform: Affine,
+    clip: &impl Shape,
+) {
+    let plain = BlendMode::default();
+    let shape = LayerShape::root();
+    scene.push_shaped_layer(rule, plain, 1.0, transform, clip, None, None, shape);
+}
+
+/// acrender: a layer with nothing in it, over whose shape `path` what is behind is filtered
+pub(crate) fn draw_backdrop(
+    scene: &mut impl PaintScene,
+    at: Affine,
+    path: &kurbo::BezPath,
+    filter: Arc<Filter>,
+    shape: LayerShape,
+) {
+    let (rule, plain) = (Fill::NonZero, BlendMode::default());
+    scene.push_shaped_layer(rule, plain, 1.0, at, path, None, Some(filter), shape);
+    scene.pop_layer();
+}
+
+/// acrender: how many layers are open after `commands`
+pub(crate) fn open_after(commands: &[RenderCommand]) -> u16 {
+    let open = commands.iter().fold(0usize, |open, command| match command {
+        RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) => open + 1,
+        RenderCommand::PopLayer => open.saturating_sub(1),
+        _ => open,
+    });
+    u16::try_from(open).unwrap_or(u16::MAX)
 }
 
 /// acrender: what the `<clipPath>`, `<mask>`s and `<filter>` a box refers to do with its picture, the
@@ -126,6 +135,57 @@ pub(crate) type SvgEffects = (
 );
 #[cfg(not(feature = "svg"))]
 pub(crate) enum SvgEffects {}
+
+/// acrender: what a `backdrop-filter` with a `<filter>` in it does with what is behind a box, the
+/// transform from its coordinates (unzoomed CSS px from the border box) to the canvas, and what pays
+/// for it
+#[cfg(feature = "svg")]
+pub(crate) type SvgBackdrop = (acdom::svg::Filter, Affine, crate::tiles::Allowance);
+#[cfg(not(feature = "svg"))]
+pub(crate) enum SvgBackdrop {}
+
+/// acrender: whether what is painted under `effects` is a picture of its own, for their filter
+#[cfg_attr(not(feature = "svg"), allow(clippy::missing_const_for_fn))]
+pub(crate) fn are_recorded(effects: &SvgEffects) -> bool {
+    #[cfg(feature = "svg")]
+    return effects.0.filter.is_some();
+    #[cfg(not(feature = "svg"))]
+    match *effects {}
+}
+
+/// acrender: how far their filter can take what is painted under `effects`
+#[cfg_attr(not(feature = "svg"), allow(clippy::missing_const_for_fn))]
+pub(crate) fn reach_of(effects: &SvgEffects) -> Reach {
+    #[cfg(feature = "svg")]
+    return effects
+        .0
+        .filter
+        .as_ref()
+        .map_or(Reach::default(), |filter| {
+            // no farther than from one side of its region to the other
+            let (w, h) = (filter.region.width(), filter.region.height());
+            Reach::of(kurbo::Rect::new(-w, -h, w, h), effects.1)
+        });
+    #[cfg(not(feature = "svg"))]
+    match *effects {}
+}
+
+/// acrender: `ink`, in the space that `at` maps to the canvas, with where the filter of `effects` can
+/// put it
+#[cfg_attr(not(feature = "svg"), allow(clippy::missing_const_for_fn))]
+pub(crate) fn area_with(effects: &SvgEffects, at: Affine, ink: kurbo::Rect) -> kurbo::Rect {
+    #[cfg(feature = "svg")]
+    return effects.0.filter.as_ref().map_or(ink, |filter| {
+        let shown = (at.inverse() * effects.1).transform_rect_bbox(filter.region);
+        if shown.is_finite() {
+            ink.union(shown)
+        } else {
+            ink
+        }
+    });
+    #[cfg(not(feature = "svg"))]
+    match *effects {}
+}
 
 /// acrender: paints `paint` under `effects`, if any
 pub(crate) fn maybe_with_svg_effects(

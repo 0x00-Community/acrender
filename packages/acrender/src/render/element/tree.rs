@@ -1,5 +1,10 @@
+use crate::filters::Reach;
+use crate::render::element::glass::Backdrop;
 use crate::render::*;
+use acde_scene::corner::LayerShape;
+use acdom::acss::ComputedStyle;
 use acdom::acss::properties::keywords::OutlineStyle;
+use acdom::acss::values::ui::WillChange;
 use acdom::node::FlowPhase;
 
 impl<'dom, 'a> DocumentPainter<'dom, 'a> {
@@ -13,24 +18,42 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     ///
     /// Approaching rendering this way guarantees we have all the styles we need when rendering text with not having
     /// to traverse back to the parent for its styles, or needing to pass down styles
-    /// acrender: see `layers::SvgEffects`; `transform` places the border box of `node`. What it refers to
-    /// is not among what a cached fragment depends on, so it is recorded every time
+    /// acrender: see `layers::SvgEffects` and `layers::SvgBackdrop`; `transform` places the border box
+    /// of `node`, whose picture covers `ink` of the canvas. What it refers to is not among what a cached fragment depends on, so it is recorded
+    /// every time
     #[cfg(feature = "svg")]
-    fn svg_effects(&self, node: &Node, transform: Affine) -> Option<layers::SvgEffects> {
-        let effects = self.dom.svg_effects(node.id)?;
+    pub(in crate::render) fn svg_effects(
+        &self,
+        node: &Node,
+        transform: Affine,
+        ink: Rect,
+    ) -> (Option<layers::SvgEffects>, Option<layers::SvgBackdrop>) {
+        let Some(mut effects) = self.dom.svg_effects(node.id) else {
+            return (None, None);
+        };
         if let Some(builder) = self.recording.borrow_mut().last_mut() {
             builder.volatile = true;
         }
         let zoom = node.style().map_or(1.0, |s| f64::from(s.effective_zoom()));
         let at = transform * Affine::scale(self.scale * zoom);
-        let area = transform.transform_rect_bbox(node.layer_ink());
-        Some((effects, at, area, self.again.clone()))
+        let backdrop = effects.backdrop.take();
+        let of_box =
+            effects.filter.is_some() || !effects.clips.is_empty() || !effects.masks.is_empty();
+        (
+            of_box.then(|| (effects, at, ink, self.again.clone())),
+            backdrop.map(|filter| (filter, at, self.again.clone())),
+        )
     }
 
     #[cfg(not(feature = "svg"))]
     #[allow(clippy::unused_self, reason = "the same method with SVG")]
-    fn svg_effects(&self, _: &Node, _: Affine) -> Option<layers::SvgEffects> {
-        None
+    pub(in crate::render) fn svg_effects(
+        &self,
+        _: &Node,
+        _: Affine,
+        _: Rect,
+    ) -> (Option<layers::SvgEffects>, Option<layers::SvgBackdrop>) {
+        (None, None)
     }
 
     pub(in crate::render) fn render_element(
@@ -94,6 +117,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         let parent = self.dom.get_node(parent)?;
                         Some((parent.id, node.painted_whole_in(parent)))
                     }),
+                    reach: self.reach.get(),
                 };
                 builder.refs.push(r);
             }
@@ -165,14 +189,16 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // acrender: the opacity, filter, clip-path and mask of a <foreignObject> are those of its
         // item of the <svg>'s tree (`crate::svg_tree`)
         let in_svg_tree = self.dom.is_in_svg_tree(node);
-        let opacity = match in_svg_tree {
-            true => 1.0,
-            false => style.groups.opacity().0,
+        // acrender: those of the root element are on the canvas as well (`canvas_effects`)
+        let effects_apply = !in_svg_tree && !self.has_canvas_effects(node_id);
+        let opacity = match effects_apply {
+            false => 1.0,
+            true => style.groups.opacity().0,
         };
         if opacity == 0.0 {
             return;
         }
-        let blend = (!in_svg_tree).then(|| node.blend_mode()).flatten();
+        let blend = effects_apply.then(|| node.blend_mode()).flatten();
 
         // `contain: paint` (and stronger values like `strict`/`content`) clips the element's
         // contents to its padding box. Paint containment does not apply to non-atomic inlines
@@ -321,17 +347,17 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // here matches the clip applied to the content below.
         // acrender: cached and reference painting cull against the viewport only (a fragment is reused
         // wherever it lands, not just inside the scrollport it was recorded in)
-        let child_clip_rect = if should_clip && self.scrollport_cull {
+        let scrollport = (should_clip && self.scrollport_cull).then(|| {
             // acrender: the box's rect (the bounding box of its path)
             let clip_box = if is_text_input {
                 cx.frame.content_box
             } else {
                 cx.frame.padding_box
             };
-            clip_rect.intersect(screen_transform.transform_rect_bbox(clip_box))
-        } else {
-            clip_rect
-        };
+            screen_transform.transform_rect_bbox(clip_box)
+        });
+        let narrowed = |rect: Rect| scrollport.map_or(rect, |port| rect.intersect(port));
+        let child_clip_rect = narrowed(clip_rect);
 
         // acrender: one phase of a box that paints no layer of its own (see `Phase`): its overflow
         // clip and scroll apply to what its descendants paint in the phase, and around its own
@@ -387,7 +413,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             // those of the boxes in it), at its unscrolled transform
             if phase == Phase::Outline && shown {
                 cx.transform = unscrolled_transform;
-                cx.round_each_part(scene, |cx, scene| cx.draw_outline(scene, 1.0));
+                cx.round_each_part(scene, |cx, scene| cx.draw_outline(scene));
             }
             return;
         }
@@ -410,21 +436,39 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             return;
         }
 
-        let filter = match in_svg_tree {
-            true => None,
-            false => convert_filters(style, style.groups.filter(), self.scale).map(Arc::new),
+        let filter = match effects_apply {
+            false => None,
+            true => convert_filters(style, style.groups.filter(), self.scale).map(Arc::new),
         };
-        let backdrop_filter =
-            convert_filters(style, style.groups.backdrop_filter(), self.scale).map(Arc::new);
+        let (svg_effects, svg_backdrop) = match in_svg_tree {
+            true => (None, None),
+            false => {
+                let ink = cx.transform.transform_rect_bbox(node.layer_ink());
+                self.svg_effects(node, cx.transform, ink)
+            }
+        };
+        // acrender: there is nothing behind the root element for its backdrop filter
+        let is_root = (self.dom.try_root_element()).is_some_and(|root| root.id == node_id);
+        let backdrop = match is_root {
+            true => None,
+            false => convert_filters(style, style.groups.backdrop_filter(), self.scale)
+                .map(|filter| Backdrop::Effects(Arc::new(filter)))
+                .or(svg_backdrop.map(Backdrop::Svg)),
+        };
+        let backdrop = backdrop.map(|filter| {
+            let mut shape = cx.layer_shape();
+            if matches!(filter, Backdrop::Svg(_)) {
+                (shape.glass, shape.group) = (None, None);
+            }
+            (filter, shape)
+        });
         // acrender: the box's shadows and outline are in its effect layer, faded and filtered with
         // what it holds and clipped by its clip-path and mask, as in Chrome; the layer covers the
-        // box's ink overflow. A backdrop filter's layer is the border box (the area it filters
-        // behind the box), so they are drawn around that one, the outline faded by the opacity.
-        let ink_in_layer = backdrop_filter.is_none();
-        let svg_effects = match in_svg_tree {
-            true => None,
-            false => self.svg_effects(node, cx.transform),
-        };
+        // box's ink overflow. System glass is drawn by the compositor, over the shadow of the box
+        // and under its layer.
+        let is_glass = (backdrop.as_ref()).is_some_and(|(_, shape)| shape.glass.is_some());
+        // acrender: what is in the box sees no further through its own backdrop filters than the box
+        let backdrop_root = backdrop.is_some() || will_filter_its_backdrop(style);
         // Adjust effect layer clip by filter expansion area
         //
         // Returns a rectangle centered at the origin representing how much the filter
@@ -434,6 +478,15 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // - x1: positive right expansion
         // - y1: positive bottom expansion
         let filter_expansion_area = filter.as_ref().map(|f| f.expansion()).unwrap_or(Rect::ZERO);
+        // acrender: what is in the box shows through its filters where it is not itself
+        let reach = Reach::of(filter_expansion_area, cx.transform).and(
+            svg_effects
+                .as_ref()
+                .map_or(Reach::default(), layers::reach_of),
+        );
+        let clip_rect = reach.seen_in(clip_rect, self.screen_transform(Affine::IDENTITY));
+        let child_clip_rect = narrowed(clip_rect);
+        let reach_around = self.reach.replace(self.reach.get().and(reach));
         let expanded = |mut area: Rect| {
             area.x0 += filter_expansion_area.x0;
             area.y0 += filter_expansion_area.y0;
@@ -451,19 +504,26 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             true => (blend, None),
             false => (None, blend),
         };
+        // acrender: the layers from here on are the box's own, behind which its backdrop is
+        let own_layers = match svg_effects.as_ref().is_some_and(layers::are_recorded) {
+            true => 0,
+            false => scene.commands.len(),
+        };
         if let Some(blend) = blend_around {
             if let Some(builder) = self.recording.borrow_mut().last_mut() {
                 builder.inks.push(crate::cache::InkDep::of_box(node));
             }
             let area = expanded(node.layer_ink());
+            let area = match &svg_effects {
+                Some(effects) => layers::area_with(effects, cx.transform, area),
+                None => area,
+            };
             scene.push_layer(Fill::NonZero, blend, 1.0, cx.transform, &area, None, None);
         }
         if let Some(rect) = &css_clip_rect {
             layers::push_layer(scene, rect, 1.0, cx.transform, None, None);
         }
-        // acrender: the outline is drawn last (below), over the background and content
-        let outline_transform = cx.transform;
-        if shown && !ink_in_layer {
+        if shown && is_glass {
             cx.part_by_part(scene, |cx, scene| cx.draw_outset_box_shadow(scene));
         }
 
@@ -477,50 +537,51 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 // Save it so that the mask can be drawn untransformed by scroll offsets.
                 let unscrolled_transform = cx.transform;
 
-                // acrender: the box's ink overflow, or the border box (the bounding box of its
-                // path) for a backdrop filter
-                let effect_layer_clip = expanded(match ink_in_layer {
-                    true => node.layer_ink(),
-                    // (or round all the parts of a box in more than one column)
-                    false => cx.bounds(),
-                });
+                // acrender: the box's ink overflow, and what it has behind it
+                let ink = match backdrop.is_some() {
+                    true => node.layer_ink().union(cx.bounds()),
+                    false => node.layer_ink(),
+                };
+                let effect_layer_clip = expanded(ink);
 
                 // Opacity/Filter layer if box has opacity or a filter.
-                let has_effect = opacity < 1.0
-                    || filter.is_some()
-                    || backdrop_filter.is_some()
-                    || blend.is_some();
+                let has_effect = opacity < 1.0 || filter.is_some() || blend.is_some();
                 // acrender: or if something in it blends with no more than what is in it (the root
                 // element's with the canvas, see `isolates_canvas`)
-                let isolates = !has_effect
-                    && self
-                        .dom
-                        .try_root_element()
-                        .is_none_or(|root| root.id != node_id)
-                    && node.has_blended_layers();
+                let isolates = !has_effect && !is_root && node.has_blended_layers();
                 let (has_effect, layer_opacity) = match isolates {
                     true => (true, ALMOST_OPAQUE),
                     false => (has_effect, opacity),
                 };
                 // acrender: a fragment being recorded depends on the ink it bounds the layer by
-                if has_effect
-                    && ink_in_layer
+                if (has_effect || backdrop_root)
                     && let Some(builder) = self.recording.borrow_mut().last_mut()
                 {
                     builder.inks.push(crate::cache::InkDep::of_box(node));
                 }
-                // acrender: a backdrop filter's layer carries the element's corners and system glass
-                let shape = backdrop_filter.is_some().then(|| cx.layer_shape());
-                layers::maybe_with_shaped_layer(
+                let draw_backdrop = |cx: &ElementCx<'_, '_>, scene: &mut Scene| {
+                    if let Some((filter, shape)) = &backdrop {
+                        let own = layers::open_after(&scene.commands[own_layers..]);
+                        cx.draw_backdrop(scene, filter, LayerShape { own, ..*shape });
+                    }
+                };
+                if is_glass {
+                    draw_backdrop(&cx, scene);
+                }
+                layers::maybe_with_blended_layer(
                     scene,
                     has_effect.then_some(&effect_layer_clip),
                     (blend.unwrap_or_default(), layer_opacity),
                     cx.transform,
                     filter,
-                    backdrop_filter,
-                    shape,
                     |scene| {
-                        if shown && ink_in_layer {
+                        if !is_glass {
+                            draw_backdrop(&cx, scene);
+                        }
+                        if backdrop_root {
+                            layers::push_backdrop_root(scene, Fill::NonZero, cx.transform, &ink);
+                        }
+                        if shown && !is_glass {
                             cx.part_by_part(scene, |cx, scene| cx.draw_outset_box_shadow(scene));
                         }
                         cx.part_by_part(scene, |cx, scene| cx.draw_own_background(scene, shown));
@@ -593,9 +654,12 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                             cx.draw_scrollbars(scene, unscrolled_transform);
                         }
                         // acrender: last, over the content and scrollbars, unscrolled
-                        if shown && ink_in_layer {
+                        if shown {
                             cx.transform = unscrolled_transform;
-                            cx.round_each_part(scene, |cx, scene| cx.draw_outline(scene, 1.0));
+                            cx.round_each_part(scene, |cx, scene| cx.draw_outline(scene));
+                        }
+                        if backdrop_root {
+                            scene.pop_layer();
                         }
                     },
                 );
@@ -606,17 +670,13 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             });
         });
 
-        cx.transform = outline_transform;
-        if shown && !ink_in_layer {
-            cx.round_each_part(scene, |cx, scene| cx.draw_outline(scene, opacity));
-        }
-
         if css_clip_rect.is_some() {
             scene.pop_layer();
         }
         if blend_around.is_some() {
             scene.pop_layer();
         }
+        self.reach.set(reach_around);
     }
 
     /// acrender: paints `paint` inside the clip `shape` (at `transform`), leaving the clip out when
@@ -748,7 +808,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 shadows(&mut cx, scene, whole.as_ref(), true);
                 cx.draw_border(scene);
             }
-            crate::text::InlinePaint::Outlines => cx.draw_outline(scene, 1.0),
+            crate::text::InlinePaint::Outlines => cx.draw_outline(scene),
         }
     }
 
@@ -1011,4 +1071,24 @@ impl ElementCx<'_, '_> {
             self.context.flow_parent.set(None);
         }
     }
+}
+
+/// Whether `will-change` names a property that keeps the backdrop filters in the box to what is in
+/// it (Filter Effects 2, "Backdrop Root")
+fn will_filter_its_backdrop(style: &ComputedStyle) -> bool {
+    let WillChange::Features(features) = style.groups.will_change() else {
+        return false;
+    };
+    const ROOTS: [&str; 7] = [
+        "filter",
+        "opacity",
+        "mask",
+        "mask-image",
+        "clip-path",
+        "backdrop-filter",
+        "mix-blend-mode",
+    ];
+    features
+        .iter()
+        .any(|name| ROOTS.iter().any(|root| name.eq_ignore_ascii_case(root)))
 }

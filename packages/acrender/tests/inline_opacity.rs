@@ -140,3 +140,39 @@ fn a_spans_opacity_group_holds_its_text_shadow() {
         "the shadow and the text are in the group: {inside:?}"
     );
 }
+
+/// A span's `filter` and `backdrop-filter` are of its lines, as one group like that of `opacity`;
+/// acrender painted neither
+#[test]
+fn a_spans_filters_are_of_its_group() {
+    let filters = |style: &str| {
+        let list = commands(&format!(
+            "<style>body {{ margin: 0; font: 20px/20px monospace }}</style>\
+             <div>nnn <span style='color: rgb(0, 0, 200); {style}'>no <b>so</b></span></div>"
+        ));
+        let at = list.iter().position(|c| {
+            matches!(c, RenderCommand::PushLayer(l) if l.filter.is_some() || l.backdrop_filter.is_some())
+        });
+        let at = at.unwrap_or_else(|| panic!("{style}: no filter: {list:?}"));
+        let RenderCommand::PushLayer(layer) = &list[at] else {
+            unreachable!()
+        };
+        let texts = |list: &[RenderCommand]| {
+            let runs = list
+                .iter()
+                .filter(|c| matches!(c, RenderCommand::GlyphRun(_)));
+            runs.count()
+        };
+        (
+            layer.filter.is_some(),
+            layer.backdrop_filter.is_some(),
+            clip_box(layer).x0 > 20.0,
+            (texts(&list[..at]), texts(&list[at..])),
+        )
+    };
+    assert_eq!(filters("filter: blur(2px)"), (true, false, true, (1, 2)));
+    assert_eq!(
+        filters("backdrop-filter: blur(2px)"),
+        (false, true, true, (1, 2))
+    );
+}

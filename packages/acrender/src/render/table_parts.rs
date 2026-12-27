@@ -147,7 +147,7 @@ impl<'dom> ElementCx<'dom, '_> {
             return;
         };
         if part == Part::Outline {
-            return cx.draw_outline(scene, 1.0);
+            return cx.draw_outline(scene);
         }
         cx.draw_outset_box_shadow(scene);
         cx.draw_on_cells(scene, table.cells_in(table.rows_of(id)));

@@ -117,7 +117,7 @@ fn how_an_element_blends_comes_after_its_opacity_filter_and_clip() {
     );
     assert_eq!(
         styled("clip-path: circle(10px)"),
-        "normal[Multiply[( yellow )]]"
+        "normal[Multiply[normal[yellow]]]"
     );
     assert_eq!(
         styled("mix-blend-mode: plus-lighter"),

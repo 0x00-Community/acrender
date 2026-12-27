@@ -909,7 +909,9 @@ impl BaseDocument {
             let style = node.style();
             node.blend_mode().is_some()
                 || style.is_some_and(|style| {
-                    style.groups.opacity().0 < 1.0 || !style.groups.filter().0.is_empty()
+                    style.groups.opacity().0 < 1.0
+                        || !style.groups.filter().0.is_empty()
+                        || !style.groups.backdrop_filter().0.is_empty()
                 })
         };
         let blends = |entry: &HoistedPaintChild| {

@@ -49,7 +49,7 @@ skrifa = { version = "=0.50.0", default-features = false, features = [
     "std",
 ] } # Should match parley and vello versions
 
-acde-scene = { version = "=0.2.5", path = "./packages/acde-scene" }
+acde-scene = { version = "=0.3.0", path = "./packages/acde-scene" }
 
 # Linebender + Fontations + SVG
 color = "=0.3.3"

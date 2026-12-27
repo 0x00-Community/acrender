@@ -119,6 +119,8 @@ pub struct Group {
 #[derive(Debug)]
 pub struct Effects {
     pub filter: Option<Filter>,
+    /// of what is behind a CSS box, when a `<filter>` is in its `backdrop-filter`
+    pub backdrop: Option<Filter>,
     /// it shows inside all of these
     pub clips: Vec<Clip>,
     /// layers of one mask, the topmost first
@@ -243,12 +245,19 @@ pub struct Markers {
 }
 
 impl crate::BaseDocument {
-    /// What the `<clipPath>`, `<mask>`s and `<filter>` in this document that the CSS box of `node`
-    /// refers to do with its picture, in unzoomed CSS px from its border box; none when it refers to
+    /// What the `<clipPath>`, `<mask>`s and `<filter>`s in this document that the CSS box of `node`
+    /// refers to do with its picture and with what is behind it, in unzoomed CSS px from its border box; none when it refers to
     /// none
     pub fn svg_effects(&self, node: NodeId) -> Option<Box<Effects>> {
-        let size = self.nodes[node].final_layout().size;
-        build::effects_of_box(self, node, (size.width, size.height))
+        let node = &self.nodes[node];
+        let size = match node.inline_bounds() {
+            Some(bounds) => (bounds.width() as f32, bounds.height() as f32),
+            None => (
+                node.final_layout().size.width,
+                node.final_layout().size.height,
+            ),
+        };
+        build::effects_of_box(self, node.id, size)
     }
 
     /// What the copies in its SVG take, as path elements
@@ -262,6 +271,9 @@ impl crate::BaseDocument {
     /// (`filter-region-transformed-child-001.html`) wants it, and pages count on it: the boxes that
     /// "gooey" filters join are often layers in one without a size.
     pub(crate) fn box_of_layers(&self, node: NodeId) -> Option<Rect> {
+        if self.nodes.get(node)?.is_non_atomic_inline() {
+            return None;
+        }
         let size = self.nodes.get(node)?.final_layout().size;
         let mut area = Rect::new(0.0, 0.0, size.width.into(), size.height.into());
         self.add_layers(node, Affine::IDENTITY, &mut area);

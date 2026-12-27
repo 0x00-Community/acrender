@@ -1,10 +1,60 @@
+use std::sync::Arc;
+
+use crate::layers;
 use crate::render::ElementCx;
 use acde_scene::corner::{Corners, LayerShape, exponent};
 use acde_scene::glass::{Glass, Level, Membership};
+use acde_scene::{Filter, Scene};
 use acdom::acss::ComputedStyle;
 use acdom::acss::properties::custom::Name;
+use kurbo::{Affine, BezPath};
+
+/// acrender: what is done with what is behind a box
+pub(in crate::render) enum Backdrop {
+    Effects(Arc<Filter>),
+    /// with a `<filter>` in it
+    Svg(layers::SvgBackdrop),
+}
+
+impl Backdrop {
+    /// Draws it over `path`, in a space that `at` maps to the scene
+    pub(in crate::render) fn draw(
+        &self,
+        scene: &mut Scene,
+        at: Affine,
+        path: BezPath,
+        shape: LayerShape,
+    ) {
+        match self {
+            Backdrop::Effects(filter) => {
+                layers::draw_backdrop(scene, at, &path, filter.clone(), shape);
+            }
+            #[cfg(feature = "svg")]
+            Backdrop::Svg((filter, to_canvas, again)) => {
+                let path = to_canvas.inverse() * at * path;
+                let mut shape = shape;
+                let unit = at.determinant() / to_canvas.determinant();
+                shape.corners.radius *= unit.abs().sqrt();
+                crate::svg_tree::draw_backdrop(scene, filter, *to_canvas, &path, shape, again);
+            }
+            #[cfg(not(feature = "svg"))]
+            Backdrop::Svg(none) => match *none {},
+        }
+    }
+}
 
 impl ElementCx<'_, '_> {
+    /// acrender: a layer with nothing in it, over whose shape, the border box, what is behind is
+    /// filtered; `shape` is what [`Self::layer_shape`] says of it
+    pub(in crate::render) fn draw_backdrop(
+        &self,
+        scene: &mut Scene,
+        filter: &Backdrop,
+        shape: LayerShape,
+    ) {
+        filter.draw(scene, self.transform, self.border_of_parts(), shape);
+    }
+
     /// acrender: the shape a backdrop filter's layer carries to the compositor: the element's corners
     /// (`corner-shape`) and its system glass (`--acde-glass*` custom properties, CSS px scaled here)
     pub(in crate::render) fn layer_shape(&self) -> LayerShape {
@@ -30,6 +80,7 @@ impl ElementCx<'_, '_> {
             },
             glass,
             group,
+            ..LayerShape::default()
         }
     }
 

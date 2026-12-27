@@ -1102,17 +1102,14 @@ impl ElementCx<'_, '_> {
     /// ❌ outset - Defines a 3D outset border. The effect depends on the border-color value
     /// ✅ none - Defines no border
     /// ✅ hidden - Defines a hidden border
-    ///
-    /// acrender: `alpha` fades it: the element's opacity when it is drawn outside its opacity
-    /// layer (a backdrop filter's, which covers the border box only), else 1
-    pub(crate) fn draw_outline(&self, scene: &mut impl PaintScene, alpha: f32) {
+    pub(crate) fn draw_outline(&self, scene: &mut impl PaintScene) {
         let g = &self.style.groups;
         let color = self.outline_color();
 
         let style = match *g.outline_style() {
             OutlineStyle::Auto => {
                 let (pieces, radii) = ([self.frame.border_box], &self.frame.border_radii);
-                return self.draw_focus_ring(scene, (color, alpha), &pieces, radii);
+                return self.draw_focus_ring(scene, (color, 1.0), &pieces, radii);
             }
             OutlineStyle::None => BorderStyle::None,
             OutlineStyle::Dotted => BorderStyle::Dotted,
@@ -1125,7 +1122,6 @@ impl ElementCx<'_, '_> {
             OutlineStyle::Outset => BorderStyle::Outset,
         };
 
-        let color = color.multiply_alpha(alpha);
         // acrender: stroke the outline's centre line, honouring `outline-offset` (upstream always drew
         // it just outside the border box, so a negative offset inside a clipping ancestor vanished)
         // and drawing `dashed`/`dotted` as such (upstream: solid). Corners follow border-radius

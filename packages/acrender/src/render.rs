@@ -19,14 +19,14 @@ use std::sync::Arc;
 use super::kurbo_css::CssBox;
 use crate::cache::{Builder, PaintCache, Piece, Ref};
 use crate::color::Color;
-use crate::filters::convert_filters;
+use crate::filters::{Reach, convert_filters};
 use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers;
 use crate::project::AROUND;
 use crate::selection::Selections;
 use crate::sizing::compute_object_fit;
 use crate::text::DrawTextContext;
-use acde_scene::{PaintScene, Scene};
+use acde_scene::{Filter, PaintScene, RenderCommand, Scene};
 use acdom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
     TextLayout, TextNodeData,
@@ -46,7 +46,7 @@ use acdom::acss::values::outline::AutoOr;
 use acdom::acss::values::transform::ComputedPositionPair;
 
 use kurbo::{self, Affine, Insets, Point, Rect, Size, Vec2};
-use peniko::{self, Fill, ImageData, ImageSampler};
+use peniko::{self, BlendMode, Fill, ImageData, ImageSampler};
 use taffy::Layout;
 
 use flatten::{Flattening, Place, Seat};
@@ -131,6 +131,9 @@ pub struct DocumentPainter<'dom, 'a> {
     /// acrender: the box whose in-flow child is painted next (set by `draw_flow`, taken by
     /// `render_phase`), for a reference to it (`Ref::flow`)
     pub(crate) flow_parent: std::cell::Cell<Option<NodeId>>,
+    /// acrender: how far the filters around what is being painted, in the fragment being recorded,
+    /// spread it
+    pub(crate) reach: std::cell::Cell<Reach>,
     /// acrender: what is left for SVG content that is painted more than once
     #[cfg(feature = "svg")]
     pub(crate) again: crate::tiles::Allowance,
@@ -170,6 +173,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             entered: std::cell::Cell::new(0),
             open_clips: std::cell::Cell::new(0),
             flow_parent: std::cell::Cell::new(None),
+            reach: std::cell::Cell::default(),
             #[cfg(feature = "svg")]
             again: crate::tiles::Allowance::new(),
         }
@@ -203,19 +207,23 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             x: self.initial_x - (viewport_scroll.x * self.scale),
             y: self.initial_y - (viewport_scroll.y * self.scale),
         });
-        let isolated = self.isolates_canvas(root_element);
+        let effects = match self.has_canvas_effects(root_id) {
+            true => self.canvas_effects(root_element),
+            false => None,
+        };
+        if effects
+            .as_ref()
+            .is_some_and(|(_, opacity, _)| *opacity == 0.0)
+        {
+            return;
+        }
+        let isolated = effects.is_some() || self.isolates_canvas(root_element);
         if isolated {
-            let area = self.shown();
-            let (rule, plain) = (Fill::NonZero, peniko::Mix::Normal);
-            scene.push_layer(
-                rule,
-                plain,
-                ALMOST_OPAQUE,
-                Affine::IDENTITY,
-                &area,
-                None,
-                None,
-            );
+            let (blend, opacity, filter) =
+                effects.unwrap_or((peniko::Mix::Normal.into(), ALMOST_OPAQUE, None));
+            let (rule, area) = (Fill::NonZero, self.shown());
+            let place = Affine::IDENTITY;
+            scene.push_layer(rule, blend, opacity, place, &area, filter, None);
         }
         if self.canvas {
             self.draw_canvas_background(scene, root_transform);
@@ -267,7 +275,15 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             None => self.render_element(scene, root_id, root_transform, viewport_clip_rect),
         }
         if isolated {
-            scene.pop_layer();
+            // (the pieces of the cached fragments are painted after the scene)
+            match self.cache {
+                Some(_) => self.pieces.borrow_mut().push(Piece {
+                    commands: Arc::new([RenderCommand::PopLayer]),
+                    range: 0..1,
+                    transform: Affine::IDENTITY,
+                }),
+                None => scene.pop_layer(),
+            }
         }
         // acrender: no devtools overlays (layout highlight, hovered / selected node)
     }
@@ -355,6 +371,23 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         !(self.canvas && opaque) && root.has_blended_layers()
     }
 
+    /// acrender: whether the effects of `node`, the root element, are on the canvas, whose background
+    /// is that of the page, as well (Compositing 1 §3.1)
+    pub(in crate::render) fn has_canvas_effects(&self, node: NodeId) -> bool {
+        self.canvas && (self.dom.try_root_element()).is_some_and(|root| root.id == node)
+    }
+
+    /// acrender: how the root element blends with what the page is over, its opacity and its filter,
+    /// if any
+    fn canvas_effects(&self, root: &Node) -> Option<(BlendMode, f32, Option<Arc<Filter>>)> {
+        let style = root.style()?;
+        let opacity = style.groups.opacity().0;
+        let filter = convert_filters(style, style.groups.filter(), self.scale);
+        let blend = root.blend_mode();
+        (opacity < 1.0 || filter.is_some() || blend.is_some())
+            .then(|| (blend.unwrap_or_default(), opacity, filter.map(Arc::new)))
+    }
+
     /// acrender: paints the canvas background: the whole background (color and image layers) of the
     /// root / <body> (see canvas_background_node), over the whole canvas (at least the viewport),
     /// positioned against it. Upstream filled only the background color, so a gradient or image on
@@ -400,7 +433,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             .borrow_mut()
             .push(Builder::new(node_id, placement, viewport));
         let mut scene = Scene::new();
+        let around = self.reach.take();
         self.render_element(&mut scene, node_id, Affine::translate(-origin), viewport);
+        self.reach.set(around);
         let builder = self.recording.borrow_mut().pop().expect("recording stack");
         cache.borrow_mut().store(node_id, scene, builder, self.dom);
     }
@@ -436,6 +471,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             }
             if let Some(child) = self.dom.get_node(r.node) {
                 let seat = seat.of_child(child, r.transform, self.scale);
+                let area = r.reach.seen_in(area, placement);
                 acdom::with_stack(|| self.ensure(cache, r.node, seat, area));
             }
         }
@@ -487,6 +523,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         let seat = Seat::of(node, Place::Flat(place), None);
         let area = (self.screen()).part(Affine::IDENTITY, EVERYWHERE, 0.0);
         let initial = Vec2::new(self.initial_x, self.initial_y);
+        let area = self.reach.get().seen_in(area, Affine::IDENTITY);
         self.ensure(&cache, node.id, seat, area - initial);
         let cache = cache.borrow();
         let mut frame = Flattening::new(&cache, self, area, 0);

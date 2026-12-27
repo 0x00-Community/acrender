@@ -105,3 +105,49 @@ fn the_shadow_and_outline_of_a_box_out_of_view_are_painted_where_they_are_in_vie
         assert!(outline, "{which}: outline: {commands:?}");
     }
 }
+
+/// A drop shadow of what is out of view, or cut off by the clip around it, falls where it is seen,
+/// in Chrome 159: acrender painted neither the element nor what is in it, which the shadow is of
+#[test]
+fn the_drop_shadow_of_what_is_out_of_view_is_painted_where_it_is_in_view() {
+    const BOX: [u8; 3] = [200, 0, 0];
+    let child = "<div style='width: 40px; height: 40px; background: rgb(200, 0, 0)'></div>";
+    let shadow = "filter: drop-shadow(200px 0 0 blue)";
+    for html in [
+        format!("<div style='position: absolute; left: -120px; {shadow}'>{child}</div>"),
+        format!("<div style='position: absolute; left: -120px; {shadow}'><p>{child}</p></div>"),
+        format!(
+            "<div style='position: absolute; left: 100px; width: 200px; height: 100px; overflow: hidden'>\
+             <div style='position: absolute; left: -120px; {shadow}'>{child}</div></div>"
+        ),
+        format!(
+            "<div style='position: absolute; left: 100px; width: 200px; height: 100px; overflow: hidden'>\
+             <span style='margin-left: -120px; {shadow}'><b style='display: inline-block'>{child}</b></span></div>"
+        ),
+    ] {
+        for (which, commands) in ["reference", "cached"].iter().zip(paint(&html)) {
+            let filtered =
+                |c: &RenderCommand| matches!(c, RenderCommand::PushLayer(l) if l.filter.is_some());
+            let drawn = |c: &RenderCommand| matches!(c, RenderCommand::Fill(f) if rgb(&f.brush) == Some(BOX));
+            let layer = commands.iter().position(filtered);
+            let source = commands.iter().position(drawn);
+            assert!(
+                layer.is_some() && layer < source,
+                "{which}: {html}: {layer:?} {source:?}"
+            );
+        }
+    }
+}
+
+/// What no filter spreads into view is culled as before
+#[test]
+fn what_no_shadow_brings_into_view_is_not_painted() {
+    let html = "<div style='position: absolute; left: -500px; filter: drop-shadow(200px 0 0 blue)'>\
+        <div style='width: 40px; height: 40px; background: rgb(200, 0, 0)'></div></div>";
+    for (which, commands) in ["reference", "cached"].iter().zip(paint(html)) {
+        let fills = commands
+            .iter()
+            .filter(|c| matches!(c, RenderCommand::Fill(_)));
+        assert_eq!(fills.count(), 0, "{which}: {commands:?}");
+    }
+}

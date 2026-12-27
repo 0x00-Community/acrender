@@ -12,6 +12,7 @@
 //! text layout generation, child list, hoisted-child positions, selection and scrollbar opacity, and
 //! its references still point at boundaries. Form controls, iframes, canvases and custom widgets
 //! are re-recorded every frame.
+use crate::filters::Reach;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -235,6 +236,8 @@ pub(crate) struct Ref {
     pub(crate) phase: crate::render::Phase,
     pub(crate) slice: u8,
     pub(crate) flow: Option<(NodeId, Option<acdom::node::FlowPhase>)>,
+    /// How far the filters around it in the fragment spread what is in them, as [`crate::filters::Reach`]
+    pub(crate) reach: Reach,
 }
 
 pub(crate) struct Fragment {

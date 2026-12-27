@@ -18,6 +18,7 @@ use crate::render::background::get_cyclic;
 use super::ElementCx;
 use super::background::ImageLayerStyles;
 use acde_scene::PaintScene;
+use acde_scene::corner::LayerShape;
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::mask::Composite;
 use peniko::{BlendMode, Compose, Fill, Mix};
@@ -60,7 +61,7 @@ impl ElementCx<'_, '_> {
 
         // Content outside of the mask painting area (at largest the border box) has
         // a mask alpha of 0, so we can clip the isolation layer to the border box.
-        scene.push_layer(
+        scene.push_shaped_layer(
             Fill::NonZero,
             Mix::Normal,
             ALMOST_OPAQUE,
@@ -68,6 +69,7 @@ impl ElementCx<'_, '_> {
             &self.frame.border_box_path(),
             None,
             None,
+            LayerShape::root(),
         );
         true
     }

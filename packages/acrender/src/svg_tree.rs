@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use acde_scene::corner::LayerShape;
 use acde_scene::{ColorMatrix, Filter, FilterEffect, GaussianBlur, PaintScene, Scene};
 use acdom::NodeId;
 use acdom::node::ImageData;
@@ -15,6 +16,7 @@ use acdom::svg::{
 use kurbo::{Affine, BezPath, Rect, Shape as _, Size, Stroke};
 use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
 
+use crate::layers;
 use crate::render::{ALMOST_OPAQUE, ShownSvg, draw_svg_image, to_image_quality, to_peniko_image};
 use crate::tiles::{Allowance, Budget, span};
 
@@ -163,6 +165,50 @@ pub(crate) fn with_effects(
     });
 }
 
+/// What is behind `path` put through `filter`, both in a user space that `at` maps to the canvas;
+/// `shape` is what the layer is of its element. A filter that moves its source is ignored
+pub(crate) fn draw_backdrop(
+    scene: &mut Scene,
+    filter: &Filtered,
+    at: Affine,
+    path: &BezPath,
+    shape: LayerShape,
+    again: &Allowance,
+) {
+    let area = path.bounding_box();
+    if let Some(filter) = filter.chain(area) {
+        return layers::draw_backdrop(scene, at, path, Arc::new(filter), shape);
+    }
+    let Some(last) = filter.steps.len().checked_sub(1) else {
+        return;
+    };
+    if !filter.keeps_source_in_place() || !again.pay(filter.steps.len() as u64) {
+        return;
+    }
+    let mut patterns = Patterns::new(again);
+    scene.push_clip_layer(Fill::NonZero, at, path);
+    let start = scene.commands.len();
+    Painter {
+        scene,
+        patterns: &mut patterns,
+        boxes: None,
+        depth: 0,
+        referred: false,
+    }
+    .step(&filter.steps, last, at, &mut |this, step, at| {
+        // what is done with no more than what is behind reads past its edges as a whole
+        let Some(filter) = Filtered::chain_to(&filter.steps, step, area) else {
+            return false;
+        };
+        let around = layers::open_after(&this.scene.commands[start..]);
+        let own = shape.own.saturating_add(around).saturating_add(1);
+        let shape = LayerShape { own, ..shape };
+        layers::draw_backdrop(this.scene, at, path, Arc::new(filter), shape);
+        true
+    });
+    scene.pop_layer();
+}
+
 /// How many elements the outline of a dash or gap has, on average
 const DASH: u64 = 4;
 
@@ -216,18 +262,22 @@ impl<'p> Painter<'_, 'p> {
         let last = filter.steps.len() - 1;
         if filter.paints_source_in_place() {
             let mut paint = Some(paint);
-            return self.step(&filter.steps, last, at, &mut |this, _| {
-                if let Some(paint) = paint.take() {
+            return self.step(&filter.steps, last, at, &mut |this, step, _| {
+                let is_source = matches!(filter.steps[step].op, Op::Source);
+                if is_source && let Some(paint) = paint.take() {
                     paint(this);
                 }
+                is_source
             });
         }
         let source = self.recorded(paint);
         let back = at.inverse();
-        self.step(&filter.steps, last, at, &mut |this, at| {
-            if this.patterns.budget.spend("SVG filter", 1, &source) {
+        self.step(&filter.steps, last, at, &mut |this, step, at| {
+            let is_source = matches!(filter.steps[step].op, Op::Source);
+            if is_source && this.patterns.budget.spend("SVG filter", 1, &source) {
                 this.scene.append_scene(source.clone(), at * back);
             }
+            is_source
         });
     }
 
@@ -244,20 +294,22 @@ impl<'p> Painter<'_, 'p> {
         scene
     }
 
-    /// Paints the step `index` of a filter over what there is; `source` paints the element's own
-    /// picture in the user space it is given
+    /// Paints the step `index` of a filter over what there is; `source` paints a step in the user
+    /// space it is given, if it knows how: at least the element's own picture
     fn step(
         &mut self,
         steps: &[Step],
         index: usize,
         at: Affine,
-        source: &mut dyn FnMut(&mut Painter<'_, 'p>, Affine),
+        source: &mut dyn FnMut(&mut Painter<'_, 'p>, usize, Affine) -> bool,
     ) {
+        if source(self, index, at) {
+            return;
+        }
         let Step { op, reach } = &steps[index];
         let area = at.transform_rect_bbox(*reach).inflate(MARGIN, MARGIN);
         match op {
-            Op::Source => source(self, at),
-            Op::Nothing => {}
+            Op::Source | Op::Nothing => {}
             Op::Picture(items, transform) => {
                 let picture = self.kept(items, *transform, None);
                 if let Some(picture) = picture
@@ -377,7 +429,7 @@ impl<'p> Painter<'_, 'p> {
     }
 
     fn layer(&mut self, blend: impl Into<BlendMode>, alpha: f32, area: Rect) {
-        self.scene.push_layer(
+        self.scene.push_shaped_layer(
             Fill::NonZero,
             blend,
             alpha,
@@ -385,6 +437,7 @@ impl<'p> Painter<'_, 'p> {
             &area,
             None,
             None,
+            LayerShape::root(),
         );
     }
 

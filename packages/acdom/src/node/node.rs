@@ -2032,7 +2032,7 @@ impl Node {
     }
 
     /// acrender: whether this is a positioned (relative or sticky) non-atomic inline element, or
-    /// one with `opacity` below 1, a filter, a blend mode or `isolation` (a stacking context, painted
+    /// one with `opacity` below 1, a filter or backdrop filter, a blend mode or `isolation` (a stacking context, painted
     /// as if it were positioned with `z-index: 0`, CSS Color 4 §3.2), which paints and is hit as a layer of its stacking context,
     /// with what is in it, rather than with its inline root's lines (CSS 2.1 Appendix E step 8;
     /// see [`TextLayout::span_layers`](crate::node::TextLayout::span_layers))
@@ -2397,6 +2397,14 @@ impl Node {
             None => self.empty_fragment_box(inline_root, inline_layout, origin),
         };
         Some(boxes.chain(empty))
+    }
+
+    /// acrender: what holds all of [`Self::inline_fragment_boxes`], which effects on the element
+    /// are of; none when it has a layout box
+    pub fn inline_bounds(&self) -> Option<kurbo::Rect> {
+        self.inline_fragment_boxes()?
+            .map(|r| kurbo::Rect::new(r.left.into(), r.top.into(), r.right.into(), r.bottom.into()))
+            .reduce(|a, b| a.union(b))
     }
 
     /// acrender: the box of an inline element that adds nothing to its lines (`<span></span>`), as
@@ -2958,6 +2966,7 @@ pub(crate) fn layers_inline(groups: &acss::properties::Groups) -> bool {
     matches!(groups.position(), Position::Relative | Position::Sticky)
         || groups.opacity().0 < 1.0
         || !groups.filter().0.is_empty()
+        || !groups.backdrop_filter().0.is_empty()
         || *groups.mix_blend_mode() != MixBlendMode::Normal
         || *groups.isolation() == Isolation::Isolate
 }

@@ -10,11 +10,31 @@ pub struct Corners {
     pub exponent: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+impl Default for Corners {
+    fn default() -> Self {
+        Self { radius: 0.0, exponent: exponent(ROUND) }
+    }
+}
+
+/// What a layer is of its element
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LayerShape {
     pub corners: Corners,
     pub glass: Option<crate::glass::Glass>,
     pub group: Option<crate::glass::Membership>,
+    /// How many of the layers right around this one, whose backdrop is filtered, are its element's too: the backdrop is
+    /// what is behind those
+    pub own: u16,
+    /// What is in the layer is a picture of its own for the backdrops in it (a backdrop root, Filter Effects 2 §3), which
+    /// neither its opacity nor its blending nor a filter says
+    pub root: bool,
+}
+
+impl LayerShape {
+    /// Of a layer that is no more than a backdrop root
+    pub const fn root() -> Self {
+        Self { corners: Corners { radius: 0.0, exponent: 2.0 }, glass: None, group: None, own: 0, root: true }
+    }
 }
 
 pub fn exponent(k: f64) -> f64 {

@@ -11,7 +11,8 @@ use acde_scene::{AxisBlur, ColorMatrix, DropShadow, FilterEffect, GaussianBlur, 
 use acde_scene::{light, of_light};
 use acss::ComputedStyle;
 use acss::properties::keywords::ColorInterpolationFilters;
-use acss::values::effects::{AmountKind, ComputedFilterFunction};
+use acss::values::display::Display;
+use acss::values::effects::{AmountKind, ComputedFilter, ComputedFilterFunction};
 use kurbo::{Affine, Rect, Vec2};
 use markup5ever::LocalName;
 
@@ -116,6 +117,43 @@ impl Op {
 impl Filter {
     /// Whether the element's picture is painted once and where it is
     pub fn paints_source_in_place(&self) -> bool {
+        self.paints_source(1)
+    }
+
+    /// Whether the element's picture is painted only where it is, however often
+    pub fn keeps_source_in_place(&self) -> bool {
+        self.paints_source(u64::MAX)
+    }
+
+    /// The effects one after another that this is, in the element's user space, when it is no more
+    /// than those of the element's picture, for `area`
+    pub fn chain(&self, area: Rect) -> Option<acde_scene::Filter> {
+        Self::chain_to(&self.steps, self.steps.len().checked_sub(1)?, area)
+    }
+
+    /// The same of the step at `last`
+    pub fn chain_to(steps: &[Step], last: usize, area: Rect) -> Option<acde_scene::Filter> {
+        let mut effects = Vec::new();
+        let mut at = last;
+        loop {
+            let Step { op, reach } = steps.get(at)?;
+            match op {
+                Op::Source => break,
+                _ if reach.union(area) != *reach => return None,
+                Op::Effects(of, more) => {
+                    effects.push(more.clone());
+                    at = *of;
+                }
+                Op::Cut(of) => at = *of,
+                _ => return None,
+            }
+        }
+        let effects = effects.iter().rev().flat_map(|more| more.effects());
+        Some(effects.cloned().collect())
+    }
+
+    /// Whether the element's picture is painted `most` times at most, where it is
+    fn paints_source(&self, most: u64) -> bool {
         let mut uses = vec![0_u64; self.steps.len()];
         if let Some(last) = uses.last_mut() {
             *last = 1;
@@ -126,7 +164,7 @@ impl Filter {
                 uses[of] = uses[of].saturating_add(uses[index]);
             }
             once &= match step.op {
-                Op::Source => uses[index] <= 1,
+                Op::Source => uses[index] <= most,
                 Op::Moved(..) | Op::Tile(..) => uses[index] == 0,
                 _ => true,
             };
@@ -357,19 +395,22 @@ struct Graph<'s, 'd> {
     region: Rect,
     /// user units per unit of a primitive's numbers
     scale: (f64, f64),
+    /// the primitive being added is worked out with the light of its colours
+    linear: bool,
 }
 
 impl<'d> Builder<'d> {
-    /// The `filter` of an element styled `style`. A chain with a reference that is not a `<filter>` is
+    /// The `functions` of a `filter` or `backdrop-filter` of an element styled `style`. A chain with a reference that is not a `<filter>` is
     /// ignored as a whole (Filter Effects 1 §7), and so is one with something no step can do
     pub(super) fn filter_of(
         &mut self,
         style: &Arc<ComputedStyle>,
+        functions: &ComputedFilter,
         cx: &Cx<'_>,
         bounds: Option<Rect>,
         ink: Option<Rect>,
     ) -> Option<Filter> {
-        let functions = &style.groups.filter().0;
+        let functions = &functions.0;
         if functions.is_empty() {
             return None;
         }
@@ -442,6 +483,7 @@ impl<'d> Builder<'d> {
             last: source,
             region,
             scale: of_box.map_or((1.0, 1.0), |b| (b.width(), b.height())),
+            linear: true,
         };
         let mut any = false;
         // it is worked out for each element that has it
@@ -486,6 +528,7 @@ impl<'d> Builder<'d> {
                 graph.add_picture(primitive, picture, sides);
                 continue;
             }
+            graph.linear = self.works_with_light(node, child, &own);
             let functions = self.children_of(child);
             graph.add(primitive, &own, sides, &functions)?;
         }
@@ -493,6 +536,45 @@ impl<'d> Builder<'d> {
             return Some(graph.steps.nothing());
         }
         Some(graph.last.step)
+    }
+
+    /// Whether the `primitive` of a `filter` is worked out with the light of the colours
+    /// (`color-interpolation-filters`). Of one that is not displayed only the attributes count,
+    /// and it is not when there are none, as in Chrome 159: a page keeps its filters in an `<svg>`
+    /// with `display: none`
+    fn works_with_light(&self, filter: NodeId, primitive: NodeId, style: &ComputedStyle) -> bool {
+        if self.is_displayed(primitive) {
+            let interpolation = *style.groups.color_interpolation_filters();
+            return interpolation == ColorInterpolationFilters::Linearrgb;
+        }
+        let said = [primitive, filter].into_iter().find_map(|node| {
+            let element = self.svg_element(node)?;
+            let value = element.attr(LocalName::from("color-interpolation-filters"))?;
+            let value = value.trim();
+            ["auto", "sRGB", "linearRGB"]
+                .into_iter()
+                .find(|known| known.eq_ignore_ascii_case(value))
+        });
+        said == Some("linearRGB")
+    }
+
+    /// Whether neither the element `node` nor one it is in has `display: none`, but for a `<g>`, which hides
+    /// no filter
+    fn is_displayed(&self, node: NodeId) -> bool {
+        let mut at = Some(node);
+        while let Some(id) = at {
+            let node = &self.doc.nodes[id];
+            let hides = |style: Arc<ComputedStyle>| *style.groups.display() == Display::None;
+            let is_group = svg_element(self.doc, id).is_some_and(|e| &*e.name.local == "g");
+            if !is_group && self.doc.svg_style(id).is_some_and(hides) {
+                return false;
+            }
+            if node.style().is_some() {
+                break;
+            }
+            at = node.parent;
+        }
+        true
     }
 
     /// What the `<feImage>` `node` shows: an element, moved as the origin to that of `area`, or a
@@ -580,7 +662,7 @@ impl<'d> Graph<'_, 'd> {
     ) -> Option<()> {
         let attr = |name: &str| primitive.attr(LocalName::from(name));
         let groups = &style.groups;
-        let linear = *groups.color_interpolation_filters() == ColorInterpolationFilters::Linearrgb;
+        let linear = self.linear;
         let (sx, sy) = self.scale;
         self.used = None;
         let flood = || {

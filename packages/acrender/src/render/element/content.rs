@@ -1,5 +1,11 @@
+use std::cell::Ref;
+use std::ops::Range;
+
+use acde_scene::corner::LayerShape;
 use acdom::node::MissingImage;
-use kurbo::BezPath;
+use kurbo::{BezPath, Shape as _};
+
+use crate::render::element::glass::Backdrop;
 
 use crate::render::*;
 
@@ -541,10 +547,6 @@ impl ElementCx<'_, '_> {
         };
         let tree = self.node.tree();
         let entries = sc.layers(negative);
-        let mut clips = LayerClips::default();
-        let mut visible = clip_rect;
-        let mut noted: Vec<NodeId> = Vec::new();
-
         let scrollbars_after = (!negative).then(|| {
             entries.iter().rposition(|child| {
                 tree.get(child.node_id).is_some() && !child.escapes_overflow_of(tree, self.node.id)
@@ -554,15 +556,75 @@ impl ElementCx<'_, '_> {
             self.draw_own_scrollbars(scene, own);
         }
 
-        // acrender: where each open opacity group of a span ends (see `HoistedPaintChild::groups`)
-        let mut groups: Vec<usize> = Vec::new();
-        for (index, child) in entries.iter().enumerate() {
-            for &(span, len) in &child.groups {
+        let layers = Layers {
+            entries,
+            transform,
+            own,
+            scrollbars_after: scrollbars_after.flatten(),
+        };
+        self.draw_entries(scene, &layers, (0..entries.len(), 0, 0), clip_rect);
+    }
+
+    /// acrender: the entries of `layers` in the range, in none of the first `inside` groups that begin
+    /// at its first one (see `HoistedPaintChild::groups`), which are open, as are the first `clipped`
+    /// of the clips of each
+    fn draw_entries(
+        &self,
+        scene: &mut Scene,
+        layers: &Layers<'_>,
+        (range, inside, clipped): (Range<usize>, usize, usize),
+        clip_rect: Rect,
+    ) {
+        let &Layers {
+            entries,
+            transform,
+            own,
+            ..
+        } = layers;
+        let tree = self.node.tree();
+        let mut clips = LayerClips::default();
+        let mut visible = clip_rect;
+        let mut noted: Vec<NodeId> = Vec::new();
+        let in_group = inside > 0;
+        // (its scrollbars are above the groups)
+        let shown = |scene: &mut Scene, entries: Range<usize>| {
+            if !in_group && (layers.scrollbars_after).is_some_and(|last| entries.contains(&last)) {
+                self.draw_own_scrollbars(scene, own);
+            }
+        };
+        let mut index = range.start;
+        while index < range.end {
+            let child = &entries[index];
+            let group = if index == range.start { inside } else { 0 };
+            if let Some(&(span, len)) = child.groups.get(group) {
                 clips.close(scene);
                 visible = clip_rect;
-                let end = (index + len as usize).min(entries.len());
-                self.push_span_group(scene, span, &entries[index..end], transform);
-                groups.push(end);
+                let end = (index + len as usize).min(range.end);
+                let of = &entries[index..end];
+                // what clips the whole group clips what its effects make of it
+                let around = self.clips_around(span, of);
+                for clip in around.iter().skip(clipped) {
+                    visible =
+                        visible.intersect(self.layer_clip_bounds(clip, transform, &mut noted));
+                    if self.push_layer_clip(scene, clip, transform) {
+                        clips.pushed += 1;
+                    }
+                }
+                let cull = match self.context.scrollport_cull {
+                    true => visible,
+                    false => clip_rect,
+                };
+                let inner = (index..end, group + 1, around.len().max(clipped));
+                acdom::with_stack(|| {
+                    self.with_span_group(scene, (span, of), transform, cull, |scene, cull| {
+                        self.draw_entries(scene, layers, inner, cull);
+                    });
+                });
+                clips.close(scene);
+                visible = clip_rect;
+                shown(scene, index..end);
+                index = end;
+                continue;
             }
             if let Some(node) = tree.get(child.node_id) {
                 let position = child.position(tree, self.node.id);
@@ -572,9 +634,7 @@ impl ElementCx<'_, '_> {
                 });
                 match own.clip {
                     // (not out of an open group's layer, which is above this element's clip)
-                    Some(shape)
-                        if groups.is_empty() && child.is_outside_clip_of(tree, self.node.id) =>
-                    {
+                    Some(shape) if !in_group && child.is_outside_clip_of(tree, self.node.id) => {
                         clips.close(scene);
                         visible = clip_rect;
                         if !self.layer_culled(node, at, own.cull) {
@@ -585,6 +645,8 @@ impl ElementCx<'_, '_> {
                     }
                     _ => {
                         let chain = child.clips(tree, self.node.id);
+                        let chain =
+                            Ref::map(chain, |chain| chain.get(clipped..).unwrap_or_default());
                         if *chain != *clips.open {
                             clips.close(scene);
                             visible = clip_rect;
@@ -613,46 +675,69 @@ impl ElementCx<'_, '_> {
                     }
                 }
             }
-            while groups.last() == Some(&(index + 1)) {
+            if !in_group && layers.scrollbars_after == Some(index) {
                 clips.close(scene);
                 visible = clip_rect;
-                scene.pop_layer();
-                groups.pop();
+                shown(scene, index..index + 1);
             }
-            if scrollbars_after == Some(Some(index)) {
-                clips.close(scene);
-                visible = clip_rect;
-                self.draw_own_scrollbars(scene, own);
-            }
+            index += 1;
         }
         clips.close(scene);
     }
 
-    /// acrender: the layer of the opacity group of the inline span `span` (`entries`, its entry
-    /// and what stacks in it): its opacity, over the area they may paint (their ink: a span's
+    /// acrender: the clips around the inline span `span` that all of `entries`, what stacks in it, are
+    /// cut by, outermost first
+    fn clips_around(
+        &self,
+        span: NodeId,
+        entries: &[acdom::HoistedPaintChild],
+    ) -> Vec<acdom::LayerClip> {
+        let tree = self.node.tree();
+        let mut clips: Option<Vec<acdom::LayerClip>> = None;
+        for entry in entries {
+            let chain = entry.clips(tree, self.node.id);
+            match &mut clips {
+                Some(clips) => {
+                    let same = clips.iter().zip(chain.iter()).take_while(|(a, b)| a == b);
+                    let same = same.count();
+                    clips.truncate(same);
+                }
+                None => clips = Some(chain.to_vec()),
+            }
+        }
+        let mut clips = clips.unwrap_or_default();
+        let around = |id: NodeId| {
+            let up = |node: &NodeId| tree.get(*node).and_then(Node::containing_block);
+            std::iter::successors(Some(span), up).any(|node| node == id)
+        };
+        let outer = clips.iter().take_while(|clip| around(clip.node_id)).count();
+        clips.truncate(outer);
+        clips
+    }
+
+    /// acrender: paints the group of the inline span `span` (`entries`, its entry and what stacks in
+    /// it) with `paint`, which is given what of the screen it is for: with its opacity, blend mode,
+    /// filters and backdrop filter, over the area the entries may paint (their ink: a span's
     /// lines grown by its glyphs, decorations, text shadows and the boxes its text is in, a box's
     /// ink overflow; see acdom `layout::ink`), placed against `transform` (this stacking-context
     /// root's, its scroll applied)
-    fn push_span_group(
+    fn with_span_group(
         &self,
         scene: &mut Scene,
-        span: NodeId,
-        entries: &[acdom::HoistedPaintChild],
+        (span, entries): (NodeId, &[acdom::HoistedPaintChild]),
         transform: Affine,
+        clip_rect: Rect,
+        paint: impl FnOnce(&mut Scene, Rect),
     ) {
         let tree = self.node.tree();
+        let scale = self.scale;
         let node = tree.get(span);
         let style = node.and_then(|node| node.style());
         let filter = style.and_then(|style| {
             let filter = style.groups.filter();
-            crate::filters::convert_filters(style, filter, self.scale).map(Arc::new)
+            convert_filters(style, filter, scale).map(Arc::new)
         });
         let blend = node.and_then(|node| node.blend_mode());
-        // (a group with none of these keeps what is in it from blending with what is not)
-        let opacity = match style.map_or(1.0, |style| style.groups.opacity().0) {
-            1.0 if filter.is_none() && blend.is_none() => ALMOST_OPAQUE,
-            opacity => opacity,
-        };
         let stored = self.context.dom.viewport().scale_f64();
         // acrender: a fragment being recorded depends on the ink it bounds the layer by
         if let Some(builder) = self.context.recording.borrow_mut().last_mut() {
@@ -665,23 +750,96 @@ impl ElementCx<'_, '_> {
                 }
             }));
         }
-        let area = entries
+        let ink = entries
             .iter()
             .filter_map(|entry| entry.ink_area(tree, self.node.id, stored))
             .map(|a| Rect::new(a.left as f64, a.top as f64, a.right as f64, a.bottom as f64))
             .reduce(|a, b| a.union(b))
-            .unwrap_or(Rect::ZERO);
-        let scale = self.scale;
+            .unwrap_or(Rect::ZERO)
+            .scale_from_origin(scale);
+        // the box of the span's effects, from the origin of `placed`
+        let own = (entries.iter()).find(|e| e.node_id == span && e.inline_root.is_some());
+        let bounds = node.and_then(|node| node.inline_bounds());
+        let (placed, border_box) = match own.zip(bounds) {
+            Some((entry, bounds)) => {
+                let root = entry.position(tree, self.node.id);
+                let from = bounds.origin().to_vec2() + Vec2::new(root.x.into(), root.y.into());
+                let size = bounds.size() * scale;
+                (transform.pre_translate(from * scale), size.to_rect())
+            }
+            None => (transform, Rect::ZERO),
+        };
+        let refers = |node: &&Node| own.is_some() && node.style().is_some();
+        let (svg_effects, svg_backdrop) = (node.filter(refers)).map_or((None, None), |node| {
+            let ink = transform.transform_rect_bbox(ink);
+            self.context.svg_effects(node, placed, ink)
+        });
+        let backdrop = style
+            .filter(|_| own.is_some())
+            .and_then(|style| convert_filters(style, style.groups.backdrop_filter(), scale))
+            .map(|filter| Backdrop::Effects(Arc::new(filter)))
+            .or(svg_backdrop.map(Backdrop::Svg));
+        // (a group with none of these keeps what is in it from blending with what is not)
+        let opacity = match style.map_or(1.0, |style| style.groups.opacity().0) {
+            1.0 if filter.is_none() && blend.is_none() => ALMOST_OPAQUE,
+            opacity => opacity,
+        };
         let around = filter.as_ref().map_or(Rect::ZERO, |f| f.expansion());
-        let device = Rect::new(
-            area.x0 * scale + around.x0,
-            area.y0 * scale + around.y0,
-            area.x1 * scale + around.x1,
-            area.y1 * scale + around.y1,
+        let reach = Reach::of(around, transform).and(
+            svg_effects
+                .as_ref()
+                .map_or(Reach::default(), layers::reach_of),
         );
+        let to_screen = self.context.screen_transform(Affine::IDENTITY);
+        let clip_rect = reach.seen_in(clip_rect, to_screen);
+        let ink = match backdrop.is_some() {
+            true => ink.union((transform.inverse() * placed).transform_rect_bbox(border_box)),
+            false => ink,
+        };
+        let device = Rect::new(
+            ink.x0 + around.x0,
+            ink.y0 + around.y0,
+            ink.x1 + around.x1,
+            ink.y1 + around.y1,
+        );
+        let device = match &svg_effects {
+            Some(effects) => layers::area_with(effects, transform, device),
+            None => device,
+        };
         let blend = blend.unwrap_or_default();
-        let rule = Fill::NonZero;
-        scene.push_layer(rule, blend, opacity, transform, &device, filter, None);
+        let own_layers = match svg_effects.as_ref().is_some_and(layers::are_recorded) {
+            true => 0,
+            false => scene.commands.len(),
+        };
+        let reach_around = self
+            .context
+            .reach
+            .replace(self.context.reach.get().and(reach));
+        scene.push_layer(
+            Fill::NonZero,
+            blend,
+            opacity,
+            transform,
+            &device,
+            filter,
+            None,
+        );
+        layers::maybe_with_svg_effects(scene, svg_effects.as_ref(), |scene| {
+            let Some(backdrop) = &backdrop else {
+                return paint(scene, clip_rect);
+            };
+            let own = layers::open_after(&scene.commands[own_layers..]);
+            let shape = LayerShape {
+                own,
+                ..LayerShape::default()
+            };
+            backdrop.draw(scene, placed, border_box.to_path(0.1), shape);
+            layers::push_backdrop_root(scene, Fill::NonZero, transform, &ink);
+            paint(scene, clip_rect);
+            scene.pop_layer();
+        });
+        scene.pop_layer();
+        self.context.reach.set(reach_around);
     }
 
     /// acrender: this element's overlay scrollbars, unscrolled and outside its overflow clip (left
@@ -1249,6 +1407,15 @@ impl ElementCx<'_, '_> {
             painter.paint_scene(scene);
         }
     }
+}
+
+/// acrender: what `draw_layers` paints: the entries of a stacking context, placed against
+/// `transform`, of which the one at `scrollbars_after` is the last below its scrollbars
+struct Layers<'s> {
+    entries: &'s [acdom::HoistedPaintChild],
+    transform: Affine,
+    own: OwnPaint<'s>,
+    scrollbars_after: Option<usize>,
 }
 
 /// acrender: the clip layers `draw_layers` has pushed for the current run of layers (the overflow

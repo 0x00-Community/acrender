@@ -231,3 +231,76 @@ fn images_of_images_end() {
         .filter(|c| matches!(c, RenderCommand::Fill(_)));
     assert!(fills.count() < 1 << 20);
 }
+
+/// A filter that is not displayed, itself or its `<svg>`, has no style: its colours are not light, as they are by default,
+/// but where an attribute of the primitive or of the `<filter>` says so
+#[test]
+fn a_filter_that_is_not_displayed_works_with_colours_as_they_are() {
+    let inverted = |svg: &str, filter: &str, primitive: &str| {
+        let body = format!(
+            "<svg width='0' height='0' {svg}><filter id='f' {filter}><feColorMatrix {primitive} \
+             values='-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0'/></filter></svg>\
+             <div style='width: 60px; height: 60px; background: rgb(48, 128, 80); filter: url(#f)'></div>"
+        );
+        let [[r, g, b]] = pixels(&body, [(30, 30)]);
+        let is = |want: [u8; 3]| [r, g, b].iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1);
+        match (is([207, 127, 175]), is([252, 229, 246])) {
+            (true, false) => "colours",
+            (false, true) => "light",
+            _ => panic!("{r} {g} {b}"),
+        }
+    };
+    let (hidden, linear) = (
+        "style='display: none'",
+        "color-interpolation-filters='linearRGB'",
+    );
+    for (svg, filter, primitive, want) in [
+        ("", "", "", "light"),
+        (hidden, "", "", "colours"),
+        ("", hidden, "", "colours"),
+        ("", "", hidden, "colours"),
+        (hidden, linear, "", "light"),
+        (hidden, "", linear, "light"),
+        (
+            "style='display: none' color-interpolation-filters='linearRGB'",
+            "",
+            "",
+            "colours",
+        ),
+    ] {
+        let got = inverted(svg, filter, primitive);
+        assert_eq!(got, want, "{svg} / {filter} / {primitive}");
+    }
+}
+
+const FLOOD: &str = "<svg width='0' height='0'>\
+    <filter id='f' x='0' y='0' width='1' height='1' color-interpolation-filters='sRGB'>\
+    <feFlood flood-color='red'/><feComposite in2='SourceGraphic' operator='in'/></filter>\
+    <filter id='s' x='0' y='0' width='2' height='1' color-interpolation-filters='sRGB'>\
+    <feOffset dx='40'/></filter></svg>";
+
+#[test]
+fn a_filter_of_an_inline_element_is_of_its_lines() {
+    let body = |filter: &str| {
+        format!(
+            "{FLOOD}<div style='font: 20px/20px monospace; height: 40px'>\
+             <span style='background: lime; filter: {filter}'>\
+             <i style='display: inline-block; width: 40px; height: 14px'></i></span></div>\
+             <div style='width: 100px; height: 40px; background: blue'></div>"
+        )
+    };
+    let at = [(20, 8), (60, 8), (20, 60)];
+    assert_eq!(pixels(&body("none"), at), [LIME, WHITE, BLUE]);
+    assert_eq!(pixels(&body("url(#f)"), at), [RED, WHITE, BLUE]);
+    assert_eq!(pixels(&body("url(#s)"), at), [WHITE, LIME, BLUE]);
+}
+
+/// The layer the element blends in holds what its filter moves out of it
+#[test]
+fn a_filter_and_a_blend_mode_are_both_of_the_element() {
+    let body = format!(
+        "{FLOOD}<div style='width: 30px; height: 30px; background: lime; filter: url(#s); \
+         mix-blend-mode: multiply'></div>"
+    );
+    assert_eq!(pixels(&body, [(10, 10), (50, 10)]), [WHITE, LIME]);
+}
