@@ -58,8 +58,8 @@ impl Content {
     fn of(nodes: &NodeTree, node: &Node) -> Self {
         let element = match &node.data {
             NodeData::Text(data) => {
-                let text = data
-                    .content
+                let text = nodes
+                    .text_in_lines(node.id, data)
                     .trim_start_matches(is_collapsible(collapse_of(nodes, node)));
                 return match text.chars().next() {
                     None => Content::None,
@@ -170,7 +170,7 @@ fn first_content(nodes: &NodeTree, visits: impl Iterator<Item = NodeId>) -> Opti
                 Content::Break => return Some(false),
                 Content::Inside => {
                     inside.extend(node.after());
-                    inside.extend(node.children.iter().rev());
+                    inside.extend(node.box_children().rev());
                     inside.extend(node.before());
                 }
             }

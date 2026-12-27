@@ -50,7 +50,8 @@ impl BaseDocument {
                 } else if element.marker == Some(node.id) {
                     acss::Pseudo::Marker
                 } else {
-                    return None;
+                    self.nodes.first_letters.block_of(node.id)?;
+                    return node.style().cloned();
                 };
                 self.acss.engine.borrow().pseudo_style(id(parent), pseudo)
             }

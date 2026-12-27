@@ -25,6 +25,7 @@ pub(crate) mod damage;
 pub mod display; // acrender
 pub(crate) mod editable; // acrender
 pub(crate) mod fieldset;
+pub(crate) mod first_letter; // acrender
 pub(crate) mod flex; // acrender
 pub(crate) mod ink; // acrender
 pub(crate) mod inline;

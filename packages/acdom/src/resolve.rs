@@ -100,6 +100,7 @@ impl BaseDocument {
             self.acss_restyle(current_time_for_animations);
             self.acss_take_damage();
             self.resolve_generated();
+            self.resolve_first_letters(); // acrender
             timer.record_time("style");
 
             // Non-incremental mode is "every node is damaged every frame": mark the

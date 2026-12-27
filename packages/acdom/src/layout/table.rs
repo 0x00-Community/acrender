@@ -1594,7 +1594,7 @@ fn tabular_children(doc: &mut BaseDocument, container_id: NodeId, out: &mut Vec<
     let child_ids: Vec<NodeId> = node
         .before()
         .into_iter()
-        .chain(node.children.iter().copied())
+        .chain(node.box_children())
         .chain(node.after())
         .collect();
     for child_id in child_ids {

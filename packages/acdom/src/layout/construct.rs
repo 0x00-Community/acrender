@@ -22,7 +22,6 @@ use crate::{
         TextLayout,
     },
     qual_name,
-    traversal::iter_children_and_pseudos,
 };
 
 use super::{
@@ -32,7 +31,7 @@ use super::{
     table::build_table_context,
 };
 
-const DUMMY_NAME: QualName = qual_name!("div", html);
+pub(super) const DUMMY_NAME: QualName = qual_name!("div", html);
 
 #[derive(Clone)]
 pub(crate) struct ConstructionTask {
@@ -240,7 +239,7 @@ fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node)
     if let Some(before) = node.before() {
         layout_children.push(before);
     }
-    layout_children.extend(node.children.iter().copied().filter(|child_id| {
+    layout_children.extend(node.box_children().filter(|child_id| {
         let child_node = node.with(*child_id);
         child_node.data.kind() != NodeKind::Comment && !child_node.is_in_top_layer()
     }));
@@ -329,9 +328,8 @@ fn push_hoisted_children_and_pseudos(
     if let Some(before) = doc.nodes[container_node_id].before() {
         push_hoisted_child(doc, before, out, wrap);
     }
-    // Take children array from node to avoid borrow checker issues.
-    let children = std::mem::take(&mut doc.nodes[container_node_id].children);
-    for child_id in children.iter().copied() {
+    let children: Vec<NodeId> = doc.nodes[container_node_id].box_children().collect();
+    for child_id in children {
         let child = &doc.nodes[child_id];
         if child.data.kind() == NodeKind::Comment
             || child.is_collapsible_whitespace_node()
@@ -341,7 +339,6 @@ fn push_hoisted_children_and_pseudos(
         }
         crate::with_stack(|| push_hoisted_child(doc, child_id, out, wrap));
     }
-    doc.nodes[container_node_id].children = children;
     if let Some(after) = doc.nodes[container_node_id].after() {
         push_hoisted_child(doc, after, out, wrap);
     }
@@ -351,7 +348,7 @@ fn push_non_whitespace_children_and_pseudos(layout_children: &mut ThinVec<NodeId
     if let Some(before) = node.before() {
         layout_children.push(before);
     }
-    layout_children.extend(node.children.iter().copied().filter(|child_id| {
+    layout_children.extend(node.box_children().filter(|child_id| {
         let child_node = node.with(*child_id);
         !child_node.is_whitespace_node()
             && child_node.data.kind() != NodeKind::Comment
@@ -399,7 +396,7 @@ fn classify_flow_children(
     // of its own (`::after { content: ""; display: block }`), an inline one before blocks is on a
     // line of its own
     let pseudo_ids = node.before().into_iter().chain(node.after());
-    let child_ids = node.children.iter().copied().chain(pseudo_ids);
+    let child_ids = node.box_children().chain(pseudo_ids);
     // acrender: a fieldset's rendered legend is block-level whatever its display
     let legend = super::fieldset::legend_candidate(doc, container_node_id);
     for child_id in child_ids {
@@ -821,7 +818,7 @@ fn flush_pseudo_elements_of_contents(doc: &mut BaseDocument, container_id: NodeI
     }
 }
 
-fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
+pub(super) fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
     // acrender: whether a ::before / ::after box exists, and what is in it, follow acss's styles
     let (before_node_id, after_node_id) = {
         let node = &doc.nodes[node_id];
@@ -1355,14 +1352,14 @@ pub(crate) fn find_inline_layout_embedded_boxes(
 
     let root = inline_context_root_node_id;
     push_marker_image(doc, root, root, layout_children);
-    iter_children_and_pseudos!(doc.nodes[inline_context_root_node_id], |child_id| {
-        find_inline_layout_embedded_boxes_recursive(
-            doc,
-            inline_context_root_node_id,
-            child_id,
-            layout_children,
-        );
-    });
+    let node = &doc.nodes[root];
+    let inside: Vec<NodeId> = (node.before().into_iter())
+        .chain(node.box_children())
+        .chain(node.after())
+        .collect();
+    for child_id in inside {
+        find_inline_layout_embedded_boxes_recursive(doc, root, child_id, layout_children);
+    }
 
     /// acrender: the inline content is gone through with a stack of its own rather than
     /// recursively, as it can nest deeper than a thread's stack holds frames
@@ -1478,10 +1475,9 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                 let (before, after) = (node.before(), node.after());
                 pending.extend(after.map(|after| (layout_parent, after)));
                 pending.extend(
-                    node.children
-                        .iter()
+                    node.box_children()
                         .rev()
-                        .map(|&child| (layout_parent, child)),
+                        .map(|child| (layout_parent, child)),
                 );
                 pending.extend(before.map(|before| (layout_parent, before)));
             }

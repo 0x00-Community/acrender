@@ -294,6 +294,8 @@ pub struct BaseDocument {
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
+    /// acrender: see `set_selected_letters`
+    selected_letters: Vec<(NodeId, usize, usize)>,
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
@@ -613,6 +615,7 @@ impl BaseDocument {
             initial_scrolls: Default::default(),
             scroll_anchors: Default::default(),
             text_selection: TextSelection::default(),
+            selected_letters: Vec::new(),
         };
 
         let device = doc.css_device();
@@ -3240,6 +3243,7 @@ impl BaseDocument {
     ) {
         self.text_selection =
             TextSelection::new(anchor_node, anchor_offset, focus_node, focus_offset);
+        self.selected_letters.clear();
 
         // For anonymous blocks, switch to storing parent+sibling_index (stable reference)
         if let (Some(parent), Some(idx)) = self.anonymous_block_location(anchor_node) {
@@ -3292,9 +3296,17 @@ impl BaseDocument {
         (Some(parent_id), None)
     }
 
+    /// acrender: what of the first letters beside the lines of their texts (`::first-letter { float:
+    /// left }`) is selected, which the ends of the selection do not say: the box of each and a range
+    /// of bytes of its text. A new selection has none until this is called
+    pub fn set_selected_letters(&mut self, letters: Vec<(NodeId, usize, usize)>) {
+        self.selected_letters = letters;
+    }
+
     /// Clear the text selection
     pub fn clear_text_selection(&mut self) {
         self.text_selection.clear();
+        self.selected_letters.clear();
     }
 
     /// Update the selection focus point (used during mouse drag to extend selection).
@@ -3344,7 +3356,7 @@ impl BaseDocument {
 
     /// Check if there is an active (non-empty) text selection
     pub fn has_text_selection(&self) -> bool {
-        self.text_selection.is_active()
+        self.text_selection.is_active() || !self.selected_letters.is_empty()
     }
 
     /// Get the selected text content, supporting selection across multiple inline roots.
@@ -3393,6 +3405,19 @@ impl BaseDocument {
     /// Get all selection ranges as Vec<(node_id, start_offset, end_offset)>.
     /// Returns empty vec if no selection.
     pub fn get_text_selection_ranges(&self) -> Vec<(NodeId, usize, usize)> {
+        // acrender: see `set_selected_letters`
+        let letters = (self.selected_letters.iter().copied()).filter(|&(boxed, _, end)| {
+            let element = self.nodes.get(boxed).and_then(|node| node.element_data());
+            let text = element.and_then(|element| element.inline_layout_data.as_ref());
+            text.is_some_and(|layout| end <= layout.text.len())
+        });
+        let mut ranges = self.ranges_between_ends();
+        ranges.extend(letters);
+        ranges
+    }
+
+    /// The stretches of the inline roots between the two ends of the selection
+    fn ranges_between_ends(&self) -> Vec<(NodeId, usize, usize)> {
         let lookup = |parent_id, idx| self.find_anonymous_block_by_index(parent_id, idx);
 
         let anchor_node = match self.text_selection.anchor.resolve_node_id(lookup) {

@@ -188,7 +188,7 @@ fn build_with_marks(
     let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
 
     let content: Vec<NodeId> = (root_node.before().into_iter())
-        .chain(root_node.children.iter().copied())
+        .chain(root_node.box_children())
         .chain(root_node.after())
         .collect();
     // acrender
@@ -349,7 +349,7 @@ fn build_with_marks(
                         add(marker, nodes.get(*drawn));
                     }
                     pending.extend(node.after().map(|after| (after, false)));
-                    pending.extend(node.children.iter().rev().map(|&child| (child, false)));
+                    pending.extend(node.box_children().rev().map(|child| (child, false)));
                     pending.extend(node.before().map(|before| (before, false)));
                 }
                 NodeData::Comment { .. } | NodeData::Document(_) => {}
@@ -484,7 +484,7 @@ fn build_with_marks(
                             pending.push(Step::Close(None, false));
                             let text_transform = Rc::new(text_transform);
                             let inside = (node.before().into_iter())
-                                .chain(node.children.iter().copied())
+                                .chain(node.box_children())
                                 .chain(node.after());
                             let inside: Vec<NodeId> = inside.collect();
                             pending.extend(
@@ -561,7 +561,7 @@ fn build_with_marks(
 
                                 let inside = || {
                                     (node.before().into_iter())
-                                        .chain(node.children.iter().copied())
+                                        .chain(node.box_children())
                                         .chain(node.after())
                                 };
                                 let in_bidi = (node.style())
@@ -654,8 +654,11 @@ fn build_with_marks(
                     // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                     // dbg!(&data.content);
 
-                    let text =
-                        text_transformer.transform(&data.content, &parent_text_transform, builder);
+                    let text = text_transformer.transform(
+                        nodes.text_in_lines(node_id, data),
+                        &parent_text_transform,
+                        builder,
+                    );
                     let text = line_ends.trim(nodes, node, text, &pending);
                     let start = builder.text().len();
                     // acrender: the style the text has is its parent's

@@ -155,7 +155,7 @@ impl LayoutPassState<'_> {
         // in reverse, so that they are taken in tree order
         let mut pending: Vec<(NodeId, taffy::Point<f32>, Option<NodeId>)> = Vec::new();
         fn in_flow(node: &crate::Node) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
-            let children = node.children.iter().copied();
+            let children = node.box_children();
             node.before()
                 .into_iter()
                 .chain(children)

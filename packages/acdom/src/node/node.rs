@@ -625,16 +625,40 @@ impl Node {
     /// acrender: `text`, that of this text node, as its parent's `text-transform` and
     /// `-webkit-text-security` show it after `preceding`, shown text it may go on a word of
     pub fn text_as_shown(&self, text: &str, preceding: &str) -> String {
-        use crate::layout::text_transform::{CaseTransform, TextTransformer};
+        self.text_as_shown_from(0, text, preceding)
+    }
+
+    /// acrender: [`Self::text_as_shown`] of a `text` that is this node's from byte `start` on
+    pub fn text_as_shown_from(&self, start: usize, text: &str, preceding: &str) -> String {
+        use crate::layout::text_transform::TextTransformer;
+        // a first letter is shown as its box says
+        let letter = self.tree().first_letter_in(self.id);
+        if let Some((boxed, len)) = letter
+            && start < len
+            && let Some((letter, rest)) = text.split_at_checked((len - start).min(text.len()))
+            && let Some(&inner) = self.with(boxed).children.first()
+        {
+            let mut shown = self.with(inner).text_as_shown(letter, preceding);
+            let transform = self.case_transform();
+            let mut transformer = TextTransformer::default();
+            let before = format!("{preceding}{shown}");
+            shown.push_str(transformer.transform_after(rest, &transform, &before));
+            return shown;
+        }
+        TextTransformer::default()
+            .transform_after(text, &self.case_transform(), preceding)
+            .to_owned()
+    }
+
+    /// acrender: what the parent of this text node makes of its letters
+    fn case_transform(&self) -> crate::layout::text_transform::CaseTransform {
+        use crate::layout::text_transform::CaseTransform;
         let parent = self.parent.map(|parent| self.with(parent));
         let transform = parent.and_then(|parent| {
             let style = parent.style()?;
             Some(CaseTransform::from_style(style, parent.language()))
         });
-        let transform = transform.unwrap_or(CaseTransform::NONE);
-        TextTransformer::default()
-            .transform_after(text, &transform, preceding)
-            .to_owned()
+        transform.unwrap_or(CaseTransform::NONE)
     }
 
     pub fn is_focussable(&self) -> bool {
@@ -2650,7 +2674,7 @@ impl Node {
                 continue;
             }
             let pseudo = |id: Option<NodeId>| id.into_iter();
-            let children = node.children.iter().copied();
+            let children = node.box_children();
             for child in pseudo(node.before())
                 .chain(children)
                 .chain(pseudo(node.after()))

@@ -22,7 +22,7 @@ const CASE_MAPPER: CaseMapperBorrowed<'static> = CaseMapper::new();
 const TITLECASE_MAPPER: TitlecaseMapperBorrowed<'static> = TitlecaseMapper::new();
 const WORD_SEGMENTER: WordSegmenterBorrowed<'static> =
     WordSegmenter::new_for_non_complex_scripts(WordBreakInvariantOptions::default());
-const GENERAL_CATEGORY: CodePointMapDataBorrowed<'static, GeneralCategory> =
+pub(super) const GENERAL_CATEGORY: CodePointMapDataBorrowed<'static, GeneralCategory> =
     CodePointMapData::<GeneralCategory>::new();
 
 bitflags::bitflags! {

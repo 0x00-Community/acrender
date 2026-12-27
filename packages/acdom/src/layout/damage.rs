@@ -57,6 +57,8 @@ struct DamageFrame {
     children: ThinVec<NodeId>,
     /// How many of its children, then `::before`, `::after`, `::backdrop` and `::marker`, have been gone through
     visited: usize,
+    /// Whether the next of its children has given its first letter
+    in_letter: bool,
     /// The damage its children gave it so far
     from_children: RestyleDamage,
 }
@@ -71,7 +73,22 @@ impl DamageFrame {
             let at = self.visited;
             self.visited += 1;
             let child = match at {
-                at if at < count => Some(self.children[at]),
+                at if at < count => {
+                    let child = self.children[at];
+                    // acrender: the first letter of a text comes before it
+                    let letter = (nodes.with_first_letters(&self.children[at..=at])).next();
+                    match letter.filter(|&letter| letter != child && !self.in_letter) {
+                        Some(letter) => {
+                            self.visited = at;
+                            self.in_letter = true;
+                            Some(letter)
+                        }
+                        None => {
+                            self.in_letter = false;
+                            Some(child)
+                        }
+                    }
+                }
                 at if at == count => node.before(),
                 at if at == count + 1 => node.after(),
                 at if at == count + 2 => node.backdrop(),
@@ -157,6 +174,7 @@ impl BaseDocument {
             own_damage,
             children: std::mem::take(&mut self.nodes[node_id].children),
             visited: 0,
+            in_letter: false,
             from_children: RestyleDamage::empty(),
         })
     }
@@ -447,7 +465,7 @@ impl BaseDocument {
             }
             pending.extend(node.anonymous_blocks.iter().copied());
             if !is_anonymous {
-                pending.extend(node.children.iter().copied());
+                pending.extend(node.box_children());
             }
             pending.extend(node.before());
             pending.extend(node.after());

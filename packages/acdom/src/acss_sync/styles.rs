@@ -28,6 +28,8 @@ enum BoxKind {
     Backdrop(NodeId),
     /// The `::marker` of a list item
     Marker(NodeId),
+    /// The `::first-letter` of a block, in the node (`layout::first_letter`)
+    FirstLetter(NodeId, NodeId),
     Anonymous(NodeId),
     Unstyled,
 }
@@ -49,7 +51,12 @@ fn box_kind(doc: &BaseDocument, node: &Node) -> BoxKind {
             let (before, pseudo) = match parent {
                 Some(p) if p.before == Some(node.id) => (true, acss::Pseudo::Before),
                 Some(p) if p.after == Some(node.id) => (false, acss::Pseudo::After),
-                _ => return BoxKind::Anonymous(parent_id),
+                _ => {
+                    return match doc.nodes.first_letters.block_of(node.id) {
+                        Some(block) => BoxKind::FirstLetter(block, parent_id),
+                        None => BoxKind::Anonymous(parent_id),
+                    };
+                }
             };
             match parent.and_then(|p| p.input_part(before)) {
                 Some((part, _)) => BoxKind::InputPart(parent_id, part),
@@ -90,6 +97,15 @@ impl BaseDocument {
                 }
                 let parent = self.nodes.get(item)?.style()?.clone();
                 engine.anonymous_style(&parent, Display::INLINE)
+            }
+            BoxKind::FirstLetter(block, inside) => {
+                let pseudo = acss::Pseudo::FirstLetter;
+                if block == inside {
+                    return self.acss.engine.borrow().pseudo_style(id(block), pseudo);
+                }
+                let parent = self.nodes.get(inside)?.style()?.clone();
+                let mut engine = self.acss.engine.borrow_mut();
+                engine.pseudo_style_in(&super::Facts(self), id(block), pseudo, &parent)
             }
             BoxKind::Anonymous(owner) => {
                 let display = if node.flags.is_anonymous_table() {
@@ -340,6 +356,7 @@ impl BaseDocument {
             }
             for element in &elements {
                 self.note_generated(*element, Affects::Rebuild);
+                self.note_first_letter(*element);
             }
             for element in elements {
                 if self.nodes[element]
@@ -354,6 +371,10 @@ impl BaseDocument {
         for change in changes {
             let element = NodeId::from_u64(change.node.as_u64());
             self.note_generated(element, change.impact);
+            if change.pseudo == Some(acss::Pseudo::FirstLetter) {
+                self.note_first_letter(element);
+                continue;
+            }
             let Some(node) = self.nodes.get(element) else {
                 continue;
             };

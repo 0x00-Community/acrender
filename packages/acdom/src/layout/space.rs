@@ -500,7 +500,7 @@ impl BaseDocument {
     /// The nodes in `node` that may have a box of their own, those in one without a box included
     fn each_inner_box(&self, node: &Node, visit: &mut dyn FnMut(&Node)) {
         let children = (node.before().into_iter())
-            .chain(node.children.iter().copied())
+            .chain(node.box_children())
             .chain(node.after());
         for child in children.filter_map(|child| self.nodes.get(child)) {
             match (child.display_style()).is_some_and(|display| display.is_contents()) {
