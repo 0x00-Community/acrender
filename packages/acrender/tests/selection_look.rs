@@ -104,6 +104,23 @@ fn declared_colours_take_the_place_of_the_default_highlight() {
 }
 
 #[test]
+fn what_cannot_be_selected_shows_no_highlight() {
+    expect("p { user-select: none }", None, &[(BLACK, 6)]);
+    expect("p { interactivity: inert }", None, &[(BLACK, 6)]);
+    expect("body { user-select: none }", None, &[(BLACK, 6)]);
+    let again = "body { user-select: none } p { user-select: text }";
+    expect(again, Some(DEFAULT), &[(BLACK, 6)]);
+    let styled = "p { user-select: none } p::selection { color: red }";
+    expect(styled, None, &[(BLACK, 6)]);
+    // what is editable can be selected whatever it says
+    let none = "p { user-select: none }";
+    let mut doc = page(none, "<div contenteditable><p id=t>abcdef</p></div>");
+    let node = support::by_id(&doc, "t");
+    doc.set_text_selection(node, 1, node, 4);
+    assert_eq!(seen(&commands(&mut doc)).highlights, [DEFAULT]);
+}
+
+#[test]
 fn highlights_inherit_along_the_elements_property_by_property() {
     let css = "p::selection { background: rgb(255, 230, 150) } b { font-weight: 400 } \
                b::selection { color: red }";

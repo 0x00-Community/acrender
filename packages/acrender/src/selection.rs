@@ -30,6 +30,14 @@ pub(crate) struct Look {
 }
 
 impl Look {
+    /// Of what cannot be selected: the selection goes over it without showing
+    fn none() -> Self {
+        Self {
+            background: Some(Color::TRANSPARENT),
+            ..Self::default()
+        }
+    }
+
     /// The highlight behind the text; `None` when nothing shows
     pub(crate) fn highlight(&self) -> Option<Color> {
         match (self.background, self.color) {
@@ -175,14 +183,22 @@ impl<'dom> Selections<'dom> {
             .and_then(|e| e.inline_layout_data.as_deref());
         let goes_on =
             self.last != Some(node) && layout.is_some_and(|text| range.1 >= text.text.len());
-        if self.styled {
-            let texts = layout.into_iter().flat_map(|text| text.layout.styles());
-            let mut ids: Vec<NodeId> = texts.map(|style| style.brush.id).collect();
-            ids.push(node);
-            ids.sort_unstable();
-            ids.dedup();
-            looks.extend(ids.into_iter().filter_map(|id| Some((id, self.look(id)?))));
-        }
+        let texts = layout.into_iter().flat_map(|text| text.layout.styles());
+        let mut ids: Vec<NodeId> = texts.map(|style| style.brush.id).collect();
+        ids.push(node);
+        ids.sort_unstable();
+        ids.dedup();
+        looks.extend(ids.into_iter().filter_map(|id| {
+            let look = match self
+                .doc
+                .get_node(id)
+                .is_none_or(|node| node.is_selectable())
+            {
+                true => self.styled.then(|| self.look(id)).flatten()?,
+                false => Look::none(),
+            };
+            Some((id, look))
+        }));
         Some(Selected {
             range,
             goes_on,

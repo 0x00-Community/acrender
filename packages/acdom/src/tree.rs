@@ -43,6 +43,9 @@ pub struct NodeTree {
     viewport_scroll: crate::Point<f64>,
     /// acrender: the element whose `overflow` the viewport takes (`layout::overflow`)
     viewport_overflow_element: Option<NodeId>,
+    /// acrender: the modal dialog on top, which makes everything outside of it inert
+    /// ([`Node::is_blocked`])
+    pub(crate) modal: Option<NodeId>,
     /// acrender: `DocumentConfig::default_lang`
     pub(crate) default_lang: Option<String>,
     /// acrender: source of `TextLayout::generation` values (unique across layouts: a rebuilt layout
@@ -65,6 +68,7 @@ impl NodeTree {
             geometry_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
             viewport_overflow_element: None,
+            modal: None,
             default_lang: None,
             text_generation: AtomicU64::new(1),
             web_fonts: Default::default(),

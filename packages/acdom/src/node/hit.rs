@@ -2,7 +2,7 @@
 //! a point
 
 use acss::ComputedStyle;
-use acss::properties::keywords::{Interactivity, PointerEvents, Visibility};
+use acss::properties::keywords::{Interactivity, PointerEvents};
 use kurbo::Point;
 use parley::PositionedLayoutItem;
 
@@ -133,15 +133,6 @@ impl Node {
             .find_map(|node| {
                 let space = node.space_of_other()?;
                 crate::with_stack(|| node.hit_plane(space, scale, walk))
-            })
-    }
-
-    /// Whether `pointer-events` or `visibility` keeps this node's own boxes and text from hits
-    fn lets_hits_through(&self) -> bool {
-        self.is_in_collapsed_track()
-            || self.style().is_some_and(|style| {
-                pointer_events(style) == PointerEvents::None
-                    || *style.groups.visibility() != Visibility::Visible
             })
     }
 

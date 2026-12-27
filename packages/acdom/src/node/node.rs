@@ -1531,17 +1531,11 @@ impl Node {
         scale: f64,
         walk: &mut HitWalk,
     ) -> Option<HitResult> {
-        use acss::properties::keywords::PointerEvents;
-        use acss::properties::keywords::Visibility;
-
         // pointer-events:none makes this element transparent to hits, but its
         // descendants are still tested (one may restore pointer-events:auto).
         // acrender: so does `visibility: hidden` / `collapse` (CSS 2.1 §11.2: a visible descendant
         // of a hidden box is shown, and hit)
-        let pointer_events_none = self.style().is_some_and(|style| {
-            pointer_events(style) == PointerEvents::None
-                || *style.groups.visibility() != Visibility::Visible
-        });
+        let pointer_events_none = self.lets_hits_through();
 
         if self.cuts_off(local_x, local_y, walk) {
             return None;
@@ -1697,6 +1691,7 @@ impl Node {
                 SvgHit::Box(id) => {
                     (self.tree().get(id)).and_then(|node| node.hit_inner(x, y, scale, walk))
                 }
+                SvgHit::Shape(_) if self.is_blocked() => None,
                 // all that is there names the shapes too
                 SvgHit::Shape(shape) => walk.met(HitResult {
                     node_id: match walk.all {
@@ -1794,8 +1789,6 @@ impl Node {
         walk: &mut HitWalk,
         phase: FlowPhase,
     ) -> Option<HitResult> {
-        use acss::properties::keywords::PointerEvents;
-        use acss::properties::keywords::Visibility;
         let layout = self.final_layout();
         let (local_x, local_y) = (x - layout.location.x, y - layout.location.y);
         if self.cuts_off(local_x, local_y, walk) {
@@ -1818,12 +1811,8 @@ impl Node {
             return None;
         }
         let own_hit = |walk: &mut HitWalk| {
-            let pointer_events_none = self.style().is_some_and(|style| {
-                pointer_events(style) == PointerEvents::None
-                    || *style.groups.visibility() != Visibility::Visible
-            });
             let (x, y) = self.own_hit_point(x, y);
-            match matches_self && !pointer_events_none {
+            match matches_self && !self.lets_hits_through() {
                 true => walk.met(HitResult {
                     node_id: self.id,
                     x,
@@ -2158,10 +2147,48 @@ impl Node {
         self.skips_contents() || self.is_in_collapsed_track()
     }
 
-    /// acrender: whether this element is inert (`interactivity: inert`)
+    /// acrender: whether this node is inert: by `interactivity: inert`, or because a modal dialog
+    /// is open that it is not in
     pub fn is_inert(&self) -> bool {
-        self.style()
-            .is_some_and(|style| *style.groups.interactivity() == keywords::Interactivity::Inert)
+        let inert = |style: &acss::ComputedStyle| {
+            *style.groups.interactivity() == keywords::Interactivity::Inert
+        };
+        self.style().is_some_and(|style| inert(style)) || self.is_blocked()
+    }
+
+    /// acrender: whether the modal dialog on top is open and this node not in it. It is asked node
+    /// by node rather than kept as a style: opening a dialog would restyle the whole page
+    pub(crate) fn is_blocked(&self) -> bool {
+        let modal = self.tree().modal.and_then(|id| self.tree().get(id));
+        let Some(modal) = modal.filter(|node| node.flags.is_in_document()) else {
+            return false;
+        };
+        let parent = |node: &Node| node.parent.and_then(|id| self.tree().get(id));
+        !std::iter::successors(Some(self), |node| parent(node)).any(|node| node.id == modal.id)
+    }
+
+    /// acrender: whether the user can select the text of this node: it is not inert, and it is
+    /// editable or the closest `user-select` that is not `auto` is not `none`
+    pub fn is_selectable(&self) -> bool {
+        let parent = |node: &Node| node.parent.and_then(|id| self.tree().get(id));
+        let around = || std::iter::successors(Some(self), |node| parent(node));
+        let editable = around().find_map(|node| {
+            let value = node.element_data()?.attr(local_name!("contenteditable"))?;
+            Some(!value.eq_ignore_ascii_case("false"))
+        });
+        let chosen = around()
+            .filter_map(|node| Some(*node.style()?.groups.user_select()))
+            .find(|value| *value != keywords::UserSelect::Auto);
+        !self.is_inert() && (editable == Some(true) || chosen != Some(keywords::UserSelect::None))
+    }
+
+    /// acrender: whether this node's own box and text take no hits
+    pub(super) fn lets_hits_through(&self) -> bool {
+        self.style().is_some_and(|style| {
+            pointer_events(style) == keywords::PointerEvents::None
+                || *style.groups.visibility() != keywords::Visibility::Visible
+        }) || self.is_in_collapsed_track()
+            || self.is_blocked()
     }
 
     /// acrender: whether what this node is in is skipped

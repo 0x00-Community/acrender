@@ -75,6 +75,13 @@ impl BaseDocument {
             }
             asked || there
         });
+        let is_modal = |&&id: &&NodeId| {
+            let node = &self.nodes[id];
+            let states = node.element_data().map(|e| e.element_state);
+            node.flags.is_in_document()
+                && states.is_some_and(|states| states.contains(ElementState::MODAL))
+        };
+        self.nodes.modal = elements.iter().rev().find(is_modal).copied();
         self.top_layer = elements;
     }
 
@@ -257,6 +264,40 @@ mod tests {
     }
 
     #[test]
+    fn what_is_outside_of_a_modal_dialog_is_inert() {
+        let mut doc = load(
+            "<style>body, dialog { margin: 0 } #a, #x { height: 40px } dialog::backdrop { display: none }
+             dialog { inset: 100px auto auto 0; width: 100px; height: 100px; border: 0; padding: 0 }
+             dialog + dialog { left: 300px }</style><div id=a>text<svg width=40 height=40>
+             <rect id=r width=40 height=40 /></svg></div>
+             <dialog open id=d><div id=x>x</div></dialog><dialog open id=e>y</dialog>",
+        );
+        let hit = |doc: &BaseDocument, x| {
+            let hit = doc.element_from_point(x, 10.0)?;
+            Some(doc.nodes[hit].element_data()?.name.local.to_string())
+        };
+        let inert = |doc: &BaseDocument| {
+            ["a", "d", "x", "e"].map(|id| doc.nodes[by_id(doc, id)].is_inert())
+        };
+        assert!(hit(&doc, 5.0).is_some());
+        set(&mut doc, "d", ElementState::MODAL, true);
+        assert_eq!(inert(&doc), [true, false, false, true]);
+        assert_eq!(at(&doc, 5.0, 110.0), "x");
+        let outside = [5.0, 40.0, 500.0].map(|x| hit(&doc, x));
+        assert_eq!(outside, ["html"; 3].map(|name| Some(name.to_string())));
+        // the one opened last blocks the others too
+        set(&mut doc, "e", ElementState::MODAL, true);
+        assert_eq!(inert(&doc), [true, true, true, false]);
+        let e = by_id(&doc, "e");
+        doc.mutate().remove_and_drop_node(e);
+        doc.resolve(0.0);
+        assert!(!doc.nodes[by_id(&doc, "x")].is_inert());
+        set(&mut doc, "d", ElementState::MODAL, false);
+        assert!(!doc.nodes[by_id(&doc, "a")].is_inert());
+        assert!(hit(&doc, 5.0).is_some());
+    }
+
+    #[test]
     fn the_last_one_shown_is_on_top() {
         let mut doc = load(
             "<style>p { inset: 0; width: 100px; height: 100px; margin: 0 }
@@ -359,7 +400,8 @@ mod tests {
         let mut doc = load(PAGE);
         set(&mut doc, "d", ElementState::MODAL, true);
         style(&mut doc, "clip", "display: none");
-        assert_eq!(at(&doc, 400.0, 20.0), "top");
+        // it still blocks the page, whose place the root element takes
+        assert_eq!(at(&doc, 400.0, 20.0), "html");
         style(&mut doc, "clip", "");
         assert_eq!(at(&doc, 400.0, 300.0), "d");
         let clip = by_id(&doc, "clip");
