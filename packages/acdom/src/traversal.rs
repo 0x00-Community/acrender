@@ -151,21 +151,14 @@ impl BaseDocument {
         node_id: NodeId,
         mut cb: impl FnMut(NodeId, &mut BaseDocument),
     ) {
-        let before = self.nodes[node_id].before();
-        self.nodes[node_id].set_pe_by_index(1, None);
-        if let Some(before_node_id) = before {
-            cb(before_node_id, self)
+        // acrender: an option's mark is before its `::before`, a select's arrow after its `::after`
+        let node = &self.nodes[node_id];
+        let all = node.with_pseudos(node.children.to_vec());
+        let children = std::mem::take(&mut self.nodes[node_id].children);
+        for child_id in all {
+            cb(child_id, self);
         }
-        self.nodes[node_id].set_pe_by_index(1, before);
-
-        self.iter_children_mut(node_id, &mut cb);
-
-        let after = self.nodes[node_id].after();
-        self.nodes[node_id].set_pe_by_index(0, None);
-        if let Some(after_node_id) = after {
-            cb(after_node_id, self)
-        }
-        self.nodes[node_id].set_pe_by_index(0, after);
+        self.nodes[node_id].children = children;
     }
 
     pub fn next_node(&self, start: &Node, mut filter: impl FnMut(&Node) -> bool) -> Option<NodeId> {

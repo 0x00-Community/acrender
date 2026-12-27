@@ -39,7 +39,7 @@ pub(crate) use hit::{HitWalk, pointer_events}; // acrender
 pub use inline_edge::InlineEdge;
 pub use node::*;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
-pub use select::{SelectData, SelectInset, SelectItem, SelectItemKind, SelectPicker};
+pub use select::{SelectData, SelectInset, SelectItem, SelectItemKind, SelectPicker, SelectRows};
 pub use shape::ClipFrame; // acrender
 pub use state::ElementState; // acrender
 #[cfg(feature = "svg")]

@@ -237,16 +237,11 @@ pub(crate) fn create_anonymous_box_node(
 }
 
 fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node) {
-    if let Some(before) = node.before() {
-        layout_children.push(before);
-    }
-    layout_children.extend(node.box_children().filter(|child_id| {
+    let boxes = node.boxes_and_pseudos();
+    layout_children.extend(boxes.into_iter().filter(|child_id| {
         let child_node = node.with(*child_id);
         child_node.data.kind() != NodeKind::Comment && !child_node.is_in_top_layer()
     }));
-    if let Some(after) = node.after() {
-        layout_children.push(after);
-    }
 }
 
 /// Wrapping policy of the nearest non-contents ancestor container. Children
@@ -326,38 +321,29 @@ fn push_hoisted_children_and_pseudos(
     out: &mut LayoutChildren,
     wrap: Option<WrapContext>,
 ) {
-    if let Some(before) = doc.nodes[container_node_id].before() {
-        push_hoisted_child(doc, before, out, wrap);
-    }
-    let children: Vec<NodeId> = doc.nodes[container_node_id].box_children().collect();
-    for child_id in children {
+    let wraps_inlines = wrap.is_some_and(|wrap| wraps_inline_boxes(wrap.needs_wrap));
+    for child_id in doc.nodes[container_node_id].boxes_and_pseudos() {
         let child = &doc.nodes[child_id];
+        // acrender: white space after inline content separates it from the next
+        let between = || wraps_inlines && out.inline_run_open(doc);
         if child.data.kind() == NodeKind::Comment
-            || child.is_collapsible_whitespace_node()
+            || child.is_collapsible_whitespace_node() && !between()
             || child.is_in_top_layer()
         {
             continue;
         }
         crate::with_stack(|| push_hoisted_child(doc, child_id, out, wrap));
     }
-    if let Some(after) = doc.nodes[container_node_id].after() {
-        push_hoisted_child(doc, after, out, wrap);
-    }
 }
 
 fn push_non_whitespace_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node) {
-    if let Some(before) = node.before() {
-        layout_children.push(before);
-    }
-    layout_children.extend(node.box_children().filter(|child_id| {
+    let boxes = node.boxes_and_pseudos();
+    layout_children.extend(boxes.into_iter().filter(|child_id| {
         let child_node = node.with(*child_id);
         !child_node.is_whitespace_node()
             && child_node.data.kind() != NodeKind::Comment
             && !child_node.is_in_top_layer()
     }));
-    if let Some(after) = node.after() {
-        layout_children.push(after);
-    }
 }
 
 /// Result of classifying the in-flow children of a flow container as
@@ -586,6 +572,22 @@ fn collect_layout_children_with_wrap(
         }
     }
 
+    // acrender: a select draws its own rows (layout::select), its children are not boxes unless it
+    // has base appearance (base_select.rs)
+    let select = doc.nodes[container_node_id]
+        .element_data()
+        .is_some_and(|el| {
+            el.name.ns == ns!(html)
+                && el.name.local == local_name!("select")
+                && el.content_image().is_none()
+        });
+    if select {
+        super::select::create_select(doc, container_node_id);
+        if !doc.nodes[container_node_id].has_base_select_appearance() {
+            return;
+        }
+    }
+
     if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
         // Handle text inputs
         let tag_name = el.name.local.as_ref();
@@ -596,11 +598,6 @@ fn collect_layout_children_with_wrap(
         }
         // acrender: `content` put an image in place of what is in it
         if el.content_image().is_some() {
-            return;
-        }
-        // acrender: a select draws its own rows (layout::select), its children are not boxes
-        if tag_name == "select" && el.name.ns == ns!(html) {
-            super::select::create_select(doc, container_node_id);
             return;
         }
         if matches!(tag_name, "input" | "textarea") {
@@ -1393,11 +1390,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
     let root = inline_context_root_node_id;
     push_marker_image(doc, root, root, layout_children);
     let node = &doc.nodes[root];
-    let inside: Vec<NodeId> = (node.before().into_iter())
-        .chain(node.box_children())
-        .chain(node.after())
-        .collect();
-    for child_id in inside {
+    for child_id in node.boxes_and_pseudos() {
         find_inline_layout_embedded_boxes_recursive(doc, root, child_id, layout_children);
     }
 
@@ -1811,6 +1804,17 @@ mod tests {
             let rect = doc.get_client_bounding_rect(by_id(&doc, id)).unwrap();
             assert_eq!(rect.height, 20.0, "{id}");
         }
+    }
+
+    #[test]
+    fn white_space_in_an_element_without_a_box_separates_what_is_on_a_line() {
+        let mut doc = load(
+            "<!doctype html><style>.c { display: contents }</style>\
+             <div id=t><div class=c> <b>ab</b> <i>cd</i> <div>ef</div> <b>gh</b> </div></div>",
+        );
+        doc.resolve(0.0);
+        let texts: Vec<String> = lines_in(&doc, "t").into_iter().map(|line| line.0).collect();
+        assert_eq!(texts, ["ef", "ab cd", "gh"]);
     }
 
     /// Chrome 159: `-webkit-text-security` shows a character for each UTF-16 unit, whatever

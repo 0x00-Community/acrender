@@ -408,6 +408,8 @@ pub struct BaseDocument {
     pub(crate) pending_style_image_nodes: Vec<NodeId>,
     /// acrender: elements whose `content` may be another image (layout/content_image.rs)
     pub(crate) pending_content_images: Vec<NodeId>,
+    /// acrender: selects with base appearance (base_select.rs)
+    pub(crate) base_selects: crate::base_select::BaseSelects,
 
     /// acrender: the values of counters and quotes
     pub(crate) generated: crate::generated::Generated,
@@ -597,6 +599,7 @@ impl BaseDocument {
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             pending_content_images: Vec::new(),
+            base_selects: Default::default(),
             generated: Default::default(),
             file_inputs: Default::default(),
             top_layer: Vec::new(),
@@ -2447,7 +2450,7 @@ impl BaseDocument {
         );
         let active_node_id = Some(hover_node_id);
 
-        let node_path = self.maybe_node_element_ancestors(active_node_id);
+        let node_path = self.hover_path(active_node_id);
         for &id in node_path.iter() {
             self.change_state(id, |node| node.active());
         }
@@ -2462,7 +2465,7 @@ impl BaseDocument {
             return false;
         };
 
-        let node_path = self.maybe_node_element_ancestors(Some(active_node_id));
+        let node_path = self.hover_path(Some(active_node_id));
         for &id in node_path.iter() {
             self.change_state(id, |node| node.unactive());
         }
@@ -2540,6 +2543,15 @@ impl BaseDocument {
         (hit, walk.scrollbar)
     }
 
+    /// The elements that are hovered with `node`, from the outermost one
+    fn hover_path(&self, node: Option<NodeId>) -> Vec<NodeId> {
+        let mut path = self.maybe_node_element_ancestors(node);
+        if let Some(picker) = path.iter().rposition(|&id| self.is_select_picker(id)) {
+            path.drain(..=picker);
+        }
+        path
+    }
+
     pub fn set_hover_to(&mut self, x: f32, y: f32) -> bool {
         // Record the pointer position in client (unscrolled) coordinates so
         // that `refresh_hover` can re-resolve hover state after layout or
@@ -2586,8 +2598,8 @@ impl BaseDocument {
             return scrollbar_changed;
         }
 
-        let old_node_path = self.maybe_node_element_ancestors(self.hover_node_id);
-        let new_node_path = self.maybe_node_element_ancestors(hover_node_id);
+        let old_node_path = self.hover_path(self.hover_node_id);
+        let new_node_path = self.hover_path(hover_node_id);
         let same_count = old_node_path
             .iter()
             .zip(&new_node_path)
@@ -2618,7 +2630,7 @@ impl BaseDocument {
             return false;
         };
 
-        let old_node_path = self.maybe_node_element_ancestors(Some(hover_node_id));
+        let old_node_path = self.hover_path(Some(hover_node_id));
         for &id in old_node_path.iter() {
             self.change_state(id, |node| node.unhover());
         }

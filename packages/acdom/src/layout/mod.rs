@@ -620,11 +620,9 @@ impl LayoutPassState<'_> {
 
                 // acrender: a select is a leaf sized by its rows (layout::select); a list box scrolls
                 // through all of them
-                if let Some(select) = element_data.select_data() {
+                if let Some(select) = element_data.select_data().filter(|s| s.drawn) {
                     let sizes = [select.content_size(), select.size_of_content()];
-                    let rows = select
-                        .list_box
-                        .then_some(select.row_height * select.items.len() as f32);
+                    let rows = select.list_box.then(|| select.rows().height() as f32);
                     let node = &self.doc.nodes[dom_node_id(node_id)];
                     let style = self.layout_style_of(node);
                     let mut output = compute_leaf_layout(

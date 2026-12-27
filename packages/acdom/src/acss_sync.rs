@@ -474,6 +474,7 @@ impl BaseDocument {
 
     /// `child` was appended or inserted: its `parent` is set and it is in the parent's `children`.
     pub(crate) fn acss_attached(&mut self, child: NodeId) {
+        self.base_select_changed(child);
         self.acss_standalone_changed(None);
         let Some(parent) = self.nodes.get(child).and_then(|n| n.dom_parent()) else {
             return;
@@ -538,6 +539,7 @@ impl BaseDocument {
     /// `child` was taken out of `old_parent`'s `children` (and its `parent` cleared).
     pub(crate) fn acss_detached(&mut self, child: NodeId, old_parent: NodeId) {
         self.acss_standalone_changed(None);
+        self.base_select_changed(old_parent);
         #[cfg(feature = "svg")]
         self.svg_changed(old_parent);
         let parent_is_element = self.acss_is_element(old_parent);
@@ -574,6 +576,7 @@ impl BaseDocument {
     /// The text children of `parent` changed (added, removed, or one of them was edited).
     pub(crate) fn acss_text_changed_in(&mut self, parent: NodeId) {
         self.acss_standalone_changed(None);
+        self.base_select_changed(parent);
         #[cfg(feature = "svg")]
         self.svg_changed(parent);
         if !self.acss_is_element(parent) {
@@ -609,6 +612,7 @@ impl BaseDocument {
     /// The attribute `name` of `node` was set or removed; it may have changed the element's state too.
     pub(crate) fn acss_attribute_changed(&mut self, node: NodeId, name: &QualName) {
         self.acss_standalone_changed(None);
+        self.base_select_changed(node);
         let Some(n) = self.nodes.get(node).filter(|n| n.is_element()) else {
             return;
         };
@@ -685,6 +689,7 @@ impl BaseDocument {
     /// The element state of `node` may have changed.
     pub(crate) fn acss_state_changed(&mut self, node: NodeId) {
         self.acss_standalone_changed(None);
+        self.base_select_changed(node);
         let Some(s) = self
             .nodes
             .get(node)

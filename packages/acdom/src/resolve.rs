@@ -103,6 +103,12 @@ impl BaseDocument {
             // acrender: acss restyles; its change list gives the boxes their styles and damage
             self.acss_restyle(current_time_for_animations);
             self.acss_take_damage();
+            // acrender: a select that has base appearance now is made of other elements, which
+            // need styles, and may have others in it
+            while self.attach_select_trees() {
+                self.acss_restyle(current_time_for_animations);
+                self.acss_take_damage();
+            }
             self.update_content_images(); // acrender
             self.resolve_generated();
             self.resolve_first_letters(); // acrender

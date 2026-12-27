@@ -52,6 +52,7 @@ mod acss_sync; // acrender
 mod adopted; // acrender
 mod animation_events; // acrender
 mod base;
+mod base_select; // acrender
 mod config;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;

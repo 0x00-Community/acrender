@@ -197,7 +197,8 @@ impl Node {
                 local_name!("select"),
                 local_name!("textarea"),
             ];
-            if controls.contains(&el.name.local) {
+            // (a select of base appearance is as wide as any other box)
+            if controls.contains(&el.name.local) && !self.has_base_select_appearance() {
                 flags |= acss_taffy::StyleFlags::IS_CONTROL;
             }
             if el.name.local == local_name!("button") {

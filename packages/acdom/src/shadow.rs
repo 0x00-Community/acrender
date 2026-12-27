@@ -112,7 +112,7 @@ impl Node {
         self.shadow.as_ref()?.root
     }
 
-    /// Whether this is a shadow root this crate made (of a `<details>`), of which a page sees nothing
+    /// Whether this is a shadow root this crate made (of a `<details>` or a `<select>`), of which a page sees nothing
     #[inline]
     pub fn is_own_shadow_root(&self) -> bool {
         self.shadow.as_ref().is_some_and(|links| links.own)
@@ -261,7 +261,7 @@ impl BaseDocument {
     }
 
     /// Has the slots of the shadow root `root` worked out again
-    fn queue_slots(&mut self, root: NodeId) {
+    pub(crate) fn queue_slots(&mut self, root: NodeId) {
         let Some(node) = self.nodes.get_mut(root) else {
             return;
         };
@@ -570,9 +570,12 @@ impl BaseDocument {
 
         let slots = self.nodes[root].links_mut().slots.clone();
         let own = self.nodes[root].is_own_shadow_root();
-        let mut given = match own {
-            true => self.details_slottables(host),
-            false => self.slottables(root, host, &slots),
+        let select = own.then(|| self.select_slottables(host)).flatten();
+        let own = own && select.is_none();
+        let mut given = match (select, own) {
+            (Some(given), _) => given,
+            (None, true) => self.details_slottables(host),
+            (None, false) => self.slottables(root, host, &slots),
         };
         given.resize_with(slots.len(), ThinVec::new);
         if own

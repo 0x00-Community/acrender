@@ -371,10 +371,7 @@ fn build_with_marks(
     let annotation = super::ruby::is_annotation(nodes, root_node);
     let mut ruby = Building::new(std::mem::take(&mut text_layout.rubies), annotation); // acrender
 
-    let content: Vec<NodeId> = (root_node.before().into_iter())
-        .chain(root_node.box_children())
-        .chain(root_node.after())
-        .collect();
+    let content = root_node.boxes_and_pseudos();
     // acrender
     let mut bidi = Bidi::with(marks, base_direction);
     let overridden = (block_style.map(|style| acss_to_parley::own_bidi_controls(style)))
@@ -721,10 +718,7 @@ fn build_with_marks(
                         (DisplayOutside::None, DisplayInside::Contents) => {
                             spans.push(builder, Span::Contents(node_id));
                             pending.push(Step::Close(None, false));
-                            let inside = (node.before().into_iter())
-                                .chain(node.box_children())
-                                .chain(node.after());
-                            let inside: Vec<NodeId> = inside.collect();
+                            let inside = node.boxes_and_pseudos();
                             pending.extend(
                                 (inside.into_iter().rev()).map(|child| Step::Visit(child, node_id)),
                             );
@@ -785,11 +779,7 @@ fn build_with_marks(
                                 pending.insert(pending.len() - edges, step);
                             } else {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                                let inside = || {
-                                    (node.before().into_iter())
-                                        .chain(node.box_children())
-                                        .chain(node.after())
-                                };
+                                let inside = || node.boxes_and_pseudos().into_iter();
                                 let in_bidi = (node.style())
                                     .map(|style| acss_to_parley::bidi_controls(style))
                                     .filter(|(start, _)| {

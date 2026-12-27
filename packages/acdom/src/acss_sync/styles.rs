@@ -230,6 +230,9 @@ impl BaseDocument {
         if drawn_same {
             return;
         }
+        if !pseudo {
+            self.note_base_select(node_id);
+        }
         self.scroll_anchors_restyled(node_id, old.as_deref(), new.as_deref());
         let damage = style_damage(old.as_deref(), new.as_deref(), impact, pseudo);
         let puts = |style: &Option<Arc<ComputedStyle>>| {

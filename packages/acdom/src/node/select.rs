@@ -14,6 +14,8 @@ pub enum SelectItemKind {
     Option,
     /// An `<optgroup>`'s label
     Group,
+    /// A `<hr>` between options: some room in a list box, a line in a drop-down box's list
+    Separator,
 }
 
 #[derive(Clone)]
@@ -25,12 +27,17 @@ pub struct SelectItem {
     /// The option is disabled, or its optgroup is
     pub disabled: bool,
     pub selected: bool,
+    /// Its `display` is `none`, or that of something it is in: it has no row
+    pub hidden: bool,
     /// The label, laid out on one line in the select's font (device pixels)
     pub layout: parley::Layout<TextBrush>,
 }
 
 #[derive(Clone, Default)]
 pub struct SelectData {
+    /// Whether the select draws all this itself: with base appearance it is made of boxes, and
+    /// this is for the list a drop-down box may open
+    pub drawn: bool,
     /// Rows instead of a drop-down box
     pub list_box: bool,
     /// The display size: the rows a list box shows
@@ -38,6 +45,10 @@ pub struct SelectData {
     pub items: Vec<SelectItem>,
     /// The item a drop-down box shows (the first selected option)
     pub shown: Option<usize>,
+    /// Whether a drop-down box takes several options, which its list marks
+    pub several: bool,
+    /// What such a box shows instead of a label while more than one is selected
+    pub summary: Option<parley::Layout<TextBrush>>,
     /// The widest label, indent included (CSS px)
     pub label_width: f32,
     /// One row of a list box, or of a drop-down box's picker (CSS px)
@@ -51,6 +62,9 @@ pub struct SelectData {
     /// arrow) and above and below a drop-down box's label: Chrome's internal padding of the
     /// select, or its options' (CSS px)
     pub inset: SelectInset,
+    /// The indent of an option inside an `<optgroup>` (CSS px): Chrome's 20px of padding in a list
+    /// box, and the four spaces it puts before the label in a drop-down box
+    pub indent: f32,
 }
 
 /// acrender: see [`SelectData::inset`] (CSS px)
@@ -62,11 +76,6 @@ pub struct SelectInset {
 }
 
 impl SelectData {
-    /// The indent of an option inside an `<optgroup>` (CSS px)
-    pub fn indent(&self) -> f32 {
-        self.font_size * 1.25
-    }
-
     /// The width a drop-down box keeps for its arrow (CSS px)
     pub fn arrow_width(&self) -> f32 {
         self.inset.end
@@ -97,17 +106,42 @@ impl SelectData {
             if self.items.is_empty() {
                 return (0.0, 0.0);
             }
-            let rows = self.items.len() as f32;
-            return (self.content_size().0, self.row_height * rows);
+            return (self.content_size().0, self.rows().height() as f32);
         }
-        let shown = self.shown.or_else(|| self.options().next().map(|(i, _)| i));
-        let label = shown.and_then(|i| self.items.get(i));
-        let width = label.map_or(0.0, |item| item.layout.width() / item.layout.scale());
+        let first = || Some(&self.options().next()?.1.layout);
+        let label = self.label().or_else(first);
+        let width = label.map_or(0.0, |label| label.width() / label.scale());
         let line = label.map_or(0.0, |_| self.font_height);
         (
             width + self.inset.start + self.inset.end,
             line + 2.0 * self.inset.block,
         )
+    }
+
+    /// Where the rows of a list box are (CSS px)
+    pub fn rows(&self) -> SelectRows {
+        self.rows_of(f64::from(self.row_height), f64::from(self.font_size) * 0.5)
+    }
+
+    fn rows_of(&self, height: f64, separator: f64) -> SelectRows {
+        let mut edges = Vec::with_capacity(self.items.len() + 1);
+        let mut at = 0.0;
+        edges.push(at);
+        for item in &self.items {
+            at += match item.kind {
+                _ if item.hidden => 0.0,
+                SelectItemKind::Separator => separator,
+                SelectItemKind::Option | SelectItemKind::Group => height,
+            };
+            edges.push(at);
+        }
+        SelectRows { edges }
+    }
+
+    /// What a drop-down box shows
+    pub fn label(&self) -> Option<&parley::Layout<TextBrush>> {
+        let shown = || Some(&self.items.get(self.shown?)?.layout);
+        self.summary.as_ref().or_else(shown)
     }
 
     /// The options, in the order of the select's list of options: (item index, item)
@@ -129,6 +163,39 @@ impl SelectData {
     }
 }
 
+/// Where the rows of a select's items are, one after the other
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectRows {
+    /// The top of each row, and the bottom of the last
+    edges: Vec<f64>,
+}
+
+impl SelectRows {
+    /// The height all rows take
+    pub fn height(&self) -> f64 {
+        self.edges.last().copied().unwrap_or_default()
+    }
+
+    /// The top and the bottom of the row of item `item`, one and the same when it has none
+    pub fn row(&self, item: usize) -> (f64, f64) {
+        let edge = |at: usize| self.edges.get(at).copied().unwrap_or(self.height());
+        (edge(item), edge(item + 1))
+    }
+
+    /// The item whose row is at `offset` from the top of the first
+    pub fn at(&self, offset: f64) -> Option<usize> {
+        if offset < 0.0 || offset >= self.height() {
+            return None;
+        }
+        self.edges
+            .partition_point(|&edge| edge <= offset)
+            .checked_sub(1)
+    }
+}
+
+/// The room a `<hr>` takes in the list of a drop-down box (CSS px)
+const PICKER_SEPARATOR: f64 = 9.0;
+
 /// An open drop-down box's list of options: drawn above the page (it is not in the document), in
 /// viewport coordinates (CSS px). `rows` is one row per item of the select's [`SelectData`].
 #[derive(Clone, Debug, PartialEq)]
@@ -138,6 +205,8 @@ pub struct SelectPicker {
     /// Space above the first row and below the last
     pub padding: f64,
     pub row_height: f64,
+    /// The room before the labels for the marks of the selected ones, none without
+    pub marks: f64,
     /// How far the rows are scrolled
     pub scroll: f64,
     /// The highlighted item (an item index)
@@ -145,35 +214,29 @@ pub struct SelectPicker {
 }
 
 impl SelectPicker {
-    /// The height all rows take
-    pub fn rows_height(&self, rows: usize) -> f64 {
-        rows as f64 * self.row_height
+    /// Where its rows are, those of `select`
+    pub fn rows(&self, select: &SelectData) -> SelectRows {
+        select.rows_of(self.row_height, PICKER_SEPARATOR)
     }
 
     /// The farthest the rows scroll
-    pub fn max_scroll(&self, rows: usize) -> f64 {
-        (self.rows_height(rows) + 2.0 * self.padding - self.rect.height()).max(0.0)
+    pub fn max_scroll(&self, rows: &SelectRows) -> f64 {
+        (rows.height() + 2.0 * self.padding - self.rect.height()).max(0.0)
     }
 
     /// The item under a viewport point: `Err(())` outside the picker, `Ok(None)` inside it but on
     /// no row
     #[allow(clippy::result_unit_err)]
-    pub fn item_at(&self, rows: usize, x: f64, y: f64) -> Result<Option<usize>, ()> {
+    pub fn item_at(&self, rows: &SelectRows, x: f64, y: f64) -> Result<Option<usize>, ()> {
         if !self.rect.contains(kurbo::Point::new(x, y)) {
             return Err(());
         }
-        let offset = y - self.rect.y0 - self.padding + self.scroll;
-        if offset < 0.0 {
-            return Ok(None);
-        }
-        let row = (offset / self.row_height).floor() as usize;
-        Ok((row < rows).then_some(row))
+        Ok(rows.at(y - self.rect.y0 - self.padding + self.scroll))
     }
 
     /// Scrolls just enough to show `item` whole
-    pub fn reveal(&mut self, rows: usize, item: usize) {
-        let top = item as f64 * self.row_height;
-        let bottom = top + self.row_height;
+    pub fn reveal(&mut self, rows: &SelectRows, item: usize) {
+        let (top, bottom) = rows.row(item);
         let view = self.rect.height() - 2.0 * self.padding;
         if top < self.scroll {
             self.scroll = top;

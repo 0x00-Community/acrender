@@ -249,16 +249,14 @@ select {
     white-space: nowrap;
 }
 
-select[multiple],
-select[size] {
+select:where([multiple], [size]) {
     overflow-x: hidden;
     overflow-y: auto;
     vertical-align: text-bottom;
     border-radius: 2px;
 }
 
-select[size="0"]:not([multiple]),
-select[size="1"]:not([multiple]) {
+select:where([size="0"], [size="1"]):where(:not([multiple])) {
     overflow: visible;
     vertical-align: baseline;
     border-radius: 0;
@@ -272,6 +270,160 @@ select:disabled {
     color: light-dark(GrayText, #AAAAAA);
     border-color: rgba(118, 118, 118, 0.3);
     opacity: 0.7;
+}
+
+/* acrender: a select, its options and groups with base appearance
+   (https://drafts.csswg.org/css-forms-1/#base-appearance), as in Chrome's html.css. What the
+   parts are is in src/base_select.rs. `:-acss-base-select` matches a <select> with
+   `appearance: base-select`, a picker with it whose select has it too, and what is in either */
+select:-acss-base-select {
+    display: inline-flex;
+    gap: 0.5em;
+    min-inline-size: calc-size(auto, max(size, 24px));
+    min-block-size: calc-size(auto, max(size, 24px, 1lh));
+    padding-block: 0.25em;
+    padding-inline: 0.5em;
+    border: 1px solid currentColor;
+    border-radius: 0.5em;
+    background-color: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    word-spacing: inherit;
+    text-shadow: inherit;
+    text-rendering: inherit;
+    text-align: initial;
+    text-indent: initial;
+    text-transform: initial;
+    align-items: initial;
+    white-space: initial;
+    vertical-align: baseline;
+    overflow: visible;
+    cursor: default;
+    user-select: none;
+    opacity: 1;
+}
+
+select:-acss-base-select:focus {
+    outline: none;
+}
+
+select:-acss-base-select:focus-visible,
+option:-acss-base-select:focus-visible {
+    outline: auto 1px #4D90FE;
+}
+
+select:enabled:-acss-base-select:hover,
+option:enabled:-acss-base-select:hover {
+    background-color: color-mix(currentColor 10%, transparent);
+}
+
+select:enabled:-acss-base-select:active,
+option:enabled:-acss-base-select:active {
+    background-color: color-mix(currentColor 20%, transparent);
+}
+
+select:disabled:-acss-base-select {
+    border-color: currentColor;
+    color: color-mix(currentColor 50%, transparent);
+    cursor: not-allowed;
+}
+
+select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])):-acss-base-select {
+    display: inline-block;
+    box-sizing: content-box;
+    overflow: auto;
+    border-radius: 0;
+    padding: 0;
+    gap: normal;
+    min-inline-size: auto;
+    min-block-size: auto;
+    block-size: calc(max(24px, 1lh) * attr(size type(<integer>), 4));
+}
+
+select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])):-acss-base-select:is(:hover, :active) {
+    background-color: transparent;
+}
+
+select > button:first-child:-acss-base-select {
+    all: unset;
+    display: contents;
+    interactivity: inert;
+}
+
+select::picker-icon {
+    content: counter(fake-counter-name, disclosure-open);
+    display: block;
+    margin-inline-start: auto;
+}
+
+select::picker(select) {
+    display: none;
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    border: 1px solid;
+    box-sizing: border-box;
+    inline-size: fit-content;
+    block-size: fit-content;
+    min-inline-size: anchor-size(self-inline);
+    min-block-size: 1lh;
+    max-block-size: stretch;
+    overflow: auto;
+    color: CanvasText;
+    background-color: Canvas;
+    position-area: self-block-end span-self-inline-end;
+    position-try-order: most-block-size;
+    position-try-fallbacks:
+        self-block-start span-self-inline-end,
+        self-block-end span-self-inline-start,
+        self-block-start span-self-inline-start;
+}
+
+select::picker(select):popover-open:-acss-base-select {
+    display: block;
+}
+
+option:-acss-base-select {
+    display: flex;
+    gap: 0.5em;
+    align-items: center;
+    min-inline-size: 24px;
+    min-block-size: max(24px, 1lh);
+    padding-block: 0;
+    padding-inline: 0.5em;
+    white-space: nowrap;
+}
+
+select:enabled option:disabled:-acss-base-select {
+    color: color-mix(currentColor 50%, transparent);
+}
+
+option::checkmark {
+    content: '\2713' / '';
+}
+
+option:not(:checked)::checkmark {
+    visibility: hidden;
+}
+
+optgroup:-acss-base-select {
+    font-weight: bolder;
+}
+
+optgroup option:-acss-base-select {
+    font-weight: normal;
+}
+
+optgroup > legend:-acss-base-select {
+    min-block-size: 1lh;
+    padding-inline: 0.5em;
+    unicode-bidi: isolate;
+}
+
+select:enabled optgroup:disabled > legend:-acss-base-select {
+    color: color-mix(currentColor 50%, transparent);
 }
 
 /* acrender: like Chrome: a colour input is a small button showing its colour (blitz-paint form_controls.rs) */

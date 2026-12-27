@@ -293,7 +293,11 @@ impl ElementCx<'_, '_> {
             NativeKind::TextField
         } else if *name == local_name!("textarea") {
             NativeKind::TextArea
-        } else if self.element.select_data().is_some_and(|s| !s.list_box) {
+        } else if self
+            .element
+            .select_data()
+            .is_some_and(|s| s.drawn && !s.list_box)
+        {
             NativeKind::MenuList
         } else {
             return None;
@@ -661,7 +665,7 @@ impl ElementCx<'_, '_> {
     /// acrender: a `<select>`: a drop-down box's first selected option and arrow, or a list box's
     /// rows (see blitz-dom `layout::select`)
     pub(super) fn draw_select(&self, scene: &mut impl PaintScene) {
-        let Some(select) = self.element.select_data() else {
+        let Some(select) = self.element.select_data().filter(|s| s.drawn) else {
             return;
         };
         let color = values::current_color(&self.style);
@@ -674,12 +678,18 @@ impl ElementCx<'_, '_> {
                 return;
             }
             let scroll = self.node.scroll_offset().y * self.scale;
-            let first = (scroll / row).floor().max(0.0) as usize;
-            let last = ((scroll + self.frame.padding_box.height()) / row).ceil() as usize;
+            let rows = select.rows();
+            let seen = scroll..scroll + self.frame.padding_box.height();
             let focused = self.node.is_focussed();
-            let indent = select.indent() as f64 * self.scale;
-            for (i, item) in select.items.iter().enumerate().take(last + 1).skip(first) {
-                let y = content.y0 + i as f64 * row;
+            let indent = select.indent as f64 * self.scale;
+            for (i, item) in select.items.iter().enumerate() {
+                let (top, bottom) = rows.row(i);
+                let (top, bottom) = (top * self.scale, bottom * self.scale);
+                let separates = item.kind == acdom::node::SelectItemKind::Separator;
+                if bottom <= seen.start || top > seen.end || top == bottom || separates {
+                    continue;
+                }
+                let y = content.y0 + top;
                 let mut fg = if item.disabled { DISABLED_TEXT } else { color };
                 if item.selected {
                     let band = kurbo::Rect::new(
@@ -726,7 +736,7 @@ impl ElementCx<'_, '_> {
         }
         let arrow = select.arrow_width() as f64 * self.scale;
         let start = content.x0 + select.inset.start as f64 * self.scale;
-        if let Some(item) = select.shown.and_then(|i| select.items.get(i)) {
+        if let Some(layout) = select.label() {
             let label = kurbo::Rect::new(
                 start.min(content.x1),
                 content.y0,
@@ -734,11 +744,11 @@ impl ElementCx<'_, '_> {
                 content.y1,
             );
             scene.push_clip_layer(Fill::NonZero, self.transform, &label);
-            let y = content.y0 + (content.height() - item.layout.height() as f64) / 2.0;
+            let y = content.y0 + (content.height() - layout.height() as f64) / 2.0;
             text.color = Some(color);
             crate::text::stroke_text(
                 scene,
-                item.layout.lines(),
+                layout.lines(),
                 doc,
                 self.transform * Affine::translate((start, y)),
                 self.scale,
@@ -812,14 +822,23 @@ pub(crate) fn draw_picker(
     );
     scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &shape);
     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &shape);
+    let rows = picker.rows(select);
     let row = picker.row_height * scale;
     let top = rect.y0 + picker.padding * scale - picker.scroll * scale;
-    let indent = select.indent() as f64 * scale;
+    let indent = select.indent as f64 * scale;
     let pad = 10.0 * scale;
+    let marks = picker.marks * scale;
     let mut text = crate::text::DrawTextContext::default();
     for (i, item) in select.items.iter().enumerate() {
-        let y = top + i as f64 * row;
-        if y + row < rect.y0 || y > rect.y1 {
+        let (y, bottom) = rows.row(i);
+        let (y, bottom) = (top + y * scale, top + bottom * scale);
+        if y == bottom || bottom < rect.y0 || y > rect.y1 {
+            continue;
+        }
+        if item.kind == acdom::node::SelectItemKind::Separator {
+            let at = ((y + bottom - scale) / 2.0).round();
+            let line = kurbo::Rect::new(rect.x0 + pad, at, rect.x1 - pad, at + scale);
+            scene.fill(Fill::NonZero, Affine::IDENTITY, PICKER_EDGE, None, &line);
             continue;
         }
         let active = picker.active == Some(i) && !item.disabled;
@@ -841,7 +860,23 @@ pub(crate) fn draw_picker(
         } else {
             color
         });
-        let x = rect.x0 + pad + if item.grouped { indent } else { 0.0 };
+        if let Some(ink) = text.color.filter(|_| item.selected && marks > 0.0) {
+            let side = marks * 0.55;
+            let from = Point::new(rect.x0 + pad, y + (row - side) / 2.0);
+            let mut check = BezPath::new();
+            check.move_to((from.x, from.y + side * 0.55));
+            check.line_to((from.x + side * 0.38, from.y + side * 0.9));
+            check.line_to((from.x + side, from.y + side * 0.1));
+            let stroke = Stroke {
+                width: 1.5 * scale,
+                join: Join::Round,
+                start_cap: Cap::Round,
+                end_cap: Cap::Round,
+                ..Stroke::default()
+            };
+            scene.stroke(&stroke, Affine::IDENTITY, ink, None, &check);
+        }
+        let x = rect.x0 + pad + marks + if item.grouped { indent } else { 0.0 };
         let y = y + (row - item.layout.height() as f64) / 2.0;
         crate::text::stroke_text(
             scene,

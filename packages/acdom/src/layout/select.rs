@@ -31,11 +31,11 @@ pub fn select_mode(multiple: bool, size: Option<&str>) -> (u32, bool) {
         .and_then(parse_non_negative_integer)
         .filter(|&n| n > 0)
         .unwrap_or(if multiple { 4 } else { 1 });
-    (size, multiple || size > 1)
+    (size, size > 1)
 }
 
 /// An option's label: its `label` attribute when not empty, else its text with whitespace stripped and collapsed
-fn label(doc: &BaseDocument, id: NodeId) -> String {
+pub(crate) fn label(doc: &BaseDocument, id: NodeId) -> String {
     let node = &doc.nodes[id];
     if let Some(label) = node.attr(local_name!("label")).filter(|l| !l.is_empty()) {
         return label.to_owned();
@@ -52,16 +52,11 @@ struct Row {
     grouped: bool,
     disabled: bool,
     selected: bool,
+    hidden: bool,
     text: String,
 }
 
 fn rows(doc: &BaseDocument, select: NodeId) -> Vec<Row> {
-    let is = |id: NodeId, name: &str| {
-        doc.nodes[id]
-            .data
-            .downcast_element()
-            .is_some_and(|e| *e.name.local == *name)
-    };
     let has = |id: NodeId, name| doc.nodes[id].attr(name).is_some();
     let option = |id: NodeId, grouped: bool, group_disabled: bool| Row {
         node: id,
@@ -71,34 +66,34 @@ fn rows(doc: &BaseDocument, select: NodeId) -> Vec<Row> {
         selected: doc.nodes[id]
             .element_data()
             .is_some_and(|e| e.element_state.contains(ElementState::CHECKED)),
+        hidden: doc.is_hidden_in_select(id),
         text: label(doc, id),
     };
     let mut rows = Vec::new();
-    for &child in &doc.nodes[select].children {
-        if is(child, "option") {
-            rows.push(option(child, false, false));
-        } else if is(child, "optgroup") {
-            let disabled = has(child, local_name!("disabled"));
-            let text = doc.nodes[child]
-                .attr(local_name!("label"))
-                .unwrap_or_default()
-                .to_owned();
-            rows.push(Row {
-                node: child,
-                kind: SelectItemKind::Group,
-                grouped: false,
-                disabled,
-                selected: false,
-                text,
-            });
-            for &inner in &doc.nodes[child].children {
-                if is(inner, "option") {
-                    rows.push(option(inner, true, disabled));
-                }
-            }
+    doc.visit_select(select, &mut |node, group, kind| {
+        let disabled = |group| has(group, local_name!("disabled"));
+        if kind == SelectItemKind::Option {
+            rows.push(option(node, group.is_some(), group.is_some_and(disabled)));
+            return;
         }
-    }
+        let text = doc.nodes[node].attr(local_name!("label"));
+        let text = text.filter(|_| kind == SelectItemKind::Group);
+        rows.push(Row {
+            node,
+            kind,
+            grouped: false,
+            disabled: disabled(node),
+            selected: false,
+            hidden: doc.is_hidden_in_select(node),
+            text: text.unwrap_or_default().to_owned(),
+        });
+    });
     rows
+}
+
+/// What a drop-down box that takes several options says while it has `selected` ones, more than one
+pub(crate) fn several_selected(selected: usize) -> String {
+    format!("{selected} selected")
 }
 
 pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
@@ -109,10 +104,8 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
     let element = doc.nodes[select]
         .element_data()
         .expect("a select is an element");
-    let (size, list_box) = select_mode(
-        element.has_attr(local_name!("multiple")),
-        element.attr(local_name!("size")),
-    );
+    let multiple = element.has_attr(local_name!("multiple"));
+    let (size, list_box) = select_mode(multiple, element.attr(local_name!("size")));
     let rows = rows(doc, select);
 
     let font_size = acss_to_parley::font_size(&styles);
@@ -133,6 +126,9 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
 
     let mut items = Vec::with_capacity(rows.len());
     let font_lines;
+    let space;
+    let several = multiple && !list_box;
+    let mut summary = None;
     {
         let mut font_ctx = doc.font_ctx.lock().unwrap();
         // acrender: the options' scripts' fallbacks, before they are shaped
@@ -162,8 +158,19 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
                 grouped: row.grouped,
                 disabled: row.disabled,
                 selected: row.selected,
+                hidden: row.hidden,
                 layout,
             });
+        }
+        let selected = items.iter().filter(|item| item.selected).count();
+        if several && selected > 1 {
+            let mut builder =
+                doc.layout_ctx
+                    .tree_builder(&mut font_ctx, scale, true, &parley_style);
+            builder.push_text(&several_selected(selected));
+            let mut layout = builder.build().0;
+            layout.break_all_lines(None);
+            summary = Some(layout);
         }
         // acrender: the font's own line, whatever the select's `line-height` (Chrome sizes a
         // drop-down box by its font's height and forces `line-height: normal` on its options)
@@ -174,6 +181,7 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
         builder.push_text(" ");
         let mut layout = builder.build().0;
         layout.break_all_lines(None);
+        space = layout.full_width() / scale;
         font_lines = crate::font_metrics::rounded_font_lines(&layout, font_size, scale);
     }
     let (font_height, line_spacing) = font_lines.unwrap_or((row_height, row_height));
@@ -214,21 +222,31 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
         (false, false) => (SelectInset::default(), row_height),
     };
     let mut data = SelectData {
+        drawn: !styles.has_base_select_appearance(),
         list_box,
         size,
         items,
         shown: None,
+        several,
+        summary,
         label_width: 0.0,
         row_height,
         font_size,
         font_height,
         inset,
+        indent: match list_box {
+            true => 18.0 * zoom,
+            false => 4.0 * space,
+        },
     };
-    let indent = data.indent();
+    let indent = data.indent;
     data.label_width = data
         .items
         .iter()
+        // (Chrome 159: a drop-down box is as wide as its hidden options too)
+        .filter(|item| !(list_box && item.hidden))
         .map(|item| item.layout.width() / scale + if item.grouped { indent } else { 0.0 })
+        .chain(data.summary.iter().map(|summary| summary.width() / scale))
         .fold(0.0, f32::max);
     let shown = data
         .options()
@@ -256,13 +274,87 @@ mod tests {
         assert_eq!(parse_non_negative_integer("x3"), None);
     }
 
+    /// As Chrome 159 has them
+    #[test]
+    fn hidden_options_have_no_row_and_a_rule_has_half_a_line() {
+        use crate::traits::shell::{ColorScheme, Viewport};
+        let config = crate::DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..Default::default()
+        };
+        let options = "<option id=a>abc</option><option id=b hidden>abcdeabcde</option><hr>
+             <optgroup id=g label=de><option>abcd</option><hr hidden></optgroup>";
+        let html = format!(
+            "<style>select {{ font: 20px 'Go Mono' }}</style>
+             <select id=l size=9>{options}</select><select id=d>{options}</select>"
+        );
+        let mut doc = crate::test_html::load(&html, config);
+        doc.resolve(0.0);
+        let data = |doc: &BaseDocument, id: &str| {
+            let node = &doc.nodes[doc.get_element_by_id(id).unwrap()];
+            node.element_data().unwrap().select_data().unwrap().clone()
+        };
+        let tops = |doc: &BaseDocument| {
+            let data = data(doc, "l");
+            let row = f64::from(data.row_height);
+            let rows = data.rows();
+            let of = |item| {
+                let (top, bottom) = rows.row(item);
+                ((top / row * 100.0).round(), bottom - top)
+            };
+            (0..data.items.len())
+                .map(of)
+                .map(|(top, height)| (top, (height / row * 100.0).round()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tops(&doc),
+            [
+                (0.0, 100.0),
+                (100.0, 0.0),
+                (100.0, 40.0),
+                (140.0, 100.0),
+                (240.0, 100.0),
+                (340.0, 0.0)
+            ]
+        );
+        let list = data(&doc, "l");
+        assert_eq!(list.indent, 18.0);
+        let (rows, row) = (list.rows(), f64::from(list.row_height));
+        assert_eq!(rows.at(-1.0), None);
+        assert_eq!(rows.at(row + 1.0), Some(2));
+        assert_eq!(rows.at(rows.height()), None);
+        assert_eq!(list.label_width.round(), 48.0 + 18.0);
+        let box_ = data(&doc, "d");
+        assert_eq!(box_.indent.round(), 48.0);
+        assert_eq!(box_.label_width.round(), 120.0);
+        let b = doc.get_element_by_id("b").unwrap();
+        doc.mutate().clear_attribute(b, crate::qual_name!("hidden"));
+        let g = doc.get_element_by_id("g").unwrap();
+        doc.mutate()
+            .set_attribute(g, crate::qual_name!("hidden"), "");
+        doc.resolve(0.0);
+        assert_eq!(
+            tops(&doc),
+            [
+                (0.0, 100.0),
+                (100.0, 100.0),
+                (200.0, 40.0),
+                (240.0, 0.0),
+                (240.0, 0.0),
+                (240.0, 0.0)
+            ]
+        );
+    }
+
     #[test]
     fn display_size() {
         assert_eq!(select_mode(false, None), (1, false));
         assert_eq!(select_mode(true, None), (4, true));
         assert_eq!(select_mode(false, Some("3")), (3, true));
         assert_eq!(select_mode(false, Some("0")), (1, false));
-        assert_eq!(select_mode(true, Some("1")), (1, true));
+        assert_eq!(select_mode(true, Some("1")), (1, false));
         assert_eq!(select_mode(false, Some("nope")), (1, false));
     }
 }
