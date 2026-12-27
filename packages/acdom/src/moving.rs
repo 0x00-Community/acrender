@@ -501,7 +501,8 @@ fn movers(element: &ElementData) -> impl Iterator<Item = Mover> + '_ {
         .flatten()
         .map(|layer| &layer.image);
     element
-        .image_data()
+        .shown_image()
+        .map(|(image, _)| image)
         .into_iter()
         .chain(layers)
         .filter_map(Mover::of)
@@ -599,4 +600,4 @@ impl BaseDocument {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

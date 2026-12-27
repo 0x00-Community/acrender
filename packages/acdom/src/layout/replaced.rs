@@ -14,7 +14,8 @@ use taffy::{
 /// cannot show its picture is a box with its text ([`ElementData::missing_image`]).
 pub(crate) fn is_replaced_element(element: &ElementData) -> bool {
     let tag_name = &element.name.local;
-    (*tag_name == local_name!("object") && (element.shows_document || element.shows_image))
+    element.content_image().is_some()
+        || (*tag_name == local_name!("object") && (element.shows_document || element.shows_image))
         || (*tag_name == local_name!("img") && element.image_text().is_none())
         || *tag_name == local_name!("svg")
         || *tag_name == local_name!("canvas")
@@ -435,50 +436,49 @@ impl LayoutPassState<'_> {
         };
 
         // Get the element's intrinsic dimensions and default object size
-        let (intrinsic_sizes, default_object_size) = match &element_data.special_data {
+        let shown = element_data.shown_image();
+        let density = shown.map_or(1.0, |(_, density)| density as f32);
+        let (intrinsic_sizes, default_object_size) = match shown.map(|(image, _)| image) {
             _ if content_sizes.is_some() => {
                 (content_sizes.unwrap_or_default(), DEFAULT_OBJECT_SIZE)
             }
             // acrender: an <object> or an <embed> has no size until its picture is here
-            SpecialElementData::None if element_data.shows_image => {
+            None if element_data.shows_image
+                && matches!(element_data.special_data, SpecialElementData::None) =>
+            {
                 (IntrinsicSizes::default(), taffy::Size::ZERO)
             }
-            SpecialElementData::Image(image_data) => match &**image_data {
-                ImageData::Raster(image) => {
-                    let image = node.style().map_or(image, |style| image.oriented(style));
-                    let (width, height) = (image.width as f32, image.height as f32);
-                    // acrender: `srcset`
-                    let density = element_data.image_density() as f32;
-                    (
-                        IntrinsicSizes {
-                            width: Some(width / density),
-                            height: Some(height / density),
-                            ratio: Some(width / height),
-                        },
-                        DEFAULT_OBJECT_SIZE,
-                    )
-                }
-                // acrender: only what CSS gives an <svg>: a ratio when it has a viewBox or both sizes
-                #[cfg(feature = "svg")]
-                ImageData::Svg(svg) => {
-                    let density = element_data.image_density() as f32;
-                    let (width, height) = (
-                        svg.intrinsic_width().map(|width| width / density),
-                        svg.intrinsic_height().map(|height| height / density),
-                    );
-                    let of_sides = width.zip(height).filter(|(w, h)| *w > 0.0 && *h > 0.0);
-                    let ratio = of_sides.map(|(w, h)| w / h);
-                    (
-                        IntrinsicSizes {
-                            width,
-                            height,
-                            ratio: ratio.or_else(|| svg.viewbox_aspect_ratio()),
-                        },
-                        DEFAULT_OBJECT_SIZE,
-                    )
-                }
-                ImageData::None => (IntrinsicSizes::default(), taffy::Size::ZERO),
-            },
+            Some(ImageData::Raster(image)) => {
+                let image = node.style().map_or(image, |style| image.oriented(style));
+                let (width, height) = (image.width as f32, image.height as f32);
+                (
+                    IntrinsicSizes {
+                        width: Some(width / density),
+                        height: Some(height / density),
+                        ratio: Some(width / height),
+                    },
+                    DEFAULT_OBJECT_SIZE,
+                )
+            }
+            // acrender: only what CSS gives an <svg>: a ratio when it has a viewBox or both sizes
+            #[cfg(feature = "svg")]
+            Some(ImageData::Svg(svg)) => {
+                let (width, height) = (
+                    svg.intrinsic_width().map(|width| width / density),
+                    svg.intrinsic_height().map(|height| height / density),
+                );
+                let of_sides = width.zip(height).filter(|(w, h)| *w > 0.0 && *h > 0.0);
+                let ratio = of_sides.map(|(w, h)| w / h);
+                (
+                    IntrinsicSizes {
+                        width,
+                        height,
+                        ratio: ratio.or_else(|| svg.viewbox_aspect_ratio()),
+                    },
+                    DEFAULT_OBJECT_SIZE,
+                )
+            }
+            Some(ImageData::None) => (IntrinsicSizes::default(), taffy::Size::ZERO),
             _ if element_data.missing_image() == Some(MissingImage::Icon) => {
                 let side = MissingImage::ICON as f32;
                 (

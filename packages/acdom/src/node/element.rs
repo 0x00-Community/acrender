@@ -48,6 +48,8 @@ pub struct ElementData {
     pub border_images: ThinVec<Option<ImageResourceData>>,
     /// acrender: those of the background of its first line (`::first-line`)
     pub first_line_images: ThinVec<Option<ImageResourceData>>,
+    /// acrender: the image of `content`, which is all that is in the element then
+    pub(crate) content_image: Option<Box<ContentImage>>,
 
     /// Parley text layout (elements with inline inner display mode only)
     pub inline_layout_data: Option<Box<TextLayout>>,
@@ -450,6 +452,7 @@ impl Clone for ElementData {
             mask_images: self.mask_images.clone(),
             border_images: self.border_images.clone(),
             first_line_images: self.first_line_images.clone(),
+            content_image: None,
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
             template_contents: self.template_contents,
@@ -592,6 +595,7 @@ impl ElementData {
             mask_images: ThinVec::new(),
             border_images: ThinVec::new(),
             first_line_images: ThinVec::new(),
+            content_image: None,
 
             animated: None,
             style: None,
@@ -760,6 +764,37 @@ impl ElementData {
     /// acrender: how many pixels of the picture an `<img>` shows go to a CSS px (`srcset`)
     pub fn image_density(&self) -> f64 {
         self.image_shown.as_ref().map_or(1.0, |shown| shown.density)
+    }
+
+    /// acrender: the image that `content` puts in place of what is in the element. An `<img>` shows its own
+    /// where that one cannot be had, as in Chrome
+    pub(crate) fn content_image(&self) -> Option<&ContentImage> {
+        let image = self.content_image.as_deref()?;
+        let failed = matches!(image.resource.status, Status::Error);
+        (!failed || self.name.local != local_name!("img")).then_some(image)
+    }
+
+    /// acrender: the picture that is all that is in the box of the element: the one of `content`, or its own
+    /// ([`Self::image_data`]), and how many of its pixels go to a CSS px
+    pub fn shown_image(&self) -> Option<(&ImageData, f64)> {
+        match self.content_image() {
+            Some(image) => Some((&image.resource.image, image.density)),
+            None => Some((self.image_data()?, self.image_density())),
+        }
+    }
+
+    /// acrender: the CSS images of `kind` it has
+    pub(crate) fn image_layers_mut(
+        &mut self,
+        kind: crate::util::ImageLayerKind,
+    ) -> &mut ThinVec<Option<ImageResourceData>> {
+        use crate::util::ImageLayerKind;
+        match kind {
+            ImageLayerKind::Background => &mut self.background_images,
+            ImageLayerKind::Mask => &mut self.mask_images,
+            ImageLayerKind::Border => &mut self.border_images,
+            ImageLayerKind::FirstLine => &mut self.first_line_images,
+        }
     }
 
     pub fn image_data(&self) -> Option<&ImageData> {
@@ -988,6 +1023,7 @@ impl ElementData {
         if self.name.local != local_name!("img")
             || self.name.ns != ns!(html)
             || matches!(self.special_data, SpecialElementData::Image(_))
+            || self.content_image().is_some()
         {
             return None;
         }
@@ -1208,6 +1244,14 @@ pub struct ImageResourceData {
     pub status: Status,
     /// The image data
     pub image: ImageData,
+}
+
+/// acrender: see [`ElementData::content_image`]
+#[derive(Debug, Clone)]
+pub(crate) struct ContentImage {
+    pub(crate) resource: ImageResourceData,
+    /// how many of its pixels go to a CSS px
+    pub(crate) density: f64,
 }
 
 impl ImageResourceData {

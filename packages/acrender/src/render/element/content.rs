@@ -1175,7 +1175,7 @@ impl ElementCx<'_, '_> {
         if !(px.width > 0.0 && px.height > 0.0) {
             return;
         }
-        let density = self.element.image_density() as f32;
+        let density = (self.element.shown_image()).map_or(1.0, |(_, density)| density as f32);
         let (width, height) = svg.dense_size_in((px.width / zoom, px.height / zoom), density);
         let natural = taffy::Size { width, height }.map(|side| side * zoom);
         let fitted = compute_object_fit(px, Some(natural), *self.style.groups.object_fit());
@@ -1286,10 +1286,8 @@ impl ElementCx<'_, '_> {
     }
 
     pub(in crate::render) fn draw_image(&self, scene: &mut impl PaintScene) {
-        if let Some(image) = self
-            .element
-            .raster_image_data()
-            .filter(|_| self.shows_its_image())
+        if let Some((acdom::node::ImageData::Raster(image), density)) = self.element.shown_image()
+            && self.shows_its_image()
         {
             let image = image.oriented(&self.style);
             let width = self.frame.content_box.width() as u32;
@@ -1307,7 +1305,7 @@ impl ElementCx<'_, '_> {
             };
             // acrender: in device px, as the box is
             let zoom = self.scale * f64::from(self.style.effective_zoom());
-            let to_device = zoom / self.element.image_density();
+            let to_device = zoom / density;
             let object_size = taffy::Size {
                 width: (f64::from(image.width) * to_device) as f32,
                 height: (f64::from(image.height) * to_device) as f32,

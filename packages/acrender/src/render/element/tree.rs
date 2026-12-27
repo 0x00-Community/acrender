@@ -232,8 +232,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         };
         let is_image = node
             .element_data()
-            .and_then(|e| e.raster_image_data())
-            .is_some();
+            .and_then(|e| e.shown_image())
+            .is_some_and(|(image, _)| matches!(image, acdom::node::ImageData::Raster(_)));
         let is_sub_doc = node
             .element_data()
             .and_then(|el| el.sub_doc_data())
@@ -930,8 +930,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             element,
             transform,
             #[cfg(feature = "svg")]
-            svg: match element.image_data() {
-                Some(acdom::node::ImageData::Svg(svg)) => Some(svg),
+            svg: match element.shown_image() {
+                Some((acdom::node::ImageData::Svg(svg), _)) => Some(svg),
                 _ => None,
             },
             text_input: element.text_input_data(),

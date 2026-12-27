@@ -594,6 +594,10 @@ fn collect_layout_children_with_wrap(
         if el.gauge().is_some() {
             return;
         }
+        // acrender: `content` put an image in place of what is in it
+        if el.content_image().is_some() {
+            return;
+        }
         // acrender: a select draws its own rows (layout::select), its children are not boxes
         if tag_name == "select" && el.name.ns == ns!(html) {
             super::select::create_select(doc, container_node_id);

@@ -781,11 +781,50 @@ impl BaseDocument {
         }
     }
 
+    /// The image of `url`, which `user` shows: one that is here, or one to come, for which it waits
+    pub(crate) fn css_image(
+        &mut self,
+        url: url::Url,
+        user: (NodeId, crate::util::ImageType),
+    ) -> ImageResourceData {
+        let url = std::sync::Arc::new(url);
+        let key = crate::node::ImageKey::new(url.as_str(), "");
+        if let Some(cached_image) = self.image_cache.get(&key) {
+            #[cfg(feature = "tracing")]
+            tracing::info!("Loading image {url} from cache");
+            return ImageResourceData {
+                url: url.clone(),
+                status: Status::Ok,
+                image: cached_image.clone(),
+            };
+        }
+        if let Some(waiting_list) = self.pending_images.get_mut(&key) {
+            // Image is already being fetched, queue this node
+            #[cfg(feature = "tracing")]
+            tracing::info!("Image {url} already pending, queueing node {}", user.0);
+            waiting_list.push(user);
+            return ImageResourceData::new(url);
+        }
+        // Start fetch and track as pending
+        #[cfg(feature = "tracing")]
+        tracing::info!("Fetching image {url}");
+        self.pending_images.insert(key, vec![user]);
+        self.net_provider.fetch(
+            self.id(),
+            crate::net::stamped_request((*url).clone(), self.abort_signal.as_ref()),
+            ResourceHandler::boxed(
+                self.tx.clone(),
+                None, // Don't pass node_id, we'll handle via pending_images
+                self.shell_provider.clone(),
+                ImageHandler::new(&url, "").parsing_into(self.svg_images()), // acrender
+            ),
+        );
+        ImageResourceData::new(url)
+    }
+
     /// Flush a CSS image layer list (`background-image` or `mask-image`) from style
     /// to dedicated storage on the node, fetching any images which are not yet loaded.
     fn flush_image_layers_from_style(&mut self, node_id: NodeId, kind: ImageLayerKind) {
-        let doc_id = self.id();
-        let svg_images = self.svg_images(); // acrender
         let viewport = self.viewport.clone();
         let first_line = match kind {
             ImageLayerKind::FirstLine => self.nodes.first_line_style(node_id).cloned(),
@@ -815,94 +854,41 @@ impl BaseDocument {
             return;
         };
 
-        let (style_images, elem_images) = match kind {
-            ImageLayerKind::Background => (
-                &style.groups.background_image().0[..],
-                &mut elem.background_images,
-            ),
-            ImageLayerKind::Mask => (&style.groups.mask_image().0[..], &mut elem.mask_images),
-            ImageLayerKind::Border => {
-                let image = style.groups.border_image_source();
-                let images = match image {
-                    ImageOf::Url(_) | ImageOf::Set(_) => std::slice::from_ref(image),
-                    _ => &[],
-                };
-                (images, &mut elem.border_images)
-            }
-            ImageLayerKind::FirstLine => {
-                let style = first_line.as_ref();
-                let images = style.map(|style| &style.groups.background_image().0[..]);
-                (images.unwrap_or_default(), &mut elem.first_line_images)
-            }
+        let style_images = match kind {
+            ImageLayerKind::Background => &style.groups.background_image().0[..],
+            ImageLayerKind::Mask => &style.groups.mask_image().0[..],
+            ImageLayerKind::Border => match style.groups.border_image_source() {
+                image @ (ImageOf::Url(_) | ImageOf::Set(_)) => std::slice::from_ref(image),
+                _ => &[],
+            },
+            ImageLayerKind::FirstLine => (first_line.as_ref())
+                .map(|style| &style.groups.background_image().0[..])
+                .unwrap_or_default(),
         };
-
-        let used = |image| crate::preload::used_image(&viewport, image).0;
         let len = if no_images { 0 } else { style_images.len() };
+        let elem_images = elem.image_layers_mut(kind);
         elem_images.resize(len, None);
-        elem.paint_epoch += 1; // acrender: see ElementData::repaint
-
-        for idx in 0..len {
-            let style_image = used(&style_images[idx]);
-            let new_url = match style_image {
+        // the layers that show another image now, and which
+        let mut others = Vec::new();
+        for (idx, image) in style_images.iter().take(len).enumerate() {
+            let url = match crate::preload::used_image(&viewport, image).0 {
                 #[cfg(feature = "svg")]
                 ImageOf::Url(url) if is_svg_mask && crate::svg::refers(&url.href) => None,
-                ImageOf::Url(url) => url::Url::parse(&url.href).ok().map(std::sync::Arc::new),
+                ImageOf::Url(url) => url::Url::parse(&url.href).ok(),
                 _ => None,
             };
-            let new_image = match new_url {
-                Some(new_url) => {
-                    let old_image = elem_images[idx].as_ref();
-                    let old_image_url = old_image.map(|data| &data.url);
-                    if old_image_url.is_some_and(|old_url| *new_url == **old_url) {
-                        continue;
-                    }
-
-                    // Check cache first
-                    let url_str = new_url.as_str();
-                    let key = crate::node::ImageKey::new(url_str, "");
-                    if let Some(cached_image) = self.image_cache.get(&key) {
-                        #[cfg(feature = "tracing")]
-                        tracing::info!("Loading image {url_str} from cache");
-                        Some(ImageResourceData {
-                            url: new_url.clone(),
-                            status: Status::Ok,
-                            image: cached_image.clone(),
-                        })
-                    } else if let Some(waiting_list) = self.pending_images.get_mut(&key) {
-                        // Image is already being fetched, queue this node
-                        #[cfg(feature = "tracing")]
-                        tracing::info!("Image {url_str} already pending, queueing node {node_id}");
-                        waiting_list.push((node_id, kind.image_type(idx)));
-                        Some(ImageResourceData::new(new_url.clone()))
-                    } else {
-                        // Start fetch and track as pending
-                        #[cfg(feature = "tracing")]
-                        tracing::info!("Fetching image {url_str}");
-                        self.pending_images
-                            .insert(key, vec![(node_id, kind.image_type(idx))]);
-
-                        self.net_provider.fetch(
-                            doc_id,
-                            crate::net::stamped_request(
-                                (*new_url).clone(),
-                                self.abort_signal.as_ref(),
-                            ),
-                            ResourceHandler::boxed(
-                                self.tx.clone(),
-                                None, // Don't pass node_id, we'll handle via pending_images
-                                self.shell_provider.clone(),
-                                ImageHandler::new(&new_url, "").parsing_into(svg_images.clone()), // acrender
-                            ),
-                        );
-
-                        Some(ImageResourceData::new(new_url.clone()))
-                    }
-                }
-                _ => None,
-            };
-
-            // Element will always exist due to resize_with above
-            elem_images[idx] = new_image;
+            let before = elem_images[idx].as_ref().map(|data| &*data.url);
+            if url.is_none() || url.as_ref() != before {
+                others.push((idx, url));
+            }
+        }
+        elem.paint_epoch += 1; // acrender: see ElementData::repaint
+        for (idx, url) in others {
+            let image = url.map(|url| self.css_image(url, (node_id, kind.image_type(idx))));
+            let elem = self.nodes[node_id].element_data_mut();
+            if let Some(layer) = elem.and_then(|e| e.image_layers_mut(kind).get_mut(idx)) {
+                *layer = image;
+            }
         }
         self.note_moving_images(node_id); // acrender
     }

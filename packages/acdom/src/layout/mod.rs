@@ -22,6 +22,7 @@ pub(crate) mod collapsed_borders; // acrender
 mod collapsed_tracks; // acrender
 pub(crate) mod columns; // acrender
 pub(crate) mod construct;
+pub(crate) mod content_image; // acrender
 pub(crate) mod damage;
 pub mod display; // acrender
 pub(crate) mod editable; // acrender

@@ -169,6 +169,8 @@ pub enum ImageType {
     Mask(usize),
     Border(usize),
     FirstLine(usize),
+    /// (the one that `content` replaces what is in the element with)
+    Content,
 }
 
 /// A point

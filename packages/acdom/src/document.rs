@@ -403,6 +403,8 @@ pub struct BaseDocument {
     /// dedicated storage on the node because their style changed (populated by
     /// the style traversal and by pseudo-element box construction).
     pub(crate) pending_style_image_nodes: Vec<NodeId>,
+    /// acrender: elements whose `content` may be another image (layout/content_image.rs)
+    pub(crate) pending_content_images: Vec<NodeId>,
 
     /// acrender: the values of counters and quotes
     pub(crate) generated: crate::generated::Generated,
@@ -590,6 +592,7 @@ impl BaseDocument {
             image_order: Default::default(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
+            pending_content_images: Vec::new(),
             generated: Default::default(),
             file_inputs: Default::default(),
             top_layer: Vec::new(),
@@ -1822,6 +1825,7 @@ impl BaseDocument {
         self.sheet_sources.retain(|id, _| alive(id));
         self.settled_sheets.retain(|id| alive(id));
         self.pending_style_image_nodes.retain(|id| alive(id));
+        self.pending_content_images.retain(|id| alive(id));
         self.repair_shadow_links(); // acrender
         self.acss_rebuild(); // acrender
     }
@@ -2088,6 +2092,9 @@ impl BaseDocument {
             match self.layer_image_mut(*node_id, *image_type) {
                 Some(layer) => {
                     layer.status = Status::Error;
+                    if matches!(image_type, ImageType::Content) {
+                        self.content_image_answered(*node_id);
+                    }
                     // acrender: an element in an `<svg>` may have no mask then
                     #[cfg(feature = "svg")]
                     if matches!(image_type, ImageType::Mask(_))
@@ -2126,6 +2133,10 @@ impl BaseDocument {
             ImageType::Mask(idx) => (&mut el.mask_images, idx),
             ImageType::Border(idx) => (&mut el.border_images, idx),
             ImageType::FirstLine(idx) => (&mut el.first_line_images, idx),
+            ImageType::Content => {
+                el.paint_epoch += 1;
+                return el.content_image.as_mut().map(|image| &mut image.resource);
+            }
             ImageType::Image => return None,
         };
         el.paint_epoch += 1; // acrender: see ElementData::repaint
@@ -2150,10 +2161,13 @@ impl BaseDocument {
         for (node_id, image_type) in waiting_nodes {
             match image_type {
                 ImageType::Image => self.image_answered(node_id, &key, Some(image.clone())),
-                layer => {
-                    if let Some(layer) = self.layer_image_mut(node_id, layer) {
+                image_type => {
+                    if let Some(layer) = self.layer_image_mut(node_id, image_type) {
                         layer.status = Status::Ok;
                         layer.image = image.clone();
+                        if matches!(image_type, ImageType::Content) {
+                            self.content_image_answered(node_id);
+                        }
                     }
                     self.note_moving_images(node_id);
                     // acrender: the mask of what is in an `<svg>`, which paints it
@@ -2867,6 +2881,9 @@ impl BaseDocument {
                 }
                 _ => false,
             };
+            if puts_set && !node.is_anonymous() {
+                self.pending_content_images.push(id);
+            }
             if puts_set || is_set(groups.list_style_image()) {
                 generated.extend([Some(id), node.parent].into_iter().flatten());
             }

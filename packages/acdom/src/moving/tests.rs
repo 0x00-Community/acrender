@@ -101,7 +101,7 @@ fn a_file_that_breaks_off_stays_at_its_last_whole_frame() {
     assert!(open(&Bytes::from(one)).is_none(), "it has but one");
 }
 
-struct Data;
+pub(crate) struct Data;
 
 impl NetProvider for Data {
     fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {

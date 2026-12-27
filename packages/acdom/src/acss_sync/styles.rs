@@ -231,6 +231,12 @@ impl BaseDocument {
         }
         self.scroll_anchors_restyled(node_id, old.as_deref(), new.as_deref());
         let damage = style_damage(old.as_deref(), new.as_deref(), impact, pseudo);
+        let puts = |style: &Option<Arc<ComputedStyle>>| {
+            (style.as_ref()).is_some_and(|style| crate::layout::content_image::puts_one(style))
+        };
+        if !pseudo && (puts(&old) || puts(&new)) {
+            self.pending_content_images.push(node_id);
+        }
         let images_changed = match (&old, &new) {
             (Some(o), Some(n)) => {
                 o.groups.background_image() != n.groups.background_image()

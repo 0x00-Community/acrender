@@ -24,12 +24,12 @@ pub use crate::layout::inline::SoftHyphens; // acrender
 pub use attributes::{Attribute, Attributes};
 pub(crate) use baseline::shifts_off_baseline; // acrender
 pub use baseline::{BaselineChains, BaselinePlace}; // acrender
+pub(crate) use element::{ContentImage, InputPart, MarkerStrut}; // acrender
 pub use element::{
     DocumentData, ElementData, ImageData, ImageKey, ImageResourceData, LayoutData, ListItemLayout,
     ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol, MissingImage, Pointing,
     RasterImageData, SpecialElementData, SpecialElementType, Status,
 };
-pub(crate) use element::{InputPart, MarkerStrut}; // acrender
 pub use gauge::{Gauge, GaugeRegion}; // acrender
 pub use hanging::{hanging_white_space, is_taken_out, outside_hanging}; // acrender
 pub(crate) use hit::HitWalk; // acrender
