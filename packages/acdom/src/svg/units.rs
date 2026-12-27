@@ -65,7 +65,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn word(&mut self) -> &'a str {
+    pub(crate) fn word(&mut self) -> &'a str {
         let end = self
             .0
             .find(|c: char| !c.is_ascii_alphabetic() && c != '%')
@@ -327,7 +327,7 @@ impl AspectRatio {
         text.and_then(Self::parsed).unwrap_or_default()
     }
 
-    fn parsed(text: &str) -> Option<Self> {
+    pub(crate) fn parsed(text: &str) -> Option<Self> {
         let mut words = text.split_ascii_whitespace();
         let align = match words.next()? {
             "none" => None,

@@ -238,16 +238,16 @@ pub(crate) fn build(doc: &BaseDocument, svg: NodeId, content: (f32, f32)) -> (Sv
     builder.zoom = zoom;
     builder.root = Some(svg);
     let viewport = Rect::new(0.0, 0.0, w / zoom, h / zoom);
-    let Ok(view_box) = view_box(element.attr(LocalName::from("viewBox"))) else {
+    let Ok(view_box) = view_box(element.shown(LocalName::from("viewBox"))) else {
         return (SvgTree::empty(), Needs::default());
     };
-    let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
+    let aspect = AspectRatio::parse(element.shown(LocalName::from("preserveAspectRatio")));
     let is_root = || doc.try_root_element().is_some_and(|root| root.id == svg);
     let (shown, fit) = match doc.svg_image.as_deref().filter(|_| is_root()) {
         Some(view) => {
             let metrics = builder.metrics(viewport);
             let side = |name: &str, along| {
-                let length = Length::parse(element.attr(LocalName::from(name))?)?;
+                let length = Length::parse(element.shown(LocalName::from(name))?)?;
                 Some(length.resolve(metrics.basis(along), &metrics, style))
             };
             view.frame((view_box, aspect), viewport, side)
@@ -827,6 +827,34 @@ impl<'d> Builder<'d> {
         item
     }
 
+    /// The transform of `node` about `reference`; nothing when it leaves nothing of it to see
+    #[inline(never)]
+    fn placed(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        reference: Rect,
+        viewport: Rect,
+    ) -> Option<Affine> {
+        let own = transform_about(style, reference).unwrap_or_default();
+        let transform = self.motion(node, viewport) * own;
+        match invertible(transform) {
+            true => Some(transform),
+            false if self.measured == Some(node) => Some(Affine::IDENTITY),
+            false => None,
+        }
+    }
+
+    /// The transform that `<animateMotion>` gives `node`, over that of its style
+    pub fn motion(&self, node: NodeId, viewport: Rect) -> Affine {
+        let motions = self.doc.svg_motions(node);
+        super::smil::motion_transform(motions, |path| {
+            let style = self.own_style(path)?;
+            let metrics = self.metrics(viewport);
+            Some(super::shape::outline(self.svg_element(path)?, &style, &metrics, true)?.path)
+        })
+    }
+
     /// The item of `node`, drawn by `draw` in its user space
     pub fn item(
         &mut self,
@@ -848,12 +876,7 @@ impl<'d> Builder<'d> {
         let (transform, drawn) = match of_box {
             None => {
                 let view = Rect::new(0.0, 0.0, w, h);
-                let transform = transform_about(style, view).unwrap_or_default();
-                let transform = match invertible(transform) {
-                    true => transform,
-                    false if self.measured == Some(node) => Affine::IDENTITY,
-                    false => return None,
-                };
+                let transform = self.placed(node, style, view, view)?;
                 (transform, draw(self, &within(transform))?)
             }
             // the box is only known once the content is there
@@ -871,12 +894,8 @@ impl<'d> Builder<'d> {
                     _ => drawn.bounds,
                 };
                 let reference = reference.unwrap_or(Rect::ZERO);
-                let transform = transform_about(style, reference).unwrap_or_default();
-                let transform = match invertible(transform) {
-                    true => transform,
-                    false if self.measured == Some(node) => Affine::IDENTITY,
-                    false => return None,
-                };
+                let view = Rect::new(0.0, 0.0, w, h);
+                let transform = self.placed(node, style, reference, view)?;
                 match again {
                     true => (transform, draw(self, &within(transform))?),
                     false => (transform, drawn),
@@ -993,44 +1012,14 @@ impl<'d> Builder<'d> {
         if !self.may_have(doc.nodes[node].children.len()) {
             return None;
         }
-        let chosen = doc.nodes[node].children.iter().copied().find(|&child| {
-            self.svg_element(child).is_some_and(|e| {
-                !matches!(&*e.name.local, "title" | "desc" | "metadata" | "defs")
-                    && self.passes_conditions(e)
-            })
-        })?;
+        let chosen = chosen_of(doc, node, |child| self.svg_element(child))?;
         let shown = with_lines(style, cx, |cx| self.element(chosen, style, cx));
         let items = shown.into_iter().collect();
         Some(self.group(None, Affine::IDENTITY, items))
     }
 
-    /// `requiredExtensions` and `systemLanguage` (SVG 2 §5.8)
     pub(super) fn passes_conditions(&self, element: &ElementData) -> bool {
-        if let Some(extensions) = element.attr(LocalName::from("requiredExtensions")) {
-            let known = |name: &str| {
-                matches!(
-                    name,
-                    "http://www.w3.org/1999/xhtml" | "http://www.w3.org/1998/Math/MathML"
-                )
-            };
-            let mut extensions = extensions.split_ascii_whitespace().peekable();
-            if extensions.peek().is_none() || !extensions.all(known) {
-                return false;
-            }
-        }
-        let Some(languages) = element.attr(LocalName::from("systemLanguage")) else {
-            return true;
-        };
-        let own = self.doc.nodes.default_lang.as_deref().unwrap_or("en");
-        languages.split(',').map(str::trim).any(|wanted| {
-            // a tag, or a prefix of one that ends at a `-`
-            let prefix = |long: &str, short: &str| {
-                long.get(..short.len())
-                    .is_some_and(|start| start.eq_ignore_ascii_case(short))
-                    && matches!(long.as_bytes().get(short.len()), None | Some(b'-'))
-            };
-            !wanted.is_empty() && (prefix(wanted, own) || prefix(own, wanted))
-        })
+        passes_conditions(self.doc, element)
     }
 
     /// The viewport a `<svg>` or `<symbol>` makes for its content; `size` is what a `<use>` gives it
@@ -1069,8 +1058,8 @@ impl<'d> Builder<'d> {
         cx: &Cx<'_>,
         viewport: Rect,
     ) -> Option<Drawn> {
-        let view_box = view_box(element.attr(LocalName::from("viewBox"))).ok()?;
-        let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
+        let view_box = view_box(element.shown(LocalName::from("viewBox"))).ok()?;
+        let aspect = AspectRatio::parse(element.shown(LocalName::from("preserveAspectRatio")));
         let fit = match view_box {
             Some(view_box) => aspect.fit(view_box, viewport),
             None => Affine::translate(viewport.origin().to_vec2()),
@@ -1096,7 +1085,7 @@ impl<'d> Builder<'d> {
         metrics: &Metrics<'_>,
     ) -> (Option<f64>, Option<f64>) {
         let side = |name: &str, along| {
-            let length = element.attr(LocalName::from(name)).and_then(Length::parse);
+            let length = element.shown(LocalName::from(name)).and_then(Length::parse);
             length
                 .map(|length| length.resolve(metrics.basis(along), metrics, style))
                 .filter(|side| *side >= 0.0)
@@ -1202,7 +1191,7 @@ impl<'d> Builder<'d> {
         style: &ComputedStyle,
     ) -> f64 {
         element
-            .attr(LocalName::from(name))
+            .shown(LocalName::from(name))
             .and_then(Length::parse)
             .unwrap_or(default)
             .resolve(metrics.basis(along), metrics, style)
@@ -1283,4 +1272,68 @@ pub(super) fn clips_overflow(element: &ElementData, style: &ComputedStyle) -> bo
 pub(super) fn invertible(transform: Affine) -> bool {
     let determinant = transform.determinant();
     determinant != 0.0 && transform.is_finite()
+}
+
+/// `requiredExtensions` and `systemLanguage` (SVG 2 §5.8)
+fn passes_conditions(doc: &BaseDocument, element: &ElementData) -> bool {
+    if let Some(extensions) = element.shown(LocalName::from("requiredExtensions")) {
+        let known = |name: &str| {
+            matches!(
+                name,
+                "http://www.w3.org/1999/xhtml" | "http://www.w3.org/1998/Math/MathML"
+            )
+        };
+        let mut extensions = extensions.split_ascii_whitespace().peekable();
+        if extensions.peek().is_none() || !extensions.all(known) {
+            return false;
+        }
+    }
+    let Some(languages) = element.shown(LocalName::from("systemLanguage")) else {
+        return true;
+    };
+    let own = doc.nodes.default_lang.as_deref().unwrap_or("en");
+    languages.split(',').map(str::trim).any(|wanted| {
+        // a tag, or a prefix of one that ends at a `-`
+        let prefix = |long: &str, short: &str| {
+            long.get(..short.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(short))
+                && matches!(long.as_bytes().get(short.len()), None | Some(b'-'))
+        };
+        !wanted.is_empty() && (prefix(wanted, own) || prefix(own, wanted))
+    })
+}
+
+pub(super) fn is_switch(doc: &BaseDocument, node: NodeId) -> bool {
+    svg_element(doc, node).is_some_and(|e| &*e.name.local == "switch")
+}
+
+/// The child of the `<switch>` `node` that is shown
+fn chosen_of<'d>(
+    doc: &'d BaseDocument,
+    node: NodeId,
+    element: impl Fn(NodeId) -> Option<&'d ElementData>,
+) -> Option<NodeId> {
+    doc.nodes[node].children.iter().copied().find(|&child| {
+        element(child).is_some_and(|e| {
+            !matches!(&*e.name.local, "title" | "desc" | "metadata" | "defs")
+                && passes_conditions(doc, e)
+        })
+    })
+}
+
+/// Whether `node` and all it is in pass the conditions on them, and are what a `<switch>` chooses
+pub(super) fn is_chosen(doc: &BaseDocument, node: NodeId) -> bool {
+    let mut at = Some(node);
+    while let Some((node, element)) = at.and_then(|node| Some((node, svg_element(doc, node)?))) {
+        if !passes_conditions(doc, element) {
+            return false;
+        }
+        at = doc.nodes[node].parent;
+        if let Some(switch) = at.filter(|&parent| is_switch(doc, parent))
+            && chosen_of(doc, switch, |child| svg_element(doc, child)) != Some(node)
+        {
+            return false;
+        }
+    }
+    true
 }

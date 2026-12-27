@@ -109,7 +109,7 @@ impl SvgImageData {
     /// An inline `<svg>`, from its element
     pub(crate) fn inline(element: &super::ElementData, svg: InlineSvg) -> Self {
         let dimensions = SvgIntrinsicDimensions::from_attributes(|name| {
-            element.attr(markup5ever::LocalName::from(name))
+            element.shown(markup5ever::LocalName::from(name))
         });
         Self {
             content: SvgContent::Inline(Arc::new(svg)),

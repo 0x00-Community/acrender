@@ -47,7 +47,7 @@ fn given(content: &Content<'_>, cx: &Cx<'_>, flow: Flow) -> Vec<Given> {
         }
         let on_path = content.around(index).any(|i| content.spans[i].is_path());
         let list = |name: &str, along| -> Vec<f64> {
-            let text = span.element.attr(LocalName::from(name)).unwrap_or("");
+            let text = span.element.shown(LocalName::from(name)).unwrap_or("");
             let lengths = Length::list(text).into_iter();
             let basis = cx.metrics.basis(along);
             lengths
@@ -56,7 +56,7 @@ fn given(content: &Content<'_>, cx: &Cx<'_>, flow: Flow) -> Vec<Given> {
         };
         let (x, y) = (list("x", X), list("y", Y));
         let (dx, dy) = (list("dx", X), list("dy", Y));
-        let turns = span.element.attr(LocalName::from("rotate"));
+        let turns = span.element.shown(LocalName::from("rotate"));
         let turns = turns.map(angles).unwrap_or_default();
         for (n, at) in content.counted(index).enumerate() {
             let get = |list: &[f64]| list.get(n).copied();
@@ -203,7 +203,7 @@ impl Builder<'_> {
         if content
             .spans
             .iter()
-            .all(|s| s.element.attr(local.clone()).is_none())
+            .all(|s| s.element.shown(local.clone()).is_none())
         {
             return;
         }
@@ -234,7 +234,7 @@ impl Builder<'_> {
                 Flow::Horizontal => units::Along::X,
                 Flow::Down | Flow::Up => units::Along::Y,
             };
-            let length = span.element.attr(local.clone());
+            let length = span.element.shown(local.clone());
             let Some(length) = length
                 .and_then(Length::parse)
                 .map(|length| length.resolve(cx.metrics.basis(along), &cx.metrics, &span.style))
@@ -257,7 +257,7 @@ impl Builder<'_> {
                 continue;
             }
             let delta = length - (end - start);
-            let glyphs = span.element.attr(LocalName::from("lengthAdjust"));
+            let glyphs = span.element.shown(LocalName::from("lengthAdjust"));
             let moved = if glyphs == Some("spacingAndGlyphs") {
                 if end <= start {
                     continue;

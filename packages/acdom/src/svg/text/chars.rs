@@ -352,7 +352,7 @@ fn positioned(content: &Content<'_>, index: usize) -> usize {
         return 0;
     }
     let count = |name: &str| {
-        let list = element.attr(LocalName::from(name)).map(Length::list);
+        let list = element.shown(LocalName::from(name)).map(Length::list);
         list.map_or(0, |list| list.len())
     };
     let on_path = content.around(index).any(|i| content.spans[i].is_path());

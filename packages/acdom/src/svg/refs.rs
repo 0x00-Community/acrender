@@ -216,6 +216,15 @@ impl BaseDocument {
         }
     }
 
+    /// What is drawn of `node` is not its style alone, and changed
+    pub(crate) fn svg_drawn_anew(&mut self, node: NodeId) {
+        self.svg_refs.touch(node);
+        match self.outermost_svg(node) {
+            Some(svg) => self.build_svgs_again(HashSet::from([svg])),
+            None => self.nodes[node].insert_damage(crate::layout::damage::ALL_DAMAGE),
+        }
+    }
+
     fn build_svgs_again(&mut self, svgs: HashSet<NodeId>) {
         for user in svgs {
             let Some(node) = self.nodes.get_mut(user) else {

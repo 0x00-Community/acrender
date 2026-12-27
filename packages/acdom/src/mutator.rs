@@ -1112,6 +1112,8 @@ impl<'doc> DocumentMutator<'doc> {
             if doc.nodes[node_id].is_details() {
                 self.details.push(node_id);
             }
+            #[cfg(feature = "svg")]
+            doc.svg_animation_moved(node_id, true); // acrender
             if crate::base::is_base(&doc.nodes[node_id]) {
                 has_base = true;
                 doc.base_element_moved(node_id, true);
@@ -1178,6 +1180,8 @@ impl<'doc> DocumentMutator<'doc> {
             // ancestor chain, IME disable on blur of a focused input).
             doc.clear_interaction_state_for_removed_node(node_id);
             doc.note_generated_moved(node_id); // acrender
+            #[cfg(feature = "svg")]
+            doc.svg_animation_moved(node_id, false); // acrender
 
             let node = &mut doc.nodes[node_id];
 

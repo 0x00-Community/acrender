@@ -100,6 +100,19 @@ fn svg_geometry_attributes(tag: &str) -> &'static [(&'static str, &'static str)]
     }
 }
 
+/// The property that the attribute `name` of any SVG element is
+#[cfg(feature = "svg")]
+pub(crate) fn svg_property(name: &str) -> Option<&'static str> {
+    SVG_PRESENTATION.iter().copied().find(|own| *own == name)
+}
+
+/// Whether the attribute `name` of the SVG element `tag` is a property
+#[cfg(feature = "svg")]
+pub(crate) fn is_svg_presentation(tag: &str, name: &str) -> bool {
+    let mut own = svg_geometry_attributes(tag).iter();
+    svg_property(name).is_some() || own.any(|(_, attribute)| *attribute == name)
+}
+
 /// A length or percentage from an HTML attribute, as CSS
 enum Dimension {
     Px(f64),
@@ -371,9 +384,16 @@ fn svg_presentation_attributes(element: &ElementData) -> Vec<(&'static str, Stri
             own.find(|(_, name)| *name == attr).map(|(css, _)| *css)
         })
     };
-    let attrs = element.attrs().iter().filter(|a| a.name.ns == ns!());
+    let animated = element.animated.as_deref().unwrap_or_default();
+    let is_animated = |name: &markup5ever::LocalName| animated.iter().any(|(n, _)| n == name);
+    let attrs = element.attrs().iter();
+    let attrs = attrs.filter(|a| a.name.ns == ns!() && !is_animated(&a.name.local));
+    let shown = animated
+        .iter()
+        .filter_map(|(name, value)| Some((named(name)?, value.clone())));
     let mut out: Vec<_> = attrs
         .filter_map(|a| Some((named(&a.name.local)?, a.value.to_string())))
+        .chain(shown)
         .collect();
     out.extend(svg_space_attribute(element));
     out

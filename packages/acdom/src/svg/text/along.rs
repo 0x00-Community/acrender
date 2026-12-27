@@ -8,7 +8,7 @@ use kurbo::{
 /// How exactly lengths are measured, as a fraction of the path's size
 const ACCURACY: f64 = 1e-5;
 
-pub(super) struct Along {
+pub(in crate::svg) struct Along {
     /// the segments that have a length, each with how far along it starts and its length
     segments: Vec<(PathSeg, f64, f64)>,
     pub length: f64,

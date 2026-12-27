@@ -21,6 +21,7 @@ mod near;
 mod paint;
 mod refs;
 mod shape;
+pub(crate) mod smil;
 mod style;
 #[cfg(test)]
 mod tests;
@@ -48,6 +49,7 @@ pub(crate) use ledger::{Ledger, MOST_WORK};
 pub use measure::Space;
 pub(crate) use measure::{bounds_of, box_of, characters_of, matrix_of, outline_of};
 pub(crate) use refs::{Refs, Uses};
+pub use smil::{Phase, SvgAnimationEvent, SvgAwaited};
 pub use text::{Character, Face, Glyphs, Text, synthetic_bold};
 pub(crate) use units::{AspectRatio, view_box};
 
@@ -374,6 +376,10 @@ impl SvgTree {
 
 /// The `href` of an element (`xlink:href` when there is no other)
 pub(crate) fn href(element: &ElementData) -> Option<&str> {
+    let mut animated = element.animated.iter().flatten();
+    if let Some((_, link)) = animated.find(|(name, _)| &**name == "href") {
+        return Some(link);
+    }
     let of = |ns: &markup5ever::Namespace| {
         let mut attrs = element.attrs().iter();
         attrs

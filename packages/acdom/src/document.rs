@@ -343,6 +343,9 @@ pub struct BaseDocument {
     /// acrender: what its `<svg>`s are drawn with that is elsewhere in it
     #[cfg(feature = "svg")]
     pub(crate) svg_refs: crate::svg::Refs,
+    /// acrender: the animation elements of SVG
+    #[cfg(feature = "svg")]
+    pub(crate) smil: crate::svg::smil::Smil,
     /// acrender: what the copies in what its SVG is drawn with take
     #[cfg(feature = "svg")]
     pub(crate) svg_ledger: std::cell::RefCell<crate::svg::Ledger>,
@@ -556,6 +559,8 @@ impl BaseDocument {
             svg_files: Default::default(),
             #[cfg(feature = "svg")]
             svg_refs: Default::default(),
+            #[cfg(feature = "svg")]
+            smil: Default::default(),
             #[cfg(feature = "svg")]
             svg_ledger: Default::default(),
             skip_iframe_content: config.skip_iframe_content,
@@ -2738,6 +2743,10 @@ impl BaseDocument {
     }
 
     pub fn is_animating(&self) -> bool {
+        #[cfg(feature = "svg")]
+        if self.has_running_svg_animations() {
+            return true;
+        }
         self.has_active_animations
             | self.subdoc_is_animating
             | !self.scroll_animations.is_empty()

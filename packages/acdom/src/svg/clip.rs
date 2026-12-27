@@ -74,7 +74,7 @@ impl Builder<'_> {
         }
         let cx = &self.cx_of_definition(target, cx);
         let style = self.own_style(target)?;
-        let of_box = element.attr(LocalName::from("clipPathUnits")) == Some("objectBoundingBox");
+        let of_box = element.shown(LocalName::from("clipPathUnits")) == Some("objectBoundingBox");
         let units = match of_box {
             true => bounds.and_then(box_units),
             false => Some(Affine::IDENTITY),
@@ -295,9 +295,9 @@ impl Builder<'_> {
         };
         let metrics = &cx.metrics;
         let side = |name: &str, along, default| {
-            let length = element.attr(LocalName::from(name)).and_then(Length::parse);
+            let length = element.shown(LocalName::from(name)).and_then(Length::parse);
             let length = length.unwrap_or(Length::percent(default));
-            match element.attr(LocalName::from("maskUnits")) {
+            match element.shown(LocalName::from("maskUnits")) {
                 Some("userSpaceOnUse") => length.resolve(metrics.basis(along), metrics, &style),
                 _ => length.fraction(metrics, &style),
             }
@@ -307,11 +307,11 @@ impl Builder<'_> {
         let h = side("height", Along::Y, 120.0);
         let region = Rect::new(x, y, x + w, y + h);
         let units = bounds.and_then(box_units);
-        let region = match element.attr(LocalName::from("maskUnits")) {
+        let region = match element.shown(LocalName::from("maskUnits")) {
             Some("userSpaceOnUse") => Some(region),
             _ => units.map(|units| units.transform_rect_bbox(region)),
         };
-        let transform = match element.attr(LocalName::from("maskContentUnits")) {
+        let transform = match element.shown(LocalName::from("maskContentUnits")) {
             Some("objectBoundingBox") => units,
             _ => Some(Affine::IDENTITY),
         };

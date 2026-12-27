@@ -66,7 +66,10 @@ impl BaseDocument {
         if !node_ids.contains(&node_id) {
             node_ids.push(node_id);
             #[cfg(feature = "svg")]
-            self.svg_refs.touch_id(id);
+            {
+                self.svg_refs.touch_id(id);
+                self.svg_animation_ids_changed();
+            }
         }
     }
 
@@ -78,7 +81,10 @@ impl BaseDocument {
                 self.nodes_to_id.remove(id);
             }
             #[cfg(feature = "svg")]
-            self.svg_refs.touch_id(id);
+            {
+                self.svg_refs.touch_id(id);
+                self.svg_animation_ids_changed();
+            }
         }
     }
 

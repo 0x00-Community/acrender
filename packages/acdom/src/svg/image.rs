@@ -113,7 +113,7 @@ impl Builder<'_> {
         let image = shown_image(element, style)?;
         let groups = &style.groups;
         let size = viewport.size();
-        let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
+        let aspect = AspectRatio::parse(element.shown(LocalName::from("preserveAspectRatio")));
         let own = natural_size(&image, size)?;
         let ratio = has_ratio(&image);
         if !(own.width > 0.0 && own.height > 0.0) {

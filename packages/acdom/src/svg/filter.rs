@@ -567,7 +567,7 @@ impl<'d> Builder<'d> {
     ) -> Option<usize> {
         let style = self.own_style(node)?;
         let metrics = &cx.metrics;
-        let attr = |name: &str| element.attr(LocalName::from(name));
+        let attr = |name: &str| element.shown(LocalName::from(name));
         let user_space = attr("filterUnits") == Some("userSpaceOnUse");
         let side = |name: &str, along, default| {
             let length = attr(name).and_then(Length::parse);
@@ -627,7 +627,7 @@ impl<'d> Builder<'d> {
             let own = self.own_style(child)?;
             let side = |name: &str, along| {
                 let length = primitive
-                    .attr(LocalName::from(name))
+                    .shown(LocalName::from(name))
                     .and_then(Length::parse)?;
                 let basis = metrics.basis(along);
                 Some(match (of_box, along) {
@@ -670,7 +670,7 @@ impl<'d> Builder<'d> {
         }
         let said = [primitive, filter].into_iter().find_map(|node| {
             let element = self.svg_element(node)?;
-            let value = element.attr(LocalName::from("color-interpolation-filters"))?;
+            let value = element.shown(LocalName::from("color-interpolation-filters"))?;
             let value = value.trim();
             ["auto", "sRGB", "linearRGB"]
                 .into_iter()
@@ -781,7 +781,7 @@ impl<'d> Graph<'_, 'd> {
         sides: [Option<f64>; 4],
         children: &[&'d ElementData],
     ) -> Option<()> {
-        let attr = |name: &str| primitive.attr(LocalName::from(name));
+        let attr = |name: &str| primitive.shown(LocalName::from(name));
         let groups = &style.groups;
         let linear = self.linear;
         let (sx, sy) = self.scale;
@@ -868,7 +868,7 @@ impl<'d> Graph<'_, 'd> {
             }
             "feMerge" => {
                 let nodes = children.iter().filter(|e| &*e.name.local == "feMergeNode");
-                let of = nodes.map(|e| self.input(e.attr(LocalName::from("in"))).step);
+                let of = nodes.map(|e| self.input(e.shown(LocalName::from("in"))).step);
                 let of = of.collect();
                 self.steps.stack(of)
             }
@@ -1038,7 +1038,7 @@ impl<'d> Graph<'_, 'd> {
 
     /// The light that `element` is, if it is one
     fn light(&self, element: &ElementData) -> Option<LightSource> {
-        let attr = |name: &str| element.attr(LocalName::from(name)).and_then(number);
+        let attr = |name: &str| element.shown(LocalName::from(name)).and_then(number);
         let value = |name: &str| attr(name).unwrap_or(0.0);
         let at = |[x, y, z]: [&str; 3]| {
             let (x, y, z) = (value(x), value(y), value(z));
@@ -1105,7 +1105,7 @@ impl<'d> Graph<'_, 'd> {
             step: self.steps.cut(step, subregion.intersect(self.region)),
             subregion,
         };
-        if let Some(name) = primitive.attr(LocalName::from("result")) {
+        if let Some(name) = primitive.shown(LocalName::from("result")) {
             self.named.push((name.trim(), self.last));
         }
     }
@@ -1238,7 +1238,7 @@ enum Function {
 
 impl Function {
     fn of(element: &ElementData) -> Self {
-        let attr = |name: &str| element.attr(LocalName::from(name));
+        let attr = |name: &str| element.shown(LocalName::from(name));
         let value = |name: &str, default: f64| attr(name).and_then(number).unwrap_or(default);
         let values = || (attr("tableValues").and_then(only_numbers)).unwrap_or_default();
         match attr("type") {

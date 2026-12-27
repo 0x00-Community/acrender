@@ -196,7 +196,7 @@ impl<'d> Builder<'d> {
             };
             let angle = |vertex: &Vertex| match marker
                 .element
-                .attr(LocalName::from("orient"))
+                .shown(LocalName::from("orient"))
                 .map(str::trim)
             {
                 Some("auto") => vertex.angle(),
@@ -206,7 +206,7 @@ impl<'d> Builder<'d> {
                 None => 0.0,
             };
             let of_stroke =
-                marker.element.attr(LocalName::from("markerUnits")) != Some("userSpaceOnUse");
+                marker.element.shown(LocalName::from("markerUnits")) != Some("userSpaceOnUse");
             let scale = if of_stroke { width } else { 1.0 };
             let places: Vec<Affine> = on[index]
                 .iter()
@@ -298,14 +298,14 @@ impl<'d> Builder<'d> {
         if !(w > 0.0 && h > 0.0) {
             return None;
         }
-        let view_box = view_box(element.attr(LocalName::from("viewBox"))).ok()?;
+        let view_box = view_box(element.shown(LocalName::from("viewBox"))).ok()?;
         let viewport = Rect::new(0.0, 0.0, w, h);
-        let aspect = AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")));
+        let aspect = AspectRatio::parse(element.shown(LocalName::from("preserveAspectRatio")));
         let fit = view_box.map_or(Affine::IDENTITY, |v| aspect.fit(v, viewport));
         let content = view_box.unwrap_or(viewport);
         // in the marker's content coordinates; a keyword is a side or the middle of its viewBox
         let reference = |name: &str, along, (from, size): (f64, f64)| {
-            let text = element.attr(LocalName::from(name)).map(str::trim);
+            let text = element.shown(LocalName::from(name)).map(str::trim);
             match text {
                 Some("left" | "top") => from,
                 Some("center") => from + size / 2.0,

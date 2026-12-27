@@ -121,6 +121,9 @@ pub struct ElementData {
     // Fields moved from `Node`. These live on the element data so that the
     // `Node` struct itself only carries tree-structure information.
     // ---------------------------------------------------------------------
+    /// acrender: the values SVG animations give attributes, which the attributes themselves keep to
+    /// themselves; see [`Self::shown`]
+    pub animated: Option<Box<[(LocalName, String)]>>,
     /// acrender: the computed style acss gave this box (the element's own, its `::before` /
     /// `::after`'s, or the inherit-only style of an anonymous block); `None` while unstyled
     /// (not yet restyled, or in a `display: none` subtree). See [`Node::style`](super::Node::style).
@@ -467,6 +470,7 @@ impl Clone for ElementData {
             marker_strut: None,
 
             // Runtime state: reset to defaults.
+            animated: None,
             style: None,
             damage: crate::layout::damage::ALL_DAMAGE,
             paint_epoch: self.paint_epoch,
@@ -589,6 +593,7 @@ impl ElementData {
             border_images: ThinVec::new(),
             first_line_images: ThinVec::new(),
 
+            animated: None,
             style: None,
             damage: crate::layout::damage::ALL_DAMAGE,
             paint_epoch: 0,
@@ -642,6 +647,14 @@ impl ElementData {
     pub fn attr(&self, name: impl PartialEq<LocalName>) -> Option<&str> {
         let attr = self.attrs.iter().find(|attr| name == attr.name.local)?;
         Some(&attr.value)
+    }
+
+    /// acrender: the attribute `name` as SVG animations leave it, which is what is drawn
+    pub fn shown(&self, name: LocalName) -> Option<&str> {
+        let animated = self.animated.iter().flatten().find(|(n, _)| *n == name);
+        animated
+            .map(|(_, value)| value.as_str())
+            .or_else(|| self.attr(name))
     }
 
     pub fn attr_parsed<T: FromStr>(&self, name: impl PartialEq<LocalName>) -> Option<T> {

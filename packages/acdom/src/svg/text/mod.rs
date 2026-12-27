@@ -17,7 +17,7 @@ use markup5ever::LocalName;
 use parley::FontData;
 use skrifa::MetadataProvider as _;
 
-use self::along::Along;
+pub(in crate::svg) use self::along::Along;
 use self::chars::{Content, Part};
 pub(super) use self::decoration::{Decorating, MAX_MARKS, MAX_STRETCHES, with_lines};
 use self::place::Place;
@@ -530,7 +530,7 @@ impl<'d> Builder<'d> {
         if !span.is_path() {
             return None;
         }
-        let attr = |name: &str| span.element.attr(LocalName::from(name));
+        let attr = |name: &str| span.element.shown(LocalName::from(name));
         let own = attr("path").and_then(|text| {
             let commands = acss::values::svg::path_up_to_an_error(text);
             Some((crate::css_paths::svg_path(&commands)?.path, None))

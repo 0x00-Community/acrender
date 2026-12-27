@@ -216,6 +216,15 @@ fn plain_attr<'a>(node: &'a Node, local: &str) -> Option<&'a str> {
         .map(|a| a.value.as_str())
 }
 
+/// The classes of `node`, as an SVG animation leaves them
+fn shown_class(node: &Node) -> Option<&str> {
+    let mut animated = node.element_data()?.animated.iter().flatten();
+    match animated.find(|(name, _)| *name == local_name!("class")) {
+        Some((_, class)) => Some(class),
+        None => plain_attr(node, "class"),
+    }
+}
+
 impl BaseDocument {
     /// acrender: acss restyles the document: it is fed what changed (feed.rs), its clock is set to
     /// `now` (seconds on the document timeline, as `resolve` gets it), and whether animations
@@ -407,7 +416,7 @@ impl BaseDocument {
         let (namespace, local) = (data.name.ns.to_string(), data.name.local.to_string());
         let (dom_id, class) = (
             plain_attr(n, "id").map(str::to_owned),
-            plain_attr(n, "class").map(str::to_owned),
+            shown_class(n).map(str::to_owned),
         );
         let attributes: Vec<(String, String)> = data
             .attrs()
@@ -609,6 +618,11 @@ impl BaseDocument {
         if data.name.ns == ns!(svg) || name.local != local_name!("style") {
             self.svg_refs.touch(node);
         }
+        #[cfg(feature = "svg")]
+        self.svg_animated_attribute_changed(node, &name.local);
+        let Some(data) = self.nodes.get(node).and_then(|n| n.element_data()) else {
+            return;
+        };
         let value = data
             .attrs()
             .iter()
@@ -624,7 +638,8 @@ impl BaseDocument {
             result = engine.set_id(id(node), value.as_deref());
         }
         if result.is_ok() && plain && name.local == local_name!("class") {
-            result = engine.set_classes(id(node), value.as_deref());
+            let class = self.nodes.get(node).and_then(shown_class);
+            result = engine.set_classes(id(node), class);
         }
         self.acss_result(result, "attribute", node);
         self.acss_state_changed(node);
@@ -636,6 +651,28 @@ impl BaseDocument {
             && self.acss_table_part(node) == Some(TablePart::Table)
         {
             self.acss_table_cells_changed(node);
+        }
+    }
+
+    /// SVG animations have other effects on the properties of `node`
+    #[cfg(feature = "svg")]
+    pub(crate) fn acss_svg_effects_changed(&mut self, node: NodeId, effects: Vec<acss::SvgEffect>) {
+        self.acss_standalone_changed(None);
+        self.acss
+            .engine
+            .get_mut()
+            .set_svg_effects(id(node), effects);
+    }
+
+    /// SVG animations give the attributes of `node` other values, its classes too when `class`
+    #[cfg(feature = "svg")]
+    pub(crate) fn acss_animated_attributes_changed(&mut self, node: NodeId, class: bool) {
+        self.acss_standalone_changed(None);
+        self.acss.feed.changed(node);
+        if class {
+            let classes = self.nodes.get(node).and_then(shown_class);
+            let result = self.acss.engine.get_mut().set_classes(id(node), classes);
+            self.acss_result(result, "class", node);
         }
     }
 
@@ -879,7 +916,7 @@ impl acss::Host for Facts<'_> {
             namespace: &data.name.ns,
             local: &data.name.local,
             id: plain_attr(n, "id"),
-            class: plain_attr(n, "class"),
+            class: shown_class(n),
             attributes: data
                 .attrs()
                 .iter()

@@ -240,7 +240,7 @@ impl<'d> Builder<'d> {
         let (_, element, style) = chain.first()?;
         let attr = |name: &str| {
             let name = LocalName::from(name);
-            chain.iter().find_map(|(_, e, _)| e.attr(name.clone()))
+            chain.iter().find_map(|(_, e, _)| e.shown(name.clone()))
         };
         let stops = chain.iter().find_map(|(node, _, _)| {
             let stops = self.stops(*node, opacity);
@@ -256,7 +256,7 @@ impl<'d> Builder<'d> {
         let place = |name: &str| {
             let name = LocalName::from(name);
             let mut alike = chain.iter().filter(|(_, e, _)| e.name.local == *kind);
-            alike.find_map(|(_, e, _)| e.attr(name.clone()))
+            alike.find_map(|(_, e, _)| e.shown(name.clone()))
         };
         let user_space = attr("gradientUnits") == Some("userSpaceOnUse");
         let transform = Self::server_transform(&chain, cx);
@@ -362,7 +362,7 @@ impl<'d> Builder<'d> {
             let Some(style) = self.own_style(child) else {
                 continue;
             };
-            let offset = element.attr(LocalName::from("offset")).and_then(|text| {
+            let offset = element.shown(LocalName::from("offset")).and_then(|text| {
                 match text.trim_end().strip_suffix('%') {
                     Some(percent) => Some(number(percent)? / 100.0),
                     None => number(text),
@@ -392,7 +392,7 @@ impl<'d> Builder<'d> {
         let (_, _, style) = chain.first()?;
         let attr = |name: &str| {
             let name = LocalName::from(name);
-            chain.iter().find_map(|(_, e, _)| e.attr(name.clone()))
+            chain.iter().find_map(|(_, e, _)| e.shown(name.clone()))
         };
         let has_content = |node: NodeId| {
             let children = &self.doc.nodes[node].children;

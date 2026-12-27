@@ -80,6 +80,10 @@ impl BaseDocument {
         // acrender: what the slots of the shadow trees show (shadow.rs)
         self.update_slots();
 
+        // acrender: what SVG animations animate has the values of this frame
+        #[cfg(feature = "svg")]
+        self.sample_svg_animations(current_time_for_animations);
+
         // acrender: audit acss's element table (with ACSS_AUDIT), then its housekeeping
         self.acss_before_restyle();
         timer.record_time("acss");

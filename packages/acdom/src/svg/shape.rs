@@ -58,7 +58,7 @@ pub(super) fn outline(
         RadiusOf::Length(value) => Some(lp(value, along)),
         RadiusOf::Auto => None,
     };
-    let attr = |name: &str| element.attr(LocalName::from(name));
+    let attr = |name: &str| element.shown(LocalName::from(name));
     let has_sides = |a: f64, b: f64| match flat {
         true => a > 0.0 || b > 0.0,
         false => a > 0.0 && b > 0.0,
@@ -287,7 +287,7 @@ fn written(element: &ElementData, style: &ComputedStyle) -> usize {
             _ => 0,
         },
         "polyline" | "polygon" => {
-            (element.attr(LocalName::from("points"))).map_or(0, |points| points.len() / 4)
+            (element.shown(LocalName::from("points"))).map_or(0, |points| points.len() / 4)
         }
         _ => 0,
     }

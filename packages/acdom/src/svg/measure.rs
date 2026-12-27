@@ -77,7 +77,7 @@ impl<'d> Spot<'d> {
     /// The viewport the children of `svg` are in
     fn outer_viewport(&self) -> Option<Rect> {
         let root = self.doc.nodes[self.svg].element_data()?;
-        Some(match view_box(root.attr(LocalName::from("viewBox"))) {
+        Some(match view_box(root.shown(LocalName::from("viewBox"))) {
             Ok(Some(view_box)) => view_box,
             _ => Rect::from_origin_size((0.0, 0.0), self.size),
         })
@@ -131,6 +131,10 @@ impl<'d> Spot<'d> {
 
     /// The transform `style` gives the element `id`, in the viewport `viewport`
     fn transform(&self, id: NodeId, style: &Arc<ComputedStyle>, viewport: Rect) -> Affine {
+        self.builder().motion(id, viewport) * self.own_transform(id, style, viewport)
+    }
+
+    fn own_transform(&self, id: NodeId, style: &Arc<ComputedStyle>, viewport: Rect) -> Affine {
         let view = Rect::from_origin_size((0.0, 0.0), viewport.size());
         let Some(about_view) = transform_about(style, view) else {
             return Affine::IDENTITY;
@@ -174,7 +178,7 @@ fn inner_viewport(
         f64::from(groups.x().resolve(viewport.width() as f32)),
         f64::from(groups.y().resolve(viewport.height() as f32)),
     );
-    let inner = match view_box(element.attr(LocalName::from("viewBox"))) {
+    let inner = match view_box(element.shown(LocalName::from("viewBox"))) {
         Ok(Some(view_box)) => view_box,
         _ => Rect::from_origin_size((0.0, 0.0), size),
     };
@@ -218,9 +222,9 @@ impl<'d> Builder<'d> {
 
 /// How the `viewBox` of `element` is fitted into `area`, where there is one
 fn fit(element: &ElementData, area: Rect) -> Affine {
-    match view_box(element.attr(LocalName::from("viewBox"))) {
+    match view_box(element.shown(LocalName::from("viewBox"))) {
         Ok(Some(view_box)) if area.width() > 0.0 && area.height() > 0.0 => {
-            AspectRatio::parse(element.attr(LocalName::from("preserveAspectRatio")))
+            AspectRatio::parse(element.shown(LocalName::from("preserveAspectRatio")))
                 .fit(view_box, area)
         }
         _ => Affine::IDENTITY,
@@ -252,6 +256,23 @@ pub(crate) fn outline_of(
     let metrics = builder.metrics(spot.viewport(&builder)?);
     let style = builder.own_style(node)?;
     Some(outline(builder.svg_element(node)?, &style, &metrics, true)?.path)
+}
+
+/// How large one `unit` is in px in an attribute of `node`, if that has a style and a viewport
+pub(super) fn unit_size(
+    doc: &BaseDocument,
+    node: NodeId,
+    along: super::units::Along,
+    unit: &str,
+) -> Option<f64> {
+    let svg = doc.outermost_svg(node)?;
+    let content = crate::node::content_size(doc.nodes[svg].final_layout());
+    let spot = Spot::new(doc, svg, content, node)?;
+    let builder = spot.builder();
+    let metrics = builder.metrics(spot.viewport(&builder)?);
+    let style = builder.own_style(node)?;
+    let one = super::units::Length::parse(&format!("1{unit}"))?;
+    Some(one.resolve(metrics.basis(along), &metrics, &style))
 }
 
 /// The characters of the `<text>`, `<tspan>` or `<textPath>` `node` in the `<svg>` element `svg`, whose
