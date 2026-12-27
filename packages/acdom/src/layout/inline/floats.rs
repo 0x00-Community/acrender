@@ -462,6 +462,58 @@ mod tests {
         }
     }
 
+    /// Blocks that are laid out again beside floats of ones that are not, and the other way round:
+    /// what Chrome 159 gives
+    #[test]
+    fn what_changes_later_stays_beside_floats() {
+        let body = "<div><b style='float:left;width:50px;height:10px'></b></div>\
+                    <div><i class=r></i> <i class=r></i> <i class=r></i> <i class=r></i></div>\
+                    <div><div><i class=r></i></div></div><p style='margin:0'><i class=r></i></p>";
+        let mut doc = page(body);
+        let node = |doc: &BaseDocument, name: &str| doc.query_selector(name).unwrap().unwrap();
+        let (float, last) = (node(&doc, "b"), node(&doc, "p"));
+        let mut then = |node: crate::NodeId, css: &str| {
+            let style = markup5ever::QualName::new(
+                None,
+                markup5ever::ns!(),
+                markup5ever::local_name!("style"),
+            );
+            doc.mutate().set_attribute(node, style, css);
+            doc.resolve(0.0);
+            let places = boxes(&doc).iter().map(|[x, y, ..]| (*x, *y)).collect();
+            let places: Vec<(f32, f32)> = places;
+            places
+        };
+        let two = |x: f32, y: f32| [(x, y), (x + 60.0, y)];
+        let low = [
+            &two(50.0, 0.0)[..],
+            &two(0.0, 20.0),
+            &[(0.0, 40.0), (0.0, 60.0)],
+        ]
+        .concat();
+        assert_eq!(then(last, "margin:0;color:red"), low);
+        let high = [
+            &two(50.0, 0.0)[..],
+            &two(50.0, 20.0),
+            &[(50.0, 40.0), (0.0, 60.0)],
+        ]
+        .concat();
+        assert_eq!(then(float, "float:left;width:50px;height:50px"), high);
+        assert_eq!(then(last, "margin:0;color:blue"), high);
+        assert_eq!(then(last, "margin:0;width:90px"), high);
+        assert_eq!(then(float, "float:left;width:50px;height:10px"), low);
+        let none = [
+            (0.0, 0.0),
+            (60.0, 0.0),
+            (120.0, 0.0),
+            (0.0, 20.0),
+            (0.0, 40.0),
+            (0.0, 60.0),
+        ];
+        assert_eq!(then(float, "display:none"), none);
+        assert_eq!(then(float, "float:left;width:50px;height:50px"), high);
+    }
+
     /// What a float takes of the page is in the scrollable overflow of the text it is in
     #[test]
     fn a_float_can_be_scrolled_to() {

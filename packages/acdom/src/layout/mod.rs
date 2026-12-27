@@ -1128,6 +1128,24 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
         let inputs = self.with_basis_of_height(node_id, inputs); // acrender
+        // acrender: the lines beside floats are not only of the inputs, and floats in a block go on
+        // beside the blocks after it: neither layout is kept
+        #[cfg(feature = "floats")]
+        if let Some(block_ctx) = block_ctx {
+            use taffy::CacheTree as _;
+            let beside_floats = block_ctx.has_active_floats(0.0);
+            if !beside_floats && let Some(output) = self.cache_get(node_id, &inputs) {
+                return output;
+            }
+            let before = block_ctx.float_mark();
+            let output = self.compute_child_layout_internal(node_id, inputs, Some(&mut *block_ctx));
+            if beside_floats || block_ctx.float_mark() != before {
+                self.node_from_id_mut(node_id).layout_data_mut().disturbed = true;
+            } else {
+                self.cache_store(node_id, &inputs, output.clone());
+            }
+            return output;
+        }
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, block_ctx)
         })

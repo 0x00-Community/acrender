@@ -197,7 +197,8 @@ pub struct LayoutData {
     /// acrender: whether measuring the box since its last layout changed what that layout left in
     /// it: its lines, or the boxes in it, laid out at the measured size (for the baselines of a
     /// flex container's items). The cached layout still says the right size, but taking it would
-    /// leave them so: the box is laid out again instead
+    /// leave them so: the box is laid out again instead. The same after a layout that is not kept:
+    /// beside the floats before the box, or with floats that go on after it
     pub disturbed: bool,
     /// acrender: where the box is seen, when it is in space (see `layout::space`)
     pub space: Option<Box<crate::layout::space::Space>>,
