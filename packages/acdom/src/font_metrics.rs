@@ -58,11 +58,10 @@ fn advance_of(
 
 fn metrics_of(
     query: &mut Query,
-    ch: char,
     (font_size, scale): (f32, f32),
     variations: &[FontVariation],
 ) -> Option<(f32, Option<f32>, Option<f32>)> {
-    let font = find_font_for(query, ch)?;
+    let font = query.first_available_font()?;
     let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
     let location = font_ref.axes().location(
         variations
@@ -95,7 +94,7 @@ fn measure(
     let zero_advance = advance_of(query, '0', font_size, variations);
     let ic_advance = advance_of(query, '\u{6C34}', font_size, variations);
     let (line_spacing, x_height, cap_height) =
-        match metrics_of(query, ' ', (font_size, scale), variations) {
+        match metrics_of(query, (font_size, scale), variations) {
             Some((spacing, x_height, cap_height)) => (Some(spacing), x_height, cap_height),
             None => (None, None, None),
         };
@@ -204,7 +203,7 @@ pub(crate) fn first_font_has(
     style: &acss::ComputedStyle,
     ch: char,
 ) -> bool {
-    let font = find_font_for(&mut query_for(font_ctx, style), ' ');
+    let font = query_for(font_ctx, style).first_available_font();
     font.is_some_and(|font| {
         skrifa::FontRef::from_index(font.blob.as_ref(), font.index)
             .is_ok_and(|font| font.charmap().map(ch).is_some())
@@ -241,7 +240,7 @@ pub(crate) fn text_line(
 ) -> TextLine {
     let size = crate::acss_to_parley::font_size(style);
     let variations = crate::acss_to_parley::font_variations(style);
-    let font = find_font_for(&mut query_for(font_ctx, style), ' ');
+    let font = query_for(font_ctx, style).first_available_font();
     let metrics = font.and_then(|font| {
         let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
         let location = font.axes().location(
@@ -299,7 +298,7 @@ pub(crate) fn line_metrics(
 ) -> LineMetrics {
     let mut query = query_for(font_ctx, style);
     let variations = crate::acss_to_parley::font_variations(style);
-    let font = find_font_for(&mut query, ' ');
+    let font = query.first_available_font();
     let em = f64::from(font_size);
     let metrics = font.as_ref().and_then(|font| {
         let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
@@ -348,7 +347,7 @@ pub(crate) fn em_over(font: &skrifa::FontRef<'_>, (ascent, descent): (f32, f32))
 
 /// acrender: [`em_over`] of the first available font of text styled `style`
 pub(crate) fn primary_em_over(font_ctx: &mut FontContext, style: &acss::ComputedStyle) -> f32 {
-    let font = find_font_for(&mut query_for(font_ctx, style), ' ');
+    let font = query_for(font_ctx, style).first_available_font();
     font.and_then(|font| {
         let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
         let metrics = Metrics::new(&font, Size::unscaled(), LocationRef::default());
