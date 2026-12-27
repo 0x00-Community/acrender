@@ -47,6 +47,8 @@ type Marked<'a> = (
     &'a mut Vec<(usize, NodeId)>,
 );
 
+const IDEOGRAPHIC_SPACE: char = '\u{3000}';
+
 /// acrender: whether text in this style may break between any two characters
 fn breaks_anywhere(style: &acss::ComputedStyle) -> bool {
     *style.groups.word_break() == WordBreak::BreakAll
@@ -66,6 +68,43 @@ pub(super) fn push_box(builder: &mut TreeBuilder<TextBrush>, item: InlineBox, sp
     ]);
     builder.push_inline_box(item);
     builder.pop_style_span();
+}
+
+/// acrender: adds `text` with `push`, its ideographic spaces as preserved ones: they do not collapse, and
+/// count at the end of a line (css-text-4 § 4.3.2 has them hang there, Chrome 159 only where the line
+/// wraps), which Parley only does for preserved white space
+fn push_wide_spaces(
+    builder: &mut TreeBuilder<TextBrush>,
+    text: &str,
+    collapse: WhiteSpaceCollapse,
+    mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
+) {
+    let hangs = matches!(
+        collapse,
+        WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks
+    );
+    if !hangs || !text.contains(IDEOGRAPHIC_SPACE) {
+        push(builder, text);
+        return;
+    }
+    let is_space = |c: char| c == IDEOGRAPHIC_SPACE;
+    let mut rest = text;
+    while let Some(start) = rest.find(is_space) {
+        let (before, from) = rest.split_at(start);
+        let (spaces, after) = from.split_at(from.len() - from.trim_start_matches(is_space).len());
+        if !before.is_empty() {
+            push(builder, before);
+        }
+        builder.push_style_modification_span(&[parley::StyleProperty::WhiteSpaceCollapse(
+            WhiteSpaceCollapse::Preserve,
+        )]);
+        push(builder, spaces);
+        builder.pop_style_span();
+        rest = after;
+    }
+    if !rest.is_empty() {
+        push(builder, rest);
+    }
 }
 
 /// acrender: adds a forced break
@@ -917,7 +956,9 @@ fn build_with_marks(
                     let mut push =
                         |builder: &mut TreeBuilder<TextBrush>, text: &str| match keeps_tabs {
                             true => tabs.push(builder, text, parent),
-                            false => ruby.push(builder, text, letter_spacing_of(styles, styled)),
+                            false => push_wide_spaces(builder, text, collapse, |builder, text| {
+                                ruby.push(builder, text, letter_spacing_of(styles, styled))
+                            }),
                         };
                     bidi.text(text, collapse, builder, breaks, |builder, breaks, text| {
                         match hyphenated {

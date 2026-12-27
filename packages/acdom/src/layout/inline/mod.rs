@@ -82,6 +82,35 @@ mod tests {
     }
 
     #[test]
+    fn an_ideographic_space_counts_at_the_end_of_a_line() {
+        let of = |text: &str| {
+            let html = format!(
+                "<style>body {{ margin: 0 }} div {{ width: 240px; text-align: right; font: 20px/40px monospace }}</style>\
+                 <div><b id=b>{text}</b></div>"
+            );
+            let config = DocumentConfig {
+                font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                ..DocumentConfig::default()
+            };
+            let mut doc = crate::test_html::load(&html, config);
+            doc.resolve(0.0);
+            let rects = doc.node_client_rects(doc.get_element_by_id("b").unwrap());
+            let lines = rects.iter().map(|r| format!("{:.0} {:.0}", r.x, r.width));
+            lines.collect::<Vec<_>>()
+        };
+        assert_eq!(of("ab"), ["216 24"]);
+        assert_eq!(of("ab\u{3000}"), ["196 44"]);
+        assert_eq!(of("ab\u{3000} "), ["196 44"], "a space after it is gone");
+        assert_eq!(of("ab \u{3000}"), ["184 56"], "one before it is not");
+        assert_eq!(
+            of("ab\u{3000}<br>ab"),
+            ["196 44", "216 24"],
+            "before a line break"
+        );
+    }
+
+    #[test]
     fn line_clamp_ends_the_box_after_its_lines() {
         let (free, clamped) = heights(
             "#clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }",
