@@ -9,7 +9,6 @@
 use acss::values::ui::TabSizeOf;
 use parley::{Alignment, AlignmentOptions, IndentOptions, StyleProperty, TreeBuilder};
 
-use super::build_inline_layout_into;
 use crate::acss_to_parley;
 use crate::layout::LayoutPassState;
 use crate::node::{TextBrush, TextLayout};
@@ -125,22 +124,7 @@ impl LayoutPassState<'_> {
                 return;
             }
             let boxes: Vec<_> = text.layout.inline_boxes().cloned().collect();
-            text.content_widths = None;
-            {
-                let doc = &mut *self.doc;
-                let fonts = doc.font_ctx.clone();
-                let mut fonts = fonts
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                build_inline_layout_into(
-                    &doc.nodes,
-                    &mut doc.layout_ctx,
-                    &mut fonts,
-                    text,
-                    scale,
-                    node_id,
-                );
-            }
+            self.build_again(node_id, text);
             for (index, sized) in boxes.into_iter().enumerate() {
                 text.layout.edit_inline_box(index, |item| {
                     item.width = sized.width;

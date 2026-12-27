@@ -3,12 +3,14 @@ mod bidi; // acrender
 pub(super) mod boxes;
 mod breaks; // acrender
 mod build;
+mod first_line; // acrender
 #[cfg(feature = "floats")]
 mod floats; // acrender
 mod hyphens; // acrender
 mod initial_letter; // acrender
 mod layout;
 mod line_ends; // acrender
+mod spans; // acrender
 mod tabs; // acrender
 
 pub(crate) use boxes::overflow_reach; // acrender

@@ -140,7 +140,11 @@ impl<'a> ImageLayerStyles<'a> {
 impl ElementCx<'_, '_> {
     pub(super) fn draw_background(&self, scene: &mut impl PaintScene) {
         let style = &*self.style;
-        let image_data = &self.element.background_images;
+        // (the pieces of inline elements have a text clip, and so has the first line of a block)
+        let image_data = match &self.text_clip {
+            Some(clip) if clip.node == clip.inline_root => &self.element.first_line_images,
+            _ => &self.element.background_images,
+        };
         let layer_count = style.groups.background_image().0.len();
 
         // The background color is clipped by the clip of the last layer in the list

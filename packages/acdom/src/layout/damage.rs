@@ -716,6 +716,7 @@ impl BaseDocument {
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Background);
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Mask);
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Border);
+            self.flush_image_layers_from_style(node_id, ImageLayerKind::FirstLine);
             #[cfg(feature = "svg")]
             self.use_svg_effects(node_id);
         }
@@ -726,6 +727,10 @@ impl BaseDocument {
     fn flush_image_layers_from_style(&mut self, node_id: NodeId, kind: ImageLayerKind) {
         let doc_id = self.id();
         let svg_images = self.svg_images(); // acrender
+        let first_line = match kind {
+            ImageLayerKind::FirstLine => self.nodes.first_line_style(node_id).cloned(),
+            _ => None,
+        };
         let Some(node) = self.nodes.get_mut(node_id) else {
             return;
         };
@@ -756,6 +761,11 @@ impl BaseDocument {
                     _ => &[],
                 };
                 (images, &mut elem.border_images)
+            }
+            ImageLayerKind::FirstLine => {
+                let style = first_line.as_ref();
+                let images = style.map(|style| &style.groups.background_image().0[..]);
+                (images.unwrap_or_default(), &mut elem.first_line_images)
             }
         };
 

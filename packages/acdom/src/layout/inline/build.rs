@@ -4,28 +4,31 @@ use acss::properties::keywords::{Float, LineBreak, Position as PositionProperty,
 use acss::values::text::OverflowSide;
 use markup5ever::local_name;
 use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, WhiteSpaceCollapse};
-use std::rc::Rc;
 
 use super::bidi::{Bidi, Levels, Marks};
 use super::breaks::{Object, Sources, tailored};
 use super::hyphens::{self, Hyphenation, SOFT_HYPHEN};
 use super::line_ends::{LineEnds, has_content};
+use super::spans::{OpenSpans, Span};
 use super::tabs::Tabs;
 use crate::{
     NodeData, acss_to_parley,
     layout::display::{Display, DisplayInside, DisplayOutside},
+    layout::first_line::Styles,
     layout::list::marker_style,
     layout::replaced::is_inline_box_element,
     layout::text_transform::{CaseTransform, TextTransformer},
     node::{ListItemLayout, ListItemLayoutPosition, Marker, TextBrush, TextLayout},
 };
 
-/// acrender: one step of [`build_inline_layout_into`]: a node to add, with the text
-/// transform of its parent, or the end of an element's span (and the box of its end edge, whether
+/// acrender: one step of [`build_inline_layout_into`]: a node to add, with the element whose style its
+/// text has, or the end of an element's span (and the box of its end edge, whether
 /// it is one of [`Bidi`], or for an element without edges where in the text it starts), or the text of a `display: contents`
-/// element that is laid out as if it were around it
+/// element that is laid out as if it were around it, or what the first line leaves of a text, from so
+/// many bytes on
 pub(super) enum Step {
-    Visit(NodeId, Rc<CaseTransform>),
+    Visit(NodeId, NodeId),
+    Rest(NodeId, NodeId, usize),
     Close(Option<InlineBox>, bool),
     CloseAt(NodeId, crate::node::SpanStart),
     Hoisted(NodeId),
@@ -52,8 +55,8 @@ pub(super) fn push_box(builder: &mut TreeBuilder<TextBrush>, item: InlineBox, sp
     builder.pop_style_span();
 }
 
-fn letter_spacing_of(nodes: &crate::NodeTree, id: NodeId) -> f32 {
-    let style = nodes.get(id).and_then(|node| node.style());
+fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
+    let style = styles.nodes.get(id).and_then(|node| styles.of(node));
     style.map_or(0.0, |style| acss_to_parley::letter_spacing(style))
 }
 
@@ -101,6 +104,13 @@ fn push_inside_marker(
         }
     }
     builder.pop_style_span();
+}
+
+/// acrender: how much text `builder` has with the space that comes before what is added next
+pub(super) fn len_with_space(builder: &TreeBuilder<TextBrush>) -> usize {
+    let text = builder.text();
+    let starts = text.is_empty() || text.ends_with('\n');
+    text.len() + usize::from(builder.has_pending_whitespace() && !starts)
 }
 
 pub(crate) fn build_inline_layout_into(
@@ -160,8 +170,41 @@ fn build_with_marks(
     );
     scripts.seed(&mut font_ctx.collection);
 
+    // acrender: the first line, when it has styles of its own. Parley makes all lines at least as high
+    // as the one style of the root: that is the one of the other lines where the first is higher both
+    // ways, and none where it is not, as the text of the root itself makes its lines as high too
+    let first_line_style = nodes.first_line_style(inline_context_root_node_id);
+    let first_line = first_line_style.map(|style| {
+        let normal = &parley_style;
+        parley::TextStyle {
+            brush: TextBrush {
+                id: inline_context_root_node_id,
+                first_line: true,
+            },
+            vertical_align: Default::default(),
+            white_space_collapse: normal.white_space_collapse,
+            text_wrap_mode: normal.text_wrap_mode,
+            ..acss_to_parley::style(inline_context_root_node_id, style, root_lang)
+        }
+    });
+    let strut = first_line_style
+        .zip(root_node_style)
+        .and_then(|(first, style)| {
+            let mut line = |style| {
+                let line = crate::font_metrics::text_line(font_ctx, style, scale);
+                (line.baseline, line.height - line.baseline)
+            };
+            let (first, others) = (line(first), line(style));
+            (first.0 < others.0 || first.1 < others.1).then(|| parley::TextStyle {
+                line_height: parley::LineHeight::Absolute(0.0),
+                ..parley_style.clone()
+            })
+        });
+    let strut = strut.as_ref().unwrap_or(&parley_style);
+    let old_end = text_layout.first_line.take().and_then(|line| line.end);
+
     // Create a parley tree builder
-    let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &parley_style);
+    let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, strut);
     // acrender: `unicode-bidi` of a block is that of the anonymous ones in it
     let block_style = match root_node.is_anonymous() {
         true => (root_node.parent).and_then(|parent| nodes.get(parent)?.style()),
@@ -172,10 +215,6 @@ fn build_with_marks(
             acss_to_parley::base_direction(style)
         });
     builder.set_base_direction(base_direction);
-
-    let text_transform = root_node_style
-        .map(|s| CaseTransform::from_style(s, root_lang))
-        .unwrap_or(CaseTransform::NONE);
 
     // Render position-inside list items
     let mut breaks = Sources::default(); // acrender
@@ -196,9 +235,11 @@ fn build_with_marks(
     let overridden = (block_style.map(|style| acss_to_parley::own_bidi_controls(style)))
         .filter(|(start, _)| !start.is_empty() && has_content(nodes, content.iter().copied()))
         .is_some_and(|controls| bidi.open(controls, &mut builder, &mut breaks));
+    let mut spans = OpenSpans::new(nodes, &mut builder, &parley_style, first_line, old_end);
     build_inline_layout_recursive(
         &mut builder,
         (
+            &mut spans,
             &mut text_transformer,
             &mut empty_spans,
             &mut breaks,
@@ -207,12 +248,13 @@ fn build_with_marks(
         ),
         nodes,
         content,
-        &text_transform,
+        inline_context_root_node_id,
         scale,
     );
     if overridden {
         bidi.close(&mut builder, &mut breaks);
     }
+    text_layout.first_line = spans.done(&mut builder);
 
     // acrender: where the lines may break, see `breaks`
     let plan = breaks.plan(builder.text(), |id| {
@@ -362,7 +404,8 @@ fn build_with_marks(
     /// holds frames: an element's span is closed once its content is in
     fn build_inline_layout_recursive(
         builder: &mut TreeBuilder<TextBrush>,
-        (text_transformer, empty_spans, breaks, tabs, bidi): (
+        (spans, text_transformer, empty_spans, breaks, tabs, bidi): (
+            &mut OpenSpans<'_>,
             &mut TextTransformer,
             &mut std::collections::HashMap<NodeId, crate::node::SpanStart>,
             &mut Sources<NodeId>,
@@ -371,14 +414,18 @@ fn build_with_marks(
         ),
         nodes: &crate::NodeTree,
         content: Vec<NodeId>,
-        parent_text_transform: &CaseTransform,
+        root: NodeId,
         scale: f32,
     ) {
         // acrender: `vertical-align` of a box in the line, against its parent box's font
-        let vertical_align = |node: &crate::Node, style: &acss::ComputedStyle| {
-            acss_to_parley::vertical_align_in(style, parent_box_font_size(nodes, node), scale)
-        };
-        let text_transform = Rc::new(parent_text_transform.clone());
+        let vertical_align =
+            |styles: Styles<'_>, node: &crate::Node, style: &acss::ComputedStyle| {
+                acss_to_parley::vertical_align_in(
+                    style,
+                    parent_box_font_size(styles, node, root),
+                    scale,
+                )
+            };
         let of_contents = |id: NodeId| {
             let node = &nodes[id];
             let parent = node.parent.and_then(|parent| nodes.get(parent));
@@ -390,36 +437,32 @@ fn build_with_marks(
         let mut pending: Vec<Step> = (content.into_iter().rev())
             .map(|node| match of_contents(node) {
                 true => Step::Hoisted(node),
-                false => Step::Visit(node, text_transform.clone()),
+                false => Step::Visit(node, root),
             })
             .collect();
-        // the text of an element with `display: contents` is its own, in the box around it
-        let own = |node: &crate::Node| {
-            let style = node.style().map(|s| parley::TextStyle {
-                vertical_align: Default::default(),
-                ..acss_to_parley::style(node.id, s, node.language())
-            });
-            style.unwrap_or_default()
-        };
+        // the text transform of the element that had it last, there
+        let mut transforms: Option<(TextBrush, CaseTransform)> = None;
         let mut line_ends = LineEnds::new(builder.text());
         let mut hyphenation = Hyphenation::default();
         while let Some(step) = pending.pop() {
             if !matches!(step, Step::Close(..) | Step::CloseAt(..)) {
                 hyphenation.settle(builder);
             }
-            let (node_id, parent_text_transform) = match step {
-                Step::Visit(node_id, text_transform) => (node_id, text_transform),
+            let (node_id, styled, from) = match step {
+                Step::Visit(node_id, styled) => (node_id, styled, 0),
+                Step::Rest(node_id, styled, from) => (node_id, styled, from),
                 Step::Close(edge, in_bidi) => {
                     if let Some(edge) = edge {
                         let of = crate::node::InlineEdge::of(edge.id);
-                        let spacing = of.map_or(0.0, |edge| letter_spacing_of(nodes, edge.node));
+                        let styles = spans.styles();
+                        let spacing = of.map_or(0.0, |edge| letter_spacing_of(styles, edge.node));
                         push_box(builder, edge, spacing);
                         breaks.object(builder.text(), Object::EndEdge);
                         if let Some(of) = of {
                             bidi.hold(of, builder, breaks);
                         }
                     }
-                    builder.pop_style_span();
+                    spans.pop(builder);
                     if in_bidi {
                         bidi.close(builder, breaks);
                     }
@@ -429,20 +472,16 @@ fn build_with_marks(
                     if builder.text().len() == start.text {
                         empty_spans.insert(node_id, start);
                     }
-                    builder.pop_style_span();
+                    spans.pop(builder);
                     continue;
                 }
                 Step::Hoisted(node_id) => {
-                    let Some(parent) = nodes[node_id].parent.map(|parent| &nodes[parent]) else {
+                    let Some(parent) = nodes[node_id].parent else {
                         continue;
                     };
-                    builder.push_style_span(own(parent));
+                    spans.push(builder, Span::Contents(parent));
                     pending.push(Step::Close(None, false));
-                    let transform = parent.style();
-                    let transform = transform.map_or(CaseTransform::NONE, |s| {
-                        CaseTransform::from_style(s, parent.language())
-                    });
-                    (node_id, Rc::new(transform))
+                    (node_id, parent, 0)
                 }
             };
             let node = &nodes[node_id];
@@ -450,11 +489,18 @@ fn build_with_marks(
                 continue;
             }
 
+            let start = len_with_space(builder);
+            // acrender: how much of its text is in the first line, when that ends in it
+            let cut = spans.end_in(node);
+            if cut == Some(0) {
+                spans.end_first_line(builder);
+            }
+            let cut = cut.filter(|&cut| cut > 0);
+            let styles = spans.styles();
             let style = node.style();
-
-            let text_transform = style
-                .map(|s| CaseTransform::from_style(s, node.language()))
-                .unwrap_or(CaseTransform::NONE);
+            if node.text_data().is_none() {
+                spans.meet(node_id, styled, start);
+            }
 
             match &node.data {
                 NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
@@ -480,16 +526,14 @@ fn build_with_marks(
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                         }
                         (DisplayOutside::None, DisplayInside::Contents) => {
-                            builder.push_style_span(own(node));
+                            spans.push(builder, Span::Contents(node_id));
                             pending.push(Step::Close(None, false));
-                            let text_transform = Rc::new(text_transform);
                             let inside = (node.before().into_iter())
                                 .chain(node.box_children())
                                 .chain(node.after());
                             let inside: Vec<NodeId> = inside.collect();
                             pending.extend(
-                                (inside.into_iter().rev())
-                                    .map(|child| Step::Visit(child, text_transform.clone())),
+                                (inside.into_iter().rev()).map(|child| Step::Visit(child, node_id)),
                             );
                         }
                         (DisplayOutside::Inline, DisplayInside::Flow) => {
@@ -515,11 +559,10 @@ fn build_with_marks(
                                             baseline: None,
                                             vertical_align: node
                                                 .style()
-                                                .map(|s| vertical_align(node, s))
+                                                .map(|s| vertical_align(styles, node, s))
                                                 .unwrap_or_default(),
                                         },
-                                        node.parent
-                                            .map_or(0.0, |parent| letter_spacing_of(nodes, parent)),
+                                        letter_spacing_of(styles, styled),
                                     );
                                     breaks.object(builder.text(), Object::Atomic);
                                     line_ends.added(builder.text());
@@ -546,19 +589,9 @@ fn build_with_marks(
                                 line_ends.added(builder.text());
                                 bidi.resume(builder, breaks);
                                 text_transformer.word_break(builder);
+                                spans.end_first_line(builder);
                             } else {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                                let style = node
-                                    .style()
-                                    .map(|s| parley::TextStyle {
-                                        vertical_align: vertical_align(node, s),
-                                        ..acss_to_parley::style(node.id, s, node.language())
-                                    })
-                                    .unwrap_or_else(|| parley::TextStyle {
-                                        white_space_collapse: WhiteSpaceCollapse::Collapse,
-                                        ..Default::default()
-                                    });
-
                                 let inside = || {
                                     (node.before().into_iter())
                                         .chain(node.box_children())
@@ -570,7 +603,12 @@ fn build_with_marks(
                                         !start.is_empty() && has_content(nodes, inside())
                                     })
                                     .is_some_and(|controls| bidi.open(controls, builder, breaks));
-                                builder.push_style_span(style);
+                                let align = [true, false].map(|first_line| {
+                                    let styles = Styles { nodes, first_line };
+                                    let style = styles.of(node);
+                                    style.map(|s| vertical_align(styles, node, s))
+                                });
+                                spans.push(builder, Span::Inline(node_id, align));
                                 // acrender: padding / border / margin of the span (see node::InlineEdge)
                                 let edges = node
                                     .style()
@@ -592,7 +630,7 @@ fn build_with_marks(
                                         push_box(
                                             builder,
                                             edge(false),
-                                            letter_spacing_of(nodes, node_id),
+                                            letter_spacing_of(styles, node_id),
                                         );
                                         breaks.object(builder.text(), Object::StartEdge);
                                         Step::Close(Some(edge(true)), in_bidi)
@@ -607,13 +645,12 @@ fn build_with_marks(
                                     ),
                                 });
                                 push_inside_marker(builder, breaks, nodes, node);
-                                let text_transform = Rc::new(text_transform);
                                 let inside: Vec<NodeId> = inside().collect();
                                 pending.extend(
                                     inside
                                         .into_iter()
                                         .rev()
-                                        .map(|child| Step::Visit(child, text_transform.clone())),
+                                        .map(|child| Step::Visit(child, node_id)),
                                 );
                             }
                         }
@@ -638,11 +675,10 @@ fn build_with_marks(
                                         baseline: None,
                                         vertical_align: node
                                             .style()
-                                            .map(|s| vertical_align(node, s))
+                                            .map(|s| vertical_align(styles, node, s))
                                             .unwrap_or_default(),
                                     },
-                                    node.parent
-                                        .map_or(0.0, |parent| letter_spacing_of(nodes, parent)),
+                                    letter_spacing_of(styles, styled),
                                 );
                                 breaks.object(builder.text(), Object::Atomic);
                                 line_ends.added(builder.text());
@@ -654,12 +690,32 @@ fn build_with_marks(
                     // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                     // dbg!(&data.content);
 
-                    let text = text_transformer.transform(
-                        nodes.text_in_lines(node_id, data),
-                        &parent_text_transform,
-                        builder,
-                    );
+                    let brush = styles.brush(styled);
+                    let transform = match &mut transforms {
+                        Some((of, transform)) if *of == brush => transform,
+                        transforms => {
+                            let of = &nodes[styled];
+                            let transform = styles.of(of).map_or(CaseTransform::NONE, |style| {
+                                CaseTransform::from_style(style, of.language())
+                            });
+                            &mut transforms.insert((brush, transform)).1
+                        }
+                    };
+                    let text = nodes.text_in_lines(node_id, data);
+                    let text = &text[from.min(text.len())..];
+                    let text = match cut {
+                        Some(cut) => {
+                            if cut < text.len() {
+                                pending.push(Step::Rest(node_id, styled, from + cut));
+                            }
+                            &text[..cut.min(text.len())]
+                        }
+                        None => text,
+                    };
+                    let len = text.len();
+                    let text = text_transformer.transform(text, transform, builder);
                     let text = line_ends.trim(nodes, node, text, &pending);
+                    let added_from = start;
                     let start = builder.text().len();
                     // acrender: the style the text has is its parent's
                     let parent = node.parent.unwrap_or(node_id);
@@ -686,7 +742,7 @@ fn build_with_marks(
                         match hyphenated {
                             true => hyphenation.text(
                                 text,
-                                (parent, letter_spacing_of(nodes, parent)),
+                                (parent, letter_spacing_of(styles, styled)),
                                 builder,
                                 breaks,
                                 &mut push,
@@ -705,6 +761,10 @@ fn build_with_marks(
                         parent,
                         anywhere || unhyphenated,
                     );
+                    spans.added((node_id, styled), len, added_from, builder);
+                    if cut.is_some() {
+                        spans.end_first_line(builder);
+                    }
                 }
                 NodeData::Comment { .. } => {
                     // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -718,14 +778,19 @@ fn build_with_marks(
 /// acrender: the used font size (px) of the box a box in an inline root's lines is aligned in: the
 /// nearest element above it with a box (`display: contents` makes none), as Blink takes its
 /// parent in the stack of inline boxes
-fn parent_box_font_size(nodes: &crate::NodeTree, node: &crate::Node) -> f32 {
+fn parent_box_font_size(styles: Styles<'_>, node: &crate::Node, root: NodeId) -> f32 {
+    let nodes = styles.nodes;
     let mut at = node.parent;
     while let Some(id) = at {
-        let parent = &nodes[id];
+        // (the first line of a block has its style with the anonymous box around the lines)
+        let parent = match styles.first_line && nodes[root].parent == Some(id) {
+            true if nodes[root].is_anonymous() => &nodes[root],
+            _ => &nodes[id],
+        };
         let contents = parent.display_style().is_some_and(|display| {
             (display.outside(), display.inside()) == (DisplayOutside::None, DisplayInside::Contents)
         });
-        if !contents && let Some(style) = parent.style() {
+        if !contents && let Some(style) = styles.of(parent) {
             return acss_to_parley::font_size(style);
         }
         at = parent.parent;

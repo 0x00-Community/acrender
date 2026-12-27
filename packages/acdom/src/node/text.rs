@@ -4,16 +4,22 @@ use crate::layout::text_transform::masked; // acrender
 use crate::traits::node_id::NodeId;
 use parley::{ContentWidths, FontContext, LayoutContext};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 /// Parley Brush type for Blitz which contains the Blitz node id
 pub struct TextBrush {
     /// The node id for the span
     pub id: NodeId,
+    /// acrender: whether it is in the first line of a block that styles that, as the node's style there
+    /// is (see [`BaseDocument::text_style`](crate::BaseDocument::text_style))
+    pub first_line: bool,
 }
 
 impl TextBrush {
     pub(crate) fn from_id(id: NodeId) -> Self {
-        Self { id }
+        Self {
+            id,
+            first_line: false,
+        }
     }
 }
 
@@ -80,6 +86,8 @@ pub struct TextLayout {
     /// acrender: what the lines were last laid out with, to break them again into the columns they
     /// are in (`layout::multicol`): the box, and the lines that end after so many characters
     pub(crate) laid_out_with: Option<taffy::LayoutInput>,
+    /// acrender: what is in the first line, when that has styles of its own (`layout::first_line`)
+    pub(crate) first_line: Option<crate::layout::first_line::FirstLineText>,
     pub(crate) forced_lines: Vec<(usize, u32)>,
     /// acrender: whether the lines are in more than one column, so not each under the one before
     pub(crate) in_columns: bool,

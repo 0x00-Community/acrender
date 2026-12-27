@@ -146,9 +146,21 @@ impl LineEnds {
 
 /// Whether there is something to come before the line ends
 fn goes_on(nodes: &NodeTree, pending: &[Step]) -> bool {
+    // (what comes after a part of a text is the rest of it)
+    if let Some(Step::Rest(node, _, from)) = pending.last()
+        && let Some(node) = nodes.get(*node)
+        && let Some(data) = node.text_data()
+    {
+        let rest = nodes.text_in_lines(node.id, data).get(*from..);
+        let rest = rest.unwrap_or_default();
+        let rest = rest.trim_start_matches(is_collapsible(collapse_of(nodes, node)));
+        if let Some(first) = rest.chars().next() {
+            return !is_break(first);
+        }
+    }
     let visits = pending.iter().rev().filter_map(|step| match step {
         Step::Visit(node, _) | Step::Hoisted(node) => Some(*node),
-        Step::Close(..) | Step::CloseAt(..) => None,
+        Step::Rest(..) | Step::Close(..) | Step::CloseAt(..) => None,
     });
     first_content(nodes, visits).unwrap_or(false)
 }

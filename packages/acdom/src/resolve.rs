@@ -120,6 +120,15 @@ impl BaseDocument {
             self.resolve_layout_children();
             #[cfg(debug_assertions)]
             self.assert_layout_parents_consistent();
+            // acrender: the first line of text has a style of its own, which it is built again with
+            if self.resolve_first_lines() {
+                root_damage |= self.propagate_damage_flags(root_node_id);
+                self.resolve_layout_children();
+                // (the anonymous boxes of what is built again are others)
+                let nodes = &self.nodes;
+                (self.deferred_construction_nodes).retain(|task| nodes.contains_key(task.node_id));
+                self.resolve_first_lines();
+            }
             timer.record_time("construct");
 
             let deferred_tasks = !self.deferred_construction_nodes.is_empty();
@@ -492,6 +501,9 @@ impl BaseDocument {
                 for anon_id in old_anonymous_blocks {
                     doc.deallocate_anonymous_block(anon_id);
                 }
+
+                // (another box may have the first line)
+                doc.first_lines_changed();
 
                 let mut collected = LayoutChildren::default();
                 collect_layout_children(doc, node_id, &mut collected);

@@ -100,7 +100,10 @@ impl BaseDocument {
             }
             BoxKind::FirstLetter(block, inside) => {
                 let pseudo = acss::Pseudo::FirstLetter;
-                let style = if block == inside {
+                let in_line = self.first_letter_in_line(block, inside);
+                let style = if in_line.is_some() {
+                    in_line
+                } else if block == inside {
                     self.acss.engine.borrow().pseudo_style(id(block), pseudo)
                 } else {
                     let parent = self.nodes.get(inside)?.style()?.clone();
@@ -336,6 +339,9 @@ impl BaseDocument {
     /// After acss restyled: the boxes its change list names get their new styles and the damage
     /// that requires. An incomplete list (over acss's limit) refreshes every box.
     pub(crate) fn acss_store_styles(&mut self, changes: &[acss::StyleChange], complete: bool) {
+        if !complete || !changes.is_empty() {
+            self.first_lines_changed();
+        }
         if !complete {
             let elements: Vec<NodeId> = self
                 .nodes
@@ -359,6 +365,7 @@ impl BaseDocument {
             for element in &elements {
                 self.note_generated(*element, Affects::Rebuild);
                 self.note_first_letter(*element);
+                self.note_first_line(*element);
             }
             for element in elements {
                 if self.nodes[element]
@@ -375,6 +382,10 @@ impl BaseDocument {
             self.note_generated(element, change.impact);
             if change.pseudo == Some(acss::Pseudo::FirstLetter) {
                 self.note_first_letter(element);
+                continue;
+            }
+            if change.pseudo == Some(acss::Pseudo::FirstLine) {
+                self.note_first_line(element);
                 continue;
             }
             let Some(node) = self.nodes.get(element) else {

@@ -74,6 +74,8 @@ const LINE_THROUGH: u8 = 4;
 /// consecutive runs doesn't re-resolve them.
 pub(super) struct DecorationStackEntry {
     pub(super) node_id: NodeId,
+    /// acrender: whether it is the node as the first line of its block has it
+    pub(super) first_line: bool,
     /// This node's (inherited) glyph colour, used for the glyphs of runs whose
     /// innermost node is this one: `-webkit-text-fill-color`, which is `color` unless set
     /// (its initial `currentcolor`).
@@ -85,11 +87,16 @@ pub(super) struct DecorationStackEntry {
 /// Resolve the cached style values for a single node into a [`DecorationStackEntry`].
 pub(super) fn resolve_decoration_entry(
     doc: &BaseDocument,
-    node_id: NodeId,
+    brush: acdom::node::TextBrush,
 ) -> DecorationStackEntry {
-    let Some(style) = doc.get_node(node_id).and_then(|node| node.style()) else {
+    let acdom::node::TextBrush {
+        id: node_id,
+        first_line,
+    } = brush;
+    let Some(style) = doc.text_style(brush) else {
         return DecorationStackEntry {
             node_id,
+            first_line,
             text_color: Color::BLACK,
             decoration: None,
         };
@@ -138,6 +145,7 @@ pub(super) fn resolve_decoration_entry(
 
     DecorationStackEntry {
         node_id,
+        first_line,
         text_color,
         decoration,
     }

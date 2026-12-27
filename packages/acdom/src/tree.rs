@@ -52,6 +52,8 @@ pub struct NodeTree {
     pub(crate) web_fonts: std::sync::Arc<crate::web_fonts::WebFonts>,
     /// acrender: the boxes of `::first-letter`
     pub(crate) first_letters: crate::layout::first_letter::FirstLetters,
+    /// acrender: the styles of `::first-line`
+    pub(crate) first_lines: crate::layout::first_line::FirstLines,
 }
 
 impl NodeTree {
@@ -65,6 +67,7 @@ impl NodeTree {
             text_generation: AtomicU64::new(1),
             web_fonts: Default::default(),
             first_letters: Default::default(),
+            first_lines: Default::default(),
         }
     }
 

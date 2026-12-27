@@ -2102,6 +2102,7 @@ impl BaseDocument {
             ImageType::Background(idx) => (&mut el.background_images, idx),
             ImageType::Mask(idx) => (&mut el.mask_images, idx),
             ImageType::Border(idx) => (&mut el.border_images, idx),
+            ImageType::FirstLine(idx) => (&mut el.first_line_images, idx),
             ImageType::Image => return None,
         };
         el.paint_epoch += 1; // acrender: see ElementData::repaint

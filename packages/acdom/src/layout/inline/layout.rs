@@ -158,6 +158,11 @@ impl LayoutPassState<'_> {
             .take_inline_layout()
             .unwrap();
 
+        // acrender: whether the first line is still to be found out, which has styles of its own (it is
+        // known when the lines are only moved to their columns)
+        let only_moved = (self.line_places.as_ref()).is_some_and(|places| places.root == node_id);
+        let mut first_line = !only_moved && self.open_first_line(node_id, &mut inline_layout);
+
         let style = self.layout_style_of(&self.nodes[node_id]);
 
         // Note: both horizontal and vertical percentage padding/borders are resolved against the container's inline size (i.e. width).
@@ -302,7 +307,7 @@ impl LayoutPassState<'_> {
 
         // acrender: no line ends with a hyphen until they are broken (they are already when they are
         // only moved to their columns)
-        if (self.line_places.as_ref()).is_none_or(|places| places.root != node_id) {
+        if !only_moved {
             super::hyphens::hide(&mut inline_layout);
         }
 
@@ -499,10 +504,6 @@ impl LayoutPassState<'_> {
         // (the same tolerance as below)
         let indent = (resolved_text_indent * scale, indent_options);
         self.settle_tabs(node_id, &mut inline_layout, Some(width + 0.01), indent);
-        inline_layout
-            .layout
-            .set_text_indent(resolved_text_indent * scale, indent_options);
-
         let (alignment, last_line_alignment) = self.nodes[node_id]
             .style()
             .map(|s| {
@@ -518,13 +519,17 @@ impl LayoutPassState<'_> {
             Some(_) => parley::layout::Alignment::Left,
             None => alignment,
         };
-        inline_layout.layout.set_alignment(
-            alignment,
-            AlignmentOptions {
-                align_when_overflowing: false,
-                last_line_alignment,
-            },
-        );
+        let set_lines = |layout: &mut parley::Layout<crate::node::TextBrush>| {
+            layout.set_text_indent(resolved_text_indent * scale, indent_options);
+            layout.set_alignment(
+                alignment,
+                AlignmentOptions {
+                    align_when_overflowing: false,
+                    last_line_alignment,
+                },
+            );
+        };
+        set_lines(&mut inline_layout.layout);
 
         // acrender: lines that must start at given offsets (`BaseDocument::set_line_starts`) end
         // early, at as many characters (see `next_forced_line`); the lines are broken again after
@@ -533,7 +538,9 @@ impl LayoutPassState<'_> {
             std::mem::take(&mut self.nodes[node_id].element_data_mut().unwrap().line_starts);
         let mut forced_lines: Vec<(usize, u32)> = Vec::new();
         // acrender: and so do the lines of balanced text, once it is known how they come out
+        // (not of a first line with other styles, which end where they do not fit)
         let mut balance = line_starts.is_empty()
+            && !first_line
             && self.nodes[node_id].style().is_some_and(|style| {
                 *style.groups.text_wrap_style() == TextWrapStyle::Balance
                     && acss_to_parley::text_wrap_mode(style) == parley::TextWrapMode::Wrap
@@ -602,8 +609,23 @@ impl LayoutPassState<'_> {
                     hyphens.start(&breaker);
                 }
                 lines_done += 1;
+                if first_line {
+                    break;
+                }
             }
             breaker.finish();
+            if std::mem::take(&mut first_line)
+                && let Some(chars) = self.close_first_line(
+                    node_id,
+                    &mut inline_layout,
+                    child_inputs,
+                    (width, indent),
+                )
+            {
+                forced_lines = vec![(0, chars)];
+                set_lines(&mut inline_layout.layout);
+                continue;
+            }
             if next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
                 continue;
             }
@@ -623,6 +645,13 @@ impl LayoutPassState<'_> {
             acss_to_parley::text_wrap_mode(style) == parley::TextWrapMode::Wrap
         });
 
+        // acrender: how many floats are placed before the lines are broken again, and where the first
+        // line goes then, once it is known
+        #[cfg(feature = "floats")]
+        let mut placed_before: Option<usize> = None;
+        #[cfg(feature = "floats")]
+        let mut first_top: Option<f32> = None;
+
         // Perform inline layout
         // acrender: the room left above lines that moved down past floats, and above the last line
         #[cfg(feature = "floats")]
@@ -631,9 +660,9 @@ impl LayoutPassState<'_> {
                 break (0.0, 0.0);
             }
             // acrender: a float is placed once, the first time the lines are broken; later times
-            // (with forced lines, which come before any float) take the room it left
-            let floats_placed = !forced_lines.is_empty();
-            let placed_letter = (floats_placed.then_some(&inline_layout.layout))
+            // (with forced lines, which come before any float, or once the first line is known) take
+            // the room it left
+            let placed_letter = (placed_before.map(|_| &inline_layout.layout))
                 .and_then(|layout| self.initial_letter_of(layout));
             let mut lines = LinesBesideFloats::new(width, scale, wraps);
             lines.letter = ink.map(|ink| if rtl { 0.0 } else { letter_indent } - ink.left);
@@ -641,6 +670,11 @@ impl LayoutPassState<'_> {
             let mut breaker = inline_layout.layout.break_lines();
             breaker.state_mut().set_layout_max_advance(width + 0.01);
             lines.start(&mut breaker, &block_ctx);
+            if let Some(top) = first_top
+                && top > lines.slot.y
+            {
+                lines.move_down(&mut breaker, &block_ctx, top);
+            }
             if let Some(hyphens) = &mut hyphens {
                 hyphens.start(&breaker);
             }
@@ -669,7 +703,8 @@ impl LayoutPassState<'_> {
                             continue;
                         }
                         let float = NodeId::from_u64(found.id);
-                        if floats_placed || lines.has_placed(found.index) {
+                        let is_placed = placed_before.is_some_and(|placed| found.index < placed);
+                        if is_placed || lines.has_placed(found.index) {
                             continue;
                         }
                         if let Some(mut letter) = self.initial_letter_in_line(float) {
@@ -751,11 +786,16 @@ impl LayoutPassState<'_> {
                     let place = (container_pb, &mut block_ctx, &mut oof_candidates);
                     self.place_initial_letter(&mut lines, moved + indent, place);
                 }
+                let top = lines.slot.y;
                 let bottom = breaker.state().line_y() as f32 / scale;
                 for (index, float) in std::mem::take(&mut lines.waiting) {
                     let candidates = &mut oof_candidates;
                     self.place_float(float, bottom, container_pb, &mut block_ctx, candidates);
                     lines.placed = index + 1;
+                }
+                if first_line {
+                    first_top = Some(top);
+                    break;
                 }
                 lines.start(&mut breaker, &block_ctx);
                 if let Some(hyphens) = &mut hyphens {
@@ -763,6 +803,20 @@ impl LayoutPassState<'_> {
                 }
             }
             breaker.finish();
+            if std::mem::take(&mut first_line)
+                && let Some(chars) = self.close_first_line(
+                    node_id,
+                    &mut inline_layout,
+                    child_inputs,
+                    (width, indent),
+                )
+            {
+                forced_lines = vec![(0, chars)];
+                placed_before = Some(lines.placed);
+                set_lines(&mut inline_layout.layout);
+                continue;
+            }
+            placed_before = Some(usize::MAX);
             if next_forced_line(&inline_layout, &line_starts, &mut forced_lines) {
                 continue;
             }

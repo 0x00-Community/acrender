@@ -623,13 +623,42 @@ impl Node {
     }
 
     /// acrender: `text`, that of this text node, as its parent's `text-transform` and
-    /// `-webkit-text-security` show it after `preceding`, shown text it may go on a word of
+    /// `-webkit-text-security` show it after `preceding`, shown text it may go on a word of. What
+    /// is in the first line of a block that styles it is shown as that says
     pub fn text_as_shown(&self, text: &str, preceding: &str) -> String {
-        self.text_as_shown_from(0, text, preceding)
+        let Some((line, rest)) =
+            (self.len_in_first_line()).map(|len| text.split_at_checked(len).unwrap_or((text, "")))
+        else {
+            return self.shown_in_line((0, text), preceding, false);
+        };
+        let mut shown = self.shown_in_line((0, line), preceding, true);
+        if !rest.is_empty() {
+            let before = format!("{preceding}{shown}");
+            shown.push_str(&self.shown_in_line((line.len(), rest), &before, false));
+        }
+        shown
     }
 
-    /// acrender: [`Self::text_as_shown`] of a `text` that is this node's from byte `start` on
+    /// acrender: [`Self::text_as_shown`] of a `text` that is this node's from byte `start` on, but
+    /// that `::first-line` has no part in it (Chrome's selection has the text of a first line
+    /// without what that makes of it, though its `innerText` has it so)
     pub fn text_as_shown_from(&self, start: usize, text: &str, preceding: &str) -> String {
+        self.shown_in_line((start, text), preceding, false)
+    }
+
+    /// acrender: how much of this text node is in a first line with styles of its own
+    fn len_in_first_line(&self) -> Option<usize> {
+        let root = self.inline_root_ancestor()?;
+        let letter = (self.tree().first_letter_in(self.id)).map_or(0, |(_, len)| len);
+        Some(letter + self.tree().in_first_line(root.id, self.id)?)
+    }
+
+    fn shown_in_line(
+        &self,
+        (start, text): (usize, &str),
+        preceding: &str,
+        first_line: bool,
+    ) -> String {
         use crate::layout::text_transform::TextTransformer;
         // a first letter is shown as its box says
         let letter = self.tree().first_letter_in(self.id);
@@ -639,23 +668,27 @@ impl Node {
             && let Some(&inner) = self.with(boxed).children.first()
         {
             let mut shown = self.with(inner).text_as_shown(letter, preceding);
-            let transform = self.case_transform();
+            let transform = self.case_transform(first_line);
             let mut transformer = TextTransformer::default();
             let before = format!("{preceding}{shown}");
             shown.push_str(transformer.transform_after(rest, &transform, &before));
             return shown;
         }
         TextTransformer::default()
-            .transform_after(text, &self.case_transform(), preceding)
+            .transform_after(text, &self.case_transform(first_line), preceding)
             .to_owned()
     }
 
     /// acrender: what the parent of this text node makes of its letters
-    fn case_transform(&self) -> crate::layout::text_transform::CaseTransform {
+    fn case_transform(&self, first_line: bool) -> crate::layout::text_transform::CaseTransform {
         use crate::layout::text_transform::CaseTransform;
         let parent = self.parent.map(|parent| self.with(parent));
         let transform = parent.and_then(|parent| {
-            let style = parent.style()?;
+            let line = first_line.then(|| {
+                let of = |id| self.tree().first_line_style(id);
+                of(parent.id).or_else(|| of(self.inline_root_ancestor()?.id))
+            });
+            let style = line.flatten().or(parent.style())?;
             Some(CaseTransform::from_style(style, parent.language()))
         });
         transform.unwrap_or(CaseTransform::NONE)

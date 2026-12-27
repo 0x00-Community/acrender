@@ -147,6 +147,8 @@ pub enum ImageLayerKind {
     Background,
     Mask,
     Border,
+    /// (the background of the element's first line)
+    FirstLine,
 }
 
 impl ImageLayerKind {
@@ -155,6 +157,7 @@ impl ImageLayerKind {
             Self::Background => ImageType::Background(idx),
             Self::Mask => ImageType::Mask(idx),
             Self::Border => ImageType::Border(idx),
+            Self::FirstLine => ImageType::FirstLine(idx),
         }
     }
 }
@@ -165,6 +168,7 @@ pub enum ImageType {
     Background(usize),
     Mask(usize),
     Border(usize),
+    FirstLine(usize),
 }
 
 /// A point

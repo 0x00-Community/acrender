@@ -40,6 +40,9 @@ use line_run::LineRun;
 
 pub(crate) use shadow::{TextShadow, text_shadows};
 
+/// The pieces of the inline elements with a focus ring (border boxes, device px)
+type FocusRings = Vec<(NodeId, Vec<Rect>)>;
+
 /// acrender: how far relative positioning moves what an inline element or text draws in the
 /// lines of an inline root (the offsets of the relatively positioned spans it is in, and its own),
 /// in device pixels; nothing for the lines of a box with none (a text field's, a marker's)
@@ -177,7 +180,9 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     let mut fragments: Vec<InlineFragment> = Vec::new();
     let mut opened = 0u64;
     // acrender: each element's own content area (ascent, descent), from a run of its own text
-    let mut own: HashMap<NodeId, (f64, f64)> = HashMap::new();
+    // (in the first line of a block that styles that, and in the others)
+    let mut own: HashMap<TextBrush, (f64, f64)> = HashMap::new();
+    let first_line = doc.has_first_line(inline_root_id);
     // acrender: the first and last line each element without edges is on, so that its pieces are
     // cut where it wraps as those of an element with edges are (sides, corners and shadows)
     let mut lines_of: HashMap<NodeId, (usize, usize)> = HashMap::new();
@@ -312,7 +317,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
                     let (x0, x1) = (x0 as f64, x1 as f64);
                     let node_id = glyph_run.style().brush.id;
                     let run_place = chains.place(node_id);
-                    own.entry(node_id).or_insert_with(|| {
+                    own.entry(glyph_run.style().brush).or_insert_with(|| {
                         let m = glyph_run.span_metrics();
                         (m.ascent as f64, m.descent as f64)
                     });
@@ -416,12 +421,19 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     });
     let root = doc.get_node(inline_root_id);
     // acrender: the pieces of the elements with a focus ring, in the order they are first met
-    let mut rings: Vec<(NodeId, Vec<Rect>)> = Vec::new();
+    let mut rings: FocusRings = Vec::new();
+    if first_line && part.is_lines() && what == InlinePaint::Backgrounds {
+        draw_first_line_background(scene, painter, (layout, transform, inline_root_id), &own);
+    }
     for fragment in &fragments {
+        let brush = TextBrush {
+            id: fragment.node,
+            first_line: first_line && fragment.line == 0,
+        };
         let moved = moves.of(fragment.node);
         // acrender: as tall as the element's own content area, as Chrome (and its client rects):
         // its first available font's ascent and descent about its baseline, not what it holds
-        let content = own.get(&fragment.node).copied().or_else(|| {
+        let content = own.get(&brush).copied().or_else(|| {
             let (ascent, descent) = doc
                 .get_node(fragment.node)?
                 .inline_content_metrics(layout, root?)?;
@@ -433,7 +445,7 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
             (layout, transform, inline_root_id),
             basis,
             (moved, content),
-            (what, &mut rings),
+            (what, doc.text_style(brush), &mut rings),
         );
     }
     for (node, pieces) in rings {
@@ -441,6 +453,67 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
             painter.draw_inline_focus_ring(scene, node, transform, &pieces);
         }
     }
+}
+
+/// acrender: the background of the first line of a block, whose styles are in `::first-line`: as long
+/// as the line, and as high as that style's own font (`own`: the ascent and descent of runs there)
+fn draw_first_line_background<'dom>(
+    scene: &mut impl PaintScene,
+    painter: &'dom crate::render::DocumentPainter<'dom, '_>,
+    (layout, transform, root): (&'dom Layout<TextBrush>, Affine, NodeId),
+    own: &HashMap<TextBrush, (f64, f64)>,
+) {
+    let brush = TextBrush {
+        id: root,
+        first_line: true,
+    };
+    let what = InlinePaint::Backgrounds;
+    let doc = painter.dom;
+    let style = doc.text_style(brush).filter(|s| what.paints(s) && shown(s));
+    let (Some(style), Some(line), Some(node)) = (style, layout.get(0), doc.get_node(root)) else {
+        return;
+    };
+    let metrics = line.metrics();
+    let font = || {
+        let scale = doc.viewport().scale_f64();
+        let (ascent, descent) = doc.first_line_font(root)?;
+        Some((ascent as f64 * scale, descent as f64 * scale))
+    };
+    let Some((ascent, descent)) = own.get(&brush).copied().or_else(font) else {
+        return;
+    };
+    let baseline = metrics.baseline as f64;
+    let strip = acdom::node::hanging_white_space(&line, layout.is_rtl());
+    let (start, end) = (metrics.offset, metrics.offset + metrics.advance);
+    let Some((start, end)) = acdom::node::outside_hanging(start, end, strip) else {
+        return;
+    };
+    let (start, end) = (start as f64, end as f64);
+    let bounds = [start, baseline - ascent, end, baseline + descent];
+    let [x0, y0, x1, y1] = snap_to_device(transform, bounds);
+    if x1 <= x0 {
+        return;
+    }
+    let none = kurbo::Insets::ZERO;
+    let bounds = Rect::new(0.0, 0.0, x1 - x0, y1 - y0);
+    let frame = crate::kurbo_css::CssBox::new(bounds, none, none, 0.0, Default::default());
+    let text_clip = TextClip {
+        layout,
+        line: 0,
+        node: root,
+        inline_root: root,
+        transform,
+    };
+    let transform = transform * Affine::translate((x0, y0));
+    let style = Some(style);
+    painter.draw_inline_fragment(
+        scene,
+        node,
+        (frame, None),
+        transform,
+        text_clip,
+        (what, style),
+    );
 }
 
 /// acrender: where a run of the element `id`, `advance` long from `x0` on, starts and ends across without
@@ -563,7 +636,8 @@ impl InlineFragment {
     /// the element (device px), moves the piece (its text clip moves its runs itself); `content`,
     /// the ascent and descent of the element's own content area, sets its height about its
     /// baseline (else the runs it covers do); a piece of a focus ring (`outline-style: auto`) is
-    /// added to `rings`, to be ringed with the element's others, not drawn
+    /// added to `rings`, to be ringed with the element's others, not drawn; `line_style`: the element's on
+    /// that line
     fn draw<'dom>(
         &self,
         scene: &mut impl PaintScene,
@@ -571,7 +645,11 @@ impl InlineFragment {
         (layout, transform, inline_root): (&'dom Layout<TextBrush>, Affine, NodeId),
         basis: f32,
         (moved, content): (Vec2, Option<(f64, f64)>),
-        (what, rings): (InlinePaint, &mut Vec<(NodeId, Vec<Rect>)>),
+        (what, line_style, rings): (
+            InlinePaint,
+            Option<&Arc<values::ComputedStyle>>,
+            &mut FocusRings,
+        ),
     ) {
         use crate::kurbo_css::{CssBox, NonUniformRoundedRectRadii};
         use kurbo::Insets;
@@ -727,7 +805,7 @@ impl InlineFragment {
             (frame, whole),
             transform * Affine::translate((x0, y0)),
             text_clip,
-            what,
+            (what, line_style),
         );
     }
 }
@@ -837,14 +915,14 @@ fn win_ascent_ratio(font: &parley::FontData) -> Option<f32> {
 pub(crate) struct DrawTextContext {
     stack: Vec<DecorationStackEntry>,
     /// acrender: where each node of `stack` is in it
-    on_stack: HashMap<NodeId, usize>,
+    on_stack: HashMap<TextBrush, usize>,
     /// acrender: the places in `stack` of the nodes with a decoration, in order
     decorated: Vec<usize>,
-    path_scratch: Vec<NodeId>,
+    path_scratch: Vec<TextBrush>,
     deco_boxes: Vec<LineDecoration>,
     /// acrender: where each element's piece of the line (by how far a span moves it) is in
     /// `deco_boxes`
-    deco_at: HashMap<(NodeId, [u64; 2]), usize>,
+    deco_at: HashMap<(NodeId, bool, [u64; 2]), usize>,
     win_ascent_ratios: WinAscentCache,
     ink: InkCache,
     /// acrender: glyph colour for the next stroke_text instead of the runs' own (an input's placeholder)
@@ -1105,6 +1183,11 @@ pub(crate) fn stroke_text<'a>(
     let rtl = root_text.is_some_and(|text| text.layout.is_rtl());
     let hyphens = root_text.map(|text| &text.hyphens);
     let root_style = doc.get_node(inline_root_id).and_then(|node| node.style());
+    // acrender: the block around an anonymous root, whose inline elements are its children
+    let around_root = doc
+        .get_node(inline_root_id)
+        .filter(|root| root.is_anonymous())
+        .and_then(|root| root.parent);
     for (index, line) in lines.enumerate() {
         // acrender: lines after the one `-webkit-line-clamp` ends on are not painted (as in Firefox;
         // clipping alone leaves the tops of tall glyphs, e.g. CJK fallback fonts, showing)
@@ -1188,7 +1271,7 @@ pub(crate) fn stroke_text<'a>(
                 if mask.is_none() && !part.draws(style.brush.id) {
                     continue;
                 }
-                let run_style = doc.get_node(style.brush.id).and_then(|node| node.style());
+                let run_style = doc.text_style(style.brush);
                 let synthetic = Synthetic::of(run, run_style.map(|style| &**style));
                 let glyph_xform = synthetic.slant;
 
@@ -1200,33 +1283,47 @@ pub(crate) fn stroke_text<'a>(
                 // at the first node on the stack (the path above it is the stack's), so nested
                 // spans cost a step each, not a walk each
                 path_scratch.clear();
-                let mut walk_id = Some(style.brush.id);
+                let mut walk = Some(style.brush);
                 let mut shared = 0;
-                while let Some(node_id) = walk_id {
+                while let Some(at) = walk {
                     #[cfg(test)]
                     steps::step();
-                    if let Some(&at) = on_stack.get(&node_id) {
+                    if let Some(&at) = on_stack.get(&at) {
                         shared = at + 1;
                         break;
                     }
-                    path_scratch.push(node_id);
-                    if node_id == inline_root_id {
-                        break;
-                    }
-                    walk_id = doc.get_node(node_id).and_then(|node| node.parent);
+                    path_scratch.push(at);
+                    // (the root's own decorations go on under its first line's)
+                    let outer = match at.id == inline_root_id {
+                        true => at.first_line.then_some(at.id),
+                        false => doc.get_node(at.id).and_then(|node| node.parent),
+                    };
+                    walk = outer.map(|id| match at.first_line && Some(id) == around_root {
+                        true => TextBrush {
+                            id: inline_root_id,
+                            first_line: true,
+                        },
+                        false => TextBrush {
+                            id,
+                            first_line: at.first_line && at.id != inline_root_id,
+                        },
+                    });
                 }
                 for entry in stack.drain(shared..) {
-                    on_stack.remove(&entry.node_id);
+                    on_stack.remove(&TextBrush {
+                        id: entry.node_id,
+                        first_line: entry.first_line,
+                    });
                 }
                 while decorated.last().is_some_and(|&at| at >= shared) {
                     decorated.pop();
                 }
-                for &node_id in path_scratch.iter().rev() {
-                    let entry = resolve_decoration_entry(doc, node_id);
+                for &at in path_scratch.iter().rev() {
+                    let entry = resolve_decoration_entry(doc, at);
                     if entry.decoration.is_some() {
                         decorated.push(stack.len());
                     }
-                    on_stack.insert(node_id, stack.len());
+                    on_stack.insert(at, stack.len());
                     stack.push(entry);
                 }
 
@@ -1304,7 +1401,7 @@ pub(crate) fn stroke_text<'a>(
                 let rest = look.as_ref().map(|_| false);
                 // acrender: the text of a box with `visibility: hidden` is not painted; decorations its
                 // ancestors propagate are still drawn under the visible text around it
-                let own = doc.get_node(style.brush.id).and_then(|node| node.style());
+                let own = doc.text_style(style.brush);
                 if own.is_some_and(|own| !shown(own)) {
                     if let (Some((_, x)), Some((_, marker))) = (cut_here, &ellipsis) {
                         let root_color = stack.first().map_or(text_color, |e| e.text_color);
@@ -1449,7 +1546,8 @@ pub(crate) fn stroke_text<'a>(
                     // acrender: the runs a span moves have their own piece of the line
                     // (as a key: a zero is a zero whatever its sign)
                     let shift = [(moved.x + 0.0).to_bits(), (moved.y + 0.0).to_bits()];
-                    let idx = *deco_at.entry((entry.node_id, shift)).or_insert_with(|| {
+                    let key = (entry.node_id, entry.first_line, shift);
+                    let idx = *deco_at.entry(key).or_insert_with(|| {
                         deco_boxes.push(LineDecoration {
                             node_id: entry.node_id,
                             shift: moved,
@@ -1478,7 +1576,7 @@ pub(crate) fn stroke_text<'a>(
                     }
                     // A run whose innermost node is the box itself is the box's own text, so
                     // its font is the one Firefox positions and sizes the decoration with.
-                    if entry.node_id == run_node_id {
+                    if entry.node_id == run_node_id && entry.first_line == style.brush.first_line {
                         acc.own = Some(geometry.clone());
                     }
                 }

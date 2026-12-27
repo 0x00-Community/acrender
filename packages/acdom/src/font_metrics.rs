@@ -226,6 +226,9 @@ pub(crate) struct TextLine {
     pub height: f32,
     /// How far down its baseline is
     pub baseline: f32,
+    /// Those of the font
+    pub ascent: f32,
+    pub descent: f32,
     pub cap_height: f32,
 }
 
@@ -265,6 +268,8 @@ pub(crate) fn text_line(
     TextLine {
         height: height / scale,
         baseline: (ascent + over) / scale,
+        ascent: ascent / scale,
+        descent: descent / scale,
         cap_height: cap_height / scale,
     }
 }

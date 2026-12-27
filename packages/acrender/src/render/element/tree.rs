@@ -652,11 +652,14 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         (frame, whole): (CssBox, Option<(CssBox, Rect)>),
         transform: Affine,
         text_clip: crate::text::TextClip<'dom>,
-        what: crate::text::InlinePaint,
+        (what, style): (crate::text::InlinePaint, Option<&Arc<ComputedStyle>>),
     ) {
         let Some(mut cx) = self.element_cx(node, Layout::new(), transform) else {
             return;
         };
+        if let Some(style) = style {
+            cx.style = style.clone();
+        }
         cx.frame = frame;
         cx.text_clip = Some(text_clip);
         // the shadows of the whole box, cut where the piece is
