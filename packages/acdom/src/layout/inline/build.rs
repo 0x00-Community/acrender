@@ -32,7 +32,8 @@ pub(super) enum Step {
     Close(Option<InlineBox>, bool),
     CloseAt(NodeId, crate::node::SpanStart),
     Hoisted(NodeId),
-    Break,
+    /// With the `<br>` that it is, if it is one
+    Break(Option<NodeId>),
 }
 
 /// acrender: what the content of a layout is asked about later: where its empty spans start, and
@@ -40,6 +41,7 @@ pub(super) enum Step {
 type Marked<'a> = (
     &'a mut std::collections::HashMap<NodeId, crate::node::SpanStart>,
     &'a mut std::collections::HashSet<NodeId>,
+    &'a mut Vec<(usize, NodeId)>,
 );
 
 /// acrender: whether text in this style may break between any two characters
@@ -74,6 +76,22 @@ fn add_break(builder: &mut TreeBuilder<TextBrush>, bidi: &mut Bidi, breaks: &mut
     builder.push_text("\n");
     builder.pop_style_span();
     bidi.resume(builder, breaks);
+}
+
+/// acrender: `breaks`, whose places are where they end in `text`, with how many line breaks are before
+/// each instead
+fn numbered(mut breaks: Vec<(usize, NodeId)>, text: &str) -> Vec<(usize, NodeId)> {
+    let mut before = (0, 0);
+    breaks.retain_mut(|(place, _)| {
+        let Some(text) = text.get(before.0..*place) else {
+            return false;
+        };
+        let ends = before.1 + text.matches(super::ends_line).count();
+        before = (*place, ends);
+        *place = ends.saturating_sub(1);
+        true
+    });
+    breaks
 }
 
 /// acrender: how many of the next steps of `pending` are up to the last end edge that a line break before
@@ -277,6 +295,8 @@ fn build_with_marks(
     empty_spans.clear();
     let mut after_boxes = std::mem::take(&mut text_layout.after_boxes);
     after_boxes.clear();
+    let mut line_breaks = std::mem::take(&mut text_layout.breaks);
+    line_breaks.clear();
     let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
 
     let content: Vec<NodeId> = (root_node.before().into_iter())
@@ -294,7 +314,7 @@ fn build_with_marks(
         (
             &mut spans,
             &mut text_transformer,
-            (&mut empty_spans, &mut after_boxes),
+            (&mut empty_spans, &mut after_boxes, &mut line_breaks),
             &mut breaks,
             &mut tabs,
             &mut bidi,
@@ -335,6 +355,7 @@ fn build_with_marks(
     text_layout.pieces.clear(); // acrender: of lines no longer there
     text_layout.empty_spans = empty_spans; // acrender
     text_layout.after_boxes = after_boxes; // acrender
+    text_layout.breaks = numbered(line_breaks, &text_layout.text); // acrender
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
     text_layout.bidi_controls = bidi.done(); // acrender
     text_layout.hyphens = hyphens::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale); // acrender
@@ -461,7 +482,7 @@ fn build_with_marks(
     /// holds frames: an element's span is closed once its content is in
     fn build_inline_layout_recursive(
         builder: &mut TreeBuilder<TextBrush>,
-        (spans, text_transformer, (empty_spans, after_boxes), breaks, tabs, bidi): (
+        (spans, text_transformer, (empty_spans, after_boxes, line_breaks), breaks, tabs, bidi): (
             &mut OpenSpans<'_>,
             &mut TextTransformer,
             Marked<'_>,
@@ -536,8 +557,10 @@ fn build_with_marks(
                     spans.pop(builder);
                     continue;
                 }
-                Step::Break => {
+                Step::Break(element) => {
                     add_break(builder, bidi, breaks);
+                    // (where the break ends in the text, until all of that is there)
+                    line_breaks.extend(element.map(|element| (builder.text().len(), element)));
                     line_ends.added(builder.text());
                     text_transformer.word_break(builder);
                     spans.end_first_line(builder);
@@ -651,7 +674,8 @@ fn build_with_marks(
                                     },
                                 );
                                 let edges = end_edges(nodes, &pending);
-                                pending.insert(pending.len() - edges, Step::Break);
+                                let step = Step::Break(Some(node_id));
+                                pending.insert(pending.len() - edges, step);
                             } else {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                                 let inside = || {
@@ -805,7 +829,7 @@ fn build_with_marks(
                     let text = match edges {
                         0 => text,
                         _ => {
-                            pending.insert(pending.len() - edges, Step::Break);
+                            pending.insert(pending.len() - edges, Step::Break(None));
                             before.unwrap_or(text).trim_end_matches(is_blank)
                         }
                     };

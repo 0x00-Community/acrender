@@ -2,7 +2,7 @@
 //! (CSS2 §9.5): each line is as wide as the floats beside it leave it, and moves down past them
 //! when what is in it does not fit there.
 
-use parley::layout::{BreakLines, BreakerState, LineBreakData};
+use parley::layout::{BreakLines, BreakReason, BreakerState, LineBreakData};
 use taffy::{
     AvailableSpace, BlockContext, BlockFormattingContext, BlockItemStyle as _, Clear, ContentSlot,
     CoreStyle as _, Direction, Float, FloatDirection, LayoutInput, LayoutOutput,
@@ -82,6 +82,8 @@ pub(super) struct LinesBesideFloats {
     moved: f32,
     pub skipped_last: f32,
     pub skipped: f32,
+    /// The bottom of the floats that a line is under because of `clear`, in CSS pixels.
+    pub cleared: f32,
     /// How many of the root's floats (in tree order) are placed.
     pub placed: usize,
     /// Where the line of an initial letter starts, which nothing is beside, in device pixels.
@@ -93,10 +95,76 @@ pub(super) struct LinesBesideFloats {
     pub waiting: Vec<(usize, MeasuredFloat)>,
     /// What the edges take that are repeated on the line, in device pixels.
     pub edges: super::clones::Taken,
+    /// How much of the line is cut off over `slot`, and of the first one before it starts
+    /// (`text-box-trim`), in CSS pixels.
+    cut: f32,
+    first_cut: f32,
+}
+
+/// The line breaks of an inline root that clear floats: `<br>`s with `clear`.
+pub(super) struct ClearingBreaks {
+    /// How many line breaks are before each, and what it clears.
+    clears: Vec<(usize, Clear)>,
+    /// How many line breaks there were, and how many of `clears`.
+    met: usize,
+    cleared: usize,
+    /// How many characters are in the lines there were, while that is known.
+    chars: Option<usize>,
+}
+
+impl ClearingBreaks {
+    pub fn of(state: &LayoutPassState<'_>, breaks: &[(usize, NodeId)]) -> Self {
+        let clears = breaks.iter().filter_map(|&(before, node)| {
+            let clear = state.child_layout_style(state.nodes.get(node)?).clear();
+            (clear != Clear::None).then_some((before, clear))
+        });
+        Self {
+            clears: clears.collect(),
+            met: 0,
+            cleared: 0,
+            chars: Some(0),
+        }
+    }
+
+    /// What is cleared after the next line of `text`: `line`, or one made to end after `forced`
+    /// characters.
+    pub fn after(
+        &mut self,
+        line: Option<&LineBreakData>,
+        forced: Option<u32>,
+        text: &str,
+    ) -> Clear {
+        if self.clears.is_empty() {
+            return Clear::None;
+        }
+        // (a line that is made to end after others that are not ends before a line break: they are
+        // all as they were, up to where a line is to start)
+        let forced = forced.and_then(|chars| usize::try_from(chars).ok());
+        self.chars = (self.chars.zip(forced)).map(|(before, chars)| before + chars.max(1));
+        let breaks = match line {
+            Some(line) => line.reason == BreakReason::Explicit,
+            None => {
+                let last = (self.chars).and_then(|chars| text.chars().nth(chars - 1));
+                last.is_some_and(super::ends_line)
+            }
+        };
+        if !breaks {
+            return Clear::None;
+        }
+        let before = self.met;
+        self.met += 1;
+        match self.clears.get(self.cleared) {
+            Some(&(at, clear)) if at == before => {
+                self.cleared += 1;
+                clear
+            }
+            _ => Clear::None,
+        }
+    }
 }
 
 impl LinesBesideFloats {
-    pub fn new(width: f32, scale: f32, wraps: bool) -> Self {
+    pub fn new(width: f32, scale: f32, wraps: bool, first_cut: f32) -> Self {
         Self {
             width,
             scale,
@@ -107,21 +175,40 @@ impl LinesBesideFloats {
             moved: 0.0,
             skipped_last: 0.0,
             skipped: 0.0,
+            cleared: f32::NEG_INFINITY,
             placed: 0,
             letter: None,
             initial: None,
             above_floats: None,
             waiting: Vec::new(),
             edges: super::clones::Taken::default(),
+            cut: 0.0,
+            first_cut,
         }
     }
 
-    /// Starts a line at the bottom of the lines there are.
-    pub fn start(&mut self, breaker: &mut BreakLines<'_, TextBrush>, block: &BlockContext<'_>) {
+    /// Where the line box is, in CSS pixels.
+    pub fn top(&self) -> f32 {
+        self.slot.y - self.cut
+    }
+
+    /// Starts a line at the bottom of the lines there are, and under the floats that `clear` says.
+    pub fn start(
+        &mut self,
+        breaker: &mut BreakLines<'_, TextBrush>,
+        block: &BlockContext<'_>,
+        clear: Clear,
+    ) {
         self.skipped_last = std::mem::take(&mut self.moved);
         self.skipped += self.skipped_last;
         self.height = 0.0;
-        let y = breaker.state().line_y() as f32 / self.scale;
+        self.cut = std::mem::take(&mut self.first_cut);
+        let mut y = breaker.state().line_y() as f32 / self.scale + self.cut;
+        if let Some(cleared) = block.cleared_threshold(clear) {
+            self.moved = ((cleared - y) * self.scale).max(0.0);
+            self.cleared = self.cleared.max(cleared);
+            y = y.max(cleared);
+        }
         self.slot = block.find_content_slot(y, 0.0, Clear::None, None);
         self.take(breaker);
         self.keep_start(breaker);
@@ -278,7 +365,7 @@ impl LinesBesideFloats {
             return false;
         };
         let width = self.width_of(line, hyphen);
-        let height = line.metrics.line_height / self.scale;
+        let height = (line.metrics.line_height / self.scale - self.cut).max(0.0);
         // (nothing goes on for a line with an initial letter that does not fit: `fits_letter`)
         let fits = |slot: &ContentSlot| {
             !self.wraps
@@ -337,7 +424,7 @@ impl LinesBesideFloats {
             let room = self.width + SLACK;
             self.edges.give(state, 0.0, room, room);
         }
-        let top = f64::from(slot.y * self.scale);
+        let top = f64::from(self.top() * self.scale);
         if top > state.line_y() + f64::from(SLACK) {
             state.set_line_y(top);
         }
@@ -706,5 +793,83 @@ mod tests {
         let id = doc.query_selector_all(".r").unwrap()[0];
         let reach = doc.nodes[id].final_layout().scrollable_overflow_rect;
         assert_eq!((reach.right(), reach.bottom()), (300.0, 100.0));
+    }
+
+    /// Lines of 20 px, and where the `<i>`s in them are: `x y`; then how high the first block is
+    fn cleared(html: &str) -> String {
+        let doc = page(&format!("<div id=a>{html}</div>"));
+        let mut all: Vec<String> = Vec::new();
+        for (id, node) in doc.nodes.iter() {
+            if (node.element_data()).is_some_and(|element| *element.name.local == *"i") {
+                let rect = doc.node_client_rects(id)[0];
+                all.push(format!("{} {}", rect.x, rect.y));
+            }
+        }
+        all.sort();
+        let block = doc.get_element_by_id("a").unwrap();
+        all.push(doc.nodes[block].final_layout().size.height.to_string());
+        all.join(", ")
+    }
+
+    #[test]
+    fn a_line_break_clears_floats() {
+        const LEFT: &str = "<div style='float: left; width: 30px; height: 50px'></div>";
+        const RIGHT: &str = "<div style='float: right; width: 30px; height: 70px'></div>";
+        let both = format!("{LEFT}{RIGHT}");
+        for (html, expected) in [
+            (format!("{both}<i></i><br><i></i>"), "30 0, 30 20, 40"),
+            (
+                format!("{both}<i></i><br clear=left><i></i>"),
+                "0 50, 30 0, 70",
+            ),
+            (
+                format!("{both}<i></i><br clear=RIGHT><i></i>"),
+                "0 70, 30 0, 90",
+            ),
+            (
+                format!("{both}<i></i><br clear=all><i></i>"),
+                "0 70, 30 0, 90",
+            ),
+            (
+                format!("{both}<i></i><br style='clear: inline-end'><i></i>"),
+                "0 70, 30 0, 90",
+            ),
+            (
+                format!("{both}<div dir=rtl><i></i><br style='clear: inline-end'><i></i></div>"),
+                "110.015625 0, 110.015625 50, 70",
+            ),
+            // (with nothing after it, it ends under them)
+            (format!("{LEFT}<i></i><br clear=all>"), "30 0, 50"),
+            (format!("{LEFT}<br clear=all>"), "50"),
+            // (only the one that clears, and only the floats before it)
+            (
+                format!("{LEFT}<i></i><br><i></i><br clear=all><i></i>"),
+                "0 50, 30 0, 30 20, 70",
+            ),
+            (
+                format!("<i></i><br clear=all>{LEFT}<i></i>"),
+                "0 0, 30 20, 40",
+            ),
+            (
+                format!("{LEFT}<i></i><br clear=all>{LEFT}<i></i><br clear=all><i></i>"),
+                "0 100, 30 0, 30 50, 120",
+            ),
+            (
+                format!("{LEFT}<b><i></i><br clear=all></b><i></i>"),
+                "0 50, 30 0, 70",
+            ),
+        ] {
+            assert_eq!(cleared(&html), expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_line_break_clears_floats_in_lines_that_are_made_to_end() {
+        let float = "<div style='float: left; width: 30px; height: 50px'></div>";
+        let html = format!(
+            "<style>#a {{ text-wrap: balance }} #a::first-line {{ color: red }}</style>\
+             {float}<i></i> <i></i> <i></i><br clear=all><i></i>"
+        );
+        assert_eq!([cleared(&html)], ["0 50, 30 0, 30 20, 90 0, 70"]);
     }
 }

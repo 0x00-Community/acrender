@@ -1,3 +1,5 @@
+use std::sync::PoisonError;
+
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::{self, TextWrapStyle};
 use parley::{AlignmentOptions, IndentOptions};
@@ -17,10 +19,11 @@ use crate::acss_to_parley;
 use crate::layout::LayoutPassState;
 use crate::layout::display::{Display, DisplayOutside};
 use crate::layout::resolve_calc_value;
+use crate::layout::text_box::Trim;
 
 use super::boxes::inline_box_inputs;
 #[cfg(feature = "floats")]
-use super::floats::LinesBesideFloats;
+use super::floats::{ClearingBreaks, LinesBesideFloats};
 
 impl LayoutPassState<'_> {
     pub(crate) fn compute_inline_layout(
@@ -440,8 +443,21 @@ impl LayoutPassState<'_> {
                     - pbw
             });
 
+        // acrender: `text-box-trim`: how far over and under their baselines the first line starts and
+        // the last one ends, and how much of a line of text alone is cut off by that
+        let trim = match ink {
+            Some(_) => Default::default(),
+            None => self.nodes.text_box_trims.of(node_id),
+        };
+        let (cut_at, cut_of_strut) = self.lines_cut_at(node_id, trim);
+        #[cfg(feature = "floats")]
+        let line_inset = taffy::Rect {
+            top: container_pb.top - cut_of_strut,
+            ..container_pb
+        };
+
         #[cfg(not(feature = "floats"))]
-        let _ = block_ctx; // Suppress unused variable warning
+        let _ = (block_ctx, cut_of_strut); // Suppress unused variable warning
 
         // Set block context width if this is a block context root
         #[cfg(feature = "floats")]
@@ -456,7 +472,7 @@ impl LayoutPassState<'_> {
         let outer_block_ctx = block_ctx;
         #[cfg(feature = "floats")]
         let mut block_ctx = outer_block_ctx.sub_context(
-            container_pb.top,
+            line_inset.top,
             taffy::FloatInsets::new(container_pb.left, container_pb.right),
         );
         // block_ctx.apply_content_box_inset(taffy::FloatInsets::new(container_pb.left, container_pb.right));
@@ -715,25 +731,30 @@ impl LayoutPassState<'_> {
         // Perform inline layout
         // acrender: the room left above lines that moved down past floats, and above the last line
         #[cfg(feature = "floats")]
-        let (skipped, skipped_last) = loop {
+        let (skipped, skipped_last, cleared) = loop {
             if places.is_some() {
-                break (0.0, 0.0);
+                break (0.0, 0.0, f32::NEG_INFINITY);
             }
             // acrender: a float is placed once, the first time the lines are broken; later times
             // (with forced lines, which come before any float, or once the first line is known) take
             // the room it left
             let placed_letter = (placed_before.map(|_| &inline_layout.layout))
                 .and_then(|layout| self.initial_letter_of(layout));
-            let mut lines = LinesBesideFloats::new(width, scale, wraps);
+            let first_cut = match self.initial_letter_of(&inline_layout.layout) {
+                Some(_) => 0.0,
+                None => cut_of_strut,
+            };
+            let mut lines = LinesBesideFloats::new(width, scale, wraps, first_cut);
             lines.letter = ink.map(|ink| if rtl { 0.0 } else { letter_indent } - ink.left);
             let mut hyphens = super::hyphens::Lines::new(&inline_layout.hyphens);
             let mut clones = super::clones::Lines::new(
                 (&inline_layout.clones, &inline_layout.text),
                 &inline_layout.layout,
             );
+            let mut clearing = ClearingBreaks::of(self, &inline_layout.breaks);
             let mut breaker = inline_layout.layout.break_lines();
             breaker.state_mut().set_layout_max_advance(width + 0.01);
-            lines.start(&mut breaker, &block_ctx);
+            lines.start(&mut breaker, &block_ctx, taffy::Clear::None);
             if let Some(top) = first_top
                 && top > lines.slot.y
             {
@@ -808,9 +829,9 @@ impl LayoutPassState<'_> {
                             lines.waiting.push((found.index, float));
                             continue;
                         }
-                        let top = lines.slot.y;
+                        let top = lines.top();
                         let candidates = &mut oof_candidates;
-                        self.place_float(float, top, container_pb, &mut block_ctx, candidates);
+                        self.place_float(float, top, line_inset, &mut block_ctx, candidates);
                         lines.placed = found.index + 1;
                         lines.look_again(&mut breaker, &block_ctx, found.advance);
                         continue;
@@ -843,7 +864,7 @@ impl LayoutPassState<'_> {
                     && lines.fits_letter(line, hyphen).is_none()
                 {
                     let candidates = &mut oof_candidates;
-                    let place = (container_pb, &mut block_ctx, candidates);
+                    let place = (line_inset, &mut block_ctx, candidates);
                     self.place_initial_letter(&mut lines, 0.0, place);
                     lines.break_again(&mut breaker, &block_ctx);
                     if let Some(hyphens) = &mut hyphens {
@@ -877,14 +898,14 @@ impl LayoutPassState<'_> {
                     } else {
                         resolved_text_indent
                     };
-                    let place = (container_pb, &mut block_ctx, &mut oof_candidates);
+                    let place = (line_inset, &mut block_ctx, &mut oof_candidates);
                     self.place_initial_letter(&mut lines, moved + indent, place);
                 }
                 let top = lines.slot.y;
                 let bottom = breaker.state().line_y() as f32 / scale;
                 for (index, float) in std::mem::take(&mut lines.waiting) {
                     let candidates = &mut oof_candidates;
-                    self.place_float(float, bottom, container_pb, &mut block_ctx, candidates);
+                    self.place_float(float, bottom, line_inset, &mut block_ctx, candidates);
                     lines.placed = index + 1;
                 }
                 if first_line {
@@ -895,7 +916,8 @@ impl LayoutPassState<'_> {
                     clones.end(line.as_ref());
                     lines.edges = clones.taken();
                 }
-                lines.start(&mut breaker, &block_ctx);
+                let clear = clearing.after(line.as_ref(), forced, &inline_layout.text);
+                lines.start(&mut breaker, &block_ctx, clear);
                 if let Some(hyphens) = &mut hyphens {
                     hyphens.start(&breaker);
                 }
@@ -923,7 +945,7 @@ impl LayoutPassState<'_> {
             }
             let balanced = balanced_lines(&mut inline_layout);
             if balanced.is_empty() {
-                break (lines.skipped, lines.skipped_last);
+                break (lines.skipped, lines.skipped_last, lines.cleared);
             }
             forced_lines = balanced;
         };
@@ -950,7 +972,7 @@ impl LayoutPassState<'_> {
         let float_height_contribution = block_ctx.floated_content_height_contribution();
         #[cfg(feature = "floats")]
         outer_block_ctx.add_child_floated_content_height_contribution(
-            container_pb.top + float_height_contribution,
+            line_inset.top + float_height_contribution,
         );
 
         inline_layout.generation = self.nodes.next_text_generation();
@@ -1000,20 +1022,45 @@ impl LayoutPassState<'_> {
             }
         }
 
+        inline_layout.clamp = clamp.filter(|&n| inline_layout.layout.len() > n);
+        if places.is_none() {
+            let (over, under) = cut_at;
+            let count = inline_layout.layout.len() - usize::from(inline_layout.ends_with_no_line());
+            let last = inline_layout.clamp.unwrap_or(count);
+            let line = |index: Option<usize>| {
+                let line = inline_layout
+                    .layout
+                    .get(index.filter(|_| has_inline_content)?)?;
+                Some(*line.metrics())
+            };
+            let start = over.zip(line(Some(0)));
+            let end = under.zip(line(last.checked_sub(1)));
+            inline_layout.cut = (
+                start.map_or(0.0, |(at, line)| line.baseline - line.block_min_coord - at),
+                end.map_or(0.0, |(at, line)| line.block_max_coord - line.baseline - at),
+            );
+        }
+        let cut = inline_layout.cut;
+        height -= cut.0 + cut.1;
+        // (a line break at the end that clears floats has no line after it to be under them)
+        #[cfg(feature = "floats")]
+        {
+            height = height.max(cleared * scale - cut.0);
+        }
+
         #[cfg(feature = "floats")]
         {
             if is_bfc_root {
-                height = height.max(float_height_contribution * scale)
+                height = height.max((float_height_contribution - cut_of_strut) * scale)
             };
         }
 
         // acrender: `line-clamp` / `-webkit-line-clamp`: the box ends after its N-th line
-        inline_layout.clamp = clamp.filter(|&n| inline_layout.layout.len() > n);
         if let Some(line) = inline_layout
             .clamp
             .and_then(|n| inline_layout.layout.get(n - 1))
         {
-            height = line.metrics().block_max_coord;
+            height = line.metrics().block_max_coord - cut.0 - cut.1;
         }
 
         if let Some(ink) = ink {
@@ -1062,7 +1109,8 @@ impl LayoutPassState<'_> {
                 final_size.height - content_box_inset.vertical_axis_sum() - measured_size.height;
             taffy::compute_block_align_content_offset(align_content, free_space)
         };
-        let block_offset = ink.map_or(block_offset, |ink| -ink.top / scale);
+        let aligned_by = ink.map_or(block_offset, |ink| -ink.top / scale);
+        let block_offset = aligned_by - cut.0 / scale;
         inline_layout.block_offset = block_offset;
         let line_box_top = container_pb.top + block_offset;
 
@@ -1413,7 +1461,7 @@ impl LayoutPassState<'_> {
                     top: 0.0,
                     bottom: padding.top
                         + measured_size.height
-                        + block_offset.max(0.0)
+                        + aligned_by.max(0.0)
                         + end_padding.1,
                 };
                 let mut rect = boxes_overflow.map_or(lines, |boxes| lines.union(boxes));
@@ -1440,6 +1488,29 @@ impl LayoutPassState<'_> {
                 },
             }),
         }
+    }
+}
+
+impl LayoutPassState<'_> {
+    /// acrender: how far (device px) over the baseline the first line of the inline root `root` is cut
+    /// off, and under it the last one, as `trim` has them; and how much that is of a first line with
+    /// nothing in it but text, in CSS px
+    fn lines_cut_at(&self, root: NodeId, trim: Trim) -> ((Option<f32>, Option<f32>), f32) {
+        let own = self.nodes[root].style();
+        let first = self.nodes.first_line_style(root).or(own);
+        let over = first.filter(|_| trim.start).map(|style| {
+            let scale = self.viewport.scale();
+            let over = self.text_box_edges(style).0;
+            let mut fonts = (self.font_ctx.lock()).unwrap_or_else(PoisonError::into_inner);
+            let line = crate::font_metrics::text_line(&mut fonts, style, scale);
+            (over, line.baseline - over / scale)
+        });
+        let under = own.filter(|_| trim.end);
+        let under = under.map(|style| self.text_box_edges(style).1);
+        (
+            (over.map(|(over, _)| over), under),
+            over.map_or(0.0, |(_, cut)| cut),
+        )
     }
 }
 

@@ -786,6 +786,7 @@ impl BaseDocument {
 
     /// The fonts text is laid out with, or those it waits for, are others
     fn fonts_changed(&mut self) {
+        self.nodes.text_box_trims.changed();
         self.font_generation += 1;
         // The sizes given in units of a font (`ch`, `ex`, `lh`)
         self.acss.engine.get_mut().font_metrics_changed();

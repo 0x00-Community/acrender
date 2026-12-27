@@ -2455,7 +2455,8 @@ impl Node {
             .take_while(|line| line.text_range().start <= at)
             .last()?;
         let metrics = line.metrics();
-        let (top, bottom) = match self.inline_content_metrics(layout, inline_root) {
+        let content = self.inline_content_metrics(layout, inline_root);
+        let (top, bottom) = match content.map(|content| self.trimmed_content_area(content)) {
             Some((ascent, descent)) => (metrics.baseline - ascent, metrics.baseline + descent),
             None => (metrics.block_min_coord, metrics.block_max_coord),
         };
@@ -2510,6 +2511,7 @@ impl Node {
         // available font's ascent and descent around its baseline) and its vertical padding and
         // border, as in Chrome: not the line box, and not what it holds (libacde#92)
         let content = self.inline_content_metrics(layout, inline_root);
+        let content = content.map(|content| self.trimmed_content_area(content));
         let edges = self.inline_padding_border(basis).map(|edge| edge * scale);
         let (above, below) = (edges.top, edges.bottom);
         let rtl = layout.is_rtl();
@@ -2685,6 +2687,13 @@ impl Node {
             let root = inline_root.style()?;
             same_first_font(style, root).then(|| layout.root_span_metrics().map(of))?
         })
+    }
+
+    /// acrender: the content area `(ascent, descent)` (layout units) of this inline element with what
+    /// `text-box-trim` cuts off taken from it, or added where that is beyond it
+    pub fn trimmed_content_area(&self, (ascent, descent): (f32, f32)) -> (f32, f32) {
+        let (over, under) = self.tree().text_box_trims.of_inline(self.id);
+        (over.unwrap_or(ascent), under.unwrap_or(descent))
     }
 
     /// acrender: the padding + border of each side of this inline element (CSS px); percentages of

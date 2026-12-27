@@ -25,6 +25,12 @@ pub(crate) use initial_letter::{InitialLetter, initial_letter}; // acrender
 pub(crate) use layout::ceil_to_layout_unit;
 pub(crate) use tabs::Tab;
 
+/// acrender: whether a line ends after `c`, whatever its room is, as Parley has it (one of the two
+/// that end a line together is not in the text of a document)
+pub(crate) fn ends_line(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 /// acrender: the line count after which the inline content of `id` is clamped (css-overflow-4
 /// `max-lines` with `continue: collapse` / `discard` / `-webkit-legacy`, which `line-clamp` and
 /// `-webkit-line-clamp` set)

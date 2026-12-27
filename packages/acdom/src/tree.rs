@@ -54,6 +54,8 @@ pub struct NodeTree {
     pub(crate) first_letters: crate::layout::first_letter::FirstLetters,
     /// acrender: the styles of `::first-line`
     pub(crate) first_lines: crate::layout::first_line::FirstLines,
+    /// acrender: what `text-box-trim` cuts off
+    pub(crate) text_box_trims: crate::layout::text_box::TextBoxTrims,
 }
 
 impl NodeTree {
@@ -68,6 +70,7 @@ impl NodeTree {
             web_fonts: Default::default(),
             first_letters: Default::default(),
             first_lines: Default::default(),
+            text_box_trims: Default::default(),
         }
     }
 

@@ -273,6 +273,101 @@ pub(crate) fn text_line(
     }
 }
 
+/// acrender: how far the edges `text-box-edge` names are from the baseline, in the pixels of the
+/// layout: over it, and those that have two sides over and under it
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextEdges {
+    pub ascent: f32,
+    pub descent: f32,
+    pub cap_height: f32,
+    pub x_height: f32,
+    pub ideographic: (f32, f32),
+    pub ideographic_ink: (f32, f32),
+    /// How far over the baseline the font has the alphabetic one
+    pub alphabetic: f32,
+}
+
+/// acrender: those of the first available font of text styled `style`, on a screen of `scale`
+pub(crate) fn text_edges(
+    font_ctx: &mut FontContext,
+    style: &acss::ComputedStyle,
+    scale: f32,
+) -> TextEdges {
+    let em = crate::acss_to_parley::font_size(style) * scale;
+    let variations = crate::acss_to_parley::font_variations(style);
+    let font = query_for(font_ctx, style).first_available_font();
+    let edges = font.and_then(|font| {
+        let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+        let location = font.axes().location(
+            variations
+                .iter()
+                .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
+        );
+        let metrics = Metrics::new(&font, Size::new(em), &location);
+        let unit = em / f32::from(metrics.units_per_em.max(1));
+        let (ascent, descent) = (metrics.ascent.round(), (-metrics.descent).round());
+        let positive = |height: Option<f32>| height.filter(|height| *height > 0.0);
+        let line = |tag: &[u8; 4]| Some(f32::from(base_line(&font, tag)?) * unit);
+        let over = em_over(&font, (metrics.ascent, -metrics.descent));
+        let ideographic = match (line(b"idtp"), line(b"ideo")) {
+            (Some(over), Some(under)) => (over, -under),
+            (None, Some(under)) => (em + under, -under),
+            (Some(over), None) => (over, em - over),
+            (None, None) => (over * em, (1.0 - over) * em),
+        };
+        // (a font without them has them in what its characters draw)
+        let drawn = || {
+            let glyph = font.charmap().map('\u{6c34}')?;
+            let glyphs = GlyphMetrics::new(&font, Size::new(em), &location);
+            let bounds = glyphs.bounds(glyph)?;
+            Some((bounds.y_max, -bounds.y_min))
+        };
+        let ideographic_ink = match (line(b"icft"), line(b"icfb")) {
+            (Some(over), Some(under)) => (over, -under),
+            _ => drawn().unwrap_or(ideographic),
+        };
+        Some(TextEdges {
+            ascent,
+            descent,
+            cap_height: positive(metrics.cap_height).unwrap_or(ascent),
+            x_height: positive(metrics.x_height).unwrap_or(em * 0.5),
+            ideographic,
+            ideographic_ink,
+            alphabetic: line(b"romn").unwrap_or(0.0),
+        })
+    });
+    edges.unwrap_or_else(|| {
+        let (over, under) = ((em * 0.8).round(), (em * 0.2).round());
+        TextEdges {
+            ascent: over,
+            descent: under,
+            cap_height: over,
+            x_height: em * 0.5,
+            ideographic: (over, under),
+            ideographic_ink: (over, under),
+            alphabetic: 0.0,
+        }
+    })
+}
+
+/// acrender: where `font` has the baseline `tag` of horizontal text, in its units
+fn base_line(font: &skrifa::FontRef<'_>, tag: &[u8; 4]) -> Option<i16> {
+    use skrifa::raw::TableProvider as _;
+    let axis = font.base().ok()?.horiz_axis()?.ok()?;
+    let tags = axis.base_tag_list()?.ok()?;
+    let index = tags
+        .baseline_tags()
+        .iter()
+        .position(|t| t.get() == skrifa::Tag::new(tag))?;
+    let scripts = axis.base_script_list().ok()?;
+    let data = scripts.offset_data();
+    let values = scripts.base_script_records().iter().find_map(|record| {
+        let script = record.base_script(data).ok()?;
+        script.base_values()?.ok()
+    })?;
+    Some(values.base_coords().get(index).ok()?.coordinate())
+}
+
 #[cfg(feature = "svg")]
 /// acrender: `1ex` of an element styled `style`, in unzoomed px
 pub(crate) fn x_height(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyle) -> f64 {

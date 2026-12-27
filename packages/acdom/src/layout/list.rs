@@ -469,6 +469,8 @@ impl super::LayoutPassState<'_> {
         let inset = padding + border;
         // how far the content goes down, and where the baseline is then
         let first = output.baselines.first.filter(|_| holds_a_line);
+        // (the line of the marker is cut off where that of the item is: `text-box-trim`)
+        let own = first.map_or(own, |_| own - self.cut_of_first_line(id));
         let inherent = inputs.sizing_mode == taffy::SizingMode::InherentSize;
         let resolved = (style.size().height)
             .maybe_resolve(parent.height, super::resolve_calc_value)

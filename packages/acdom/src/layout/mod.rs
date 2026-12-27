@@ -51,6 +51,7 @@ pub(crate) mod sticky; // acrender
 pub(crate) mod svg; // acrender
 pub(crate) mod table;
 pub(crate) mod taffy_style; // acrender
+pub(crate) mod text_box; // acrender
 pub(crate) mod text_transform;
 pub(crate) mod top_layer; // acrender
 #[cfg(feature = "writing-mode")]

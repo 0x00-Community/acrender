@@ -593,6 +593,17 @@ fn html_hints(
                 out.push_str("content-visibility:hidden;")
             }
             "hidden" => out.push_str("display:none;"),
+            "clear" if tag == "br" => {
+                let sides = match value.to_ascii_lowercase().as_str() {
+                    "left" => Some("left"),
+                    "right" => Some("right"),
+                    "all" | "both" => Some("both"),
+                    _ => None,
+                };
+                if let Some(sides) = sides {
+                    let _ = write!(out, "clear:{sides};");
+                }
+            }
             "type" => {
                 if let Some(style) = list_type(tag, value) {
                     let _ = write!(out, "list-style-type:{style};");

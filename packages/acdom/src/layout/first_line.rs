@@ -155,6 +155,7 @@ impl BaseDocument {
     /// Styles or boxes changed
     pub(crate) fn first_lines_changed(&mut self) {
         self.nodes.first_lines.stale = true;
+        self.nodes.text_box_trims.changed();
     }
 
     /// The inline root whose first line is that of `block`

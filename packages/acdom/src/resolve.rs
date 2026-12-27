@@ -134,6 +134,11 @@ impl BaseDocument {
                 (self.deferred_construction_nodes).retain(|task| nodes.contains_key(task.node_id));
                 self.resolve_first_lines();
             }
+            // acrender: and lines that end at an edge of their text are to be laid out again
+            let trims_changed = self.resolve_text_box_trims();
+            if trims_changed {
+                root_damage |= self.propagate_damage_flags(root_node_id);
+            }
             timer.record_time("construct");
 
             let deferred_tasks = !self.deferred_construction_nodes.is_empty();
@@ -146,7 +151,7 @@ impl BaseDocument {
 
             // Next we resolve layout with the data resolved by stlist
             // acrender: unless it would only replay the root's cached layout and round every node again
-            if deferred_tasks || self.needs_layout(root_node_id, damage) {
+            if deferred_tasks || trims_changed || self.needs_layout(root_node_id, damage) {
                 self.resolve_layout();
                 laid_out = true;
                 // acrender: acss re-evaluates container queries against the new sizes

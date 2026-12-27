@@ -476,6 +476,12 @@ fn draw_inline_pieces<'dom>(
                 .inline_content_metrics(layout, root?)?;
             Some((ascent as f64, descent as f64))
         });
+        let content = content.map(|(ascent, descent)| {
+            let area = (ascent as f32, descent as f32);
+            let node = doc.get_node(fragment.node);
+            let (ascent, descent) = node.map_or(area, |node| node.trimmed_content_area(area));
+            (ascent as f64, descent as f64)
+        });
         let piece = fragment.edges(doc, transform, basis, (moved, content));
         if let Some(piece) = &piece
             && piece.has_images(what)

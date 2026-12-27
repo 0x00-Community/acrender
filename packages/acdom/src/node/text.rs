@@ -31,6 +31,9 @@ pub struct TextLayout {
     /// Block-axis offset (in CSS px) of the line boxes from the top of the container's content
     /// box, as applied by `align-content`.
     pub block_offset: f32,
+    /// acrender: how much of its first line is cut off, and of its last (in the layout's pixels), by
+    /// `text-box-trim`
+    pub(crate) cut: (f32, f32),
     /// acrender: the padding and border of the box (CSS px) in the last `RunMode::PerformLayout`
     /// run of inline layout, where the lines start; set before the box's own layout is, so that the
     /// containing block an inline span is for out-of-flow boxes can be taken from its lines then
@@ -75,6 +78,8 @@ pub struct TextLayout {
     /// acrender: the floated and out-of-flow boxes with no text between them and an atomic box
     /// before them
     pub(crate) after_boxes: std::collections::HashSet<NodeId>,
+    /// acrender: the `<br>`s in it, each with how many line breaks are before it in `text`
+    pub(crate) breaks: Vec<(usize, NodeId)>,
     /// acrender: the tabs in `text`, in order, with the widths they were given (`layout::inline::tabs`)
     pub(crate) tabs: Vec<crate::layout::inline::Tab>,
     /// acrender: where in `text` the control characters are that `unicode-bidi` stands for, which are

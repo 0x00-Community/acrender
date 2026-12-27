@@ -26,7 +26,8 @@ use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
 use acss::properties::keywords::{
-    BreakAfter, BreakBefore, BreakInside, Clear, ColumnFill, ColumnSpan, Float, Overflow,
+    BoxDecorationBreak, BreakAfter, BreakBefore, BreakInside, Clear, ColumnFill, ColumnSpan, Float,
+    Overflow,
 };
 use acss::values::scroll::AutoOrOf;
 use taffy::{
@@ -39,8 +40,9 @@ use self::pieces::{
     Break, Column, Inside, Lines, MOST_ROWS, Piece, Role, Shape, Wanted, fill_columns,
 };
 use super::display::{Display, DisplayInside, DisplayOutside};
+use super::text_box::Trim;
 use super::{LayoutPassState, resolve_calc_value};
-use crate::node::Node;
+use crate::node::{Node, TextBrush};
 use crate::{dom_node_id, taffy_node_id};
 
 /// The part of a box in one column, in the axes of the layout that placed the box
@@ -904,7 +906,7 @@ impl LayoutPassState<'_> {
         };
         let top = f64::from(inset.top);
         if self.nodes[id].flags.is_inline_root() {
-            let mut lines = self.lines_of(id);
+            let mut lines = self.lines_of(id, &RefCell::default());
             for line in &mut lines.at {
                 *line = (line.0 - top, line.1 - top);
             }
@@ -915,7 +917,7 @@ impl LayoutPassState<'_> {
             root.measure();
             return root;
         }
-        let spanners: Spanned = (spanning.groups.iter().zip(strips).enumerate())
+        let groups = (spanning.groups.iter().zip(strips).enumerate())
             .map(|(index, (group, strip))| {
                 let pieces = (group.nodes.iter())
                     .map(|&node| {
@@ -933,7 +935,7 @@ impl LayoutPassState<'_> {
             })
             .filter_map(|(first, group)| Some((first?, group)))
             .collect();
-        let spanners = RefCell::new(spanners);
+        let spanners = RefCell::new(Spanned { groups, met: false });
         let mut pieces = self.pieces_in(id, top, &spanners);
         for piece in &mut pieces {
             piece.top -= top;
@@ -964,7 +966,7 @@ impl LayoutPassState<'_> {
                 pieces.extend(crate::with_stack(|| {
                     self.piece_of(*child, parent, spanners)
                 }));
-            } else if let Some((index, height, inside)) = spanners.borrow_mut().remove(child) {
+            } else if let Some((index, height, inside)) = spanners.borrow_mut().take(child) {
                 let before = pieces.iter().rfind(|piece| piece.role == Role::Flow);
                 pieces.push(Piece {
                     top: before.map_or(top, |piece| piece.top + piece.height),
@@ -1052,7 +1054,7 @@ impl LayoutPassState<'_> {
         let content_box = own.box_sizing() == taffy::BoxSizing::ContentBox;
         drop(own);
         piece.inside = match node.flags.is_inline_root() {
-            true => Inside::Lines(self.lines_of(id)),
+            true => Inside::Lines(self.lines_of(id, spanners)),
             false => {
                 let top = f64::from(layout.padding.top + layout.border.top);
                 let children = self.pieces_in(id, top, spanners);
@@ -1171,7 +1173,7 @@ impl LayoutPassState<'_> {
             || style.is_display_none()
     }
 
-    fn lines_of(&self, id: crate::NodeId) -> Lines {
+    fn lines_of(&self, id: crate::NodeId, spanners: &RefCell<Spanned>) -> Lines {
         let node = &self.nodes[id];
         let (Some(style), Some(text)) = (
             node.style(),
@@ -1197,6 +1199,23 @@ impl LayoutPassState<'_> {
         if text.ends_with_no_line() {
             at.pop();
         }
+        // (not again what is cut off at the start and the end of them all)
+        let cut = (f64::from(text.cut.0) / scale, f64::from(text.cut.1) / scale);
+        if let Some(first) = at.first_mut() {
+            first.0 += cut.0;
+        }
+        if let Some(last) = at.last_mut() {
+            last.1 -= cut.1;
+        }
+        let own = self.nodes.text_box_trims.of(id);
+        let mut trims = self.trims_at_breaks(id, &text.layout, &spanners.borrow());
+        trims.truncate(at.len());
+        if let Some(first) = trims.first_mut().filter(|_| own.start) {
+            first.0 = 0.0;
+        }
+        if let Some(last) = trims.last_mut().filter(|_| own.end) {
+            last.1 = 0.0;
+        }
         let count = |count: &acss::values::flex::ComputedInteger| {
             usize::try_from(count.0).unwrap_or(1).max(1)
         };
@@ -1220,13 +1239,82 @@ impl LayoutPassState<'_> {
                 })
                 .collect(),
             pushed: Vec::new(),
+            trims,
+            cut: Vec::new(),
         }
+    }
+
+    /// How much (CSS px) is cut off each line of the inline root `root` over it where it starts a
+    /// column, and under it where it ends one: with `text-box-trim` on the container of the columns
+    /// (in the row that it starts or ends with), or on a box around the lines that has its edges in
+    /// each column. Empty when that is nothing
+    fn trims_at_breaks(
+        &self,
+        root: crate::NodeId,
+        layout: &parley::Layout<TextBrush>,
+        spanners: &Spanned,
+    ) -> Vec<(f64, f64)> {
+        let trims = &self.nodes.text_box_trims;
+        if !trims.has_any() {
+            return Vec::new();
+        }
+        // (the innermost box with the property at an end has the say about it)
+        let mut trim = (None, None);
+        let mut at = Some(root);
+        while let Some(node) = at.and_then(|id| self.nodes.get(id)) {
+            let is_container = node.is_multicol();
+            if let Some(style) = node.style().filter(|_| trims.has(node.id)) {
+                let own = Trim::of(style);
+                let clone = *style.groups.box_decoration_break() == BoxDecorationBreak::Clone;
+                let starts = clone || is_container && !spanners.met;
+                let ends = clone || is_container && spanners.groups.is_empty();
+                trim.0 = trim.0.or(own.start.then_some(starts));
+                trim.1 = trim.1.or(own.end.then_some(ends));
+            }
+            let floats = |style: &acss::ComputedStyle| *style.groups.float() != Float::None;
+            let floats = node.style().is_some_and(|style| floats(style));
+            if is_container || node.is_out_of_flow() || floats {
+                break;
+            }
+            at = node.layout_parent.get();
+        }
+        let trim = Trim {
+            start: trim.0.unwrap_or(false),
+            end: trim.1.unwrap_or(false),
+        };
+        let Some(style) = self.nodes[root].style().filter(|_| !trim.is_none()) else {
+            return Vec::new();
+        };
+        let (over, under) = self.text_box_edges(style);
+        let scale = f64::from(self.viewport.scale());
+        let of = |has: bool, cut: f32| if has { f64::from(cut) / scale } else { 0.0 };
+        let cuts = layout.lines().map(|line| {
+            let line = line.metrics();
+            (
+                of(trim.start, line.baseline - line.block_min_coord - over),
+                of(trim.end, line.block_max_coord - line.baseline - under),
+            )
+        });
+        cuts.collect()
     }
 }
 
 /// What spans all columns by the first of the boxes next to each other: which group they are, how
 /// high together, and they
-type Spanned = HashMap<crate::NodeId, (usize, f64, Vec<Piece>)>;
+#[derive(Default)]
+struct Spanned {
+    groups: HashMap<crate::NodeId, (usize, f64, Vec<Piece>)>,
+    /// Whether one was met: the others are taken out as they are
+    met: bool,
+}
+
+impl Spanned {
+    fn take(&mut self, first: &crate::NodeId) -> Option<(usize, f64, Vec<Piece>)> {
+        let group = self.groups.remove(first)?;
+        self.met = true;
+        Some(group)
+    }
+}
 
 /// `pieces` of a flex or grid container, those side by side as one
 fn in_bands(mut pieces: Vec<Piece>) -> Vec<Piece> {
@@ -1449,16 +1537,16 @@ impl LayoutPassState<'_> {
         seen: Seen,
         row: &Places,
     ) -> (Option<Rect<f32>>, bool) {
-        let place = |(top, pushed): (f64, f64)| {
-            let (x, y) = row.place(at + top + pushed);
+        let place = |((top, pushed), cut): ((f64, f64), f64)| {
+            let (x, y) = row.place(at + top + pushed + cut);
             Point {
                 x: (x - seen.x) as f32,
-                y: (y - seen.y - top - from) as f32,
+                y: (y - cut - seen.y - top - from) as f32,
             }
         };
         let tops = lines.at.iter().map(|(top, _)| *top);
-        let mut moved: Vec<Point<f32>> =
-            tops.zip(lines.pushed.iter().copied()).map(place).collect();
+        let pushed = tops.zip(lines.pushed.iter().copied());
+        let mut moved: Vec<Point<f32>> = pushed.zip(lines.cut.iter().copied()).map(place).collect();
         let still = moved.iter().all(|moved| *moved == Point::ZERO);
         let text = |state: &Self| {
             let element = state.nodes[id].element_data()?;

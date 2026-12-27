@@ -68,6 +68,30 @@ pub(super) struct Lines {
     pub floats: Vec<Piece>,
     /// How far each is pushed down
     pub pushed: Vec<f64>,
+    /// How much is cut off each over it where it starts a column, and under it where it ends one
+    /// (`text-box-trim`), if anything ever is
+    pub trims: Vec<(f64, f64)>,
+    /// How much is cut off each over it, where it is
+    pub cut: Vec<f64>,
+}
+
+impl Lines {
+    /// Where the line `index` is, with nothing that is cut off, in lines that are at `at`
+    fn seen(&self, index: usize, at: f64) -> (f64, f64) {
+        let (top, bottom) = self.at[index];
+        let top = at + top + self.pushed[index] + self.cut[index];
+        (top, (at + bottom + self.pushed[index]).max(top))
+    }
+
+    /// How much is cut off the line `index` at the end of a column
+    fn end_trim(&self, index: usize) -> f64 {
+        self.trims.get(index).map_or(0.0, |trim| trim.1)
+    }
+
+    /// Where the line `index` ends in the box when it ends a column
+    fn end_of(&self, index: usize) -> f64 {
+        self.at[index].1 - self.end_trim(index)
+    }
 }
 
 /// What of a box is not broken, in columns high enough for all of it
@@ -330,9 +354,12 @@ impl Trace {
                 }
             }
             Inside::Lines(lines) => {
-                for ((top, bottom), pushed) in lines.at.iter().zip(&lines.pushed) {
-                    let at = piece.at + pushed;
-                    self.fill(shape, at + top, at + bottom);
+                for index in 0..lines.at.len() {
+                    let (top, bottom) = lines.seen(index, piece.at);
+                    let ends = index + 1 < lines.at.len()
+                        && shape.of(top) < shape.of(lines.seen(index + 1, piece.at).0);
+                    let trim = if ends { lines.end_trim(index) } else { 0.0 };
+                    self.fill(shape, top, (bottom - trim).max(top));
                 }
                 for float in &lines.floats {
                     crate::with_stack(|| self.fill_with(float, shape, false));
@@ -545,9 +572,9 @@ impl Walk<'_> {
                 }
             }
             Inside::Lines(lines) => {
-                for ((top, bottom), pushed) in lines.at.iter().zip(&lines.pushed) {
-                    let to = piece.at + top + pushed;
-                    let over = to + (bottom - top) - self.end_of(to);
+                for index in 0..lines.at.len() {
+                    let (to, bottom) = lines.seen(index, piece.at);
+                    let over = bottom - lines.end_trim(index) - self.end_of(to);
                     if over > SLACK {
                         add(self.shape.of(to), over);
                     }
@@ -761,6 +788,8 @@ impl Walk<'_> {
         let count = lines.at.len();
         lines.pushed.clear();
         lines.pushed.resize(count, 0.0);
+        lines.cut.clear();
+        lines.cut.resize(count, 0.0);
         // Before each line, how far it is pushed down and how many floats are placed
         let mut before = vec![(0.0, 0); count + 1];
         // The first line since the last break, and the line there is one before
@@ -775,9 +804,9 @@ impl Walk<'_> {
                 let to = at + top + pushed;
                 let next = match index.checked_sub(1) {
                     Some(previous) => {
-                        let (top, bottom) = lines.at[previous];
-                        let previous = at + lines.pushed[previous];
-                        self.next(self.shape.last(previous + top, previous + bottom))
+                        let (top, bottom) = lines.seen(previous, at);
+                        let bottom = bottom - lines.end_trim(previous);
+                        self.next(self.shape.last(top, bottom.max(top)))
                     }
                     None => self.end_of(to),
                 };
@@ -797,19 +826,23 @@ impl Walk<'_> {
                 floats += 1;
             }
             let to = at + top + pushed;
-            self.trace.meets(self.shape, to, bottom - top);
             let start = self.start_of(to);
-            let over = to + (bottom - top) - self.end_of(to);
+            let starts = to <= start + SLACK && (index > 0 || start > 0.0);
+            let (over_it, under_it) = lines.trims.get(index).copied().unwrap_or_default();
+            let cut = if starts { over_it } else { 0.0 };
+            let height = (bottom - top - cut).max(0.0);
+            self.trace.meets(self.shape, to, bottom - top);
+            let over = to + height - self.end_of(to);
             // Where the line before it ends the last column, or does not fit there
             let next = to <= start + SLACK
                 && index > first
-                && self
-                    .shape
-                    .of(at + lines.at[index - 1].0 + lines.pushed[index - 1])
-                    < self.shape.of(to);
-            let over = if next { bottom - top } else { over };
-            if (next || over > SLACK && to > start + SLACK) && !is_broken {
-                self.trace.short(self.shape, to - SLACK, over);
+                && self.shape.of(lines.seen(index - 1, at).0) < self.shape.of(to);
+            let (over, short) = match next {
+                true => (height, bottom - top - under_it),
+                false => (over, over - under_it),
+            };
+            if (next || short > SLACK && to > start + SLACK) && !is_broken {
+                self.trace.short(self.shape, to - SLACK, short.max(0.0));
                 let mut line = index.min(count.saturating_sub(lines.widows));
                 if line < first + lines.orphans {
                     if first == 0 && at > start + SLACK && !desperate {
@@ -821,7 +854,10 @@ impl Walk<'_> {
                 index = line;
                 continue;
             }
+            // (the line starts higher by what is cut off, and so does all after it)
+            pushed -= cut;
             lines.pushed[index] = pushed;
+            lines.cut[index] = cut;
             // What follows a line higher than its column is in the next one
             if over > SLACK {
                 pushed -= over;
@@ -931,6 +967,8 @@ impl Piece {
                     let count = lines.at.len();
                     let widows = count.saturating_sub(lines.widows).max(lines.orphans);
                     let widows = lines.at.get(widows).unwrap_or(first);
+                    // (with all of the lines, whatever is cut off where they are broken: columns are
+                    // no lower than that, as in Chrome)
                     runs.add(&Chunks {
                         first: lines.at[lines.orphans.min(count) - 1].1 - first.0,
                         last: last.1 - widows.0,
@@ -1052,9 +1090,9 @@ impl Piece {
                 let first = (lines.orphans.max(1)..count)
                     .find(|before| count - before >= lines.widows)
                     .unwrap_or(count);
-                let mut chunk = first.checked_sub(1).map_or(0.0, |last| lines.at[last].1);
+                let mut chunk = first.checked_sub(1).map_or(0.0, |last| lines.end_of(last));
                 if chunk > height {
-                    chunk = lines.at[0].1;
+                    chunk = lines.end_of(0);
                 }
                 chunk
             }
