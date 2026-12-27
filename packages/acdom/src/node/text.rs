@@ -85,6 +85,8 @@ pub struct TextLayout {
     pub(crate) breaks: Vec<(usize, NodeId)>,
     /// acrender: the tabs in `text`, in order, with the widths they were given (`layout::inline::tabs`)
     pub(crate) tabs: Vec<crate::layout::inline::Tab>,
+    /// acrender: the punctuation in `text` whose width may change (`text-spacing-trim`)
+    pub(crate) spacing: crate::layout::inline::Spacing,
     /// acrender: where in `text` the control characters are that `unicode-bidi` stands for, which are
     /// not in the text of the document (`layout::inline::bidi`)
     pub bidi_controls: Vec<usize>,

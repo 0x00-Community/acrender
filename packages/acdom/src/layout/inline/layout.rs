@@ -166,6 +166,9 @@ impl LayoutPassState<'_> {
         // acrender: whether the first line is still to be found out, which has styles of its own (it is
         // known when the lines are only moved to their columns)
         let only_moved = (self.line_places.as_ref()).is_some_and(|places| places.root == node_id);
+        if !only_moved {
+            self.open_lines(node_id, &mut inline_layout);
+        }
         let mut first_line = !only_moved && self.open_first_line(node_id, &mut inline_layout);
 
         let style = self.layout_style_of(&self.nodes[node_id]);
@@ -614,6 +617,9 @@ impl LayoutPassState<'_> {
                 *style.groups.text_wrap_style() == TextWrapStyle::Balance
                     && acss_to_parley::text_wrap_mode(style) == parley::TextWrapMode::Wrap
             });
+        // (what is narrow at the ends of lines is found out as they are broken)
+        let trims_ends = !balance;
+        let mut narrow_ends: Vec<usize> = Vec::new();
         let clamp = super::line_clamp(&self.nodes, node_id);
         let mut balanced_lines = |inline: &mut crate::node::TextLayout| {
             if !std::mem::take(&mut balance) || inline.layout.len() < 2 {
@@ -647,18 +653,23 @@ impl LayoutPassState<'_> {
                 (&inline_layout.clones, &inline_layout.text),
                 &inline_layout.layout,
             );
+            let text = &inline_layout.text;
+            let mut spacing = super::spacing::Lines::new(&inline_layout.spacing, text, trims_ends);
             let mut breaker = inline_layout.layout.break_lines();
             let state = breaker.state_mut();
             state.set_layout_max_advance(width + 0.01);
             state.set_line_max_advance(width + 0.01);
             // acrender: where the line starts, and how long it can be
             let take = |breaker: &mut parley::layout::BreakLines<'_, crate::node::TextBrush>,
-                        clones: &Option<super::clones::Lines<'_>>| {
-                let edges =
-                    (clones.as_ref()).map_or_else(Default::default, |clones| clones.taken());
+                        clones: &Option<super::clones::Lines<'_>>,
+                        spacing: &Option<super::spacing::Lines<'_>>| {
+                let edges = super::clones::taken(clones.as_ref(), spacing.as_ref());
                 edges.give(breaker.state_mut(), 0.0, width + 0.01, width + 0.01);
             };
             let mut lines_done = 0;
+            if let Some(spacing) = &mut spacing {
+                spacing.start(&breaker);
+            }
             if let Some(hyphens) = &mut hyphens {
                 hyphens.start(&breaker);
             }
@@ -671,7 +682,7 @@ impl LayoutPassState<'_> {
                     clones.ends_after(lines_done, chars);
                 }
                 if forced.is_some() && clones.is_some() {
-                    take(&mut breaker, &clones);
+                    take(&mut breaker, &clones, &spacing);
                 }
                 let broken = match forced {
                     Some(chars) => match breaker.break_next_with_length(chars) {
@@ -681,6 +692,9 @@ impl LayoutPassState<'_> {
                     None => match breaker.break_next() {
                         Some(YieldData::LineBreak(line)) => Some(line),
                         Some(YieldData::FloatedBox(found)) => {
+                            if let Some(spacing) = &mut spacing {
+                                spacing.meets(&found);
+                            }
                             if let Some(hyphens) = &mut hyphens {
                                 hyphens.meets(&found);
                             }
@@ -693,6 +707,17 @@ impl LayoutPassState<'_> {
                         None => break,
                     },
                 };
+                if let (Some(line), Some(spacing)) = (&broken, &mut spacing)
+                    && spacing.refuses(&mut breaker, line)
+                {
+                    if let Some(hyphens) = &mut hyphens {
+                        hyphens.start(&breaker);
+                    }
+                    if let Some(clones) = &mut clones {
+                        clones.start(&breaker);
+                    }
+                    continue;
+                }
                 if let Some(hyphens) = &mut hyphens {
                     if let Some(line) = &broken
                         && hyphens.refuses(&mut breaker, line)
@@ -702,17 +727,29 @@ impl LayoutPassState<'_> {
                     breaker.state_mut().set_line_max_advance(width + 0.01);
                 }
                 if let Some(lines) = &mut clones {
+                    let taken = spacing.as_ref().map_or(0.0, |spacing| spacing.taken());
                     if let Some(line) = &broken
-                        && lines.refuses(&mut breaker, line, width + 0.01)
+                        && lines.refuses(&mut breaker, line, width + 0.01 - taken)
                     {
-                        take(&mut breaker, &clones);
+                        take(&mut breaker, &clones, &spacing);
                         if let Some(hyphens) = &mut hyphens {
                             hyphens.start(&breaker);
+                        }
+                        if let Some(spacing) = &mut spacing {
+                            spacing.start(&breaker);
                         }
                         continue;
                     }
                     lines.end(broken.as_ref());
-                    take(&mut breaker, &clones);
+                }
+                if let Some(spacing) = &mut spacing {
+                    spacing.end(broken.as_ref(), forced);
+                }
+                if clones.is_some() || spacing.is_some() {
+                    take(&mut breaker, &clones, &spacing);
+                }
+                if let Some(spacing) = &mut spacing {
+                    spacing.start(&breaker);
                 }
                 if let Some(clones) = &mut clones {
                     clones.start(&breaker);
@@ -726,6 +763,7 @@ impl LayoutPassState<'_> {
                 }
             }
             breaker.finish();
+            narrow_ends.extend(spacing.into_iter().flat_map(|spacing| spacing.found()));
             if std::mem::take(&mut first_line)
                 && let Some(chars) = self.close_first_line(
                     node_id,
@@ -746,6 +784,18 @@ impl LayoutPassState<'_> {
             }
             let balanced = balanced_lines(&mut inline_layout);
             if balanced.is_empty() {
+                narrow_ends.sort_unstable();
+                if let Some(ends) = self.trim_lines(
+                    node_id,
+                    &mut inline_layout,
+                    &narrow_ends,
+                    child_inputs,
+                    (width, indent),
+                ) {
+                    forced_lines = ends;
+                    set_lines(&mut inline_layout.layout);
+                    continue;
+                }
                 break;
             }
             forced_lines = balanced;
@@ -790,6 +840,8 @@ impl LayoutPassState<'_> {
                 (&inline_layout.clones, &inline_layout.text),
                 &inline_layout.layout,
             );
+            let text = &inline_layout.text;
+            let mut spacing = super::spacing::Lines::new(&inline_layout.spacing, text, trims_ends);
             let mut clearing = ClearingBreaks::of(self, &inline_layout.breaks);
             let mut breaker = inline_layout.layout.break_lines();
             breaker.state_mut().set_layout_max_advance(width + 0.01);
@@ -811,13 +863,16 @@ impl LayoutPassState<'_> {
             if let Some(clones) = &mut clones {
                 clones.start(&breaker);
             }
+            if let Some(spacing) = &mut spacing {
+                spacing.start(&breaker);
+            }
 
             let mut lines_done = 0;
             loop {
                 let forced = forced_line(&forced_lines, lines_done);
                 if let (Some(chars), Some(clones)) = (forced, &mut clones) {
                     clones.ends_after(lines_done, chars);
-                    lines.edges = clones.taken();
+                    lines.edges = super::clones::taken(Some(clones), spacing.as_ref());
                     lines.take(&mut breaker);
                 }
                 let yield_data = match forced {
@@ -833,6 +888,12 @@ impl LayoutPassState<'_> {
                 let line = match yield_data {
                     Some(YieldData::MaxHeightExceeded(_)) => continue,
                     Some(YieldData::FloatedBox(found)) => {
+                        if crate::node::InlineEdge::punctuation_of(found.id).is_some() {
+                            if let Some(spacing) = &mut spacing {
+                                spacing.meets(&found);
+                            }
+                            continue;
+                        }
                         if (hyphens.as_mut()).is_some_and(|hyphens| hyphens.meets(&found)) {
                             continue;
                         }
@@ -842,6 +903,16 @@ impl LayoutPassState<'_> {
                         let float = NodeId::from_u64(found.id);
                         let is_placed = placed_before.is_some_and(|placed| found.index < placed);
                         if is_placed || lines.has_placed(found.index) {
+                            continue;
+                        }
+                        if (spacing.as_mut()).is_some_and(|spacing| spacing.gives_up(&mut breaker))
+                        {
+                            if let Some(hyphens) = &mut hyphens {
+                                hyphens.start(&breaker);
+                            }
+                            if let Some(clones) = &mut clones {
+                                clones.start(&breaker);
+                            }
                             continue;
                         }
                         if let Some(mut letter) = self.initial_letter_in_line(float) {
@@ -879,6 +950,17 @@ impl LayoutPassState<'_> {
                     None => None,
                 };
 
+                if let (Some(line), Some(spacing)) = (&line, &mut spacing)
+                    && spacing.refuses(&mut breaker, line)
+                {
+                    if let Some(hyphens) = &mut hyphens {
+                        hyphens.start(&breaker);
+                    }
+                    if let Some(clones) = &mut clones {
+                        clones.start(&breaker);
+                    }
+                    continue;
+                }
                 if let (Some(line), Some(hyphens)) = (&line, &mut hyphens)
                     && hyphens.refuses(&mut breaker, line)
                 {
@@ -887,16 +969,20 @@ impl LayoutPassState<'_> {
                 if let (Some(line), Some(clones)) = (&line, &mut clones)
                     && clones.refuses(&mut breaker, line, lines.all_room())
                 {
-                    lines.edges = clones.taken();
+                    lines.edges = super::clones::taken(Some(clones), spacing.as_ref());
                     lines.waiting.clear();
                     lines.take(&mut breaker);
                     if let Some(hyphens) = &mut hyphens {
                         hyphens.start(&breaker);
                     }
+                    if let Some(spacing) = &mut spacing {
+                        spacing.start(&breaker);
+                    }
                     continue;
                 }
                 let hyphen = (line.as_ref().zip(hyphens.as_ref()))
-                    .map_or(0.0, |(line, hyphens)| hyphens.adds(line));
+                    .map_or(0.0, |(line, hyphens)| hyphens.adds(line))
+                    - spacing.as_ref().map_or(0.0, |spacing| spacing.trimmed());
                 // acrender: a line that has no room beside its initial letter goes below that
                 if let Some(line) = &line
                     && lines.initial.is_some()
@@ -912,6 +998,9 @@ impl LayoutPassState<'_> {
                     if let Some(clones) = &mut clones {
                         clones.start(&breaker);
                     }
+                    if let Some(spacing) = &mut spacing {
+                        spacing.start(&breaker);
+                    }
                     continue;
                 }
                 if let Some(line) = &line
@@ -922,6 +1011,9 @@ impl LayoutPassState<'_> {
                     }
                     if let Some(clones) = &mut clones {
                         clones.start(&breaker);
+                    }
+                    if let Some(spacing) = &mut spacing {
+                        spacing.start(&breaker);
                     }
                     continue;
                 }
@@ -947,14 +1039,17 @@ impl LayoutPassState<'_> {
                     self.place_float(float, bottom, line_inset, &mut block_ctx, candidates);
                     lines.placed = index + 1;
                 }
+                if let Some(spacing) = &mut spacing {
+                    spacing.end(line.as_ref(), forced);
+                }
                 if first_line {
                     first_top = Some(top);
                     break;
                 }
                 if let Some(clones) = &mut clones {
                     clones.end(line.as_ref());
-                    lines.edges = clones.taken();
                 }
+                lines.edges = super::clones::taken(clones.as_ref(), spacing.as_ref());
                 let clear = clearing.after(line.as_ref(), forced, &inline_layout.text);
                 lines.start(&mut breaker, &block_ctx, clear);
                 if let Some(hyphens) = &mut hyphens {
@@ -963,8 +1058,12 @@ impl LayoutPassState<'_> {
                 if let Some(clones) = &mut clones {
                     clones.start(&breaker);
                 }
+                if let Some(spacing) = &mut spacing {
+                    spacing.start(&breaker);
+                }
             }
             breaker.finish();
+            narrow_ends.extend(spacing.into_iter().flat_map(|spacing| spacing.found()));
             if std::mem::take(&mut first_line)
                 && let Some(chars) = self.close_first_line(
                     node_id,
@@ -987,6 +1086,18 @@ impl LayoutPassState<'_> {
             }
             let balanced = balanced_lines(&mut inline_layout);
             if balanced.is_empty() {
+                narrow_ends.sort_unstable();
+                if let Some(ends) = self.trim_lines(
+                    node_id,
+                    &mut inline_layout,
+                    &narrow_ends,
+                    child_inputs,
+                    (width, indent),
+                ) {
+                    forced_lines = ends;
+                    set_lines(&mut inline_layout.layout);
+                    continue;
+                }
                 break (lines.skipped, lines.skipped_last, lines.cleared);
             }
             forced_lines = balanced;

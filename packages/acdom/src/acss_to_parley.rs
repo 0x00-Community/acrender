@@ -173,7 +173,7 @@ pub(crate) fn font_variations(style: &ComputedStyle) -> Vec<parley::FontVariatio
 }
 
 #[inline]
-fn feature(tag: &[u8; 4], value: u16) -> parley::FontFeature {
+pub(crate) fn feature(tag: &[u8; 4], value: u16) -> parley::FontFeature {
     parley::FontFeature {
         tag: parley::Tag::from_bytes(*tag),
         value,

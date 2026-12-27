@@ -5,9 +5,10 @@
 //! draws the element's background and border between them, per line (blitz-paint `text.rs`).
 //! Their ids are the element's node id with bit 63 set (bit 62 for the end, bit 61 for the room of a
 //! list item's inside marker, bit 58 with it for that beside the base of a ruby annotation, bit 60 for the
-//! hyphen a line may end with and bit 59 for the mark behind an
-//! edge that is repeated on each line, `layout::inline::clones`, which are no edges but as little boxes of
-//! their own); slotmap versions (the high 32 bits of a node id) are odd counters that never get near bit 58.
+//! hyphen a line may end with, bit 59 for the mark behind an
+//! edge that is repeated on each line, `layout::inline::clones`, and bit 57 for that beside a bracket,
+//! `layout::inline::spacing`, which are no edges but as little boxes of
+//! their own); slotmap versions (the high 32 bits of a node id) are odd counters that never get near bit 57.
 use crate::traits::node_id::NodeId;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,8 +24,28 @@ impl InlineEdge {
     const HYPHEN: u64 = 1 << 60;
     const MARK: u64 = 1 << 59;
     const RUBY: u64 = 1 << 58;
-    const FLAGS: u64 =
-        Self::FLAG | Self::END | Self::MARKER | Self::HYPHEN | Self::MARK | Self::RUBY;
+    const PUNCTUATION: u64 = 1 << 57;
+    const FLAGS: u64 = Self::FLAG
+        | Self::END
+        | Self::MARKER
+        | Self::HYPHEN
+        | Self::MARK
+        | Self::RUBY
+        | Self::PUNCTUATION;
+
+    /// The id of the mark before a bracket that opens in the text of the element `node`, or after one that
+    /// closes (`layout::inline::spacing`)
+    pub(crate) fn punctuation_id(node: NodeId, end: bool) -> u64 {
+        let end = if end { Self::END } else { 0 };
+        node.as_u64() | Self::FLAG | Self::PUNCTUATION | end
+    }
+
+    /// The element and the side of the bracket that the mark with this id is beside, if it is one
+    pub(crate) fn punctuation_of(id: u64) -> Option<Self> {
+        (id & (Self::FLAG | Self::PUNCTUATION) == Self::FLAG | Self::PUNCTUATION)
+            .then(|| Self::of(id))
+            .flatten()
+    }
 
     /// The inline box id of the room before the base that the ruby annotation `annotation` is over, or
     /// after it. It is a room as that of an inside marker is

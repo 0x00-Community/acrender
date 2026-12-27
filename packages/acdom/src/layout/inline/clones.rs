@@ -265,6 +265,18 @@ impl Taken {
     }
 }
 
+/// What `clones` take of the line, and what it starts with (`spacing`)
+pub(super) fn taken(
+    clones: Option<&Lines<'_>>,
+    spacing: Option<&super::spacing::Lines<'_>>,
+) -> Taken {
+    let edges = clones.map_or_else(Taken::default, |clones| clones.taken());
+    Taken {
+        taken: edges.taken + spacing.map_or(0.0, |spacing| spacing.taken()),
+        ..edges
+    }
+}
+
 impl<'a> Lines<'a> {
     /// `None` when there is nothing to repeat
     pub(super) fn new(

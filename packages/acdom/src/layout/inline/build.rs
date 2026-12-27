@@ -260,18 +260,20 @@ pub(crate) fn build_inline_layout_into(
     scale: f32,
     inline_context_root_node_id: NodeId,
 ) {
-    let mut build = |marks| {
+    let mut build = |known| {
         let root = inline_context_root_node_id;
-        build_with_marks(nodes, layout_ctx, font_ctx, text_layout, scale, root, marks)
+        build_with_marks(nodes, layout_ctx, font_ctx, text_layout, scale, root, known)
     };
-    // acrender: the directions around an edge are known once the text is there
-    let marks = build(Marks::new());
-    if !marks.is_empty() {
-        build(marks);
+    // acrender: the directions around an edge are known once the text is there, and so is how wide its
+    // punctuation is
+    let (marks, (narrow, differs)) = build((Marks::new(), None));
+    if differs || !marks.is_empty() {
+        build((marks, Some(narrow)));
     }
 }
 
-/// Builds the text with `marks` at the edges of inline elements, and says which ones it needs
+/// Builds the text with `marks` at the edges of inline elements and the punctuation that is `narrow`, and
+/// says which ones it needs (and whether some of that is otherwise in it)
 fn build_with_marks(
     nodes: &crate::NodeTree,
     layout_ctx: &mut LayoutContext<TextBrush>,
@@ -279,8 +281,8 @@ fn build_with_marks(
     text_layout: &mut TextLayout,
     scale: f32,
     inline_context_root_node_id: NodeId,
-    marks: Marks,
-) -> Marks {
+    (marks, narrow): (Marks, Option<super::spacing::Known>),
+) -> (Marks, (super::spacing::Known, bool)) {
     // Get the inline context's root node's text styles
     let root_node = &nodes[inline_context_root_node_id];
     let root_node_style = root_node.style().or_else(|| {
@@ -376,6 +378,8 @@ fn build_with_marks(
     let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
     let annotation = super::ruby::is_annotation(nodes, root_node);
     let mut ruby = Building::new(std::mem::take(&mut text_layout.rubies), annotation); // acrender
+    let before = std::mem::take(&mut text_layout.spacing);
+    let mut spacing = super::spacing::Building::new(before, narrow); // acrender
 
     let content = root_node.boxes_and_pseudos();
     // acrender
@@ -397,7 +401,7 @@ fn build_with_marks(
             &mut text_transformer,
             (&mut empty_spans, &mut after_boxes, &mut line_breaks),
             &mut breaks,
-            (&mut tabs, &mut ruby),
+            (&mut tabs, &mut ruby, &mut spacing),
             &mut bidi,
         ),
         nodes,
@@ -439,6 +443,12 @@ fn build_with_marks(
     text_layout.breaks = numbered(line_breaks, &text_layout.text); // acrender
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
     text_layout.bidi_controls = bidi.done(); // acrender
+    let narrow;
+    (text_layout.spacing, narrow) = spacing.find(
+        &mut text_layout.layout,
+        &text_layout.text,
+        &text_layout.bidi_controls,
+    ); // acrender
     text_layout.hyphens = hyphens::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale); // acrender
     text_layout.emphasis = // acrender
         super::Emphasis::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale);
@@ -495,7 +505,7 @@ fn build_with_marks(
         layout.break_all_lines(None);
         layout
     });
-    return marks;
+    return (marks, narrow);
 
     /// acrender: the scripts of the text below `node_id` that the inline context lays out: text
     /// nodes, generated content and list markers, through inline elements and `display:
@@ -584,14 +594,14 @@ fn build_with_marks(
             text_transformer,
             (empty_spans, after_boxes, line_breaks),
             breaks,
-            (tabs, ruby),
+            (tabs, ruby, spacing),
             bidi,
         ): (
             &mut OpenSpans<'_>,
             &mut TextTransformer,
             Marked<'_>,
             &mut Sources<NodeId>,
-            (&mut Tabs, &mut Building),
+            (&mut Tabs, &mut Building, &mut super::spacing::Building),
             &mut Bidi,
         ),
         nodes: &crate::NodeTree,
@@ -980,13 +990,21 @@ fn build_with_marks(
                     let style = nodes[parent].style().filter(|_| soft);
                     let hyphenated = style.is_some_and(|style| Hyphenation::applies(style));
                     let unhyphenated = style.is_some_and(|style| hyphens::are_off(style));
-                    let mut push =
-                        |builder: &mut TreeBuilder<TextBrush>, text: &str| match keeps_tabs {
-                            true => tabs.push(builder, text, parent),
-                            false => push_wide_spaces(builder, text, collapse, |builder, text| {
-                                ruby.push(builder, text, letter_spacing_of(styles, styled))
-                            }),
-                        };
+                    let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str| {
+                        spacing.push(
+                            builder,
+                            text,
+                            &nodes[parent],
+                            |builder, text| match keeps_tabs {
+                                true => tabs.push(builder, text, parent),
+                                false => {
+                                    push_wide_spaces(builder, text, collapse, |builder, text| {
+                                        ruby.push(builder, text, letter_spacing_of(styles, styled))
+                                    });
+                                }
+                            },
+                        );
+                    };
                     bidi.text(text, collapse, builder, breaks, |builder, breaks, text| {
                         match hyphenated {
                             true => hyphenation.text(
