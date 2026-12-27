@@ -2,7 +2,7 @@ use crate::traits::node_id::NodeId;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use acss::ComputedStyle;
-use acss::properties::keywords::{BorderCollapse, Position, TableLayout};
+use acss::properties::keywords::{BorderCollapse, Position, TableLayout, Visibility};
 use acss_taffy::Frame as WritingMode;
 use atomic_refcell::AtomicRefCell;
 use markup5ever::local_name;
@@ -14,13 +14,14 @@ use taffy::{
 use crate::BaseDocument;
 use crate::layout::LayoutPassState;
 use crate::layout::display::{Display, DisplayInside, DisplayOutside};
-use crate::node::{NodeFlags, NodeKind};
+use crate::node::{Node, NodeFlags, NodeKind};
 use thin_vec::ThinVec;
 
 use super::collapsed_borders::CollapsedBorders;
-use super::columns::{ColumnLayout, WidthSpec};
+use super::collapsed_tracks::ShownTable;
+use super::columns::{ColumnLayout, WidthSpec, Widths};
 use super::construct::{create_anonymous_box_node, forget_boxes};
-use super::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC};
+use super::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, RestyleDamage};
 use super::resolve_calc_value;
 use super::rows::{SpecifiedHeight, TableSection};
 
@@ -30,6 +31,19 @@ pub struct TableTreeWrapper<'a, 'doc> {
     /// acrender: the table's style with the columns and rows it has in this layout
     /// (`LayoutPassState::compute_table_grid`); the context's style otherwise
     pub(crate) style: Option<taffy::Style<String>>,
+    /// acrender: where its cells are, if that is not where the grid has them
+    shown: Option<PlacedCells>,
+}
+
+/// The cells of a table that its grid does not place
+struct PlacedCells {
+    table: ShownTable,
+    /// The left edge of the columns
+    left: f32,
+    /// How far each cell was moved
+    moved: HashMap<NodeId, taffy::Point<f32>>,
+    /// The area they and what flows out of them take, in the border box of the table
+    reach: taffy::Rect<f32>,
 }
 
 // Deliberately not `Clone`: `style` may hold raw pointers into `calcs`.
@@ -50,6 +64,8 @@ pub struct TableContext {
     /// acrender: the vertical `border-spacing`
     pub(super) spacing: f32,
     pub columns: Vec<TableColumn>,
+    /// acrender: its `<col>`s and column groups, whose boxes it places ([`Self::column_layouts`])
+    column_boxes: Vec<ColumnBox>,
     pub computed_grid_info: AtomicRefCell<Option<DetailedGridInfo<String>>>,
     pub border_collapse: BorderCollapse,
     /// acrender: with collapsed borders, the borders between and around the cells, resolved from
@@ -179,6 +195,60 @@ impl TableContext {
             .chain(self.groups_without_rows())
     }
 
+    /// acrender: the `<col>`s and column groups, which have a box that nothing paints
+    pub(crate) fn column_boxes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.column_boxes.iter().map(|column| column.node_id)
+    }
+
+    /// acrender: the boxes of the `<col>`s and column groups in the border box of the table, over
+    /// its rows from `top` to `bottom`, as in Chrome: one of collapsed columns has no height, and
+    /// one of columns left out ([`merge_columns`]) is as big as nothing
+    fn column_layouts(&self, top: f32, bottom: f32) -> Vec<(NodeId, taffy::Layout)> {
+        let info = self.computed_grid_info.borrow();
+        let info = info.as_ref().filter(|info| !info.rows.positions.is_empty());
+        let tracks = info.map_or(&[][..], |info| {
+            let first = usize::from(info.columns.negative_implicit_tracks);
+            info.columns.positions.get(first..).unwrap_or_default()
+        });
+        let is_shown = |column: &ColumnBox| {
+            let columns = self.columns.get(column.columns.clone());
+            columns.unwrap_or_default().iter().any(|c| !c.is_collapsed)
+        };
+        let across = |column: &ColumnBox| {
+            let tracks = tracks.get(column.columns.clone()).unwrap_or_default();
+            let starts = tracks.iter().map(|track| track.start.min(track.end));
+            let ends = tracks.iter().map(|track| track.start.max(track.end));
+            Some((starts.reduce(f32::min)?, ends.reduce(f32::max)?))
+        };
+        let mut group: Option<(&ColumnBox, taffy::Layout)> = None;
+        let boxes = self.column_boxes.iter().map(|column| {
+            let around = group.filter(|(around, _)| column.group == Some(around.node_id));
+            let around = around.map(|(_, layout)| layout);
+            let mut layout = taffy::Layout::new();
+            match across(column) {
+                Some((left, right)) if !tracks.is_empty() => {
+                    let shown = is_shown(column);
+                    let top = match (around, shown) {
+                        (Some(around), _) => around.location.y,
+                        (None, true) => top,
+                        (None, false) => 0.0,
+                    };
+                    layout.location = taffy::Point { x: left, y: top };
+                    layout.size = taffy::Size {
+                        width: right - left,
+                        height: if shown { bottom - top } else { 0.0 },
+                    };
+                }
+                _ => layout.location = around.map_or(taffy::Point::ZERO, |group| group.location),
+            }
+            if column.group.is_none() {
+                group = Some((column, layout));
+            }
+            (column.node_id, layout)
+        });
+        boxes.collect()
+    }
+
     fn groups_without_rows(&self) -> impl Iterator<Item = NodeId> + '_ {
         let empty = self.sections.iter().filter(|s| s.rows.is_empty());
         empty.filter_map(|section| section.node)
@@ -199,9 +269,12 @@ impl TableContext {
             return Vec::new();
         };
         // the columns' extent: tracks may be listed right to left (`direction: rtl`)
-        let (left, right) = match info.columns.empty_axis_line {
-            Some(_) => inline,
-            None => info.columns.positions.iter().fold(
+        // (what is left of collapsed ones may be less than the captions make of the table)
+        let is_whole = info.columns.empty_axis_line.is_some()
+            || self.columns.iter().any(|column| column.is_collapsed);
+        let (left, right) = match is_whole {
+            true => inline,
+            false => info.columns.positions.iter().fold(
                 (f32::INFINITY, f32::NEG_INFINITY),
                 |(left, right), track| {
                     (
@@ -357,13 +430,27 @@ impl LayoutPassState<'_> {
                 total.y += offset.y;
             }
         }
+        self.move_with_cells(table, &cell_offsets, candidates);
+    }
+
+    /// acrender: moves the static positions of the out-of-flow boxes in the cells of `table` with
+    /// those that were moved
+    fn move_with_cells(
+        &self,
+        table: NodeId,
+        cells: &HashMap<NodeId, taffy::Point<f32>>,
+        candidates: &mut taffy::OofCandidates,
+    ) {
+        if cells.is_empty() {
+            return;
+        }
         for candidate in candidates.as_mut_slice() {
             let offset = std::iter::successors(
                 self.nodes[crate::dom_node_id(candidate.node)].parent,
                 |&up| self.nodes[up].parent,
             )
             .take_while(|&up| up != table)
-            .find_map(|up| cell_offsets.get(&up).copied());
+            .find_map(|up| cells.get(&up).copied());
             if let Some(offset) = offset {
                 for (area, by) in [
                     (&mut candidate.static_position.x.area, offset.x),
@@ -499,6 +586,22 @@ impl TableCell {
         &self.style
     }
 
+    /// acrender: the height of its contents that its `height` asks for, if it is a length
+    pub(crate) fn styled_height(&self) -> Option<f32> {
+        let height = SpecifiedHeight::of(self.style.min_size.height.into()).length?;
+        match self.style.box_sizing {
+            taffy::BoxSizing::ContentBox => Some(height),
+            taffy::BoxSizing::BorderBox => Some((height - self.vertical_edges(0.0)).max(0.0)),
+        }
+    }
+
+    /// acrender: its padding and border on the left and the right
+    pub(super) fn horizontal_edges(&self) -> f32 {
+        let edges = self.style.padding.resolve_or_zero(None, resolve_calc_value)
+            + self.style.border.resolve_or_zero(None, resolve_calc_value);
+        edges.horizontal_axis_sum()
+    }
+
     /// Its padding and border above and below, `width` wide
     pub(super) fn vertical_edges(&self, width: f32) -> f32 {
         let padding = self.style.padding;
@@ -571,6 +674,17 @@ pub struct TableColumn {
     pub node_id: NodeId,
     /// The column group (if any) that contains the column
     pub group: Option<NodeId>,
+    /// acrender: `visibility: collapse` on it or its group takes it out
+    pub is_collapsed: bool,
+}
+
+/// acrender: a `<col>` or column group
+#[derive(Debug, Clone)]
+struct ColumnBox {
+    node_id: NodeId,
+    group: Option<NodeId>,
+    /// The columns it is of, in [`TableContext::columns`]
+    columns: Range<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -579,6 +693,8 @@ pub struct TableRow {
     pub node_id: NodeId,
     /// The row group (if any) that contains the row
     pub group: Option<NodeId>,
+    /// acrender: `visibility: collapse` on it or its group takes it out
+    pub is_collapsed: bool,
     /// acrender: the row's own `height`, if it is a length
     pub own_height: Option<f32>,
     /// acrender: the largest `height` of the row and of the cells in this row alone
@@ -614,6 +730,14 @@ fn table_taffy_style(
     table_wm: WritingMode,
 ) -> taffy::Style<String> {
     acss_taffy::to_taffy_style_in(style, acss_taffy::Used::new(style, calcs), flags, table_wm)
+}
+
+/// acrender: the width of the box of a table without its collapsed columns, and what is above its
+/// grid in it
+#[derive(Clone, Copy)]
+struct GridPlace {
+    width: f32,
+    below: f32,
 }
 
 /// What the style of a table says of the height of its border box
@@ -668,7 +792,8 @@ pub(crate) fn build_table_context(
     anonymous: &mut ThinVec<NodeId>,
 ) -> (TableContext, Vec<NodeId>) {
     let mut cells: Vec<TableCell> = Vec::new();
-    let mut oof_children: Vec<(NodeId, taffy::Position)> = Vec::new();
+    // (each with how many cells are before it)
+    let mut oof_children: Vec<(usize, NodeId, taffy::Position)> = Vec::new();
     let mut rows: Vec<TableRow> = Vec::new();
     let mut row = 0u16;
     let mut cursor = ColumnCursor::default();
@@ -719,11 +844,15 @@ pub(crate) fn build_table_context(
         .into_iter()
         .partition(|child| is_caption(doc, *child));
 
-    let mut columns: Vec<TableColumn> = Vec::new();
-    let mut column_sizes: Vec<WidthSpec> = Vec::new();
+    let mut collected = Columns::default();
     for child_id in children.iter().copied() {
-        collect_columns(doc, child_id, wm, &calcs, &mut columns, &mut column_sizes);
+        collect_columns(doc, child_id, wm, &calcs, is_fixed, &mut collected);
     }
+    let Columns {
+        mut columns,
+        sizes: mut column_sizes,
+        boxes: mut column_boxes,
+    } = collected;
     // Header row groups are laid out before other rows, and footer row groups after
     let row_group_order = |doc: &BaseDocument, child_id: NodeId| -> u8 {
         let display = doc.nodes[child_id].display_style();
@@ -777,7 +906,15 @@ pub(crate) fn build_table_context(
     let mut num_columns = cursor.num_columns.max(column_sizes.len() as u16);
     // acrender: with collapsed borders there is no spacing, and a border knows its column
     if !is_fixed && border_collapse == BorderCollapse::Separate {
-        num_columns = merge_columns(&mut cells, &mut columns, &mut column_sizes, num_columns);
+        let before = merge_columns(&mut cells, &mut columns, &mut column_sizes, num_columns);
+        if let Some(before) = before {
+            num_columns = before.last().copied().unwrap_or(0);
+            let place = |column: usize| before.get(column).map_or(num_columns, |place| *place);
+            for column in &mut column_boxes {
+                let Range { start, end } = column.columns;
+                column.columns = usize::from(place(start))..usize::from(place(end));
+            }
+        }
     } else if !is_fixed {
         let is_auto = |spec: &WidthSpec| {
             spec.length.is_none_or(|length| length <= 0.0) && spec.percent.is_none()
@@ -799,7 +936,7 @@ pub(crate) fn build_table_context(
     // acrender: with collapsed borders the cells hold half of the borders around them, and the
     // table half of the outer ones (the other half is its outer cells')
     let collapsed = (border_collapse == BorderCollapse::Collapse).then(|| {
-        CollapsedBorders::new(
+        let mut collapsed = CollapsedBorders::new(
             doc,
             table_root_node_id,
             wm,
@@ -807,14 +944,31 @@ pub(crate) fn build_table_context(
             &columns,
             &cells,
             usize::from(num_columns),
-        )
+        );
+        if num_columns == 0 || rows.is_empty() {
+            collapsed.table = taffy::Rect::ZERO;
+        }
+        collapsed
     });
     if let Some(collapsed) = &collapsed {
         style.border = collapsed.table.map(style_helpers::length);
+        style.padding = taffy::Rect::zero();
         for cell in &mut cells {
             if let Some(border) = collapsed.cell(cell.node_id) {
                 cell.style.border = border.map(style_helpers::length);
             }
+        }
+    }
+    for cell in &cells {
+        let row = rows.get(usize::from(cell.row));
+        let column = columns.get(usize::from(cell.column));
+        let hidden = row.is_some_and(|row| row.is_collapsed)
+            || column.is_some_and(|column| column.is_collapsed);
+        let node = &mut doc.nodes[cell.node_id];
+        if node.flags.contains(NodeFlags::IS_IN_COLLAPSED_TRACK) != hidden {
+            node.flags.set(NodeFlags::IS_IN_COLLAPSED_TRACK, hidden);
+            // What is in it comes to the layers around the table, or goes from them
+            node.insert_damage(RestyleDamage::REBUILD_STACKING_CONTEXT);
         }
     }
     // acrender: in quirks mode the `height` of a cell is that of its border box
@@ -865,18 +1019,25 @@ pub(crate) fn build_table_context(
             doc.nodes[part].layout_parent.set(Some(table_root_node_id));
         }
     }
-    for section in sections.iter().filter(|s| s.rows.is_empty()) {
-        if let Some(group) = section.node {
-            doc.nodes[group].layout_parent.set(Some(table_root_node_id));
-        }
+    let empty = sections.iter().filter(|s| s.rows.is_empty());
+    let empty = empty.filter_map(|section| section.node);
+    for part in empty.chain(column_boxes.iter().map(|column| column.node_id)) {
+        doc.nodes[part].layout_parent.set(Some(table_root_node_id));
     }
 
     let index = TableIndex::new(&rows, &cells);
-    let layout_children = cells
-        .iter()
-        .map(|cell| cell.node_id)
-        .chain(oof_children.iter().map(|(node_id, _)| *node_id))
-        .chain(captions.iter().copied())
+    // acrender: in the order of the document, in which the layers among them paint
+    let mut layout_children: Vec<NodeId> = captions.clone();
+    let mut boxes = oof_children.iter().peekable();
+    for (index, cell) in cells.iter().enumerate() {
+        while let Some((_, node, _)) = boxes.next_if(|(before, ..)| *before <= index) {
+            layout_children.push(*node);
+        }
+        layout_children.push(cell.node_id);
+    }
+    layout_children.extend(boxes.map(|(_, node, _)| *node));
+    let oof_children = (oof_children.into_iter())
+        .map(|(_, node, position)| (node, position))
         .collect();
 
     (
@@ -894,6 +1055,7 @@ pub(crate) fn build_table_context(
                 BorderCollapse::Collapse => 0.0,
             },
             columns,
+            column_boxes,
             computed_grid_info: AtomicRefCell::new(None),
             border_collapse,
             collapsed,
@@ -921,20 +1083,21 @@ fn kept_columns(cells: &[TableCell], sizes: &[WidthSpec], count: u16) -> Vec<boo
 
 /// acrender: leaves out the columns without a width in which no cell starts. They take no width
 /// and no spacing
-/// (css-tables-3 "track merging", as Chrome does it).
+/// (css-tables-3 "track merging", as Chrome does it). Gives how many are left before each, and in
+/// all, when it left out any.
 fn merge_columns(
     cells: &mut [TableCell],
     columns: &mut Vec<TableColumn>,
     sizes: &mut Vec<WidthSpec>,
     count: u16,
-) -> u16 {
+) -> Option<Vec<u16>> {
     let kept = kept_columns(cells, sizes, count);
     let span = |cell: &TableCell| {
         let start = usize::from(cell.column).min(usize::from(count));
         start..(start + usize::from(cell.column_span)).min(usize::from(count))
     };
     if !kept.contains(&false) {
-        return count;
+        return None;
     }
     let mut before = Vec::with_capacity(kept.len() + 1);
     let mut left = 0u16;
@@ -955,7 +1118,7 @@ fn merge_columns(
     columns.retain(|_| of_column.next().copied().unwrap_or(false));
     let mut of_size = kept.iter();
     sizes.retain(|_| of_size.next().copied().unwrap_or(false));
-    left
+    Some(before)
 }
 
 impl LayoutPassState<'_> {
@@ -997,7 +1160,40 @@ impl LayoutPassState<'_> {
 
         // The columns, and the width of the table
         let least = self.least_width_of_captions(&context);
-        let columns = self.widths_of_columns(table, &context, inputs, least);
+        // (without the collapsed columns, but no less than the captions need)
+        let shown_width = |columns: &Widths| {
+            let gone = context.collapsed_width(&columns.widths, context.column_layout.gap());
+            match gone > 0.0 {
+                true => (columns.table - gone).max(least),
+                false => columns.table,
+            }
+        };
+        let mut columns = self.widths_of_columns(table, &context, inputs, least);
+        // acrender: it was measured without its collapsed columns, and has the same ones laid out
+        // that wide
+        if let Some(width) = inputs
+            .known_dimensions
+            .width
+            .filter(|_| shown_width(&columns) < columns.table)
+        {
+            let known_dimensions = taffy::Size {
+                width: None,
+                ..inputs.known_dimensions
+            };
+            let measured = taffy::LayoutInput {
+                known_dimensions,
+                ..inputs
+            };
+            let own = self.widths_of_columns(table, &context, measured, least);
+            if (shown_width(&own) - width).abs() < 0.1 {
+                inputs.known_dimensions.width = None;
+                columns = own;
+            }
+        }
+        let mut place = GridPlace {
+            width: shown_width(&columns),
+            below: 0.0,
+        };
         // acrender: a box around it that gives it less than its columns need does not get its way
         let width = &mut inputs.known_dimensions.width;
         *width = Some(width.map_or(columns.table, |width| width.max(columns.table)));
@@ -1006,26 +1202,73 @@ impl LayoutPassState<'_> {
             && inputs.axis == taffy::RequestedAxis::Horizontal;
         if one_axis {
             let size = taffy::Size {
-                width: columns.table,
+                width: place.width,
                 height: 0.0,
             };
             return taffy::LayoutOutput::from_outer_size(size);
         }
+        let of_inline_block = self.is_in_inline_block(table);
+        let without_baselines = |mut output: taffy::LayoutOutput| {
+            if of_inline_block {
+                output.baselines = taffy::Baselines::NONE;
+            }
+            output
+        };
         if context.captions.is_empty() {
-            return self.compute_table_grid(node_id, &context, &columns.widths, inputs, 0.0);
+            let widths = &columns.widths;
+            return without_baselines(
+                self.compute_table_grid(node_id, &context, widths, inputs, place),
+            );
         }
-        let (width, run_mode) = (columns.table, inputs.run_mode);
-        self.lay_out_around_grid(&context, width, run_mode, |state, captions| {
+        let (width, run_mode) = (place.width, inputs.run_mode);
+        let output = self.lay_out_around_grid(&context, width, run_mode, |state, captions| {
             // It is in the height that is known, with what is of the captions
             let height = &mut inputs.known_dimensions.height;
             *height = height.map(|height| (height - captions.sum()).max(0.0));
-            state.compute_table_grid(node_id, &context, &columns.widths, inputs, captions.top)
-        })
+            place.below = captions.top;
+            state.compute_table_grid(node_id, &context, &columns.widths, inputs, place)
+        });
+        without_baselines(output)
+    }
+
+    /// Whether the table `id` is in the block flow of an inline block, whose baseline is that of
+    /// its last line: a table in it has none to give (CSS 2.1 10.8.1), as in Chrome
+    fn is_in_inline_block(&self, id: NodeId) -> bool {
+        use crate::layout::display::DisplayOutside;
+        let flow = |id: NodeId| {
+            let node = &self.nodes[id];
+            let floats = *node.style()?.groups.float() != acss::properties::keywords::Float::None;
+            let out = floats || node.is_out_of_flow() || node.flags.is_inline_root();
+            (!out).then(|| node.display_style()).flatten()
+        };
+        let mut at = id;
+        while flow(at).is_some_and(|display| display.outside() == DisplayOutside::Block) {
+            let Some(parent) = self.nodes[at].layout_parent.get() else {
+                return false;
+            };
+            let Some(display) = flow(parent) else {
+                return false;
+            };
+            if !matches!(
+                display.inside(),
+                DisplayInside::Flow | DisplayInside::FlowRoot
+            ) {
+                return false;
+            }
+            if display.outside() == DisplayOutside::Inline {
+                return display.inside() == DisplayInside::FlowRoot;
+            }
+            at = parent;
+        }
+        false
     }
 
     /// The baseline of a table whose first row has no cell aligned by its own: the lowest bottom of
     /// the contents of those cells (css-tables-3 §3.10.1)
     fn baseline_of_first_row(&self, context: &TableContext) -> Option<f32> {
+        let info = context.computed_grid_info.borrow();
+        let rows = info.as_ref().map(|info| &info.rows);
+        let first = rows.and_then(|rows| rows.positions.first());
         let mut lowest: Option<f32> = None;
         let alone = |cell: &&TableCell| cell.row_span == 1;
         for cell in context.cells_in(0..1).filter(alone) {
@@ -1033,13 +1276,11 @@ impl LayoutPassState<'_> {
             acss_taffy::convert::table_cell_vertical_align(node.style()?)?;
             let layout = node.unrounded_layout();
             let around = layout.padding.bottom + layout.border.bottom;
-            let bottom = layout.location.y + layout.size.height - around;
+            // (where the row ends, not where `position: relative` moves the cell)
+            let bottom = first?.end - around;
             lowest = Some(lowest.map_or(bottom, |lowest| lowest.max(bottom)));
         }
-        let info = context.computed_grid_info.borrow();
-        let rows = info.as_ref().map(|info| &info.rows);
-        let top = || rows?.positions.first().map(|row| row.start);
-        lowest.or_else(top)
+        lowest.or(first.map(|row| row.start))
     }
 
     /// Finds the places of the row groups without rows, `heights` high like the others, in a table
@@ -1081,16 +1322,16 @@ impl LayoutPassState<'_> {
         }
     }
 
-    /// The grid of a table, its columns `columns` wide and its cells and other parts `below` the top
-    /// of its box
+    /// The grid of a table, its columns `columns` wide, at `place` in its box
     fn compute_table_grid(
         &mut self,
         node_id: taffy::NodeId,
         context: &Arc<TableContext>,
         columns: &[f32],
         mut inputs: taffy::LayoutInput,
-        below: f32,
+        place: GridPlace,
     ) -> taffy::LayoutOutput {
+        let below = place.below;
         let parent = inputs.parent_size;
         let style = &context.style;
         let padding = style
@@ -1121,22 +1362,43 @@ impl LayoutPassState<'_> {
                 };
                 ratio.height_of(width, around)
             });
-        let given = known.or_else(|| height_of_style(style, edges, &inputs).given(by_ratio));
-        // The spacing around the rows takes room of theirs even where it is not shown
-        let inner = given.map(|given| (given - frame.vertical_axis_sum() - hidden).max(0.0));
-        let heights = self.heights_of_rows(context, columns, gap, inner);
-        let rows = context.sections.iter().zip(&heights.sections);
-        let empty = rows.filter(|(section, _)| section.rows.is_empty());
-        let empty: f32 = empty.map(|(_, height)| height).sum();
-        let gaps = gap.height * heights.rows.len().saturating_sub(1) as f32;
-        let rows: f32 = heights.rows.iter().sum();
-        let height = frame.vertical_axis_sum() + gaps + rows + empty;
-        let height = given.map_or(height, |given| given.max(height));
+        let own_height = || height_of_style(style, edges, &inputs).given(by_ratio);
+        let mut size_rows = |given: Option<f32>| {
+            // The spacing around the rows takes room of theirs even where it is not shown
+            let inner = given.map(|given| (given - frame.vertical_axis_sum() - hidden).max(0.0));
+            let heights = self.heights_of_rows(context, columns, gap, inner);
+            let rows = context.sections.iter().zip(&heights.sections);
+            let empty = rows.filter(|(section, _)| section.rows.is_empty());
+            let empty: f32 = empty.map(|(_, height)| height).sum();
+            let gaps = gap.height * heights.rows.len().saturating_sub(1) as f32;
+            let rows: f32 = heights.rows.iter().sum();
+            let height = frame.vertical_axis_sum() + gaps + rows + empty;
+            let height = given.map_or(height, |given| given.max(height));
+            let shown = context.shown(columns, &heights.rows, gap);
+            (heights, empty, height, shown)
+        };
+        let gone = |shown: &Option<ShownTable>| shown.as_ref().map_or(0.0, |s| s.rows.gone);
+        let mut sized = size_rows(known.or_else(own_height));
+        // acrender: as with the columns, it was measured without its collapsed rows
+        if let Some(known) = known.filter(|_| gone(&sized.3) > 0.0) {
+            let own = size_rows(own_height());
+            if (own.2 - gone(&own.3) - known).abs() < 0.1 {
+                sized = own;
+            }
+        }
+        let (heights, empty, height, mut placed) = sized;
+        let shown_height = height - gone(&placed);
+        if let (Some(shown), Some(width)) = (&mut placed, inputs.known_dimensions.width) {
+            shown.columns.gone = width - place.width;
+        }
         inputs.known_dimensions.height = Some(height - empty);
         inputs.known_dimensions_are_definite.height = true;
         if inputs.run_mode == taffy::RunMode::ComputeSize {
-            let width = inputs.known_dimensions.width.unwrap_or(0.0);
-            return taffy::LayoutOutput::from_outer_size(taffy::Size { width, height });
+            let size = taffy::Size {
+                width: place.width,
+                height: shown_height,
+            };
+            return taffy::LayoutOutput::from_outer_size(size);
         }
 
         let mut style = style.clone();
@@ -1150,8 +1412,32 @@ impl LayoutPassState<'_> {
             doc: self,
             ctx: Arc::clone(context),
             style: Some(style),
+            shown: placed.map(|table| PlacedCells {
+                table,
+                left: frame.left,
+                moved: HashMap::new(),
+                reach: taffy::Rect::ZERO,
+            }),
         };
         let mut output = taffy::compute_grid_layout(&mut grid, node_id, inputs);
+        if let Some(shown) = grid.shown {
+            context.move_tracks(&shown.table);
+            output.size = taffy::Size {
+                width: place.width,
+                height: shown_height - empty,
+            };
+            let reach = shown.reach;
+            let reach = taffy::Rect {
+                left: (reach.left - border.left).min(0.0),
+                right: (reach.right - border.left).max(0.0),
+                top: (reach.top - border.top).min(0.0),
+                bottom: (reach.bottom - border.top).max(0.0),
+            };
+            let reversed = output.scrollable_overflow_rect.is_reversed();
+            output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(reach, reversed);
+            let table = crate::dom_node_id(node_id);
+            self.move_with_cells(table, &shown.moved, &mut output.oof_candidates);
+        }
         if inputs.run_mode == taffy::RunMode::PerformLayout {
             let top = padding.top + border.top - shown / 2.0;
             self.place_empty_sections(context, &heights.sections, top);
@@ -1167,6 +1453,8 @@ impl LayoutPassState<'_> {
                 output.size.width - padding.right - border.right,
             );
             let mut parts = context.part_layouts(inline);
+            let bottom = output.size.height - padding.bottom - border.bottom;
+            let columns = context.column_layouts(padding.top + border.top, bottom);
             if below != 0.0 {
                 for (_, layout) in &mut parts {
                     layout.location.y += below;
@@ -1186,7 +1474,11 @@ impl LayoutPassState<'_> {
                 &inputs,
                 &mut output.oof_candidates,
             );
-            for (part, layout) in parts {
+            let columns = columns.into_iter().map(|(column, mut layout)| {
+                layout.location.y += below;
+                (column, layout)
+            });
+            for (part, layout) in parts.into_iter().chain(columns) {
                 *self.nodes[part].unrounded_layout_mut() = layout;
             }
 
@@ -1216,17 +1508,17 @@ impl LayoutPassState<'_> {
             }
         }
 
-        // HACK: Cap scrollable overflow at node size to prevent scrolling
-        let overflow = output.scrollable_overflow_rect;
-        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
-            taffy::Rect {
-                left: 0.0,
-                right: overflow.right().min(output.size.width),
-                top: 0.0,
-                bottom: overflow.bottom().min(output.size.height),
-            },
-            overflow.is_reversed(),
-        );
+        // acrender: the outer halves of collapsed borders are part of what the table scrolls over
+        if context.collapsed.is_some() {
+            let overflow = output.scrollable_overflow_rect;
+            let reach = taffy::Rect {
+                right: overflow.right().max(output.size.width - border.left),
+                bottom: overflow.bottom().max(output.size.height - border.top),
+                ..overflow.rect()
+            };
+            output.scrollable_overflow_rect =
+                taffy::ScrollableOverflow::new(reach, overflow.is_reversed());
+        }
         output
     }
 }
@@ -1252,13 +1544,16 @@ fn end_rows_between_groups(
 /// Collect `<col>` elements (and `display: table-column` elements) along with their
 /// widths, which take precedence over cell widths in the fixed table layout algorithm.
 /// Columns without a specified width are recorded as `auto`.
+///
+/// A column group without any stands for `span` columns itself, and in the automatic layout its
+/// width is that of the `<col>`s in it without one.
 fn collect_columns(
     doc: &mut BaseDocument,
     node_id: NodeId,
     wm: WritingMode,
     calcs: &acss_taffy::CalcHandles,
-    columns: &mut Vec<TableColumn>,
-    column_sizes: &mut Vec<WidthSpec>,
+    is_fixed: bool,
+    collected: &mut Columns,
 ) {
     let node = &doc.nodes[node_id];
     if node.element_data().is_none() {
@@ -1270,54 +1565,117 @@ fn collect_columns(
 
     match display.inside() {
         DisplayInside::TableColumnGroup => {
-            let first_column = columns.len();
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().copied() {
-                collect_columns(doc, child_id, wm, calcs, columns, column_sizes);
-            }
-            doc.nodes[node_id].children = children;
-            for column in &mut columns[first_column..] {
-                column.group.get_or_insert(node_id);
-            }
-        }
-        DisplayInside::TableColumn => {
-            let Some(col_style) = node.style() else {
+            let Some(own) = SpannedColumns::of(node, wm, calcs) else {
                 return;
             };
-            let style = table_taffy_style(col_style, node.layout_flags(), calcs, wm);
-            let span: u16 = node
-                .attr(local_name!("span"))
-                .and_then(|val| val.parse::<u16>().ok())
-                .map(|v| v.max(1))
-                .unwrap_or(1);
-            let column = match style.size.width.tag() {
-                taffy::CompactLength::LENGTH_TAG => {
-                    // `max-width` does nothing on a column, and `min-width` only with a width
-                    let mut width = style.size.width.value();
-                    if style.min_size.width.into_raw().tag() == taffy::CompactLength::LENGTH_TAG {
-                        width = width.max(style.min_size.width.into_raw().value());
-                    }
-                    WidthSpec {
-                        length: Some(width),
-                        ..WidthSpec::default()
-                    }
-                }
-                taffy::CompactLength::PERCENT_TAG => WidthSpec {
-                    percent: Some(style.size.width.value()).filter(|percent| *percent > 0.0),
-                    ..WidthSpec::default()
-                },
-                // Browsers treat calc() widths on columns as auto
-                _ => WidthSpec::default(),
-            };
-            for _ in 0..span {
-                columns.push(TableColumn {
-                    node_id,
-                    group: None,
-                });
-                column_sizes.push(column);
+            let first = collected.columns.len();
+            let at = collected.boxes.len();
+            collected.boxes.push(ColumnBox {
+                node_id,
+                group: None,
+                columns: first..first,
+            });
+            let children = std::mem::take(&mut doc.nodes[node_id].children);
+            for child_id in children.iter().copied() {
+                collect_columns(doc, child_id, wm, calcs, is_fixed, collected);
             }
+            doc.nodes[node_id].children = children;
+            if collected.boxes.len() == at + 1 {
+                collected.push(node_id, own);
+            }
+            for column in collected.columns.iter_mut().skip(first) {
+                if column.node_id != node_id {
+                    column.group.get_or_insert(node_id);
+                }
+                column.is_collapsed |= own.is_collapsed;
+            }
+            for size in collected.sizes.iter_mut().skip(first) {
+                if !is_fixed && size.is_auto() {
+                    size.length = own.size.length;
+                }
+            }
+            for column in collected.boxes.iter_mut().skip(at + 1) {
+                column.group.get_or_insert(node_id);
+            }
+            collected.boxes[at].columns.end = collected.columns.len();
+        }
+        DisplayInside::TableColumn => {
+            let Some(own) = SpannedColumns::of(node, wm, calcs) else {
+                return;
+            };
+            let first = collected.columns.len();
+            collected.push(node_id, own);
+            collected.boxes.push(ColumnBox {
+                node_id,
+                group: None,
+                columns: first..collected.columns.len(),
+            });
         }
         _ => {}
+    }
+}
+
+/// acrender: what a table's `<col>`s and column groups say of its columns
+#[derive(Default)]
+struct Columns {
+    columns: Vec<TableColumn>,
+    sizes: Vec<WidthSpec>,
+    boxes: Vec<ColumnBox>,
+}
+
+impl Columns {
+    fn push(&mut self, node_id: NodeId, columns: SpannedColumns) {
+        for _ in 0..columns.span {
+            self.columns.push(TableColumn {
+                node_id,
+                group: None,
+                is_collapsed: columns.is_collapsed,
+            });
+            self.sizes.push(columns.size);
+        }
+    }
+}
+
+/// acrender: the columns a `<col>` or column group is of
+#[derive(Clone, Copy)]
+struct SpannedColumns {
+    span: u32,
+    size: WidthSpec,
+    is_collapsed: bool,
+}
+
+impl SpannedColumns {
+    fn of(node: &Node, wm: WritingMode, calcs: &acss_taffy::CalcHandles) -> Option<Self> {
+        let own_style = node.style()?;
+        let style = table_taffy_style(own_style, node.layout_flags(), calcs, wm);
+        let span = node.attr(local_name!("span"));
+        let span = span.and_then(super::select::parse_non_negative_integer);
+        // `max-width` does nothing on a column
+        let least = style.min_size.width.into_raw();
+        let least = match least.tag() == taffy::CompactLength::LENGTH_TAG {
+            true => least.value(),
+            false => 0.0,
+        };
+        let width = style.size.width;
+        let (length, percent) = match width.tag() {
+            taffy::CompactLength::LENGTH_TAG => (Some(width.value().max(least)), None),
+            taffy::CompactLength::PERCENT_TAG => {
+                (None, Some(width.value()).filter(|percent| *percent > 0.0))
+            }
+            // Browsers treat calc() widths on columns as auto
+            _ => (None, None),
+        };
+        let size = WidthSpec {
+            length,
+            percent,
+            least,
+            ..WidthSpec::default()
+        };
+        Some(Self {
+            span: span.map_or(1, |span| span.clamp(1, 1000)),
+            size,
+            is_collapsed: *own_style.groups.visibility() == Visibility::Collapse,
+        })
     }
 }
 
@@ -1332,7 +1690,7 @@ fn collect_table_cells(
     row: &mut u16,
     cursor: &mut ColumnCursor,
     cells: &mut Vec<TableCell>,
-    oof_children: &mut Vec<(NodeId, taffy::Position)>,
+    oof_children: &mut Vec<(usize, NodeId, taffy::Position)>,
     rows: &mut Vec<TableRow>,
     sections: &mut Vec<TableSection>,
     anonymous: &mut ThinVec<NodeId>,
@@ -1361,7 +1719,8 @@ fn collect_table_cells(
     };
     let position = *node_style.groups.position();
     if matches!(position, Position::Absolute | Position::Fixed) {
-        oof_children.push((node_id, acss_taffy::convert::position(position)));
+        let position = acss_taffy::convert::position(position);
+        oof_children.push((cells.len(), node_id, position));
         return;
     }
 
@@ -1398,8 +1757,10 @@ fn collect_table_cells(
                     }
                 },
             );
+            let is_collapsed = *node_style.groups.visibility() == Visibility::Collapse;
             for row in &mut rows[first_row..] {
                 row.group.get_or_insert(node_id);
+                row.is_collapsed |= is_collapsed;
             }
             let used = acss_taffy::Used::new(&node_style, calcs);
             let height = acss_taffy::convert::dimension(node_style.groups.height(), used);
@@ -1425,6 +1786,7 @@ fn collect_table_cells(
             rows.push(TableRow {
                 node_id,
                 group: None,
+                is_collapsed: *node_style.groups.visibility() == Visibility::Collapse,
                 own_height: height.length,
                 height,
             });
@@ -1772,13 +2134,53 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
     }
 
     fn set_unrounded_layout(&mut self, node_id: taffy::NodeId, layout: &taffy::Layout) {
-        let cell = self.ctx.cells[usize::from(node_id)].node_id;
+        let index = usize::from(node_id);
+        let cell = self.ctx.cells[index].node_id;
         let shift = self.doc.nodes[cell].baseline_shift();
         let shift = self.doc.layout_frame().logical_rect(shift);
-        let layout = taffy::Layout {
+        let mut layout = taffy::Layout {
             padding: layout.padding + shift,
             ..*layout
         };
+        if let Some(shown) = &mut self.shown {
+            let place = shown.table.cells[index];
+            let across = match self.ctx.style.direction {
+                taffy::Direction::Rtl => shown.table.columns.length() - place.start - place.width,
+                taffy::Direction::Ltr => place.start,
+            };
+            let by = taffy::Point {
+                x: shown.left + across - layout.location.x,
+                y: place.down,
+            };
+            layout.location.x += by.x;
+            layout.location.y += by.y;
+            layout.size = taffy::Size {
+                width: place.width,
+                height: place.height,
+            };
+            if by != taffy::Point::ZERO {
+                shown.moved.insert(cell, by);
+            }
+            let overflow = self.ctx.cells[index].style.overflow;
+            let own = layout.scrollable_overflow_rect;
+            let (at, size, edges) = (layout.location, layout.size, layout.border);
+            let flows_out = |overflow| overflow == taffy::Overflow::Visible;
+            let right = match flows_out(overflow.x) {
+                true => size.width.max(own.right() + edges.left),
+                false => size.width,
+            };
+            let bottom = match flows_out(overflow.y) {
+                true => size.height.max(own.bottom() + edges.top),
+                false => size.height,
+            };
+            if size.width > 0.0 && size.height > 0.0 {
+                let reach = &mut shown.reach;
+                reach.left = reach.left.min(at.x);
+                reach.right = reach.right.max(at.x + right);
+                reach.top = reach.top.min(at.y);
+                reach.bottom = reach.bottom.max(at.y + bottom);
+            }
+        }
         self.doc
             .set_unrounded_layout(crate::taffy_node_id(cell), &layout)
     }
@@ -1788,13 +2190,25 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
         node_id: taffy::NodeId,
         inputs: taffy::tree::LayoutInput,
     ) -> taffy::LayoutOutput {
-        let cell = &self.ctx.cells[usize::from(node_id)];
+        let index = usize::from(node_id);
+        let cell = &self.ctx.cells[index];
         let node_id = crate::taffy_node_id(cell.node_id);
         let mut inputs = inputs;
         if inputs.known_dimensions.height.is_some() {
             inputs.known_dimensions_are_definite.height = cell.height_is_definite;
         }
-        self.doc.compute_child_layout(node_id, inputs)
+        let place = self.shown.as_ref().map(|shown| shown.table.cells[index]);
+        let asked = inputs.known_dimensions;
+        let (Some(place), Some(width), Some(height)) = (place, asked.width, asked.height) else {
+            return self.doc.compute_child_layout(node_id, inputs);
+        };
+        inputs.known_dimensions = taffy::Size {
+            width: Some(place.width),
+            height: Some(place.height),
+        };
+        let mut output = self.doc.compute_child_layout(node_id, inputs);
+        output.size = taffy::Size { width, height };
+        output
     }
 }
 
@@ -1885,6 +2299,7 @@ mod tests {
         let row = |_| super::TableRow {
             node_id: r,
             group: None,
+            is_collapsed: false,
             own_height: None,
             height: super::SpecifiedHeight::default(),
         };
@@ -2761,6 +3176,318 @@ td,th{width:20px;height:20px;padding:0} .a{position:absolute}</style>
         assert!(
             large < small * 32,
             "8x the rows: {large:?}, {small:?} for 1000: quadratic"
+        );
+    }
+
+    /// acrender: the boxes of collapsed rows and columns, of `<col>`s and column groups, of tables
+    /// with collapsed borders and in the fixed layout, and of pictures as high as a part of their
+    /// cell, all measured in Chrome
+    #[test]
+    fn the_parts_of_a_table_are_where_chrome_has_them() {
+        type Case<'a> = (&'a str, &'a str, &'a [(&'a str, [f32; 4])]);
+        let cases: [Case<'_>; 15] = [
+            (
+                "",
+                "<tbody><tr><td><div style='width:20px;height:10px'></div></td><td rowspan='3'><div style='width:10px;height:40px'></div></td></tr><tr style='visibility:collapse'><td><div style='width:30px;height:20px'></div></td></tr><tr><td><div style='width:5px;height:10px'></div></td></tr></tbody><tbody style='visibility:collapse'><tr><td><div style='width:5px;height:10px'></div></td></tr><tr><td><div style='width:5px;height:10px'></div></td></tr></tbody><tbody><tr><td><div style='width:5px;height:10px'></div></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 50.0, 46.0]),
+                    ("tbody", [2.0, 2.0, 46.0, 26.0]),
+                    ("tr", [2.0, 2.0, 46.0, 12.0]),
+                    ("td", [2.0, 2.0, 32.0, 12.0]),
+                    ("td", [36.0, 2.0, 12.0, 26.0]),
+                    ("tr", [2.0, 14.0, 46.0, 0.0]),
+                    ("td", [2.0, 14.0, 32.0, 0.0]),
+                    ("tr", [2.0, 16.0, 46.0, 12.0]),
+                    ("td", [2.0, 16.0, 32.0, 12.0]),
+                    ("tbody", [2.0, 30.0, 46.0, 0.0]),
+                    ("tr", [2.0, 30.0, 46.0, 0.0]),
+                    ("td", [2.0, 30.0, 32.0, 0.0]),
+                    ("tr", [2.0, 30.0, 46.0, 0.0]),
+                    ("td", [2.0, 30.0, 32.0, 0.0]),
+                    ("tbody", [2.0, 32.0, 46.0, 12.0]),
+                    ("tr", [2.0, 32.0, 46.0, 12.0]),
+                    ("td", [2.0, 32.0, 32.0, 12.0]),
+                ],
+            ),
+            (
+                "height:200px",
+                "<tbody><tr><td><div style='width:20px;height:10px'></div></td></tr><tr style='visibility:collapse'><td><div style='width:30px;height:20px'></div></td></tr><tr><td><div style='width:5px;height:10px'></div></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 36.0, 106.2]),
+                    ("tbody", [2.0, 2.0, 32.0, 102.2]),
+                    ("tr", [2.0, 2.0, 32.0, 50.1]),
+                    ("td", [2.0, 2.0, 32.0, 50.1]),
+                    ("tr", [2.0, 52.1, 32.0, 0.0]),
+                    ("td", [2.0, 52.1, 32.0, 0.0]),
+                    ("tr", [2.0, 54.1, 32.0, 50.1]),
+                    ("td", [2.0, 54.1, 32.0, 50.1]),
+                ],
+            ),
+            (
+                "width:200px",
+                "<colgroup><col style='width:50px'><col style='visibility:collapse'><col></colgroup><tbody><tr><td><div style='width:20px;height:10px'></div></td><td><div style='width:20px;height:30px'></div></td><td><div style='width:20px;height:10px'></div></td></tr><tr><td colspan='2'><div style='width:20px;height:10px'></div></td><td></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 127.0, 50.0]),
+                    ("colgroup", [2.0, 2.0, 123.0, 46.0]),
+                    ("col", [2.0, 2.0, 50.0, 46.0]),
+                    ("col", [52.0, 2.0, 0.0, 0.0]),
+                    ("col", [54.0, 2.0, 71.0, 46.0]),
+                    ("tbody", [2.0, 2.0, 123.0, 46.0]),
+                    ("tr", [2.0, 2.0, 123.0, 32.0]),
+                    ("td", [2.0, 2.0, 50.0, 32.0]),
+                    ("td", [52.0, 2.0, 0.0, 32.0]),
+                    ("td", [54.0, 2.0, 71.0, 32.0]),
+                    ("tr", [2.0, 36.0, 123.0, 12.0]),
+                    ("td", [2.0, 36.0, 50.0, 12.0]),
+                    ("td", [54.0, 36.0, 71.0, 12.0]),
+                ],
+            ),
+            (
+                "width:200px;direction:rtl",
+                "<colgroup><col style='width:50px'><col style='visibility:collapse'><col></colgroup><tbody><tr><td><div style='width:20px;height:10px'></div></td><td><div style='width:20px;height:30px'></div></td><td><div style='width:20px;height:10px'></div></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 127.0, 36.0]),
+                    ("colgroup", [2.0, 2.0, 123.0, 32.0]),
+                    ("col", [75.0, 2.0, 50.0, 32.0]),
+                    ("col", [75.0, 2.0, 0.0, 0.0]),
+                    ("col", [2.0, 2.0, 71.0, 32.0]),
+                    ("tbody", [2.0, 2.0, 123.0, 32.0]),
+                    ("tr", [2.0, 2.0, 123.0, 32.0]),
+                    ("td", [75.0, 2.0, 50.0, 32.0]),
+                    ("td", [75.0, 2.0, 0.0, 32.0]),
+                    ("td", [2.0, 2.0, 71.0, 32.0]),
+                ],
+            ),
+            (
+                "",
+                "<colgroup span='2' style='width:30px'></colgroup><colgroup style='visibility:collapse'><col></colgroup><colgroup style='width:40px'><col><col style='width:20px'></colgroup><tbody><tr><td></td><td></td><td></td><td></td><td><div style='width:5px;height:10px'></div></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 130.0, 16.0]),
+                    ("colgroup", [2.0, 2.0, 62.0, 12.0]),
+                    ("colgroup", [64.0, 0.0, 0.0, 0.0]),
+                    ("col", [64.0, 0.0, 0.0, 0.0]),
+                    ("colgroup", [66.0, 2.0, 62.0, 12.0]),
+                    ("col", [66.0, 2.0, 40.0, 12.0]),
+                    ("col", [108.0, 2.0, 20.0, 12.0]),
+                    ("tbody", [2.0, 2.0, 126.0, 12.0]),
+                    ("tr", [2.0, 2.0, 126.0, 12.0]),
+                    ("td", [2.0, 2.0, 30.0, 12.0]),
+                    ("td", [34.0, 2.0, 30.0, 12.0]),
+                    ("td", [64.0, 2.0, 0.0, 12.0]),
+                    ("td", [66.0, 2.0, 40.0, 12.0]),
+                    ("td", [108.0, 2.0, 20.0, 12.0]),
+                ],
+            ),
+            (
+                "",
+                "<colgroup><col><col><col></colgroup><tbody><tr><td><div style='width:5px;height:10px'></div></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 11.0, 16.0]),
+                    ("colgroup", [2.0, 2.0, 7.0, 12.0]),
+                    ("col", [2.0, 2.0, 7.0, 12.0]),
+                    ("col", [2.0, 2.0, 0.0, 0.0]),
+                    ("col", [2.0, 2.0, 0.0, 0.0]),
+                    ("tbody", [2.0, 2.0, 7.0, 12.0]),
+                    ("tr", [2.0, 2.0, 7.0, 12.0]),
+                    ("td", [2.0, 2.0, 7.0, 12.0]),
+                ],
+            ),
+            (
+                "width:100px",
+                "<caption><div style='width:150px;height:5px'></div></caption><colgroup><col><col style='visibility:collapse'></colgroup><tbody><tr><td></td><td><div style='width:5px;height:10px'></div></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 150.0, 21.0]),
+                    ("caption", [0.0, 0.0, 150.0, 5.0]),
+                    ("colgroup", [2.0, 7.0, 32.0, 12.0]),
+                    ("col", [2.0, 7.0, 32.0, 12.0]),
+                    ("col", [34.0, 7.0, 0.0, 0.0]),
+                    ("tbody", [2.0, 7.0, 146.0, 12.0]),
+                    ("tr", [2.0, 7.0, 146.0, 12.0]),
+                    ("td", [2.0, 7.0, 32.0, 12.0]),
+                    ("td", [34.0, 7.0, 0.0, 12.0]),
+                ],
+            ),
+            (
+                "border-collapse:collapse;border:6px solid;padding:9px",
+                "",
+                &[("table", [0.0, 0.0, 0.0, 0.0])],
+            ),
+            (
+                "border-collapse:collapse;border:6px solid;padding:9px;width:100px;height:50px",
+                "",
+                &[("table", [0.0, 0.0, 100.0, 50.0])],
+            ),
+            (
+                "border-collapse:collapse;border:6px solid;padding:9px;width:100px",
+                "<tbody><tr><td style='border:2px solid'><div style='width:5px;height:10px'></div></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 100.0, 24.0]),
+                    ("tbody", [3.0, 3.0, 94.0, 18.0]),
+                    ("tr", [3.0, 3.0, 94.0, 18.0]),
+                    ("td", [3.0, 3.0, 94.0, 18.0]),
+                ],
+            ),
+            (
+                "table-layout:fixed;width:200px;border-spacing:0",
+                "<tbody><tr><td style='width:75%;padding:20px'></td><td style='width:75%;padding:1px'></td><td style='padding:1px'></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 200.0, 40.0]),
+                    ("tbody", [0.0, 0.0, 200.0, 40.0]),
+                    ("tr", [0.0, 0.0, 200.0, 40.0]),
+                    ("td", [0.0, 0.0, 115.7, 40.0]),
+                    ("td", [115.7, 0.0, 84.3, 40.0]),
+                    ("td", [200.0, 0.0, 0.0, 40.0]),
+                ],
+            ),
+            (
+                "table-layout:fixed;width:200px;border-spacing:0",
+                "<tbody><tr><td style='padding:0 60px'><div style='width:5px;height:10px'></div></td><td style='width:150px'></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 200.0, 10.0]),
+                    ("tbody", [0.0, 0.0, 200.0, 10.0]),
+                    ("tr", [0.0, 0.0, 200.0, 10.0]),
+                    ("td", [0.0, 0.0, 48.0, 10.0]),
+                    ("td", [48.0, 0.0, 152.0, 10.0]),
+                ],
+            ),
+            (
+                "table-layout:fixed;width:200px;border-spacing:0",
+                "<tbody><tr><td style='width:25%;padding:20px'></td><td style='width:25%'></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 200.0, 40.0]),
+                    ("tbody", [0.0, 0.0, 200.0, 40.0]),
+                    ("tr", [0.0, 0.0, 200.0, 40.0]),
+                    ("td", [0.0, 0.0, 126.8, 40.0]),
+                    ("td", [126.8, 0.0, 73.2, 40.0]),
+                ],
+            ),
+            (
+                "border-spacing:0",
+                "<tbody><tr><td style='padding:0;vertical-align:top;height:60px'><canvas width='20' height='20' style='display:block;height:50%'></canvas></td><td><div style='width:5px;height:90px'></div></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 37.0, 92.0]),
+                    ("tbody", [0.0, 0.0, 37.0, 92.0]),
+                    ("tr", [0.0, 0.0, 37.0, 92.0]),
+                    ("td", [0.0, 0.0, 30.0, 92.0]),
+                    ("canvas", [0.0, 0.0, 30.0, 30.0]),
+                    ("td", [30.0, 0.0, 7.0, 92.0]),
+                ],
+            ),
+            (
+                "border-spacing:0",
+                "<tbody><tr><td style='padding:0;vertical-align:top'><canvas width='20' height='20' style='display:inline-block;vertical-align:top;height:50%'></canvas></td><td><div style='width:5px;height:90px'></div></td></tr></tbody>",
+                &[
+                    ("table", [0.0, 0.0, 27.0, 92.0]),
+                    ("tbody", [0.0, 0.0, 27.0, 92.0]),
+                    ("tr", [0.0, 0.0, 27.0, 92.0]),
+                    ("td", [0.0, 0.0, 20.0, 92.0]),
+                    ("canvas", [0.0, 0.0, 20.0, 20.0]),
+                    ("td", [20.0, 0.0, 7.0, 92.0]),
+                ],
+            ),
+        ];
+        for (style, html, expected) in cases {
+            let doc = load(&format!(
+                "<!doctype html><style>body{{margin:0;font-size:0;line-height:0}} td{{padding:1px}}</style>\
+                 <table id=t style='{style}'>{html}</table>"
+            ));
+            let mut found = Vec::new();
+            let mut pending = vec![by_id(&doc, "t")];
+            while let Some(id) = pending.pop() {
+                let node = &doc.nodes[id];
+                pending.extend(node.children.iter().rev().copied());
+                let Some(element) = node.element_data() else {
+                    continue;
+                };
+                let name = element.name.local.to_string();
+                if name != "div" {
+                    let rect = doc.get_client_bounding_rect(id).unwrap();
+                    found.push((name, [rect.x, rect.y, rect.width, rect.height]));
+                }
+            }
+            let near = found.iter().zip(expected).all(|(found, expected)| {
+                let mut edges = found.1.iter().zip(expected.1);
+                found.0 == expected.0 && edges.all(|(a, b)| (a - f64::from(b)).abs() < 0.1)
+            });
+            assert!(
+                found.len() == expected.len() && near,
+                "{style} {html}\n{found:?}\n{expected:?}"
+            );
+        }
+    }
+
+    /// acrender: nothing of a cell that starts in a collapsed row or column is hit, and the rows
+    /// and columns come back when they are no longer collapsed
+    #[test]
+    fn collapsed_rows_and_columns_come_and_go() {
+        let mut doc = load(
+            "<!doctype html><style>body{margin:0} table{border-spacing:0}\
+             td{padding:0;width:10px;height:10px} div{position:relative;width:30px;height:30px}</style>\
+             <table id=t><colgroup><col id=k><col></colgroup><tbody><tr id=r><td><div></div></td>\
+             <td id=b></td></tr><tr><td></td><td id=c></td></tr></tbody></table>",
+        );
+        let (t, k, r) = (by_id(&doc, "t"), by_id(&doc, "k"), by_id(&doc, "r"));
+        let mut set = |id: NodeId, value: &str| {
+            let mut mutator = doc.mutate();
+            let style = QualName::new(None, ns!(), local_name!("style"));
+            mutator.set_attribute(id, style, value);
+            drop(mutator);
+            doc.resolve(0.0);
+            let size = doc.get_client_bounding_rect(t).unwrap();
+            let hit = doc.hit(5.0, 5.0).unwrap().node_id;
+            ((size.width, size.height), hit)
+        };
+        let whole = set(k, "");
+        assert_eq!(whole.0, (40.0, 40.0));
+        let (size, hit) = set(k, "visibility:collapse");
+        assert_eq!(size, (10.0, 40.0));
+        let (size, second) = set(r, "visibility:collapse");
+        assert_eq!(size, (10.0, 10.0));
+        assert_eq!(set(k, "").0, (40.0, 10.0));
+        assert_eq!(set(r, ""), whole);
+        assert_eq!((hit, second), (by_id(&doc, "b"), by_id(&doc, "c")));
+    }
+
+    /// acrender: a `<br>` in a cell is on the baseline of its line, whatever the cell's own
+    /// `vertical-align`, which the lines of the cell had grown by
+    #[test]
+    fn a_break_in_a_middle_cell_takes_no_more_than_its_line() {
+        let html = "<!doctype html><style>body{margin:0} table{border-spacing:0}\
+             td{padding:0;font:20px/20px monospace;vertical-align:middle}</style>\
+             <table id=t><tbody><tr><td>a<br>b<br><br>c<br></td></tr></tbody></table>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(html, config);
+        doc.resolve(0.0);
+        assert_eq!(rect(&doc, "t").3, 80.0);
+    }
+
+    /// acrender: a table has no baseline for the inline block it is in, which sits on the line with
+    /// its bottom, and one moved by `position: relative` has it where it was; what is out of the
+    /// flow of a table paints in the order of the document with the positioned cells
+    #[test]
+    fn tables_are_on_the_line_and_painted_as_in_chrome() {
+        let doc = load(
+            "<!doctype html><style>body{margin:0;font-size:0;line-height:0} table{border-spacing:0}\
+             td{padding:0;width:20px;height:10px} .i{display:inline-block}</style>\
+             <div><div class=i style='width:5px;height:50px'></div>\
+             <div class=i id=i><table><tbody><tr><td></td></tr><tr><td></td></tr></tbody></table></div>\
+             <table id=n style='display:inline-table'><tbody><tr><td style='position:relative;top:7px'>\
+             </td></tr><tr><td></td></tr></tbody></table></div>\
+             <div style='position:relative'><table><tbody><tr>\
+             <td id=out style='position:absolute;left:0;top:0;width:30px;height:20px'></td>\
+             <td id=in style='position:relative'></td></tr></tbody></table></div>",
+        );
+        assert_eq!(rect(&doc, "i").1, 30.0);
+        assert_eq!(rect(&doc, "n").1, 40.0);
+        let (_, top, ..) = rect(&doc, "out");
+        let hit = |x: f32| doc.hit(x, top + 5.0).unwrap().node_id;
+        assert_eq!(
+            (hit(5.0), hit(25.0)),
+            (by_id(&doc, "in"), by_id(&doc, "out"))
         );
     }
 }

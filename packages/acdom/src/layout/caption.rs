@@ -177,6 +177,9 @@ impl LayoutPassState<'_> {
         if let Some(area) = &mut output.oof_positioning_area {
             area.size.height += captions.sum();
         }
+        use taffy::ResolveOrZero as _;
+        let border = table.style.border;
+        let border = border.resolve_or_zero(Some(width), resolve_calc_value);
         let overflow = output.scrollable_overflow_rect;
         let mut reach = Rect {
             top: overflow.top(),
@@ -195,10 +198,11 @@ impl LayoutPassState<'_> {
             let layout = self.nodes[caption.caption].unrounded_layout_mut();
             layout.location.y += offset.y;
             let own = caption.output.scrollable_overflow_rect;
-            reach.left = reach.left.min(own.left());
-            reach.right = reach.right.max(own.right());
-            reach.top = reach.top.min(own.top() + offset.y);
-            reach.bottom = reach.bottom.max(own.bottom() + offset.y);
+            // (the captions are beside the border of the table, what it scrolls over in it)
+            reach.left = reach.left.min(own.left() - border.left);
+            reach.right = reach.right.max(own.right() - border.left);
+            reach.top = reach.top.min(own.top() + offset.y - border.top);
+            reach.bottom = reach.bottom.max(own.bottom() + offset.y - border.top);
             let candidates = &mut caption.output.oof_candidates;
             candidates.translate(offset);
             output.oof_candidates.append(candidates);

@@ -289,6 +289,11 @@ impl LayoutPassState<'_> {
                 // Anonymous blocks do not establish the containing block for percentages.
                 height: if self.nodes[node_id].is_anonymous() {
                     parent_size.height
+                } else if known_dimensions.height.is_some()
+                    && !inputs.known_dimensions_are_definite.height
+                {
+                    // acrender: (a table cell as high as its row, a stretched flex item)
+                    None
                 } else {
                     available_space.height.into_option()
                 },

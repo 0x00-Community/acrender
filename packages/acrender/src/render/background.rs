@@ -468,7 +468,8 @@ impl ElementCx<'_, '_> {
         let cell_rect = |cell_id: NodeId| -> Option<Rect> {
             let cell = self.context.dom.get_node(cell_id)?;
             // acrender: a hidden cell shows none of them, as in Chrome
-            if *cell.style()?.groups.visibility() != Visibility::Visible {
+            let shown = *cell.style()?.groups.visibility() == Visibility::Visible;
+            if !shown || cell.is_in_collapsed_track() {
                 return None;
             }
             let layout = cell.final_layout();

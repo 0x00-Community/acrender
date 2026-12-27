@@ -626,7 +626,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn padding(&self) -> taffy::Rect<taffy::LengthPercentage> {
-        if self.flags.contains(StyleFlags::NO_PADDING_OR_BORDER) {
+        // (a table with collapsed borders has none, CSS 2 §17.6.2)
+        let is_cell = self.flags.contains(StyleFlags::COLLAPSED_BORDERS);
+        let is_collapsed_table = self.collapsed_border.is_some() && !is_cell;
+        if self.flags.contains(StyleFlags::NO_PADDING_OR_BORDER) || is_collapsed_table {
             return taffy::Rect::zero();
         }
         let g = &self.style.groups;

@@ -19,6 +19,7 @@ use taffy::{
 pub(crate) mod anchored; // acrender
 pub(crate) mod caption; // acrender
 pub(crate) mod collapsed_borders; // acrender
+mod collapsed_tracks; // acrender
 pub(crate) mod columns; // acrender
 pub(crate) mod construct;
 pub(crate) mod damage;
@@ -404,8 +405,29 @@ impl LayoutPassState<'_> {
         }
     }
 
+    /// acrender: the `height` of the table cell that a replaced element is in, which its percentages
+    /// are of, as in Chrome, however high the row is
+    pub(super) fn styled_height_of_cell_around(&self, node: &Node) -> Option<f32> {
+        let element = node.data.downcast_element()?;
+        if !replaced::is_replaced_element(element) || node.is_out_of_flow() {
+            return None;
+        }
+        let mut cell = &self.nodes[node.layout_parent.get()?];
+        while cell.is_anonymous() && !cell.is_table_cell() {
+            cell = &self.nodes[cell.layout_parent.get()?];
+        }
+        if !cell.is_table_cell() {
+            return None;
+        }
+        let table = &self.nodes[cell.layout_parent.get()?];
+        table.table_context()?.cell(cell.id)?.styled_height()
+    }
+
     /// The height that percentages of `node`, a child of a box that is no containing block, are of
     fn basis_of_height_of(&self, node: &Node) -> Option<f32> {
+        if let Some(height) = self.styled_height_of_cell_around(node) {
+            return Some(height);
+        }
         // What scrolls in a cell asks for no height of its own (css-tables-3 §3.9, as Chrome)
         if self.cell_of_height.is_some() && node.layout_parent.get() == self.cell_of_height {
             use acss::properties::keywords::Overflow::{Auto, Scroll};

@@ -30,6 +30,8 @@ pub(super) struct WidthSpec {
     pub length: Option<f32>,
     pub percent: Option<f32>,
     pub around: f32,
+    /// The `min-width` of a `<col>`
+    pub least: f32,
 }
 
 impl WidthSpec {
@@ -49,7 +51,7 @@ impl WidthSpec {
         }
     }
 
-    fn is_auto(self) -> bool {
+    pub(super) fn is_auto(self) -> bool {
         self.length.is_none() && self.percent.is_none()
     }
 }
@@ -95,6 +97,15 @@ impl ColumnLayout {
         }
     }
 
+    pub(super) fn is_fixed(&self) -> bool {
+        self.is_fixed
+    }
+
+    /// The spacing between two columns
+    pub(super) fn gap(&self) -> f32 {
+        self.gap
+    }
+
     /// The columns of a fixed layout: from the `<col>`s, and for the others from the cells of the
     /// first row, a width of one over several columns shared alike. The other columns are as wide
     /// as the `contents` of that row, by cell, which only a table as wide as those takes them for
@@ -120,6 +131,7 @@ impl ColumnLayout {
                         length: spec.length.map(share),
                         percent: spec.percent.map(|percent| percent / count),
                         around: spec.around / count,
+                        least: own.least,
                     };
                 }
             }
@@ -127,14 +139,20 @@ impl ColumnLayout {
         for (column, spec) in columns.iter_mut().zip(specs) {
             let length = spec.length;
             *column = Column {
-                min: length.unwrap_or(0.0),
+                min: length.unwrap_or(spec.least),
                 max: length.unwrap_or(column.max),
                 percent: spec.percent.filter(|_| length.is_none()),
                 around: spec.around,
                 constrained: length.is_some(),
             };
         }
-        cut_percentages(&mut columns);
+        // Percentages beyond 100% in all are cut back alike
+        let percent: f32 = columns.iter().filter_map(|column| column.percent).sum();
+        if percent > 1.0 {
+            for percent_of_column in columns.iter_mut().filter_map(|c| c.percent.as_mut()) {
+                *percent_of_column /= percent;
+            }
+        }
         columns
     }
 
@@ -150,6 +168,7 @@ impl ColumnLayout {
             .columns
             .iter()
             .map(|spec| Column {
+                min: spec.least,
                 percent: spec.percent,
                 constrained: spec.length.is_some(),
                 ..Column::default()
@@ -341,7 +360,8 @@ fn distribute(target: f32, columns: &[Column]) -> Vec<f32> {
         return widths;
     };
     let weight = |column: &Column| match grown {
-        Kind::Percent => column.percent.unwrap_or(0.0),
+        // (in a fixed layout with the edges of the cell)
+        Kind::Percent => column.percent.unwrap_or(0.0) * target + column.around,
         _ => column.max,
     };
     let members = columns.iter().filter(|column| kind(column) == grown);
@@ -491,12 +511,14 @@ impl LayoutPassState<'_> {
         let columns_width = (width.max(least) - frame - gaps).max(min);
         let mut columns = columns;
         if layout.is_fixed {
-            // The others share alike what is left
-            let others = |column: &&mut Column| !column.constrained;
-            columns
-                .iter_mut()
-                .filter(others)
-                .for_each(|column| column.max = 0.0);
+            // The others share alike what is left, whatever the `min-width` that the table makes
+            // room for
+            for column in columns.iter_mut().filter(|column| !column.constrained) {
+                column.max = 0.0;
+                if column.percent.is_none() {
+                    column.min = 0.0;
+                }
+            }
         }
         Widths {
             widths: distribute(columns_width, &columns),

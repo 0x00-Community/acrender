@@ -629,7 +629,7 @@ impl BaseDocument {
             entries
         };
 
-        let skipped = self.nodes[node_id].skips_contents();
+        let skipped = self.nodes[node_id].hides_contents();
         let children = self.nodes[node_id].layout_children.borrow_mut().take();
         if let Some(children) = children {
             let is_flex_or_grid =

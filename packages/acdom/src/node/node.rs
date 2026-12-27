@@ -72,6 +72,9 @@ bitflags! {
         const IS_SPLIT_INLINE = 1 << 11;
         /// acrender: whether such an inline has nothing but blocks in it
         const HOLDS_ONLY_BLOCKS = 1 << 12;
+        /// acrender: whether the node is a table cell that starts in a row or column taken out by
+        /// `visibility: collapse`, which neither it nor what is in it is seen of
+        const IS_IN_COLLAPSED_TRACK = 1 << 13;
     }
 }
 
@@ -2134,6 +2137,18 @@ impl Node {
         self.style()
             .is_some_and(|styles| *styles.groups.content_visibility() == ContentVisibility::Hidden)
             && self.takes_size_containment()
+    }
+
+    /// acrender: whether this is a table cell that starts in a row or column taken out by
+    /// `visibility: collapse`: it is not seen, nor is anything in it
+    pub fn is_in_collapsed_track(&self) -> bool {
+        self.flags.contains(NodeFlags::IS_IN_COLLAPSED_TRACK) && self.is_table_cell()
+    }
+
+    /// acrender: whether nothing in this element is painted or hit: it is skipped
+    /// ([`Self::skips_contents`]) or in a collapsed row or column of a table
+    pub fn hides_contents(&self) -> bool {
+        self.skips_contents() || self.is_in_collapsed_track()
     }
 
     /// acrender: whether what this node is in is skipped

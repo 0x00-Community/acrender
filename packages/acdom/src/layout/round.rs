@@ -170,7 +170,8 @@ impl LayoutPassState<'_> {
             .map(|e| &e.special_data)
         {
             Some(crate::node::SpecialElementData::TableRoot(table)) => {
-                table.parts().map(crate::taffy_node_id).collect()
+                let parts = table.parts().chain(table.column_boxes());
+                parts.map(crate::taffy_node_id).collect()
             }
             _ => Vec::new(),
         };

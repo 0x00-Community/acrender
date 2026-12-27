@@ -262,7 +262,7 @@ impl ElementCx<'_, '_> {
             .inline_layout_data
             .as_deref()
             .filter(|text| text.outlines && self.node.flags.is_inline_root())
-            .filter(|_| !self.node.skips_contents())
+            .filter(|_| !self.node.hides_contents())
         else {
             return;
         };

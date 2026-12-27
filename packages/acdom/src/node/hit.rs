@@ -117,10 +117,11 @@ impl Node {
 
     /// Whether `pointer-events` or `visibility` keeps this node's own boxes and text from hits
     fn lets_hits_through(&self) -> bool {
-        self.style().is_some_and(|style| {
-            *style.groups.pointer_events() == PointerEvents::None
-                || *style.groups.visibility() != Visibility::Visible
-        })
+        self.is_in_collapsed_track()
+            || self.style().is_some_and(|style| {
+                *style.groups.pointer_events() == PointerEvents::None
+                    || *style.groups.visibility() != Visibility::Visible
+            })
     }
 
     /// [`hit_lines`](Self::hit_lines), and this box itself for its outside marker as a list item
@@ -153,7 +154,7 @@ impl Node {
     ///
     /// [`hit_span_layer`]: Self::hit_span_layer
     fn hit_lines(&self, x: f32, y: f32, walk: &mut HitWalk) -> Option<HitResult> {
-        if !self.flags.is_inline_root() || self.skips_contents() {
+        if !self.flags.is_inline_root() || self.hides_contents() {
             return None;
         }
         self.hit_lines_of(None, x, y, walk)

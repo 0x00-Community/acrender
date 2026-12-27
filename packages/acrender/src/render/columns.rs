@@ -187,7 +187,7 @@ impl ElementCx<'_, '_> {
         let scale = self.scale;
         let snap = |v: f32| (f64::from(v) * scale).round() / scale;
         let mut visible = None;
-        if self.node.skips_contents() {
+        if self.node.hides_contents() {
             return;
         }
         for rule in self.node.column_rules() {

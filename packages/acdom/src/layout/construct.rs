@@ -608,7 +608,13 @@ fn collect_layout_children_with_wrap(
     let holds_line = holds_line_when_empty(&doc.nodes, container_node_id);
     {
         let node = &doc.nodes[container_node_id];
+        // acrender: a table is one without anything in it, but for a picture that is one
+        let is_table = node
+            .display_style()
+            .is_some_and(|display| display.inside() == DisplayInside::Table)
+            && !(node.data.downcast_element()).is_some_and(super::replaced::is_replaced_element);
         if node.children.is_empty()
+            && !is_table
             && node.before().is_none()
             && node.after().is_none()
             && !has_inside_marker(node)

@@ -158,8 +158,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // acrender: `visibility: hidden` / `collapse` hides only what the element paints itself; its
         // descendants paint by their own `visibility` (CSS 2.1 §11.2), and its clips and effects still
         // apply to them
-        let shown =
-            *style.groups.visibility() == Visibility::Visible && !node.is_hidden_empty_cell();
+        let shown = *style.groups.visibility() == Visibility::Visible
+            && !node.is_hidden_empty_cell()
+            && !node.is_in_collapsed_track();
 
         // acrender: the opacity, filter, clip-path and mask of a <foreignObject> are those of its
         // item of the <svg>'s tree (`crate::svg_tree`)
@@ -824,7 +825,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 fn has_inline_outlines(node: &Node) -> bool {
     node.element_data()
         .and_then(|e| e.inline_layout_data.as_deref())
-        .is_some_and(|text| text.outlines && !node.skips_contents())
+        .is_some_and(|text| text.outlines && !node.hides_contents())
 }
 
 /// acrender: whether `node` paints in its stacking context's phases (see [`Phase`]) rather than
@@ -887,7 +888,7 @@ impl ElementCx<'_, '_> {
         #[cfg_attr(not(feature = "svg"), allow(unused_variables))] clip_rect: Rect,
     ) {
         // acrender: `content-visibility: hidden` leaves the box itself
-        if self.node.skips_contents() {
+        if self.node.hides_contents() {
             return;
         }
         // acrender: what is in the tree of an <svg> has a `visibility` of its own
