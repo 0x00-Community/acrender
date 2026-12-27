@@ -978,6 +978,23 @@ mod tests {
         assert_eq!((x(&doc, a), x(&doc, b)), (50.0, 0.0));
     }
 
+    /// acrender: the block that held a hidden line is gone, what was in the line asks for it no more
+    #[test]
+    fn what_is_hidden_is_in_no_line() {
+        let page = "<div id=box><b id=b>x</b><p>y</p></div>";
+        let mut doc = test_html::load(page, DocumentConfig::default());
+        doc.resolve(0.0);
+        let (around, b) = (by_id(&doc, "box"), by_id(&doc, "b"));
+        assert!(doc.nodes[b].inline_root_ancestor().is_some());
+        doc.mutate().set_attribute(
+            around,
+            crate::QualName::new(None, markup5ever::ns!(), "style".into()),
+            "display: none",
+        );
+        doc.resolve(0.0);
+        assert!(doc.nodes[b].inline_root_ancestor().is_none());
+    }
+
     /// acrender: a page nesting inline elements deeper than a test thread's 2 MiB stack held
     /// frames for when each level was a call (2,000 overflowed it, in building the inline layout)
     /// is laid out, and laid out again after a change at its bottom

@@ -1938,8 +1938,8 @@ impl Node {
             if node.is_split_inline() {
                 return None;
             }
-            let id = node.layout_parent.get()?;
-            node = self.with(id);
+            // acrender: an anonymous block is gone once what is in it has no box
+            node = self.tree().get(node.layout_parent.get()?)?;
         }
     }
 
