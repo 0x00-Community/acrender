@@ -23,7 +23,7 @@ tracing = ["dep:tracing"]
 svg = ["dep:svgtypes", "dep:roxmltree", "dep:flate2"]
 # WOFF decoding (using the "wuff" crate which is pure Rust)
 woff = ["dep:wuff"]
-system-fonts = ["parley/system", "dep:objc2-core-foundation", "dep:objc2-core-text"]
+system-fonts = ["parley/system", "dep:objc2-core-foundation", "dep:objc2-core-text", "dep:memmap2"]
 # complex-scripts: enable dictionary-based line-breaking
 complex-scripts = ["parley/complex-scripts"]
 # text-transform-icu: language-aware, Unicode-complete case mapping for `text-transform`
@@ -111,6 +111,9 @@ objc2 = { version = "=0.6.5", features = ["disable-encoding-assertions"] }
 
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFArray", "CFDictionary", "CFString", "CFURL"], optional = true }
 objc2-core-text = { version = "0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+memmap2 = { version = "0.9", optional = true }
 
 [dev-dependencies]
 # acrender: the tests and the acss page judge load HTML text into a document

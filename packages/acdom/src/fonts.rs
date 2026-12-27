@@ -7,16 +7,16 @@ use parley::{
     LayoutContext, StyleProperty,
 };
 
-mod synthetic;
+pub(crate) mod synthetic;
 mod system;
 
 pub use synthetic::Synthetic;
 
-pub(crate) use system::make_way_for_page_faces;
 pub use system::{
     BULLET_FONT, TextScripts, decode_font_bytes, seed_fallbacks, seed_language,
     seed_text_fallbacks, system_font_ctx,
 };
+pub(crate) use system::{is_installed, make_way_for_page_faces};
 
 use crate::node::TextBrush;
 

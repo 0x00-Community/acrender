@@ -31,6 +31,10 @@ use parley::fontique::{
 /// The families filed again: the system's id of each, and the id it has now
 static MOVED: OnceLock<Box<[(FamilyId, FamilyId)]>> = OnceLock::new();
 
+/// The changed files of `ascents`
+#[cfg(target_os = "macos")]
+static TALLER: OnceLock<Box<[SourceId]>> = OnceLock::new();
+
 /// Files again, in Core Text's order, each family of `collection` (which has only the system's
 /// fonts) whose faces from different files tie, and points the generic families at the families
 /// as they are now. Once per process (the font context template's).
@@ -51,6 +55,8 @@ pub(super) fn order_tied_faces(collection: &mut Collection) {
             _ => log::warn!("fonts: {} was not filed again", tied.name),
         }
     }
+    #[cfg(target_os = "macos")]
+    raise_ascents(collection, &mut moved);
     for &generic in GenericFamily::all() {
         let families: Vec<FamilyId> = collection.generic_families(generic).collect();
         if families.iter().any(|&id| ordered(&moved, id) != id) {
@@ -59,6 +65,45 @@ pub(super) fn order_tied_faces(collection: &mut Collection) {
         }
     }
     let _ = MOVED.set(moved.into());
+}
+
+/// Files again the families whose ascent a browser raises (see `ascents`)
+#[cfg(target_os = "macos")]
+fn raise_ascents(collection: &mut Collection, moved: &mut Vec<(FamilyId, FamilyId)>) {
+    use super::ascents;
+    let mut taller = Vec::new();
+    for (name, ascent) in ascents::TALLER {
+        let Some(family) = collection.family_by_name(name) else {
+            continue;
+        };
+        let mut files: Vec<Arc<Path>> = Vec::new();
+        for font in family.fonts() {
+            if let SourceKind::Path(path) = font.source().kind()
+                && !files.contains(path)
+            {
+                files.push(path.clone());
+            }
+        }
+        if !loads_as(&files, name, family.fonts().len()) {
+            log::warn!("fonts: the ascent of {name} is left as it is");
+            continue;
+        }
+        taller.extend(ascents::register(collection, &files, ascent));
+        match collection.family_id(name) {
+            Some(id) if id != family.id() => moved.push((family.id(), id)),
+            _ => log::warn!("fonts: {name} was not filed again"),
+        }
+    }
+    let _ = TALLER.set(taller.into());
+}
+
+/// Whether `font` is an installed one, and none a page brought
+pub(crate) fn is_installed(font: &FontInfo) -> bool {
+    #[cfg(target_os = "macos")]
+    if (TALLER.get()).is_some_and(|taller| taller.contains(&font.source().id())) {
+        return true;
+    }
+    matches!(font.source().kind(), SourceKind::Path(_))
 }
 
 /// The id family `id` (one of the system's) has in the font context template's collection: its
@@ -93,7 +138,7 @@ pub(crate) fn make_way_for_page_faces(collection: &mut Collection, family: &str)
     let installed: Vec<_> = info
         .fonts()
         .iter()
-        .filter(|font| matches!(font.source().kind(), SourceKind::Path(_)))
+        .filter(|font| is_installed(font))
         .map(|font| (font.width(), font.style(), font.weight()))
         .collect();
     for (width, style, weight) in installed {

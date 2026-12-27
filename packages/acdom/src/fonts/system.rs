@@ -9,6 +9,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use parley::FontContext;
 use parley::fontique::{Blob, Collection, CollectionOptions, GenericFamily, Script, SourceCache};
 
+#[cfg(all(target_os = "macos", feature = "system-fonts"))]
+mod ascents;
 mod fallbacks;
 #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
 mod members;
@@ -16,7 +18,7 @@ mod members;
 use fallbacks::seed_script;
 pub use fallbacks::{TextScripts, seed_fallbacks, seed_language, seed_text_fallbacks};
 #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
-pub(crate) use members::make_way_for_page_faces;
+pub(crate) use members::{is_installed, make_way_for_page_faces};
 
 /// The font list markers are drawn with, registered in every context
 pub const BULLET_FONT: &[u8] = include_bytes!("../../assets/Mozilla_Bullet.ttf");
@@ -70,6 +72,12 @@ fn prefer_browser_generics(collection: &mut Collection) {
 /// again on Apple platforms (see `members`) need it
 #[cfg(not(all(target_vendor = "apple", feature = "system-fonts")))]
 pub(crate) fn make_way_for_page_faces(_collection: &mut Collection, _family: &str) {}
+
+/// Whether `font` is an installed one, and none a page brought
+#[cfg(not(all(target_vendor = "apple", feature = "system-fonts")))]
+pub(crate) fn is_installed(font: &parley::fontique::FontInfo) -> bool {
+    matches!(font.source().kind(), parley::fontique::SourceKind::Path(_))
+}
 
 /// A font context with the system fonts, cheap to make: a clone of one made once per process.
 /// Fonts registered on it (`@font-face`) stay in it.

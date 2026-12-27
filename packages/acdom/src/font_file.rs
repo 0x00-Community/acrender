@@ -186,9 +186,7 @@ pub(crate) fn local_font(fonts: &mut FontContext, name: &str) -> Option<(Blob<u8
         let Some(family) = fonts.collection.family(id) else {
             continue;
         };
-        let installed = |font: &&FontInfo| {
-            matches!(font.source().kind(), parley::fontique::SourceKind::Path(_))
-        };
+        let installed = |font: &&FontInfo| crate::fonts::is_installed(font);
         for font in family.fonts().iter().filter(installed) {
             let Some(file) = font.load(Some(&mut fonts.source_cache)) else {
                 continue;

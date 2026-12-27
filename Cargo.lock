@@ -39,6 +39,7 @@ dependencies = [
  "linebender_resource_handle",
  "log",
  "markup5ever",
+ "memmap2",
  "moxcms",
  "objc2",
  "objc2-core-foundation",
