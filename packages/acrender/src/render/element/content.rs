@@ -641,10 +641,18 @@ impl ElementCx<'_, '_> {
         transform: Affine,
     ) {
         let tree = self.node.tree();
-        let opacity = tree
-            .get(span)
-            .and_then(|node| node.style())
-            .map_or(1.0, |style| style.groups.opacity().0);
+        let node = tree.get(span);
+        let style = node.and_then(|node| node.style());
+        let filter = style.and_then(|style| {
+            let filter = style.groups.filter();
+            crate::filters::convert_filters(style, filter, self.scale).map(Arc::new)
+        });
+        let blend = node.and_then(|node| node.blend_mode());
+        // (a group with none of these keeps what is in it from blending with what is not)
+        let opacity = match style.map_or(1.0, |style| style.groups.opacity().0) {
+            1.0 if filter.is_none() && blend.is_none() => ALMOST_OPAQUE,
+            opacity => opacity,
+        };
         let stored = self.context.dom.viewport().scale_f64();
         // acrender: a fragment being recorded depends on the ink it bounds the layer by
         if let Some(builder) = self.context.recording.borrow_mut().last_mut() {
@@ -664,13 +672,16 @@ impl ElementCx<'_, '_> {
             .reduce(|a, b| a.union(b))
             .unwrap_or(Rect::ZERO);
         let scale = self.scale;
+        let around = filter.as_ref().map_or(Rect::ZERO, |f| f.expansion());
         let device = Rect::new(
-            area.x0 * scale,
-            area.y0 * scale,
-            area.x1 * scale,
-            area.y1 * scale,
+            area.x0 * scale + around.x0,
+            area.y0 * scale + around.y0,
+            area.x1 * scale + around.x1,
+            area.y1 * scale + around.y1,
         );
-        layers::push_layer(scene, &device, opacity, transform, None, None);
+        let blend = blend.unwrap_or_default();
+        let rule = Fill::NonZero;
+        scene.push_layer(rule, blend, opacity, transform, &device, filter, None);
     }
 
     /// acrender: this element's overlay scrollbars, unscrolled and outside its overflow clip (left

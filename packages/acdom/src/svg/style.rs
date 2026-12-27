@@ -1,8 +1,8 @@
 //! An element's computed style as the painter's types
 
-use acde_scene::peniko::{BlendMode, Color, Compose, Mix};
+use acde_scene::peniko::Color;
 use acss::ComputedStyle;
-use acss::properties::keywords::{MixBlendMode, StrokeLinecap, StrokeLinejoin};
+use acss::properties::keywords::{StrokeLinecap, StrokeLinejoin};
 use acss::values::color::ComputedColor;
 use kurbo::{Cap, Join};
 
@@ -31,28 +31,4 @@ pub(crate) fn join(join: StrokeLinejoin) -> Join {
         StrokeLinejoin::Round => Join::Round,
         StrokeLinejoin::Bevel => Join::Bevel,
     }
-}
-
-pub(crate) fn blend(mode: MixBlendMode) -> BlendMode {
-    use MixBlendMode as B;
-    let mix = match mode {
-        B::PlusLighter => return BlendMode::new(Mix::Normal, Compose::PlusLighter),
-        B::Normal => Mix::Normal,
-        B::Multiply => Mix::Multiply,
-        B::Screen => Mix::Screen,
-        B::Overlay => Mix::Overlay,
-        B::Darken => Mix::Darken,
-        B::Lighten => Mix::Lighten,
-        B::ColorDodge => Mix::ColorDodge,
-        B::ColorBurn => Mix::ColorBurn,
-        B::HardLight => Mix::HardLight,
-        B::SoftLight => Mix::SoftLight,
-        B::Difference => Mix::Difference,
-        B::Exclusion => Mix::Exclusion,
-        B::Hue => Mix::Hue,
-        B::Saturation => Mix::Saturation,
-        B::Color => Mix::Color,
-        B::Luminosity => Mix::Luminosity,
-    };
-    mix.into()
 }

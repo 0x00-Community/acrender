@@ -11,7 +11,9 @@ use crate::traits::events::{
 use crate::traits::node_id::NodeId;
 use crate::traits::shell::ShellProvider;
 use acss::properties::keywords;
-use acss::properties::keywords::{ContentVisibility, Position, WhiteSpaceCollapse};
+use acss::properties::keywords::{
+    ContentVisibility, Isolation, MixBlendMode, Position, WhiteSpaceCollapse,
+};
 use acss::values::number::ComputedZIndex;
 use acss::values::transform::{ComputedRotate, ComputedScale, ComputedTranslate};
 use bitflags::bitflags;
@@ -2025,17 +2027,13 @@ impl Node {
     }
 
     /// acrender: whether this is a positioned (relative or sticky) non-atomic inline element, or
-    /// one with `opacity` below 1 (a stacking context, painted as if it were positioned with
-    /// `z-index: 0`, CSS Color 4 §3.2), which paints and is hit as a layer of its stacking context,
+    /// one with `opacity` below 1, a filter, a blend mode or `isolation` (a stacking context, painted
+    /// as if it were positioned with `z-index: 0`, CSS Color 4 §3.2), which paints and is hit as a layer of its stacking context,
     /// with what is in it, rather than with its inline root's lines (CSS 2.1 Appendix E step 8;
     /// see [`TextLayout::span_layers`](crate::node::TextLayout::span_layers))
     pub fn is_layered_inline(&self) -> bool {
-        self.style().is_some_and(|style| {
-            matches!(
-                *style.groups.position(),
-                Position::Relative | Position::Sticky
-            ) || style.groups.opacity().0 < 1.0
-        }) && self.is_non_atomic_inline()
+        (self.style()).is_some_and(|style| layers_inline(&style.groups))
+            && self.is_non_atomic_inline()
             && !self.is_split_inline()
     }
 
@@ -2935,6 +2933,16 @@ pub enum FlowPhase {
     Floats,
     /// Inline content, replaced content, inline blocks and flex and grid items (step 7)
     InlineContent,
+}
+
+/// acrender: whether a non-atomic inline element with this style is a layer (see
+/// [`Node::is_layered_inline`])
+pub(crate) fn layers_inline(groups: &acss::properties::Groups) -> bool {
+    matches!(groups.position(), Position::Relative | Position::Sticky)
+        || groups.opacity().0 < 1.0
+        || !groups.filter().0.is_empty()
+        || *groups.mix_blend_mode() != MixBlendMode::Normal
+        || *groups.isolation() == Isolation::Isolate
 }
 
 /// acrender: whether a box's own style (other than `position` and `z-index`) makes it a stacking

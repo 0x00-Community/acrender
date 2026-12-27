@@ -202,6 +202,20 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             x: self.initial_x - (viewport_scroll.x * self.scale),
             y: self.initial_y - (viewport_scroll.y * self.scale),
         });
+        let isolated = self.isolates_canvas(root_element);
+        if isolated {
+            let area = self.shown();
+            let (rule, plain) = (Fill::NonZero, peniko::Mix::Normal);
+            scene.push_layer(
+                rule,
+                plain,
+                ALMOST_OPAQUE,
+                Affine::IDENTITY,
+                &area,
+                None,
+                None,
+            );
+        }
         if self.canvas {
             self.draw_canvas_background(scene, root_transform);
         }
@@ -250,6 +264,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 cache.end(self.dom);
             }
             None => self.render_element(scene, root_id, root_transform, viewport_clip_rect),
+        }
+        if isolated {
+            scene.pop_layer();
         }
         // acrender: no devtools overlays (layout highlight, hovered / selected node)
     }
@@ -321,6 +338,20 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             .find(|n| n.data.is_element_with_tag_name(&local_name!("body")))
             .filter(|body| has_background(body) && !body.applies_any_containment())
             .map(|body| body.id)
+    }
+
+    /// acrender: whether something in the page blends with what is in it, and not with what the
+    /// page is over, which shows through where the canvas has no opaque color
+    fn isolates_canvas(&self, root: &Node) -> bool {
+        let color = |node: &Node| {
+            let style = node.style()?;
+            Some(values::color(style, style.groups.background_color()))
+        };
+        let canvas = self.canvas_background.and_then(|id| self.dom.get_node(id));
+        let opaque = canvas
+            .and_then(color)
+            .is_some_and(|color| color.components[3] >= 1.0);
+        !(self.canvas && opaque) && root.has_blended_layers()
     }
 
     /// acrender: paints the canvas background: the whole background (color and image layers) of the

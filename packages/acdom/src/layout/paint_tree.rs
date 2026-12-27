@@ -135,9 +135,11 @@ pub struct HoistedPaintChild {
     /// whose lines it draws: it is placed there, and painted and hit as its part of them (see
     /// `TextLayout::span_layers`)
     pub inline_root: Option<NodeId>,
-    /// acrender: the spans with `opacity` below 1 whose groups start at this entry, outermost
-    /// first, each with how many entries its group holds (this one and those after it): a
-    /// stacking-context span and what stacks in it (see `stack_span_contexts`), faded together
+    /// acrender: the spans with `opacity` below 1, a filter or a `mix-blend-mode`, or with
+    /// something in them that blends with no more than is in them, whose groups start at this
+    /// entry, outermost first, each with how many entries its group holds (this one and those
+    /// after it): a stacking-context span and what stacks in it (see `stack_span_contexts`),
+    /// painted as one picture
     pub groups: ThinVec<(NodeId, u32)>,
     /// `(geometry generation, offset from the stacking-context root)`, see
     /// [`Self::position`]. Generation `0` is never current.
@@ -847,9 +849,17 @@ impl BaseDocument {
         entries: &mut [HoistedPaintChild],
     ) {
         let fades = |span: NodeId| {
-            self.nodes[span]
-                .style()
-                .is_some_and(|style| style.groups.opacity().0 < 1.0)
+            let node = &self.nodes[span];
+            let style = node.style();
+            node.blend_mode().is_some()
+                || style.is_some_and(|style| {
+                    style.groups.opacity().0 < 1.0 || !style.groups.filter().0.is_empty()
+                })
+        };
+        let blends = |entry: &HoistedPaintChild| {
+            let blended = |id: NodeId| self.nodes[id].blend_mode().is_some();
+            entry.groups.iter().any(|&(span, _)| blended(span))
+                || (entry.inline_root.is_none() && blended(entry.node_id))
         };
         let contexts: std::collections::HashMap<NodeId, i32> = spans
             .iter()
@@ -908,7 +918,7 @@ impl BaseDocument {
             }
             // acrender: the outer spans' groups come later (innermost first), and go first
             let span = entries[start + below].node_id;
-            if fades(span) {
+            if fades(span) || entries[start..end].iter().any(blends) {
                 entries[start]
                     .groups
                     .insert(0, (span, (end - start) as u32));

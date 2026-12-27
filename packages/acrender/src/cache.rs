@@ -44,7 +44,8 @@ struct Dep {
     epoch: u64,
     text: u64,
     children: Option<Vec<NodeId>>,
-    hoisted: Vec<(NodeId, (f32, f32))>,
+    /// (and whether something of it blends with what is under it)
+    hoisted: Vec<(NodeId, (f32, f32), bool)>,
     selection: Option<Selected>,
     scrollbar: f32,
     /// acrender: its overlay scrollbars are painted by its stacking context (`Node::hoisted_scrollbars`)
@@ -83,14 +84,17 @@ fn state_of(node: &Node) -> (u64, u64, u64) {
 fn hoisted_of<'a>(
     doc: &'a BaseDocument,
     node: &'a Node,
-) -> impl Iterator<Item = (NodeId, (f32, f32))> + 'a {
+) -> impl Iterator<Item = (NodeId, (f32, f32), bool)> + 'a {
     let tree = doc.as_ref().tree();
     node.stacking_context.iter().flat_map(move |sc| {
         sc.neg_z_hoisted_children()
             .chain(sc.pos_z_hoisted_children())
             .map(move |c| {
                 let p = c.position(tree, node.id);
-                (c.node_id, (p.x, p.y))
+                let blends = tree
+                    .get(c.node_id)
+                    .is_some_and(|c| c.blend_mode().is_some());
+                (c.node_id, (p.x, p.y), blends)
             })
     })
 }

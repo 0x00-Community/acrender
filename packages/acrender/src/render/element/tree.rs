@@ -171,7 +171,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         if opacity == 0.0 {
             return;
         }
-        let has_opacity = opacity < 1.0;
+        let blend = (!in_svg_tree).then(|| node.blend_mode()).flatten();
 
         // `contain: paint` (and stronger values like `strict`/`content`) clips the element's
         // contents to its padding box. Paint containment does not apply to non-atomic inlines
@@ -404,9 +404,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         if css_clip_rect.is_some_and(|rect| rect.is_zero_area()) {
             return;
         }
-        if let Some(rect) = &css_clip_rect {
-            layers::push_layer(scene, rect, 1.0, cx.transform, None, None);
-        }
 
         let filter = match in_svg_tree {
             true => None,
@@ -419,16 +416,52 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // box's ink overflow. A backdrop filter's layer is the border box (the area it filters
         // behind the box), so they are drawn around that one, the outline faded by the opacity.
         let ink_in_layer = backdrop_filter.is_none();
+        let svg_effects = match in_svg_tree {
+            true => None,
+            false => self.svg_effects(node, cx.transform),
+        };
+        // Adjust effect layer clip by filter expansion area
+        //
+        // Returns a rectangle centered at the origin representing how much the filter
+        // expands the processing region in each direction. The rect coordinates are:
+        // - x0: negative left expansion
+        // - y0: negative top expansion
+        // - x1: positive right expansion
+        // - y1: positive bottom expansion
+        let filter_expansion_area = filter.as_ref().map(|f| f.expansion()).unwrap_or(Rect::ZERO);
+        let expanded = |mut area: Rect| {
+            area.x0 += filter_expansion_area.x0;
+            area.y0 += filter_expansion_area.y0;
+            area.x1 += filter_expansion_area.x1;
+            area.y1 += filter_expansion_area.y1;
+            area
+        };
+        // acrender: what the box is clipped and masked by comes before how it blends (Compositing 1
+        // §3.2): around those in a layer of its own, or else with the opacity and the filters
+        let around = css_clip_rect.is_some()
+            || clip_path_for_layer.is_some()
+            || svg_effects.is_some()
+            || cx.has_css_mask();
+        let (blend_around, blend) = match around {
+            true => (blend, None),
+            false => (None, blend),
+        };
+        if let Some(blend) = blend_around {
+            if let Some(builder) = self.recording.borrow_mut().last_mut() {
+                builder.inks.push(crate::cache::InkDep::of_box(node));
+            }
+            let area = expanded(node.layer_ink());
+            scene.push_layer(Fill::NonZero, blend, 1.0, cx.transform, &area, None, None);
+        }
+        if let Some(rect) = &css_clip_rect {
+            layers::push_layer(scene, rect, 1.0, cx.transform, None, None);
+        }
         // acrender: the outline is drawn last (below), over the background and content
         let outline_transform = cx.transform;
         if shown && !ink_in_layer {
             cx.part_by_part(scene, |cx, scene| cx.draw_outset_box_shadow(scene));
         }
 
-        let svg_effects = match in_svg_tree {
-            true => None,
-            false => self.svg_effects(node, cx.transform),
-        };
         layers::maybe_with_svg_effects(scene, svg_effects.as_ref(), |scene| {
             // clip-path clip ayer
             layers::maybe_clipped(scene, clip_path_for_layer.as_ref(), cx.transform, |scene| {
@@ -439,31 +472,31 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 // Save it so that the mask can be drawn untransformed by scroll offsets.
                 let unscrolled_transform = cx.transform;
 
-                // Adjust effect layer clip by filter expansion area
-                //
-                // Returns a rectangle centered at the origin representing how much the filter
-                // expands the processing region in each direction. The rect coordinates are:
-                // - x0: negative left expansion
-                // - y0: negative top expansion
-                // - x1: positive right expansion
-                // - y1: positive bottom expansion
-                let filter_expansion_area =
-                    filter.as_ref().map(|f| f.expansion()).unwrap_or(Rect::ZERO);
-
                 // acrender: the box's ink overflow, or the border box (the bounding box of its
                 // path) for a backdrop filter
-                let mut effect_layer_clip = match ink_in_layer {
+                let effect_layer_clip = expanded(match ink_in_layer {
                     true => node.layer_ink(),
                     // (or round all the parts of a box in more than one column)
                     false => cx.bounds(),
-                };
-                effect_layer_clip.x0 += filter_expansion_area.x0;
-                effect_layer_clip.y0 += filter_expansion_area.y0;
-                effect_layer_clip.x1 += filter_expansion_area.x1;
-                effect_layer_clip.y1 += filter_expansion_area.y1;
+                });
 
                 // Opacity/Filter layer if box has opacity or a filter.
-                let has_effect = has_opacity || filter.is_some() || backdrop_filter.is_some();
+                let has_effect = opacity < 1.0
+                    || filter.is_some()
+                    || backdrop_filter.is_some()
+                    || blend.is_some();
+                // acrender: or if something in it blends with no more than what is in it (the root
+                // element's with the canvas, see `isolates_canvas`)
+                let isolates = !has_effect
+                    && self
+                        .dom
+                        .try_root_element()
+                        .is_none_or(|root| root.id != node_id)
+                    && node.has_blended_layers();
+                let (has_effect, layer_opacity) = match isolates {
+                    true => (true, ALMOST_OPAQUE),
+                    false => (has_effect, opacity),
+                };
                 // acrender: a fragment being recorded depends on the ink it bounds the layer by
                 if has_effect
                     && ink_in_layer
@@ -476,7 +509,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 layers::maybe_with_shaped_layer(
                     scene,
                     has_effect.then_some(&effect_layer_clip),
-                    opacity,
+                    (blend.unwrap_or_default(), layer_opacity),
                     cx.transform,
                     filter,
                     backdrop_filter,
@@ -566,6 +599,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         }
 
         if css_clip_rect.is_some() {
+            scene.pop_layer();
+        }
+        if blend_around.is_some() {
             scene.pop_layer();
         }
     }

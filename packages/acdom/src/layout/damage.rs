@@ -538,6 +538,12 @@ pub(crate) fn style_damage(
             return true;
         }
         let new_display = Display::from_acss(*n.display());
+        // acrender: an inline element that is a layer is told so where the lines are collected
+        if new_display.outside() == DisplayOutside::Inline
+            && crate::node::layers_inline(o) != crate::node::layers_inline(n)
+        {
+            return true;
+        }
         if new_display.outside() == DisplayOutside::Block
             && new_display.inside() == DisplayInside::Flow
         {

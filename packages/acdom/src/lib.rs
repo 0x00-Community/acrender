@@ -67,6 +67,7 @@ pub mod traits; // acrender // acrender
 pub use web_fonts::{DeclaredFontFace, FaceState, font_face_descriptor};
 mod acss_to_kurbo; // acrender
 mod acss_to_parley; // acrender
+pub mod blend; // acrender
 pub mod css_paths; // acrender
 pub mod css_values; // acrender
 mod hints; // acrender

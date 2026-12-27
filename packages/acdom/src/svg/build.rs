@@ -22,7 +22,7 @@ use super::text::{Decorating, MAX_MARKS, MAX_STRETCHES, with_lines};
 use super::units::{Along, Length, Metrics};
 use super::{
     AspectRatio, Effects, Group, Item, Kind, Paint, Placement, SvgTree, User, Uses, external,
-    style, union, view_box,
+    union, view_box,
 };
 use crate::acss_to_kurbo::transform_about;
 use crate::node::ElementData;
@@ -888,7 +888,7 @@ impl<'d> Builder<'d> {
             false => None,
         };
         let opacity = groups.opacity().0.clamp(0.0, 1.0);
-        let blend = style::blend(*groups.mix_blend_mode());
+        let blend = crate::blend::blend(*groups.mix_blend_mode());
         let isolate = *groups.isolation() == Isolation::Isolate;
         let plain = blend == BlendMode::new(Mix::Normal, Compose::SrcOver);
         if clips.is_empty()

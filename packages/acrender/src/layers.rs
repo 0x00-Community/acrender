@@ -4,7 +4,7 @@
 use acde_scene::corner::LayerShape;
 use acde_scene::{Filter, PaintScene};
 use kurbo::{Affine, BezPath, Shape};
-use peniko::{Fill, Mix};
+use peniko::{BlendMode, Fill, Mix};
 use std::sync::Arc;
 
 /// Pushes a clip layer, or a compositing layer when there is opacity or a filter.
@@ -76,7 +76,7 @@ pub(crate) fn maybe_clipped<S: PaintScene>(
 pub(crate) fn maybe_with_shaped_layer<S: PaintScene>(
     scene: &mut S,
     clip: Option<&impl Shape>,
-    opacity: f32,
+    (blend, opacity): (BlendMode, f32),
     transform: Affine,
     filter: Option<Arc<Filter>>,
     backdrop_filter: Option<Arc<Filter>>,
@@ -84,6 +84,12 @@ pub(crate) fn maybe_with_shaped_layer<S: PaintScene>(
     paint: impl FnOnce(&mut S),
 ) {
     let (Some(clip), Some(layer_shape)) = (clip, layer_shape) else {
+        if let Some(clip) = clip.filter(|_| blend != BlendMode::default()) {
+            let (rule, none) = (Fill::NonZero, backdrop_filter);
+            scene.push_layer(rule, blend, opacity, transform, clip, filter, none);
+            paint(scene);
+            return scene.pop_layer();
+        }
         return maybe_with_layer(
             scene,
             clip,
@@ -96,7 +102,7 @@ pub(crate) fn maybe_with_shaped_layer<S: PaintScene>(
     };
     scene.push_shaped_layer(
         Fill::NonZero,
-        Mix::Normal,
+        blend,
         opacity,
         transform,
         clip,

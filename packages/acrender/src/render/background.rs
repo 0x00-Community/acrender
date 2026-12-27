@@ -6,8 +6,8 @@ use acde_scene::PaintScene;
 use acdom::NodeId;
 use acdom::acss::properties::keywords::Visibility;
 use acdom::acss::values::background::{
-    Attachment, Clip, ComputedPosition, ComputedSize, Repeat, RepeatKeyword, SizeLength, SizeOf,
-    VisualBox,
+    Attachment, BlendMode as BackgroundMode, Clip, ComputedPosition, ComputedSize, Repeat,
+    RepeatKeyword, SizeLength, SizeOf, VisualBox,
 };
 use acdom::acss::values::gradient::ComputedGradient;
 use acdom::acss::values::image::{ComputedImage, ImageOf};
@@ -139,6 +139,33 @@ impl<'a> ImageLayerStyles<'a> {
 
 impl ElementCx<'_, '_> {
     pub(super) fn draw_background(&self, scene: &mut impl PaintScene) {
+        // acrender: the images blend with those under them and the color, and with nothing behind
+        // the box (Compositing 1 §4)
+        let groups = &self.style.groups;
+        let images = groups.background_image().0.iter();
+        let modes = &groups.background_blend_mode().0;
+        let blends = images.enumerate().any(|(idx, image)| {
+            !matches!(image, ImageOf::None) && *get_cyclic(modes, idx) != BackgroundMode::Normal
+        });
+        if !blends {
+            return self.draw_background_layers(scene);
+        }
+        let area = self.canvas.unwrap_or_else(|| self.bounds());
+        let (rule, almost) = (Fill::NonZero, super::mask::ALMOST_OPAQUE);
+        scene.push_layer(
+            rule,
+            peniko::Mix::Normal,
+            almost,
+            self.transform,
+            &area,
+            None,
+            None,
+        );
+        self.draw_background_layers(scene);
+        scene.pop_layer();
+    }
+
+    fn draw_background_layers<S: PaintScene>(&self, scene: &mut S) {
         let style = &*self.style;
         // (the pieces of inline elements have a text clip, and so has the first line of a block)
         let image_data = match &self.text_clip {
@@ -180,6 +207,7 @@ impl ElementCx<'_, '_> {
             return;
         }
 
+        let modes = &style.groups.background_blend_mode().0;
         for idx in (0..layer_count).rev() {
             let mut layer = ImageLayerStyles::from_background(style, image_data, idx);
             if layer_paints_nothing(&layer) {
@@ -188,18 +216,19 @@ impl ElementCx<'_, '_> {
             layer.clip = self.cell_clip(layer.clip);
             let background_clip_path = self.box_path(layer.clip);
 
-            let paint = |scene: &mut _| {
-                crate::layers::maybe_with_layer(
-                    scene,
-                    Some(&background_clip_path),
-                    1.0,
-                    self.transform,
-                    None,
-                    None,
-                    |scene| {
-                        self.draw_image_layer(scene, &layer);
-                    },
-                );
+            let (clip, transform) = (&background_clip_path, self.transform);
+            let paint = |scene: &mut S| {
+                match *get_cyclic(modes, idx) {
+                    BackgroundMode::Normal => {
+                        crate::layers::push_layer(scene, clip, 1.0, transform, None, None);
+                    }
+                    mode => {
+                        let (rule, blend) = (Fill::NonZero, acdom::blend::background_blend(mode));
+                        scene.push_layer(rule, blend, 1.0, transform, clip, None, None);
+                    }
+                }
+                self.draw_image_layer(scene, &layer);
+                scene.pop_layer();
             };
             match self.clips_to_text(get_cyclic(clips, idx)) {
                 true => self.with_text_clip(scene, paint),
