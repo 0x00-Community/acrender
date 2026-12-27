@@ -75,6 +75,11 @@ const CASES: &[Case] = &[
         &["m: 0 0 210 75", "a: 5 0 90 75 | 115 0 90 75"],
     ),
     (
+        "an empty table",
+        r#"<div id=m style="columns:2;width:200px;column-gap:0;column-fill:auto;height:100px"><div id=a style="display:table;border:10px solid;height:180px;width:50px"></div></div>"#,
+        &["m: 0 0 200 100", "a: 0 0 70 100 | 100 0 70 100"],
+    ),
+    (
         "margins",
         r#"<div id=m style="columns:2;width:210px;column-gap:10px"><p id=a style="margin:10px 0;height:50px"></p><p id=b style="margin:10px 0;height:50px"></p><p id=c style="margin:10px 0;height:50px"></p></div>"#,
         &[

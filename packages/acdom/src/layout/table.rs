@@ -172,6 +172,11 @@ impl TableContext {
         held
     }
 
+    /// acrender: whether nothing is laid out in the table
+    pub(super) fn is_empty(&self) -> bool {
+        self.cells.is_empty() && self.captions.is_empty() && self.oof_children.is_empty()
+    }
+
     /// acrender: the cell `id` of the table, if it is one
     pub(crate) fn cell(&self, id: NodeId) -> Option<&TableCell> {
         self.index.cells.get(&id).map(|&index| &self.cells[index])

@@ -15,8 +15,8 @@
 //! their contents where they were in the one column: `LayoutData::strip` keeps that layout, and
 //! [`LayoutPassState::join_columns`] puts it back before the content is laid out again.
 //!
-//! What is not broken, unlike in Chrome: a table, a multi-column container in a column, and what
-//! is in another writing mode; what is in one starts the next column whole.
+//! What is not broken, unlike in Chrome: a table with anything in it, a multi-column container in
+//! a column, and what is in another writing mode; what is in one starts the next column whole.
 
 mod pieces;
 #[cfg(test)]
@@ -1162,7 +1162,7 @@ impl LayoutPassState<'_> {
             || scrolls(used.x)
             || scrolls(used.y)
             || node.size_containment().is_some()
-            || node.flags.is_table_root()
+            || node.table_context().is_some_and(|table| !table.is_empty())
             || node.is_multicol()
             || node.layout_children.borrow().is_none()
                 && !node.flags.is_inline_root()
