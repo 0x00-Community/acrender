@@ -1,11 +1,12 @@
 //! acrender: motion paths (motion-1): `offset-path` puts the anchor of a box somewhere on a path, turned as that goes
 //! there. It is a part of the transform of the box, between `scale` and `transform`.
 //!
-//! As in Chrome, the coordinates of `path()` and of the element `url()` names are from the top left of the box itself.
-//! Those of the other shapes, of a ray and of a box alone are of a box of its containing block.
+//! As in Chrome, the coordinates of `path()` are from the top left of the box itself. Those of the other shapes, of
+//! the element `url()` names, of a ray and of a box alone are of a box of its containing block.
 
 use acss::ComputedStyle;
 use acss::properties::Groups;
+use acss::properties::keywords::Position;
 use acss::values::angle::ComputedAngle;
 use acss::values::shape::{
     ClipPathOf, ComputedOffsetShape, GeometryBox, OffsetPositionOf, OffsetShapeOf, RaySize, ShapeOf,
@@ -112,7 +113,12 @@ fn ray_length(size: RaySize, from: Vec2, towards: Vec2, Size { width, height }: 
 }
 
 /// The place on the path of `shape` in the box `around`, from the top left of that
-fn on_shape(style: &ComputedStyle, shape: &ComputedOffsetShape, around: &Around) -> Place {
+fn on_shape(
+    doc: &BaseDocument,
+    style: &ComputedStyle,
+    shape: &ComputedOffsetShape,
+    around: &Around,
+) -> Place {
     let groups = &style.groups;
     let center = (around.size / 2.0).to_vec2();
     let start = match groups.offset_position() {
@@ -144,6 +150,17 @@ fn on_shape(style: &ComputedStyle, shape: &ComputedOffsetShape, around: &Around)
             let distance = f64::from(groups.offset_distance().resolve(length as f32));
             (from + towards * distance, degrees - 90.0)
         }
+        OffsetShapeOf::Url(url) => {
+            #[cfg(feature = "svg")]
+            let outline = crate::svg::outline_linked(doc, &url.href);
+            #[cfg(not(feature = "svg"))]
+            let outline = {
+                let _ = (doc, url);
+                None
+            };
+            // (without a shape it is `path("m 0 0")`)
+            outline.map_or((around.own, 0.0), |outline| along(style, &outline))
+        }
         OffsetShapeOf::Basic(shape) => {
             let path = crate::css_paths::basic_shape_from(
                 style,
@@ -167,6 +184,22 @@ fn on_own_path(style: &ComputedStyle) -> Option<Place> {
     };
     let path = crate::css_paths::svg_path(commands).map(|path| path.path);
     Some(along(style, &path.unwrap_or_default()))
+}
+
+/// Whether the initial containing block is that of the box `node`, not the root element `root`
+fn is_beyond(node: &Node, root: &Node) -> bool {
+    let (Some(style), Some(root)) = (node.style(), root.style()) else {
+        return false;
+    };
+    let holds_fixed = root.establishes_fixed_containing_block();
+    match style.groups.position() {
+        Position::Fixed => !holds_fixed,
+        Position::Absolute => {
+            let holds = holds_fixed || root.establishes_absolute_containing_block();
+            !holds && *root.groups.position() == Position::Static
+        }
+        _ => false,
+    }
 }
 
 /// The radii of `border-radius` of `node` in a box of the size `size` of it, from the top left clockwise. A box
@@ -222,20 +255,14 @@ impl BaseDocument {
             _ => 1.0,
         };
         let place = match style.groups.offset_path() {
-            ClipPathOf::None => return None,
-            ClipPathOf::Url(url) => {
-                #[cfg(feature = "svg")]
-                let outline = crate::svg::outline_linked(self, &url.href);
-                #[cfg(not(feature = "svg"))]
-                let outline = None;
-                along(style, &outline.unwrap_or_default())
-            }
+            // (a `url()` is a shape here, as it may have a box beside it)
+            ClipPathOf::None | ClipPathOf::Url(_) => return None,
             ClipPathOf::Shape(shape, of) => match on_own_path(style) {
                 Some(place) => place,
                 None => {
                     let around = self.around(node, of.unwrap_or(GeometryBox::BorderBox), zoom);
                     let (at, degrees) = match shape {
-                        Some(shape) => on_shape(style, shape, &around),
+                        Some(shape) => on_shape(self, style, shape, &around),
                         None => {
                             let path =
                                 crate::css_paths::rounded_rect(around.size.to_rect(), around.radii);
@@ -264,15 +291,22 @@ impl BaseDocument {
             own += Vec2::new(at.x.into(), at.y.into());
             block = (inner.containing_block()).and_then(|id| self.nodes.get(id));
         }
+        // (its boxes that are in no other are kept with the root element)
+        if let Some(root) = block.filter(|block| block.id == self.root_element().id)
+            && is_beyond(node, root)
+        {
+            let at = root.final_layout().location;
+            own += Vec2::new(at.x.into(), at.y.into());
+            block = None;
+        }
         let (area, radii) = match block.filter(|block| block.is_element()) {
             Some(block) => {
                 let area = block.clip_frame().rect(of);
                 (area, corner_radii(block, area.size()))
             }
             None => {
-                let (width, height) = self.viewport.window_size;
-                let scale = self.viewport.scale_f64();
-                let size = Size::new(f64::from(width) / scale, f64::from(height) / scale);
+                let (width, height) = self.css_viewport_size();
+                let size = Size::new(width.into(), height.into());
                 (size.to_rect(), [Vec2::ZERO; 4])
             }
         };
@@ -386,8 +420,9 @@ mod tests {
             ),
             (
                 "offset-path: url(#r); offset-distance: 15px",
-                [45.0, 50.0, 90.0],
+                [15.0, 10.0, 90.0],
             ),
+            ("offset-path: url(#none)", [30.0, 40.0, 0.0]),
             // of the containing block
             (
                 "offset-path: ray(90deg); offset-distance: 10px",
@@ -433,6 +468,8 @@ mod tests {
         let around = "border: 10px solid; padding: 5px";
         let css = "offset-path: content-box; offset-distance: 0px";
         assert_eq!(at(&boxed(around, css)), [15.0, 15.0, 0.0]);
+        let css = "offset-path: padding-box url(#r)";
+        assert_eq!(at(&boxed(around, css)), [15.0, 15.0, 0.0]);
         let around = "border: 10px solid; border-radius: 20% / 20px";
         let css = "offset-path: padding-box; offset-distance: 0px";
         assert_eq!(at(&boxed(around, css)), [50.0, 10.0, 0.0]);
@@ -441,6 +478,23 @@ mod tests {
         let css = "zoom: 2; offset-path: ray(90deg at 10px 10px)";
         // (its middle, at twice what `at` takes of it, is at (20, 20))
         assert_eq!(at(&boxed("", css))[..2], [10.0, 15.0]);
+    }
+
+    #[test]
+    fn a_path_in_no_box_is_in_the_viewport() {
+        let css = "offset-path: ray(90deg); offset-distance: 10px";
+        for (root, expected) in [
+            // (from the top left of the root element)
+            ("", [403.0, 293.0, 0.0]),
+            ("position: relative", [60.0, 25.0, 0.0]),
+        ] {
+            let doc = page(&format!(
+                "<style>html {{ margin: 7px; width: 100px; height: 50px; {root} }}
+                 #t {{ position: absolute; left: 30px; top: 40px; width: 20px; height: 10px; {css} }}
+                 </style><div id=t></div>"
+            ));
+            assert_eq!(at(&doc), expected, "{root}");
+        }
     }
 
     #[test]
@@ -471,9 +525,9 @@ mod tests {
         assert_eq!(at(&doc), [30.0, 0.0, 0.0]);
 
         let mut doc = boxed("", "offset-path: url(#r)");
-        assert_eq!(at(&doc), [35.0, 45.0, 0.0]);
+        assert_eq!(at(&doc), [5.0, 5.0, 0.0]);
         let shape = by_id(&doc, "r");
         set(&mut doc, shape, "x", "25");
-        assert_eq!(at(&doc), [55.0, 45.0, 0.0]);
+        assert_eq!(at(&doc), [25.0, 5.0, 0.0]);
     }
 }
