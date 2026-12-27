@@ -16,6 +16,9 @@ use kurbo::{Affine, Point, Rect, Vec2};
 use peniko::{ColorStop, Extend, Gradient, InterpolationAlphaSpace};
 use std::f32::consts::TAU;
 
+mod tile;
+pub(crate) use tile::{ends_between_pixels, repeated};
+
 type Center = Option<(ComputedPosition, ComputedPosition)>;
 
 /// `gradient` of `style`'s box as a peniko gradient filling `rect` (a tile, device px), and the

@@ -1,6 +1,6 @@
 use super::{ElementCx, to_image_quality, to_peniko_image};
 use crate::color::Color;
-use crate::gradient::to_peniko_gradient;
+use crate::gradient::{ends_between_pixels, repeated, to_peniko_gradient};
 use crate::kurbo_css::CssBox;
 use crate::values::{self, ComputedStyle};
 use acde_scene::PaintScene;
@@ -15,9 +15,19 @@ use acdom::acss::values::mask::{CoordBox, MaskClip};
 use acdom::node::{ImageData, ImageResourceData};
 use kurbo::{self, Affine, BezPath, Point, Rect, Shape, Size, Vec2};
 use peniko::{self, Fill};
+use std::ops::Range;
 
 #[cfg(feature = "tracing")]
 use tracing::warn;
+
+/// acrender: tiles that are painted one by one wherever they are
+const MOST_TILES: u64 = 500;
+
+/// acrender: the device px of a tile whose gradient is quickly made a picture of
+const MOST_OF_A_SMALL_TILE: f64 = (1 << 16) as f64;
+
+/// acrender: larger tiles that are filled one by one
+const MOST_LARGE_TILES: u64 = 1 << 14;
 
 /// A box from the CSS box model: the computed values of `background-clip` / `background-origin`
 /// and `mask-clip` / `mask-origin` as the painter uses them.
@@ -594,7 +604,12 @@ impl ElementCx<'_, '_> {
         if tile.commands.is_empty() {
             return;
         }
-        let tiles = u64::from(x.count) * u64::from(y.count);
+        let transform = base_transform.pre_translate(Vec2 {
+            x: x.translate,
+            y: y.translate,
+        });
+        let (columns, rows) = self.showing(&x, &y, transform);
+        let tiles = columns.len() as u64 * rows.len() as u64;
         if !crate::tiles::Budget::new(self.context.again.clone()).spend(
             "SVG image layer",
             tiles,
@@ -603,12 +618,8 @@ impl ElementCx<'_, '_> {
             return;
         }
 
-        let transform = base_transform.pre_translate(Vec2 {
-            x: x.translate,
-            y: y.translate,
-        });
-        for hc in 0..y.count {
-            for wc in 0..x.count {
+        for hc in rows {
+            for wc in columns.clone() {
                 let at = transform.pre_translate(Vec2 {
                     x: wc as f64 * x.stride,
                     y: hc as f64 * y.stride,
@@ -698,8 +709,9 @@ impl ElementCx<'_, '_> {
         brush.sampler.x_extend = extend(x.rect_len, image_width);
         brush.sampler.y_extend = extend(y.rect_len, image_height);
 
-        for hc in 0..y.count {
-            for wc in 0..x.count {
+        let (columns, rows) = self.showing(&x, &y, transform);
+        for hc in rows {
+            for wc in columns.clone() {
                 let transform = transform
                     .pre_translate(Vec2 {
                         x: wc as f64 * x.stride,
@@ -716,6 +728,23 @@ impl ElementCx<'_, '_> {
                 );
             }
         }
+    }
+
+    /// acrender: the columns and rows of tiles to paint one by one, from `transform`: all of them, or the ones that
+    /// show when they are many
+    fn showing(
+        &self,
+        x: &AxisTiling,
+        y: &AxisTiling,
+        transform: Affine,
+    ) -> (Range<u32>, Range<u32>) {
+        if u64::from(x.count) * u64::from(y.count) <= MOST_TILES {
+            return (0..x.count, 0..y.count);
+        }
+        let length = |axis: &AxisTiling| f64::from(axis.count) * axis.stride_or_len();
+        let all = Rect::new(0.0, 0.0, length(x), length(y));
+        let part = self.screen().part(transform, all, 0.0);
+        (x.within(part.x0, part.x1), y.within(part.y0, part.y1))
     }
 
     fn draw_gradient_layer(
@@ -772,11 +801,6 @@ impl ElementCx<'_, '_> {
             bg_size.height,
         );
 
-        // FIXME: https://wpt.live/css/css-backgrounds/background-size/background-size-near-zero-gradient.html
-        if x.count as u64 * y.count as u64 > 500 {
-            return;
-        }
-
         let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
 
         let (gradient, gradient_transform) =
@@ -789,8 +813,33 @@ impl ElementCx<'_, '_> {
             y: y.translate,
         });
 
-        for hc in 0..y.count {
-            for wc in 0..x.count {
+        let stride = Vec2::new(x.stride_or_len(), y.stride_or_len());
+        let tiles = u64::from(x.count) * u64::from(y.count);
+        let small = stride.x * stride.y * transform.determinant().abs() <= MOST_OF_A_SMALL_TILE;
+        let as_picture = match small {
+            true => tiles > MOST_TILES || !ends_between_pixels(stride, transform),
+            false => tiles > MOST_LARGE_TILES,
+        };
+        let own = gradient_transform.unwrap_or_default();
+        if tiles > 1
+            && as_picture
+            && let Some((picture, place)) =
+                repeated(&gradient, own, tile_rect.size(), stride, transform)
+        {
+            let all = Rect::new(0.0, 0.0, x.all(), y.all());
+            scene.fill(
+                Fill::NonZero,
+                transform,
+                picture.as_ref(),
+                Some(place),
+                &all,
+            );
+            return;
+        }
+
+        let (columns, rows) = self.showing(&x, &y, transform);
+        for hc in rows {
+            for wc in columns.clone() {
                 let transform = transform.pre_translate(Vec2 {
                     x: wc as f64 * x.stride,
                     y: hc as f64 * y.stride,
@@ -1003,6 +1052,34 @@ struct AxisTiling {
     stride: f64,
 }
 
+impl AxisTiling {
+    /// acrender: from the start of a tile to that of the next, also when there is none
+    fn stride_or_len(&self) -> f64 {
+        if self.count > 1 {
+            self.stride
+        } else {
+            self.rect_len
+        }
+    }
+
+    /// acrender: the length of all tiles (`rect_len` in device pixels)
+    fn all(&self) -> f64 {
+        f64::from(self.count.saturating_sub(1)) * self.stride + self.rect_len
+    }
+
+    /// acrender: the tiles that reach into `from..to`, counted from the first one's start
+    fn within(&self, from: f64, to: f64) -> Range<u32> {
+        if self.count <= 1 {
+            return 0..self.count;
+        }
+        let first = (from / self.stride)
+            .floor()
+            .clamp(0.0, f64::from(self.count)) as u32;
+        let end = (to / self.stride).ceil().clamp(0.0, f64::from(self.count)) as u32;
+        first..end.max(first)
+    }
+}
+
 /// Per-axis placement and tiling for a raster image layer. `Repeat`/`Round`
 /// produce a single fill covering the whole positioning area (relying on the
 /// image brush repeating), while `Space` produces `count` explicit tiles
@@ -1044,6 +1121,15 @@ fn raster_axis_tiling(
         }
         Space => {
             let (count, stride) = compute_space_count_and_stride(origin_len, tile_len);
+            // acrender: no space is left between them
+            if count > 1 && stride == tile_len {
+                return AxisTiling {
+                    translate: origin_start,
+                    rect_len: f64::from(count) * image_len,
+                    count: 1,
+                    stride: 0.0,
+                };
+            }
             AxisTiling {
                 translate: origin_start + if count == 1 { bg_pos } else { 0.0 },
                 rect_len: image_len,

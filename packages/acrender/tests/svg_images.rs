@@ -338,3 +338,24 @@ fn only_an_image_that_blends_takes_a_layer_for_it() {
     let faded = format!("<g opacity='.5'>{}</g>", rect("mix-blend-mode:screen"));
     assert_eq!(layers(&faded), 2);
 }
+
+/// A page can be so long that all tiles of its background are more than are painted; those that show are not
+#[test]
+fn a_page_long_background_is_painted_where_it_shows() {
+    let dot = svg("width='10' height='10'", "<path d='M0 0h5v5h-5z'/>");
+    let html = format!("<div style='height: 500000px; background: url({dot})'></div>");
+    let mut doc = page_in(&html, 1.0, ColorScheme::Light);
+    for scroll in [0.0, 100000.0] {
+        doc.scroll_viewport_by(0.0, -scroll);
+        doc.resolve(0.0);
+        let mut scene = Scene::new();
+        acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 800, 0, 0);
+        assert!(scene.commands.len() < 100_000, "{}", scene.commands.len());
+        let picture = raster::rasterize(&scene, (800, 800)).on_white();
+        let red = |x: u32, y: u32| picture.rgba[((y * 800 + x) * 4) as usize];
+        for (x, y) in [(0, 0), (790, 0), (4, 794)] {
+            assert_eq!(red(x, y), 0, "{x}, {y} at {scroll}");
+            assert_eq!(red(x + 5, y), 255, "{x}, {y} at {scroll}");
+        }
+    }
+}
