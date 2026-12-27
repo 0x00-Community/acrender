@@ -6,27 +6,27 @@
 //! no ancestor clips, moves, fades or contains it. It is a stacking context above every z-index
 //! ([`Node::used_z_index`](crate::Node::used_z_index)), so painting and hit testing need no case of
 //! their own. In the document, to styling and to events, both stay where they are.
+//!
+//! When it gets there and when it leaves is what its computed `overlay` says, which acss sets from
+//! those states and a transition can delay ([`BaseDocument::acss_settle_top_layer`]).
 
 use crate::layout::construct::create_anonymous_box_node;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::node::NodeFlags;
 use crate::traits::node_id::NodeId;
 use crate::{BaseDocument, ElementState};
+use acss::properties::keywords::Overlay;
 use thin_vec::ThinVec;
 
 impl BaseDocument {
     /// The states of `node_id` were `old`: puts it on top of the top layer when it got one that
-    /// shows it there, takes it out when it has none left
+    /// shows it there. The next restyle takes out what has none left.
     pub(crate) fn top_layer_state_changed(&mut self, node_id: NodeId, old: ElementState) {
         let Some(new) = self.nodes[node_id].element_data().map(|e| e.element_state) else {
             return;
         };
         if new.difference(old).intersects(ElementState::TOP_LAYER) {
             self.enter_top_layer(node_id);
-        } else if old.intersects(ElementState::TOP_LAYER)
-            && !new.intersects(ElementState::TOP_LAYER)
-        {
-            self.leave_top_layer(node_id);
         }
     }
 
@@ -48,19 +48,34 @@ impl BaseDocument {
         }
         self.top_layer.retain(|&id| id != node_id);
         self.top_layer.push(node_id);
-        self.nodes[node_id].flags.insert(NodeFlags::IN_TOP_LAYER);
-        self.moved_to_other_layer(node_id);
+        if self.nodes[node_id].is_in_top_layer() {
+            self.moved_to_other_layer(node_id);
+        }
     }
 
-    fn leave_top_layer(&mut self, node_id: NodeId) {
-        let count = self.top_layer.len();
-        self.top_layer.retain(|&id| id != node_id);
-        if self.top_layer.len() == count {
-            return;
-        }
-        self.nodes[node_id].flags.remove(NodeFlags::IN_TOP_LAYER);
-        self.drop_backdrop(node_id);
-        self.moved_to_other_layer(node_id);
+    /// After a restyle: which elements that are or were asked into the top layer are drawn in it.
+    /// One that is no longer asked for goes when a transition of its `overlay` has ended, one that
+    /// is comes when a transition lets it.
+    pub(crate) fn acss_settle_top_layer(&mut self) {
+        let mut elements = std::mem::take(&mut self.top_layer);
+        elements.retain(|&id| {
+            let Some(node) = self.nodes.get(id) else {
+                return false;
+            };
+            let asked = (node.element_data())
+                .is_some_and(|e| e.element_state.intersects(ElementState::TOP_LAYER));
+            let there = node.flags.is_in_document()
+                && (node.style()).map_or(asked, |s| *s.groups.overlay() == Overlay::Auto);
+            if there != node.is_in_top_layer() {
+                self.nodes[id].flags.set(NodeFlags::IN_TOP_LAYER, there);
+                if !there {
+                    self.drop_backdrop(id);
+                }
+                self.moved_to_other_layer(id);
+            }
+            asked || there
+        });
+        self.top_layer = elements;
     }
 
     /// The boxes of its parent and of the root element are built again, with it or without it
@@ -96,7 +111,8 @@ impl BaseDocument {
     }
 
     fn wants_backdrop(&self, node_id: NodeId) -> bool {
-        self.has_box(node_id)
+        self.nodes[node_id].is_in_top_layer()
+            && self.has_box(node_id)
             && self
                 .acss_backdrop_style(node_id)
                 .is_some_and(|s| !s.is_display_none())
@@ -126,7 +142,7 @@ impl BaseDocument {
                 self.acss_refresh_box(backdrop);
             }
             layout_children.extend(self.nodes[element].backdrop());
-            if self.has_box(element) {
+            if self.nodes[element].is_in_top_layer() && self.has_box(element) {
                 layout_children.push(element);
             }
         }
@@ -285,6 +301,60 @@ mod tests {
     }
 
     #[test]
+    fn a_transition_of_overlay_keeps_it_on_top() {
+        let mut doc = load(
+            "<style>
+             body { margin: 0 }
+             #over { position: fixed; z-index: 9; inset: 0 }
+             #d { display: block; border: 0; padding: 0; width: 100px; height: 100px; margin: 0 }
+             #d, #d::backdrop { opacity: .5; transition: overlay 1s step-end allow-discrete, opacity 1s linear }
+             #d::backdrop { opacity: 0 }
+             #d:popover-open, #d:popover-open::backdrop { opacity: 1 }</style>
+             <div id=over></div><div popover id=d>x</div>",
+        );
+        let d = by_id(&doc, "d");
+        let backdrop = |doc: &BaseDocument| {
+            let style = doc.nodes[doc.nodes[d].backdrop()?].style()?;
+            style.value("opacity")
+        };
+        assert_eq!(
+            (at(&doc, 5.0, 5.0).as_str(), backdrop(&doc)),
+            ("over", None)
+        );
+        set(&mut doc, "d", ElementState::POPOVER_OPEN, true);
+        assert_eq!(
+            (at(&doc, 5.0, 5.0).as_str(), backdrop(&doc)),
+            ("over", None)
+        );
+        doc.resolve(0.5);
+        assert_eq!(at(&doc, 5.0, 5.0), "over");
+        doc.resolve(1.5);
+        assert_eq!(
+            (at(&doc, 5.0, 5.0).as_str(), backdrop(&doc)),
+            ("d", Some("1".into()))
+        );
+        doc.change_state(d, |n| {
+            n.element_data_mut()
+                .unwrap()
+                .element_state
+                .remove(ElementState::POPOVER_OPEN)
+        });
+        doc.resolve(2.0);
+        assert_eq!(at(&doc, 5.0, 5.0), "d");
+        doc.resolve(2.5);
+        assert_eq!(
+            (at(&doc, 5.0, 5.0).as_str(), backdrop(&doc)),
+            ("d", Some("0.5".into()))
+        );
+        doc.resolve(3.5);
+        assert_eq!(
+            (at(&doc, 5.0, 5.0).as_str(), backdrop(&doc)),
+            ("over", None)
+        );
+        assert!(doc.top_layer.is_empty());
+    }
+
+    #[test]
     fn an_element_without_a_box_shows_nothing_there() {
         let mut doc = load(PAGE);
         set(&mut doc, "d", ElementState::MODAL, true);
@@ -298,6 +368,43 @@ mod tests {
         doc.resolve(0.0);
         assert_eq!(at(&doc, 400.0, 20.0), "top");
         assert!(doc.top_layer.is_empty());
+    }
+
+    #[test]
+    fn what_leaves_the_document_leaves_the_top_layer() {
+        for (closed, settled) in [(false, false), (true, false), (true, true)] {
+            let mut doc =
+                load("<div id=page>x</div><dialog id=d>y</dialog><dialog id=e>z</dialog>");
+            let body = doc.nodes[by_id(&doc, "page")].dom_parent().unwrap();
+            for id in ["d", "e"] {
+                set(&mut doc, id, ElementState::MODAL, true);
+                style(&mut doc, id, "display: block");
+            }
+            let d = by_id(&doc, "d");
+            if closed {
+                doc.change_state(d, |n| {
+                    n.element_data_mut()
+                        .unwrap()
+                        .element_state
+                        .remove(ElementState::MODAL)
+                });
+                if settled {
+                    doc.resolve(0.0);
+                }
+            }
+            doc.mutate().remove_node(d);
+            at(&doc, 5.0, 5.0);
+            doc.resolve(0.0);
+            assert_eq!(doc.top_layer.len(), if closed { 1 } else { 2 });
+            assert!(!doc.nodes[d].is_in_top_layer());
+            doc.mutate().append_children(body, &[d]);
+            doc.resolve(0.0);
+            assert_eq!(doc.nodes[d].is_in_top_layer(), !closed);
+            let e = by_id(&doc, "e");
+            doc.mutate().remove_and_drop_node(e);
+            doc.resolve(0.0);
+            assert_eq!(doc.top_layer.len(), usize::from(!closed));
+        }
     }
 
     #[test]
