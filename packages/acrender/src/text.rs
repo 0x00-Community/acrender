@@ -1371,6 +1371,13 @@ pub(crate) fn stroke_text<'a>(
     let rtl = root_text.is_some_and(|text| text.layout.is_rtl());
     let hyphens = root_text.map(|text| &text.hyphens);
     let root_style = doc.get_node(inline_root_id).and_then(|node| node.style());
+    let color_of_root = || {
+        let root = TextBrush {
+            id: inline_root_id,
+            first_line: false,
+        };
+        resolve_decoration_entry(doc, root).text_color
+    };
     // acrender: the block around an anonymous root, whose inline elements are its children
     let around_root = doc
         .get_node(inline_root_id)
@@ -1495,10 +1502,14 @@ pub(crate) fn stroke_text<'a>(
                         break;
                     }
                     path_scratch.push(at);
-                    // (the root's own decorations go on under its first line's)
-                    let outer = match at.id == inline_root_id {
-                        true => at.first_line.then_some(at.id),
-                        false => doc.get_node(at.id).and_then(|node| node.parent),
+                    // (the root's own decorations go on under its first line's, and those of the
+                    // blocks around it under its own)
+                    let outer = match at.id == inline_root_id && at.first_line {
+                        true => Some(at.id),
+                        false => doc
+                            .get_node(at.id)
+                            .and_then(|node| node.decorated_around())
+                            .map(|around| around.id),
                     };
                     walk = outer.map(|id| match at.first_line && Some(id) == around_root {
                         true => TextBrush {
@@ -1608,7 +1619,7 @@ pub(crate) fn stroke_text<'a>(
                 let own = doc.text_style(style.brush);
                 if own.is_some_and(|own| !shown(own)) {
                     if let (Some((_, x)), Some((_, marker))) = (cut_here, &ellipsis) {
-                        let root_color = stack.first().map_or(text_color, |e| e.text_color);
+                        let root_color = color_of_root();
                         draw_ellipsis_marker(
                             scene,
                             marker,
@@ -1687,7 +1698,7 @@ pub(crate) fn stroke_text<'a>(
                 }
                 // "…" in the box's own font and colour
                 if let (Some((_, x)), Some((_, marker))) = (cut_here, &ellipsis) {
-                    let root_color = stack.first().map_or(text_color, |e| e.text_color);
+                    let root_color = color_of_root();
                     draw_ellipsis_marker(
                         scene,
                         marker,
@@ -1765,8 +1776,7 @@ pub(crate) fn stroke_text<'a>(
                             node_id: entry.node_id,
                             shift: moved,
                             deco: entry.decoration.clone().unwrap(),
-                            min_x: f64::INFINITY,
-                            max_x: f64::NEG_INFINITY,
+                            covered: Vec::new(),
                             own: None,
                             first: None,
                             selected: Vec::new(),
@@ -1775,8 +1785,7 @@ pub(crate) fn stroke_text<'a>(
                         deco_boxes.len() - 1
                     });
                     let acc = &mut deco_boxes[idx];
-                    acc.min_x = acc.min_x.min(run_x0);
-                    acc.max_x = acc.max_x.max(run_x1);
+                    acc.cover(run_x0, run_x1);
                     acc.runs.extend(ink_run);
                     if let Some(color) = look.as_ref().and_then(|(look, _)| look.color) {
                         let pieces = selected_here
@@ -1801,7 +1810,7 @@ pub(crate) fn stroke_text<'a>(
             && !limit.is_nan()
             && part.is_lines()
         {
-            let color = stack.first().map_or(Color::BLACK, |e| e.text_color);
+            let color = color_of_root();
             let at = (line_end, line.metrics().baseline);
             draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
         }
@@ -1816,8 +1825,7 @@ pub(crate) fn stroke_text<'a>(
                 while let Some(id) = at {
                     for first_line in [false, true] {
                         if let Some(&place) = deco_at.get(&(id, first_line, shift)) {
-                            deco_boxes[place].min_x = deco_boxes[place].min_x.min(x0);
-                            deco_boxes[place].max_x = deco_boxes[place].max_x.max(x1);
+                            deco_boxes[place].cover(x0, x1);
                         }
                     }
                     at = (id != inline_root_id)
@@ -1833,7 +1841,7 @@ pub(crate) fn stroke_text<'a>(
             scale,
             deco_boxes,
             win_ascent_ratios,
-            inline_root_id,
+            |id| (doc.get_node(id)).is_none_or(|node| !node.is_non_atomic_inline()),
             line.metrics().baseline,
             mask.is_some(),
             screen,

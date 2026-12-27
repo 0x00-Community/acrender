@@ -258,6 +258,8 @@ pub(crate) fn text_ink(
     let mut open: Option<(NodeId, Rect)> = None;
     // (an element's reach, shift and layer are the same for each of its items, and the rects below
     // move monotonically with an item's bounds, so a piece's rects are the bounds of its items')
+    let root = nodes.get(root_id);
+    let lines_around = root.and_then(|root| root.outsets_of_decorations_around());
     for piece in &text.pieces {
         let Some(style) = nodes.get(piece.node).and_then(|node| node.style()) else {
             continue;
@@ -271,6 +273,7 @@ pub(crate) fn text_ink(
         );
         if piece.run {
             reach = reach.max(text_outsets(style));
+            reach = lines_around.map_or(reach, |lines| reach.max(lines));
         }
         let (layer, shift) = text.placement(root_id, piece);
         let piece = Rect::new(

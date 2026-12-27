@@ -234,6 +234,7 @@ impl BaseDocument {
             self.note_base_select(node_id);
         }
         self.scroll_anchors_restyled(node_id, old.as_deref(), new.as_deref());
+        self.repaint_decorated(node_id, old.as_deref(), new.as_deref());
         let damage = style_damage(old.as_deref(), new.as_deref(), impact, pseudo);
         let puts = |style: &Option<Arc<ComputedStyle>>| {
             (style.as_ref()).is_some_and(|style| crate::layout::content_image::puts_one(style))
