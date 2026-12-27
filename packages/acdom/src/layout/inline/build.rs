@@ -338,6 +338,8 @@ fn build_with_marks(
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
     text_layout.bidi_controls = bidi.done(); // acrender
     text_layout.hyphens = hyphens::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale); // acrender
+    text_layout.emphasis = // acrender
+        super::Emphasis::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale);
     text_layout.clones = super::clones::Clones::find(&text_layout.layout); // acrender
     let boxes = || (text_layout.layout.inline_boxes()).map(|ibox| (ibox.id, ibox.index));
     let levels = match boxes().len() {

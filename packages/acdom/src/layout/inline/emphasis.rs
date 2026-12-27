@@ -1,0 +1,447 @@
+//! acrender: emphasis marks (css-text-decor-4 §3): a small mark over or under each character.
+//!
+//! The mark of an element is shaped once, in its style at half the size ([`EmphasisMark`]); paint draws it
+//! at the middle of each character that takes one ([`takes_mark`]). Marks need room half as high as the text
+//! beyond its em box. Where the lines do not leave that, they are put further apart once they are
+//! broken ([`moved`]), and the first one further down. As in Chrome a mark may be in the room that is
+//! free on the line before, and for the first line in the padding and the margin over the box.
+use std::collections::HashMap;
+
+use acss::ComputedStyle;
+use acss::values::text::{TextEmphasisPosition, TextEmphasisStyle};
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
+use icu_segmenter::GraphemeClusterSegmenter;
+use parley::{FontContext, Layout, LayoutContext, PositionedLayoutItem, TextWrapMode};
+use taffy::Point;
+
+use super::super::first_line::Styles;
+use super::super::text_transform::GENERAL_CATEGORY;
+use crate::acss_to_parley;
+use crate::node::{InlineEdge, TextBrush, TextLayout};
+use crate::traits::node_id::NodeId;
+
+/// The emphasis marks of an inline root
+#[derive(Clone, Default)]
+pub struct Emphasis {
+    marks: HashMap<TextBrush, EmphasisMark>,
+    /// The boxes in the lines that have some, by their ids, which leave room for them as well
+    boxes: HashMap<u64, Room>,
+}
+
+/// The emphasis mark of the text of an element, in the pixels of the layout
+#[derive(Clone)]
+pub struct EmphasisMark {
+    pub layout: Layout<TextBrush>,
+    /// Where the middle of the mark is from where it starts
+    pub middle: f32,
+    /// Where its baseline is from that of the text
+    pub baseline: f32,
+    /// How much of the width of a character is the space between letters
+    pub spacing: f32,
+    room: Room,
+}
+
+/// How much room marks need, and where
+#[derive(Clone, Copy)]
+struct Room {
+    under: bool,
+    height: f32,
+}
+
+impl Room {
+    fn of(style: &ComputedStyle, scale: f32) -> Option<Self> {
+        if *style.groups.text_emphasis_style() == TextEmphasisStyle::None {
+            return None;
+        }
+        let under = matches!(
+            style.groups.text_emphasis_position(),
+            TextEmphasisPosition::Side { under: true, .. }
+        );
+        Some(Self {
+            under,
+            height: acss_to_parley::font_size(style) * scale / 2.0,
+        })
+    }
+
+    /// How far beyond a box it is over and under it
+    fn sides(room: Option<&Self>) -> [Option<f32>; 2] {
+        let side = |under| room.filter(|room| room.under == under);
+        [false, true].map(|under| side(under).map(|room| room.height))
+    }
+}
+
+impl Emphasis {
+    pub fn is_empty(&self) -> bool {
+        self.marks.is_empty() && self.boxes.is_empty()
+    }
+
+    /// The mark of the text with `brush`
+    pub fn mark(&self, brush: TextBrush) -> Option<&EmphasisMark> {
+        self.marks.get(&brush)
+    }
+
+    /// The marks of what is in `layout`, just built
+    pub(super) fn find(
+        nodes: &crate::NodeTree,
+        layout: &Layout<TextBrush>,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+        font_ctx: &mut FontContext,
+        scale: f32,
+    ) -> Self {
+        let mut found = Self::default();
+        for style in layout.styles() {
+            let brush = style.brush;
+            if found.marks.contains_key(&brush) {
+                continue;
+            }
+            let first_line = brush.first_line;
+            let styles = Styles { nodes, first_line };
+            if let Some(node) = nodes.get(brush.id)
+                && let Some(style) = styles.of(node)
+                && let Some(room) = Room::of(style, scale)
+                && let Some(mark) =
+                    EmphasisMark::shape(nodes, (brush, style), room, layout_ctx, font_ctx, scale)
+            {
+                found.marks.insert(brush, mark);
+            }
+        }
+        for ibox in layout.inline_boxes() {
+            if InlineEdge::of(ibox.id).is_none()
+                && let Some(node) = nodes.get(NodeId::from_u64(ibox.id))
+                && let Some(room) = node.style().and_then(|style| Room::of(style, scale))
+            {
+                found.boxes.insert(ibox.id, room);
+            }
+        }
+        found
+    }
+}
+
+impl EmphasisMark {
+    fn shape(
+        nodes: &crate::NodeTree,
+        (brush, style): (TextBrush, &ComputedStyle),
+        room: Room,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+        font_ctx: &mut FontContext,
+        scale: f32,
+    ) -> Option<Self> {
+        let text = match style.groups.text_emphasis_style() {
+            TextEmphasisStyle::None => return None,
+            TextEmphasisStyle::String(text) => first_grapheme(text),
+            TextEmphasisStyle::Mark { open, shape } => match (shape.as_deref(), open) {
+                (Some("dot"), false) => "\u{2022}",
+                (Some("dot"), true) => "\u{25e6}",
+                (Some("double-circle"), false) => "\u{25c9}",
+                (Some("double-circle"), true) => "\u{25ce}",
+                (Some("triangle"), false) => "\u{25b2}",
+                (Some("triangle"), true) => "\u{25b3}",
+                (Some("sesame"), false) => "\u{fe45}",
+                (Some("sesame"), true) => "\u{fe46}",
+                (_, false) => "\u{25cf}",
+                (_, true) => "\u{25cb}",
+            },
+        };
+        crate::fonts::seed_fallbacks(&mut font_ctx.collection, text);
+        nodes.web_fonts.want_styled(font_ctx, style, text);
+        // (the mark is next to the em box of the text, with its own)
+        let over = crate::font_metrics::primary_em_over(font_ctx, style);
+        let spacing = acss_to_parley::letter_spacing(style) * scale;
+        let language = nodes.get(brush.id).and_then(|node| node.language());
+        let style = acss_to_parley::style(brush.id, style, language);
+        let style = parley::TextStyle {
+            brush,
+            font_size: style.font_size / 2.0,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            text_wrap_mode: TextWrapMode::NoWrap,
+            vertical_align: Default::default(),
+            ..style
+        };
+        let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &style);
+        builder.push_text(text);
+        let mut layout = builder.build().0;
+        layout.break_all_lines(None);
+        let (middle, baseline) = {
+            let line = layout.lines().next()?;
+            let run = line.items().find_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(run) => Some(run),
+                PositionedLayoutItem::InlineBox(_) => None,
+            })?;
+            let (size, own) = (room.height, em_over(run.run()));
+            let baseline = match room.under {
+                false => -(over * size * 2.0).round() - ((1.0 - own) * size).round(),
+                true => ((1.0 - over) * size * 2.0).round() + (own * size).round(),
+            };
+            (middle_of(&run)?, baseline)
+        };
+        Some(Self {
+            layout,
+            middle,
+            baseline,
+            spacing,
+            room,
+        })
+    }
+}
+
+fn first_grapheme(text: &str) -> &str {
+    let end = GraphemeClusterSegmenter::new().segment_str(text).nth(1);
+    &text[..end.unwrap_or(0)]
+}
+
+/// Where the middle of what the first glyph of `run` draws is
+fn middle_of(run: &parley::GlyphRun<'_, TextBrush>) -> Option<f32> {
+    let glyph = run.positioned_glyphs().next()?;
+    let font = run.run().font();
+    let font = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
+    let coords: Vec<skrifa::instance::NormalizedCoord> = (run.run().normalized_coords().iter())
+        .map(|coord| skrifa::instance::NormalizedCoord::from_bits(coord.to_bits()))
+        .collect();
+    let size = skrifa::instance::Size::new(run.run().font_size());
+    let location = skrifa::instance::LocationRef::new(&coords);
+    let bounds = skrifa::metrics::GlyphMetrics::new(&font, size, location)
+        .bounds(skrifa::GlyphId::new(glyph.id));
+    let own = bounds.map_or(glyph.advance / 2.0, |ink| (ink.x_min + ink.x_max) / 2.0);
+    Some(glyph.x + own)
+}
+
+/// Whether the character `text` takes an emphasis mark: not white space, and no punctuation but
+/// what stands for a word (css-text-decor-4 §3.1)
+pub fn takes_mark(text: &str) -> bool {
+    let Some(c) = text.chars().next() else {
+        return false;
+    };
+    let category = GENERAL_CATEGORY.get(c);
+    match category {
+        GeneralCategory::Unassigned
+        | GeneralCategory::Control
+        | GeneralCategory::Format
+        | GeneralCategory::SpaceSeparator
+        | GeneralCategory::LineSeparator
+        | GeneralCategory::ParagraphSeparator => false,
+        _ if GeneralCategoryGroup::Punctuation.contains(category) => matches!(
+            c,
+            '#' | '%'
+                | '&'
+                | '@'
+                | '\u{a7}'
+                | '\u{b6}'
+                | '\u{609}'
+                | '\u{60a}'
+                | '\u{66a}'
+                | '\u{2030}'
+                | '\u{2031}'
+                | '\u{204a}'
+                | '\u{204b}'
+                | '\u{2053}'
+                | '\u{303d}'
+                | '\u{fe5f}'
+                | '\u{fe60}'
+                | '\u{fe6a}'
+                | '\u{fe6b}'
+                | '\u{ff03}'
+                | '\u{ff05}'
+                | '\u{ff06}'
+                | '\u{ff20}'
+        ),
+        _ => true,
+    }
+}
+
+/// How much of the em box of the font of `run` is over the baseline
+fn em_over(run: &parley::Run<'_, TextBrush>) -> f32 {
+    let (font, metrics) = (run.font(), run.font_metrics());
+    skrifa::FontRef::from_index(font.data.as_ref(), font.index).map_or(0.8, |font| {
+        crate::font_metrics::em_over(&font, (metrics.ascent, metrics.descent))
+    })
+}
+
+/// How far (CSS px) each line of `inline` goes down for the marks of the lines, and how much higher all of them
+/// are then, when some do. `free`: the room over the first line, in the pixels of the layout
+pub(super) fn moved(inline: &TextLayout, free: f32, scale: f32) -> Option<(Vec<Point<f32>>, f32)> {
+    let emphasis = &inline.emphasis;
+    if emphasis.is_empty() {
+        return None;
+    }
+    let mut ems: HashMap<(u64, u32), f32> = HashMap::new();
+    let count = inline.layout.len() - usize::from(inline.ends_with_no_line());
+    let mut moved = Vec::with_capacity(inline.layout.len());
+    let mut down = 0.0;
+    // how far what is on the line before goes beyond it, or how far it stays inside
+    let mut before = -free;
+    for line in inline.layout.lines().take(count) {
+        let metrics = line.metrics();
+        let [mut over, mut under] = [f32::NEG_INFINITY; 2];
+        let mut has_marks = [false; 2];
+        for item in line.items() {
+            let (top, bottom, room) = match &item {
+                PositionedLayoutItem::GlyphRun(run) => {
+                    let (font, size) = (run.run().font(), run.run().font_size());
+                    let part = *(ems.entry((font.data.id(), font.index)))
+                        .or_insert_with(|| em_over(run.run()));
+                    let top = run.baseline() - part * size;
+                    let mark = emphasis.marks.get(&run.style().brush);
+                    (top, top + size, mark.map(|mark| &mark.room))
+                }
+                PositionedLayoutItem::InlineBox(ibox) if InlineEdge::of(ibox.id).is_none() => {
+                    let room = emphasis.boxes.get(&ibox.id);
+                    (ibox.y, ibox.y + ibox.height, room)
+                }
+                PositionedLayoutItem::InlineBox(_) => continue,
+            };
+            let [for_over, for_under] = Room::sides(room);
+            has_marks[0] |= for_over.is_some();
+            has_marks[1] |= for_under.is_some();
+            over = over.max(metrics.block_min_coord - top + for_over.unwrap_or(0.0));
+            under = under.max(bottom - metrics.block_max_coord + for_under.unwrap_or(0.0));
+        }
+        // (text without marks may be higher than its line)
+        let reach = |far: f32, has_marks: bool| match has_marks {
+            true => far,
+            false if far.is_finite() => far.min(0.0),
+            false => 0.0,
+        };
+        down += (before + reach(over, has_marks[0])).max(0.0);
+        moved.push(Point {
+            x: 0.0,
+            y: down / scale,
+        });
+        before = reach(under, has_marks[1]);
+    }
+    let height = down + before.max(0.0);
+    moved.resize(
+        inline.layout.len(),
+        Point {
+            x: 0.0,
+            y: height / scale,
+        },
+    );
+    (height > 0.0).then_some((moved, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, QualName, ns, test_html};
+
+    fn load(html: &str) -> BaseDocument {
+        let config = DocumentConfig {
+            font_ctx: Some(test_html::go_mono_font_ctx()),
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        };
+        let html = format!(
+            "<style>body {{ margin: 0; font: 40px/40px monospace }} em {{ font-style: normal; \
+             text-emphasis: dot }}</style>{html}"
+        );
+        let mut doc = test_html::load(&html, config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    /// How far the lines of `#p` are apart, how much further the first is down than without marks, and
+    /// how much higher `#p` is
+    fn lines(css: &str, content: &str) -> (Vec<f32>, f32, f32) {
+        let measured = |on: &str| {
+            let doc = load(&format!("<div id=p style='{css}; {on}'>{content}</div>"));
+            let node = &doc.nodes[doc.get_element_by_id("p").unwrap()];
+            let inline = (node.element_data().unwrap().inline_layout_data.as_ref()).unwrap();
+            let lines = inline.layout.lines().map(|line| line.metrics().baseline);
+            (lines.collect::<Vec<_>>(), node.final_layout().size.height)
+        };
+        let (with, height) = measured("");
+        let (without, plain) = measured("text-emphasis: none !important");
+        let apart = with.windows(2).map(|two| two[1] - two[0]).collect();
+        (apart, with[0] - without[0], height - plain)
+    }
+
+    #[test]
+    fn lines_make_room_for_the_marks_between_them() {
+        let over = "text-emphasis: dot";
+        let under = "text-emphasis: dot; text-emphasis-position: under";
+        let text = "aa<br>bb<br>cc";
+        for (css, content, apart) in [
+            // half the size of the text is needed next to its em box, which is 3px lower than a line of
+            // 40px here. As in Chrome that much of the line before is not kept free
+            (over.to_owned(), text, [57.0, 57.0]),
+            (under.to_owned(), text, [60.0, 60.0]),
+            (format!("{over}; line-height: 50px"), text, [60.0, 60.0]),
+            (format!("{over}; line-height: 60px"), text, [60.0, 60.0]),
+            (format!("{over}; line-height: 80px"), text, [80.0, 80.0]),
+            // of the marks that are there
+            (String::new(), "aa<br><em>bb</em><br>cc", [57.0, 40.0]),
+            (
+                String::new(),
+                "aa<br><em style='text-emphasis-position: under'>bb</em><br>cc",
+                [40.0, 60.0],
+            ),
+            (
+                String::new(),
+                "<em style='text-emphasis-position: under'>aa</em><br><em>bb</em><br>cc",
+                [80.0, 40.0],
+            ),
+            (String::new(), "aa<br>b<em></em>b<br>cc", [40.0, 40.0]),
+        ] {
+            let found = lines(&css, content).0;
+            assert_eq!(found, apart, "{css} {content}");
+        }
+    }
+
+    #[test]
+    fn the_first_line_uses_the_room_over_the_box() {
+        let over = "text-emphasis: dot; line-height: 80px";
+        assert_eq!(lines(over, "a"), (vec![], 0.0, 0.0));
+        let over = "text-emphasis: dot";
+        let (_, down, higher) = lines(over, "a");
+        assert!(
+            (15.0..=25.0).contains(&down) && down == higher,
+            "{down} {higher}"
+        );
+        for room in [
+            "margin-top: 25px",
+            "padding-top: 25px",
+            "padding-top: 25px; border-top: 1px solid",
+            "margin-top: 12px; padding-top: 13px",
+        ] {
+            assert_eq!(lines(&format!("{over}; {room}"), "a").1, 0.0, "{room}");
+        }
+        for none in [
+            "margin-top: 25px; border-top: 1px solid",
+            "margin-top: 25px; overflow: auto",
+            "margin-top: 25px; display: inline-block",
+        ] {
+            assert_eq!(lines(&format!("{over}; {none}"), "a").1, down, "{none}");
+        }
+        let under = "text-emphasis: dot; text-emphasis-position: under; padding: 25px";
+        let (_, down, higher) = lines(under, "a");
+        assert!(down == 0.0 && (15.0..=25.0).contains(&higher), "{higher}");
+    }
+
+    #[test]
+    fn marks_that_come_and_go_move_the_lines() {
+        let mut doc = load("<div id=p>aa<br><em id=e>bb</em></div>");
+        let node = doc.get_element_by_id("p").unwrap();
+        let height = |doc: &BaseDocument| doc.nodes[node].final_layout().size.height;
+        assert_eq!(height(&doc), 97.0);
+        let em = doc.get_element_by_id("e").unwrap();
+        for (style, expected) in [("text-emphasis: none", 80.0), ("", 97.0)] {
+            let name = QualName::new(None, ns!(), "style".into());
+            doc.mutate().set_attribute(em, name, style);
+            doc.resolve(0.0);
+            assert_eq!(height(&doc), expected, "{style}");
+        }
+    }
+
+    #[test]
+    fn white_space_and_most_punctuation_have_no_mark() {
+        for text in ["a", "中", "1", "%", "&", "＠", "e\u{301}", "👍🏽", "+", "§"] {
+            assert!(super::takes_mark(text), "{text}");
+        }
+        for text in [
+            "", " ", "\u{3000}", "\n", ",", "。", "（", "-", "\u{ad}", "\u{2066}",
+        ] {
+            assert!(!super::takes_mark(text), "{text:?}");
+        }
+    }
+}

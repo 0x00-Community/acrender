@@ -637,6 +637,8 @@ pub(crate) fn style_damage(
                     || o.overflow_wrap() != n.overflow_wrap()
                     || o.letter_spacing() != n.letter_spacing()
                     || o.word_spacing() != n.word_spacing()
+                    || o.text_emphasis_style() != n.text_emphasis_style()
+                    || o.text_emphasis_position() != n.text_emphasis_position()
                     || o.text_rendering() != n.text_rendering()))
     };
     // acrender: whether the box is a stacking context decides where it paints (as a layer or in its

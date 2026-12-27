@@ -82,6 +82,8 @@ pub struct TextLayout {
     pub bidi_controls: Vec<usize>,
     /// acrender: the soft hyphens in `text` that a line may end with, and what is drawn there
     pub hyphens: super::SoftHyphens,
+    /// acrender: the marks of `text-emphasis`
+    pub emphasis: super::Emphasis,
     /// acrender: the edges of inline elements that are repeated on each of their lines
     pub clones: super::Clones,
     /// acrender: the edges of inline elements (their inline box ids, sorted) that stand in what is

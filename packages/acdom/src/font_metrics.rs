@@ -331,6 +331,32 @@ pub(crate) fn line_metrics(
     }
 }
 
+/// acrender: how much of the em box of a font is over the baseline, as Blink has it: what its
+/// typographic metrics, or else its `(ascent, descent)`, have over it, of one em
+pub(crate) fn em_over(font: &skrifa::FontRef<'_>, (ascent, descent): (f32, f32)) -> f32 {
+    use skrifa::raw::TableProvider as _;
+    let part = |over: f32, under: f32| {
+        let height = over + under;
+        (height > 0.0 && over >= 0.0 && over <= height).then(|| over / height)
+    };
+    let typographic = font.os2().ok().and_then(|table| {
+        let (over, under) = (table.s_typo_ascender(), table.s_typo_descender());
+        part(over.into(), -f32::from(under))
+    });
+    typographic.or_else(|| part(ascent, descent)).unwrap_or(0.8)
+}
+
+/// acrender: [`em_over`] of the first available font of text styled `style`
+pub(crate) fn primary_em_over(font_ctx: &mut FontContext, style: &acss::ComputedStyle) -> f32 {
+    let font = find_font_for(&mut query_for(font_ctx, style), ' ');
+    font.and_then(|font| {
+        let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+        let metrics = Metrics::new(&font, Size::unscaled(), LocationRef::default());
+        Some(em_over(&font, (metrics.ascent, -metrics.descent)))
+    })
+    .unwrap_or(0.8)
+}
+
 /// acrender: the height of the primary font of `layout` (the font of its first glyph run) and its
 /// `normal` line spacing, as Blink's `FontMetrics` rounds them: ascent, descent and line gap each
 /// to whole device pixels (CSS px)

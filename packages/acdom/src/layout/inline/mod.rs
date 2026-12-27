@@ -4,6 +4,7 @@ pub(super) mod boxes;
 mod breaks; // acrender
 mod build;
 mod clones; // acrender
+mod emphasis; // acrender
 mod first_line; // acrender
 #[cfg(feature = "floats")]
 mod floats; // acrender
@@ -17,6 +18,7 @@ mod tabs; // acrender
 pub(crate) use boxes::overflow_reach; // acrender
 pub(crate) use build::build_inline_layout_into;
 pub use clones::{CloneSide, Clones, repeats_edges}; // acrender
+pub use emphasis::{Emphasis, EmphasisMark, takes_mark}; // acrender
 pub use hyphens::SoftHyphens; // acrender
 pub(crate) use initial_letter::{InitialLetter, initial_letter}; // acrender
 #[cfg(test)]

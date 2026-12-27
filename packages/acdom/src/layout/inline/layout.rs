@@ -240,6 +240,17 @@ impl LayoutPassState<'_> {
             }
         };
 
+        // acrender: where the marks over the first line may be, over the box
+        let margin_above = match has_styles_preventing_being_collapsed_through {
+            true if border.top > 0.0 || !style.is_block() || is_scroll_container => 0.0,
+            _ => {
+                style
+                    .margin()
+                    .resolve_or_zero(parent_size.width, resolve_calc_value)
+                    .top
+            }
+        }
+        .max(0.0);
         let suppresses_baseline = style.contain().suppresses_baseline();
         drop(style);
 
@@ -917,12 +928,19 @@ impl LayoutPassState<'_> {
             forced_lines = balanced;
         };
         self.nodes[node_id].element_data_mut().unwrap().line_starts = line_starts;
+        // acrender: the height the marks of `text-emphasis` add to the lines
+        let mut for_marks = 0.0;
         if places.is_none() {
             // acrender: the hyphens the lines end with, whose lines stay where they are
             let hyphenated = super::hyphens::show(&mut inline_layout, &mut forced_lines);
             inline_layout.forced_lines = forced_lines;
             if hyphenated {
                 place_lines(&mut inline_layout, &[], width, scale);
+            }
+            let free = (padding.top + margin_above) * scale;
+            if let Some((moved, height)) = super::emphasis::moved(&inline_layout, free, scale) {
+                place_lines(&mut inline_layout, &moved, width, scale);
+                for_marks = height;
             }
         }
 
@@ -966,6 +984,7 @@ impl LayoutPassState<'_> {
         if has_inline_content {
             height += skipped;
         }
+        height += for_marks;
 
         // A forced line break (e.g. `<br>` or a preserved newline) at the end of the inline
         // content ends the final line box without starting a new one. Parley still emits an

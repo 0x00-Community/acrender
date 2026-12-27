@@ -24,6 +24,7 @@ use crate::selection::{Repainted, Selected};
 use crate::values;
 
 mod decoration;
+mod emphasis; // acrender
 mod ink;
 mod line_run; // acrender
 mod order; // acrender
@@ -1563,6 +1564,8 @@ pub(crate) fn stroke_text<'a>(
                             glyphs(chosen),
                         )
                     };
+                let marks = emphasis::Marks::of(doc, &glyph_run, root_text);
+                let marks = marks.map(|marks| marks.up_to(cut_here.map(|(limit, _)| limit)));
                 let rest = look.as_ref().map(|_| false);
                 // acrender: the text of a box with `visibility: hidden` is not painted; decorations its
                 // ancestors propagate are still drawn under the visible text around it
@@ -1600,7 +1603,12 @@ pub(crate) fn stroke_text<'a>(
                             scale,
                             transform,
                             bounds,
-                            |scene: &mut _, paint, at| paint_glyphs(scene, paint, at, rest),
+                            |scene: &mut _, paint, at| {
+                                paint_glyphs(scene, paint, at, rest);
+                                if let Some(marks) = &marks {
+                                    marks.paint(scene, scale, paint, at);
+                                }
+                            },
                         );
                         let shadows = look.as_ref().and_then(|(l, _)| l.shadows.as_deref());
                         shadow::draw_text_shadows(
@@ -1636,6 +1644,10 @@ pub(crate) fn stroke_text<'a>(
                 if let Some((look, _)) = &look {
                     let color = look.color.unwrap_or(text_color);
                     paint_glyphs(scene, color, transform, Some(true));
+                }
+                if let (Some(marks), Some(own)) = (&marks, own) {
+                    let color = color.unwrap_or_else(|| emphasis::color(own));
+                    marks.paint(scene, scale, color, transform);
                 }
                 // "…" in the box's own font and colour
                 if let (Some((_, x)), Some((_, marker))) = (cut_here, &ellipsis) {
