@@ -957,19 +957,29 @@ impl Timeline {
         out
     }
 
-    /// When something changes next: now if an animation runs, or the time of the next begin
-    pub(crate) fn wakes(&self, runs: impl Fn(NodeId) -> bool) -> Option<Time> {
+    /// When something changes next: now, or before, if it does all the time. `step` says at which part of its simple
+    /// duration an animation changes something next, from the part it is at; the end of that is known here
+    pub(crate) fn wakes(&self, step: impl Fn(NodeId, f64) -> Option<f64>) -> Option<Time> {
         let now = self.now?;
-        let next = |index: usize| {
-            let animation = &self.animations[index];
-            let running = animation.active
-                && animation.spec.simple_duration() != INDEFINITE
-                && runs(animation.node);
-            if running {
-                Some(now)
-            } else {
-                self.next_change(index)
+        let within = |animation: &Animation| {
+            let (simple, begin) = (animation.spec.simple_duration(), animation.current?.begin);
+            let passed = now.saturating_sub(begin);
+            let runs = animation.active && passed < animation.spec.repeating_duration();
+            if !runs || simple == INDEFINITE || simple <= 0 {
+                return None;
             }
+            let part = (passed % simple) as f64 / simple as f64;
+            let next = step(animation.node, part).map_or(1.0, |next| next.min(1.0));
+            let next = (next * simple as f64).ceil() as Time;
+            Some(
+                begin
+                    .saturating_add(passed - passed % simple)
+                    .saturating_add(next),
+            )
+        };
+        let next = |index: usize| {
+            let times = [within(&self.animations[index]), self.next_change(index)];
+            times.into_iter().flatten().min()
         };
         (0..self.animations.len()).filter_map(next).min()
     }

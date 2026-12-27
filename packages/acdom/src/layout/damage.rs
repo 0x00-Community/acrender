@@ -904,6 +904,7 @@ impl BaseDocument {
             // Element will always exist due to resize_with above
             elem_images[idx] = new_image;
         }
+        self.note_moving_images(node_id); // acrender
     }
 }
 

@@ -1112,6 +1112,8 @@ pub struct RasterImageData {
     pub display_p3: Option<Blob<u8>>,
     /// acrender: how to get the pixels as the file has them, of an image its EXIF orientation turned
     pub(crate) turned: Option<Arc<crate::image_color::Turned>>,
+    /// acrender: the frames of an image that moves; `data` is the first
+    pub(crate) moving: Option<Arc<crate::moving::Moving>>,
 }
 impl RasterImageData {
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
@@ -1122,6 +1124,7 @@ impl RasterImageData {
             origin_clean: true,
             display_p3: None,
             turned: None,
+            moving: None,
         }
     }
 

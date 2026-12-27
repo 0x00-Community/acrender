@@ -302,6 +302,11 @@ pub struct BaseDocument {
     pub(crate) has_active_animations: bool,
     /// Whether there are subdocuments that are animating (so we should re-render every frame)
     pub(crate) subdoc_is_animating: bool,
+    /// acrender: the elements that may show images that move (moving.rs)
+    pub(crate) moving_images: HashSet<NodeId>,
+    /// acrender: when one of those on the screen, or in a subdocument something, changes next
+    pub(crate) images_move_at: Option<f64>,
+    pub(crate) subdocs_wake_at: Option<f64>,
 
     /// Map of id attribute values to node IDs for fast lookups.
     /// May contain multiple nodes for the same id: `get_element_by_id`
@@ -547,6 +552,9 @@ impl BaseDocument {
             mousedown_node_id: None,
             has_active_animations: false,
             subdoc_is_animating: false,
+            moving_images: HashSet::default(),
+            images_move_at: None,
+            subdocs_wake_at: None,
             sub_document_nodes: HashSet::new(),
             canvas_pictures: HashMap::new(),
             shadows: Default::default(),
@@ -2147,6 +2155,7 @@ impl BaseDocument {
                         layer.status = Status::Ok;
                         layer.image = image.clone();
                     }
+                    self.note_moving_images(node_id);
                     // acrender: the mask of what is in an `<svg>`, which paints it
                     #[cfg(feature = "svg")]
                     if let Some(svg) = self.outermost_svg(node_id)
@@ -2743,16 +2752,23 @@ impl BaseDocument {
     }
 
     pub fn is_animating(&self) -> bool {
-        #[cfg(feature = "svg")]
-        if self.has_running_svg_animations() {
-            return true;
-        }
         self.has_active_animations
             | self.subdoc_is_animating
             | !self.scroll_animations.is_empty()
             | self.scroll_snap.is_waiting()
             | self.scroll_states.behind
             | self.scrollbars_animating()
+            | self.wakes_at().is_some_and(|at| at <= self.animation_clock)
+    }
+
+    /// acrender: when the picture changes next though nothing else does, in the seconds that [`Self::resolve`]
+    /// takes: images that move, and SVG animations that wait. What runs all the time is not in it
+    /// ([`Self::is_animating`])
+    pub fn wakes_at(&self) -> Option<f64> {
+        let times = self.images_move_at.into_iter().chain(self.subdocs_wake_at);
+        #[cfg(feature = "svg")]
+        let times = times.chain(self.svg_animations_wake_at());
+        times.reduce(f64::min)
     }
 
     /// Record pending [`DeviceChanges`] and request a redraw so that they are

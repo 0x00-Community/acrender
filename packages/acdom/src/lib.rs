@@ -77,6 +77,7 @@ mod iframe;
 mod image_color; // acrender
 /// Integration of taffy and the DOM.
 mod layout;
+mod moving; // acrender
 mod mutator;
 mod preload; // acrender
 mod query_selector;

@@ -144,6 +144,23 @@ impl Pace {
             part: curve.map_or(part, |curve| eased(curve, part)),
         }
     }
+
+    /// Where it is at another value than at `part`, in a list of `count` ones: at `part` when it is between two
+    pub(super) fn next_step(&self, part: f64, count: usize) -> Option<f64> {
+        if self.calc != Calc::Discrete {
+            return (count > 1).then_some(part);
+        }
+        if !self.times.is_empty() {
+            return self.times.iter().copied().find(|&time| time > part);
+        }
+        // (a value that lingers is there at the moment the next one is due)
+        let steps = part * count as f64;
+        let next = match self.lingers {
+            true => steps.ceil().max(1.0),
+            false => steps.floor() + 1.0,
+        };
+        (next < count as f64).then(|| next / count as f64)
+    }
 }
 
 fn curve(text: &str) -> Option<Curve> {
@@ -172,6 +189,32 @@ fn eased(&[x1, y1, x2, y2]: &Curve, x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_discrete_changes_at_its_steps() {
+        let discrete = |lingers| Pace {
+            calc: Calc::Discrete,
+            times: Vec::new(),
+            curves: Vec::new(),
+            lingers,
+        };
+        let next = |part| discrete(false).next_step(part, 4);
+        let found = [0.0, 0.3, 0.5, 0.75].map(next);
+        assert_eq!(found, [Some(0.25), Some(0.5), Some(0.75), None]);
+        assert_eq!(discrete(true).next_step(0.5, 2), Some(0.5));
+        assert_eq!(discrete(true).next_step(0.6, 2), None);
+        assert_eq!(discrete(false).next_step(0.0, 1), None);
+        let times = Pace {
+            times: vec![0.0, 0.1, 0.9],
+            ..discrete(false)
+        };
+        assert_eq!(times.next_step(0.1, 3), Some(0.9));
+        let even = Pace {
+            calc: Calc::Linear,
+            ..discrete(false)
+        };
+        assert_eq!(even.next_step(0.3, 2), Some(0.3));
+    }
 
     fn pace(of: &[(&str, &'static str)], count: usize) -> Option<Pace> {
         let attr = |name: &str| of.iter().find(|(n, _)| *n == name).map(|(_, value)| *value);

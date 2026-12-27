@@ -595,7 +595,7 @@ pub(crate) fn to_peniko_image(
 ) -> peniko::ImageBrush {
     peniko::ImageBrush {
         image: ImageData {
-            data: image.data.clone(),
+            data: image.pixels(),
             format: peniko::ImageFormat::Rgba8,
             width: image.width,
             height: image.height,

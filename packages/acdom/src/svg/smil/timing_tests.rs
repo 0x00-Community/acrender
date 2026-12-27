@@ -319,12 +319,20 @@ fn attributes_change_while_it_runs() {
 #[test]
 fn the_clock_wakes_for_what_comes_next() {
     let timeline = started(&["begin=3s | dur=1s", "begin=2s"]);
-    assert_eq!(timeline.wakes(|_| true).map(seconds), Some(2.0));
+    let always = |_, part| Some(part);
+    assert_eq!(timeline.wakes(always).map(seconds), Some(2.0));
     let running = started(&["dur=1s"]);
-    assert_eq!(running.wakes(|_| true), Some(0));
-    assert_eq!(running.wakes(|_| false).map(seconds), Some(1.0));
+    assert_eq!(running.wakes(always), Some(0));
+    assert_eq!(running.wakes(|_, _| None).map(seconds), Some(1.0));
+    let mut repeats = started(&["dur=2s | repeatCount=3"]);
+    run(&mut repeats, &[2.5]);
+    assert_eq!(repeats.wakes(always).map(seconds), Some(2.5));
+    let half = |_, part| (part < 0.5).then_some(0.5);
+    assert_eq!(repeats.wakes(half).map(seconds), Some(3.0));
+    run(&mut repeats, &[3.0]);
+    assert_eq!(repeats.wakes(half).map(seconds), Some(4.0));
     let held = started(&["begin=0s"]);
-    assert_eq!(held.wakes(|_| true), None);
+    assert_eq!(held.wakes(always), None);
 }
 
 #[test]

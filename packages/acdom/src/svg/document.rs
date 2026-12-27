@@ -32,7 +32,7 @@ const KEPT: usize = 4;
 const DEEPEST: usize = 256;
 
 /// An `<svg>` as an image fills what it is shown in, whatever its style says of its size (Blink's
-/// `SVGImageForContainer`), and nothing in it moves
+/// `SVGImageForContainer`), and its styles do not change
 const STYLES: &str = "@namespace svg url(http://www.w3.org/2000/svg);
     svg|svg:root {
         display: block !important; box-sizing: content-box !important; overflow: hidden !important;
@@ -40,7 +40,7 @@ const STYLES: &str = "@namespace svg url(http://www.w3.org/2000/svg);
         height: 100% !important; min-height: 0 !important; max-height: none !important;
         aspect-ratio: auto !important; zoom: 1 !important;
     }
-    *, *::before, *::after { animation: none !important; transition: none !important; }";
+    *, *::before, *::after { transition: none !important; }";
 
 /// What an image is painted for
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +55,13 @@ pub struct Look {
 }
 
 impl Look {
+    /// What an image is laid out for before it is known how it is shown
+    const UNKNOWN: Self = Self {
+        size: (300.0, 150.0),
+        dark: false,
+        fitted: false,
+    };
+
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() <= 1e-4 * a.abs().max(b.abs())
     }
@@ -228,7 +235,7 @@ fn view_of_spec(spec: &str) -> Option<View> {
 impl Default for View {
     fn default() -> Self {
         Self {
-            size: (300.0, 150.0),
+            size: Look::UNKNOWN.size,
             shows: None,
             aspect: None,
             transform: Affine::IDENTITY,
@@ -274,12 +281,20 @@ struct Open {
     /// it is the same picture at every size of the same ratio
     scales: bool,
     painted: Vec<(Look, Arc<Painted>)>,
+    /// for an image that moves, when it was first on a screen, in seconds of the clock of the document that shows it
+    since: Option<f64>,
+    /// how long it is shown, in seconds
+    time: f64,
+    /// when it changes next, of the same
+    next: Option<f64>,
 }
 
 /// The document of an SVG image
 pub struct SvgDocument {
     dimensions: SvgIntrinsicDimensions,
     bytes: usize,
+    /// it may have animations, or images that move
+    moves: bool,
     open: Mutex<Open>,
 }
 
@@ -305,6 +320,19 @@ fn has_viewport_units(text: &str) -> bool {
             && v.eq_ignore_ascii_case(&b'v')
             && matches!(unit.to_ascii_lowercase(), b'w' | b'h' | b'i' | b'b' | b'm')
     })
+}
+
+/// Whether something in `text` may move by itself
+fn may_move(text: &str) -> bool {
+    let words = ["animate", "<set", ":set", "@keyframes"];
+    let files = [
+        "data:image/gif",
+        "data:image/webp",
+        "data:image/apng",
+        "data:image/png",
+        "data:image/svg",
+    ];
+    (words.iter().chain(&files)).any(|word| text.contains(word))
 }
 
 impl Source {
@@ -422,16 +450,21 @@ impl SvgDocument {
                     || (absolute(dimensions.width) && absolute(dimensions.height))
             };
         let bytes = text.len() + root.descendants().count() * 512;
+        let moves = may_move(&text);
         drop(xml);
         Ok(Self {
             dimensions,
             bytes,
+            moves,
             open: Mutex::new(Open {
                 source,
                 made: usize::from(doc.is_some()),
                 doc,
                 scales,
                 painted: Vec::new(),
+                since: None,
+                time: 0.0,
+                next: Some(0.0),
             }),
         })
     }
@@ -466,6 +499,8 @@ impl SvgDocument {
             made,
             scales,
             painted,
+            time,
+            ..
         } = &mut *open;
         if let Some(at) = (painted.iter()).position(|(known, _)| known.serves(look, *scales)) {
             let known = painted.remove(at);
@@ -481,7 +516,7 @@ impl SvgDocument {
             }
         };
         doc.svg_ledger.get_mut().limit(room);
-        doc.resolve_as_image(look);
+        doc.resolve_as_image(look, *time);
         *scales &= root_scales(doc);
         let (scene, spills, work) = paint(doc);
         let picture = Arc::new(Painted {
@@ -496,15 +531,52 @@ impl SvgDocument {
         painted.push((look, picture.clone()));
         // most are icons that look the same from then on: the picture is all they need. One that is
         // shown otherwise after all may be again, and what it embeds is only read once
-        if *scales && *made < 2 && !source.text.contains("data:") {
+        if !self.moves && *scales && *made < 2 && !source.text.contains("data:") {
             open.doc = None;
         }
         Some(picture)
     }
+
+    /// Whether it may move by itself
+    pub(crate) fn moves(&self) -> bool {
+        self.moves
+    }
+
+    /// Brings it to `now`, in seconds of the clock of the document that shows it: whether it looks other than before,
+    /// and when it changes next
+    pub(crate) fn advance(&self, now: f64) -> (bool, Option<f64>) {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let open = &mut *open;
+        let since = *open.since.get_or_insert(now);
+        let time = (now - since).max(open.time);
+        let Some(due) = open.next else {
+            return (false, None);
+        };
+        if time < due {
+            return (false, Some(since + due));
+        }
+        if open.doc.is_none() {
+            open.made += 1;
+            open.doc = open.source.document().ok();
+        }
+        let Some(doc) = &mut open.doc else {
+            open.next = None;
+            return (false, None);
+        };
+        let look = open.painted.last().map_or(Look::UNKNOWN, |(look, _)| *look);
+        doc.resolve_as_image(look, time);
+        open.time = time;
+        open.next = match doc.is_animating() {
+            true => Some(time),
+            false => doc.wakes_at(),
+        };
+        open.painted.clear();
+        (true, open.next.map(|next| since + next))
+    }
 }
 
 impl BaseDocument {
-    fn resolve_as_image(&mut self, look: Look) {
+    fn resolve_as_image(&mut self, look: Look, time: f64) {
         let (w, h) = look.size;
         let color_scheme = match look.dark {
             true => ColorScheme::Dark,
@@ -527,13 +599,13 @@ impl BaseDocument {
             let root = self.root_element().id;
             self.nodes[root].insert_damage(ALL_DAMAGE);
         }
-        self.resolve(0.0);
+        self.resolve(time);
         // pictures its styles ask for are asked for while it is laid out
         for _ in 0..4 {
             if !self.handle_messages() {
                 break;
             }
-            self.resolve(0.0);
+            self.resolve(time);
         }
     }
 }
@@ -559,11 +631,7 @@ fn sides(
         return Ok((sides.map(|side| not_negative(side.and_then(known))), None));
     }
     let mut doc = source.document()?;
-    doc.resolve_as_image(Look {
-        size: View::default().size,
-        dark: false,
-        fitted: false,
-    });
+    doc.resolve_as_image(Look::UNKNOWN, 0.0);
     let builder = super::build::Builder::new(&doc);
     let metrics = builder.metrics(Rect::ZERO);
     let style = builder.own_style(doc.root_element().id);

@@ -25,14 +25,7 @@ pub fn decode_raster(bytes: &[u8]) -> image::ImageResult<RasterImageData> {
     let (width, height) = (image.width(), image.height());
     let rgb = image.color().has_color();
     let rgba = image.into_rgba8().into_raw();
-    let mut raster = match icc.filter(|_| rgb).and_then(|icc| managed(&rgba, &icc)) {
-        None => RasterImageData::new(width, height, Arc::new(rgba)),
-        Some(managed) => RasterImageData::new(width, height, Arc::new(managed.srgb))
-            .with_display_p3(managed.display_p3.map(Arc::new)),
-    };
-    if let Some(p3) = &raster.display_p3 {
-        note_wide_raster(&raster.data, p3, width, height);
-    }
+    let mut raster = drawn_by(icc.as_deref().filter(|_| rgb), rgba, (width, height));
     raster.turned = (orientation != Orientation::NoTransforms).then(|| {
         Arc::new(Turned {
             by: orientation,
@@ -40,6 +33,23 @@ pub fn decode_raster(bytes: &[u8]) -> image::ImageResult<RasterImageData> {
         })
     });
     Ok(raster)
+}
+
+/// The pixels `rgba` of an image of the size `width` x `height` as the profile `icc` has them drawn
+pub(crate) fn drawn_by(
+    icc: Option<&[u8]>,
+    rgba: Vec<u8>,
+    (width, height): (u32, u32),
+) -> RasterImageData {
+    let Some(managed) = icc.and_then(|icc| managed(&rgba, icc)) else {
+        return RasterImageData::new(width, height, Arc::new(rgba));
+    };
+    let raster = RasterImageData::new(width, height, Arc::new(managed.srgb))
+        .with_display_p3(managed.display_p3.map(Arc::new));
+    if let Some(p3) = &raster.display_p3 {
+        note_wide_raster(&raster.data, p3, width, height);
+    }
+    raster
 }
 
 /// A part of an image that was made (see [`RasterImageData::part`])
@@ -91,7 +101,8 @@ impl RasterImageData {
         if (&x, &y) == (&(0..self.width), &(0..self.height)) {
             return self.clone();
         }
-        let of = (self.data.id(), [x.start, y.start, x.end, y.end]);
+        let (pixels, wide) = self.shown();
+        let of = (pixels.id(), [x.start, y.start, x.end, y.end]);
         let mut parts = PARTS.lock().unwrap_or_else(|e| e.into_inner());
         parts.retain(|part| part.data.upgrade().is_some());
         let same = parts.iter().find(|part| part.of == of);
@@ -102,6 +113,7 @@ impl RasterImageData {
             origin_clean: self.origin_clean,
             display_p3,
             turned: None,
+            moving: None,
         };
         if let Some(part) = same
             && let Some(data) = part.data.upgrade()
@@ -121,7 +133,7 @@ impl RasterImageData {
                 y.clone().flat_map(row).copied().collect::<Vec<u8>>(),
             ))
         };
-        let part = made(cut(&self.data), self.display_p3.as_ref().map(cut));
+        let part = made(cut(&pixels), wide.as_ref().map(cut));
         if let Some(p3) = &part.display_p3 {
             note_wide_raster(&part.data, p3, part.width, part.height);
         }

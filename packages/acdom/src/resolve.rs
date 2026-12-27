@@ -228,7 +228,10 @@ impl BaseDocument {
             self.refresh_hover();
         }
 
+        self.move_images(current_time_for_animations); // acrender
+
         let mut subdoc_is_animating = false;
+        self.subdocs_wake_at = None;
         for &node_id in &self.sub_document_nodes {
             let node = &mut self.nodes[node_id];
             let size = node.final_layout().size;
@@ -250,6 +253,8 @@ impl BaseDocument {
                 sub_doc.resolve(current_time_for_animations);
 
                 subdoc_is_animating |= sub_doc.is_animating();
+                let earliest = self.subdocs_wake_at.into_iter().chain(sub_doc.wakes_at());
+                self.subdocs_wake_at = earliest.reduce(f64::min);
             }
         }
         self.subdoc_is_animating = subdoc_is_animating;

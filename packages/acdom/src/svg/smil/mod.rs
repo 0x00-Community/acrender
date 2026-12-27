@@ -160,23 +160,28 @@ impl BaseDocument {
         self.smil.unread |= !self.smil.elements.is_empty();
     }
 
-    /// Whether the picture changes though nothing else does
-    pub(crate) fn has_running_svg_animations(&self) -> bool {
-        let runs = |fragment: &Fragment| {
-            let clock = matches!(fragment.clock, Clock::Running { .. });
-            clock
-                && fragment
-                    .timeline
-                    .wakes(|node| self.smil.effects.contains_key(&node))
-                    .is_some()
+    /// When they change the picture next though nothing else does, in seconds of the clock of the document: a time
+    /// that is past while one runs
+    pub(crate) fn svg_animations_wake_at(&self) -> Option<f64> {
+        if self.smil.unread || self.smil.stale {
+            return Some(self.animation_clock);
+        }
+        let wakes = |fragment: &Fragment| {
+            let Clock::Running { zero } = fragment.clock else {
+                return None;
+            };
+            let effects = &self.smil.effects;
+            let at = (fragment.timeline).wakes(|node, part| effects.get(&node)?.next_step(part))?;
+            Some(zero + seconds(at))
         };
-        self.smil.unread || self.smil.stale || self.smil.fragments.values().any(runs)
+        let times = self.smil.fragments.values().filter_map(wakes);
+        times.reduce(f64::min)
     }
 
     /// Brings the animations to `now`, in seconds of the clock of the document, and what they animate
     /// to the values it has then
     pub(crate) fn sample_svg_animations(&mut self, now: f64) {
-        if self.smil.elements.is_empty() && self.smil.shown.is_empty() || self.is_svg_image() {
+        if self.smil.elements.is_empty() && self.smil.shown.is_empty() {
             return;
         }
         let mut smil = std::mem::take(&mut self.smil);

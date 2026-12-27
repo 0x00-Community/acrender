@@ -593,7 +593,10 @@ impl ImageHandler {
         // acrender: an icon is decoded from its best entry alone (see `best_icon_entry`)
         let bytes = best_icon_entry(&bytes).map_or(bytes, Bytes::from);
         let image_err = match crate::image_color::decode_raster(&bytes) {
-            Ok(raster) => return Ok(ImageData::Raster(raster)),
+            Ok(mut raster) => {
+                raster.moving = crate::moving::Moving::open(&bytes, &raster).map(Arc::new);
+                return Ok(ImageData::Raster(raster));
+            }
             Err(e) => e.to_string(),
         };
 

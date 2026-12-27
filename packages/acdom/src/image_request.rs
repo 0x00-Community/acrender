@@ -626,6 +626,7 @@ impl BaseDocument {
         element.repaint();
         node.clear_layout_cache();
         node.insert_damage(ALL_DAMAGE);
+        self.note_moving_images(node_id);
     }
 }
 

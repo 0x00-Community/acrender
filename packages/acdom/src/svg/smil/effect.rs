@@ -398,6 +398,16 @@ impl Effect {
         })
     }
 
+    /// At which part of the simple duration, after `part`, it does something else; `part` if that is all the time
+    pub(super) fn next_step(&self, part: f64) -> Option<f64> {
+        let count = match &self.subject {
+            Subject::Attribute { values, .. } | Subject::Transform { values, .. } => values.count(),
+            Subject::Style { values, .. } => values.count(),
+            Subject::Motion { .. } | Subject::MotionOnPath { .. } => return Some(part),
+        };
+        self.pace.next_step(part, count)
+    }
+
     /// Puts what it does at `progress` over what the animations under it do. `base` gives the attributes
     /// of the element
     pub(super) fn apply<'a>(
