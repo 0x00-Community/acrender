@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "acdom"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "acde-scene",
  "acss",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "acrender"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "acde-scene",
  "acdom",
@@ -92,9 +92,9 @@ dependencies = [
 
 [[package]]
 name = "acss"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "074b9f40bd367bc1e94be47b26b505a79a05c14e68d55fb457fd813e605880ac"
+checksum = "19cf0ccd80b2dd6dfb6578d101e1ebaaf084acb7f676cbdc5ce9f9cf5157caee"
 dependencies = [
  "cssparser",
  "log",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "acss_taffy"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "acss",
  "bitflags",
