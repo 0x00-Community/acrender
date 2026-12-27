@@ -3,8 +3,6 @@ use crate::color::Color;
 use crate::gradient::to_peniko_gradient;
 use crate::values::{self, ComputedStyle};
 use acde_scene::PaintScene;
-use acdom::NodeId;
-use acdom::acss::properties::keywords::Visibility;
 use acdom::acss::values::background::{
     Attachment, BlendMode as BackgroundMode, Clip, ComputedPosition, ComputedSize, Repeat,
     RepeatKeyword, SizeLength, SizeOf, VisualBox,
@@ -12,7 +10,7 @@ use acdom::acss::values::background::{
 use acdom::acss::values::gradient::ComputedGradient;
 use acdom::acss::values::image::{ComputedImage, ImageOf};
 use acdom::acss::values::mask::{CoordBox, MaskClip};
-use acdom::node::{ImageData, ImageResourceData, SpecialElementData};
+use acdom::node::{ImageData, ImageResourceData};
 use kurbo::{self, Affine, BezPath, Point, Rect, Shape, Size, Vec2};
 use peniko::{self, Fill};
 
@@ -378,6 +376,13 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// acrender: the area a layer is placed in: the box `origin`, or for a row or column of a table,
+    /// which paints on its cells, its own
+    fn origin_rect(&self, origin: BoxModelBox) -> Rect {
+        self.positioning_area
+            .unwrap_or_else(|| self.box_rect(origin))
+    }
+
     /// acrender: the area a layer paints (its clip box); the whole canvas for the canvas background
     fn clip_rect(&self, css_box: BoxModelBox) -> Rect {
         self.canvas.unwrap_or_else(|| self.box_rect(css_box))
@@ -410,96 +415,6 @@ impl ElementCx<'_, '_> {
             ImageOf::Set(_) => {
                 #[cfg(feature = "tracing")]
                 warn!("Implement image layer drawing for image-set()")
-            }
-        }
-    }
-
-    /// Paint the backgrounds of the table's column groups, columns, row groups and rows
-    /// (in that order, bottom to top: CSS 2.1 §17.5.1).
-    ///
-    /// These backgrounds are only painted behind the table's cells (not in the
-    /// `border-spacing` between them, nor where a row has no cell), so they are
-    /// painted cell by cell.
-    pub(super) fn draw_table_row_backgrounds(&self, scene: &mut impl PaintScene) {
-        let SpecialElementData::TableRoot(table) = &self.element.special_data else {
-            return;
-        };
-
-        let background_color = |node_id: NodeId| -> Option<Color> {
-            let node = self.context.dom.get_node(node_id)?;
-            let style = node.style()?;
-            // acrender: a hidden column, column group, row or row group paints no background
-            if *style.groups.visibility() != Visibility::Visible {
-                return None;
-            }
-            let color = values::color(style, style.groups.background_color());
-            // acrender: printing economically, a track's background prints white
-            let economy = values::prints_economy(self.context.dom, style);
-            (color != Color::TRANSPARENT).then_some(if economy { Color::WHITE } else { color })
-        };
-
-        // Resolve the (group, track) background colors once per track rather than once per cell
-        let column_colors: Vec<[Option<Color>; 2]> = table
-            .columns
-            .iter()
-            .map(|col| {
-                [
-                    col.group.and_then(background_color),
-                    background_color(col.node_id),
-                ]
-            })
-            .collect();
-        let row_colors: Vec<[Option<Color>; 2]> = table
-            .rows
-            .iter()
-            .map(|row| {
-                [
-                    row.group.and_then(background_color),
-                    background_color(row.node_id),
-                ]
-            })
-            .collect();
-        let has_color =
-            |colors: &[[Option<Color>; 2]]| colors.iter().flatten().any(Option::is_some);
-        if !has_color(&column_colors) && !has_color(&row_colors) {
-            return;
-        }
-
-        let cell_rect = |cell_id: NodeId| -> Option<Rect> {
-            let cell = self.context.dom.get_node(cell_id)?;
-            // acrender: a hidden cell shows none of them, as in Chrome
-            let shown = *cell.style()?.groups.visibility() == Visibility::Visible;
-            if !shown || cell.is_in_collapsed_track() {
-                return None;
-            }
-            let layout = cell.final_layout();
-            Some(Rect::new(
-                layout.location.x as f64,
-                layout.location.y as f64,
-                (layout.location.x + layout.size.width) as f64,
-                (layout.location.y + layout.size.height) as f64,
-            ))
-        };
-
-        for cell in &table.cells {
-            let no_colors = [None, None];
-            let column = column_colors
-                .get(cell.column as usize)
-                .unwrap_or(&no_colors);
-            let row = row_colors.get(cell.row as usize).unwrap_or(&no_colors);
-            let mut colors = column.iter().chain(row).flatten().peekable();
-            if colors.peek().is_none() {
-                continue;
-            }
-            // acrender: with collapsed borders a cell's box already reaches the middle of the
-            // borders around it, so the backgrounds of adjacent cells meet under them
-            let Some(rect) = cell_rect(cell.node_id) else {
-                continue;
-            };
-
-            let shape = rect.scale_from_origin(self.scale);
-            for color in colors {
-                scene.fill(Fill::NonZero, self.transform, *color, None, &shape);
             }
         }
     }
@@ -586,7 +501,7 @@ impl ElementCx<'_, '_> {
             (viewport_rect, transform, viewport_rect)
         } else {
             (
-                self.box_rect(layer.origin),
+                self.origin_rect(layer.origin),
                 self.transform,
                 self.clip_rect(layer.clip),
             )
@@ -692,7 +607,7 @@ impl ElementCx<'_, '_> {
         let (origin_rect, base_transform) = if self.layer_is_fixed(layer) {
             self.fixed_positioning_area()
         } else {
-            (self.box_rect(layer.origin), self.transform)
+            (self.origin_rect(layer.origin), self.transform)
         };
 
         let image_width = image_data.width as f64;
@@ -789,7 +704,7 @@ impl ElementCx<'_, '_> {
             (viewport_rect, transform, viewport_rect)
         } else {
             (
-                self.box_rect(layer.origin),
+                self.origin_rect(layer.origin),
                 self.transform,
                 self.clip_rect(layer.clip),
             )

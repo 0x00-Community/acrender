@@ -69,8 +69,18 @@ fn chain_offset(
 ) -> (Point<f32>, bool) {
     let mut position = Point::ZERO;
     let mut current = start;
+    // acrender: a row or row group that is a layer is in the box of its table, as its cells are
+    let part = stop.and_then(|stop| tree.get(stop));
+    let part = part.filter(|part| part.is_row_or_group());
+    let table = part.and_then(|part| part.layout_parent.get());
     while let Some(id) = current {
         if Some(id) == stop {
+            return (position, true);
+        }
+        if let Some(part) = part.filter(|_| Some(id) == table) {
+            let location = part.final_layout().location;
+            position.x -= location.x;
+            position.y -= location.y;
             return (position, true);
         }
         let Some(node) = tree.get(id) else {
@@ -198,16 +208,20 @@ impl HoistedPaintChild {
         if self.clips.borrow().0 != generation {
             let mut clips = ThinVec::new();
             let mut current = self.placed_in(tree);
+            let mut inner = tree.get(self.node_id);
             let mut reached = false;
+            let part = tree.get(sc_root_id).filter(|root| root.is_row_or_group());
+            let table = part.and_then(|part| part.layout_parent.get());
             while let Some(id) = current {
-                if id == sc_root_id {
+                if id == sc_root_id || Some(id) == table {
                     reached = true;
                     break;
                 }
                 let Some(node) = tree.get(id) else {
                     break;
                 };
-                if node.clips_overflow() {
+                let is_clipped = inner.is_none_or(|inner| !inner.is_caption_of(node));
+                if node.clips_overflow() && is_clipped {
                     let position = hoisted_child_position(tree, sc_root_id, id);
                     let location = node.final_layout().location;
                     clips.push(LayerClip {
@@ -215,6 +229,7 @@ impl HoistedPaintChild {
                         offset: add(position, location),
                     });
                 }
+                inner = Some(node);
                 current = node.containing_block();
             }
             if !reached {
@@ -268,6 +283,19 @@ impl HoistedPaintChild {
     /// and scroll belong to the root's own containing-block chain, not the child's.
     pub fn escapes_overflow_of(&self, tree: &NodeTree, sc_root_id: NodeId) -> bool {
         !chain_offset(tree, self.placed_in(tree), Some(sc_root_id)).1
+    }
+
+    /// Whether the overflow clip of `sc_root_id` leaves the child out: it escapes it
+    /// ([`Self::escapes_overflow_of`]), or it is in a caption of that table
+    pub fn is_outside_clip_of(&self, tree: &NodeTree, sc_root_id: NodeId) -> bool {
+        let is_in_caption = || {
+            let table = tree.get(sc_root_id).filter(|n| n.flags.is_table_root())?;
+            let up = |node: &&Node| tree.get(node.containing_block()?);
+            let mut around = std::iter::successors(tree.get(self.node_id), up);
+            let around = around.by_ref().take_while(|node| node.id != sc_root_id);
+            Some(around.last()?.is_caption_of(table))
+        };
+        self.escapes_overflow_of(tree, sc_root_id) || is_in_caption() == Some(true)
     }
 
     /// Whether it, or a layer it lets out itself, escapes `sc_root_id`
@@ -551,25 +579,47 @@ impl BaseDocument {
         self.build_paint_tree_impl(root_id, None);
     }
 
-    /// acrender: the layer a cell of the table `table_id` paints in when its row or row group is
-    /// positioned (a sticky header, a relative row): the table places the cell, so it is not inside
-    /// that part's box; the part's z-index and whether it is a stacking-context root, which the
-    /// cell then is in its place
-    fn cell_part_layer(&self, table_id: NodeId, cell_id: NodeId) -> Option<(i32, bool)> {
-        let mut current = self.nodes[cell_id].parent;
-        while let Some(id) = current.filter(|&id| id != table_id) {
-            let part = self.nodes.get(id)?;
-            let is_sc_root = part.is_stacking_context_root(false);
-            if part.paints_as_layer(is_sc_root) {
-                let z_index = match is_sc_root {
-                    true => part.used_z_index(false),
-                    false => 0,
-                };
-                return Some((z_index, is_sc_root));
+    /// acrender: goes on from the rows and row groups `open` of a table, which are layers
+    /// (`layout::part_layers`), to those of `path`, the ones the next box is in. `entries` are
+    /// those of the stacking context at the end of `open`; each part that is a stacking context
+    /// keeps the entries around it
+    fn enter_parts(
+        &mut self,
+        open: &mut Vec<(NodeId, Option<ThinVec<HoistedPaintChild>>)>,
+        path: &[NodeId],
+        entries: &mut ThinVec<HoistedPaintChild>,
+    ) {
+        let same = open.iter().zip(path).take_while(|(a, b)| a.0 == **b);
+        let same = same.count();
+        while open.len() > same {
+            if let Some((part, Some(around))) = open.pop() {
+                let own = std::mem::replace(entries, around);
+                self.nodes[part].stacking_context =
+                    Some(Box::new(StackingContext::from_children(own)));
             }
-            current = part.parent;
         }
-        None
+        for &part in &path[same..] {
+            let node = &self.nodes[part];
+            let is_sc_root = node.is_stacking_context_root(false);
+            let z_index = match is_sc_root {
+                true => node.used_z_index(false),
+                false => 0,
+            };
+            entries.push(HoistedPaintChild::new(part, z_index));
+            open.push((part, is_sc_root.then(|| std::mem::take(entries))));
+        }
+    }
+
+    /// acrender: the parts of the table `table_id` that are layers; none of them has a stacking
+    /// context yet
+    fn reset_parts(&mut self, table_id: NodeId) -> Option<super::part_layers::PartLayers> {
+        let parts: Vec<NodeId> = self.nodes[table_id].table_context()?.parts().collect();
+        for part in parts {
+            if let Some(node) = self.nodes.get_mut(part) {
+                node.stacking_context = None;
+            }
+        }
+        self.part_layers_of(table_id)
     }
 
     /// `stacking_context` is the entry list of the nearest ancestor stacking
@@ -646,7 +696,13 @@ impl BaseDocument {
             // acrender: layout children are in (order-modified) tree order. An entry is
             // pushed before its subtree is visited: a layer that is not a
             // stacking-context root shares the list with its descendants'.
+            // the rows and row groups of a table that are layers, and those the walk is in
             let is_table = self.nodes[node_id].flags.is_table_root();
+            let parts = match is_table {
+                true => self.reset_parts(node_id),
+                false => None,
+            };
+            let mut open = Vec::new();
             // acrender: the positioned inline spans of an inline root are layers (see
             // `TextLayout::span_layers`), put among its boxes in tree order, and the boxes in them
             // are layers too, after them, not painted with the lines
@@ -697,20 +753,19 @@ impl BaseDocument {
                     continue;
                 }
                 let child = &self.nodes[child_id];
-                let own_sc_root = child.is_stacking_context_root(is_flex_or_grid);
-                let part = match is_table && !own_sc_root {
-                    true => self.cell_part_layer(node_id, child_id),
-                    false => None,
-                };
-                let is_sc_root = own_sc_root || part.is_some_and(|(_, sc_root)| sc_root);
+                let is_sc_root = child.is_stacking_context_root(is_flex_or_grid);
+                if let Some(parts) = &parts {
+                    let path = parts.path_to(&self.nodes, child_id);
+                    self.enter_parts(&mut open, &path, &mut entries);
+                }
+                let child = &self.nodes[child_id];
                 // acrender: a <foreignObject> paints with the shapes around it, not as a layer
                 if self.is_in_svg_tree(child) {
                     paint_children.push(child_id);
-                } else if child.paints_as_layer(is_sc_root) || part.is_some() {
-                    let z_index = match (own_sc_root, part) {
-                        (true, _) => child.used_z_index(is_flex_or_grid),
-                        (false, Some((z_index, _))) => z_index,
-                        (false, None) => 0,
+                } else if child.paints_as_layer(is_sc_root) || !open.is_empty() {
+                    let z_index = match is_sc_root {
+                        true => child.used_z_index(is_flex_or_grid),
+                        false => 0,
                     };
                     entries.push(HoistedPaintChild::new(child_id, z_index));
                 } else if in_span {
@@ -748,6 +803,7 @@ impl BaseDocument {
                 }
             }
 
+            self.enter_parts(&mut open, &[], &mut entries);
             flush(&mut entries, None);
             if span_contexts && let Some((spans, _)) = &layered {
                 self.stack_span_contexts(node_id, spans, &child_starts, &mut entries);

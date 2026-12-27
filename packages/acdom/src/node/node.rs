@@ -1547,7 +1547,9 @@ impl Node {
         // render/element/tree.rs), so a point outside it reaches none of the descendants: a
         // scrolled card above its scroller's top edge is not under the point any more
         let clipped_out = self.clips_overflow() && !self.overflow_clip_contains(local_x, local_y);
-        let own_hit = |x, y, walk: &mut HitWalk| match matches_self && !pointer_events_none {
+        // (a row or row group of a table is no target: between its cells the table is, as in Chrome)
+        let is_target = !pointer_events_none && !self.is_row_or_group();
+        let own_hit = |x, y, walk: &mut HitWalk| match matches_self && is_target {
             true => walk.met(HitResult {
                 node_id: self.id,
                 x,
@@ -1570,7 +1572,7 @@ impl Node {
             sc?.layers(negative)
                 .iter()
                 .rev()
-                .filter(|child| !clipped_out || child.escapes_overflow_of(self.tree(), self.id))
+                .filter(|child| !clipped_out || child.is_outside_clip_of(self.tree(), self.id))
                 .find_map(|child| self.hit_layer(child, x, y, scale, walk))
         };
 

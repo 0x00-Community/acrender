@@ -34,8 +34,9 @@ pub(crate) mod inline;
 pub(crate) mod limits; // acrender
 pub(crate) mod list;
 pub mod multicol; // acrender
-pub(crate) mod overflow; // acrender
+pub(crate) mod overflow;
 pub(crate) mod paint_tree;
+pub(crate) mod part_layers; // acrender
 mod ratio; // acrender
 pub(crate) mod reach; // acrender
 pub(crate) mod replaced;

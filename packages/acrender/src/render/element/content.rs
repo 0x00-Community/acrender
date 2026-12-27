@@ -573,7 +573,7 @@ impl ElementCx<'_, '_> {
                 match own.clip {
                     // (not out of an open group's layer, which is above this element's clip)
                     Some(shape)
-                        if groups.is_empty() && child.escapes_overflow_of(tree, self.node.id) =>
+                        if groups.is_empty() && child.is_outside_clip_of(tree, self.node.id) =>
                     {
                         clips.close(scene);
                         visible = clip_rect;

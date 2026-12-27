@@ -145,12 +145,12 @@ impl TableIndex {
 impl TableContext {
     /// acrender: the rows of the row group or row `part`, as a range of [`Self::rows`] (empty for a
     /// box that is not one of the table's parts)
-    pub(crate) fn rows_of(&self, part: NodeId) -> Range<usize> {
+    pub fn rows_of(&self, part: NodeId) -> Range<usize> {
         self.index.part_rows.get(&part).cloned().unwrap_or(0..0)
     }
 
     /// acrender: the cells starting in the rows `rows` (a range of [`Self::rows`])
-    pub(crate) fn cells_in(&self, rows: Range<usize>) -> impl Iterator<Item = &TableCell> + '_ {
+    pub fn cells_in(&self, rows: Range<usize>) -> impl Iterator<Item = &TableCell> + '_ {
         let index = &self.index;
         let start = index.row_cell_start.get(rows.start).copied().unwrap_or(0);
         let end = index.row_cell_start.get(rows.end).copied().unwrap_or(start);
@@ -161,7 +161,7 @@ impl TableContext {
 
     /// acrender: the rows and cells that a row group or row holds but that the table places itself
     /// (a row group's rows, and the cells starting in the part's rows), so they move with it
-    pub(crate) fn held_by(&self, part: NodeId) -> Vec<NodeId> {
+    pub fn held_by(&self, part: NodeId) -> Vec<NodeId> {
         let rows = self.rows_of(part);
         let mut held: Vec<NodeId> = self.rows[rows.clone()]
             .iter()
@@ -179,7 +179,7 @@ impl TableContext {
 
     /// acrender: the rows and row groups (each group once, after its rows), which get a box of
     /// their own from [`Self::part_layouts`] though Taffy lays out only the cells
-    pub(crate) fn parts(&self) -> impl Iterator<Item = NodeId> + '_ {
+    pub fn parts(&self) -> impl Iterator<Item = NodeId> + '_ {
         // acrender: a group's rows are consecutive, so a group is new where the previous row's
         // group was another one
         let mut last = None;
@@ -2278,6 +2278,7 @@ mod tests {
 
     use crate::layout::display::{Display, DisplayInside, DisplayOutside};
     use crate::node::{NodeFlags, SpecialElementData};
+    use crate::scrolling::ScrollTarget;
     use crate::{BaseDocument, DocumentConfig, NodeId, test_html};
 
     fn load(html: &str) -> BaseDocument {
@@ -2855,6 +2856,42 @@ mod tests {
 
     fn client_rect(doc: &BaseDocument, name: &str) -> (f64, f64, f64, f64) {
         client_rect_of(doc, name).unwrap()
+    }
+
+    /// acrender: a row and a row group with a transform take their cells with them, in what the page
+    /// sees of them and for hits, and are no target of their own; as in Chrome
+    #[test]
+    fn a_transformed_row_takes_its_cells_with_it() {
+        let doc = load(
+            "<style>body { margin: 0 } table { border-spacing: 10px } td { padding: 0 } \
+             i { display: block; width: 20px; height: 20px } #a { position: relative } \
+             u { position: absolute; left: 5px; top: 5px; width: 5px; height: 5px }</style>\
+             <table id=t><tbody id=b style='transform: translateX(100px)'>\
+             <tr id=r style='transform: translateY(100px)'><td id=c><i></i></td>\
+             <td id=a><i></i><u id=u></u></td></tr><tr id=s><td id=d><i></i></td></tr></tbody></table>",
+        );
+        for (name, rect) in [
+            ("b", (110.0, 10.0, 50.0, 50.0)),
+            ("r", (110.0, 110.0, 50.0, 20.0)),
+            ("c", (110.0, 110.0, 20.0, 20.0)),
+            ("u", (145.0, 115.0, 5.0, 5.0)),
+            ("d", (110.0, 40.0, 20.0, 20.0)),
+        ] {
+            let seen = doc.box_in_scroller(by_id(&doc, name), ScrollTarget::Viewport);
+            let seen = seen.map(|r| (r.x0, r.y0, r.width(), r.height()));
+            assert_eq!(seen, Some(rect), "{name}");
+        }
+        let hit = |x: f32, y: f32| {
+            let hit = doc.hit(x, y).and_then(|hit| doc.get_node(hit.node_id));
+            hit.and_then(|node| node.attr(crate::local_name!("id")).map(String::from))
+        };
+        let table = (doc.get_node(by_id(&doc, "t")).unwrap().final_layout()).size;
+        assert_eq!((table.width, table.height), (70.0, 70.0));
+        assert_eq!(hit(147.0, 117.0).as_deref(), Some("u"));
+        assert_eq!(hit(20.0, 20.0).as_deref(), Some("t"));
+        // between the cells: neither the row nor the group is there
+        assert_ne!(hit(135.0, 120.0).as_deref(), Some("r"));
+        assert_ne!(hit(135.0, 50.0).as_deref(), Some("b"));
     }
 
     #[test]

@@ -157,7 +157,20 @@ impl BaseDocument {
     /// The box that places `node`, or the element around an inline one
     pub(crate) fn placed_in(&self, node: NodeId) -> Option<NodeId> {
         let node = self.nodes.get(node)?;
-        node.containing_block().or(node.parent)
+        let block = node.containing_block().or(node.parent)?;
+        // the table places the cells of its rows, which may be layers with a transform
+        if (self.nodes.get(block)).is_some_and(|block| block.flags.is_table_root()) {
+            let up = |id: &NodeId| self.nodes.get(*id)?.parent;
+            let mut around = std::iter::successors(node.parent, up).take_while(|id| *id != block);
+            let is_moved = |id: &NodeId| {
+                let part = &self.nodes[*id];
+                part.layout_parent.get() == Some(block)
+                    && part.is_row_or_group()
+                    && (part.transform().is_some() || part.space().is_some())
+            };
+            return around.find(is_moved).or(Some(block));
+        }
+        Some(block)
     }
 
     /// The scroller that moves `node`; none when nothing does

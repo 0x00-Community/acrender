@@ -10,6 +10,7 @@ mod flatten; // acrender
 mod focus_ring; // acrender
 pub(crate) mod form_controls;
 mod mask;
+mod table_parts; // acrender
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -627,6 +628,9 @@ struct ElementCx<'dom, 'a> {
     /// acrender: set for an inline element's piece of a line: the glyphs its `background-clip:
     /// text` layers clip to (a block box clips them to its own and its in-flow descendants' text)
     text_clip: Option<crate::text::TextClip<'dom>>,
+    /// acrender: set for a row, a column or a group of them of a table, which paints its background
+    /// on its cells (`frame`): the area its images are placed in (`table_parts`)
+    positioning_area: Option<Rect>,
 }
 
 /// Converts parley BoundingBox into peniko Rect

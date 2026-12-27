@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use acde_scene::RenderCommand;
 use acde_scene::Scene;
-use acdom::acss::values::display::{Display, Internal, Outside};
+use acdom::acss::values::display::{Display, Outside};
 use acdom::node::{NodeData, SpecialElementData};
 use acdom::{BaseDocument, Columns, Homography, Node, NodeId, Part};
 use kurbo::{Affine, Point, Rect, Vec2};
@@ -54,6 +54,9 @@ struct Dep {
     /// Culled: its ink overflow (which takes in its descendants, not visited), compared since a
     /// descendant can move into view on its own
     overflow: Option<Rect>,
+    /// The row or row group whose fragment this is of, when the same table places both: where the
+    /// two are to each other is what counts
+    part: Option<(NodeId, taffy::Point<f32>)>,
 }
 
 /// acrender: the parts of a box in more than one column, and its own columns
@@ -127,6 +130,7 @@ impl Dep {
             hoisted_scrollbars: node.hoisted_scrollbars.get(),
             viewport_scroll: root.then(|| viewport_scroll_of(doc)),
             overflow: None,
+            part: None,
         }
     }
 
@@ -143,7 +147,15 @@ impl Dep {
         };
         let now = node.final_layout();
         let mut layout = self.layout;
-        if self.own {
+        let moved = self.part.is_some_and(|(part, was)| {
+            let part = doc.get_node(part).map(|part| part.final_layout().location);
+            let same = |was: f32, is: f32| (was - is).abs() < 1e-3;
+            part.is_some_and(|is| {
+                same(layout.location.x - was.x, now.location.x - is.x)
+                    && same(layout.location.y - was.y, now.location.y - is.y)
+            })
+        });
+        if self.own || moved {
             layout.location = now.location;
         }
         same_style
@@ -337,6 +349,8 @@ pub(crate) struct Builder {
     /// acrender: the slice being recorded (see `begin_slice`)
     pub(crate) slice: u8,
     slices: Option<[usize; 3]>,
+    /// The row or row group of a table that it is of, that table, and where that has it
+    part: Option<(NodeId, NodeId, taffy::Point<f32>)>,
 }
 
 impl Builder {
@@ -354,6 +368,7 @@ impl Builder {
             volatile: false,
             slice: 0,
             slices: None,
+            part: None,
         }
     }
 
@@ -394,7 +409,12 @@ impl Builder {
     /// Notes an element the painter is about to paint into this fragment.
     pub(crate) fn visit(&mut self, doc: &BaseDocument, node: &Node, selection: Option<Selected>) {
         let own = node.id == self.node;
-        self.deps.push(Dep::of(doc, node, own, selection));
+        if own && node.is_row_or_group() {
+            let location = node.final_layout().location;
+            let table = node.layout_parent.get();
+            self.part = table.map(|table| (node.id, table, location));
+        }
+        self.push(Dep::of(doc, node, own, selection), node);
         self.visit_table(doc, node);
         // acrender: a fieldset paints its border around its rendered legend's box
         if let Some(legend) = doc.rendered_legend(node.id).and_then(|id| doc.get_node(id)) {
@@ -402,38 +422,46 @@ impl Builder {
         }
     }
 
-    /// A table root paints its columns', rows' and their groups' backgrounds behind its cells, at
-    /// the cells' boxes, so those are dependencies too: columns and column groups are never painted
-    /// themselves, rows, row groups and cells only when they are not boundaries.
+    /// A table paints its columns, rows and their groups with its own, and a row or row group that is
+    /// a layer the rows in it (`render::table_parts`): none of them is visited itself. What they
+    /// paint is at the boxes of the cells, which are dependencies too where they are not visited:
+    /// boundaries, and those in a layer.
     fn visit_table(&mut self, doc: &BaseDocument, node: &Node) {
-        let Some(SpecialElementData::TableRoot(table)) =
-            node.element_data().map(|e| &e.special_data)
-        else {
-            return;
-        };
-        let mut ids: Vec<NodeId> = table
-            .columns
-            .iter()
-            .flat_map(|c| [Some(c.node_id), c.group])
-            .chain(table.rows.iter().flat_map(|r| [Some(r.node_id), r.group]))
-            .flatten()
-            .chain(table.cells.iter().map(|c| c.node_id))
-            .chain(table.captions.iter().copied())
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        for id in ids {
-            let Some(n) = doc.get_node(id) else { continue };
-            let painted = n.style().is_some_and(|s| {
-                !matches!(
-                    s.groups.display(),
-                    Display::Internal(Internal::TableColumn | Internal::TableColumnGroup)
-                )
-            });
-            if !painted || PaintCache::is_boundary(n) {
-                self.deps.push(Dep::of(doc, n, false, None));
-            }
+        let is_boundary = |id: NodeId| doc.get_node(id).is_some_and(PaintCache::is_boundary);
+        let mut ids: Vec<NodeId> = Vec::new();
+        if let Some(table) = node.table_context() {
+            let in_layers: std::collections::HashSet<NodeId> = (table.parts())
+                .filter(|part| is_boundary(*part))
+                .flat_map(|part| table.held_by(part))
+                .collect();
+            let columns = table.columns.iter();
+            ids.extend(columns.flat_map(|c| [Some(c.node_id), c.group]).flatten());
+            ids.extend(table.parts());
+            let cells = table.cells.iter().map(|cell| cell.node_id);
+            let boxes = cells.chain(table.captions.iter().copied());
+            ids.extend(boxes.filter(|id| is_boundary(*id) || in_layers.contains(id)));
+            ids.sort_unstable();
+            ids.dedup();
+        } else if node.is_row_or_group() {
+            let table = node.layout_parent.get().and_then(|id| doc.get_node(id));
+            let table = table.and_then(Node::table_context);
+            ids.extend(table.into_iter().flat_map(|table| table.held_by(node.id)));
         }
+        for node in ids.into_iter().filter_map(|id| doc.get_node(id)) {
+            self.push(Dep::of(doc, node, false, None), node);
+        }
+    }
+
+    /// Adds `dep`, of `node`: in the fragment of a row or row group of a table, the boxes that the
+    /// table places are placed from its own (they move with it when it sticks)
+    fn push(&mut self, mut dep: Dep, node: &Node) {
+        if let Some((part, table, location)) = self.part
+            && node.id != part
+            && node.layout_parent.get() == Some(table)
+        {
+            dep.part = Some((part, location));
+        }
+        self.deps.push(dep);
     }
 }
 

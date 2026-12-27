@@ -329,6 +329,9 @@ impl BaseDocument {
             overflow = overflow.union(lines);
         }
 
+        // acrender: the rows and row groups of a table that are layers hold their cells
+        let is_table = self.nodes[node_id].flags.is_table_root();
+        let mut parts = is_table.then(|| self.part_layers_of(node_id)).flatten();
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
 
         if let Some(ref children) = layout_children {
@@ -341,6 +344,12 @@ impl BaseDocument {
                 }
                 let (child_rect_in_self, child_ink) =
                     crate::with_stack(|| self.resolve_transforms(child_id));
+                let areas = [child_rect_in_self, child_ink];
+                if let Some(parts) = &mut parts
+                    && parts.hold(&self.nodes, child_id, areas)
+                {
+                    continue;
+                }
                 overflow = overflow.union(child_rect_in_self);
                 ink = ink.union(child_ink);
             }
@@ -353,10 +362,20 @@ impl BaseDocument {
             }
             let (child_rect_in_self, child_ink) =
                 crate::with_stack(|| self.resolve_transforms(child_id));
+            let areas = [child_rect_in_self, child_ink];
+            if let Some(parts) = &mut parts
+                && parts.hold(&self.nodes, child_id, areas)
+            {
+                continue;
+            }
             overflow = overflow.union(child_rect_in_self);
             ink = ink.union(child_ink);
         }
         *self.nodes[node_id].hoisted_children.borrow_mut() = hoisted_children;
+        if is_table && let Some([around, painted]) = self.resolve_parts(node_id, parts, scale) {
+            overflow = overflow.union(around);
+            ink = ink.union(painted);
+        }
         for pseudo in [self.nodes[node_id].before(), self.nodes[node_id].after()] {
             let Some(pseudo) = pseudo else { continue };
             if self.nodes[pseudo].is_out_of_flow() {
@@ -399,7 +418,12 @@ impl BaseDocument {
     }
 
     /// `ink` (device px, `scale` of a CSS px) as the `filter` of the box `node_id` spreads it, when it does
-    fn ink_through_filter(&self, node_id: NodeId, ink: Rect, scale: f64) -> Option<Rect> {
+    pub(crate) fn ink_through_filter(
+        &self,
+        node_id: NodeId,
+        ink: Rect,
+        scale: f64,
+    ) -> Option<Rect> {
         use crate::layout::ink::{filter_outsets, refers_to_filter};
         let style = self.nodes[node_id].style()?;
         let groups = &style.groups;

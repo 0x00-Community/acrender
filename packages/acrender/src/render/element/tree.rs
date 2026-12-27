@@ -355,6 +355,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 || (phase == Phase::Outline && has_inline_outlines(node))
             {
                 let clip = should_clip.then(|| cx.clip_of_parts(is_text_input));
+                if clip.is_some() {
+                    cx.draw_flow_children(scene, clip_rect, phase, Of::Captions);
+                }
+                let of = Of::flow(clip.is_some());
                 let at = cx.transform;
                 self.with_used_clip(scene, clip.as_ref(), at, |scene| {
                     cx.transform = cx.transform.pre_translate(Vec2 {
@@ -367,7 +371,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                     if phase == Phase::Foreground {
                         cx.draw_own_content(scene, shown, content_position, child_clip_rect);
                     }
-                    cx.draw_flow(scene, child_clip_rect, phase);
+                    cx.draw_flow(scene, child_clip_rect, phase, of);
                     if phase == Phase::Outline {
                         cx.draw_inline_outlines(scene, content_position);
                     }
@@ -531,6 +535,14 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                             cull: clip_rect,
                         };
 
+                        // acrender: a table's captions are not among what it clips
+                        if clip.is_some() && node.flags.is_table_root() {
+                            for phase in Phase::EACH {
+                                cx.draw_flow_children(scene, clip_rect, phase, Of::Captions);
+                            }
+                        }
+                        let of = Of::flow(clip.is_some());
+
                         // Clip layer if box requires clipping. Opacity set to 1.0
                         layers::maybe_with_layer(
                             scene,
@@ -556,16 +568,16 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     child_clip_rect,
                                     own,
                                 );
-                                cx.draw_flow(scene, child_clip_rect, Phase::Background);
-                                cx.draw_flow(scene, child_clip_rect, Phase::Float);
+                                cx.draw_flow(scene, child_clip_rect, Phase::Background, of);
+                                cx.draw_flow(scene, child_clip_rect, Phase::Float, of);
                                 cx.draw_own_content(
                                     scene,
                                     shown,
                                     content_position,
                                     child_clip_rect,
                                 );
-                                cx.draw_flow(scene, child_clip_rect, Phase::Foreground);
-                                cx.draw_flow(scene, child_clip_rect, Phase::Outline);
+                                cx.draw_flow(scene, child_clip_rect, Phase::Foreground, of);
+                                cx.draw_flow(scene, child_clip_rect, Phase::Outline, of);
                                 cx.draw_inline_outlines(scene, content_position);
                                 cx.draw_children(scene, cx.transform, child_clip_rect, own);
                             },
@@ -789,13 +801,18 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // Also! we can cache the bezpaths themselves, saving us a bunch of work
         // acrender: a fieldset with a rendered legend paints its box from the border through the
         // legend's middle, with a gap in the border behind the legend
-        let (frame, legend_gap) = match self.dom.rendered_legend(node.id) {
+        let (mut frame, legend_gap) = match self.dom.rendered_legend(node.id) {
             Some(legend) => fieldset_frame(&style, &layout, self.dom.get_node(legend), scale),
             None => {
                 let captions = self.dom.table_captions(node.id);
                 (table_frame(&style, &layout, captions, scale), None)
             }
         };
+
+        // acrender: `border-radius` does not apply to the rows of a table and their groups
+        if node.is_row_or_group() {
+            frame.border_radii = Default::default();
+        }
 
         let element = node.element_data().unwrap();
 
@@ -817,6 +834,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             list_item: element.list_item_data.as_deref(),
             canvas: None,
             text_clip: None,
+            positioning_area: None,
         })
     }
 }
@@ -839,10 +857,37 @@ fn paints_in_phases(node: &Node, style: &ComputedStyle) -> bool {
             && matches!(style.groups.clip(), ClipOf::Rect(_)))
 }
 
+/// acrender: which of the in-flow children of a box are painted: a table that clips its overflow
+/// paints its captions outside the clip
+#[derive(Clone, Copy, PartialEq)]
+enum Of {
+    All,
+    Captions,
+    AllButCaptions,
+}
+
+impl Of {
+    /// Inside the overflow clip of a box, or without one
+    fn flow(clips: bool) -> Self {
+        match clips {
+            true => Of::AllButCaptions,
+            false => Of::All,
+        }
+    }
+}
+
 impl ElementCx<'_, '_> {
     /// acrender: the box's own background and borders (and those of a table's rows and columns
     /// behind its cells): CSS 2.1 Appendix E steps 1 and 4
     fn draw_own_background(&self, scene: &mut Scene, shown: bool) {
+        // a row or a row group of a table that is a layer
+        if self.node.is_row_or_group() {
+            if shown {
+                self.draw_own_cells(scene);
+                self.draw_inset_box_shadow(scene);
+            }
+            return self.draw_table_parts(scene);
+        }
         // no line holds a piece of it that they could be seen on
         if self.node.is_split_and_empty() {
             return;
@@ -868,7 +913,9 @@ impl ElementCx<'_, '_> {
         if shown {
             self.draw_inset_box_shadow(scene);
         }
-        self.draw_table_row_backgrounds(scene);
+        if self.node.flags.is_table_root() {
+            self.draw_table_parts(scene);
+        }
         if shown {
             self.draw_table_borders(scene);
         }
@@ -918,7 +965,18 @@ impl ElementCx<'_, '_> {
     /// acrender: the in-flow children in `phase` of the walk over this box's stacking context, in
     /// paint order (blocks, then floats), at this box's scrolled transform: each that paints in
     /// phases paints that phase, each painted whole (`Node::painted_whole_in`) in its own phase only
-    fn draw_flow(&self, scene: &mut Scene, clip_rect: Rect, phase: Phase) {
+    fn draw_flow(&self, scene: &mut Scene, clip_rect: Rect, phase: Phase, of: Of) {
+        self.draw_flow_children(scene, clip_rect, phase, of);
+        // the outlines of the rows of a table, over those of its cells
+        if phase == Phase::Outline {
+            self.draw_part_outlines(scene);
+        }
+    }
+
+    fn draw_flow_children(&self, scene: &mut Scene, clip_rect: Rect, phase: Phase, of: Of) {
+        if of == Of::Captions && !self.node.flags.is_table_root() {
+            return;
+        }
         // acrender: the boxes in the tree of an <svg> are painted with its shapes
         #[cfg(feature = "svg")]
         if self.svg.is_some_and(|svg| svg.as_inline().is_some()) {
@@ -932,6 +990,9 @@ impl ElementCx<'_, '_> {
             let Some(child) = tree.get(*child_id) else {
                 continue;
             };
+            if of != Of::All && child.is_caption_of(self.node) != (of == Of::Captions) {
+                continue;
+            }
             let whole = match self.context.pinned.contains(child_id) {
                 true => Some(Phase::Foreground),
                 false => child.painted_whole_in(self.node).map(|phase| match phase {

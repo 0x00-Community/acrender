@@ -3,6 +3,7 @@
 
 use acss::properties::keywords::Position;
 use acss::values::effects::ClipOf;
+use acss::values::image::ImageOf;
 use acss::values::shape::{ClipPathOf, GeometryBox};
 use kurbo::{Point, Rect, Shape, Vec2};
 
@@ -125,7 +126,7 @@ impl Node {
             && self.is_inside_corners(x, y, border)
     }
 
-    /// Whether its `clip-path` (a shape) or its `clip` cuts `(x, y)`, in this box's border-box space,
+    /// Whether its `clip-path` (a shape), its mask or its `clip` cuts `(x, y)`, in this box's border-box space,
     /// off it and all it holds
     pub(super) fn cuts_off(&self, x: f32, y: f32) -> bool {
         // (what cuts a box in an `<svg>` is in its tree)
@@ -147,6 +148,11 @@ impl Node {
             if !across.contains(&at.x) || !down.contains(&at.y) {
                 return true;
             }
+        }
+        // (a mask shows nothing outside the border box, wherever it paints, as in Chrome)
+        let is_masked = (groups.mask_image().0.iter()).any(|image| !matches!(image, ImageOf::None));
+        if is_masked && !Rect::new(0.0, 0.0, size.width.into(), size.height.into()).contains(at) {
+            return true;
         }
         let ClipPathOf::Shape(shape, area) = groups.clip_path() else {
             return false;
