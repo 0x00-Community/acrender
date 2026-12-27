@@ -1127,6 +1127,40 @@ pub(crate) fn is_text_field_type(type_attr: Option<&str>) -> bool {
     type_attr.is_none_or(|t| !OTHER.iter().any(|other| t.eq_ignore_ascii_case(other)))
 }
 
+/// acrender: what a text field of `kind` shows for its `value` attribute, which HTML's value
+/// sanitization makes a value of the type: in a line, and nothing for what is no number
+fn shown_value(kind: &str, value: &str) -> String {
+    let line = value.replace(['\r', '\n'], "");
+    if kind.eq_ignore_ascii_case("number") {
+        return match is_number(value) {
+            true => line,
+            false => String::new(),
+        };
+    }
+    match kind.eq_ignore_ascii_case("email") || kind.eq_ignore_ascii_case("url") {
+        true => (line.trim_matches(|c: char| c.is_ascii_whitespace())).to_owned(),
+        false => line,
+    }
+}
+
+/// Whether `text` is a valid floating-point number
+/// (<https://html.spec.whatwg.org/#valid-floating-point-number>)
+fn is_number(text: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let (number, exponent) = match text.split_once(['e', 'E']) {
+        Some((number, exponent)) => (number, Some(exponent)),
+        None => (text, None),
+    };
+    let number = number.strip_prefix('-').unwrap_or(number);
+    let whole = match number.split_once('.') {
+        Some((whole, part)) => (whole.is_empty() || digits(whole)) && digits(part),
+        None => digits(number),
+    };
+    let scaled = exponent
+        .is_none_or(|exponent| digits(exponent.strip_prefix(['+', '-']).unwrap_or(exponent)));
+    whole && scaled && text.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
 fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multiline: bool) {
     let web_fonts = doc.nodes.web_fonts.clone();
     let node = &mut doc.nodes[input_element_id];
@@ -1147,12 +1181,18 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     let initial_text = if is_multiline {
         node.text_content()
     } else {
-        node.attr(local_name!("value")).unwrap_or("").to_string()
+        shown_value(
+            node.attr(local_name!("type")).unwrap_or(""),
+            node.attr(local_name!("value")).unwrap_or(""),
+        )
     };
     let placeholder = node
         .attr(local_name!("placeholder"))
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned);
+        .map(|text| match is_multiline {
+            true => text.replace("\r\n", "\n").replace('\r', "\n"),
+            false => text.replace(['\r', '\n'], ""),
+        })
+        .filter(|text| !text.is_empty());
     let element = &mut node.data.downcast_element_mut().unwrap();
     if !matches!(element.special_data, SpecialElementData::TextInput(_)) {
         let mut text_input_data = TextInputData::new(is_multiline);
@@ -1543,6 +1583,43 @@ mod tests {
         let mut doc = crate::test_html::load(html, config);
         doc.resolve(0.0);
         doc
+    }
+
+    #[test]
+    fn a_field_shows_a_value_of_its_type() {
+        for (field, shown) in [
+            ("value='a&#10;b'", "ab"),
+            ("value=' a '", " a "),
+            ("type=EMAIL value=' a@b&#13; '", "a@b"),
+            ("type=url value='&#9;a:b '", "a:b"),
+            ("type=number value=-1.5e+3", "-1.5e+3"),
+            ("type=number value=.5", ".5"),
+            ("type=number value=1.", ""),
+            ("type=number value=+1", ""),
+            ("type=number value=1e999", ""),
+            ("type=number value=' 1'", ""),
+        ] {
+            let doc = load(&format!("<input id=a {field}>"));
+            let node = &doc.nodes[by_id(&doc, "a")];
+            let text = node.element_data().unwrap().text_input_data().unwrap();
+            assert_eq!(text.editor.raw_text(), shown, "{field}");
+        }
+    }
+
+    #[test]
+    fn a_placeholder_has_the_lines_its_field_has() {
+        let shown = |html: &str| {
+            let doc = load(html);
+            let node = &doc.nodes[by_id(&doc, "a")];
+            let text = node.element_data().unwrap().text_input_data().unwrap();
+            let placeholder = text.placeholder.as_ref();
+            placeholder.map(|editor| editor.raw_text().to_owned())
+        };
+        let text = "placeholder='a&#13;&#10;b&#10;&#13;c'";
+        assert_eq!(shown(&format!("<input id=a {text}>")).unwrap(), "abc");
+        let area = shown(&format!("<textarea id=a {text}></textarea>"));
+        assert_eq!(area.unwrap(), "a\nb\n\nc");
+        assert_eq!(shown("<input id=a placeholder='&#10;'>"), None);
     }
 
     #[test]
