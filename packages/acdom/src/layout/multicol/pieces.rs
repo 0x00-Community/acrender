@@ -62,6 +62,8 @@ pub(super) enum Inside {
 pub(super) struct Lines {
     /// The top and the bottom of each, in the box
     pub at: Vec<(f64, f64)>,
+    /// Where the baseline of each is, in the box
+    pub baselines: Vec<f64>,
     pub orphans: usize,
     pub widows: usize,
     /// The floats among them

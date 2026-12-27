@@ -210,6 +210,20 @@ mod tests {
     }
 
     #[test]
+    fn columns_give_the_lowest_of_their_last_lines() {
+        let columns = "columns: 2; column-gap: 0; column-fill: auto; height: 60px; width: 100px; orphans: 1; widows: 1";
+        assert_eq!(beside(columns, "<p>a<br>b<br>a"), 40.0);
+        assert_eq!(beside(columns, "<p>a<br>b<br>a<br>b"), 40.0);
+        assert_eq!(beside(columns, "a<br>b"), 20.0);
+        let first = format!("{columns}; baseline-source: first");
+        assert_eq!(beside(&first, "<p style='height: 60px'><p>a"), 0.0);
+        assert_eq!(
+            beside(&first, "<p style='height: 20px'></p><p>a<br>b<br>a"),
+            0.0
+        );
+    }
+
+    #[test]
     fn baseline_source_chooses_the_first_line() {
         assert_eq!(beside("baseline-source: first", "<p>a<p>b"), 0.0);
         assert_eq!(beside("height: 5px", "<p>a<p>b<p>a"), 40.0);

@@ -570,9 +570,10 @@ impl LayoutPassState<'_> {
             let (_, y) = places.place(root.moved(f64::from(baseline) - from_top, &|_| true));
             y as f32
         });
+        let ends = self.baselines_of_columns(&root, &places);
         output.baselines = taffy::Baselines {
-            first: baseline,
-            last: baseline,
+            first: ends.map(|ends| ends.0).or(baseline),
+            last: ends.map(|ends| ends.1).or(baseline),
         };
         output.oof_positioning_area = strip.oof_positioning_area;
 
@@ -616,6 +617,53 @@ impl LayoutPassState<'_> {
         }
         self.nodes[id].layout_data_mut().columns = Some(Box::new(columns));
         output
+    }
+
+    /// The highest first baseline of the columns of the first row that has one, and the lowest last
+    /// one of those of the last
+    fn baselines_of_columns(&self, root: &Piece, places: &Places) -> Option<(f32, f32)> {
+        let mut baselines = Vec::new();
+        self.collect_baselines(root, &mut baselines);
+        let mut ends: Option<((usize, f64), (usize, f64))> = None;
+        for at in baselines {
+            let own = (places.shape.of(at).row, places.place(at).1);
+            let (first, last) = ends.unwrap_or((own, own));
+            ends = Some((
+                match own.0 < first.0 || own.0 == first.0 && own.1 < first.1 {
+                    true => own,
+                    false => first,
+                },
+                match own.0 > last.0 || own.0 == last.0 && own.1 > last.1 {
+                    true => own,
+                    false => last,
+                },
+            ));
+        }
+        ends.map(|((_, first), (_, last))| (first as f32, last as f32))
+    }
+
+    fn collect_baselines(&self, piece: &Piece, baselines: &mut Vec<f64>) {
+        match &piece.inside {
+            Inside::Lines(lines) => {
+                let own = lines.baselines.iter().zip(&lines.pushed);
+                baselines.extend(own.map(|(baseline, pushed)| piece.at + baseline + pushed));
+            }
+            Inside::Stacked(pieces) | Inside::Beside(pieces) => {
+                for piece in pieces {
+                    if matches!(piece.role, Role::Flow | Role::Spanner) {
+                        crate::with_stack(|| self.collect_baselines(piece, baselines));
+                    }
+                }
+            }
+            Inside::Whole => {
+                let Some(node) = piece.node.map(|id| &self.nodes[id]) else {
+                    return;
+                };
+                let own = node.layout_data().baselines;
+                let own = [own.first, own.last].into_iter().flatten();
+                baselines.extend(own.map(|baseline| piece.at + f64::from(baseline)));
+            }
+        }
     }
 
     fn column_gap(&self, id: crate::NodeId) -> Option<taffy::LengthPercentage> {
@@ -1199,6 +1247,9 @@ impl LayoutPassState<'_> {
         if text.ends_with_no_line() {
             at.pop();
         }
+        let baselines = (text.layout.lines().take(at.len()))
+            .map(|line| from + f64::from(line.metrics().baseline) / scale)
+            .collect();
         // (not again what is cut off at the start and the end of them all)
         let cut = (f64::from(text.cut.0) / scale, f64::from(text.cut.1) / scale);
         if let Some(first) = at.first_mut() {
@@ -1221,6 +1272,7 @@ impl LayoutPassState<'_> {
         };
         Lines {
             at,
+            baselines,
             orphans: count(style.groups.orphans()),
             widows: count(style.groups.widows()),
             floats: text
