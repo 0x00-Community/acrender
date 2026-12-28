@@ -264,7 +264,8 @@ impl BaseDocument {
             let (x, y) = (padding.left, padding.top + text.block_offset);
             let (width, height) = match text.lines_shown() {
                 None => (text.layout.width(), text.layout.height()),
-                // (what is cut off is not scrolled to)
+                // (what is cut off is not scrolled to, but in the box that is cut off itself)
+                Some(_) if scrolls && text.whole.is_some() => text.whole.unwrap_or_default(),
                 Some(shown) => {
                     let (mut width, mut height) = (0.0_f32, 0.0_f32);
                     for line in text.layout.lines().take(shown) {

@@ -432,9 +432,16 @@ impl LayoutPassState<'_> {
         let suppressed = self.suppressed_by(&cut);
         cut.candidates = found;
         self.clamp_flows.push(cut);
-        let output = self.compute_blocks(node_id, last, None);
+        let mut output = self.compute_blocks(node_id, last, None);
         self.end_clamp_flow();
         self.suppress(id, suppressed);
+        if self.nodes[id].is_scroll_container() {
+            // What is cut off is scrolled to in the box itself
+            let shown = output.scrollable_overflow_rect;
+            let all = shown.rect().union(whole.scrollable_overflow_rect.rect());
+            output.scrollable_overflow_rect =
+                taffy::ScrollableOverflow::new(all, shown.is_reversed());
+        }
         output
     }
 
@@ -813,6 +820,50 @@ mod tests {
                        <u style='position: relative'><b id=a style='position: absolute'></b>ef ik ln</u>";
         assert_eq!(cut_with("line-clamp: 2", content, "p b a"), "80 ");
         assert_eq!(cut_with("line-clamp: 1", content, "p b a"), "40 b a");
+    }
+
+    /// Pages find out by its scroll height whether a box is cut off
+    #[test]
+    fn a_box_scrolls_over_what_is_cut_off_of_it() {
+        let text = "abcd efgh ikln orst uxab abcd";
+        let blocks = "<p>abcd efgh ikln<p>orst";
+        let legacy = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2";
+        let cases = [
+            ("line-clamp: 2; overflow: hidden", text, [40.0, 0.0]),
+            ("line-clamp: 2; overflow: auto", text, [40.0, 0.0]),
+            ("line-clamp: 1; overflow: hidden", text, [80.0, 0.0]),
+            ("line-clamp: 3; overflow: hidden", text, [0.0, 0.0]),
+            (
+                "line-clamp: 2; overflow: hidden; padding: 7px",
+                text,
+                [40.0, 0.0],
+            ),
+            (
+                "line-clamp: 2; overflow: hidden; height: 50px",
+                text,
+                [70.0, 0.0],
+            ),
+            (
+                "line-clamp: auto; overflow: hidden; height: 90px",
+                text,
+                [30.0, 0.0],
+            ),
+            ("line-clamp: 1; overflow: hidden", blocks, [80.0, 0.0]),
+            ("line-clamp: 1", text, [0.0, 0.0]),
+            ("line-clamp: 1", blocks, [0.0, 0.0]),
+            (&format!("{legacy}; overflow: hidden"), text, [40.0, 0.0]),
+        ];
+        for (style, content, expected) in cases {
+            let doc = load(&format!(
+                "<div id=o style='display: flow-root; overflow: hidden'>\
+                 <div id=c style='{style}'>{content}</div></div>"
+            ));
+            let more = ["c", "o"].map(|id| {
+                let node = &doc.nodes[doc.get_element_by_id(id).unwrap()];
+                node.final_layout().scroll_height()
+            });
+            assert_eq!(more, expected, "{style}: {content}");
+        }
     }
 
     #[test]

@@ -1422,6 +1422,11 @@ impl LayoutPassState<'_> {
         let mark_end = inline_layout.shown_mark();
         let mark_end = mark_end.map_or(0.0, |(mark, layout)| mark.x + layout.full_width());
         let content_width = f32_max(f32_max(width, lines_width), mark_end) / scale;
+        // What is cut off is scrolled to in the box that is cut off itself: scripts find out by it
+        // that some of the text doesn't show
+        let whole = inline_layout.whole.filter(|_| is_scroll_container);
+        let whole = whole.map(|(width, height)| (width / scale, (height - cut.0) / scale));
+        let content_width = whole.map_or(content_width, |(width, _)| width.max(content_width));
 
         let clamped_size = inputs
             .known_dimensions
@@ -1890,8 +1895,9 @@ impl LayoutPassState<'_> {
                         Some(0.0) if !is_scroll_container => 0.0,
                         height => {
                             let height = height.filter(|_| !is_scroll_container);
+                            let height = height.unwrap_or(measured_size.height);
                             padding.top
-                                + height.unwrap_or(measured_size.height)
+                                + whole.map_or(height, |(_, whole)| whole.max(height))
                                 + aligned_by.max(0.0)
                                 + end_padding.1
                         }

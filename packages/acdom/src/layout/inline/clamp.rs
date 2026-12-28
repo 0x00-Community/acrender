@@ -55,6 +55,8 @@ pub(super) struct Clamping {
     /// The room over the first line and under the last one, which ruby annotations may take (layout
     /// units)
     free: [f32; 2],
+    /// How wide and high the lines are when nothing is cut off (layout units)
+    whole: Option<(f32, f32)>,
 }
 
 impl Clamping {
@@ -72,6 +74,7 @@ impl Clamping {
             emergency: false,
             alone: false,
             free,
+            whole: None,
         }
     }
 
@@ -159,6 +162,14 @@ impl Clamping {
             Stage::Whole => {
                 self.stage = Stage::Done;
                 self.shown = self.shown_of(text, scale);
+                self.whole.get_or_insert_with(|| {
+                    let lines = text.layout.lines().take(line_count(text));
+                    lines.fold((0.0, 0.0), |(width, height): (f32, f32), line| {
+                        let line = line.metrics();
+                        let own = line.advance - line.hanging_advance;
+                        (width.max(own), height.max(line.block_max_coord))
+                    })
+                });
                 let line = self.shown.and_then(|shown| shown.checked_sub(1));
                 self.line = line.filter(|_| self.mark.is_some());
                 let Some(line) = self.line else {
@@ -247,6 +258,7 @@ impl Clamping {
     pub(super) fn place(&self, text: &mut TextLayout, alignment: Alignment, strut: (f32, f32)) {
         let count = text.layout.len() - usize::from(text.ends_with_no_line());
         text.clamp = self.shown.filter(|&shown| shown < count);
+        text.whole = self.whole.filter(|_| text.clamp.is_some());
         text.mark = None;
         let (Some(width), Some(at)) = (self.mark, self.line) else {
             return;

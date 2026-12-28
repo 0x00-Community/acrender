@@ -65,6 +65,9 @@ pub struct TextLayout {
     pub ellipsis: Option<parley::layout::Layout<TextBrush>>,
     /// acrender: how many of its lines show, when some do not (`line-clamp`): the box ends after them
     pub clamp: Option<usize>,
+    /// acrender: how wide and high all of its lines are, when some do not show, as they are broken
+    /// when nothing is cut off (layout units): a box that is cut off itself still scrolls over them
+    pub whole: Option<(f32, f32)>,
     /// acrender: a new value (unique in the document) whenever the text is rebuilt or its lines
     /// re-broken / re-aligned, so cached paint fragments can tell (see blitz-paint `PaintCache`)
     pub generation: u64,
