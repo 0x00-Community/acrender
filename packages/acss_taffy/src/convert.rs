@@ -805,6 +805,15 @@ pub fn gap(input: &GapOf<ComputedLp>, used: Used<'_>) -> taffy::LengthPercentage
     }
 }
 
+/// The same with percentages of zero
+#[inline]
+pub fn gap_of_nothing(input: &GapOf<ComputedLp>, used: Used<'_>) -> taffy::LengthPercentage {
+    match input {
+        GapOf::Normal => taffy::LengthPercentage::ZERO,
+        GapOf::Lp(lp) => length(used.px(lp.resolve(0.0)).max(0.0)),
+    }
+}
+
 #[inline]
 #[cfg(feature = "block")]
 pub(crate) fn text_align(input: keywords::TextAlign) -> taffy::TextAlign {

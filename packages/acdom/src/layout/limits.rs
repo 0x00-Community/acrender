@@ -105,6 +105,8 @@ struct Keywords {
     min: Size<Option<Keyword>>,
     max: Size<Option<Keyword>>,
     ratio: Option<(Ratio, Place)>,
+    /// That of the `width` of an item of a column, which Taffy takes for `auto` while it finds the height
+    width: Option<Keyword>,
     /// Whether it is a table that its container sizes
     table: bool,
 }
@@ -185,6 +187,8 @@ impl LayoutPassState<'_> {
             return;
         }
         let inner = self.inner_size(node_id, inputs);
+        // (its items are as wide as their contents then, not as the room there is)
+        let of_items = self.finds_width_of_contents(node_id, inputs);
         let grid = self.nodes[dom_node_id(node_id)].taffy_display() == taffy::Display::Grid;
         for (child, mut keywords) in limited {
             if grid {
@@ -198,7 +202,8 @@ impl LayoutPassState<'_> {
                 ..ContentLimits::default()
             };
             self.doc.content_limits.insert(child, measured);
-            let limits = self.measure_limits_of(node_id, child, keywords, inner, inputs.axis);
+            let axis = inputs.axis;
+            let limits = self.measure_limits_of(node_id, child, keywords, inner, axis, of_items);
             self.doc.content_limits.insert(child, limits);
         }
     }
@@ -229,10 +234,19 @@ impl LayoutPassState<'_> {
             )
             && !self.nodes[dom_node_id(parent)].flags.is_table_root()
             && self.is_parallel(child);
-        (any || table || ratio.is_some()).then(|| Keywords {
+        let replaced = || {
+            let element = node.data.downcast_element();
+            element.is_some_and(super::replaced::is_replaced_element)
+        };
+        let width = keyword(groups.width())
+            .filter(|keyword| *keyword != Keyword::Stretch)
+            .filter(|_| ratio.is_none() && !table && self.is_parallel(child))
+            .filter(|_| self.is_column(parent) && !node.is_out_of_flow() && !replaced());
+        (any || table || ratio.is_some() || width.is_some()).then(|| Keywords {
             min: self.layout_frame().logical_size(min),
             max: self.layout_frame().logical_size(max),
             ratio,
+            width,
             table,
         })
     }
@@ -254,6 +268,9 @@ impl LayoutPassState<'_> {
         node_id: NodeId,
         inputs: LayoutInput,
     ) -> Option<(crate::NodeId, f32)> {
+        if self.finds_width_of_contents(node_id, inputs) {
+            return None;
+        }
         let width = self.inner_size(node_id, inputs).width.into_option()?;
         let measured = inputs.run_mode == RunMode::ComputeSize
             && inputs.axis == RequestedAxis::Horizontal
@@ -278,7 +295,7 @@ impl LayoutPassState<'_> {
     }
 
     /// The content box of `node_id`, laid out in `inputs`; its height only where it is definite
-    fn inner_size(&self, node_id: NodeId, inputs: LayoutInput) -> Size<AvailableSpace> {
+    pub(super) fn inner_size(&self, node_id: NodeId, inputs: LayoutInput) -> Size<AvailableSpace> {
         let style = self.get_core_container_style(node_id);
         let parent = inputs.parent_size;
         let padding = style
@@ -326,8 +343,9 @@ impl LayoutPassState<'_> {
         keywords: Keywords,
         inner: Size<AvailableSpace>,
         axis: RequestedAxis,
+        of_items: bool,
     ) -> ContentLimits {
-        let basis = inner.width.into_option();
+        let basis = inner.width.into_option().filter(|_| !of_items);
         let style = self.child_layout_style(&self.nodes[child]);
         let margin = style.margin().resolve_or_zero(basis, resolve_calc_value);
         let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
@@ -343,7 +361,7 @@ impl LayoutPassState<'_> {
         let min = min.maybe_resolve(basis, resolve_calc_value);
         let max = style.max_size().width;
         let max = max.maybe_resolve(basis, resolve_calc_value);
-        let stretched = styled.is_auto() && self.stretches(parent, &style);
+        let stretched = styled.is_auto() && !of_items && self.stretches(parent, &style);
         let replaced = style.is_replaced();
         let mut heights = Heights::of(&style);
         let column = self.is_column(parent);
@@ -354,12 +372,12 @@ impl LayoutPassState<'_> {
         let room = Room {
             child: taffy_node_id(child),
             parent: basis,
-            available: match basis {
-                Some(width) => {
+            available: match inner.width {
+                AvailableSpace::Definite(width) => {
                     let width = width - margin.horizontal_axis_sum();
                     AvailableSpace::Definite(width.max(0.0))
                 }
-                None => inner.width,
+                of_contents => of_contents,
             },
         };
 
@@ -371,6 +389,7 @@ impl LayoutPassState<'_> {
             };
             Some((width - adjustment.width).max(0.0))
         };
+        let width_of_box = width_of(keywords.width);
         let mut min_width = width_of(keywords.min.width);
         let max_width = match keywords.max.width == keywords.min.width {
             true => min_width,
@@ -437,6 +456,10 @@ impl LayoutPassState<'_> {
             max: Size {
                 width: max_width,
                 height: height_of(keywords.max.height),
+            },
+            size: Size {
+                width: width_of_box,
+                height: None,
             },
             ..ContentLimits::default()
         };
@@ -700,6 +723,64 @@ impl LayoutPassState<'_> {
             }
             _ => !child.is_replaced(),
         }
+    }
+
+    /// The least width of the contents of a control whose `width` has a percentage in it, if `inputs` ask
+    /// for that: the percentage is of nothing, as for a picture (css-sizing-3 §5.2.2). In Chrome
+    /// these are the text fields, the lists, the sliders and the file fields
+    pub(super) fn least_width_of_control(
+        &self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+    ) -> Option<f32> {
+        if inputs.run_mode != RunMode::ComputeSize
+            || inputs.axis != RequestedAxis::Horizontal
+            || inputs.known_dimensions.width.is_some()
+            || inputs.available_space.width != AvailableSpace::MinContent
+        {
+            return None;
+        }
+        let node = &self.nodes[dom_node_id(node_id)];
+        let element = node.data.downcast_element()?;
+        let shrinks = match element.name.local {
+            local_name!("select") | local_name!("textarea") => true,
+            local_name!("input") => {
+                let of_type = element.attr(local_name!("type"));
+                let also = |of_type: &str| {
+                    of_type.eq_ignore_ascii_case("range") || of_type.eq_ignore_ascii_case("file")
+                };
+                super::construct::is_text_field_type(of_type) || of_type.is_some_and(also)
+            }
+            _ => false,
+        };
+        if !shrinks {
+            return None;
+        }
+        let style = self.get_core_container_style(node_id);
+        let width = style.size().width;
+        let has_percentage = !width.is_auto()
+            && !width.is_sizing_keyword()
+            && width.maybe_resolve(None, resolve_calc_value).is_none();
+        if !has_percentage {
+            return None;
+        }
+        let padding = (style.padding()).resolve_or_zero(None, resolve_calc_value);
+        let border = (style.border()).resolve_or_zero(None, resolve_calc_value);
+        let around = (padding + border).horizontal_axis_sum();
+        let adjustment = match style.box_sizing() {
+            taffy::BoxSizing::ContentBox => around,
+            taffy::BoxSizing::BorderBox => 0.0,
+        };
+        let resolved = |size: Option<f32>| size.map(|size| size + adjustment);
+        let width = resolved(width.maybe_resolve(Some(0.0), resolve_calc_value))?;
+        let limits = match inputs.sizing_mode {
+            SizingMode::InherentSize => (
+                resolved((style.min_size().width).maybe_resolve(None, resolve_calc_value)),
+                resolved((style.max_size().width).maybe_resolve(None, resolve_calc_value)),
+            ),
+            SizingMode::ContentSize => (None, None),
+        };
+        Some(width.maybe_clamp(limits.0, limits.1).max(around))
     }
 
     /// The height of the border box of a replaced element in the width of its style, or else its own

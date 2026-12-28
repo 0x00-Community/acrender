@@ -321,7 +321,10 @@ impl LayoutPassState<'_> {
         // A percentage of a grid area is not known here
         let basis = match place {
             Place::Grid => Size::NONE,
-            _ => inner.map(AvailableSpace::into_option),
+            _ => Size {
+                width: room.parent,
+                height: inner.height.into_option(),
+            },
         };
         let mut styled = self.styled_with_ratio(child, ratio, basis);
         let measured = |limits: Size<Option<f32>>| limits.maybe_add(styled.adjustment);
@@ -341,10 +344,11 @@ impl LayoutPassState<'_> {
             }
             Place::Column => {
                 let style = self.child_layout_style(&self.nodes[child]);
-                let stretched = styled.auto.width && self.stretches(parent, &style);
+                let fills =
+                    styled.fills.width || styled.auto.width && self.stretches(parent, &style);
                 drop(style);
                 let width = match room.available {
-                    AvailableSpace::Definite(width) if stretched || styled.fills.width => {
+                    AvailableSpace::Definite(width) if fills && room.parent.is_some() => {
                         Some(width)
                     }
                     _ => styled.size.width,
@@ -501,7 +505,7 @@ impl LayoutPassState<'_> {
 
     /// The height a child has that is stretched over the only line, of a definite height, of a
     /// flex container
-    fn height_of_line(
+    pub(super) fn height_of_line(
         &self,
         parent: NodeId,
         child: crate::NodeId,

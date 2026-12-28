@@ -2,12 +2,49 @@
 //! in a line they are too large for too, where they would start before the line does. css-flexbox-1
 //! §9.6 has such margins zero and the item at the start of the line, so that all of it can be
 //! scrolled to: a dialog with `margin: auto` in a window it does not fit starts at the window's top.
+//!
+//! A flex container as wide as its contents is found that width first, and its contents are laid out
+//! in it then: a column is as wide as the widest of its items, a row as all of them, each no
+//! further from its `flex-basis` than it may flex (§9.9). Taffy lays them out in the width there is
+//! room for instead and takes what comes out: a picture in a column is then as high as that width
+//! makes it, and as wide as that height does, which is all of the room, and the items of a row share what
+//! their contents need by those and not by how they flex.
 use taffy::{
-    AbsoluteAxis, CoreStyle as _, FlexDirection, FlexboxContainerStyle as _, LayoutInput,
-    LayoutOutput, LayoutPartialTree as _, NodeId, RunMode, compute_flexbox_layout,
+    AbsoluteAxis, AvailableSpace, BoxSizing, CompactLength, CoreStyle as _, FlexDirection,
+    FlexWrap, FlexboxContainerStyle as _, FlexboxItemStyle as _, LayoutInput, LayoutOutput,
+    LayoutPartialTree as _, Line, MaybeMath as _, MaybeResolve as _, NodeId, Overflow,
+    RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode, compute_flexbox_layout,
+    compute_grid_layout,
 };
 
-use super::{LayoutPassState, dom_node_id};
+use super::replaced::is_replaced_element;
+use super::{LayoutPassState, dom_node_id, resolve_calc_value, taffy_node_id};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Row,
+    Column,
+    Grid,
+}
+
+/// A flex or grid container as wide as its contents
+struct ByContents {
+    kind: Kind,
+    /// Its padding and borders beside them
+    edges: f32,
+    /// The same and its scrollbar
+    around: f32,
+    /// `min-width` and `max-width`, of the border box
+    limits: (Option<f32>, Option<f32>),
+    /// Its content box, where the height of that is definite, and no width
+    parent: Size<Option<f32>>,
+    /// Between the items of a row
+    gap: f32,
+    wraps: bool,
+    /// Whether a column ends at a height, and goes on beside that, or the lines have a number: only
+    /// the algorithm knows them
+    has_lines: bool,
+}
 
 impl LayoutPassState<'_> {
     pub(crate) fn compute_flex_layout(
@@ -15,6 +52,11 @@ impl LayoutPassState<'_> {
         node_id: NodeId,
         inputs: LayoutInput,
     ) -> LayoutOutput {
+        if self.finds_width_of_contents(node_id, inputs)
+            && let Some(width) = self.width_of_contents(node_id, inputs)
+        {
+            return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
+        }
         if inputs.run_mode != RunMode::PerformLayout {
             return compute_flexbox_layout(self, node_id, inputs);
         }
@@ -58,6 +100,334 @@ impl LayoutPassState<'_> {
         }
         self.doc.too_large_across.extend(too_large);
         compute_flexbox_layout(self, node_id, inputs)
+    }
+
+    /// What the flex or grid container `node_id` adds to the width of its contents, if it is as wide as those
+    fn by_contents(&self, node_id: NodeId, inputs: LayoutInput) -> Option<ByContents> {
+        let (known, parent) = (inputs.known_dimensions, inputs.parent_size);
+        let node = &self.nodes[dom_node_id(node_id)];
+        if known.width.is_some() {
+            return None;
+        }
+        let kind = match node.taffy_display() {
+            taffy::Display::Flex if self.is_column(node_id) => Kind::Column,
+            taffy::Display::Flex => Kind::Row,
+            taffy::Display::Grid => Kind::Grid,
+            _ => return None,
+        };
+        let style = self.get_core_container_style(node_id);
+        let size = style.size();
+        let is_sized = inputs.sizing_mode == SizingMode::InherentSize
+            && (size.width.maybe_resolve(parent.width, resolve_calc_value)).is_some();
+        let has_height = known.height.is_some() || !size.height.is_auto();
+        if is_sized || has_height && style.aspect_ratio().is_some() {
+            return None;
+        }
+        let (min, max) = (style.min_size(), style.max_size());
+        let padding = (style.padding()).resolve_or_zero(parent.width, resolve_calc_value);
+        let border = (style.border()).resolve_or_zero(parent.width, resolve_calc_value);
+        let edges = (padding + border).sum_axes();
+        let bars = |overflow: Overflow| match overflow {
+            Overflow::Scroll => style.scrollbar_width(),
+            _ => 0.0,
+        };
+        let adjustment = match style.box_sizing() {
+            BoxSizing::ContentBox => edges,
+            BoxSizing::BorderBox => Size::ZERO,
+        };
+        let limit = |limit: taffy::LengthPercentageAuto| {
+            let limit = limit.maybe_resolve(parent.width, resolve_calc_value);
+            limit.map(|limit| limit + adjustment.width)
+        };
+        let height = known.height.or_else(|| {
+            let height = size
+                .height
+                .maybe_resolve(parent.height, resolve_calc_value)?;
+            Some(height + adjustment.height)
+        });
+        let height = height.map(|height| {
+            let around = edges.height + bars(style.overflow().x);
+            (height - around).max(0.0)
+        });
+        let wraps = style.flex_wrap() != FlexWrap::NoWrap;
+        Some(ByContents {
+            kind,
+            edges: edges.width,
+            around: edges.width + bars(style.overflow().y),
+            limits: (limit(min.width), limit(max.width)),
+            parent: Size {
+                width: None,
+                height,
+            },
+            gap: style.gap().width.resolve_or_zero(None, resolve_calc_value),
+            wraps,
+            has_lines: wraps
+                && (kind == Kind::Column && (has_height || !max.height.is_auto())
+                    || style.flex_line_count() > 1),
+        })
+    }
+
+    /// Whether the height of the flex container `node_id` depends on its contents
+    pub(super) fn is_flex_of_unknown_height(&self, node_id: NodeId, inputs: LayoutInput) -> bool {
+        self.nodes[dom_node_id(node_id)].taffy_display() == taffy::Display::Flex
+            && !self.inner_size(node_id, inputs).height.is_definite()
+    }
+
+    /// `inputs` with the width of the container `node_id` where that depends on its contents, which
+    /// is found first: they are laid out in that
+    pub(super) fn with_width_of_contents(
+        &mut self,
+        node_id: NodeId,
+        mut inputs: LayoutInput,
+    ) -> LayoutInput {
+        let of_width =
+            inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal;
+        if of_width
+            || inputs.run_mode == RunMode::PerformHiddenLayout
+            || self.by_contents(node_id, inputs).is_none()
+        {
+            return inputs;
+        }
+        let measured = LayoutInput {
+            run_mode: RunMode::ComputeSize,
+            axis: RequestedAxis::Horizontal,
+            ..inputs
+        };
+        let output = self.compute_child_layout_in_current_wm(node_id, measured, None);
+        inputs.known_dimensions.width = Some(output.size.width);
+        inputs.known_dimensions_are_definite.width = true;
+        inputs
+    }
+
+    /// Whether how wide the contents of the flex container `node_id` are is being worked out
+    pub(super) fn finds_width_of_contents(&self, node_id: NodeId, inputs: LayoutInput) -> bool {
+        inputs.run_mode == RunMode::ComputeSize
+            && inputs.axis == RequestedAxis::Horizontal
+            && self
+                .by_contents(node_id, inputs)
+                .is_some_and(|container| container.kind != Kind::Grid)
+    }
+
+    /// Lays out a grid. As wide as its contents it is no wider than there is room for, where its tracks
+    /// of `fr` would have it so
+    pub(super) fn compute_grid(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        let of_width =
+            inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal;
+        if of_width && let Some(width) = self.width_of_contents(node_id, inputs) {
+            return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
+        }
+        compute_grid_layout(self, node_id, inputs)
+    }
+
+    /// How wide the container `node_id` is (its border box), if that depends on its contents
+    fn width_of_contents(&mut self, node_id: NodeId, inputs: LayoutInput) -> Option<f32> {
+        let flex = self.by_contents(node_id, inputs)?;
+        let room = match inputs.available_space.width {
+            AvailableSpace::Definite(width) => {
+                AvailableSpace::Definite((width - flex.around).max(0.0))
+            }
+            of_contents => of_contents,
+        };
+        if flex.kind == Kind::Grid {
+            let mut of_room = |room: AvailableSpace| {
+                let mut inputs = inputs;
+                inputs.available_space.width = room;
+                compute_grid_layout(self, node_id, inputs).size.width
+            };
+            let AvailableSpace::Definite(room) = inputs.available_space.width else {
+                return None;
+            };
+            let most = of_room(AvailableSpace::MaxContent);
+            let width = match most <= room {
+                true => most,
+                false => most.min(of_room(AvailableSpace::MinContent).max(room)),
+            };
+            let (min, max) = flex.limits;
+            return Some(width.maybe_clamp(min, max).max(flex.edges));
+        }
+        if flex.has_lines {
+            let mut inputs = inputs;
+            if room.is_definite() {
+                inputs.available_space.width = AvailableSpace::MaxContent;
+            }
+            let width = compute_flexbox_layout(self, node_id, inputs).size.width;
+            let fits = match room {
+                AvailableSpace::Definite(room) => width - flex.around <= room,
+                _ => true,
+            };
+            return fits.then_some(width);
+        }
+        let children = {
+            let children = self.nodes[dom_node_id(node_id)].layout_children.borrow();
+            let shown = |child: &crate::NodeId| {
+                let node = &self.nodes[*child];
+                !node.is_out_of_flow() && node.taffy_display() != taffy::Display::None
+            };
+            let children = children.as_deref().unwrap_or_default().iter().copied();
+            children.filter(shown).collect::<Vec<_>>()
+        };
+        let width = match (flex.kind == Kind::Row, room) {
+            (false, _) => {
+                let widths = children.iter();
+                let widths = widths.map(|&child| self.width_in_flex(child, room, &flex, None));
+                widths.fold(0.0, f32::max)
+            }
+            (true, AvailableSpace::Definite(room)) => {
+                let most = self.width_of_row(node_id, &children, &flex, AvailableSpace::MaxContent);
+                match most <= room {
+                    true => most,
+                    false => {
+                        let least = AvailableSpace::MinContent;
+                        let least = self.width_of_row(node_id, &children, &flex, least);
+                        most.min(least.max(room))
+                    }
+                }
+            }
+            (true, of_contents) => self.width_of_row(node_id, &children, &flex, of_contents),
+        };
+        let (min, max) = flex.limits;
+        Some((width + flex.around).maybe_clamp(min, max).max(flex.edges))
+    }
+
+    /// How wide the contents of a row are, at least or at most: its items beside each other, or the
+    /// widest of them where they may be below each other
+    fn width_of_row(
+        &mut self,
+        node_id: NodeId,
+        children: &[crate::NodeId],
+        flex: &ByContents,
+        room: AvailableSpace,
+    ) -> f32 {
+        let inner = Size {
+            width: room,
+            height: match flex.parent.height {
+                Some(height) => AvailableSpace::Definite(height),
+                None => AvailableSpace::MaxContent,
+            },
+        };
+        let (mut width, mut widest) = (0.0f32, 0.0f32);
+        for &child in children {
+            // What is stretched over a line of a definite height is as wide as that makes it
+            let height = self.height_of_line(node_id, child, inner);
+            let item = self.width_in_flex(child, room, flex, height);
+            width += item;
+            widest = widest.max(item);
+        }
+        width += flex.gap * children.len().saturating_sub(1) as f32;
+        match (flex.wraps, room) {
+            (true, AvailableSpace::MinContent) => widest,
+            (true, _) => width.max(widest),
+            (false, _) => width.max(0.0),
+        }
+    }
+
+    /// What the item `child` of `flex` asks for of the `room` there is, with its margins; `height` is that
+    /// of its border box where it has none of its own and the line gives it one
+    fn width_in_flex(
+        &mut self,
+        child: crate::NodeId,
+        room: AvailableSpace,
+        flex: &ByContents,
+        height: Option<f32>,
+    ) -> f32 {
+        // (percentages are of a width that is not known yet)
+        let parent = flex.parent;
+        let node = &self.nodes[child];
+        let replaced = node
+            .data
+            .downcast_element()
+            .is_some_and(is_replaced_element);
+        let style = self.child_layout_style(node);
+        let margin = style.margin().resolve_or_zero(None, resolve_calc_value);
+        let margins = margin.horizontal_axis_sum();
+        let padding = style.padding().resolve_or_zero(None, resolve_calc_value);
+        let border = style.border().resolve_or_zero(None, resolve_calc_value);
+        let edges = (padding + border).sum_axes();
+        let adjustment = match style.box_sizing() {
+            BoxSizing::ContentBox => edges,
+            BoxSizing::BorderBox => Size::ZERO,
+        };
+        let ratio = style.aspect_ratio();
+        let resolved =
+            |size: Size<Option<f32>>| size.maybe_apply_aspect_ratio(ratio).maybe_add(adjustment);
+        let min = resolved(style.min_size().maybe_resolve(parent, resolve_calc_value));
+        let max = resolved(style.max_size().maybe_resolve(parent, resolve_calc_value));
+        let size = resolved(style.size().maybe_resolve(parent, resolve_calc_value));
+        let known = size.maybe_clamp(min, max);
+        let keyword = style.size().width.tag();
+        let basis = (style.flex_basis())
+            .maybe_resolve(None, resolve_calc_value)
+            // (the widest of what may be below each other is so by its contents)
+            .filter(|_| {
+                flex.kind == Kind::Row && !(flex.wraps && room == AvailableSpace::MinContent)
+            })
+            .map(|basis| (basis + adjustment.width).max(edges.width));
+        let flexes = (style.flex_grow() > 0.0, style.flex_shrink() > 0.0);
+        let keeps_contents =
+            style.min_size().width.is_auto() && !style.overflow().x.is_scroll_container();
+        drop(style);
+
+        // What limits the height of a picture limits its width, which its own layout knows how
+        let (given, sizing_mode) = match replaced {
+            true => (Size::NONE, SizingMode::InherentSize),
+            false => (known, SizingMode::ContentSize),
+        };
+        let given = Size {
+            width: None,
+            height: given.height.or(height),
+        };
+        let mut width_of_contents = |width: AvailableSpace| {
+            let inputs = LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                sizing_mode,
+                axis: RequestedAxis::Horizontal,
+                known_dimensions: given,
+                known_dimensions_are_definite: Size {
+                    width: true,
+                    height: true,
+                },
+                parent_size: parent,
+                available_space: Size {
+                    width,
+                    height: AvailableSpace::MaxContent,
+                },
+                vertical_margins_are_collapsible: Line::FALSE,
+            };
+            let child = taffy_node_id(child);
+            let output = match replaced {
+                // (which is not cached: the container asks for its size without its styles as well)
+                true => self.compute_child_layout_internal(child, inputs, None),
+                false => self.compute_child_layout(child, inputs),
+            };
+            output.size.width
+        };
+        let available = match (keyword, room) {
+            (CompactLength::MIN_CONTENT_TAG, _) => AvailableSpace::MinContent,
+            (CompactLength::MAX_CONTENT_TAG, _) => AvailableSpace::MaxContent,
+            (_, AvailableSpace::Definite(room)) => {
+                AvailableSpace::Definite((room - margins).max(0.0))
+            }
+            (_, of_contents) => of_contents,
+        };
+        let mut width = match known.width.filter(|_| !replaced) {
+            Some(width) => width,
+            None => width_of_contents(available).maybe_clamp(min.width, max.width),
+        };
+        if let Some(basis) = basis {
+            let (grows, shrinks) = flexes;
+            if !grows && basis < width {
+                let least = match keeps_contents {
+                    true => width_of_contents(AvailableSpace::MinContent).min(width),
+                    false => 0.0,
+                };
+                width = basis.max(least);
+            }
+            if !shrinks {
+                width = width.max(basis);
+            }
+            width = width.maybe_clamp(min.width, max.width);
+        }
+        width.max(edges.width) + margins
     }
 }
 
@@ -128,5 +498,290 @@ mod tests {
             assert!(alone > 20.0, "{one}: {alone}");
             assert_eq!([height("b"), height("c")], [alone; 2], "{one}");
         }
+    }
+    /// The border boxes of the elements with an `id` in `body`, in the order of the document
+    fn sizes(body: &str) -> Vec<(f32, f32)> {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        };
+        let html = format!(
+            "<!doctype html><style>body {{ margin: 0 }} .c {{ display: inline-flex; flex-direction: column }}
+             .p {{ width: 100px; height: 40px }}</style>{body}"
+        );
+        let mut doc = test_html::load(&html, config);
+        doc.resolve(0.0);
+        let mut found = Vec::new();
+        doc.visit(|_, node| {
+            if node.attr(crate::local_name!("id")).is_some() {
+                let size = node.final_layout().size;
+                found.push((size.width, size.height));
+            }
+        });
+        found
+    }
+
+    // Chrome 159, all of them
+
+    #[test]
+    fn a_column_as_wide_as_its_contents_is_as_wide_as_the_widest_item() {
+        let column = |style: &str, items: &str| {
+            sizes(&format!("<div class=c id=c style='{style}'>{items}</div>"))
+        };
+        let boxes = "<div class=p></div><div class=p style='width: 60px'></div>";
+        assert_eq!(column("", boxes), [(100.0, 80.0)]);
+        assert_eq!(column("padding: 5px", boxes), [(110.0, 90.0)]);
+        assert_eq!(column("max-width: 80px", boxes), [(80.0, 80.0)]);
+        assert_eq!(column("min-width: 180px", boxes), [(180.0, 80.0)]);
+        let margins = "<div class=p style='margin: 0 7px'></div>";
+        assert_eq!(column("", margins), [(114.0, 40.0)]);
+        // A percentage is of a width that is not known yet
+        let padded = "<div id=i style='padding-left: 10%'><div class=p></div></div>";
+        assert_eq!(column("", padded), [(100.0, 40.0), (100.0, 40.0)]);
+    }
+
+    #[test]
+    fn what_a_column_stretches_does_not_make_it_as_wide_as_the_room() {
+        let svg = "<svg id=i width=100 height=50></svg>";
+        assert_eq!(
+            sizes(&format!("<div class=c id=c>{svg}</div>")),
+            [(100.0, 50.0), (100.0, 50.0)]
+        );
+        let ratio = "<div id=i style='aspect-ratio: 1/1; min-height: 100px'></div>";
+        assert_eq!(
+            sizes(&format!("<div class=c id=c>{ratio}</div>")),
+            [(100.0, 100.0), (100.0, 100.0)]
+        );
+        let ratio = "<div class=p></div><div id=i style='aspect-ratio: 2/1'></div>";
+        assert_eq!(
+            sizes(&format!("<div class=c id=c>{ratio}</div>")),
+            [(100.0, 90.0), (100.0, 50.0)]
+        );
+    }
+
+    #[test]
+    fn an_item_as_wide_as_its_contents_is_as_high_as_that_makes_it() {
+        let words = "<i class=w></i> <i class=w></i>";
+        let style = "<style>.w { display: inline-block; width: 30px; height: 10px; vertical-align: top }</style>";
+        let item = |width: &str| {
+            let html = format!(
+                "{style}<div class=c id=c style='width: 200px; font-size: 0'><div id=i style='width: {width}'>{words}</div></div>"
+            );
+            sizes(&html)
+        };
+        assert_eq!(item("max-content"), [(200.0, 10.0), (60.0, 10.0)]);
+        assert_eq!(item("min-content"), [(200.0, 20.0), (30.0, 20.0)]);
+        assert_eq!(item("fit-content"), [(200.0, 10.0), (60.0, 10.0)]);
+    }
+
+    #[test]
+    fn limits_do_not_count_in_the_size_an_item_flexes_from() {
+        let row = |items: &str| {
+            sizes(&format!(
+                "<div style='display: flex; width: 300px'>{items}</div>"
+            ))
+        };
+        // 300 of 200 + 200 with nothing to grow: the first keeps to its limit
+        let items = "<div id=a style='max-width: 50px'><div style='width: 200px'></div></div>
+                     <div id=b style='flex: 1'></div>";
+        let widths = |sizes: Vec<(f32, f32)>| sizes.iter().map(|size| size.0).collect::<Vec<_>>();
+        assert_eq!(widths(row(items)), [50.0, 250.0]);
+        // (100 are shared out by 1 : 1 of bases 100 and 100, not 60 and 100)
+        let items = "<div id=a style='flex: 1 1 auto; max-width: 60px'><div style='width: 100px'></div></div>
+                     <div id=b style='flex: 1 1 auto'><div style='width: 100px'></div></div>";
+        assert_eq!(widths(row(items)), [60.0, 240.0]);
+    }
+
+    #[test]
+    fn columns_in_columns_are_not_measured_over_and_over() {
+        let depth = 60;
+        for class in ["class=c", "style='display: flex; flex-direction: column'"] {
+            let html = format!(
+                "{}<div class=p></div>{}",
+                format!("<div {class}>").repeat(depth),
+                "</div>".repeat(depth)
+            );
+            let started = std::time::Instant::now();
+            sizes(&format!("<div class=c id=c>{html}</div>"));
+            assert!(started.elapsed().as_secs() < 5, "{class}");
+        }
+    }
+    #[test]
+    fn fields_as_wide_as_their_container_shrink_with_it() {
+        let least = |control: &str| {
+            let sizes = sizes(&format!(
+                "<div id=a style='width: min-content'>{control}</div>"
+            ));
+            sizes[0].0
+        };
+        for (control, width) in [
+            (
+                "<input style='width: 100%; padding: 1px 2px; border: 2px solid'>",
+                8.0,
+            ),
+            (
+                "<input type=password style='width: calc(20px + 100%); padding: 0; border: 0'>",
+                20.0,
+            ),
+            (
+                "<select style='width: 100%; border: 1px solid; padding: 0'><option>a</select>",
+                2.0,
+            ),
+            (
+                "<textarea style='width: 100%; padding: 2px; border: 1px solid'></textarea>",
+                6.0,
+            ),
+        ] {
+            assert_eq!(least(control), width, "{control}");
+        }
+        // Buttons are as wide as their labels
+        let button = "<input type=button value=hello style='width: 100%; padding: 0; border: 0'>";
+        assert!(least(button) > 10.0);
+        // Two of them share a row that has less room than both like to have
+        let field = "<input id=i style='width: 100%; box-sizing: border-box'>";
+        let row = sizes(&format!(
+            "<div style='display: flex; width: 100px'>{field}{field}</div>"
+        ));
+        assert_eq!([row[0].0, row[1].0], [50.0, 50.0]);
+    }
+
+    #[test]
+    fn a_limit_of_all_the_room_does_not_let_a_picture_shrink_in_a_row() {
+        let picture = "<canvas id=i width=100 height=50 style='max-width: 100%'></canvas>";
+        let row = format!("<div style='display: flex; width: 150px'>{picture}{picture}</div>");
+        assert_eq!(sizes(&row), [(100.0, 50.0), (100.0, 50.0)]);
+    }
+
+    #[test]
+    fn the_label_of_a_button_stays_on_one_line() {
+        let button = |of: &str| {
+            sizes(&format!(
+                "<div style='width: 1px'><input id=i type={of} value='a b a b'></div>"
+            ))[0]
+        };
+        let line = sizes("<input id=i type=button value=a>")[0].1;
+        for of in ["button", "submit", "reset"] {
+            assert_eq!(button(of).1, line, "{of}");
+        }
+    }
+    #[test]
+    fn a_row_as_wide_as_its_contents_shares_that_out_by_how_they_flex() {
+        let row = |style: &str, items: &str| {
+            let html = format!(
+                "<style>.r {{ display: inline-flex }} .r > * {{ height: 10px }}</style><div class=r id=r style='{style}'>{items}</div>"
+            );
+            let widths = sizes(&html).into_iter().map(|size| size.0);
+            widths.collect::<Vec<_>>()
+        };
+        let wide = |style: &str, width: u32| {
+            format!("<div id=i{width} style='{style}'><div style='width: {width}px'></div></div>")
+        };
+        let two = |a: &str, b: &str| wide(a, 60) + &wide(b, 40);
+        assert_eq!(row("", &two("", "")), [100.0, 60.0, 40.0]);
+        assert_eq!(
+            row("", &two("flex: 1; min-width: 0", "flex: 1")),
+            [100.0, 50.0, 50.0]
+        );
+        assert_eq!(
+            row("", &two("flex: 3; min-width: 0", "flex: 2")),
+            [100.0, 60.0, 40.0]
+        );
+        assert_eq!(row("", &two("width: 50%", "")), [100.0, 50.0, 40.0]);
+        assert_eq!(row("", &two("max-width: 30px", "")), [70.0, 30.0, 40.0]);
+        // No wider than an item may grow, nor narrower than it may shrink
+        assert_eq!(row("", &two("flex-basis: 20px", "")), [100.0, 60.0, 40.0]);
+        assert_eq!(
+            row("", &two("flex-basis: 20px; min-width: 0", "")),
+            [60.0, 20.0, 40.0]
+        );
+        assert_eq!(row("", &two("flex: 0 0 80px", "")), [120.0, 80.0, 40.0]);
+        assert_eq!(row("", &two("flex: 1 0 80px", "")), [120.0, 80.0, 40.0]);
+        assert_eq!(row("", &two("flex-basis: 80px", ""))[0], 100.0);
+        // Boxes that overlap
+        assert_eq!(row("", &two("", "margin-left: -15px")), [85.0, 60.0, 40.0]);
+        assert_eq!(row("", &two("margin-right: -80px", "")), [20.0, 60.0, 40.0]);
+        // A part of the width is nothing until that is known
+        assert_eq!(
+            row("gap: 10%", &two("min-width: 0", "min-width: 0")),
+            [100.0, 54.0, 36.0]
+        );
+        assert_eq!(row("gap: 10px", &two("", "")), [110.0, 60.0, 40.0]);
+        assert_eq!(
+            row("gap: 10%; flex-wrap: wrap", &two("", "")),
+            [100.0, 60.0, 40.0]
+        );
+        assert_eq!(
+            row("max-width: 80px", &two("width: 60px", "width: 40px")),
+            [80.0, 60.0, 40.0]
+        );
+    }
+
+    #[test]
+    fn gaps_between_rows_are_no_part_of_a_height_that_is_of_the_contents() {
+        let height = |style: &str| {
+            let boxes = "<div class=p></div><div class=p></div>";
+            sizes(&format!(
+                "<div class=c id=c style='{style}'>{boxes}</div><div id=d></div>"
+            ))[0]
+                .1
+        };
+        assert_eq!(height("row-gap: 10%"), 80.0);
+        assert_eq!(height("row-gap: calc(5px + 10%)"), 85.0);
+        let top = |style: &str| {
+            let html = format!(
+                "<div class=c style='{style}'><div class=p></div><div class=p id=b></div></div>"
+            );
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                ..Default::default()
+            };
+            let html = format!(
+                "<!doctype html><style>.c {{ display: flex; flex-direction: column }} .p {{ height: 40px; flex: none }}</style>{html}"
+            );
+            let mut doc = test_html::load(&html, config);
+            doc.resolve(0.0);
+            let id = doc.get_element_by_id("b").unwrap();
+            doc.nodes[id].final_layout().location.y
+        };
+        assert_eq!(top("row-gap: 10%"), 40.0);
+        assert_eq!(top("row-gap: 10%; min-height: 200px"), 40.0);
+        assert_eq!(top("row-gap: 10%; height: 200px"), 60.0);
+    }
+
+    #[test]
+    fn a_long_option_makes_nothing_around_the_drop_down_box_scroll() {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        };
+        let html = "<!doctype html><div id=a style='width: 80px; overflow: auto'>
+            <select style='width: 50px'><option>one two three four five six</select></div>";
+        let mut doc = test_html::load(html, config);
+        doc.resolve(0.0);
+        let id = doc.get_element_by_id("a").unwrap();
+        assert_eq!(doc.nodes[id].final_layout().scroll_width(), 0.0);
+    }
+    #[test]
+    fn a_grid_as_wide_as_its_contents_is_no_wider_than_the_room() {
+        let grid = |columns: &str| {
+            let html = format!(
+                "<style>i {{ display: inline-block; width: 50px; height: 10px; vertical-align: top }}</style>
+                 <div style='width: 200px; font-size: 0'><div id=g style='display: inline-grid; grid-template-columns: {columns}'>
+                 <div id=a><i></i> <i></i></div><div id=b><i></i></div></div></div>"
+            );
+            sizes(&html)
+        };
+        // (100 and 200 for the contents of both, in the ratio of the tracks)
+        assert_eq!(grid("1fr 2fr")[0].0, 200.0);
+        assert_eq!(
+            grid("1fr 1fr"),
+            [(200.0, 10.0), (100.0, 10.0), (100.0, 10.0)]
+        );
+        assert_eq!(
+            grid("auto auto"),
+            [(150.0, 10.0), (100.0, 10.0), (50.0, 10.0)]
+        );
+        assert_eq!(grid("50% 1fr"), [(150.0, 20.0), (75.0, 20.0), (75.0, 20.0)]);
+        assert_eq!(grid("300px 1fr")[0].0, 350.0);
     }
 }

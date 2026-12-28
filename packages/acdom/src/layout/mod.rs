@@ -13,7 +13,7 @@ use taffy::{
     BlockContext, CoreStyle as _, DetailedLayoutInfo, LayoutContainingBlock, LayoutPartialTree,
     MaybeMath as _, MaybeResolve as _, NodeId, ResolveOrZero, RoundTree, RunMode,
     TraversePartialTree, TraverseTree, compute_block_layout, compute_cached_layout,
-    compute_grid_layout, compute_leaf_layout, compute_oof_layout, prelude::*,
+    compute_leaf_layout, compute_oof_layout, prelude::*,
 };
 
 pub(crate) mod anchored; // acrender
@@ -121,6 +121,10 @@ pub(crate) struct LayoutPassState<'doc> {
     column_flows: Vec<multicol::ColumnFlow>,
     /// acrender: the boxes whose content is being laid out as it is cut off
     clamp_flows: Vec<clamp::ClampFlow>,
+    /// acrender: the box whose algorithm runs, and what of its size depends on its contents: while how
+    /// large they are in one axis is worked out, its own limits in that axis have no part in it (Taffy's
+    /// algorithms leave out its size alone)
+    sized_contents: Option<(crate::NodeId, acss_taffy::StyleFlags)>,
     /// acrender: where the lines of an inline root go that are in more than one column
     pub(crate) line_places: Option<multicol::LinePlaces>,
 }
@@ -169,6 +173,7 @@ impl<'doc> LayoutPassState<'doc> {
             flex_room: None,
             column_flows: Vec::new(),
             clamp_flows: Vec::new(),
+            sized_contents: None,
             line_places: None,
         }
     }
@@ -200,6 +205,21 @@ impl LayoutPassState<'_> {
 /// formatting context, which floats would make higher
 const MEASURED_AS_CUT_OFF: acss_taffy::StyleFlags =
     acss_taffy::StyleFlags::SIZED_BY_CONTENTS.union(acss_taffy::StyleFlags::VIEWPORT_OVERFLOW);
+
+/// acrender: the limits that have no part in what `inputs` ask for, how large the contents are in one axis
+fn axis_of_contents(inputs: taffy::LayoutInput) -> Option<acss_taffy::StyleFlags> {
+    let contents = inputs.run_mode == RunMode::ComputeSize
+        && inputs.sizing_mode == taffy::SizingMode::ContentSize;
+    match inputs.axis {
+        taffy::RequestedAxis::Horizontal if contents => {
+            Some(acss_taffy::StyleFlags::NO_WIDTH_LIMITS)
+        }
+        taffy::RequestedAxis::Vertical if contents => {
+            Some(acss_taffy::StyleFlags::NO_HEIGHT_LIMITS)
+        }
+        _ => None,
+    }
+}
 
 /// acrender: whether `node`, which lays out blocks, is an anonymous block or an inline element
 fn is_no_containing_block(node: &Node) -> bool {
@@ -259,6 +279,7 @@ impl LayoutPassState<'_> {
         let by_ratio = self.inputs_by_ratio(node_id, inputs); // acrender
         let of_ratio = self.height_of_ratio(node_id, inputs, by_ratio); // acrender
         let inputs = self.size_contained_inputs(node_id, by_ratio);
+        let inputs = self.with_width_of_contents(node_id, inputs); // acrender
         self.measure_content_limits(node_id, inputs); // acrender
         let least = inputs.known_dimensions.width.is_none()
             && inputs.available_space.width == AvailableSpace::MinContent;
@@ -272,11 +293,19 @@ impl LayoutPassState<'_> {
             self.flex_room = self.room_of_flex(node_id, inputs);
         }
         self.see_through_anonymous(node_id, inputs); // acrender
+        let mut of_contents = axis_of_contents(inputs).unwrap_or(acss_taffy::StyleFlags::empty());
+        if self.is_flex_of_unknown_height(node_id, inputs) {
+            of_contents |= acss_taffy::StyleFlags::HEIGHT_OF_CONTENTS;
+        }
+        let of_contents = (dom_node_id(node_id), of_contents);
+        let sized_contents = self.sized_contents.replace(of_contents);
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
+        self.sized_contents = sized_contents;
         self.flex_room = flex_room; // acrender
         self.in_least_width = in_least_width; // acrender
         self.forget_height_of_ratio(node_id, of_ratio); // acrender
         self.basis_of_height = basis_of_height; // acrender
+        self.keep_contents_inside(node_id, &mut output); // acrender
         self.place_marker(node_id, inputs, &mut output); // acrender
         if inputs.run_mode == RunMode::PerformLayout {
             // acrender: a table's positioned rows and row groups, and an inline root's positioned
@@ -423,6 +452,30 @@ impl LayoutPassState<'_> {
             style.too_large_across = self.too_large_across_of(node);
             style.basis_of_height = self.basis_of_height_of(node);
             style
+        }
+    }
+
+    /// acrender: what a drop-down box or an image shown as its text says is cut off at its border,
+    /// so nothing scrolls to the rest of it
+    fn keep_contents_inside(&self, node_id: NodeId, output: &mut taffy::LayoutOutput) {
+        let Some(element) = self.nodes[dom_node_id(node_id)].element_data() else {
+            return;
+        };
+        let drop_down = element
+            .select_data()
+            .is_some_and(|select| select.drawn && !select.list_box);
+        if drop_down || element.image_text().is_some() {
+            let reversed = output.scrollable_overflow_rect.is_reversed();
+            output.scrollable_overflow_rect =
+                taffy::ScrollableOverflow::new(taffy::Rect::ZERO, reversed);
+        }
+    }
+
+    /// acrender: see [`Self::sized_contents`]
+    fn limits_left_out(&self, node: crate::NodeId) -> acss_taffy::StyleFlags {
+        match self.sized_contents {
+            Some((measured, flags)) if measured == node => flags,
+            _ => acss_taffy::StyleFlags::empty(),
         }
     }
 
@@ -935,7 +988,7 @@ impl LayoutPassState<'_> {
                             }
                             |tree, id, inputs| tree.compute_flex_layout(id, inputs)
                         }
-                        Display::Grid => |tree, id, inputs| compute_grid_layout(tree, id, inputs),
+                        Display::Grid => |tree, id, inputs| tree.compute_grid(id, inputs),
                         _ => |tree, id, inputs| tree.compute_blocks(id, inputs, None),
                     };
                     return self.compute_fieldset_layout(node_id, legend, inputs, algorithm);
@@ -966,7 +1019,7 @@ impl LayoutPassState<'_> {
                         }
                         self.compute_flex_layout(node_id, inputs)
                     }
-                    Display::Grid => compute_grid_layout(self, node_id, inputs),
+                    Display::Grid => self.compute_grid(node_id, inputs),
                     Display::None => taffy::LayoutOutput::HIDDEN,
                 }
             }
@@ -1069,6 +1122,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
             if self.is_measured_as_cut_off(dom_id) {
                 style.flags |= MEASURED_AS_CUT_OFF;
             }
+            style.flags |= self.limits_left_out(dom_id);
             style
         }
         #[cfg(not(feature = "writing-mode"))]
@@ -1083,6 +1137,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
             if self.is_measured_as_cut_off(dom_node_id(node_id)) {
                 style.flags |= MEASURED_AS_CUT_OFF;
             }
+            style.flags |= self.limits_left_out(dom_node_id(node_id));
             style
         }
     }

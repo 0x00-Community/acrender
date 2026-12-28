@@ -64,6 +64,14 @@ bitflags! {
         const IN_LEGACY_BOX = 1 << 15;
         /// That container lays its items out in a row
         const IN_LEGACY_ROW = 1 << 16;
+        /// The contents of the node are measured: how wide (in the axes of its layout) they are does
+        /// not depend on its `min-width` and `max-width`
+        const NO_WIDTH_LIMITS = 1 << 17;
+        /// The same for how high they are
+        const NO_HEIGHT_LIMITS = 1 << 18;
+        /// The height of the flex container the node is depends on its contents: percentages in its
+        /// `row-gap` are zero, and stay so once it is known (css-align-3 §8.3)
+        const HEIGHT_OF_CONTENTS = 1 << 19;
     }
 }
 
@@ -298,6 +306,21 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
         let rest = self.rest_of_bars().sum_axes();
         let counts = taffy::CoreStyle::box_sizing(self) == taffy::BoxSizing::ContentBox;
         (counts && rest != taffy::Size::ZERO).then_some(rest)
+    }
+
+    /// `limits` (in the axes of its layout) without those of an axis its contents are measured in
+    fn unless_measured(
+        &self,
+        limits: taffy::Size<taffy::LengthPercentageAuto>,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        let limit = |flag, limit| match self.flags.contains(flag) {
+            true => taffy::LengthPercentageAuto::auto(),
+            false => limit,
+        };
+        taffy::Size {
+            width: limit(StyleFlags::NO_WIDTH_LIMITS, limits.width),
+            height: limit(StyleFlags::NO_HEIGHT_LIMITS, limits.height),
+        }
     }
 
     fn limit_less_bars(
@@ -647,7 +670,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             let zero = taffy::LengthPercentageAuto::length(0.0);
             min = min.map(|min| if min.is_auto() { zero } else { min });
         }
-        self.with_limit_of_basis(self.size_in(self.limit_less_bars(min)))
+        self.unless_measured(self.with_limit_of_basis(self.size_in(self.limit_less_bars(min))))
     }
 
     #[inline]
@@ -673,7 +696,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             width: max.width,
             height,
         });
-        self.with_limit_of_basis(self.size_in(max))
+        self.unless_measured(self.with_limit_of_basis(self.size_in(max)))
     }
 
     /// None for a replaced element, whose own layout finds both sides from its content's ratio too
@@ -920,7 +943,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxContainerStyle for TaffyAcs
         let g = &self.style.groups;
         taffy::Size {
             width: convert::gap(g.column_gap(), self.used()),
-            height: convert::gap(g.row_gap(), self.used()),
+            height: match self.flags.contains(StyleFlags::HEIGHT_OF_CONTENTS) {
+                true => convert::gap_of_nothing(g.row_gap(), self.used()),
+                false => convert::gap(g.row_gap(), self.used()),
+            },
         }
     }
 
