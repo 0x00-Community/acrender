@@ -7,7 +7,7 @@ use kurbo::Rect as KurboRect;
 use taffy::AbsoluteAxis;
 use web_time::Duration;
 
-use super::Node;
+use super::{Node, OverContent};
 use crate::Point;
 
 /// How long overlay scrollbars stay fully opaque after their last activity
@@ -142,7 +142,7 @@ impl Node {
     /// The scrollport (padding box) in (unscaled) CSS px relative to the
     /// node's border-box origin. Taffy has content-box helpers but none for
     /// the padding box.
-    fn scrollport(&self) -> KurboRect {
+    pub(super) fn scrollport(&self) -> KurboRect {
         let layout = self.final_layout();
         KurboRect::new(
             layout.border.left as f64,
@@ -177,10 +177,17 @@ impl Node {
             _ => THUMB_THICKNESS,
         };
 
-        let port = self.scrollport();
+        // acrender: less the corner by which the box is resized
+        let mut port = self.scrollport();
+        let taken = self.room_of_resizer();
+        match axis {
+            AbsoluteAxis::Horizontal if self.has_bar_at_left() => port.x0 += taken,
+            AbsoluteAxis::Horizontal => port.x1 -= taken,
+            AbsoluteAxis::Vertical => port.y1 -= taken,
+        }
         let viewport_len = match axis {
-            AbsoluteAxis::Horizontal => port.width(),
-            AbsoluteAxis::Vertical => port.height(),
+            AbsoluteAxis::Horizontal => port.width().max(0.0),
+            AbsoluteAxis::Vertical => port.height().max(0.0),
         };
         let thumb_len = (viewport_len * viewport_len / (viewport_len + scroll_extent))
             .max(MIN_THUMB_LENGTH)
@@ -227,15 +234,25 @@ impl Node {
         };
         let port = self.scrollport();
         let scroll_extent = self.scrolled(axis).1;
+        let taken = self.room_of_resizer(); // acrender
         let (viewport_len, thumb_len) = match axis {
             AbsoluteAxis::Horizontal => (port.width(), thumb.width()),
             AbsoluteAxis::Vertical => (port.height(), thumb.height()),
         };
-        let track_play = viewport_len - thumb_len;
+        let track_play = viewport_len - taken - thumb_len;
         if track_play <= 0.0 {
             return 0.0;
         }
         scroll_extent / track_play
+    }
+
+    /// acrender: what the node has over its content at a point of its border box
+    pub(super) fn over_content_at(&self, x: f32, y: f32) -> Option<OverContent> {
+        let resizer = self.resizer_at_local(x, y).map(OverContent::Resizer);
+        resizer.or_else(|| {
+            let bar = self.scrollbar_at_local(x.into(), y.into());
+            bar.map(OverContent::Scrollbar)
+        })
     }
 
     /// The scrollbar thumb containing the given point (in this node's

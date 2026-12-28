@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use acss::properties::keywords::{BorderStyle, Overflow};
+use acss::properties::keywords::{BorderStyle, Overflow, Resize};
 use acss::values::display::Display;
 use acss::values::length::{ComputedMargin, ComputedSize, SizeOf};
 use acss::{ComputedStyle, Pseudo, Restyled, ScrollbarState};
@@ -223,6 +223,11 @@ impl StyledBars {
         self.corner_place.filter(|_| self.corner.is_none())
     }
 
+    /// Where the two meet, or one of them the corner by which the scroller is resized
+    pub(crate) fn corner_place(&self) -> Option<Rect> {
+        self.corner_place
+    }
+
     /// Where they are, from the border box of the scroller
     pub fn places(&self) -> impl Iterator<Item = Rect> + '_ {
         let bars = [&self.vertical, &self.horizontal].into_iter();
@@ -241,7 +246,7 @@ impl StyledBars {
     }
 }
 
-/// The styled scrollbars of a document
+/// The styled scrollbars of a document, and the corners that a page styles with `::-webkit-resizer`
 #[derive(Default)]
 pub(crate) struct AllStyledBars {
     /// The elements whose overflow is other than visible
@@ -256,12 +261,26 @@ pub(crate) struct AllStyledBars {
     /// The scale of the viewport that they are for
     scale: f64,
     pressed: Option<ScrollbarRef>,
+    /// The elements with a `resize`
+    resized: HashSet<NodeId>,
+    /// The boxes of their corners, of those that something styles; none is drawn without one
+    resizers: HashMap<NodeId, Option<NodeId>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Owned {
     Part(AbsoluteAxis, BarPart),
     Corner,
+    Resizer,
+}
+
+/// How the corner by which a box is resized is drawn
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ResizerLook {
+    /// With the lines that Chrome has there
+    Plain,
+    /// As the box of `::-webkit-resizer`, if there is one
+    Styled(Option<NodeId>),
 }
 
 impl AllStyledBars {
@@ -275,7 +294,13 @@ impl AllStyledBars {
             true => self.scrollers.insert(id),
             false => self.scrollers.remove(&id),
         };
-        if changed || self.bars.contains_key(&id) {
+        let resized = style.is_some_and(|style| *style.groups.resize() != Resize::None);
+        let changed = changed
+            | match resized {
+                true => self.resized.insert(id),
+                false => self.resized.remove(&id),
+            };
+        if changed || resized || self.bars.contains_key(&id) {
             self.behind.insert(id);
         }
     }
@@ -300,6 +325,12 @@ impl Node {
     /// viewport
     pub fn styled_bars(&self) -> Option<&StyledBars> {
         self.tree().styled_bars.of(self.id)
+    }
+
+    /// acrender: how the corner by which the user resizes it is drawn
+    pub fn resizer_look(&self) -> ResizerLook {
+        let styled = self.tree().styled_bars.resizers.get(&self.id);
+        styled.map_or(ResizerLook::Plain, |id| ResizerLook::Styled(*id))
     }
 
     /// acrender: the room that its styled scrollbars take of its padding box, unless they are the
@@ -491,14 +522,16 @@ impl BaseDocument {
     }
 
     fn owned_style(&mut self, scroller: NodeId, owned: Owned) -> Option<Arc<ComputedStyle>> {
-        let bars = self.nodes.styled_bars.bars.get(&scroller)?;
+        let bars = self.nodes.styled_bars.bars.get(&scroller);
         match owned {
             Owned::Part(axis, part) => {
+                let bars = bars?;
                 self.bar_style(bars.source, axis, part, bars.bar(axis).state)
             }
             Owned::Corner => {
-                self.scrollbar_style(bars.source, Pseudo::ScrollbarCorner, Default::default())
+                self.scrollbar_style(bars?.source, Pseudo::ScrollbarCorner, Default::default())
             }
+            Owned::Resizer => self.scrollbar_style(scroller, Pseudo::Resizer, Default::default()),
         }
     }
 
@@ -559,6 +592,7 @@ impl BaseDocument {
         if !everything && behind.is_empty() {
             return;
         }
+        self.update_resizers(everything, &behind);
         if !self.acss.engine.get_mut().has_rules_for(Pseudo::Scrollbar) {
             let scrollers = self.nodes.styled_bars.bars.keys().copied();
             for scroller in scrollers.collect::<Vec<_>>() {
@@ -599,6 +633,63 @@ impl BaseDocument {
                 true => self.update_bars_of(scroller, is_page),
                 false => self.drop_styled_bars(scroller, true),
             }
+        }
+    }
+
+    /// Which boxes with a `resize` have a corner that the page styles, of all or of those in `behind`
+    fn update_resizers(&mut self, everything: bool, behind: &HashSet<NodeId>) {
+        let all = &self.nodes.styled_bars;
+        let styles = self.acss.engine.get_mut().has_rules_for(Pseudo::Resizer);
+        if !styles && all.resizers.is_empty() {
+            return;
+        }
+        let known = all.resized.iter().chain(all.resizers.keys()).copied();
+        let concerned: HashSet<NodeId> = known
+            .filter(|id| everything || !styles || behind.contains(id))
+            .collect();
+        for id in concerned {
+            let is_there = styles
+                && self.nodes.styled_bars.resized.contains(&id)
+                && (self.nodes.get(id)).is_some_and(|node| node.flags.is_in_document());
+            let style = is_there
+                .then(|| self.scrollbar_style(id, Pseudo::Resizer, Default::default()))
+                .flatten();
+            let old = self.nodes.styled_bars.resizers.remove(&id);
+            let Some(style) = style else {
+                if let Some(old) = old {
+                    old.into_iter().for_each(|part| self.drop_bar_box(part));
+                    self.repaint_bars(id);
+                }
+                continue;
+            };
+            let old_box = old.flatten();
+            let new_box = match style.is_display_none() {
+                true => {
+                    old_box.into_iter().for_each(|part| self.drop_bar_box(part));
+                    None
+                }
+                false => {
+                    let part = old_box.unwrap_or_else(|| self.make_bar_box(id, id, Owned::Resizer));
+                    self.acss_put_style(part, Some(style));
+                    Some(part)
+                }
+            };
+            self.nodes.styled_bars.resizers.insert(id, new_box);
+            if old != Some(new_box) {
+                self.repaint_bars(id);
+            }
+        }
+    }
+
+    /// Puts the corners that the page styles where layout has them
+    fn place_resizers(&mut self) {
+        let boxes = &self.nodes.styled_bars.resizers;
+        let boxes: Vec<_> = (boxes.iter())
+            .filter_map(|(&id, part)| part.map(|part| (id, part)))
+            .collect();
+        for (id, part) in boxes {
+            let place = self.nodes[id].resizer_place().unwrap_or(Rect::ZERO);
+            self.lay_out_bar_box(part, place);
         }
     }
 
@@ -696,7 +787,12 @@ impl BaseDocument {
 
     /// `node_id` leaves the document
     pub(crate) fn forget_styled_bars(&mut self, node_id: NodeId) {
-        self.nodes.styled_bars.scrollers.remove(&node_id);
+        let all = &mut self.nodes.styled_bars;
+        all.scrollers.remove(&node_id);
+        all.resized.remove(&node_id);
+        if let Some(Some(part)) = all.resizers.remove(&node_id) {
+            self.drop_bar_box(part);
+        }
         self.drop_styled_bars(node_id, false);
     }
 
@@ -790,13 +886,15 @@ impl BaseDocument {
     /// Puts the parts of the styled scrollbars where the scroll offsets of this frame have them, in
     /// the styles of the states they are in
     pub(crate) fn place_styled_bars(&mut self) {
-        if self.nodes.styled_bars.bars.is_empty() {
+        let all = &self.nodes.styled_bars;
+        if all.bars.is_empty() && all.resizers.is_empty() {
             return;
         }
-        let scrollers: Vec<NodeId> = self.nodes.styled_bars.bars.keys().copied().collect();
+        let scrollers: Vec<NodeId> = all.bars.keys().copied().collect();
         for scroller in scrollers {
             self.place_bars_of(scroller);
         }
+        self.place_resizers();
         self.flush_pending_style_images();
     }
 
@@ -805,26 +903,40 @@ impl BaseDocument {
         let scrolled = AXES.map(|axis| self.scrolled_in(scroller, axis));
         let is_page = self.nodes.styled_bars.page == Some(scroller);
         let at_left = !is_page && self.nodes[scroller].has_bar_at_left();
+        let resizes = !is_page && self.nodes[scroller].resizable().is_some();
         let hovered = self.hovered_scrollbar;
         let pressed = self.nodes.styled_bars.pressed;
         let Some(mut bars) = self.nodes.styled_bars.bars.remove(&scroller) else {
             return;
         };
         let room = bars.room().map(f64::from);
-        let meet = room.width > 0.0 && room.height > 0.0;
+        // a bar alone leaves a square of its thickness to the corner by which the box is resized
+        let corner = match (room.width > 0.0, room.height > 0.0) {
+            (true, true) => Some(room),
+            (true, false) if resizes => Some(room.map(|_| room.width)),
+            (false, true) if resizes => Some(room.map(|_| room.height)),
+            _ => None,
+        };
+        let taken = corner.unwrap_or(room);
         let down = match at_left {
             true => (area.x0, area.x0 + room.width),
             false => (area.x1 - room.width, area.x1),
         };
         let along = match at_left {
-            true => (down.1, area.x1),
-            false => (area.x0, down.0),
+            true => (area.x0 + taken.width, area.x1),
+            false => (area.x0, area.x1 - taken.width),
+        };
+        let beside = match at_left {
+            true => (area.x0, along.0),
+            false => (along.1, area.x1),
         };
         let bottom = area.y1 - room.height;
         let mut lost = Vec::new();
         for (axis, scrolled) in AXES.into_iter().zip(scrolled) {
             let place = match axis {
-                AbsoluteAxis::Vertical => Rect::new(down.0, area.y0, down.1, bottom),
+                AbsoluteAxis::Vertical => {
+                    Rect::new(down.0, area.y0, down.1, area.y1 - taken.height)
+                }
                 AbsoluteAxis::Horizontal => Rect::new(along.0, bottom, along.1, area.y1),
             };
             let on = |part: Option<ScrollbarRef>| {
@@ -838,7 +950,7 @@ impl BaseDocument {
                 enabled: scrolled.extent > 0.5,
                 hovered: on(hovered),
                 pressed: on(pressed),
-                corner: meet,
+                corner: corner.is_some(),
             };
             if !bar.is_there() || place.is_zero_area() {
                 bar.places.clear();
@@ -848,7 +960,8 @@ impl BaseDocument {
             }
             self.place_bar(scroller, source, bar, (axis, place, scrolled), &mut lost);
         }
-        let corner = meet.then(|| Rect::new(down.0, bottom, down.1, area.y1));
+        let corner =
+            corner.map(|size| Rect::new(beside.0, area.y1 - size.height, beside.1, area.y1));
         let styled = corner.is_some()
             && self
                 .scrollbar_style(bars.source, Pseudo::ScrollbarCorner, Default::default())

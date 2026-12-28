@@ -228,8 +228,10 @@ textarea {
 
 /* acrender: https://html.spec.whatwg.org/#the-textarea-element-2: a textarea keeps its line breaks
    and wraps long lines, a word longer than the line included (as Chrome and Firefox do);
-   wrap=off keeps each line on one row */
+   wrap=off keeps each line on one row. The user resizes it by its corner */
 textarea {
+    overflow: auto;
+    resize: both;
     white-space: pre-wrap;
     overflow-wrap: break-word;
 }

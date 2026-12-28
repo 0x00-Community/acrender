@@ -6,18 +6,25 @@ use acss::properties::keywords::{Interactivity, PointerEvents};
 use kurbo::Point;
 use parley::PositionedLayoutItem;
 
-use super::{InlineEdge, Node, ScrollbarRef, hanging_white_space, outside_hanging};
+use super::{InlineEdge, Node, ResizerHit, ScrollbarRef, hanging_white_space, outside_hanging};
 use crate::BaseDocument;
 use crate::traits::events::HitResult;
 use crate::traits::node_id::NodeId;
+
+/// What a scroll container has over its content for the pointer
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OverContent {
+    Scrollbar(ScrollbarRef),
+    Resizer(ResizerHit),
+}
 
 /// What a hit test meets: it goes down from the top, and [`met`](Self::met) tells at each box, run
 /// of text and shape at the point whether it stops there
 pub(crate) struct HitWalk<'d> {
     /// The document of the boxes, in which a `clip-path` may refer to a `<clipPath>`
     pub doc: Option<&'d BaseDocument>,
-    /// The innermost overlay scrollbar thumb at the point
-    pub scrollbar: Option<ScrollbarRef>,
+    /// What of the innermost scroll container takes the pointer at the point over its content
+    pub over_content: Option<OverContent>,
     /// All that is at the point, from the top, each once, when all is asked for
     pub all: Option<Vec<HitResult>>,
     /// In a 3D rendering context: the point where `Space::map` puts its boxes
@@ -31,7 +38,7 @@ impl<'d> HitWalk<'d> {
     pub fn new(doc: Option<&'d BaseDocument>) -> Self {
         Self {
             doc,
-            scrollbar: None,
+            over_content: None,
             all: None,
             in_space: None,
             alone: false,

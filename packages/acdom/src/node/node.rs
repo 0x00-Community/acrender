@@ -1644,8 +1644,8 @@ impl Node {
 
         // Descendants overwrite, so the innermost scroll container's thumb
         // wins. Thumb coords are border-box relative (unscrolled).
-        if matches_self && let Some(sb) = self.scrollbar_at_local(local_x as f64, local_y as f64) {
-            walk.scrollbar = Some(sb);
+        if matches_self && let Some(over) = self.over_content_at(local_x, local_y) {
+            walk.over_content = Some(over);
         }
 
         // acrender: layers with z-index >= 0, positioned boxes with z-index: auto among them in tree order
@@ -1855,10 +1855,8 @@ impl Node {
             FlowPhase::InlineContent => {
                 // Descendants overwrite, so the innermost scroll container's thumb wins (see
                 // `hit_inner`)
-                if matches_self
-                    && let Some(sb) = self.scrollbar_at_local(local_x as f64, local_y as f64)
-                {
-                    walk.scrollbar = Some(sb);
+                if matches_self && let Some(over) = self.over_content_at(local_x, local_y) {
+                    walk.over_content = Some(over);
                 }
                 if clipped_out {
                     return None;
@@ -1930,11 +1928,11 @@ impl Node {
         let pos = child.position(tree, self.id);
         if child.scrollbars {
             // acrender: the scroll container's thumb, above the layers it contains: noted like
-            // any thumb (`scrollbar`), the descent goes on to what is under it
+            // any thumb (`over_content`), the descent goes on to what is under it
             let location = node.final_layout().location;
             let (local_x, local_y) = (x - pos.x - location.x, y - pos.y - location.y);
-            if let Some(thumb) = node.scrollbar_at_local(local_x as f64, local_y as f64) {
-                walk.scrollbar = Some(thumb);
+            if let Some(over) = node.over_content_at(local_x, local_y) {
+                walk.over_content = Some(over);
             }
             return None;
         }
@@ -3371,11 +3369,17 @@ mod test {
                 .scrollbar_thumb(AbsoluteAxis::Vertical)
                 .expect("the scroller overflows");
             let center = thumb.center();
-            let (hit, bar) = doc.hit_with_scrollbar(center.x as f32, center.y as f32);
+            let (hit, bar) = doc.hit_with_over_content(center.x as f32, center.y as f32);
             assert!(hit.is_some(), "{position}: something is under the thumb");
             assert_eq!(
-                bar.map(|b| (b.node_id, b.axis)),
-                Some((s, AbsoluteAxis::Vertical)),
+                bar,
+                Some(crate::node::OverContent::Scrollbar(
+                    crate::node::ScrollbarRef {
+                        node_id: s,
+                        axis: AbsoluteAxis::Vertical,
+                        part: None
+                    }
+                )),
                 "{position}: the thumb above the rows is found (positioned rows are layers above the scroller)"
             );
         }

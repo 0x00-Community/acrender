@@ -12,6 +12,7 @@ pub(crate) mod form_controls;
 mod mask;
 mod outline; // acrender
 mod picture; // acrender
+mod resizer; // acrender
 mod table_parts; // acrender
 
 use std::cell::RefCell;
@@ -507,20 +508,27 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             scene.fill(Fill::NonZero, transform, Color::WHITE, None, &corner);
         }
         for id in bars.boxes() {
-            let Some(node) = self.dom.get_node(id) else {
-                continue;
-            };
-            if let Some(builder) = self.recording.borrow_mut().last_mut() {
-                builder.visit(self.dom, node, None);
-            }
-            let layout = *node.final_layout();
-            if layout.size.width <= 0.0 || layout.size.height <= 0.0 {
-                continue;
-            }
-            let at = Vec2::new(layout.location.x.into(), layout.location.y.into()) * self.scale;
-            if let Some(cx) = self.element_cx(node, layout, transform.pre_translate(at)) {
-                cx.draw_own_box(scene);
-            }
+            self.draw_bar_box(scene, id, transform);
+        }
+    }
+
+    /// acrender: a box that `::-webkit-scrollbar`, a part of it or `::-webkit-resizer` styles, laid
+    /// out from the origin of `transform`
+    #[cfg(feature = "scrollbars")]
+    pub(crate) fn draw_bar_box(&self, scene: &mut Scene, id: NodeId, transform: Affine) {
+        let Some(node) = self.dom.get_node(id) else {
+            return;
+        };
+        if let Some(builder) = self.recording.borrow_mut().last_mut() {
+            builder.visit(self.dom, node, None);
+        }
+        let layout = *node.final_layout();
+        if layout.size.width <= 0.0 || layout.size.height <= 0.0 {
+            return;
+        }
+        let at = Vec2::new(layout.location.x.into(), layout.location.y.into()) * self.scale;
+        if let Some(cx) = self.element_cx(node, layout, transform.pre_translate(at)) {
+            cx.draw_own_box(scene);
         }
     }
 

@@ -88,8 +88,10 @@ impl ElementCx<'_, '_> {
         }
 
         if let Some(bars) = self.node.styled_bars() {
-            return self.context.draw_styled_bars(scene, bars, transform);
+            self.context.draw_styled_bars(scene, bars, transform);
+            return self.draw_resizer(scene, transform);
         }
+        self.draw_resizer(scene, transform);
 
         let drag_target = self.context.scrollbar_drag_target;
         let hovered_thumb = self.context.hovered_scrollbar;

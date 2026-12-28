@@ -7,7 +7,9 @@ use crate::layout::offset::Offset;
 use crate::layout::replaced::IntrinsicSizes;
 use crate::mutator::ViewportMut;
 use crate::net::{Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler};
-use crate::node::{ImageData, ImageKey, NodeFlags, SpecialElementData, Status, TextBrush};
+use crate::node::{
+    ImageData, ImageKey, NodeFlags, OverContent, SpecialElementData, Status, TextBrush,
+};
 use crate::scrolling::ScrollToState;
 use crate::selection::TextSelection;
 use crate::sheets::{NodeSheet, UserAgentStylesheet};
@@ -262,6 +264,8 @@ pub struct BaseDocument {
     pub(crate) mousedown_node_id: Option<NodeId>,
     /// The scrollbar thumb currently under the pointer, if any
     pub(crate) hovered_scrollbar: Option<crate::node::ScrollbarRef>,
+    /// acrender: the box whose corner to resize it by is under the pointer
+    pub(crate) hovered_resizer: Option<NodeId>,
     /// When each scroll container's overlay scrollbars were last shown
     /// (scrolled, or the pointer left the thumb), on the animation clock;
     /// `None` until the next resolve stamps it. Drives their fade-out.
@@ -637,6 +641,7 @@ impl BaseDocument {
             html_parser_provider,
             abort_signal: config.abort_signal,
             hovered_scrollbar: None,
+            hovered_resizer: None,
             scrollbar_activity: HashMap::new(),
             animation_clock: 0.0,
             scrolled_nodes: HashSet::new(),
@@ -1179,6 +1184,9 @@ impl BaseDocument {
             .is_some_and(|scrollbar| scrollbar.node_id == node_id)
         {
             self.hovered_scrollbar = None;
+        }
+        if self.hovered_resizer == Some(node_id) {
+            self.hovered_resizer = None;
         }
         self.scrollbar_activity.remove(&node_id);
         self.forget_styled_bars(node_id);
@@ -2234,7 +2242,7 @@ impl BaseDocument {
 
     // Takes (x, y) co-ordinates (relative to the )
     pub fn hit(&self, x: f32, y: f32) -> Option<HitResult> {
-        self.hit_with_scrollbar(x, y).0
+        self.hit_with_over_content(x, y).0
     }
 
     /// The topmost element at viewport coordinates (x, y), or `None` if the point
@@ -2536,11 +2544,12 @@ impl BaseDocument {
     /// [`hit`](Self::hit), also resolving the innermost overlay scrollbar
     /// thumb under the point (shares the traversal, so it costs nothing
     /// extra).
-    pub(crate) fn hit_with_scrollbar(
+    /// acrender: or the corner by which a box is resized, which hits that box whatever is in it there
+    pub(crate) fn hit_with_over_content(
         &self,
         x: f32,
         y: f32,
-    ) -> (Option<HitResult>, Option<crate::node::ScrollbarRef>) {
+    ) -> (Option<HitResult>, Option<OverContent>) {
         if self.root_node().first_element_child().is_none() {
             #[cfg(feature = "tracing")]
             tracing::warn!("No DOM - not resolving hit test");
@@ -2555,13 +2564,23 @@ impl BaseDocument {
                 is_text: false,
                 inline_root: None,
             };
-            return (Some(hit), Some(bar));
+            return (Some(hit), Some(OverContent::Scrollbar(bar)));
         }
         let mut walk = crate::node::HitWalk::new(Some(self));
         let hit = self
             .root_element()
             .hit_inner(x, y, self.viewport().scale_f64(), &mut walk);
-        (hit, walk.scrollbar)
+        let hit = match walk.over_content {
+            Some(OverContent::Resizer(corner)) => Some(HitResult {
+                node_id: corner.node_id,
+                x: corner.x,
+                y: corner.y,
+                is_text: false,
+                inline_root: None,
+            }),
+            _ => hit,
+        };
+        (hit, walk.over_content)
     }
 
     /// The elements that are hovered with `node`, from the outermost one: what is around an element
@@ -2616,10 +2635,29 @@ impl BaseDocument {
     /// faded-out thumb is not interactive: pointer moves never fade overlay scrollbars back in
     /// (only scrolling shows them)
     pub fn scrollbar_at(&self, x: f32, y: f32) -> Option<crate::node::ScrollbarRef> {
+        match self.over_content_at(x, y)? {
+            OverContent::Scrollbar(bar) => self.takes_pointer(&bar).then_some(bar),
+            OverContent::Resizer(_) => None,
+        }
+    }
+
+    /// acrender: the box that the pointer resizes by its corner at the point (x, y) of the window
+    pub fn resizer_at(&self, x: f32, y: f32) -> Option<NodeId> {
+        match self.over_content_at(x, y)? {
+            OverContent::Scrollbar(_) => None,
+            OverContent::Resizer(corner) => Some(corner.node_id),
+        }
+    }
+
+    /// acrender: the box whose corner to resize it by is under the pointer
+    pub fn hovered_resizer(&self) -> Option<NodeId> {
+        self.hovered_resizer
+    }
+
+    fn over_content_at(&self, x: f32, y: f32) -> Option<OverContent> {
         let scroll = self.viewport_scroll();
-        self.hit_with_scrollbar(x + scroll.x as f32, y + scroll.y as f32)
+        self.hit_with_over_content(x + scroll.x as f32, y + scroll.y as f32)
             .1
-            .filter(|bar| self.takes_pointer(bar))
     }
 
     fn takes_pointer(&self, bar: &crate::node::ScrollbarRef) -> bool {
@@ -2634,9 +2672,15 @@ impl BaseDocument {
         self.last_client_pointer_position = Some(taffy::Point { x, y });
 
         let scroll = self.viewport_scroll();
-        let (hit, hovered_scrollbar) =
-            self.hit_with_scrollbar(x + scroll.x as f32, y + scroll.y as f32);
+        let (hit, over_content) =
+            self.hit_with_over_content(x + scroll.x as f32, y + scroll.y as f32);
+        let (hovered_scrollbar, hovered_resizer) = match over_content {
+            Some(OverContent::Scrollbar(bar)) => (Some(bar), None),
+            Some(OverContent::Resizer(corner)) => (None, Some(corner.node_id)),
+            None => (None, None),
+        };
         let hovered_scrollbar = hovered_scrollbar.filter(|bar| self.takes_pointer(bar));
+        self.hovered_resizer = hovered_resizer;
         // Scrollbar-thumb hover is part of hover state: track it here so a
         // pointer crossing a thumb restyles it even when the hit node (the
         // content under the overlay thumb) is unchanged.
@@ -2684,6 +2728,7 @@ impl BaseDocument {
         // hover state against it.
         self.last_client_pointer_position = None;
         self.hover_hit_node_id = None;
+        self.hovered_resizer = None;
 
         if self.hover_node_id.take().is_none() {
             return false;

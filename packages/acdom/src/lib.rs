@@ -161,7 +161,7 @@ pub use scrolling::{
     ScrollBehavior, ScrollContainer, ScrollLogicalPosition, ScrollStep, SnapChange,
 };
 pub use sheets::{UserAgentStyles, UserAgentStylesheet}; // acrender
-pub use styled_bars::{BarPart, StyledBars}; // acrender
+pub use styled_bars::{BarPart, ResizerLook, StyledBars}; // acrender
 pub use tree::NodeTree;
 
 /// Convert a Blitz [`NodeId`] into a [`taffy::NodeId`] (which wraps a `u64`).

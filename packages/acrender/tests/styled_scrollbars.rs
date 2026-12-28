@@ -126,3 +126,32 @@ fn a_scroller_in_a_moved_box_has_its_scrollbars_with_it() {
         [RED, BLUE, GREY, GREY]
     );
 }
+
+/// The corner by which a box is resized is over what is in the box, with the lines of Chrome or as the
+/// page styles it
+#[test]
+fn the_corner_of_a_box_that_is_resized() {
+    const LINE: [u8; 3] = [0, 82, 82];
+    let row = "<div style='position: relative; z-index: 2; background: #0cc'></div>";
+    let mut doc = page(&format!(
+        "<style>div {{ box-sizing: border-box }} .r {{ width: 60px; height: 50px; overflow: hidden; \
+         resize: both; position: absolute; top: 0 }} .r > div {{ height: 100px }}
+         .c::-webkit-resizer {{ background: #c00; border: 2px solid #00c }}
+         .n::-webkit-resizer {{ display: none }}</style>
+         <div class=r>{row}</div><div class='r c' style='left: 70px'>{row}</div>
+         <div class='r n' style='left: 140px'>{row}</div>
+         <div class='r s' style='left: 210px; overflow: auto'><div style='width: 1px'></div></div>"
+    ));
+    let at = shot(&mut doc);
+    let cyan = [0, 204, 204];
+    assert_eq!([at(57, 41), at(51, 47), at(57, 45)], [LINE; 3]);
+    assert_eq!([at(57, 42), at(57, 46)], [[153, 234, 234]; 2]);
+    assert_eq!([at(58, 40), at(50, 48), at(57, 48)], [cyan; 3]);
+    assert_eq!([at(114, 40), at(115, 40), at(120, 42)], [cyan, BLUE, RED]);
+    assert_eq!(at(197, 41), cyan);
+    // beside a scrollbar that ends at it
+    assert_eq!(
+        [at(265, 38), at(261, 41), at(267, 41)],
+        [BLUE, WHITE, [102; 3]]
+    );
+}

@@ -11,6 +11,7 @@ mod hanging; // acrender
 mod hit; // acrender
 mod inline_edge; // acrender
 mod node;
+mod resizer; // acrender
 pub(crate) mod scrollbar;
 mod select; // acrender
 mod serialize;
@@ -36,9 +37,11 @@ pub use element::{
 };
 pub use gauge::{Gauge, GaugeRegion}; // acrender
 pub use hanging::{character_at, hanging_white_space, is_taken_out, outside_hanging}; // acrender
-pub(crate) use hit::{HitWalk, pointer_events}; // acrender
+pub(crate) use hit::{HitWalk, OverContent, pointer_events}; // acrender
 pub use inline_edge::InlineEdge;
 pub use node::*;
+pub use resizer::ResizableAxes; // acrender
+pub(crate) use resizer::ResizerHit; // acrender
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
 pub use select::{SelectData, SelectInset, SelectItem, SelectItemKind, SelectPicker, SelectRows};
 pub use shape::ClipFrame; // acrender
