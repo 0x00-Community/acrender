@@ -1747,9 +1747,9 @@ pub(crate) fn stroke_text<'a>(
         if !highlights.is_empty() {
             painted::paint_shadows_of_highlights(scene, &runs, transform, scale);
         }
-        // (innermost boxes first: those around them are drawn over them)
+        // (outermost boxes first: those in them are drawn over them)
         let decorate = |scene: &mut _, through: bool| {
-            for lines in decorations.iter().rev().chain(&of_highlights) {
+            for lines in decorations.iter().chain(&of_highlights) {
                 let at = transform * Affine::translate(lines.shift);
                 lines.paint(scene, at, Some(through), None);
             }

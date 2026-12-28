@@ -297,7 +297,7 @@ pub(super) fn paint_shadows(
             transform,
             bounds,
             |scene: &mut _, color, at| {
-                for lines in of().rev() {
+                for lines in of() {
                     lines.paint(scene, at, None, Some((color, across)));
                 }
                 for run in group {

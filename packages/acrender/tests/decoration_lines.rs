@@ -205,3 +205,24 @@ fn lines_go_on_in_a_box_that_is_none() {
     let float = "<b style='float: left'>HH</b>";
     assert_eq!(lines("text-decoration: underline", float).0, []);
 }
+
+/// The line of an element is over those of the elements around it, whichever kind of line
+#[test]
+fn the_line_of_an_inner_element_is_over_those_around_it() {
+    for line in ["underline", "overline", "line-through"] {
+        let html = format!(
+            "<!DOCTYPE html><style>u {{ text-decoration: {line} green }} b {{ text-decoration: {line} blue }} \
+             i {{ text-decoration: {line} red }}</style><u>one <b>two <i>three</i> four</b> five</u>"
+        );
+        let mut doc = support::resolved(&html);
+        let mut scene = Scene::new();
+        acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 600, 0, 0);
+        let widths = scene.commands.iter().filter_map(|command| match command {
+            RenderCommand::Stroke(stroke) => Some(stroke.shape.bounding_box().width()),
+            _ => None,
+        });
+        let widths: Vec<f64> = widths.collect();
+        assert_eq!(widths.len(), 3, "{line}");
+        assert!(widths.is_sorted_by(|a, b| a > b), "{line}: {widths:?}");
+    }
+}
