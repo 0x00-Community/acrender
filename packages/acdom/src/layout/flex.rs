@@ -70,6 +70,7 @@ impl LayoutPassState<'_> {
         node_id: NodeId,
         inputs: LayoutInput,
     ) -> LayoutOutput {
+        let inputs = self.around_edges(node_id, inputs);
         if self.finds_width_of_contents(node_id, inputs)
             && let Some(width) = self.width_of_contents(node_id, inputs)
         {
@@ -332,9 +333,25 @@ impl LayoutPassState<'_> {
                 .is_some_and(|container| container.kind != Kind::Grid)
     }
 
+    /// `inputs` for a box that is never smaller than its padding and border, also when it is
+    /// stretched to less: Taffy sees to that for the boxes of blocks and leaves alone
+    fn around_edges(&self, node_id: NodeId, mut inputs: LayoutInput) -> LayoutInput {
+        let known = inputs.known_dimensions;
+        if known.width.is_none() && known.height.is_none() {
+            return inputs;
+        }
+        let style = self.get_core_container_style(node_id);
+        let basis = inputs.parent_size.width;
+        let edges = style.padding().resolve_or_zero(basis, resolve_calc_value)
+            + style.border().resolve_or_zero(basis, resolve_calc_value);
+        inputs.known_dimensions = known.maybe_max(edges.sum_axes().map(Some));
+        inputs
+    }
+
     /// Lays out a grid. As wide as its contents it is no wider than there is room for, where its tracks
     /// of `fr` would have it so
     pub(super) fn compute_grid(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        let inputs = self.around_edges(node_id, inputs);
         if finds_width(inputs)
             && let Some(width) = self.width_of_contents(node_id, inputs)
         {
@@ -646,6 +663,19 @@ mod tests {
     }
 
     // Chrome 159, all of them
+
+    #[test]
+    fn a_container_stretched_to_less_is_around_its_edges() {
+        for display in ["block", "flex", "grid"] {
+            let item = format!(
+                "<b id=i style='display:{display};box-sizing:border-box;border-left:1px solid;padding:3px'></b>"
+            );
+            let column = format!("<div style='display:flex;flex-direction:column;width:0'>{item}");
+            assert_eq!(sizes(&column), [(7.0, 6.0)], "{display}");
+            let row = format!("<div style='display:flex;height:2px;width:50px'>{item}");
+            assert_eq!(sizes(&row), [(7.0, 6.0)], "{display}");
+        }
+    }
 
     #[test]
     fn a_column_as_wide_as_its_contents_is_as_wide_as_the_widest_item() {
