@@ -193,6 +193,29 @@ fn an_inline_background_is_as_tall_as_its_own_font() {
     }
 }
 
+/// A box at the top or the bottom of its line tells nothing of the baseline of the element round it:
+/// with nothing else on the line the element's background is where it is with text there. It was as
+/// far up as if the box stood on the baseline
+#[test]
+fn a_box_at_the_top_of_a_line_does_not_move_the_background() {
+    let background = |align: &str, text: &str| {
+        let html = format!(
+            "<style>body {{ margin: 0; font: 16px/40px sans-serif }} i {{ display: inline-block; \
+             width: 9px; height: 1px; vertical-align: {align} }}</style>\
+             <p><span style='background: rgb(255, 0, 0)'><i></i></span>{text}</p>"
+        );
+        let red = fills(&html, RED);
+        assert_eq!(red.len(), 1, "{align}");
+        (red[0].y0, red[0].y1)
+    };
+    let expected = background("baseline", "a");
+    for align in ["top", "bottom", "middle", "baseline"] {
+        for text in ["", "a"] {
+            assert_eq!(background(align, text), expected, "{align} {text}");
+        }
+    }
+}
+
 /// The scene of `html`
 fn scene(html: &str) -> Vec<RenderCommand> {
     let mut doc = support::load(html, support::config(400, 300, 1.0, None));

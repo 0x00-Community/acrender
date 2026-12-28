@@ -86,7 +86,8 @@ impl<'a> BaselineChains<'a> {
                 || node
                     .display_style()
                     .is_some_and(|display| display.is_contents());
-            if current == self.root.id || !in_line {
+            // (an inline block or an image is in the lines, what is in it is not)
+            if current == self.root.id || !(in_line || current == id) {
                 break;
             }
             path.push(current);
