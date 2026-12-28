@@ -1,7 +1,7 @@
 //! acrender: what of a box takes hits: its border box with rounded corners, less what its
 //! `clip-path` or `clip` cuts off; and what a `clip-path` is measured by.
 
-use acss::properties::keywords::{Direction, Position};
+use acss::properties::keywords::{Direction, Overflow, Position};
 use acss::values::effects::ClipOf;
 use acss::values::shape::{ClipPathOf, GeometryBox};
 use kurbo::{Insets, Point, Rect, Shape, Vec2};
@@ -229,6 +229,75 @@ impl Node {
             && self.is_inside_corners(x, y, border)
     }
 
+    /// How large the box is that its `clip` and its mask are placed in
+    fn clipped_size(&self) -> kurbo::Size {
+        let bounds = self.inline_bounds().map(|bounds| bounds.size());
+        bounds.unwrap_or_else(|| {
+            let size = self.final_layout().size;
+            kurbo::Size::new(size.width.into(), size.height.into())
+        })
+    }
+
+    /// What its `clip` lets show of it and all it holds, from the corner of its border box; empty
+    /// where the sides pass each other
+    pub(crate) fn clip_rect(&self) -> Option<Rect> {
+        let style = self.style()?;
+        let ClipOf::Rect([top, right, bottom, left]) = style.groups.clip() else {
+            return None;
+        };
+        if !matches!(style.position(), Position::Absolute | Position::Fixed) {
+            return None;
+        }
+        let zoom = f64::from(style.effective_zoom());
+        let px = |side: &Option<f32>, auto: f64| side.map_or(auto, |px| f64::from(px) * zoom);
+        let size = self.clipped_size();
+        let (x0, y0) = (px(left, 0.0), px(top, 0.0));
+        let (x1, y1) = (px(right, size.width), px(bottom, size.height));
+        Some(Rect::new(x0, y0, x1.max(x0), y1.max(y0)))
+    }
+
+    /// What its overflow clip lets show of what it holds, from the corner of its border box: its
+    /// padding box in the axes that it cuts, everything in the other one
+    pub(crate) fn overflow_clip(&self) -> Option<Rect> {
+        if !crate::layout::ink::clips_ink(self) {
+            return None;
+        }
+        let layout = self.final_layout();
+        let (size, border, bars) = (layout.size, layout.border, self.scrollbar_insets());
+        let overflow = self.used_overflow();
+        let is_one = |axis: Overflow, other: Overflow| axis == Overflow::Visible && other != axis;
+        let span = |all: bool, start: f32, end: f32| match all {
+            true => (f64::NEG_INFINITY, f64::INFINITY),
+            false => (f64::from(start), f64::from(end.max(start))),
+        };
+        let paint = self.style().is_some_and(|style| style.containment().paint);
+        let (x0, x1) = span(
+            !paint && is_one(overflow.x, overflow.y),
+            border.left + bars.left,
+            size.width - border.right - bars.right,
+        );
+        let (y0, y1) = span(
+            !paint && is_one(overflow.y, overflow.x),
+            border.top,
+            size.height - border.bottom - bars.bottom,
+        );
+        Some(Rect::new(x0, y0, x1, y1))
+    }
+
+    /// The bounds of what its `clip-path` (a shape or a box) lets show of it and all it holds, from
+    /// the corner of its border box
+    pub(crate) fn clip_path_bounds(&self) -> Option<Rect> {
+        let style = self.style().filter(|_| !self.is_svg_foreign_object())?;
+        let ClipPathOf::Shape(shape, area) = style.groups.clip_path() else {
+            return None;
+        };
+        let area = (self.clip_frame()).rect(area.unwrap_or(GeometryBox::BorderBox));
+        let zoom = f64::from(style.effective_zoom());
+        Some(shape.as_ref().map_or(area, |shape| {
+            crate::css_paths::basic_shape(style, shape, area, zoom).bounding_box()
+        }))
+    }
+
     /// Whether its `clip-path` (a shape), its mask or its `clip` cuts `(x, y)`, in this box's border-box space,
     /// off it and all it holds. An inline element's space is that of [`clip_frame`](Self::clip_frame)
     pub(super) fn cuts_off(&self, x: f32, y: f32, walk: &super::HitWalk<'_>) -> bool {
@@ -238,29 +307,14 @@ impl Node {
         };
         let groups = &style.groups;
         let zoom = f64::from(style.effective_zoom());
-        let size = match self.inline_bounds() {
-            Some(bounds) => taffy::Size {
-                width: bounds.width() as f32,
-                height: bounds.height() as f32,
-            },
-            None => self.final_layout().size,
-        };
+        let size = self.clipped_size();
         let at = Point::new(f64::from(x), f64::from(y));
-        if let ClipOf::Rect([top, right, bottom, left]) = groups.clip()
-            && matches!(style.position(), Position::Absolute | Position::Fixed)
-        {
-            let px = |side: &Option<f32>, auto: f32| {
-                side.map_or(f64::from(auto), |px| f64::from(px) * zoom)
-            };
-            let across = px(left, 0.0)..px(right, size.width);
-            let down = px(top, 0.0)..px(bottom, size.height);
-            if !across.contains(&at.x) || !down.contains(&at.y) {
-                return true;
-            }
+        if self.clip_rect().is_some_and(|clip| !clip.contains(at)) {
+            return true;
         }
         // (a mask shows nothing outside the border box, wherever it paints, as in Chrome)
         let is_masked = crate::node::has_mask_image(groups);
-        if is_masked && !Rect::new(0.0, 0.0, size.width.into(), size.height.into()).contains(at) {
+        if is_masked && !size.to_rect().contains(at) {
             return true;
         }
         let (shape, area) = match groups.clip_path() {

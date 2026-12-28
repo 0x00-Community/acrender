@@ -12,6 +12,7 @@ pub(crate) mod anchor;
 pub(crate) mod geometry;
 pub(crate) mod initial;
 mod reveal;
+mod shown;
 pub use reveal::ScrollContainer;
 pub(crate) mod snap;
 pub(crate) mod state;

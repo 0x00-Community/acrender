@@ -618,3 +618,57 @@ fn a_part_of_an_element_is_shown_by_the_element_and_what_is_around_it() {
     page.after(0.1);
     assert_eq!((page.at("s").1, page.page_at()), (150.0, 200.0));
 }
+
+#[test]
+fn a_box_shows_in_the_boxes_around_it() {
+    let page = Page::new(
+        "<div class=s id=auto><div style='height: 90px'></div><p id=half style='height: 20px'></p>\
+         <div style='height: 50px'></div><p id=out style='height: 20px'></p></div>\
+         <div style='overflow: visible; width: 100px; height: 100px'>\
+         <p id=over style='width: 200px; height: 20px'></p></div>\
+         <div style='overflow-x: clip; width: 100px; height: 10px'>\
+         <p id=across style='width: 200px; height: 20px'></p></div>\
+         <div class=s style='position: absolute; top: 0; left: 150px; border: 5px solid'>\
+         <p id=edge style='margin-top: 100px; height: 20px'></p></div>\
+         <div class=s style='position: absolute; top: 0; left: 260px; transform-origin: 0 0; \
+         transform: scale(0.5)'><p id=small style='width: 150px; height: 20px'></p></div>\
+         <div style='position: absolute; top: 0; left: 330px; clip-path: circle(10px at 10px 10px)'>\
+         <p id=round style='width: 50px; height: 20px'></p></div>\
+         <div style='position: absolute; top: 50px; left: 330px; clip: rect(5px, 20px, 10px, 0)'>\
+         <p id=clip style='width: 50px; height: 20px'></p></div>\
+         <div class=s style='position: absolute; top: 200px; left: 200px; height: 10px'>\
+         <p id=fixed style='position: fixed; top: 250px; left: 200px; width: 9px; height: 9px'></p>\
+         </div>",
+    );
+    let shown = |id: &str, root: Option<&str>, room: f64| {
+        let id = page.id(id);
+        let at = page.doc.get_client_bounding_rect(id).unwrap();
+        let rect = kurbo::Rect::from_origin_size((at.x, at.y), (at.width, at.height));
+        let root = root.map(|root| page.id(root));
+        let shown =
+            (page.doc).part_shown(id, rect, false, root, |port| port.inflate(room, room))?;
+        Some([shown.x0, shown.y0, shown.x1, shown.y1])
+    };
+    assert_eq!(shown("half", None, 0.0), Some([0.0, 90.0, 100.0, 100.0]));
+    assert_eq!(shown("out", None, 0.0), None);
+    assert_eq!(shown("out", None, 65.0), Some([0.0, 160.0, 100.0, 165.0]));
+    assert_eq!(
+        shown("half", Some("auto"), 0.0),
+        Some([0.0, 90.0, 100.0, 110.0])
+    );
+    assert_eq!(shown("half", Some("out"), 0.0), None);
+    assert_eq!(shown("over", None, 0.0), Some([0.0, 100.0, 200.0, 120.0]));
+    assert_eq!(shown("across", None, 0.0), Some([0.0, 200.0, 100.0, 220.0]));
+    assert_eq!(shown("edge", None, 0.0), Some([155.0, 105.0, 255.0, 105.0]));
+    assert_eq!(shown("small", None, 0.0), Some([260.0, 0.0, 310.0, 10.0]));
+    assert_eq!(shown("clip", None, 0.0), Some([330.0, 55.0, 350.0, 60.0]));
+    assert_eq!(
+        shown("fixed", None, 0.0),
+        Some([200.0, 250.0, 209.0, 259.0])
+    );
+    let round = shown("round", None, 0.0).unwrap().map(f64::round);
+    assert_eq!(round, [330.0, 0.0, 350.0, 20.0]);
+    let around = |id: &str| page.doc.box_around_shown(page.id(id)).unwrap();
+    assert_eq!(around("auto"), kurbo::Rect::new(0.0, 0.0, 100.0, 100.0));
+    assert_eq!(around("over"), kurbo::Rect::new(0.0, 100.0, 200.0, 120.0));
+}
