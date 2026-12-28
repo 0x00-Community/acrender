@@ -418,3 +418,27 @@ fn a_highlight_paints_in_the_colour_that_the_text_has_under_it() {
     let wanted = [(RED, 1, 2), (BLUE, 2, 4), (RED, 4, 6)];
     assert_eq!(behind(&painted, '#'), wanted);
 }
+
+#[test]
+fn what_is_behind_a_selection_ends_at_whole_pixels() {
+    for css in ["", "::selection { background: lime }"] {
+        let css = format!("p {{ position: relative; left: 0.3px; top: 0.4px }} {css}");
+        let mut doc = page(&css, "<p id=t>abc<b>de</b>f</p>");
+        let node = support::by_id(&doc, "t");
+        doc.set_text_selection(node, 1, node, 5);
+        let mut edges = Vec::new();
+        for command in commands(&mut doc) {
+            if let RenderCommand::Fill(fill) = command
+                && fill.shape.bounding_box().width() < 700.0
+            {
+                let bounds = fill
+                    .transform
+                    .transform_rect_bbox(fill.shape.bounding_box());
+                edges.extend([bounds.x0, bounds.y0, bounds.x1, bounds.y1]);
+            }
+        }
+        assert!(!edges.is_empty());
+        let uneven = |edge: &f64| (edge - edge.round()).abs() > 1e-6;
+        assert!(!edges.iter().any(uneven), "{edges:?}");
+    }
+}

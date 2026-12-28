@@ -1911,7 +1911,10 @@ fn highlight_colors(
 pub(crate) fn draw_behind(scene: &mut impl PaintScene, transform: Affine, behind: &[Behind]) {
     for piece in behind {
         let at = transform * Affine::translate(piece.shift);
-        scene.fill(Fill::NonZero, at, piece.color, None, &piece.rect);
+        let Rect { x0, y0, x1, y1 } = piece.rect;
+        let [x0, y0, x1, y1] = snap_to_device(at, [x0, y0, x1, y1]);
+        let rect = Rect::new(x0, y0, x1, y1);
+        scene.fill(Fill::NonZero, at, piece.color, None, &rect);
     }
 }
 

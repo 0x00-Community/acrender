@@ -388,7 +388,9 @@ fn paint_behind_selection(
 ) {
     let transform = transform * Affine::translate(piece.shift);
     let mut fill = |x0: f64, x1: f64, color: Color| {
-        let rect = Rect::new(x0, piece.rect.y0, x1, piece.rect.y1);
+        let (y0, y1) = (piece.rect.y0, piece.rect.y1);
+        let [x0, y0, x1, y1] = snap_to_device(transform, [x0, y0, x1, y1]);
+        let rect = Rect::new(x0, y0, x1, y1);
         scene.fill(Fill::NonZero, transform, color, None, &rect);
     };
     let look = below.last().and_then(|own| own.look(piece.node));
