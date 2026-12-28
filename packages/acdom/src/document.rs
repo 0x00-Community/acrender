@@ -2615,16 +2615,16 @@ impl BaseDocument {
         bar.part.is_some() || self.scrollbar_opacity(bar.node_id) > 0.0
     }
 
+    /// The pointer is at the point (x, y) of the window (acrender: not of the page)
     pub fn set_hover_to(&mut self, x: f32, y: f32) -> bool {
         // Record the pointer position in client (unscrolled) coordinates so
         // that `refresh_hover` can re-resolve hover state after layout or
         // scroll changes.
-        self.last_client_pointer_position = Some(taffy::Point {
-            x: x - self.viewport_scroll().x as f32,
-            y: y - self.viewport_scroll().y as f32,
-        });
+        self.last_client_pointer_position = Some(taffy::Point { x, y });
 
-        let (hit, hovered_scrollbar) = self.hit_with_scrollbar(x, y);
+        let scroll = self.viewport_scroll();
+        let (hit, hovered_scrollbar) =
+            self.hit_with_scrollbar(x + scroll.x as f32, y + scroll.y as f32);
         let hovered_scrollbar = hovered_scrollbar.filter(|bar| self.takes_pointer(bar));
         // Scrollbar-thumb hover is part of hover state: track it here so a
         // pointer crossing a thumb restyles it even when the hit node (the
@@ -2695,10 +2695,8 @@ impl BaseDocument {
         let Some(pos) = self.last_client_pointer_position else {
             return false;
         };
-        let x = pos.x + self.viewport_scroll().x as f32;
-        let y = pos.y + self.viewport_scroll().y as f32;
         // acrender: no cursor is sent to the shell (the embedder picks its own)
-        self.set_hover_to(x, y)
+        self.set_hover_to(pos.x, pos.y)
     }
 
     pub fn get_hover_node_id(&self) -> Option<NodeId> {
@@ -3843,6 +3841,35 @@ mod hover_state_tests {
     /// making these tests vacuous.
     fn text_has_size(doc: &BaseDocument, container: NodeId) -> bool {
         doc.nodes[container].final_layout().size.height > 50.0
+    }
+
+    /// The pointer is at a point of the window, whatever the page is scrolled to
+    #[test]
+    fn what_is_under_the_pointer_is_hovered_in_a_scrolled_page() {
+        let html = "<body style='margin: 0'><div style='height: 100px'></div>\
+             <p style='margin: 0; height: 900px'></p>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let root = doc.root_element().id;
+        doc.set_hover_to(10.0, 50.0);
+        let hovered = |doc: &BaseDocument| {
+            let node = &doc.nodes[doc.get_hover_node_id().unwrap()];
+            node.element_data().unwrap().name.local.to_string()
+        };
+        assert_eq!(hovered(&doc), "div");
+        // it scrolls away under the pointer
+        doc.scroll_to(root, 0.0, 100.0, crate::ScrollBehavior::Instant);
+        doc.refresh_hover();
+        assert_eq!(hovered(&doc), "p");
+        doc.set_hover_to(10.0, 60.0);
+        assert_eq!(hovered(&doc), "p");
+        doc.scroll_to(root, 0.0, 0.0, crate::ScrollBehavior::Instant);
+        doc.refresh_hover();
+        assert_eq!(hovered(&doc), "div");
     }
 
     /// Regression test: hovering bare text wrapped in an anonymous block is a
