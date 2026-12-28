@@ -315,12 +315,17 @@ impl LayoutPassState<'_> {
                 },
                 // Anonymous blocks do not establish the containing block for percentages.
                 // acrender: (the box of a pseudo-element, which may have a height, does)
-                height: if self.nodes[node_id].is_anonymous() && !has_height {
+                height: if self.nodes[node_id].is_anonymous()
+                    && !self.nodes[node_id].is_table_cell()
+                    && !has_height
+                {
                     parent_size.height
                 } else if known_dimensions.height.is_some()
                     && !inputs.known_dimensions_are_definite.height
+                    || known_dimensions.height.or(node_size.height).is_none()
                 {
-                    // acrender: (a table cell as high as its row, a stretched flex item)
+                    // acrender: (a table cell as high as its row, a stretched flex item, a box as
+                    // high as its contents, whatever the room for them)
                     None
                 } else {
                     available_space.height.into_option()

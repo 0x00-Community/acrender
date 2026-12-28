@@ -2401,4 +2401,27 @@ mod size_containment_tests {
             ],
         );
     }
+
+    /// Chrome 159: a percentage of the height of a box that is as high as its contents is `auto`,
+    /// however much room there is around that
+    #[test]
+    fn a_percentage_of_the_height_of_an_inline_block_needs_one() {
+        let canvas = |style: &str, size: (f64, f64)| {
+            let html = format!(
+                "<style>body {{ margin: 0; font-size: 0 }}</style><div style='height: 120px'>
+                 <div style='{style}'><canvas id=c width=60 height=30 style='height: 50%'></canvas></div></div>"
+            );
+            sizes(&html, &[("c", size.0, size.1, true)]);
+        };
+        for style in [
+            "display: inline-block",
+            "display: inline-block; min-height: 100px",
+            "display: table",
+            "display: table; min-height: 100px",
+        ] {
+            canvas(style, (60.0, 30.0));
+        }
+        canvas("display: inline-block; height: 100px", (100.0, 50.0));
+        canvas("display: table; height: 100px", (100.0, 50.0));
+    }
 }
