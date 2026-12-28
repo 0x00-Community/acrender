@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use acss::values::text::OverflowSide;
+
 use crate::layout::text_transform::masked; // acrender
 use crate::traits::node_id::NodeId;
 use parley::{ContentWidths, FontContext, LayoutContext};
@@ -54,11 +56,14 @@ pub struct TextLayout {
     /// layout's pixels), which holds none of its own when all that is in it is out of flow (see
     /// `layout::editable`)
     pub(crate) empty_line: Option<f32>,
+    /// acrender: the mark of `block-ellipsis`, shaped in the root's own style, when it has one
+    pub(crate) block_ellipsis: Option<parley::layout::Layout<TextBrush>>,
+    /// acrender: where that is in the lines, when text is cut off behind it
+    pub mark: Option<EllipsisMark>,
     /// acrender: "…" shaped in the root's own style, when the root has `text-overflow: ellipsis` (the
     /// marker uses the box's first available font, not that of the text it replaces).
     pub ellipsis: Option<parley::layout::Layout<TextBrush>>,
-    /// acrender: the `-webkit-line-clamp` count, when the box has more lines than that (it ends
-    /// after that many lines, the last one marked with `ellipsis`). Set by inline layout.
+    /// acrender: how many of its lines show, when some do not (`line-clamp`): the box ends after them
     pub clamp: Option<usize>,
     /// acrender: a new value (unique in the document) whenever the text is rebuilt or its lines
     /// re-broken / re-aligned, so cached paint fragments can tell (see blitz-paint `PaintCache`)
@@ -117,6 +122,18 @@ pub struct TextLayout {
     pub(crate) unfitted: Option<Box<TextLayout>>,
     /// acrender: whether the lines are in more than one column, so not each under the one before
     pub(crate) in_columns: bool,
+}
+
+/// acrender: the mark at the end of a line behind which text is cut off (`block-ellipsis`), in layout
+/// units from where the lines start
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EllipsisMark {
+    /// The line it is on
+    pub line: usize,
+    pub x: f32,
+    pub baseline: f32,
+    /// Where its line ends, when that has nothing else on it: all it had gave way to the mark
+    pub alone: Option<f32>,
 }
 
 /// acrender: where in an inline root's text an inline element starts: after `text` bytes of it, and
@@ -222,6 +239,27 @@ impl LinePiece {
 }
 
 impl TextLayout {
+    /// acrender: what of the `text-overflow` of its root the ends of the lines have: two values are those
+    /// of the left and of the right side
+    pub fn overflow_at_end<'s>(&self, style: &'s acss::ComputedStyle) -> Option<&'s OverflowSide> {
+        let sides = &style.groups.text_overflow().0;
+        match self.layout.is_rtl() {
+            true => sides.first(),
+            false => sides.last(),
+        }
+    }
+
+    /// acrender: whether there is a line in it: one without anything on it is none
+    pub(crate) fn has_lines(&self) -> bool {
+        let has_boxes = self.layout.inline_boxes().len() > 0;
+        has_boxes || !self.text.is_empty() || self.empty_line.is_some()
+    }
+
+    /// acrender: the mark of `block-ellipsis` where text is cut off
+    pub fn shown_mark(&self) -> Option<(EllipsisMark, &parley::layout::Layout<TextBrush>)> {
+        self.mark.zip(self.block_ellipsis.as_ref())
+    }
+
     pub fn new() -> Self {
         Default::default()
     }

@@ -224,6 +224,13 @@ pub struct LayoutData {
     pub lines_moved: bool,
     /// acrender: the rows of columns of a multi-column container
     pub columns: Option<Box<crate::layout::multicol::Columns>>,
+    /// acrender: the box that cuts this one off (see `layout::clamp`)
+    pub suppressed_by: Option<NodeId>,
+    /// acrender: the boxes this one cuts off
+    pub suppresses: Option<Box<[NodeId]>>,
+    /// acrender: what of a float shows in a box that can be cut off (CSS px from the border box of
+    /// the float, before its own transform)
+    pub cut_to: Option<Box<KurboRect>>,
     /// acrender: how far `position: sticky` moves the box from its place in the flow, in physical
     /// CSS pixels; included in `final_layout`'s location, not in `unrounded_layout`'s
     pub sticky_offset: taffy::Point<f32>,
@@ -327,6 +334,9 @@ impl LayoutData {
             parts: None,
             lines_moved: false,
             columns: None,
+            suppressed_by: None,
+            suppresses: None,
+            cut_to: None,
             sticky_offset: taffy::Point { x: 0.0, y: 0.0 },
             #[cfg(feature = "writing-mode")]
             writing_mode: acss_taffy::Frame(acss::properties::WritingAxes {

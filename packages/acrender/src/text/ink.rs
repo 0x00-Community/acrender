@@ -19,8 +19,8 @@ pub(super) struct InkRun<'a> {
     pub(super) synthetic: Synthetic,
     /// How much its outlines are grown on each side
     pub(super) embolden: Vec2,
-    /// Where the glyphs that are drawn end
-    pub(super) limit: Option<f32>,
+    /// Which of its glyphs are drawn, if not all of them
+    pub(super) kept: Option<super::Kept>,
     /// The glyphs lines go through whatever they look like (`auto`: those of East Asian scripts),
     /// in visual order; empty for none
     pub(super) through: Vec<bool>,
@@ -114,8 +114,8 @@ impl InkRun<'_> {
         });
         let known = known.or_default();
         for (index, glyph) in self.run.positioned_glyphs().enumerate() {
-            if self.limit.is_some_and(|end| glyph.x + glyph.advance > end) {
-                break;
+            if (self.kept).is_some_and(|kept| !kept.has(glyph.x, glyph.advance)) {
+                continue;
             }
             if self.through.get(index) == Some(&true) {
                 continue;

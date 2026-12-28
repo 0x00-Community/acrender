@@ -77,7 +77,7 @@ impl BaseDocument {
         let in_flow = (children.iter().flatten())
             .copied()
             .chain([node.before(), node.after()].into_iter().flatten())
-            .filter(|&child| !self.nodes[child].is_out_of_flow());
+            .filter(|&child| !self.nodes[child].is_out_of_flow() && !self.is_suppressed(child));
         let is_root = self.root_element().id == id;
         let fixed = |child: &Node| {
             (child.style()).is_some_and(|style| *style.groups.position() == Position::Fixed)
@@ -99,6 +99,7 @@ impl BaseDocument {
             self.is_placed_in_space(*id, scale)
                 || child.transform().is_some()
                 || child.space().is_some()
+                || child.cut_to().is_some()
                 || child.layout_data().moved.is_some()
         };
         let children = self.placed_by(id);
@@ -167,6 +168,11 @@ impl BaseDocument {
                     Some(transform) => transform.transform_rect_bbox(area.scale_from_origin(scale)),
                     None => area.scale_from_origin(scale),
                 }),
+            };
+            // (a float in a box that can be cut off)
+            let shown = match node.cut_to() {
+                Some(cut) => shown.map(|area| area.intersect(cut.scale_from_origin(scale))),
+                None => shown,
             };
             let shown = shown
                 .filter(|area| area.is_finite() && !area.is_zero_area())
@@ -251,8 +257,24 @@ impl BaseDocument {
         {
             let scale = text.layout.scale().max(f32::MIN_POSITIVE);
             let (x, y) = (padding.left, padding.top + text.block_offset);
-            let (width, height) = (text.layout.width() / scale, text.layout.height() / scale);
-            take(x, y, x + width, y + height);
+            let (width, height) = match text.lines_shown() {
+                None => (text.layout.width(), text.layout.height()),
+                // (what is cut off is not scrolled to)
+                Some(shown) => {
+                    let (mut width, mut height) = (0.0_f32, 0.0_f32);
+                    for line in text.layout.lines().take(shown) {
+                        let line = line.metrics();
+                        width = width.max(line.advance - line.hanging_advance);
+                        height = height.max(line.block_max_coord);
+                    }
+                    if let Some((mark, layout)) = text.shown_mark() {
+                        width = width.max(mark.x + layout.full_width());
+                        height = height.max(mark.alone.unwrap_or(0.0));
+                    }
+                    (width, height)
+                }
+            };
+            take(x, y, x + width / scale, y + height / scale);
         } else if scrolls {
             for &child in children {
                 let node = &self.nodes[child];

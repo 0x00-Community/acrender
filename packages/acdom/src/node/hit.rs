@@ -233,7 +233,7 @@ impl Node {
             inline_root: Some(self.id),
         };
         let shown = text.clamp.unwrap_or(layout.len()).min(layout.len());
-        for index in (0..shown).rev() {
+        for index in (0..shown).rev().filter(|index| text.shows_line(*index)) {
             let Some(line) = layout.get(index) else {
                 continue;
             };

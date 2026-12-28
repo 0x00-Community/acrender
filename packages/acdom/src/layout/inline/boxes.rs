@@ -258,6 +258,7 @@ impl LayoutPassState<'_> {
     ) -> Vec<taffy::NodeId> {
         let root_id = crate::dom_node_id(node_id);
         let mut hoisted = Vec::new();
+        let mut cut_off = Vec::new();
         let mut pending = output.oof_candidates.take();
         // acrender: a box laid out in a span can surface boxes that a span further out holds
         while !pending.is_empty() {
@@ -296,10 +297,14 @@ impl LayoutPassState<'_> {
                     direction,
                     claims,
                 );
+                if self.is_span_cut_off(root_id, span) {
+                    cut_off.extend(result.hoisted.iter().copied().map(crate::dom_node_id));
+                }
                 hoisted.append(&mut result.hoisted);
                 pending.append(&mut result.unclaimed);
             }
         }
+        self.suppress_more(root_id, cut_off);
         if !hoisted.is_empty() {
             self.add_overflow_of_boxes_in_spans(node_id, &hoisted, output);
         }

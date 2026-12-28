@@ -3,6 +3,8 @@ use crate::traits::node_id::NodeId;
 use acss::properties::keywords::{Float, LineBreak, Position as PositionProperty, WordBreak};
 use acss::values::text::OverflowSide;
 use markup5ever::local_name;
+use std::borrow::Cow;
+
 use parley::{
     FloatedBox, FontContext, InlineBox, LayoutContext, TextWrapMode, TreeBuilder,
     WhiteSpaceCollapse,
@@ -203,6 +205,20 @@ fn end_edges(nodes: &crate::NodeTree, pending: &[Step]) -> usize {
 }
 
 /// acrender: marks where `edge` is, just added, when the lines repeat it (`clones`)
+/// `text` with a space for each of its line breaks
+fn on_one_line(text: &str) -> Cow<'_, str> {
+    if !text.contains(super::ends_line) {
+        return text.into();
+    }
+    let lines: Vec<&str> = text.split(super::ends_line).collect();
+    let last = lines.len() - 1;
+    let trimmed = lines.iter().enumerate().map(|(at, line)| {
+        let line = if at > 0 { line.trim_start() } else { line };
+        if at < last { line.trim_end() } else { line }
+    });
+    trimmed.collect::<Vec<_>>().join(" ").into()
+}
+
 fn mark_clone(
     builder: &mut TreeBuilder<TextBrush>,
     nodes: &crate::NodeTree,
@@ -573,36 +589,39 @@ fn build_with_marks(
     });
 
     // acrender: `text-overflow: ellipsis` marker, see `TextLayout::ellipsis`
-    // the end side (the second value, or the only one) of `text-overflow`
-    // or, for a clamped box (`line-clamp`), its `block-ellipsis`
-    let text_overflow = root_node_style.is_some_and(|s| {
-        matches!(
-            s.groups.text_overflow().0.last(),
-            Some(OverflowSide::Ellipsis)
-        )
-    });
-    let marker: Option<&str> = if text_overflow {
-        Some("\u{2026}")
-    } else if super::line_clamp(nodes, inline_context_root_node_id).is_some() {
+    let rtl = text_layout.layout.is_rtl();
+    let text_overflow = root_node_style.map(|s| text_layout.overflow_at_end(s));
+    let marker: Option<Cow<'_, str>> = match text_overflow.flatten() {
+        Some(OverflowSide::Ellipsis) => Some("\u{2026}".into()),
+        Some(OverflowSide::String(text)) if !text.is_empty() => Some(on_one_line(text)),
+        _ => None,
+    };
+    // and what a line ends with behind which text is cut off (its line breaks are none)
+    let block_ellipsis: Option<Cow<'_, str>> =
         root_node_style.and_then(|s| match s.groups.block_ellipsis() {
             acss::values::BlockEllipsis::NoEllipsis => None,
-            acss::values::BlockEllipsis::Ellipsis => Some("\u{2026}"),
-            acss::values::BlockEllipsis::String(text) => Some(&**text),
-        })
-    } else {
-        None
-    };
-    text_layout.ellipsis = marker.map(|marker| {
+            acss::values::BlockEllipsis::Ellipsis => Some("\u{2026}".into()),
+            acss::values::BlockEllipsis::String(text) => Some(on_one_line(text)),
+        });
+    let mut shape = |marker: &str| {
         crate::fonts::seed_fallbacks(&mut font_ctx.collection, marker);
         if let Some(style) = root_node_style {
             nodes.web_fonts.want_styled(font_ctx, style, marker);
         }
         let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &parley_style);
+        // (it is apart from the text, in a line that goes as its paragraph does)
+        builder.set_base_direction(match rtl {
+            true => parley::BaseDirection::Rtl,
+            false => parley::BaseDirection::Ltr,
+        });
         builder.push_text(marker);
         let mut layout = builder.build().0;
         layout.break_all_lines(None);
         layout
-    });
+    };
+    text_layout.ellipsis = marker.map(|marker| shape(&marker));
+    let block_ellipsis = block_ellipsis.filter(|marker| !marker.is_empty());
+    text_layout.block_ellipsis = block_ellipsis.map(|marker| shape(&marker));
     return (marks, narrow);
 
     /// acrender: the scripts of the text below `node_id` that the inline context lays out: text

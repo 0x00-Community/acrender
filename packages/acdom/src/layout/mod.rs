@@ -18,6 +18,7 @@ use taffy::{
 
 pub(crate) mod anchored; // acrender
 pub(crate) mod caption; // acrender
+pub(crate) mod clamp; // acrender
 pub(crate) mod collapsed_borders; // acrender
 mod collapsed_tracks; // acrender
 pub(crate) mod columns; // acrender
@@ -118,6 +119,8 @@ pub(crate) struct LayoutPassState<'doc> {
     flex_room: Option<(crate::NodeId, f32)>,
     /// acrender: the multi-column containers whose content is being laid out in one column
     column_flows: Vec<multicol::ColumnFlow>,
+    /// acrender: the boxes whose content is being laid out as it is cut off
+    clamp_flows: Vec<clamp::ClampFlow>,
     /// acrender: where the lines of an inline root go that are in more than one column
     pub(crate) line_places: Option<multicol::LinePlaces>,
 }
@@ -165,6 +168,7 @@ impl<'doc> LayoutPassState<'doc> {
             in_least_width: None,
             flex_room: None,
             column_flows: Vec::new(),
+            clamp_flows: Vec::new(),
             line_places: None,
         }
     }
@@ -191,6 +195,11 @@ impl LayoutPassState<'_> {
         &mut self.nodes[dom_node_id(node_id)]
     }
 }
+
+/// acrender: of a box that is measured with part of its content: it is as high as that, and no root of a
+/// formatting context, which floats would make higher
+const MEASURED_AS_CUT_OFF: acss_taffy::StyleFlags =
+    acss_taffy::StyleFlags::SIZED_BY_CONTENTS.union(acss_taffy::StyleFlags::VIEWPORT_OVERFLOW);
 
 /// acrender: whether `node`, which lays out blocks, is an anonymous block or an inline element
 fn is_no_containing_block(node: &Node) -> bool {
@@ -899,6 +908,11 @@ impl LayoutPassState<'_> {
                 if node.flags.is_inline_root() {
                     return self.compute_inline_layout(dom_node_id(node_id), inputs, block_ctx);
                 }
+                let is_clamped = node.is_clamp_container(); // acrender
+                if !is_clamped && inputs.run_mode == RunMode::PerformLayout {
+                    self.suppress(dom_node_id(node_id), Vec::new());
+                }
+                let node = &self.nodes[dom_node_id(node_id)];
 
                 // acrender: a fieldset lays out its content around its rendered legend
                 let display = node.taffy_display();
@@ -925,6 +939,14 @@ impl LayoutPassState<'_> {
 
                 // The default CSS file will set
                 match display {
+                    // acrender: as much of its content as shows
+                    Display::Block | Display::FlowRoot if is_clamped => {
+                        let mut output = self.compute_clamped_blocks(node_id, inputs);
+                        if inputs.run_mode == RunMode::PerformLayout {
+                            self.add_margins_to_overflow(node_id, inputs, &mut output);
+                        }
+                        output
+                    }
                     Display::Block | Display::FlowRoot => {
                         let block_ctx = block_ctx.filter(|_| display == Display::Block);
                         let mut output = self.compute_blocks(node_id, inputs, block_ctx);
@@ -959,6 +981,10 @@ impl TraversePartialTree for LayoutPassState<'_> {
 
     fn child_ids(&self, node_id: NodeId) -> Self::ChildIter<'_> {
         let layout_children = self.node_from_id(node_id).layout_children.borrow(); //.unwrap().as_ref();
+        // acrender: nor what is cut off
+        if let Some(children) = self.children_kept(dom_node_id(node_id)) {
+            return RefCellChildIter::new(children);
+        }
         // acrender: what spans all columns is laid out on its own
         if let Some(children) = self.children_in_flow(dom_node_id(node_id)) {
             return RefCellChildIter::new(children);
@@ -981,6 +1007,9 @@ impl TraversePartialTree for LayoutPassState<'_> {
             .as_ref()
             .map(|c| c.len())
             .unwrap_or(0);
+        if let Some(children) = self.children_kept(dom_node_id(node_id)) {
+            return children.len();
+        }
         if let Some(children) = self.children_in_flow(dom_node_id(node_id)) {
             return children.len();
         }
@@ -990,6 +1019,9 @@ impl TraversePartialTree for LayoutPassState<'_> {
     fn get_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
         let children = self.node_from_id(node_id).layout_children.borrow();
         let children = children.as_ref().unwrap();
+        if let Some(children) = self.children_kept(dom_node_id(node_id)) {
+            return taffy_node_id(children[index]);
+        }
         if let Some(children) = self.children_in_flow(dom_node_id(node_id)) {
             return taffy_node_id(children[index]);
         }
@@ -1030,6 +1062,9 @@ impl LayoutPartialTree for LayoutPassState<'_> {
             if self.is_in_one_column(dom_id) {
                 style.flags |= acss_taffy::StyleFlags::SIZED_BY_CONTENTS;
             }
+            if self.is_measured_as_cut_off(dom_id) {
+                style.flags |= MEASURED_AS_CUT_OFF;
+            }
             style
         }
         #[cfg(not(feature = "writing-mode"))]
@@ -1040,6 +1075,9 @@ impl LayoutPartialTree for LayoutPassState<'_> {
                 .map(|frame| frame.band);
             if self.is_in_one_column(dom_node_id(node_id)) {
                 style.flags |= acss_taffy::StyleFlags::SIZED_BY_CONTENTS;
+            }
+            if self.is_measured_as_cut_off(dom_node_id(node_id)) {
+                style.flags |= MEASURED_AS_CUT_OFF;
             }
             style
         }
@@ -1148,6 +1186,9 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         if (data.disturbed || moved) && inputs.run_mode == RunMode::PerformLayout {
             return None;
         }
+        if self.is_cut_off(dom_node_id(node_id)) {
+            return None;
+        }
         let mut output = data.cache.get(inputs)?;
         // acrender: a size it was measured in comes without its baselines, and a line places a box
         // without any by its bottom edge. Chrome 159 leaves an `inline-block` where it is when its
@@ -1167,6 +1208,10 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         inputs: &taffy::LayoutInput,
         layout_output: taffy::LayoutOutput,
     ) {
+        // acrender: with all of its content it is another
+        if self.is_cut_off(dom_node_id(node_id)) {
+            return;
+        }
         let node = self.node_from_id_mut(node_id);
         // acrender: a replaced element without a size of its own is measured by what is around it too
         // (`ReplacedContext::flex_room`), and measuring one takes no time

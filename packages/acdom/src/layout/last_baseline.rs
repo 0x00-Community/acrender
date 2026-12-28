@@ -20,6 +20,7 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
         let mut output = taffy::compute_block_layout(self, node_id, inputs, block_ctx);
+        self.note_candidates(dom_node_id(node_id), &mut output);
         if inputs.run_mode == RunMode::PerformLayout {
             output.baselines.last = self.last_baseline(dom_node_id(node_id), inputs, &output);
         }
@@ -53,6 +54,10 @@ impl LayoutPassState<'_> {
             width: Some(inner.width),
             height: has_height.then_some(inner.height),
         };
+        if let Some(children) = self.children_kept(id) {
+            let mut children = children.iter().rev();
+            return children.find_map(|child| self.last_baseline_of_child(*child, basis));
+        }
         let children = node.layout_children.borrow();
         let mut children = children.iter().flatten().rev();
         children.find_map(|child| self.last_baseline_of_child(*child, basis))

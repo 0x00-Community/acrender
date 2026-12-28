@@ -209,7 +209,7 @@ impl Node {
                 flags |= acss_taffy::StyleFlags::NO_PADDING_OR_BORDER;
             }
         }
-        if self.is_multicol() {
+        if self.is_multicol() || self.is_clamp_container() {
             flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
         }
         if let Some(is_row) = self.is_in_legacy_box() {

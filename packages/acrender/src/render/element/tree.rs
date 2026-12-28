@@ -763,6 +763,19 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             * transform
     }
 
+    /// acrender: what shows of a float that a box around it cuts off (see acdom `layout::clamp`), from
+    /// its border box. A fragment being recorded depends on it
+    fn cut_of(&self, node: &Node) -> Option<kurbo::BezPath> {
+        let cut = node.cut_to()?.scale_from_origin(self.scale);
+        let recording = self.recording.borrow().last().map(|builder| builder.node);
+        if recording.is_some_and(|root| root != node.id)
+            && let Some(builder) = self.recording.borrow_mut().last_mut()
+        {
+            builder.visit(self.dom, node, None);
+        }
+        Some(cut.to_path(0.1))
+    }
+
     pub(in crate::render) fn render_node(
         &self,
         scene: &mut Scene,
@@ -775,8 +788,14 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 
         match &node.data {
             NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
-                acdom::with_stack(|| {
-                    self.render_phase(scene, node_id, parent_style_transform, clip_rect, phase);
+                let cut = self.cut_of(node);
+                let layout = node.final_layout();
+                let at = Vec2::new(layout.location.x.into(), layout.location.y.into());
+                let at = parent_style_transform.pre_translate(at * self.scale);
+                self.with_used_clip(scene, cut.as_ref(), at, |scene| {
+                    acdom::with_stack(|| {
+                        self.render_phase(scene, node_id, parent_style_transform, clip_rect, phase);
+                    });
                 });
             }
             NodeData::Text(TextNodeData { .. }) => {

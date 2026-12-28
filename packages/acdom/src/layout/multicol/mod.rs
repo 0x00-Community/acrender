@@ -1223,7 +1223,7 @@ impl LayoutPassState<'_> {
             || node.layout_children.borrow().is_none()
                 && !node.flags.is_inline_root()
                 && element.inline_layout_data.is_some()
-            || super::inline::line_clamp(&self.nodes, node.id).is_some()
+            || node.is_clamp_container()
             || style.is_display_none()
     }
 

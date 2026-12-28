@@ -384,6 +384,10 @@ impl BaseDocument {
                 }
                 let (child_rect_in_self, child_ink) =
                     crate::with_stack(|| self.resolve_transforms(child_id));
+                // acrender: what is cut off is no more to scroll to than it shows
+                if self.is_suppressed(child_id) {
+                    continue;
+                }
                 let areas = [child_rect_in_self, child_ink];
                 if let Some(parts) = &mut parts
                     && parts.hold(&self.nodes, child_id, areas)
@@ -771,6 +775,7 @@ impl BaseDocument {
         state.round_layout(root_element_id);
         self.order_sticky_nodes();
         self.update_sticky_offsets();
+        self.cut_floats();
 
         // println!("\n\n");
         // taffy::print_tree(self, root_node_id)

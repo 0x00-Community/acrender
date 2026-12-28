@@ -256,6 +256,11 @@ pub(super) struct Taken {
 }
 
 impl Taken {
+    #[cfg(not(feature = "floats"))]
+    pub(super) fn of(taken: f32) -> Self {
+        Self { before: 0.0, taken }
+    }
+
     /// Has the line start later, at `x` without the edges, and be so much shorter than `room`; negative
     /// margins may make it longer than all of `width`
     pub(super) fn give(self, state: &mut BreakerState, x: f32, room: f32, width: f32) {

@@ -279,6 +279,8 @@ pub struct BaseDocument {
     pub(crate) scrolled_nodes: HashSet<NodeId>,
     /// acrender: the `position: sticky` boxes of the last layout, ancestors first
     pub(crate) sticky_nodes: Vec<NodeId>,
+    /// acrender: what floats boxes cut off that can be cut off themselves (see `layout::clamp`)
+    pub(crate) float_cuts: crate::layout::clamp::FloatCuts,
     /// acrender: the boxes a sticky offset moved since the last layout (the sticky ones, and the
     /// rows and cells of a sticky row group or row)
     pub(crate) sticky_shifted: HashSet<NodeId>,
@@ -646,6 +648,7 @@ impl BaseDocument {
             animation_clock: 0.0,
             scrolled_nodes: HashSet::new(),
             sticky_nodes: Vec::new(),
+            float_cuts: Default::default(),
             sticky_shifted: HashSet::new(),
             scrolled_areas_moved: false,
             sticky_part_boxes: HashMap::new(),

@@ -38,6 +38,8 @@ struct Even<'a> {
     tries: usize,
     /// What was found out, by the number of the line and how much of the text is before it, in quarters of a pixel
     found: HashMap<(usize, i64), Rest>,
+    /// Where it ends, when it is cut off
+    end: Option<End>,
 }
 
 /// A line as it is tried
@@ -48,7 +50,35 @@ struct Try {
     shown: f32,
 }
 
+/// Where the text of a paragraph ends that is cut off
+struct End {
+    /// How wide the text is that shows, without what hangs at its end
+    advance: f32,
+}
+
+/// The lines that show of text that is cut off
+#[derive(Clone, Copy)]
+pub(super) struct Cut {
+    pub lines: usize,
+    /// The last of them has the mark alone
+    pub alone: bool,
+}
+
+/// How lines come out that are balanced
+#[derive(Default)]
+pub(super) struct Balanced {
+    /// The lines that end elsewhere than they would, each with how many characters it has
+    pub ends: Vec<(usize, u32)>,
+    /// Which line has the end of what shows of text that is cut off
+    pub last: Option<usize>,
+}
+
 impl Even<'_> {
+    /// Whether `advance` of the paragraph is all that shows of it
+    fn reaches_end(&self, advance: f32) -> bool {
+        (self.end.as_ref()).is_some_and(|end| advance >= end.advance - STEP)
+    }
+
     /// The next line in `room`; none when there is no more text
     fn line(&mut self, breaker: &mut BreakLines<'_, TextBrush>, room: f32) -> Option<Try> {
         self.tries += 1;
@@ -95,7 +125,13 @@ impl Even<'_> {
             }
             let line = self.line(breaker, room);
             let is_longest = best.room.is_infinite();
+            let reached =
+                (line.as_ref()).is_none_or(|line| self.reaches_end(before + line.advance));
             let (ends, fits, shown) = match &line {
+                _ if reached && let Some(end) = &self.end => {
+                    let shown = end.advance - before;
+                    (true, shown <= room, shown)
+                }
                 Some(line) => (
                     matches!(line.reason, BreakReason::Explicit | BreakReason::None),
                     line.shown <= room && line.reason != BreakReason::Emergency,
@@ -110,7 +146,14 @@ impl Even<'_> {
             }
             let after = match &line {
                 Some(line) if !ends => self.rest(breaker, nth + 1, before + line.advance)?.left,
-                _ => 0.0,
+                _ if self.end.is_none() => 0.0,
+                _ if !fits => f32::INFINITY,
+                // the mark is behind the text, or alone on the line after it
+                _ => match self.lines.get(nth + 1..) {
+                    Some([]) | None => 0.0,
+                    Some([line]) => line.room.powi(2),
+                    Some(_) => f32::INFINITY,
+                },
             };
             breaker.revert_to(start.clone());
             let left = (own - shown).max(0.0).powi(2) + after;
@@ -127,15 +170,16 @@ impl Even<'_> {
         Some(best)
     }
 
-    /// Breaks the lines of the paragraph `breaker` is at the start of; whether it did
-    fn break_lines(mut self, breaker: &mut BreakLines<'_, TextBrush>) -> bool {
+    /// Breaks the lines of the paragraph `breaker` is at the start of; which of them is the
+    /// last, when it did
+    fn break_lines(mut self, breaker: &mut BreakLines<'_, TextBrush>) -> Option<usize> {
         let start = breaker.state().clone();
         let Some(all) = self
             .rest(breaker, 0, 0.0)
             .filter(|all| all.left.is_finite())
         else {
             breaker.revert_to(start);
-            return false;
+            return None;
         };
         let mut before = 0.0;
         let mut rest = all;
@@ -143,18 +187,19 @@ impl Even<'_> {
             let line = self.line(breaker, rest.room);
             let Some(line) = line
                 .filter(|line| !matches!(line.reason, BreakReason::Explicit | BreakReason::None))
+                .filter(|line| !self.reaches_end(before + line.advance))
             else {
-                break;
+                return Some(nth - 1);
             };
             before += line.advance;
             let key = (nth, (before * 4.0_f32).round() as i64);
             let Some(next) = self.found.get(&key) else {
                 breaker.revert_to(start);
-                return false;
+                return None;
             };
             rest = *next;
         }
-        true
+        None
     }
 }
 
@@ -164,20 +209,30 @@ const ROUNDING: f32 = 0.01;
 const STEP: f32 = 0.05;
 
 /// The lines of `inline`, broken already, that end elsewhere when they are balanced: how many characters each keeps, as
-/// `break_next_with_length` takes them. Lines beyond a `clamp` are not balanced with those before it. `narrowest` is
+/// `break_next_with_length` takes them. Of text that is
+/// `cut` off, only what shows is balanced, in as many lines as it had with its mark. `narrowest` is
 /// the min-content width: a line never gets less room; `width` is that of the box, and `precision` is how close to the least room it goes.
 pub(super) fn balanced_lines(
     inline: &mut TextLayout,
-    clamp: Option<usize>,
+    cut: Option<Cut>,
     [narrowest, width]: [f32; 2],
     precision: f32,
-) -> Vec<(usize, u32)> {
+) -> Balanced {
     // the room beside a float is known for the lines there were when it was placed
     let is_float = |id| crate::node::InlineEdge::of(id).is_none();
     let beside = |float: &parley::FloatedBox| float.index > 0 && is_float(float.id);
     if inline.layout.floated_boxes().any(beside) {
-        return Vec::new();
+        return Balanced::default();
     }
+    // where the text that shows ends, and how much of it the lines before each have
+    let end = cut.and_then(|cut| {
+        let with_text = cut.lines - usize::from(cut.alone);
+        let last = inline.layout.get(with_text.checked_sub(1)?)?;
+        let hanging = last.metrics().hanging_advance;
+        let lines = inline.layout.lines().take(with_text);
+        let advances: Vec<f32> = lines.map(|line| line.metrics().advance).collect();
+        Some((last.text_range().end, advances, hanging))
+    });
     let lines: Vec<Line> = inline
         .layout
         .lines()
@@ -257,12 +312,39 @@ pub(super) fn balanced_lines(
         false
     };
     let mut first = 0;
+    let mut ends_at = None;
     for paragraph in lines.split_inclusive(|line| line.last) {
         let range = first..first + paragraph.len();
         first = range.end;
         let most = paragraph.iter().map(|line| line.room).fold(0.0, f32::max);
-        let clamped = clamp.is_some_and(|clamp| range.end > clamp);
-        if clamped || !(2..=MOST_LINES).contains(&paragraph.len()) || narrowest >= most {
+        let is_cut = cut.is_some_and(|cut| range.end >= cut.lines && range.start < cut.lines);
+        let is_behind = cut.is_some_and(|cut| range.start >= cut.lines);
+        if is_cut
+            && is_plain
+            && let (Some(cut), Some((_, advances, hanging))) = (cut, &end)
+        {
+            let shown = &lines[range.start..cut.lines];
+            let advances = advances.get(range.start..).unwrap_or_default();
+            let even = Even {
+                lines: shown,
+                width: width + ROUNDING,
+                tries: 0,
+                found: HashMap::default(),
+                end: Some(End {
+                    advance: advances.iter().sum::<f32>() - hanging,
+                }),
+            };
+            if (2..=MOST_LINES).contains(&shown.len())
+                && !advances.is_empty()
+                && let Some(last) = even.break_lines(&mut breaker)
+            {
+                ends_at = Some(range.start + last);
+                balanced.push(range.start..range.start + last + 1);
+            }
+            break;
+        }
+        if is_cut || is_behind || !(2..=MOST_LINES).contains(&paragraph.len()) || narrowest >= most
+        {
             fill(&mut breaker, &mut clones, paragraph, 0.0);
             continue;
         }
@@ -271,8 +353,9 @@ pub(super) fn balanced_lines(
             width: width + ROUNDING,
             tries: 0,
             found: HashMap::default(),
+            end: None,
         };
-        if is_plain && even.break_lines(&mut breaker) {
+        if is_plain && even.break_lines(&mut breaker).is_some() {
             balanced.push(range);
             continue;
         }
@@ -288,17 +371,35 @@ pub(super) fn balanced_lines(
         fill(&mut breaker, &mut clones, paragraph, most - enough);
         balanced.push(range);
     }
+    // (what is behind the lines that show)
+    if cut.is_some() {
+        super::clones::Taken::default().give(
+            breaker.state_mut(),
+            0.0,
+            width + ROUNDING,
+            width + ROUNDING,
+        );
+        while breaker.break_next().is_some() {}
+    }
     breaker.finish();
 
     let ends = balanced
         .into_iter()
         .flat_map(|range| range.start..range.end - 1);
-    ends.filter_map(|index| {
-        let range = inline.layout.get(index)?.text_range();
+    let ends = ends.chain(ends_at).filter_map(|index| {
+        let mut range = inline.layout.get(index)?.text_range();
+        if let Some((end, ..)) = &end
+            && ends_at == Some(index)
+        {
+            range.end = *end;
+        }
         let chars = inline.text.get(range)?.chars().count();
         Some((index, u32::try_from(chars).ok()?))
-    })
-    .collect()
+    });
+    Balanced {
+        ends: ends.collect(),
+        last: ends_at,
+    }
 }
 
 /// The least room, to within `precision`, that is `enough`, between one that may be too little and one that is enough.

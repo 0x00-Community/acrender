@@ -335,8 +335,23 @@ impl BaseDocument {
                 None => [Rect::ZERO; 2],
             };
         }
+        let cut = node.cut_to().map(|cut| {
+            let cut = cut.scale_from_origin(scale);
+            place.transform_rect_bbox(cut)
+        });
         let place = place * node.transform().as_deref().copied().unwrap_or_default();
-        within.map(|area| place.transform_rect_bbox(area))
+        within.map(|area| {
+            let area = place.transform_rect_bbox(area);
+            match cut {
+                Some(cut) if area.overlaps(cut) => area.intersect(cut),
+                Some(cut) => {
+                    let at = area.origin();
+                    let at = (at.x.clamp(cut.x0, cut.x1), at.y.clamp(cut.y0, cut.y1));
+                    Rect::from_origin_size(at, (0.0, 0.0))
+                }
+                None => area,
+            }
+        })
     }
 
     /// Where the border box of `id` is in that of the box `around` it, with what that one is

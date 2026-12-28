@@ -333,9 +333,19 @@ pub(super) fn em_over(run: &parley::Run<'_, TextBrush>) -> f32 {
     })
 }
 
+/// Where lines go for the marks and the annotations
+pub(super) struct Moved {
+    /// How far each goes down (CSS px)
+    pub lines: Vec<Point<f32>>,
+    /// How far what is under it goes beyond it, and beyond the room under the lines (layout units)
+    pub beyond: Vec<f32>,
+    /// How much higher all of them are (layout units)
+    pub height: f32,
+}
+
 /// How far (CSS px) each line of `inline` goes down for the marks and the ruby annotations of the lines, and how much higher all of them
-/// are then, when some do. `free`: the room over the first line, in the pixels of the layout
-pub(super) fn moved(inline: &TextLayout, free: f32, scale: f32) -> Option<(Vec<Point<f32>>, f32)> {
+/// are then, when some do. `free`: the room over the first line and under the last one, in the pixels of the layout
+pub(super) fn moved(inline: &TextLayout, free: [f32; 2], scale: f32) -> Option<Moved> {
     let emphasis = &inline.emphasis;
     let annotations = &inline.rubies.placed();
     if emphasis.is_empty() && annotations.is_empty() {
@@ -344,9 +354,10 @@ pub(super) fn moved(inline: &TextLayout, free: f32, scale: f32) -> Option<(Vec<P
     let mut ems: HashMap<(u64, u32), f32> = HashMap::new();
     let count = inline.layout.len() - usize::from(inline.ends_with_no_line());
     let mut moved = Vec::with_capacity(inline.layout.len());
+    let mut beyond = Vec::with_capacity(count);
     let mut down = 0.0;
     // how far what is on the line before goes beyond it, or how far it stays inside
-    let mut before = -free;
+    let mut before = -free[0];
     let mut annotations = annotations.to_vec();
     annotations.sort_by_key(|annotation| annotation.line);
     let mut annotations = annotations.into_iter().peekable();
@@ -402,8 +413,9 @@ pub(super) fn moved(inline: &TextLayout, free: f32, scale: f32) -> Option<(Vec<P
             y: down / scale,
         });
         before = reach(under, has_marks[1]);
+        beyond.push((before - free[1]).max(0.0));
     }
-    let height = down + before.max(0.0);
+    let height = down + beyond.last().copied().unwrap_or(0.0);
     moved.resize(
         inline.layout.len(),
         Point {
@@ -411,7 +423,11 @@ pub(super) fn moved(inline: &TextLayout, free: f32, scale: f32) -> Option<(Vec<P
             y: height / scale,
         },
     );
-    (height > 0.0).then_some((moved, height))
+    (height > 0.0).then_some(Moved {
+        lines: moved,
+        beyond,
+        height,
+    })
 }
 
 #[cfg(test)]
@@ -507,9 +523,14 @@ mod tests {
         ] {
             assert_eq!(lines(&format!("{over}; {none}"), "a").1, down, "{none}");
         }
-        let under = "text-emphasis: dot; text-emphasis-position: under; padding: 25px";
+        let under = "text-emphasis: dot; text-emphasis-position: under";
         let (_, down, higher) = lines(under, "a");
         assert!(down == 0.0 && (15.0..=25.0).contains(&higher), "{higher}");
+        // (as in Chrome 159, marks are over the padding below as well)
+        let (_, _, over_padding) = lines(&format!("{under}; padding-bottom: 25px"), "a");
+        assert_eq!(over_padding, 0.0);
+        let (_, _, partly) = lines(&format!("{under}; padding-bottom: 10px"), "a");
+        assert_eq!(partly, higher - 10.0);
     }
 
     #[test]

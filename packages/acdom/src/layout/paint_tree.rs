@@ -167,6 +167,11 @@ pub struct HoistedPaintChild {
 pub struct LayerClip {
     pub node_id: NodeId,
     pub offset: Point<f32>,
+    /// The box is a float that shows no further than this (see [`Node::cut_to`]), whether it clips
+    /// what is in it or not
+    pub cut_to: Option<kurbo::Rect>,
+    /// The box clips its overflow
+    pub overflow: bool,
 }
 
 impl HoistedPaintChild {
@@ -223,12 +228,15 @@ impl HoistedPaintChild {
                     break;
                 };
                 let is_clipped = inner.is_none_or(|inner| !inner.is_caption_of(node));
-                if node.clips_overflow() && is_clipped {
+                let (cut_to, overflow) = (node.cut_to(), node.clips_overflow() && is_clipped);
+                if cut_to.is_some() || overflow {
                     let position = hoisted_child_position(tree, sc_root_id, id);
                     let location = node.final_layout().location;
                     clips.push(LayerClip {
                         node_id: id,
                         offset: add(position, location),
+                        cut_to,
+                        overflow,
                     });
                 }
                 inner = Some(node);
@@ -252,7 +260,8 @@ impl HoistedPaintChild {
             let Some(node) = tree.get(clip.node_id) else {
                 return false;
             };
-            node.overflow_clip_contains(x - clip.offset.x, y - clip.offset.y)
+            let (x, y) = (x - clip.offset.x, y - clip.offset.y);
+            !node.is_cut_at(x, y) && (!clip.overflow || node.overflow_clip_contains(x, y))
         })
     }
 
@@ -748,6 +757,15 @@ impl BaseDocument {
                 let shown = child.parent.filter(|_| child.is_anonymous());
                 let shown = shown.map_or(child, |element| &self.nodes[element]);
                 let skipped = skipped || child.is_in_top_layer() && shown.is_skipped();
+                // what is cut off neither, but for the boxes out of flow in it that are placed by
+                // another
+                if !skipped && self.is_suppressed(child_id) {
+                    let mut hidden = ThinVec::new();
+                    crate::with_stack(|| self.build_paint_tree_impl(child_id, Some(&mut hidden)));
+                    hidden.retain(|entry| !self.is_in_suppressed(entry.node_id));
+                    entries.append(&mut hidden);
+                    continue;
+                }
                 if skipped || self.is_hidden_by_anchor(child_id) {
                     let mut hidden = ThinVec::new();
                     crate::with_stack(|| self.build_paint_tree_impl(child_id, Some(&mut hidden)));

@@ -653,6 +653,8 @@ pub(crate) fn style_damage(
     let text_shaping_needs_recollect = || {
         o.direction() != n.direction()
             || o.unicode_bidi() != n.unicode_bidi()
+            // (the marks at the ends of cut lines are shaped with the text)
+            || o.text_overflow() != n.text_overflow()
             || (!std::sync::Arc::ptr_eq(&o.inherited_text, &n.inherited_text)
                 && (o.white_space_collapse() != n.white_space_collapse()
                     || o.text_wrap_mode() != n.text_wrap_mode()
@@ -671,7 +673,8 @@ pub(crate) fn style_damage(
                     || o.hyphenate_limit_chars() != n.hyphenate_limit_chars()
                     || o.text_emphasis_style() != n.text_emphasis_style()
                     || o.text_emphasis_position() != n.text_emphasis_position()
-                    || o.text_rendering() != n.text_rendering()))
+                    || o.text_rendering() != n.text_rendering()
+                    || o.block_ellipsis() != n.block_ellipsis()))
     };
     // acrender: whether the box is a stacking context decides where it paints (as a layer or in its
     // parent's order), whichever property flips that (`mask-image` is only a repaint in acss's table)

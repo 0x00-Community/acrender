@@ -60,10 +60,10 @@ impl<'a> Marks<'a> {
         })
     }
 
-    /// Those of the characters that end before `limit`
-    pub(super) fn up_to(mut self, limit: Option<f32>) -> Self {
+    /// Those of the characters that are `kept`
+    pub(super) fn only(mut self, kept: Option<super::Kept>) -> Self {
         self.places
-            .retain(|(start, width)| limit.is_none_or(|limit| start + width <= limit));
+            .retain(|(start, width)| kept.is_none_or(|kept| kept.has(*start, *width)));
         self
     }
 

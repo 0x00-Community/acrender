@@ -201,15 +201,14 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    /// acrender: "…" for `text-overflow: ellipsis` (when the box clips its overflow) and
-    /// `-webkit-line-clamp`, with the marker shaped by layout.
+    /// acrender: the mark of `text-overflow` (when the box clips its overflow), with the marker
+    /// shaped by layout.
     pub(in crate::render) fn ellipsis<'l>(
         &self,
         text_layout: &'l TextLayout,
     ) -> Option<crate::text::Ellipsis<'l>> {
         use acdom::acss::values::text::OverflowSide;
         let marker = text_layout.ellipsis.as_ref()?;
-        let groups = &self.style.groups;
         // acrender: by its used overflow (the body whose overflow the viewport takes has no ellipsis
         // in Chrome 159)
         let clips = self.node.used_overflow().x != Overflow::Visible;
@@ -221,31 +220,13 @@ impl ElementCx<'_, '_> {
             (u.size.width - u.border.left - u.border.right - u.padding.left - u.padding.right)
                 as f64
                 * self.scale;
+        let side = text_layout.overflow_at_end(&self.style);
+        if !clips || matches!(side, None | Some(OverflowSide::Clip)) {
+            return None;
+        }
         Some(crate::text::Ellipsis {
             end: self.frame.content_box.width().max(unrounded) as f32,
             marker,
-            // the end side's value (one value is the end side's, two are left then right)
-            overflow: clips
-                && matches!(
-                    groups.text_overflow().0.last(),
-                    Some(OverflowSide::Ellipsis)
-                ),
-            clamp_line: text_layout.clamp.map(|n| n - 1),
-            align: {
-                let rtl = *groups.direction() == Direction::Rtl;
-                match *groups.text_align() {
-                    TextAlign::Center | TextAlign::WebkitCenter | TextAlign::MozCenterOrInherit => {
-                        0.5
-                    }
-                    TextAlign::Right | TextAlign::WebkitRight => 1.0,
-                    TextAlign::End => (!rtl).into(),
-                    TextAlign::Start | TextAlign::MatchParent => rtl.into(),
-                    TextAlign::Left
-                    | TextAlign::WebkitLeft
-                    | TextAlign::Justify
-                    | TextAlign::JustifyAll => 0.0,
-                }
-            },
         })
     }
 
@@ -767,9 +748,7 @@ impl ElementCx<'_, '_> {
                 for clip in around.iter().skip(clipped) {
                     visible =
                         visible.intersect(self.layer_clip_bounds(clip, transform, &mut noted));
-                    if self.push_layer_clip(scene, clip, transform) {
-                        clips.pushed += 1;
-                    }
+                    clips.pushed += self.push_layer_clip(scene, clip, transform);
                 }
                 let cull = match self.context.scrollport_cull {
                     true => visible,
@@ -819,9 +798,7 @@ impl ElementCx<'_, '_> {
                         if !self.layer_culled(node, at, visible) {
                             if *chain != *clips.open {
                                 for clip in chain.iter() {
-                                    if self.push_layer_clip(scene, clip, transform) {
-                                        clips.pushed += 1;
-                                    }
+                                    clips.pushed += self.push_layer_clip(scene, clip, transform);
                                 }
                                 clips.open.extend_from_slice(&chain);
                             }
@@ -1151,13 +1128,16 @@ impl ElementCx<'_, '_> {
             (layout.size.width - layout.border.right) as f64 * scale,
             (layout.size.height - layout.border.bottom) as f64 * scale,
         );
+        let shown = match (clip.cut_to, clip.overflow) {
+            (Some(cut), false) => cut.scale_from_origin(scale),
+            (Some(cut), true) => cut.scale_from_origin(scale).intersect(padding_box),
+            (None, _) => padding_box,
+        };
         let at = transform.pre_translate(kurbo::Vec2 {
             x: clip.offset.x as f64 * scale,
             y: clip.offset.y as f64 * scale,
         });
-        self.context
-            .screen_transform(at)
-            .transform_rect_bbox(padding_box)
+        self.context.screen_transform(at).transform_rect_bbox(shown)
     }
 
     /// acrender: whether the layer `node`, placed with `transform` (its parent's, before its own
@@ -1210,27 +1190,33 @@ impl ElementCx<'_, '_> {
 
     /// acrender: clip to the padding box of `clip.node_id` (its corners included), as its own
     /// overflow clip does (render/element/tree.rs); `layer_clip_bounds` noted the box as a
-    /// dependency. Whether it pushed a layer.
+    /// dependency. How many layers it pushed.
     fn push_layer_clip(
         &self,
         scene: &mut Scene,
         clip: &acdom::LayerClip,
         transform: Affine,
-    ) -> bool {
+    ) -> usize {
         let dom = self.context.dom;
         let Some((node, style)) = dom
             .get_node(clip.node_id)
             .and_then(|node| Some((node, node.style()?)))
         else {
-            return false;
+            return 0;
         };
         let frame = create_css_rect(style, node.final_layout(), self.scale);
         let at = transform.pre_translate(kurbo::Vec2 {
             x: clip.offset.x as f64 * self.scale,
             y: clip.offset.y as f64 * self.scale,
         });
-        layers::push_layer(scene, &frame.padding_box_path(), 1.0, at, None, None);
-        true
+        if let Some(cut) = clip.cut_to {
+            let cut = cut.scale_from_origin(self.scale);
+            layers::push_layer(scene, &cut, 1.0, at, None, None);
+        }
+        if clip.overflow {
+            layers::push_layer(scene, &frame.padding_box_path(), 1.0, at, None, None);
+        }
+        usize::from(clip.cut_to.is_some()) + usize::from(clip.overflow)
     }
 
     /// acrender: what is in an inline `<svg>`, which is made for its content box, in CSS px. It is

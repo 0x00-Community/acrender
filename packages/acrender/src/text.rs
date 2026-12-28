@@ -60,6 +60,8 @@ pub(crate) struct LinePart<'a> {
     text: Option<&'a acdom::node::TextLayout>,
     /// the positioned span whose layer is drawn; `None` for the lines' own pass
     layer: Option<NodeId>,
+    /// the text, when some of its lines are cut off
+    cut: Option<&'a acdom::node::TextLayout>,
 }
 
 impl<'a> LinePart<'a> {
@@ -71,9 +73,12 @@ impl<'a> LinePart<'a> {
         let text = doc
             .get_node(inline_root_id)
             .and_then(|root| root.element_data())
-            .and_then(|element| element.inline_layout_data.as_deref())
-            .filter(|text| !text.span_layers.spans.is_empty());
-        Self { text, layer }
+            .and_then(|element| element.inline_layout_data.as_deref());
+        Self {
+            text: text.filter(|text| !text.span_layers.spans.is_empty()),
+            layer,
+            cut: text.filter(|text| text.clamp.is_some() || text.mark.is_some()),
+        }
     }
 
     /// Whether what the node `id` draws itself (its runs, its edges, its own background) is in it
@@ -89,6 +94,9 @@ impl<'a> LinePart<'a> {
     /// Whether the line `index` holds nothing of it: a span's layer goes through the lines the
     /// span draws on only
     fn skips_line(&self, index: usize) -> bool {
+        if self.cut.is_some_and(|text| !text.shows_line(index)) {
+            return true;
+        }
         let Some(layer) = self.layer else {
             return false;
         };
@@ -1135,19 +1143,45 @@ fn inside(doc: &BaseDocument, mut node: NodeId, ancestor: NodeId) -> bool {
     }
 }
 
-/// acrender: where lines end in "…" (`text-overflow: ellipsis`, `-webkit-line-clamp`).
+/// acrender: where lines end in a mark, "…" or another string (`text-overflow`).
 pub(crate) struct Ellipsis<'a> {
-    /// The box's content box end edge, in layout units.
+    /// The width of the box's content box, in layout units.
     pub end: f32,
-    /// "…" shaped in the box's own style.
+    /// The mark shaped in the box's own style.
     pub marker: &'a parley::Layout<TextBrush>,
-    /// `text-overflow: ellipsis` applies: lines overflowing `end` are cut.
-    pub overflow: bool,
-    /// The last line `-webkit-line-clamp` keeps: it always ends in "…".
-    pub clamp_line: Option<usize>,
-    /// Where `text-align` puts that line once "…" is part of it: 0 at the left, 0.5 centred,
-    /// 1 at the right.
-    pub align: f32,
+}
+
+/// acrender: which glyphs of a line that is too long are kept (`text-overflow`)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Kept {
+    /// Those that end before this
+    Before(f32),
+    /// Those that start after this (a line from right to left)
+    After(f32),
+}
+
+impl Kept {
+    fn has(self, x: f32, advance: f32) -> bool {
+        match self {
+            Kept::Before(end) => x + advance <= end,
+            Kept::After(start) => x >= start,
+        }
+    }
+
+    /// Where the mark goes, `width` wide, beside the glyphs of `run` that are kept
+    fn mark_beside(self, run: &LineRun<'_>, width: f32) -> f32 {
+        let mut glyphs = run.positioned_glyphs();
+        match self {
+            Kept::Before(_) => glyphs
+                .take_while(|g| self.has(g.x, g.advance))
+                .last()
+                .map_or(run.offset(), |g| g.x + g.advance),
+            Kept::After(_) => {
+                let first = glyphs.find(|g| self.has(g.x, g.advance));
+                first.map_or(run.offset() + run.advance(), |g| g.x) - width
+            }
+        }
+    }
 }
 
 /// Synthetic emboldening for a run of `font_size` (physical px), when enabled.
@@ -1166,14 +1200,6 @@ fn embolden(font_size: f32, scale: f64, synthetic: bool) -> kurbo::Vec2 {
         amount += kurbo::Vec2::new(each, each);
     }
     amount
-}
-
-/// acrender: where `run`'s glyphs that fit before `limit` end (the run's start if none does).
-fn kept_end(run: &LineRun<'_>, limit: f32) -> f32 {
-    run.positioned_glyphs()
-        .take_while(|g| g.x + g.advance <= limit)
-        .last()
-        .map_or(run.offset(), |g| g.x + g.advance)
 }
 
 /// acrender: the text `glyph_run`'s first `count` glyphs (in visual order) show, taken from `source`, the text its
@@ -1247,37 +1273,44 @@ fn tab_glyphs(glyph_run: &parley::GlyphRun<'_, TextBrush>, source: &str) -> Vec<
         .collect()
 }
 
-/// acrender: draws the "…" marker run starting at `x` on the line with baseline `baseline`.
+/// acrender: draws the mark at the end of a line that is cut off, starting at `x` on the line with
+/// baseline `baseline`.
 fn draw_ellipsis_marker(
     scene: &mut impl PaintScene,
-    marker: &parley::GlyphRun<'_, TextBrush>,
+    marker: &parley::Layout<TextBrush>,
     style: Option<&Arc<ComputedStyle>>,
     (x, baseline): (f32, f32),
     color: Color,
     transform: Affine,
     scale: f64,
 ) {
-    let run = marker.run();
-    let synthetic = Synthetic::of(run, style.map(|style| &**style));
-    let embolden = embolden(run.font_size(), scale, synthetic.bold);
-    let (dx, dy) = (x - marker.offset(), baseline - marker.baseline());
-    scene.draw_glyphs(
-        run.font(),
-        run.font_size(),
-        !FONT_EMBOLDEN_ENABLED,
-        bytemuck::cast_slice(run.normalized_coords()),
-        embolden,
-        Fill::NonZero,
-        &acde_scene::Paint::from(color),
-        1.0,
-        transform,
-        synthetic.slant,
-        marker.positioned_glyphs().map(|glyph| acde_scene::Glyph {
-            id: glyph.id as _,
-            x: glyph.x + dx,
-            y: glyph.y + dy,
-        }),
-    );
+    let line = marker.lines().next();
+    for item in line.iter().flat_map(|line| line.items()) {
+        let PositionedLayoutItem::GlyphRun(glyphs) = item else {
+            continue;
+        };
+        let run = glyphs.run();
+        let synthetic = Synthetic::of(run, style.map(|style| &**style));
+        let embolden = embolden(run.font_size(), scale, synthetic.bold);
+        let dy = baseline - glyphs.baseline();
+        scene.draw_glyphs(
+            run.font(),
+            run.font_size(),
+            !FONT_EMBOLDEN_ENABLED,
+            bytemuck::cast_slice(run.normalized_coords()),
+            embolden,
+            Fill::NonZero,
+            &acde_scene::Paint::from(color),
+            1.0,
+            transform,
+            synthetic.slant,
+            glyphs.positioned_glyphs().map(|glyph| acde_scene::Glyph {
+                id: glyph.id as _,
+                x: glyph.x + x,
+                y: glyph.y + dy,
+            }),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1328,18 +1361,10 @@ pub(crate) fn stroke_text<'a>(
     deco_at.clear();
     let moves = Moves::of_root(doc, inline_root_id, scale);
 
-    // acrender: `text-overflow: ellipsis`: the box's end edge and the "…" marker's glyph run
-    let ellipsis = ellipsis.and_then(|e| {
-        let run = e
-            .marker
-            .lines()
-            .next()?
-            .items()
-            .find_map(|item| match item {
-                PositionedLayoutItem::GlyphRun(run) => Some(run),
-                _ => None,
-            })?;
-        Some((e, run))
+    // acrender: `text-overflow`: the mark and how wide it is
+    let ellipsis = ellipsis.map(|e| {
+        let width = e.marker.full_width();
+        (e, width)
     });
 
     // Persistent stack mirroring the ancestor path (inline root -> current run's
@@ -1349,7 +1374,6 @@ pub(crate) fn stroke_text<'a>(
     // ancestor chain on every run, we cache each node's resolved values here and,
     // for each run, only resolve styles for the nodes newly descended into (popping
     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
-    let last_line = ellipsis.as_ref().and_then(|(e, _)| e.clamp_line);
     // acrender: no decoration goes under the collapsible white space a line ends with, which
     // Chrome takes out of the line (see draw_inline_backgrounds). It hangs on the side of the
     // inline root's layout direction; lines of a text control's editor (no inline layout of the
@@ -1379,11 +1403,6 @@ pub(crate) fn stroke_text<'a>(
         ShownLines::of(root, past_text, transform, scale, screen)
     };
     for (index, line) in lines.enumerate() {
-        // acrender: lines after the one `-webkit-line-clamp` ends on are not painted (as in Firefox;
-        // clipping alone leaves the tops of tall glyphs, e.g. CJK fallback fonts, showing)
-        if last_line.is_some_and(|last| index > last) {
-            break;
-        }
         if part.skips_line(index) {
             continue;
         }
@@ -1412,33 +1431,18 @@ pub(crate) fn stroke_text<'a>(
         let mut rooms: Vec<(NodeId, f64, f64)> = Vec::new();
 
         // acrender: on a line that overflows the box, glyphs from the first one that no longer leaves room
-        // for "…" onwards are dropped, and "…" drawn after the last glyph kept.
-        let line_end =
-            line.metrics().offset + line.metrics().advance - line.metrics().hanging_advance;
-        let clamped = ellipsis
-            .as_ref()
-            .is_some_and(|(e, _)| e.clamp_line == Some(index));
-        let mut cut = ellipsis
-            .as_ref()
-            .filter(|(e, _)| clamped || (e.overflow && line_end > e.end + 0.5))
-            .map(|(e, marker)| e.end - marker.advance());
-
-        // acrender: the clamped line is re-aligned with "…" as part of it (as Firefox lays it out)
-        let transform = match (clamped, cut, &ellipsis) {
-            (true, Some(limit), Some((e, marker))) => {
-                let kept_end = line
-                    .items()
-                    .flat_map(|item| LineRun::of(item, hyphens))
-                    .find(|run| run.offset() + run.advance() > limit)
-                    .map(|run| kept_end(&run, limit))
-                    .unwrap_or(line_end);
-                let start = line.metrics().offset;
-                let width = kept_end + marker.advance() - start;
-                let shift = (e.end - width).max(0.0) * e.align - start;
-                transform * Affine::translate((shift as f64, 0.0))
+        // for the mark onwards are dropped, and it is drawn after the last glyph kept. A line from right
+        // to left goes over the left side
+        let (line_start, line_advance) = (line.metrics().offset, line.metrics().advance);
+        let mut cut = ellipsis.as_ref().and_then(|(e, width)| match rtl {
+            false => (line_start + line_advance - line.metrics().hanging_advance > e.end + 0.5)
+                .then_some(Kept::Before(e.end - width)),
+            true => {
+                (line_start + line.metrics().hanging_advance < -0.5).then_some(Kept::After(*width))
             }
-            _ => transform,
-        };
+        });
+        // (whether nothing of the line is kept behind here)
+        let mut is_over = false;
 
         for item in line.items() {
             // acrender: the symbol of a list item's inside marker
@@ -1459,7 +1463,8 @@ pub(crate) fn stroke_text<'a>(
             }
             if let PositionedLayoutItem::InlineBox(ibox) = &item
                 && let Some(room) = acdom::node::InlineEdge::ruby_of(ibox.id)
-                && !cut.is_some_and(|limit| limit.is_nan() || ibox.x + ibox.width > limit)
+                && !is_over
+                && cut.is_none_or(|kept| kept.has(ibox.x, ibox.width))
                 && let Some(ruby) = doc.get_node(room.node).and_then(|node| node.parent)
             {
                 let (x0, x1) = (ibox.x, ibox.x + ibox.width);
@@ -1470,7 +1475,7 @@ pub(crate) fn stroke_text<'a>(
                 }
             }
             for glyph_run in LineRun::of(item, hyphens) {
-                if cut.is_some_and(f32::is_nan) {
+                if is_over {
                     continue;
                 }
                 let run = glyph_run.run();
@@ -1548,13 +1553,24 @@ pub(crate) fn stroke_text<'a>(
 
                 let embolden = embolden(font_size, scale, synthetic.bold);
 
-                // (limit, where "…" starts) when this run is where the line gets cut
-                let cut_here = cut
-                    .filter(|limit| glyph_run.offset() + glyph_run.advance() > *limit)
-                    .map(|limit| (limit, kept_end(&glyph_run, limit)));
-                if cut_here.is_some() {
-                    cut = Some(f32::NAN);
-                }
+                // (what is kept, and where the mark starts) when this run is where the line gets cut
+                let (run_x0, run_x1) =
+                    (glyph_run.offset(), glyph_run.offset() + glyph_run.advance());
+                let cut_here = match cut {
+                    Some(kept @ Kept::Before(end)) if run_x1 > end => {
+                        is_over = true;
+                        Some(kept)
+                    }
+                    Some(Kept::After(start)) if run_x1 <= start => continue,
+                    Some(kept @ Kept::After(_)) => {
+                        cut = None;
+                        Some(kept)
+                    }
+                    _ => None,
+                };
+                let cut_here = cut_here
+                    .zip(ellipsis.as_ref())
+                    .map(|(kept, (_, width))| (kept, kept.mark_beside(&glyph_run, *width)));
 
                 let blank = typed
                     .filter(|_| !glyph_run.hyphen)
@@ -1596,7 +1612,7 @@ pub(crate) fn stroke_text<'a>(
                         Some(own) => Part::of(&looks, &chosen, *own.color()),
                         None => Vec::new(),
                     },
-                    marks: marks.map(|marks| marks.up_to(cut_here.map(|(limit, _)| limit))),
+                    marks: marks.map(|marks| marks.only(cut_here.map(|(kept, _)| kept))),
                     decorations: Vec::new(),
                     across: (across.0.into(), across.1.into()),
                     run: glyph_run,
@@ -1627,10 +1643,10 @@ pub(crate) fn stroke_text<'a>(
                     css_font_size,
                 };
                 let run_node_id = style.brush.id;
-                let run_x0 = glyph_run.offset();
-                let run_x1 = match (cut_here, &ellipsis) {
-                    (Some((_, x)), Some((_, marker))) => x + marker.advance(),
-                    _ => run_x0 + glyph_run.advance(),
+                let (run_x0, run_x1) = match (cut_here, &ellipsis) {
+                    (Some((Kept::Before(_), x)), Some((_, width))) => (run_x0, x + width),
+                    (Some((Kept::After(_), x)), _) => (x, run_x1),
+                    _ => (run_x0, run_x1),
                 };
                 let kept = decoration::without_hanging(doc, run_node_id, (run_x0, run_x1), strip);
                 let Some((run_x0, run_x1)) = kept else {
@@ -1647,7 +1663,7 @@ pub(crate) fn stroke_text<'a>(
                             run: glyph_run.clone(),
                             synthetic,
                             embolden,
-                            limit: cut_here.map(|(limit, _)| limit),
+                            kept: cut_here.map(|(kept, _)| kept),
                             through: all_text
                                 .filter(|_| {
                                     skips == TextDecorationSkipInk::Auto && !glyph_run.hyphen
@@ -1820,24 +1836,28 @@ pub(crate) fn stroke_text<'a>(
                     marks.paint(scene, scale, color, at);
                 }
             }
-            // "…" in the box's own font and colour
-            if let (Some((_, x)), Some((_, marker))) = (painted.cut, &ellipsis) {
+            // the mark in the box's own font and colour
+            if let (Some((_, x)), Some((ellipsis, _))) = (painted.cut, &ellipsis)
+                && root_style.is_none_or(|style| shown(style))
+            {
                 let at = (x, painted.run.baseline());
                 let color = color_of_root();
+                let marker = ellipsis.marker;
                 draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
             }
         }
         decorate(scene, true);
+    }
 
-        // acrender: a line `-webkit-line-clamp` ends on that fits whole: "…" goes after it
-        if let (true, Some(limit), Some((_, marker))) = (clamped, cut, &ellipsis)
-            && !limit.is_nan()
-            && part.is_lines()
-        {
-            let color = color_of_root();
-            let at = (line_end, line.metrics().baseline);
-            draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
-        }
+    // acrender: the mark where text is cut off
+    if let Some((mark, layout)) = root_text.and_then(|text| text.shown_mark())
+        && part.is_lines()
+        && mask.is_none_or(|mask| mask.only.is_none_or(|only| only == inline_root_id))
+        && root_style.is_none_or(|style| shown(style))
+    {
+        let color = color.unwrap_or_else(color_of_root);
+        let at = (mark.x, mark.baseline);
+        draw_ellipsis_marker(scene, layout, root_style, at, color, transform, scale);
     }
 }
 

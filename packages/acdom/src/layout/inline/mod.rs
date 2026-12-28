@@ -4,6 +4,7 @@ mod bidi; // acrender
 pub(super) mod boxes;
 mod breaks; // acrender
 mod build;
+mod clamp; // acrender
 mod clones; // acrender
 mod emphasis; // acrender
 mod first_line; // acrender
@@ -21,6 +22,7 @@ mod tabs; // acrender
 
 pub(crate) use boxes::overflow_reach; // acrender
 pub(crate) use build::build_inline_layout_into;
+pub(crate) use clamp::Asked; // acrender
 pub use clones::{CloneSide, Clones, repeats_edges}; // acrender
 pub use emphasis::{Emphasis, EmphasisMark, takes_mark}; // acrender
 pub use hyphens::SoftHyphens; // acrender
@@ -36,25 +38,6 @@ pub(crate) use tabs::Tab;
 /// that end a line together is not in the text of a document)
 pub(crate) fn ends_line(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
-/// acrender: the line count after which the inline content of `id` is clamped (css-overflow-4
-/// `max-lines` with `continue: collapse` / `discard` / `-webkit-legacy`, which `line-clamp` and
-/// `-webkit-line-clamp` set)
-pub(crate) fn line_clamp(
-    nodes: &crate::NodeTree,
-    id: crate::traits::node_id::NodeId,
-) -> Option<usize> {
-    use acss::properties::keywords::Continue;
-    let style = nodes.get(id)?.style()?;
-    if !matches!(
-        style.groups.r#continue(),
-        Continue::Collapse | Continue::WebkitLegacy | Continue::Discard
-    ) {
-        return None;
-    }
-    let count = style.groups.max_lines().count?;
-    usize::try_from(count).ok().filter(|&n| n > 0)
 }
 
 #[cfg(test)]

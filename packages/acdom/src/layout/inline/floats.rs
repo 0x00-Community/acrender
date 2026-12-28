@@ -360,11 +360,12 @@ impl LinesBesideFloats {
         block: &BlockContext<'_>,
         line: &LineBreakData,
         hyphen: f32,
+        enough: f32,
     ) -> bool {
         let Some(start) = &self.start else {
             return false;
         };
-        let width = self.width_of(line, hyphen);
+        let width = self.width_of(line, hyphen).min(enough);
         let height = (line.metrics.line_height / self.scale - self.cut).max(0.0);
         // (nothing goes on for a line with an initial letter that does not fit: `fits_letter`)
         let fits = |slot: &ContentSlot| {

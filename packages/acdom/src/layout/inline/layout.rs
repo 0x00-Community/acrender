@@ -640,15 +640,32 @@ impl LayoutPassState<'_> {
         // (what is narrow at the ends of lines is found out as they are broken)
         let trims_ends = !balance;
         let mut narrow_ends: Vec<usize> = Vec::new();
-        let clamp = super::line_clamp(&self.nodes, node_id);
-        let mut balanced_lines = |inline: &mut crate::node::TextLayout| {
-            if !std::mem::take(&mut balance) || inline.layout.len() < 2 {
-                return Vec::new();
-            }
-            let widths = super::hyphens::content_widths(inline);
-            let narrowest = super::clones::content_widths(inline, widths).min;
-            super::balance::balanced_lines(inline, clamp, [narrowest, width], scale)
-        };
+        let room = |height: f32| (height - content_box_inset.vertical_axis_sum()).max(0.0);
+        let own_height = (inputs.known_dimensions.height)
+            .or(node_size.height)
+            .unwrap_or(f32::INFINITY)
+            .maybe_clamp(node_min_size.height, node_max_size.height);
+        let asked = self.asked_cut(node_id, own_height.is_finite().then(|| room(own_height)));
+        let free = [padding.top + margin_above, padding.bottom].map(|room| room * scale);
+        let mut clamping = super::clamp::Clamping::new(asked, &inline_layout, free);
+        let mut balanced_lines =
+            |inline: &mut crate::node::TextLayout, clamping: &mut super::clamp::Clamping| {
+                // (what shows of a text is balanced, not all of it)
+                if !clamping.is_settled()
+                    || !std::mem::take(&mut balance)
+                    || inline.layout.len() < 2
+                {
+                    return Vec::new();
+                }
+                let widths = super::hyphens::content_widths(inline);
+                let narrowest = super::clones::content_widths(inline, widths).min;
+                let room = [narrowest, width];
+                let lines = super::balance::balanced_lines(inline, clamping.cut(), room, scale);
+                if let Some(last) = lines.last {
+                    clamping.balanced(last);
+                }
+                lines.ends
+            };
 
         // acrender: the lines are where they were broken before, moved to their columns
         let places = self.line_places.take_if(|places| places.root == node_id);
@@ -682,11 +699,16 @@ impl LayoutPassState<'_> {
             // acrender: where the line starts, and how long it can be
             let take = |breaker: &mut parley::layout::BreakLines<'_, crate::node::TextBrush>,
                         clones: &Option<super::clones::Lines<'_>>,
-                        spacing: &Option<super::spacing::Lines<'_>>| {
+                        spacing: &Option<super::spacing::Lines<'_>>,
+                        (clamping, line): (&super::clamp::Clamping, usize)| {
                 let edges = super::clones::taken(clones.as_ref(), spacing.as_ref());
+                let edges = clamping.taken(line, edges);
                 edges.give(breaker.state_mut(), 0.0, width + 0.01, width + 0.01);
             };
             let mut lines_done = 0;
+            if clamping.has_mark(0) {
+                take(&mut breaker, &None, &None, (&clamping, 0));
+            }
             if let Some(spacing) = &mut spacing {
                 spacing.start(&breaker);
             }
@@ -702,7 +724,7 @@ impl LayoutPassState<'_> {
                     clones.ends_after(lines_done, chars);
                 }
                 if forced.is_some() && clones.is_some() {
-                    take(&mut breaker, &clones, &spacing);
+                    take(&mut breaker, &clones, &spacing, (&clamping, lines_done));
                 }
                 let broken = match forced {
                     Some(chars) => match breaker.break_next_with_length(chars) {
@@ -748,10 +770,13 @@ impl LayoutPassState<'_> {
                 }
                 if let Some(lines) = &mut clones {
                     let taken = spacing.as_ref().map_or(0.0, |spacing| spacing.taken());
+                    let taken = clamping
+                        .taken(lines_done, super::clones::Taken::of(taken))
+                        .taken;
                     if let Some(line) = &broken
                         && lines.refuses(&mut breaker, line, width + 0.01 - taken)
                     {
-                        take(&mut breaker, &clones, &spacing);
+                        take(&mut breaker, &clones, &spacing, (&clamping, lines_done));
                         if let Some(hyphens) = &mut hyphens {
                             hyphens.start(&breaker);
                         }
@@ -765,8 +790,10 @@ impl LayoutPassState<'_> {
                 if let Some(spacing) = &mut spacing {
                     spacing.end(broken.as_ref(), forced);
                 }
-                if clones.is_some() || spacing.is_some() {
-                    take(&mut breaker, &clones, &spacing);
+                clamping.ended(lines_done, broken.as_ref());
+                let marked = clamping.has_mark(lines_done) || clamping.has_mark(lines_done + 1);
+                if clones.is_some() || spacing.is_some() || marked {
+                    take(&mut breaker, &clones, &spacing, (&clamping, lines_done + 1));
                 }
                 if let Some(spacing) = &mut spacing {
                     spacing.start(&breaker);
@@ -802,7 +829,7 @@ impl LayoutPassState<'_> {
             if forced_lines.is_empty() && super::ruby::bar(&mut inline_layout) {
                 continue;
             }
-            let balanced = balanced_lines(&mut inline_layout);
+            let balanced = balanced_lines(&mut inline_layout, &mut clamping);
             if balanced.is_empty() {
                 let settled = match inputs.run_mode {
                     taffy::RunMode::PerformLayout => self.settle_hyphens(
@@ -828,6 +855,17 @@ impl LayoutPassState<'_> {
                 ) {
                     forced_lines = ends;
                     set_lines(&mut inline_layout.layout);
+                    continue;
+                }
+                if clamping.goes_on(&mut inline_layout, &mut forced_lines, (width, scale)) {
+                    continue;
+                }
+                let balanced = balanced_lines(&mut inline_layout, &mut clamping);
+                if !balanced.is_empty() {
+                    forced_lines = balanced;
+                    continue;
+                }
+                if clamping.gives_up_line(&mut inline_layout, scale) {
                     continue;
                 }
                 break;
@@ -879,6 +917,7 @@ impl LayoutPassState<'_> {
             let mut clearing = ClearingBreaks::of(self, &inline_layout.breaks);
             let mut breaker = inline_layout.layout.break_lines();
             breaker.state_mut().set_layout_max_advance(width + 0.01);
+            lines.edges = clamping.taken(0, lines.edges);
             lines.start(&mut breaker, &block_ctx, taffy::Clear::None);
             if let Some(top) = first_top
                 && top > lines.slot.y
@@ -907,6 +946,7 @@ impl LayoutPassState<'_> {
                 if let (Some(chars), Some(clones)) = (forced, &mut clones) {
                     clones.ends_after(lines_done, chars);
                     lines.edges = super::clones::taken(Some(clones), spacing.as_ref());
+                    lines.edges = clamping.taken(lines_done, lines.edges);
                     lines.take(&mut breaker);
                 }
                 let yield_data = match forced {
@@ -1004,6 +1044,7 @@ impl LayoutPassState<'_> {
                     && clones.refuses(&mut breaker, line, lines.all_room())
                 {
                     lines.edges = super::clones::taken(Some(clones), spacing.as_ref());
+                    lines.edges = clamping.taken(lines_done, lines.edges);
                     lines.waiting.clear();
                     lines.take(&mut breaker);
                     if let Some(hyphens) = &mut hyphens {
@@ -1037,8 +1078,10 @@ impl LayoutPassState<'_> {
                     }
                     continue;
                 }
+                // (a line does not go below floats that its mark alone fits beside)
                 if let Some(line) = &line
-                    && lines.moves_down(&mut breaker, &block_ctx, line, hyphen)
+                    && let enough = clamping.enough(lines_done)
+                    && lines.moves_down(&mut breaker, &block_ctx, line, hyphen, enough)
                 {
                     if let Some(hyphens) = &mut hyphens {
                         hyphens.start(&breaker);
@@ -1051,6 +1094,7 @@ impl LayoutPassState<'_> {
                     }
                     continue;
                 }
+                clamping.ended(lines_done, line.as_ref());
                 lines_done += 1;
                 if lines.initial.is_some() {
                     let left = (line.as_ref()).and_then(|line| lines.fits_letter(line, hyphen));
@@ -1084,6 +1128,7 @@ impl LayoutPassState<'_> {
                     clones.end(line.as_ref());
                 }
                 lines.edges = super::clones::taken(clones.as_ref(), spacing.as_ref());
+                lines.edges = clamping.taken(lines_done, lines.edges);
                 let clear = clearing.after(line.as_ref(), forced, &inline_layout.text);
                 lines.start(&mut breaker, &block_ctx, clear);
                 if let Some(hyphens) = &mut hyphens {
@@ -1118,7 +1163,7 @@ impl LayoutPassState<'_> {
             if forced_lines.is_empty() && super::ruby::bar(&mut inline_layout) {
                 continue;
             }
-            let balanced = balanced_lines(&mut inline_layout);
+            let balanced = balanced_lines(&mut inline_layout, &mut clamping);
             if balanced.is_empty() {
                 let settled = match inputs.run_mode {
                     taffy::RunMode::PerformLayout => self.settle_hyphens(
@@ -1146,6 +1191,17 @@ impl LayoutPassState<'_> {
                     set_lines(&mut inline_layout.layout);
                     continue;
                 }
+                if clamping.goes_on(&mut inline_layout, &mut forced_lines, (width, scale)) {
+                    continue;
+                }
+                let balanced = balanced_lines(&mut inline_layout, &mut clamping);
+                if !balanced.is_empty() {
+                    forced_lines = balanced;
+                    continue;
+                }
+                if clamping.gives_up_line(&mut inline_layout, scale) {
+                    continue;
+                }
                 break (lines.skipped, lines.skipped_last, lines.cleared);
             }
             forced_lines = balanced;
@@ -1153,6 +1209,7 @@ impl LayoutPassState<'_> {
         self.nodes[node_id].element_data_mut().unwrap().line_starts = line_starts;
         // acrender: the height the marks of `text-emphasis` add to the lines
         let mut for_marks = 0.0;
+        let mut under_last = 0.0;
         if places.is_none() {
             // acrender: the hyphens the lines end with, whose lines stay where they are
             let hyphenated = super::hyphens::show(&mut inline_layout, &mut forced_lines);
@@ -1172,12 +1229,20 @@ impl LayoutPassState<'_> {
                     place_as(&mut inline_layout, lines, &[], (width, scale));
                 }
             }
-            let free = (padding.top + margin_above) * scale;
             super::ruby::place(&mut inline_layout);
-            if let Some((moved, height)) = super::emphasis::moved(&inline_layout, free, scale) {
-                place_lines(&mut inline_layout, &moved, width, scale);
-                for_marks = height;
+            if let Some(moved) = super::emphasis::moved(&inline_layout, free, scale) {
+                place_lines(&mut inline_layout, &moved.lines, width, scale);
+                for_marks = moved.height;
+                let shown = clamping.last_shown();
+                under_last = shown
+                    .and_then(|at| moved.beyond.get(at).copied())
+                    .unwrap_or(0.0);
             }
+            let strut = match clamping.is_alone() {
+                true => self.bare_line_of(node_id),
+                false => (0.0, 0.0),
+            };
+            clamping.place(&mut inline_layout, alignment, strut);
         }
 
         // Propagate the height consumed by floats placed within this container to the
@@ -1236,7 +1301,6 @@ impl LayoutPassState<'_> {
             }
         }
 
-        inline_layout.clamp = clamp.filter(|&n| inline_layout.layout.len() > n);
         if places.is_none() {
             let (over, under) = cut_at;
             let count = inline_layout.layout.len() - usize::from(inline_layout.ends_with_no_line());
@@ -1264,17 +1328,23 @@ impl LayoutPassState<'_> {
 
         #[cfg(feature = "floats")]
         {
-            if is_bfc_root {
+            if is_bfc_root && asked.is_none() {
                 height = height.max((float_height_contribution - cut_of_strut) * scale)
             };
         }
 
-        // acrender: `line-clamp` / `-webkit-line-clamp`: the box ends after its N-th line
-        if let Some(line) = inline_layout
-            .clamp
-            .and_then(|n| inline_layout.layout.get(n - 1))
-        {
-            height = line.metrics().block_max_coord - cut.0 - cut.1;
+        // acrender: what is cut off takes no room
+        let alone = inline_layout.mark.and_then(|mark| mark.alone);
+        if let Some(shown) = inline_layout.clamp {
+            let last = shown
+                .checked_sub(1)
+                .and_then(|at| layout_line(&inline_layout, at));
+            height = last.map_or(0.0, |line| {
+                line.block_max_coord + under_last - cut.0 - cut.1
+            });
+        }
+        if let Some(bottom) = alone {
+            height = bottom - cut.0 - cut.1;
         }
 
         if let Some(ink) = ink {
@@ -1293,7 +1363,15 @@ impl LayoutPassState<'_> {
         // Unbreakable content (e.g. `white-space: pre` text) may overflow the max advance the
         // lines were broken at. `width` is the advance the lines were broken at, so the actual
         // extent of the line boxes must be taken from the laid-out lines for `content_size`.
-        let content_width = f32_max(width, inline_layout.layout.width()) / scale;
+        let lines_width = match inline_layout.clamp {
+            Some(shown) => (inline_layout.layout.lines().take(shown))
+                .map(|line| line.metrics().advance - line.metrics().hanging_advance)
+                .fold(0.0, f32::max),
+            None => inline_layout.layout.width(),
+        };
+        let mark_end = inline_layout.shown_mark();
+        let mark_end = mark_end.map_or(0.0, |(mark, layout)| mark.x + layout.full_width());
+        let content_width = f32_max(f32_max(width, lines_width), mark_end) / scale;
 
         let clamped_size = inputs
             .known_dimensions
@@ -1339,22 +1417,39 @@ impl LayoutPassState<'_> {
         super::emphasis::place(&mut inline_layout);
         let clones = &inline_layout.clones;
         for (index, line) in inline_layout.layout.lines().enumerate() {
-            clones.add_pieces(&mut pieces, (index, &line), false);
-            for item in line.items() {
-                if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = &item
-                    && crate::node::InlineEdge::of(ibox.id).is_none()
-                {
-                    ordinary_boxes.push((None, Some(line), ibox.id, ibox.x, ibox.y));
+            // acrender: nothing is seen of a line that is cut off
+            if !inline_layout.shows_line(index) {
+                let boxes = line.items().filter_map(|item| match item {
+                    parley::layout::PositionedLayoutItem::InlineBox(ibox) => Some(ibox),
+                    parley::layout::PositionedLayoutItem::GlyphRun(_) => None,
+                });
+                let boxes = boxes.filter(|ibox| crate::node::InlineEdge::of(ibox.id).is_none());
+                ordinary_boxes.extend(boxes.map(|b| (None, Some(line), b.id, b.x, b.y)));
+            } else {
+                clones.add_pieces(&mut pieces, (index, &line), false);
+                for item in line.items() {
+                    if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = &item
+                        && crate::node::InlineEdge::of(ibox.id).is_none()
+                    {
+                        ordinary_boxes.push((None, Some(line), ibox.id, ibox.x, ibox.y));
+                    }
+                    let parent = |id: NodeId| {
+                        let node = self.nodes.get(id)?;
+                        let floats = *node.style()?.groups.float() != keywords::Float::None;
+                        let is_in_line = !floats && !node.is_out_of_flow();
+                        node.parent.filter(|&at| is_in_line && at != node_id)
+                    };
+                    crate::node::LinePiece::add(&mut pieces, (index, &line), &item, parent);
                 }
-                let parent = |id: NodeId| {
-                    let node = self.nodes.get(id)?;
-                    let floats = *node.style()?.groups.float() != keywords::Float::None;
-                    let is_in_line = !floats && !node.is_out_of_flow();
-                    node.parent.filter(|&at| is_in_line && at != node_id)
-                };
-                crate::node::LinePiece::add(&mut pieces, (index, &line), &item, parent);
+                clones.add_pieces(&mut pieces, (index, &line), true);
             }
-            clones.add_pieces(&mut pieces, (index, &line), true);
+            if let Some((mark, layout)) = inline_layout.shown_mark()
+                && mark.line == index
+            {
+                let ends = (mark.x, mark.x + layout.full_width());
+                let part = (node_id, true, ends.0, ends.1);
+                crate::node::LinePiece::add_part(&mut pieces, (index, &line), part);
+            }
         }
 
         // acrender: the offsets of the relatively positioned spans, which move what is in them, and
@@ -1404,6 +1499,9 @@ impl LayoutPassState<'_> {
             extracted_boxes.filter(|ibox| crate::node::InlineEdge::of(ibox.id).is_none());
         // acrender: where a line would be, were there anything on it
         let no_line = inline_layout.text.is_empty() && ordinary_boxes.is_empty();
+        let cut_off = inline_layout.cut_off(); // acrender
+        let mut suppressed = Vec::new(); // acrender
+        let mut floats = Vec::new(); // acrender
         let empty_x = {
             let align = (self.nodes[node_id].style()).map_or(parley::Alignment::Start, |style| {
                 acss_to_parley::text_align(style)
@@ -1443,6 +1541,9 @@ impl LayoutPassState<'_> {
             }
             let order = ibox_order;
             ibox_order += 1;
+            // acrender: whether it is cut off with the lines
+            let place = index.or_else(|| Some(line.as_ref()?.text_range().start));
+            let is_cut_off = cut_off.zip(place).is_some_and(|(from, at)| at >= from);
             let node = &self.nodes[NodeId::from_u64(box_id)];
             let style = self.child_layout_style(node);
             let padding = style
@@ -1582,6 +1683,11 @@ impl LayoutPassState<'_> {
                 layout.padding = padding; //.map(|p| p / scale);
                 layout.border = border; //.map(|p| p / scale);
                 layout.margin = margin;
+                if is_cut_off {
+                    suppressed.push(NodeId::from_u64(box_id));
+                    continue;
+                }
+                floats.push(NodeId::from_u64(box_id));
                 reaches(layout, clip);
             } else {
                 // Re-measure the box to get its border-box size (this hits the layout
@@ -1624,7 +1730,10 @@ impl LayoutPassState<'_> {
                 layout.padding = padding; //.map(|p| p / scale);
                 layout.border = border; //.map(|p| p / scale);
                 layout.margin = margin;
-                reaches(layout, clip);
+                match is_cut_off {
+                    true => suppressed.push(NodeId::from_u64(box_id)),
+                    false => reaches(layout, clip),
+                }
 
                 // Translate anchors from item-relative to container-relative
                 // coordinates and collect candidates bubbled from the box's subtree
@@ -1647,8 +1756,9 @@ impl LayoutPassState<'_> {
         let exports_baseline = has_inline_content && !suppresses_baseline;
         // acrender: from lines with content (an empty line box does not exist, CSS2 §9.4.2), or a
         // button input's line for its empty label, or an editable element's to type in
+        let shown = inline_layout.clamp.unwrap_or(usize::MAX);
         let content_lines = || {
-            let lines = inline_layout.layout.lines();
+            let lines = inline_layout.layout.lines().take(shown);
             let lines = exports_baseline.then_some(lines).into_iter().flatten();
             lines.filter(|line| {
                 let broken = line.break_reason() == parley::BreakReason::Explicit;
@@ -1659,6 +1769,11 @@ impl LayoutPassState<'_> {
         let last_baseline = content_lines().next_back().map(line_baseline);
 
         if inputs.run_mode == RunMode::PerformLayout {
+            self.suppress(node_id, suppressed); // acrender
+            // acrender: they show no further than the content of a box that can be cut off
+            if self.nodes[node_id].is_clamp_container() {
+                self.float_cuts.set(node_id, &floats);
+            }
             inline_layout.padding_border = container_pb;
             inline_layout.content_size = final_size - content_box_inset.sum_axes();
         }
@@ -1783,6 +1898,24 @@ impl LayoutPassState<'_> {
             over.map_or(0.0, |(_, cut)| cut),
         )
     }
+}
+
+impl LayoutPassState<'_> {
+    /// acrender: how high a line of the inline root `root` is with nothing on it, and how far down its
+    /// baseline is (device px)
+    fn bare_line_of(&self, root: NodeId) -> (f32, f32) {
+        let Some(style) = self.nodes[root].style() else {
+            return (0.0, 0.0);
+        };
+        let scale = self.viewport.scale();
+        let mut fonts = (self.font_ctx.lock()).unwrap_or_else(PoisonError::into_inner);
+        let line = crate::font_metrics::text_line(&mut fonts, style, scale);
+        (line.height * scale, line.baseline * scale)
+    }
+}
+
+fn layout_line(inline: &crate::node::TextLayout, at: usize) -> Option<parley::layout::LineMetrics> {
+    Some(*inline.layout.get(at)?.metrics())
 }
 
 #[inline(always)]

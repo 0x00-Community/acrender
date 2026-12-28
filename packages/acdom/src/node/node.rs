@@ -1361,7 +1361,8 @@ impl Node {
                         display.inside(),
                         DisplayInside::None | DisplayInside::Contents
                     );
-                if self.is_multicol() || is_button {
+                let is_flow_root = self.is_multicol() || self.is_clamp_container();
+                if is_flow_root || is_button {
                     taffy::Display::FlowRoot
                 } else if display.inside() == DisplayInside::Flow
                     && self
@@ -1530,6 +1531,9 @@ impl Node {
         // transform applies to the box with its scrolled content, so it is undone first
         let mut local_x = x - self.final_layout().location.x;
         let mut local_y = y - self.final_layout().location.y;
+        if self.is_cut_at(local_x, local_y) {
+            return None;
+        }
         if let Some(t) = self.transform().as_deref() {
             // acrender: a non-invertible transform (`scale(0)`) shows nothing, so nothing in it is hit
             // (its inverse is all NaN / infinite, which upstream compared its way to arbitrary hits)
