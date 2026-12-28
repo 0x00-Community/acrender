@@ -135,3 +135,25 @@ fn the_one_line_is_as_wide_round_its_corners() {
     let wide = (0..20).filter(|k| red(x + k, y + k)).count();
     assert!((3..=5).contains(&wide), "{wide} px on the diagonal");
 }
+
+/// An offset so far below zero that nothing is left inside the line fills it (css-ui outline-016)
+#[test]
+fn one_line_round_pieces_with_nothing_left_inside_is_filled() {
+    let picture = picture(
+        "<style>i { display: inline-block; width: 50px; height: 1px; vertical-align: top }</style>\
+         <div style='position: absolute; left: 40px; top: 40px; font: 20px/24px sans-serif'>\
+         <span style='outline: 25px solid red; outline-offset: -35px'><i></i><br><i></i></span></div>",
+    );
+    for (x, y) in [(41, 45), (64, 60), (65, 60), (89, 60), (60, 80)] {
+        assert_eq!(at(&picture, x, y), RED, "{x}, {y}");
+    }
+}
+
+/// `outline-style: auto` is a ring of its own width, also where `outline-width` is 0
+#[test]
+fn a_focus_ring_does_not_look_at_the_width() {
+    let none = boxed("outline: auto red; outline-width: 0");
+    let wide = boxed("outline: auto red; outline-width: 20px");
+    assert!(none.rgba == wide.rgba);
+    assert_ne!(down(&none), [WHITE; 10]);
+}

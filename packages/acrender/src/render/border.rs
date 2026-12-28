@@ -1125,9 +1125,6 @@ impl ElementCx<'_, '_> {
     ) {
         use super::focus_ring;
         let g = &self.style.groups;
-        if g.outline_width().0 <= 0.0 {
-            return;
-        }
         // Blink's zoom is the device pixels of a CSS px; `AdjustBorderWidthByZoom` makes a width
         // whole device pixels, at least one
         let zoom = values::zoomed(&self.style, 1.0) as f64 * self.scale;

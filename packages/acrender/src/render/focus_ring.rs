@@ -394,7 +394,11 @@ pub(super) fn baked_radii(
                 let scale = length / (a + b);
                 (a, b) = ((a * scale).floor(), (b * scale).floor());
             }
-            let toward = (end - start).normalize();
+            // (a line as wide as what it is round leaves sides of no length inside it)
+            let toward = match length > 0.0 {
+                true => (end - start).normalize(),
+                false => Vec2::ZERO,
+            };
             (start + toward * a, end - toward * b)
         })
         .collect();

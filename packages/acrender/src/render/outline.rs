@@ -73,31 +73,38 @@ impl SignumOrZero for f64 {
     }
 }
 
-/// Fills between the `outer` and the `inner` contour: the sides at the top and left in the dark
-/// shade of `color` and the others in `color` itself when what is inside is `sunk`, else the other way
-/// round (`ComplexOutlinePainter` does not lighten the light sides, as borders' are)
+/// Fills the line `width` wide inside the contours `outer`: the sides at the top and left in the
+/// dark shade of `color` and the others in `color` itself when what is inside is `sunk`, else the
+/// other way round (`ComplexOutlinePainter` does not lighten the light sides, as borders' are)
 fn draw_bevels(
     scene: &mut impl PaintScene,
     at: Affine,
     color: Color,
     sunk: bool,
-    (outer, inner): (&[Point], &[Point]),
+    (outer, width): (&[Vec<Point>], f64),
 ) {
-    let mut all = BezPath::new();
+    let mut all = Rect::new(f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     let mut dark = BezPath::new();
-    for k in 0..outer.len() {
-        let next = (k + 1) % outer.len();
-        let top_or_left = matches!(edge_of(outer[k], outer[next]), Edge::Top | Edge::Left);
-        for (path, drawn) in [(&mut all, true), (&mut dark, top_or_left == sunk)] {
-            if drawn {
-                path.move_to(outer[k]);
-                path.extend([outer[next], inner[next], inner[k]].map(PathEl::LineTo));
-                path.close_path();
+    for outer in outer {
+        let inner = moved_in(outer, width);
+        for k in 0..outer.len() {
+            let next = (k + 1) % outer.len();
+            all = all.union_pt(outer[k]);
+            let top_or_left = matches!(edge_of(outer[k], outer[next]), Edge::Top | Edge::Left);
+            if top_or_left == sunk {
+                dark.move_to(outer[k]);
+                dark.extend([outer[next], inner[next], inner[k]].map(PathEl::LineTo));
+                dark.close_path();
             }
         }
     }
-    scene.fill(Fill::NonZero, at, color, None, &all.bounding_box());
+    scene.fill(Fill::NonZero, at, color, None, &all);
     scene.fill(Fill::NonZero, at, blink_dark(color), None, &dark);
+}
+
+/// Whether `inner` is all in `outer`
+fn holds(outer: Rect, inner: Rect) -> bool {
+    outer.x0 <= inner.x0 && outer.y0 <= inner.y0 && outer.x1 >= inner.x1 && outer.y1 >= inner.y1
 }
 
 /// Which side of a box the side `from`..`to` of a clockwise contour is
@@ -143,16 +150,18 @@ impl<'dom, 'a> ElementCx<'dom, 'a> {
             piece.inflate(by.x, by.y)
         };
         let outers: Vec<Rect> = pieces.iter().map(outer).collect();
+        let mut joined: Vec<Rect> = pieces.to_vec();
         for contour in region_contours(&outers) {
             let around = Rect::from_points(contour[0], contour[2]);
             let alone = outers.iter().position(|outer| *outer == around);
-            match alone.filter(|_| contour.len() == 4) {
-                Some(piece) => self.draw_line_round(scene, line, pieces[piece], radii),
-                None => {
-                    let by = Vec2::new(line.offset + line.width, line.offset + line.width);
-                    self.draw_joined_line(scene, line, &contour, &grown(radii, by));
-                }
+            if let Some(piece) = alone.filter(|_| contour.len() == 4) {
+                self.draw_line_round(scene, line, pieces[piece], radii);
+                joined.retain(|piece| !holds(around, outer(piece)));
             }
+        }
+        if !joined.is_empty() {
+            let by = Vec2::new(line.offset + line.width, line.offset + line.width);
+            self.draw_joined_line(scene, line, &joined, &grown(radii, by));
         }
     }
 
@@ -199,23 +208,39 @@ impl<'dom, 'a> ElementCx<'dom, 'a> {
             .draw_sides(scene, [(line.style, line.color); 4]);
     }
 
-    /// The line inside the clockwise `contour`, round several pieces that touch
+    /// The line round `pieces`, each of which touches others; `radii` are its outer corners'
     fn draw_joined_line(
         &self,
         scene: &mut impl PaintScene,
-        Line {
+        line: Line,
+        pieces: &[Rect],
+        radii: &NonUniformRoundedRectRadii,
+    ) {
+        let Line {
             style,
             color,
             width,
             ..
-        }: Line,
-        contour: &[Point],
-        radii: &NonUniformRoundedRectRadii,
-    ) {
-        let path_at = |depth: f64| {
+        } = line;
+        // the contours `depth` into the line, and as rounded (between the pieces there is no line,
+        // however far apart they are, when their outer edges touch)
+        let outer = |piece: &Rect| {
+            let by = line.outset(*piece);
+            piece.inflate(by.x, by.y)
+        };
+        let outer = region_contours(&pieces.iter().map(outer).collect::<Vec<_>>());
+        let contours_at = |depth: f64| outer.iter().map(move |contour| moved_in(contour, depth));
+        let rounded = |contour: &[Point], depth: f64| {
             let convex = grown(radii, Vec2::new(-depth, -depth));
             let concave = grown(radii, Vec2::new(depth - width, depth - width));
-            baked_radii(&moved_in(contour, depth), &convex, &concave)
+            baked_radii(contour, &convex, &concave)
+        };
+        let path_at = |depth: f64| {
+            let mut path = BezPath::new();
+            for contour in contours_at(depth) {
+                path.extend(&rounded(&contour, depth));
+            }
+            path
         };
         let ring = |from: f64, to: f64| {
             let mut ring = path_at(from);
@@ -242,44 +267,52 @@ impl<'dom, 'a> ElementCx<'dom, 'a> {
                     _ => (false, false),
                 };
                 let (at, alpha) = (self.transform, color.components[3]);
-                let (area, inner) = (ring(0.0, width), moved_in(contour, width));
+                let area = ring(0.0, width);
                 scene.push_layer(Fill::EvenOdd, Mix::Normal, alpha, at, &area, None, None);
-                draw_bevels(scene, at, color.with_alpha(1.0), sunk, (contour, &inner));
+                draw_bevels(scene, at, color.with_alpha(1.0), sunk, (&outer, width));
                 if halves {
                     scene.push_clip_layer(Fill::NonZero, at, &path_at(width / 2.0));
-                    draw_bevels(scene, at, color.with_alpha(1.0), !sunk, (contour, &inner));
+                    draw_bevels(scene, at, color.with_alpha(1.0), !sunk, (&outer, width));
                     scene.pop_layer();
                 }
                 scene.pop_layer();
             }
             BorderStyle::Dotted | BorderStyle::Dashed => {
-                let middle = path_at(width / 2.0);
-                let around = middle.perimeter(0.1);
-                let (dash, gap) = match style {
-                    BorderStyle::Dotted => (1.0, 1.0),
-                    _ => dashed_ratios(width, self.scale),
-                };
-                // (a whole number of them, so that the last one is as far from the first)
-                let count = (around / ((dash + gap) * width)).round().max(1.0);
-                let period = around / count;
-                if count > MOST_DASHES {
-                    return fill(color, &ring(0.0, width));
+                for contour in contours_at(width / 2.0) {
+                    let middle = rounded(&contour, width / 2.0);
+                    self.draw_dashes(scene, line, &middle);
                 }
-                if style == BorderStyle::Dashed {
-                    let dash = period * dash / (dash + gap);
-                    let stroke = Stroke::new(width)
-                        .with_caps(kurbo::Cap::Butt)
-                        .with_dashes(0.0, [dash, period - dash]);
-                    return scene.stroke(&stroke, self.transform, color, None, &middle);
-                }
-                let visible = self.visible_part(middle.bounding_box(), width);
-                let mut dots = BezPath::new();
-                for at in sample_points_along_path(&middle, period, count as usize, visible) {
-                    dots.extend(Circle::new(at, width / 2.0).to_path(0.1));
-                }
-                fill(color, &dots);
             }
         }
+    }
+
+    /// Dots or dashes along `middle`, a whole number of them, so that the last one is as far from
+    /// the first as from the one before
+    fn draw_dashes(&self, scene: &mut impl PaintScene, line: Line, middle: &BezPath) {
+        let Line { color, width, .. } = line;
+        let around = middle.perimeter(0.1);
+        let (dash, gap) = match line.style {
+            BorderStyle::Dotted => (1.0, 1.0),
+            _ => dashed_ratios(width, self.scale),
+        };
+        let count = (around / ((dash + gap) * width)).round().max(1.0);
+        let period = around / count;
+        if count > MOST_DASHES {
+            return scene.stroke(&Stroke::new(width), self.transform, color, None, middle);
+        }
+        if line.style == BorderStyle::Dashed {
+            let dash = period * dash / (dash + gap);
+            let stroke = Stroke::new(width)
+                .with_caps(kurbo::Cap::Butt)
+                .with_dashes(0.0, [dash, period - dash]);
+            return scene.stroke(&stroke, self.transform, color, None, middle);
+        }
+        let visible = self.visible_part(middle.bounding_box(), width);
+        let mut dots = BezPath::new();
+        for at in sample_points_along_path(middle, period, count as usize, visible) {
+            dots.extend(Circle::new(at, width / 2.0).to_path(0.1));
+        }
+        scene.fill(Fill::NonZero, self.transform, color, None, &dots);
     }
 
     /// This box with other edges

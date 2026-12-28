@@ -180,10 +180,15 @@ pub(crate) fn clips_ink(node: &crate::Node) -> bool {
             && node.style().is_some_and(|style| style.containment().paint))
 }
 
-/// Whether a box in `style` draws an outline (`outline-style: auto` draws a focus ring)
+/// Whether a box in `style` draws an outline (`outline-style: auto` draws a focus ring, whatever
+/// the width)
 pub fn draws_outline(style: &ComputedStyle) -> bool {
     let g = &style.groups;
-    *g.outline_style() != OutlineStyle::None && g.outline_width().0 > 0.0
+    match *g.outline_style() {
+        OutlineStyle::None => false,
+        OutlineStyle::Auto => true,
+        _ => g.outline_width().0 > 0.0,
+    }
 }
 
 /// The ink of an inline root's lines (see [`text_ink`])
