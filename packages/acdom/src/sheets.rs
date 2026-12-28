@@ -835,7 +835,7 @@ mod tests {
     fn ua_sheet_values_follow_the_html_spec() {
         let (doc, _) = page(
             "<pre id=pre>x</pre><p><code id=code>c</code><kbd id=kbd>k</kbd><samp id=samp>s</samp><tt id=tt>t</tt></p>\
-             <listing id=listing>l</listing><div style='font-size: 15px'><code id=code15>c</code></div>\
+             <listing id=listing>l</listing><div style='font-size: 15px'><code id=code15>c</code><listing id=listing15>l</listing></div>\
              <bdo id=bdo dir=rtl>b</bdo><bdo id=bdo2>b</bdo><pre id=pauto dir=auto>p</pre><textarea id=tauto dir=auto></textarea>\
              <input id=iauto dir=auto type=search><input id=itext dir=auto>\
              <dialog id=dlg open>d</dialog><marquee id=mq>m</marquee>\
@@ -847,6 +847,7 @@ mod tests {
             assert_eq!(value(&doc, id, "font-size"), "13px", "{id}");
         }
         assert_eq!(value(&doc, "code15", "font-size"), "15px");
+        assert_eq!(value(&doc, "listing15", "font-size"), "15px");
         assert_eq!(value(&doc, "bdo", "unicode-bidi"), "isolate-override");
         assert_eq!(value(&doc, "bdo2", "unicode-bidi"), "isolate-override");
         assert_eq!(value(&doc, "pauto", "unicode-bidi"), "plaintext");
