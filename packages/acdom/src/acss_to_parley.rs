@@ -432,12 +432,13 @@ pub(crate) fn line_height(style: &ComputedStyle) -> Option<f32> {
     (!normal).then(|| used_line_height(style, font_size(style), style.effective_zoom()))
 }
 
-/// The used `line-height` in px (`normal` approximated as 1.2em, as Stylo's conversion did)
-fn used_line_height(style: &ComputedStyle, font_size: f32, zoom: f32) -> f32 {
+/// The used `line-height` in px (`normal` approximated as 1.2em, as Stylo's conversion did). As in Chrome
+/// 159 a number of times the font size is rounded down to a layout unit, a length to the nearest
+pub(crate) fn used_line_height(style: &ComputedStyle, font_size: f32, zoom: f32) -> f32 {
     match *style.groups.line_height() {
         ComputedLineHeight::Normal => font_size * 1.2,
-        ComputedLineHeight::Number(num) => font_size * num,
-        ComputedLineHeight::Length(px) => px * zoom,
+        ComputedLineHeight::Number(num) => acss_taffy::in_layout_units(font_size * num),
+        ComputedLineHeight::Length(px) => (px * zoom * 64.0).round() / 64.0,
     }
 }
 
@@ -570,8 +571,7 @@ pub(crate) fn style(
     let font_size = font_size(style);
     let line_height = match *groups.line_height() {
         ComputedLineHeight::Normal => parley::LineHeight::NORMAL,
-        ComputedLineHeight::Number(num) => parley::LineHeight::FontSizeRelative(num),
-        ComputedLineHeight::Length(px) => parley::LineHeight::Absolute(px * zoom),
+        _ => parley::LineHeight::Absolute(used_line_height(style, font_size, zoom)),
     };
     let families = with_default_family(
         groups

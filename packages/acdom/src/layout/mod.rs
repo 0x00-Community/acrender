@@ -591,11 +591,8 @@ impl LayoutPassState<'_> {
             use acss::values::font::ComputedLineHeight;
 
             let font_size = crate::acss_to_parley::font_size(style);
-            let line_height = match *style.groups.line_height() {
-                ComputedLineHeight::Normal => font_size * 1.2,
-                ComputedLineHeight::Number(num) => font_size * num,
-                ComputedLineHeight::Length(px) => px * style.effective_zoom(),
-            };
+            let zoom = style.effective_zoom();
+            let line_height = crate::acss_to_parley::used_line_height(style, font_size, zoom);
             let normal = matches!(*style.groups.line_height(), ComputedLineHeight::Normal);
 
             (font_size, line_height, normal)

@@ -536,11 +536,11 @@ mod tests {
             doc.resolved_style_value(doc.get_element_by_id(id).unwrap(), name)
         };
         assert_eq!(value("r", "width"), "333.297px");
-        assert_eq!(value("r", "height"), "50.7031px");
-        assert_eq!(value("a", "width"), "111.094px");
+        assert_eq!(value("r", "height"), "50.6875px");
+        assert_eq!(value("a", "width"), "111.078px");
         assert_eq!(value("a", "height"), "10.2969px");
-        assert_eq!(value("b", "left"), "313.484px");
-        assert_eq!(value("b", "bottom"), "37.4062px");
+        assert_eq!(value("b", "left"), "313.5px");
+        assert_eq!(value("b", "bottom"), "37.3906px");
     }
 
     /// HTML's rendering rules for list counters and img[sizes=auto] reach acss (WPT html/rendering lists

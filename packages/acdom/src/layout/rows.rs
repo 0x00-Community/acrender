@@ -27,10 +27,10 @@ pub(crate) struct SpecifiedHeight {
 
 impl SpecifiedHeight {
     pub(super) fn of(height: taffy::Dimension) -> Self {
-        let of_tag = |tag| (height.tag() == tag).then(|| height.value());
+        let is_length = height.tag() == taffy::CompactLength::LENGTH_TAG;
         Self {
-            length: of_tag(taffy::CompactLength::LENGTH_TAG),
-            percent: of_tag(taffy::CompactLength::PERCENT_TAG),
+            length: is_length.then(|| height.value()),
+            percent: acss_taffy::percent_of(height.into_raw()),
         }
     }
 

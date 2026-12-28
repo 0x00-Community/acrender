@@ -122,18 +122,18 @@ impl Ratio {
 
     /// The width of the border box that is `height` high
     pub(super) fn width_of(self, height: f32, around: Size<f32>) -> f32 {
-        match self.of_content {
+        acss_taffy::in_layout_units(match self.of_content {
             true => (height - around.height).max(0.0) * self.ratio + around.width,
             false => (height * self.ratio).max(around.width),
-        }
+        })
     }
 
     /// The height of the border box that is `width` wide
     pub(super) fn height_of(self, width: f32, around: Size<f32>) -> f32 {
-        match self.of_content {
+        acss_taffy::in_layout_units(match self.of_content {
             true => (width - around.width).max(0.0) / self.ratio + around.height,
             false => (width / self.ratio).max(around.height),
-        }
+        })
     }
 }
 

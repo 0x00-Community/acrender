@@ -15,5 +15,6 @@ pub use wrapper::{ContentLimits, LegendBand, RootBox, StyleFlags, TaffyAcssStyle
 pub mod convert;
 #[doc(inline)]
 pub use convert::{
-    CalcHandles, Ident, Used, is_acss_calc, resolve_calc_value, to_taffy_style, to_taffy_style_in,
+    CalcHandles, Ident, Used, in_layout_units, is_acss_calc, percent_of, resolve_calc_value,
+    to_taffy_style, to_taffy_style_in,
 };

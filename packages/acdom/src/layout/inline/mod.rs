@@ -713,7 +713,7 @@ mod tests {
         let work = |depth: usize| {
             let html = format!(
                 "<style>body {{ margin: 0; font: 16px/20px sans-serif }} div {{ width: 600px }} \
-                 span {{ position: relative; left: 0.015625px; top: 0.0078125px }}</style>\
+                 span {{ position: relative; left: 0.03125px; top: 0.015625px }}</style>\
                  <div>{}{}</div>",
                 "<span>".repeat(depth),
                 "x </span>".repeat(depth)
@@ -744,7 +744,7 @@ mod tests {
             let text = doc.nodes[root].element_data().unwrap();
             let text = text.inline_layout_data.as_deref().unwrap();
             let shift = text.shift_of(innermost);
-            let moved = (depth as f32 / 64.0, depth as f32 / 128.0);
+            let moved = (depth as f32 / 32.0, depth as f32 / 64.0);
             assert_eq!((shift.x, shift.y), moved, "the innermost moves by all");
             steps
         };

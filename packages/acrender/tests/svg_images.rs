@@ -106,13 +106,13 @@ fn an_image_that_stays_in_its_box_takes_no_clip() {
 
 #[test]
 fn an_image_is_stretched_as_its_box_is_rounded() {
-    // forty frames of a sprite sheet, 20.1px each: each is a fortieth of the box as painted
+    // forty frames of a sprite sheet, 20.25px each: each is a fortieth of the box as painted
     let sheet = svg(
         "viewBox='0 0 800 20'",
         "<rect x='20' width='20' height='20' fill='lime'/>",
     );
-    let page = format!("<img src='{sheet}' style='width: 804px; height: 20.1px'>");
-    assert_eq!(painted(&page), [([20.1, 0.0, 40.2, 20.0], LIME, 0)]);
+    let page = format!("<img src='{sheet}' style='width: 810px; height: 20.25px'>");
+    assert_eq!(painted(&page), [([20.25, 0.0, 40.5, 20.0], LIME, 0)]);
 }
 
 #[test]

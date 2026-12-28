@@ -74,7 +74,7 @@ impl<'z> Used<'z> {
 
     #[inline]
     fn px(self, v: f32) -> f32 {
-        v * self.zoom
+        in_layout_units(v * self.zoom)
     }
 
     #[inline]
@@ -177,13 +177,52 @@ impl Drop for CalcHandles {
     }
 }
 
-/// Resolve a `calc()` length-percentage created by [`length_percentage`] (a handle to an acss
-/// [`ComputedLp`] inside a live [`ComputedStyle`] or [`CalcHandles`]) against `parent_size`.
-pub fn resolve_calc_value(calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
-    with_calc(calc_ptr, |calc| calc.resolve(parent_size))
+/// `value` cut to a whole number of 1/64 CSS px, as every length used in the layout of a browser is
+/// (Blink's `LayoutUnit`). Sums of such lengths are exact, so that three boxes of `33.33333333%`
+/// fit in their container: floating point makes each a trace larger than a third.
+#[inline]
+pub fn in_layout_units(value: f32) -> f32 {
+    (value * 64.0).trunc() / 64.0
+}
+
+/// Set in a handle that is a percentage and not a pointer; no address has this bit
+const IS_PERCENT: u64 = 1 << 55;
+
+/// A percentage as a `calc()` for Taffy, which multiplies its own percentages in floating point
+#[inline]
+fn percent_handle(percent: f32) -> taffy::style::CalcHandle {
+    taffy::style::CalcHandle::from_bits(IS_PERCENT | u64::from(percent.to_bits()) << 3)
+}
+
+#[inline]
+fn percent_in(calc: taffy::style::CalcHandle) -> Option<f32> {
+    let bits = calc.to_bits();
+    (bits & IS_PERCENT != 0).then(|| f32::from_bits((bits >> 3) as u32))
+}
+
+/// The percentage (as Taffy's fraction) that `length` is, unless it is anything else
+pub fn percent_of(length: taffy::CompactLength) -> Option<f32> {
+    match length.tag() {
+        taffy::CompactLength::PERCENT_TAG => Some(length.value()),
+        _ if length.is_plain_calc() => percent_in(length.calc_value()).map(|p| p / 100.0),
+        _ => None,
+    }
+}
+
+/// Resolve a `calc()` length-percentage created by [`length_percentage`] (a percentage, or a handle
+/// to an acss [`ComputedLp`] inside a live [`ComputedStyle`] or [`CalcHandles`]) against
+/// `parent_size`.
+pub fn resolve_calc_value(calc: taffy::style::CalcHandle, parent_size: f32) -> f32 {
+    in_layout_units(match percent_in(calc) {
+        Some(percent) => parent_size * percent / 100.0,
+        None => with_calc(calc, |calc| calc.resolve(parent_size)),
+    })
 }
 
 fn with_calc<T>(calc: taffy::style::CalcHandle, read: impl FnOnce(&ComputedLp) -> T) -> T {
+    if let Some(percent) = percent_in(calc) {
+        return read(&ComputedLp::Percent(percent));
+    }
     // SAFETY: Taffy only hands back handles made by `calc_handle`, which point to a `ComputedLp`
     // owned by a style or a `CalcHandles` that outlives the layout pass reading it
     let calc = unsafe { &*calc.ptr().cast::<ComputedLp>() };
@@ -194,7 +233,7 @@ fn with_calc<T>(calc: taffy::style::CalcHandle, read: impl FnOnce(&ComputedLp) -
 pub fn length_percentage(val: &ComputedLp, used: Used<'_>) -> taffy::LengthPercentage {
     match val {
         ComputedLp::Px(px) => length(used.px(*px)),
-        ComputedLp::Percent(p) => percent(*p / 100.0),
+        ComputedLp::Percent(p) => taffy::LengthPercentage::calc(percent_handle(*p)),
         ComputedLp::Mixed { .. } | ComputedLp::Tree(..) => {
             taffy::LengthPercentage::calc(used.calc(val))
         }
@@ -234,7 +273,7 @@ pub fn dimension(val: &Size, used: Used<'_>) -> taffy::Dimension {
         SizeOf::FitContent => taffy::Dimension::fit_content(),
         SizeOf::FitContentFn(lp) => match lp {
             ComputedLp::Px(px) => taffy::Dimension::fit_content_px(used.px(*px)),
-            ComputedLp::Percent(p) => taffy::Dimension::fit_content_percent(*p / 100.0),
+            ComputedLp::Percent(p) => taffy::Dimension::fit_content_calc(percent_handle(*p)),
             ComputedLp::Mixed { .. } | ComputedLp::Tree(..) => {
                 taffy::Dimension::fit_content_calc(used.calc(lp))
             }
@@ -646,10 +685,10 @@ pub fn with_length(
         taffy::CompactLength::LENGTH_TAG => {
             return taffy::LengthPercentage::length(raw.value() + px);
         }
-        taffy::CompactLength::PERCENT_TAG => (0.0, raw.value() * 100.0),
         _ if raw.is_plain_calc() => {
             let parts = with_calc(raw.calc_value(), |calc| match calc {
                 ComputedLp::Mixed { px, percent, .. } => Some((*px, *percent)),
+                ComputedLp::Percent(percent) => Some((0.0, *percent)),
                 _ => None,
             });
             let Some(parts) = parts else {
@@ -676,15 +715,17 @@ fn less(raw: taffy::CompactLength, px: f32, calcs: &crate::CalcHandles) -> taffy
         taffy::CompactLength::LENGTH_TAG => {
             taffy::CompactLength::length((raw.value() - px).max(0.0))
         }
-        taffy::CompactLength::PERCENT_TAG => {
-            let value = ComputedLp::Mixed {
-                px: -px,
-                percent: raw.value() * 100.0,
-                range: acss::values::length::Range::NonNegative,
-            };
-            taffy::CompactLength::calc(calcs.keep(value))
-        }
-        _ => raw,
+        _ => match percent_of(raw) {
+            Some(percent) => {
+                let value = ComputedLp::Mixed {
+                    px: -px,
+                    percent: percent * 100.0,
+                    range: acss::values::length::Range::NonNegative,
+                };
+                taffy::CompactLength::calc(calcs.keep(value))
+            }
+            None => raw,
+        },
     }
 }
 

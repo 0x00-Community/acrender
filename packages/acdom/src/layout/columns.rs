@@ -37,17 +37,17 @@ pub(super) struct WidthSpec {
 impl WidthSpec {
     fn of(cell: &TableCell, is_fixed: bool) -> Self {
         let around = horizontal_extra(cell.style());
-        match cell.width.tag() {
-            taffy::CompactLength::LENGTH_TAG => Self {
-                length: Some(cell.width.value() + around),
-                ..Self::default()
+        let percent = acss_taffy::percent_of(cell.width.into_raw());
+        let is_length = cell.width.tag() == taffy::CompactLength::LENGTH_TAG;
+        Self {
+            length: is_length.then(|| cell.width.value() + around),
+            around: if is_fixed && percent.is_some() {
+                around
+            } else {
+                0.0
             },
-            taffy::CompactLength::PERCENT_TAG => Self {
-                percent: Some(cell.width.value()),
-                around: if is_fixed { around } else { 0.0 },
-                ..Self::default()
-            },
-            _ => Self::default(),
+            percent,
+            ..Self::default()
         }
     }
 

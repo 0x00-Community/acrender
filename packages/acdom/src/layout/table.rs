@@ -1694,14 +1694,10 @@ impl SpannedColumns {
             false => 0.0,
         };
         let width = style.size.width;
-        let (length, percent) = match width.tag() {
-            taffy::CompactLength::LENGTH_TAG => (Some(width.value().max(least)), None),
-            taffy::CompactLength::PERCENT_TAG => {
-                (None, Some(width.value()).filter(|percent| *percent > 0.0))
-            }
-            // Browsers treat calc() widths on columns as auto
-            _ => (None, None),
-        };
+        // Browsers treat calc() widths on columns as auto
+        let percent = acss_taffy::percent_of(width.into_raw()).filter(|percent| *percent > 0.0);
+        let is_length = width.tag() == taffy::CompactLength::LENGTH_TAG;
+        let length = is_length.then(|| width.value().max(least));
         let size = WidthSpec {
             length,
             percent,
