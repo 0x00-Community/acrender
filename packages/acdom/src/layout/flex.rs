@@ -246,6 +246,26 @@ impl LayoutPassState<'_> {
             && !self.inner_size(node_id, inputs).height.is_definite()
     }
 
+    /// `inputs` for the flex container `node_id`: a column that is as high as its items is not broken
+    /// into several, however little room there is under it (nor for the least height it can have)
+    pub(super) fn in_one_column(&self, node_id: NodeId, inputs: LayoutInput) -> LayoutInput {
+        let breaks = inputs.known_dimensions.height.is_none()
+            && inputs.available_space.height != AvailableSpace::MaxContent
+            && self.is_column(node_id)
+            && self.get_core_container_style(node_id).flex_wrap() != FlexWrap::NoWrap;
+        if !breaks || self.inner_size(node_id, inputs).height.is_definite() {
+            return inputs;
+        }
+        let available_space = Size {
+            height: AvailableSpace::MaxContent,
+            ..inputs.available_space
+        };
+        LayoutInput {
+            available_space,
+            ..inputs
+        }
+    }
+
     /// `inputs` with the width of the container `node_id` where that depends on its contents, which
     /// is found first: they are laid out in that
     pub(super) fn with_width_of_contents(
@@ -1018,5 +1038,50 @@ mod tests {
             [(120.0, 30.0)]
         );
         assert_eq!(picture("height: 80px; flex-wrap: wrap"), [(60.0, 80.0)]);
+    }
+
+    /// Chrome 159: how high the page is says nothing about how high such a column may be
+    #[test]
+    fn a_column_that_may_wrap_does_not_for_the_room_of_the_one_around_it() {
+        let items = "<i class=p style='display: block'></i>".repeat(20);
+        let wrapping = "display: flex; flex-flow: column wrap";
+        for around in [
+            "display: flex; flex-direction: column",
+            "display: flex; flex-direction: column; min-height: 500px",
+            "display: block",
+        ] {
+            let body =
+                format!("<div style='{around}'><div id=w style='{wrapping}'>{items}</div></div>");
+            assert_eq!(sizes(&body), [(800.0, 800.0)], "{around}");
+        }
+        let body = format!("<div id=w style='{wrapping}; height: 400px'>{items}</div>");
+        assert_eq!(sizes(&body), [(800.0, 400.0)]);
+        let least = "<div id=n class=c style='position: absolute; display: flex'>\
+                     <b style='flex: 1 1 0px; min-height: 0'>a</b></div>";
+        assert_eq!(sizes(least)[0].1, 0.0);
+    }
+
+    /// The sizes are cut to 1/64 px (Chrome 159); the last item was in a line of its own
+    #[test]
+    fn thirds_of_a_container_fit_in_one_line() {
+        let fits = |container: &str, item: &str, n: usize| {
+            for width in (301..1500).step_by(37) {
+                let items = format!("<i style='height: 10px; {item}'></i>").repeat(n);
+                let html = format!("<div id=c style='width: {width}px; {container}'>{items}</div>");
+                assert_eq!(sizes(&html), [(width as f32, 10.0)], "{item}");
+            }
+        };
+        let flex = "display: flex; flex-wrap: wrap";
+        fits(flex, "flex: 0 0 auto; width: 33.33333333%", 3);
+        fits(flex, "flex: 0 0 calc(100% / 7)", 7);
+        let gap = format!("{flex}; gap: 20px");
+        fits(&gap, "width: calc((100% - 40px) / 3)", 3);
+        #[cfg(feature = "floats")]
+        fits("display: flow-root", "float: left; width: 16.66666667%", 6);
+        fits(
+            "font-size: 0; line-height: 0",
+            "display: inline-block; vertical-align: top; width: 33.33333333%",
+            3,
+        );
     }
 }
