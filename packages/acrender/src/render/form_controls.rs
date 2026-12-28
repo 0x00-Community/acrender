@@ -760,12 +760,7 @@ impl ElementCx<'_, '_> {
                 let y = content.y0 + top;
                 let mut fg = if item.disabled { DISABLED_TEXT } else { color };
                 if item.selected {
-                    let band = kurbo::Rect::new(
-                        self.frame.padding_box.x0,
-                        y,
-                        self.frame.padding_box.x1,
-                        y + row,
-                    );
+                    let band = kurbo::Rect::new(content.x0, y, content.x1, y + row);
                     scene.fill(
                         Fill::NonZero,
                         self.transform,
@@ -821,8 +816,10 @@ impl ElementCx<'_, '_> {
             let sizes = (layout.width().into(), label.width(), 0.0);
             let start = start + SelectItem::label_start(&self.style, sizes, self.scale);
             scene.push_clip_layer(Fill::NonZero, self.transform, &label);
-            // acrender: a box too low for it shows its top, and a text field its middle, as in Chrome
-            let y = content.y0 + ((content.height() - layout.height() as f64) / 2.0).max(0.0);
+            let first = layout.lines().next();
+            let baseline = select.label_baseline((content.height() / self.scale) as f32);
+            let y = content.y0 + f64::from(baseline) * self.scale
+                - first.map_or(0.0, |line| f64::from(line.metrics().baseline));
             text.color = Some(color);
             crate::text::stroke_text(
                 scene,

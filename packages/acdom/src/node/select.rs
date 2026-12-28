@@ -8,6 +8,7 @@ use acss::properties::keywords::Direction;
 use kurbo::Rect;
 
 use crate::acss_to_parley::{text_align, text_align_last};
+use crate::font_metrics::FontLines;
 use crate::traits::node_id::NodeId;
 
 use super::TextBrush;
@@ -93,9 +94,11 @@ pub struct SelectData {
     pub row_height: f32,
     /// The select's font size (CSS px)
     pub font_size: f32,
-    /// acrender: the height of the select's font, its ascent and descent each rounded to whole
-    /// pixels as Chrome does: a drop-down box's label line (CSS px)
-    pub font_height: f32,
+    /// acrender: a drop-down box's label line (CSS px): the page's `line-height`, or for `normal` the
+    /// height of the select's font, its ascent and descent each rounded to whole pixels as Chrome
+    /// does
+    pub label_height: f32,
+    pub font: FontLines,
     /// acrender: the room the content box keeps before the labels, after them (a drop-down box's
     /// arrow) and above and below a drop-down box's label: Chrome's internal padding of the
     /// select, or its options' (CSS px)
@@ -121,7 +124,7 @@ impl SelectData {
 
     /// The content box a drop-down box or a list box asks for (CSS px): a list box its widest
     /// option and `size` rows (Chrome's options are boxes), a drop-down box its widest label
-    /// rounded up and one line of its font (Chrome's `MenuListIntrinsicInlineSize` /
+    /// rounded up and one line (Chrome's `MenuListIntrinsicInlineSize` /
     /// `MenuListIntrinsicBlockSize`)
     pub fn content_size(&self) -> (f32, f32) {
         let inline = self.inset.start + self.inset.end;
@@ -132,9 +135,18 @@ impl SelectData {
             ),
             false => (
                 self.label_width.ceil() + inline,
-                self.font_height + 2.0 * self.inset.block,
+                self.label_height + 2.0 * self.inset.block,
             ),
         }
+    }
+
+    /// acrender: where a drop-down box with a content box `height` high has the baseline of its label,
+    /// or would have it, from the top of that box (CSS px): the line is in the middle of what the
+    /// inset leaves, or begins there when it is higher, as in Chrome
+    pub fn label_baseline(&self, height: f32) -> f32 {
+        let around = (height - 2.0 * self.inset.block - self.label_height) / 2.0;
+        let over = ((self.label_height - self.font.height) / 2.0).floor();
+        self.inset.block + around.max(0.0) + over + self.font.ascent
     }
 
     /// acrender: the content box size with `field-sizing: content` (CSS px): that of all rows of a
@@ -149,7 +161,7 @@ impl SelectData {
         let first = || Some(&self.options().next()?.1.layout);
         let label = self.label().or_else(first);
         let width = label.map_or(0.0, |label| label.width() / label.scale());
-        let line = label.map_or(0.0, |_| self.font_height);
+        let line = label.map_or(0.0, |_| self.label_height);
         (
             width + self.inset.start + self.inset.end,
             line + 2.0 * self.inset.block,

@@ -765,13 +765,8 @@ impl LayoutPassState<'_> {
                             + style
                                 .border()
                                 .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-                        let label = select
-                            .shown
-                            .or_else(|| select.options().next().map(|(i, _)| i));
-                        let scale = self.doc.viewport.scale();
-                        let baseline = label.and_then(|i| select.items.get(i)).and_then(|item| {
-                            centred_baseline(&item.layout, scale, output.size.height, edges, true)
-                        });
+                        let height = output.size.height - edges.vertical_axis_sum();
+                        let baseline = Some(edges.top + select.label_baseline(height));
                         output.baselines = taffy::Baselines {
                             first: baseline,
                             last: baseline,
@@ -846,7 +841,11 @@ impl LayoutPassState<'_> {
                         // acrender: a slider made of parts sits on the baseline as a native one
                         _ if shows_parts => {
                             let mut output = self.compute_blocks(node_id, inputs, None);
-                            output.baselines.first = Some(output.size.height);
+                            let bottom = Some(output.size.height);
+                            output.baselines = taffy::Baselines {
+                                first: bottom,
+                                last: bottom,
+                            };
                             return output;
                         }
                         t if construct::is_text_field_type(t) => {
@@ -898,7 +897,7 @@ impl LayoutPassState<'_> {
                             });
                             let scale = self.doc.viewport.scale();
                             let baseline = text.and_then(|t| {
-                                centred_baseline(t, scale, output.size.height, edges, false)
+                                centred_baseline(t, scale, output.size.height, edges)
                             });
                             output.baselines = taffy::Baselines {
                                 first: baseline,
@@ -1593,20 +1592,17 @@ fn line_height_of_field(node: &crate::Node) -> f32 {
     input.map_or(0.0, |input| input.line_height)
 }
 
-/// acrender: the first baseline of a text field or a drop-down box: that of the first line of `text`,
-/// drawn vertically centred in the content box as paint draws it (that of a drop-down box never above
-/// the content box's top, `clamp`), in the box's coordinates (CSS px)
+/// acrender: the first baseline of a text field: that of the first line of `text`, drawn vertically
+/// centred in the content box as paint draws it, in the box's coordinates (CSS px)
 fn centred_baseline(
     text: &parley::Layout<crate::node::TextBrush>,
     scale: f32,
     height: f32,
     edges: taffy::Rect<f32>,
-    clamp: bool,
 ) -> Option<f32> {
     let line = text.lines().next()?;
     let content = height - edges.top - edges.bottom;
     let offset = (content - text.height() / scale) / 2.0;
-    let offset = if clamp { offset.max(0.0) } else { offset };
     Some(edges.top + offset + line.metrics().baseline / scale)
 }
 
@@ -1706,6 +1702,46 @@ mod form_control_tests {
             "{} vs {big}",
             text_baseline(&doc, "i2")
         );
+    }
+
+    /// Chrome 159, and not its margin; a slider whose thumb or track the page styles hung below the line
+    #[test]
+    fn the_bottom_of_a_slider_is_on_the_line() {
+        let track = "input::-webkit-slider-runnable-track { height: 8px }";
+        for css in [
+            "",
+            "input { appearance: none }",
+            track,
+            "input::-webkit-slider-thumb { appearance: none; width: 16px; height: 10px; margin: 3px 0 7px }",
+        ] {
+            let doc = load(&format!(
+                "<style>body {{ font: 20px/40px 'Go Mono' }} b {{ display: inline-block; width: 1px; height: 9px }}
+                 input {{ height: 50px; margin: 5px; border: 3px solid; padding: 2px 0 6px }} {css}</style>
+                 <b id=b></b><input id=i type=range>"
+            ));
+            let (b, i) = (rect(&doc, "b"), rect(&doc, "i"));
+            assert_eq!(b.1 + b.3, i.1 + i.3, "{css}");
+        }
+    }
+
+    /// Chrome 159: a drop-down box without a native appearance has the page's `line-height`
+    #[test]
+    fn the_line_of_a_drop_down_box_is_that_of_the_page() {
+        let height = |css: &str| {
+            let html = format!(
+                "<style>select {{ font: 20px/50px 'Go Mono'; {css} }}</style><select id=s><option>a</select>"
+            );
+            rect(&load(&html), "s").3
+        };
+        let plain = "appearance: none; border: 0; padding: 0";
+        assert_eq!(height(plain), 50.0);
+        assert_eq!(height(&format!("{plain}; line-height: 7px")), 7.0);
+        let own = height(&format!("{plain}; line-height: normal"));
+        assert_eq!(height("border: 0; padding: 0"), own + 2.0);
+
+        let html = "<style>body, select { font: 20px 'Go Mono' }</style><select id=a><option>a</select><select id=e></select>";
+        let doc = load(html);
+        assert_eq!(rect(&doc, "a").1, rect(&doc, "e").1);
     }
 
     /// Chrome 159: the middle of its text is in the middle of a field, and a drop-down box starts with it
@@ -2181,7 +2217,7 @@ mod form_control_tests {
         let size = doc.nodes[by_id(&doc, "l")].unrounded_layout().size;
         let (width, height) = (size.width, size.height);
         assert!(
-            (width - (label + 4.0)).abs() < 1e-3,
+            (0.0..1.0 / 64.0).contains(&(label + 4.0 - width)),
             "a fractional {width} (unrounded, borderless) vs {label} + 4"
         );
         assert!(

@@ -451,14 +451,23 @@ pub(crate) fn primary_em_over(font_ctx: &mut FontContext, style: &acss::Computed
     .unwrap_or(0.8)
 }
 
-/// acrender: the height of the primary font of `layout` (the font of its first glyph run) and its
-/// `normal` line spacing, as Blink's `FontMetrics` rounds them: ascent, descent and line gap each
-/// to whole device pixels (CSS px)
+/// acrender: see `rounded_font_lines` (CSS px)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FontLines {
+    pub ascent: f32,
+    /// The ascent and the descent
+    pub height: f32,
+    /// The `normal` line spacing
+    pub spacing: f32,
+}
+
+/// acrender: the primary font of `layout` (the font of its first glyph run) as Blink's `FontMetrics`
+/// rounds it: ascent, descent and line gap each to whole device pixels
 pub(crate) fn rounded_font_lines<B: parley::Brush>(
     layout: &parley::Layout<B>,
     font_size: f32,
     scale: f32,
-) -> Option<(f32, f32)> {
+) -> Option<FontLines> {
     let font = layout.lines().next().and_then(|line| {
         line.items().find_map(|item| match item {
             parley::PositionedLayoutItem::GlyphRun(run) => Some(run.run().font().clone()),
@@ -471,9 +480,14 @@ pub(crate) fn rounded_font_lines<B: parley::Brush>(
         Size::new(font_size * scale),
         LocationRef::default(),
     );
-    let height = metrics.ascent.round() + (-metrics.descent).round();
+    let ascent = metrics.ascent.round();
+    let height = ascent + (-metrics.descent).round();
     let spacing = height + metrics.leading.max(0.0).round();
-    (height > 0.0).then(|| (height / scale, spacing / scale))
+    (height > 0.0).then(|| FontLines {
+        ascent: ascent / scale,
+        height: height / scale,
+        spacing: spacing / scale,
+    })
 }
 
 #[cfg(test)]

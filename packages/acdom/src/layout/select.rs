@@ -2,6 +2,7 @@
 //! Its options are not boxes, whatever their `display` is: the select is a leaf whose rows are
 //! laid out here, one parley layout per option or optgroup label, in the select's own font.
 
+use crate::font_metrics::FontLines;
 use crate::layout::text_transform::{CaseTransform, TextTransformer};
 use crate::node::ElementState;
 use crate::traits::node_id::NodeId;
@@ -109,14 +110,7 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
     let rows = rows(doc, select);
 
     let font_size = acss_to_parley::font_size(&styles);
-    let row_height = {
-        use acss::values::font::ComputedLineHeight;
-        match *styles.groups.line_height() {
-            ComputedLineHeight::Normal => font_size * 1.2,
-            ComputedLineHeight::Number(num) => font_size * num,
-            ComputedLineHeight::Length(px) => px * styles.effective_zoom(),
-        }
-    };
+    let row_height = acss_to_parley::used_line_height(&styles, font_size, styles.effective_zoom());
     let scale = doc.viewport.scale();
     let mut parley_style = acss_to_parley::style(select, &styles, lang.as_deref());
     parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
@@ -173,7 +167,7 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
             summary = Some(layout);
         }
         // acrender: the font's own line, whatever the select's `line-height` (Chrome sizes a
-        // drop-down box by its font's height and forces `line-height: normal` on its options)
+        // drop-down box whose line is `normal` by its font's height and forces that on its options)
         let style = parley_style.clone();
         let mut builder = doc
             .layout_ctx
@@ -184,7 +178,18 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
         space = layout.full_width() / scale;
         font_lines = crate::font_metrics::rounded_font_lines(&layout, font_size, scale);
     }
-    let (font_height, line_spacing) = font_lines.unwrap_or((row_height, row_height));
+    let font = font_lines.unwrap_or(FontLines {
+        ascent: font_size,
+        height: row_height,
+        spacing: row_height,
+    });
+    let has_own_line =
+        *styles.groups.line_height() != acss::values::font::ComputedLineHeight::Normal;
+    let label_height = if has_own_line {
+        row_height
+    } else {
+        font.height
+    };
     let zoom = styles.effective_zoom();
     let native = *styles.groups.appearance() != acss::properties::keywords::Appearance::None;
     // acrender: Chrome's internal padding of a drop-down box (4px before the label; 1px and its
@@ -198,7 +203,7 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
         15.0
     };
     let (inset, row_height) = match (list_box, native) {
-        (true, _) if items.is_empty() => (SelectInset::default(), font_height + zoom),
+        (true, _) if items.is_empty() => (SelectInset::default(), font.height + zoom),
         (true, _) => {
             let inset = SelectInset {
                 start: 2.0 * zoom,
@@ -209,7 +214,7 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
             // device pixels, cut down to 1/64 (16px options are 19.1875px at 1x, not 19.2px)
             let units = scale * 64.0;
             let min_row = (font_size * 1.2 * units + 1e-3).floor() / units;
-            (inset, line_spacing.max(min_row) + zoom)
+            (inset, font.spacing.max(min_row) + zoom)
         }
         (false, true) => {
             let inset = SelectInset {
@@ -232,7 +237,8 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
         label_width: 0.0,
         row_height,
         font_size,
-        font_height,
+        label_height,
+        font,
         inset,
         indent: match list_box {
             true => 18.0 * zoom,
@@ -248,6 +254,7 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
         .map(|item| item.layout.width() / scale + if item.grouped { indent } else { 0.0 })
         .chain(data.summary.iter().map(|summary| summary.width() / scale))
         .fold(0.0, f32::max);
+    data.label_width = acss_taffy::in_layout_units(data.label_width);
     let shown = data
         .options()
         .find(|(_, item)| item.selected)

@@ -1379,7 +1379,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         .and_then(|layout| {
             crate::font_metrics::rounded_font_lines(layout, parley_style.font_size, scale)
         })
-        .map_or(0.0, |(_, spacing)| spacing);
+        .map_or(0.0, |font| font.spacing);
 }
 
 /// acrender: Blink's families whose OS/2 average character width it does not trust
