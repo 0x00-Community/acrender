@@ -387,8 +387,7 @@ impl HoistedPaintChild {
             && let Some(inner) = &node.stacking_context
             && let Some(nested) = match ink {
                 true => inner.escaping_ink(tree, self.node_id, scale),
-                false => (inner.children.iter())
-                    .any(|c| c.escapes_overflow_of(tree, self.node_id))
+                false => (inner.lets_out(tree, self.node_id))
                     .then(|| inner.hoisted_content_bbox(tree, self.node_id, scale)),
             }
         {

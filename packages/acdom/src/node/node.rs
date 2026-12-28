@@ -3298,6 +3298,21 @@ mod test {
     }
 
     #[test]
+    fn a_fixed_box_is_hit_however_many_empty_contexts_it_is_in() {
+        for depth in 0..5 {
+            let open = "<div style='position: relative; z-index: 1'>".repeat(depth);
+            let doc = laid_out(&format!(
+                "<style>body {{ margin: 0 }} #bar {{ position: fixed; top: 0; left: 0; \
+                 width: 100px; height: 20px }}</style>{open}<div id=bar></div>{}\
+                 <div style='height: 200px'></div>",
+                "</div>".repeat(depth)
+            ));
+            let hit = doc.hit(10.0, 10.0).map(|h| h.node_id);
+            assert_eq!(hit, Some(by_id(&doc, "bar")), "in {depth}");
+        }
+    }
+
+    #[test]
     fn hit_testing_after_a_layers_clipping_box_is_dropped_does_not_panic() {
         let mut doc = laid_out(
             "<style>body { margin: 0 } #root { position: relative; z-index: 0 } \
