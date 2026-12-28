@@ -665,6 +665,7 @@ pub(crate) fn style_damage(
                     || o.letter_spacing() != n.letter_spacing()
                     || o.word_spacing() != n.word_spacing()
                     || o.text_spacing_trim() != n.text_spacing_trim()
+                    || o.text_autospace() != n.text_autospace()
                     || o.text_emphasis_style() != n.text_emphasis_style()
                     || o.text_emphasis_position() != n.text_emphasis_position()
                     || o.text_rendering() != n.text_rendering()))

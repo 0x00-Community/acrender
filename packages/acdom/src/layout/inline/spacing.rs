@@ -9,9 +9,13 @@
 //! the text is built with those once it is known where all lines end
 //! ([`LayoutPassState::trim_lines`]). The narrow form is the font's own (`halt`): characters of a font
 //! without it keep their width.
+//!
+//! The room between ideographs and other letters (`autospace`) goes the same way: it is in the text
+//! wherever it is inside of a line, and there is none at the end of one.
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use acss::properties::keywords::TextSpacingTrim;
 use parley::layout::{BreakLines, BreakReason, BreakerState, FloatedBoxData, LineBreakData};
@@ -22,8 +26,9 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider as _;
 use skrifa::raw::tables::gpos::{PositionSubtables, SinglePos};
 
+use super::autospace::{self, Around, Gap};
 use super::breaks::is_wide;
-use super::justify::Widened;
+use super::justify::{Behind, Widened};
 use crate::acss_to_parley;
 use crate::layout::LayoutPassState;
 use crate::node::{InlineEdge, TextBrush, TextLayout};
@@ -155,13 +160,29 @@ fn is_narrow_at_first(trim: TextSpacingTrim) -> bool {
     matches!(trim, T::TrimStart | T::TrimBoth | T::TrimAll)
 }
 
+/// Puts a floated box where the text ends, at the end of what it is beside or not
+type PutMark<'a> = dyn Fn(&mut TreeBuilder<TextBrush>, bool) + 'a;
+
+/// What a floated box in the text is beside, by its number
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Place(usize),
+    Gap(usize),
+}
+
 /// The punctuation in the text of an inline root whose width may change
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Spacing {
     places: Vec<Place>,
-    /// The floated boxes that are beside a bracket (before one that opens, after one that closes), with
-    /// that: they tell how long a line is there
-    marks: Vec<(usize, usize)>,
+    /// The room there is between ideographs and other letters, and that of it which is at the end of a line
+    /// (the byte it starts at): this is not in the text
+    gaps: Vec<Gap>,
+    closed: Vec<usize>,
+    /// How many layout units a CSS pixel is
+    scale: f32,
+    /// The floated boxes that are beside a bracket (before one that opens, after one that closes) or after a
+    /// gap, with that: they tell how long a line is there
+    marks: Vec<(usize, Mark)>,
     /// What is in the text, but nothing for what is beside it: the edges of inline elements and the
     /// controls of `unicode-bidi`
     passed_over: Vec<usize>,
@@ -181,6 +202,37 @@ impl Spacing {
         (self.places.get(nth))
             .filter(|place| place.at == at)
             .map(|place| (nth, place))
+    }
+
+    /// Whether something in it is as it is at the edge of a line
+    fn is_fitted(&self) -> bool {
+        !self.at_edges.is_empty() || !self.closed.is_empty()
+    }
+
+    fn place(&self, mark: Mark) -> Option<&Place> {
+        match mark {
+            Mark::Place(nth) => self.places.get(nth),
+            Mark::Gap(_) => None,
+        }
+    }
+
+    /// Where in the text `mark` is beside something
+    fn at(&self, mark: Mark) -> Option<usize> {
+        match mark {
+            Mark::Place(nth) => self.places.get(nth).map(|place| place.at),
+            Mark::Gap(nth) => self.gaps.get(nth).map(|gap| gap.range.start),
+        }
+    }
+
+    /// How much shorter a line can be for ending there (layout units)
+    fn trimmed(&self, mark: Mark) -> Option<f32> {
+        let shrink = match mark {
+            Mark::Place(nth) => (self.places.get(nth))
+                .filter(|place| place.class == Class::Close && !place.built.narrow)
+                .map(|place| place.shrink),
+            Mark::Gap(nth) => self.gaps.get(nth).map(|gap| gap.room * self.scale),
+        };
+        shrink.filter(|shrink| *shrink > 0.0)
     }
 
     /// How much longer than in the text a line is that starts with `place`
@@ -215,6 +267,12 @@ pub(super) struct Building {
     /// How many of them it is known of where
     located: usize,
     pub(super) widened: Widened,
+    gaps: Vec<Gap>,
+    closed: Vec<usize>,
+    /// `widened`, with the gaps in the text
+    rooms: Widened,
+    /// The parts of the text with room between ideographs and other letters
+    sources: Vec<(Range<usize>, Around)>,
 }
 
 impl Building {
@@ -226,7 +284,11 @@ impl Building {
             at_edges: before.at_edges,
             places: Vec::new(),
             located: 0,
+            rooms: before.widened.with(&before.gaps, &before.closed),
             widened: before.widened,
+            gaps: before.gaps,
+            closed: before.closed,
+            sources: Vec::new(),
         }
     }
 
@@ -252,9 +314,48 @@ impl Building {
         (source, spacing): (&crate::Node, f32),
         mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) {
-        let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str, widened: &Widened| {
-            widened.push(builder, text, spacing, &mut push);
+        let own = source.style();
+        let wraps = own.is_some_and(|style| {
+            acss_to_parley::text_wrap_mode(style) == parley::TextWrapMode::Wrap
+        });
+        let mark = |builder: &mut TreeBuilder<TextBrush>, end: bool| {
+            if wraps {
+                builder.push_floated_box(FloatedBox {
+                    id: InlineEdge::punctuation_id(source.id, end),
+                    index: 0,
+                });
+            }
         };
+        let features = own.filter(|_| !self.gaps.is_empty()).map(|style| {
+            let joined = [b"liga", b"clig"].map(|tag| acss_to_parley::feature(tag, 1));
+            let own = acss_to_parley::font_features(style);
+            joined.into_iter().chain(own).collect::<Vec<_>>()
+        });
+        let gaps = std::mem::take(&mut self.gaps);
+        let mut behind = Behind {
+            gaps: &gaps,
+            features: features.as_deref().unwrap_or_default(),
+            mark: |builder: &mut TreeBuilder<TextBrush>| mark(builder, true),
+        };
+        let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str, rooms: &Widened| {
+            rooms.push(builder, text, spacing, &mut behind, &mut push);
+        };
+        let start = builder.text().len();
+        self.push_places(builder, text, (source, &mark), &mut push);
+        self.gaps = gaps;
+        if let Some(around) = own.and_then(|style| Around::of(style)) {
+            self.sources.push((start..builder.text().len(), around));
+        }
+    }
+
+    /// The same, where all of `text` is added with `push` and `mark` puts a floated box
+    fn push_places(
+        &mut self,
+        builder: &mut TreeBuilder<TextBrush>,
+        text: &str,
+        (source, mark): (&crate::Node, &PutMark<'_>),
+        push: &mut impl FnMut(&mut TreeBuilder<TextBrush>, &str, &Widened),
+    ) {
         // (quotation marks among letters are as narrow as these)
         let quotes = !text.contains(|c: char| c.is_ascii_alphanumeric()) || text.contains(is_wide);
         let is_place = |c: char| Sort::of(c).filter(|_| quotes || !is_quote(c));
@@ -263,17 +364,8 @@ impl Building {
             .flatten()
             .and_then(|style| Some((style, trim_of(style)?)));
         let Some((style, trim)) = trimmed else {
-            push(builder, text, &self.widened);
+            push(builder, text, &self.rooms);
             return;
-        };
-        let wraps = acss_to_parley::text_wrap_mode(style) == parley::TextWrapMode::Wrap;
-        let mark = |builder: &mut TreeBuilder<TextBrush>, end: bool| {
-            if wraps {
-                builder.push_floated_box(FloatedBox {
-                    id: InlineEdge::punctuation_id(source.id, end),
-                    index: 0,
-                });
-            }
         };
         let mut done = 0;
         for (at, c) in text.char_indices() {
@@ -299,7 +391,7 @@ impl Building {
             });
             let alone = built.narrow || built.marked;
             if alone && done < at {
-                self.add(builder, &text[done..at], &mut push);
+                self.add(builder, &text[done..at], push);
             }
             self.places.push((usize::MAX, sort, trim, built));
             if !alone {
@@ -315,7 +407,7 @@ impl Building {
                     FontFeatures::List(Cow::Owned(features)),
                 )]);
             }
-            self.add(builder, &text[at..end], &mut push);
+            self.add(builder, &text[at..end], push);
             if built.narrow {
                 builder.pop_style_span();
             }
@@ -325,7 +417,7 @@ impl Building {
             done = end;
         }
         if done < text.len() {
-            self.add(builder, &text[done..], &mut push);
+            self.add(builder, &text[done..], push);
         }
     }
 
@@ -337,7 +429,7 @@ impl Building {
         push: &mut impl FnMut(&mut TreeBuilder<TextBrush>, &str, &Widened),
     ) {
         let start = builder.text().len();
-        push(builder, text, &self.widened);
+        push(builder, text, &self.rooms);
         let added = builder.text()[start..].char_indices();
         let mut found = added.filter_map(|(at, c)| Some((start + at, Sort::of(c)?)));
         for place in &mut self.places[self.located..] {
@@ -357,10 +449,12 @@ impl Building {
         let mut spacing = Spacing {
             at_edges: self.at_edges,
             widened: self.widened,
+            closed: self.closed,
+            scale: layout.scale(),
             ..Spacing::default()
         };
-        if self.places.is_empty() {
-            return (spacing, Default::default());
+        if self.places.is_empty() && self.sources.is_empty() {
+            return (spacing, (Known::new(), !self.gaps.is_empty()));
         }
         spacing.places = (self.places.into_iter())
             .map(|(at, sort, trim, built)| Place {
@@ -372,15 +466,24 @@ impl Building {
                 built,
             })
             .collect();
-        // (runs are only told of lines)
-        layout.break_all_lines(None);
-        measure(&mut spacing.places, layout, text);
+        if !spacing.places.is_empty() {
+            // (runs are only told of lines)
+            layout.break_all_lines(None);
+            measure(&mut spacing.places, layout, text);
+        }
         let edges = (layout.inline_boxes())
             .filter(|ibox| InlineEdge::of(ibox.id).is_some())
             .map(|ibox| ibox.index);
         spacing.passed_over = edges.chain(controls.iter().copied()).collect();
         spacing.passed_over.sort_unstable();
-        spacing.marks = marks_of(layout, &spacing.places);
+        if !self.sources.is_empty() {
+            // (what is isolated is beside nothing outside of it)
+            let char_at = |at| text.get(at..).and_then(|rest: &str| rest.chars().next());
+            let is_isolate = |at| matches!(char_at(at), Some('\u{2066}'..='\u{2069}'));
+            let is_passed = |at| spacing.passed_over.binary_search(&at).is_ok() && !is_isolate(at);
+            spacing.gaps = autospace::find(text, &self.sources, layout, is_passed);
+        }
+        spacing.marks = marks_of(layout, &spacing);
 
         let is_passed = |(at, _): &(usize, char)| spacing.passed_over.binary_search(at).is_err();
         let places = &spacing.places;
@@ -424,17 +527,24 @@ impl Building {
             place.shrink > 0.0
                 && (place.built.narrow != known.narrow || (known.marked && !place.built.marked))
         });
+        let differs = differs || spacing.gaps != self.gaps;
         (spacing, (known, differs))
     }
 }
 
-/// Which place each of the floated boxes is beside that tell where one is
-fn marks_of(layout: &Layout<TextBrush>, places: &[Place]) -> Vec<(usize, usize)> {
+/// What each of the floated boxes is beside that tell where something is
+fn marks_of(layout: &Layout<TextBrush>, spacing: &Spacing) -> Vec<(usize, Mark)> {
+    let places = &spacing.places;
     let mut marks = Vec::new();
     for (nth, float) in layout.floated_boxes().enumerate() {
         let Some(edge) = InlineEdge::punctuation_of(float.id) else {
             continue;
         };
+        let gap = (spacing.gaps).binary_search_by_key(&float.index, |gap| gap.range.end);
+        if let (Ok(gap), true) = (gap, edge.end) {
+            marks.push((nth, Mark::Gap(gap)));
+            continue;
+        }
         let after = places.partition_point(|place| place.at < float.index);
         let place = if edge.end {
             after.checked_sub(1)
@@ -442,7 +552,7 @@ fn marks_of(layout: &Layout<TextBrush>, places: &[Place]) -> Vec<(usize, usize)>
             Some(after)
         };
         if let Some(place) = place.filter(|place| *place < places.len()) {
-            marks.push((nth, place));
+            marks.push((nth, Mark::Place(place)));
         }
     }
     marks
@@ -664,9 +774,12 @@ pub(super) struct Lines<'a> {
 impl<'a> Lines<'a> {
     /// `None` when all is in the text as it is on the lines
     pub(super) fn new(spacing: &'a Spacing, text: &'a str, ends: bool) -> Option<Self> {
-        let is_needed = spacing.at_edges.is_empty()
-            && (spacing.marks.iter())
-                .any(|(_, place)| spacing.places.get(*place).is_some_and(|p| p.shrink > 0.0));
+        let changes = |mark: Mark| match spacing.place(mark) {
+            Some(place) => place.shrink > 0.0,
+            None => spacing.trimmed(mark).is_some(),
+        };
+        let is_needed =
+            !spacing.is_fitted() && spacing.marks.iter().any(|(_, mark)| changes(*mark));
         is_needed.then(|| Self {
             spacing,
             text,
@@ -703,8 +816,12 @@ impl<'a> Lines<'a> {
     }
 
     fn place(&self, mark: usize) -> Option<&'a Place> {
-        let (_, place) = self.spacing.marks.get(mark)?;
-        self.spacing.places.get(*place)
+        self.spacing.place(self.spacing.marks.get(mark)?.1)
+    }
+
+    /// How much shorter the line can be for ending there
+    fn shorter(&self, mark: usize) -> Option<f32> {
+        self.spacing.trimmed(self.spacing.marks.get(mark)?.1)
     }
 
     /// Breaks the line again from its start, at most `room` long
@@ -749,22 +866,19 @@ impl<'a> Lines<'a> {
                 }
                 let after = self.met.last().map_or(self.passed, |(mark, _)| mark + 1);
                 let mut next = (after..self.spacing.marks.len())
-                    .filter_map(|mark| Some((mark, self.place(mark)?)));
-                let next = next
-                    .find(|(_, place)| place.class == Class::Close && !place.built.narrow)
-                    .filter(|(_, place)| place.shrink > 0.0);
-                let Some((mark, place)) = next else {
+                    .filter_map(|mark| Some((mark, self.shorter(mark)?)));
+                let Some((mark, shrink)) = next.next() else {
                     return false;
                 };
                 let room = breaker.state().line_max_advance();
                 self.stage = Stage::Longer { room, mark };
-                self.again(breaker, line.line_y_start, room + place.shrink);
+                self.again(breaker, line.line_y_start, room + shrink);
                 true
             }
             Stage::Longer { room, mark } => {
                 self.stage = Stage::Settled;
                 let end = line.metrics.advance;
-                let shrink = self.place(mark).map_or(0.0, |place| place.shrink);
+                let shrink = self.shorter(mark).unwrap_or(0.0);
                 let ends_there =
                     (self.met.iter()).any(|(nth, at)| *nth == mark && (at - end).abs() < CLOSE);
                 if ends_there
@@ -787,14 +901,16 @@ impl<'a> Lines<'a> {
     /// How much shorter than it says the line just broken is by the bracket it ends with
     #[cfg(feature = "floats")]
     pub(super) fn trimmed(&self) -> f32 {
-        let place = self.end.and_then(|mark| self.place(mark));
-        place.map_or(0.0, |place| place.shrink)
+        self.end.and_then(|mark| self.shorter(mark)).unwrap_or(0.0)
     }
 
     /// The line ends: as `line` says, or after so many characters
     pub(super) fn end(&mut self, line: Option<&LineBreakData>, forced: Option<u32>) {
-        self.found
-            .extend(self.end.take().map(|mark| self.spacing.marks[mark].1));
+        if let Some(mark) = self.end.take()
+            && let Some((_, Mark::Place(place))) = self.spacing.marks.get(mark)
+        {
+            self.found.push(*place);
+        }
         self.taken = 0.0;
         let starts = match (line, forced) {
             (Some(line), _) => {
@@ -812,9 +928,8 @@ impl<'a> Lines<'a> {
             (None, Some(chars)) => {
                 self.at = self.at.map(|at| end_of(self.text, at, chars));
                 let at = self.at.unwrap_or(self.text.len());
-                let is_before = |(_, place): &(usize, usize)| {
-                    self.spacing.places.get(*place).is_some_and(|p| p.at < at)
-                };
+                let is_before =
+                    |(_, mark): &(usize, Mark)| self.spacing.at(*mark).is_some_and(|it| it < at);
                 self.passed = self.spacing.marks.partition_point(is_before);
                 let is_soft = !self.text[..at].ends_with('\n');
                 (self.spacing.starts_at(self.text, at))
@@ -845,7 +960,7 @@ impl LayoutPassState<'_> {
     /// inside of a line
     pub(super) fn open_lines(&mut self, node_id: NodeId, text: &mut TextLayout) {
         let spacing = &mut text.spacing;
-        if !spacing.at_edges.is_empty() || !spacing.widened.is_empty() {
+        if spacing.is_fitted() || !spacing.widened.is_empty() {
             self.disturbances += 1;
             if let Some(unfitted) = text.unfitted.take() {
                 let widths = text.content_widths;
@@ -856,6 +971,7 @@ impl LayoutPassState<'_> {
             }
             spacing.widened = Widened::default();
             text.spacing.at_edges.clear();
+            text.spacing.closed.clear();
             self.build_again(node_id, text);
         }
     }
@@ -891,10 +1007,11 @@ impl LayoutPassState<'_> {
         (width, indent): (f32, (f32, IndentOptions)),
     ) -> Option<Vec<(usize, u32)>> {
         let spacing = &text.spacing;
-        if spacing.places.is_empty() || !spacing.at_edges.is_empty() {
+        if spacing.places.is_empty() && spacing.gaps.is_empty() || spacing.is_fitted() {
             return None;
         }
         let mut at_edges = Vec::new();
+        let mut closed = Vec::new();
         let mut forced = Vec::new();
         let mut was_soft = false;
         for (index, line) in text.layout.lines().enumerate() {
@@ -917,15 +1034,20 @@ impl LayoutPassState<'_> {
                 at_edges.push((last, true));
             }
             if is_soft {
+                let gap = (spacing.gaps).partition_point(|gap| gap.range.end < range.end);
+                let gap = spacing.gaps.get(gap).map(|gap| &gap.range);
+                closed.extend(gap.filter(|gap| gap.end == range.end).map(|gap| gap.start));
                 let chars = text.text[range].chars().count();
                 forced.push((index, u32::try_from(chars).unwrap_or(u32::MAX)));
             }
             was_soft = is_soft;
         }
-        if at_edges.is_empty() {
+        if at_edges.is_empty() && closed.is_empty() {
             return None;
         }
-        self.fit(node_id, text, |spacing| spacing.at_edges = at_edges);
+        self.fit(node_id, text, |spacing| {
+            (spacing.at_edges, spacing.closed) = (at_edges, closed);
+        });
         let scale = self.viewport.scale();
         let known = (text.rtl_edges.as_deref(), &text.rubies);
         self.size_inline_boxes(&mut text.layout, known, inputs, scale);

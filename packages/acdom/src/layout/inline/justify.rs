@@ -4,13 +4,15 @@
 //! Which characters it goes to depends on where the lines end, so once these are known the text is built
 //! again with that spacing, and its lines are ended after as many characters. The spaces are left to
 //! Parley, with their share of the room.
+use std::borrow::Cow;
 use std::ops::Range;
 
 use acss::values::TextJustify;
 use icu_segmenter::GraphemeClusterSegmenter;
 use parley::layout::{Alignment, BreakReason};
-use parley::{StyleProperty, TreeBuilder};
+use parley::{FontFeatures, StyleProperty, TreeBuilder};
 
+use super::autospace::Gap;
 use super::breaks::is_wide;
 use super::hyphens::joins;
 use crate::layout::LayoutPassState;
@@ -26,6 +28,16 @@ const LEAST: f32 = 0.05;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Widened(Vec<(Range<usize>, f32)>);
 
+/// How text is added where something is behind a glyph of it
+pub(super) struct Behind<'a, F> {
+    /// The bytes that glyph is of, in order
+    pub gaps: &'a [Gap],
+    /// The font features of the text, with ligatures: letters that are apart otherwise have none
+    pub features: &'a [parley::FontFeature],
+    /// Adds what comes after the gap
+    pub mark: F,
+}
+
 impl Widened {
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -38,15 +50,47 @@ impl Widened {
         }
     }
 
+    /// With `gaps` as well, but those at the bytes of `closed`
+    pub(super) fn with(&self, gaps: &[Gap], closed: &[usize]) -> Self {
+        let is_open = |gap: &&Gap| closed.binary_search(&gap.range.start).is_err();
+        let mut gaps = gaps.iter().filter(is_open).peekable();
+        let mut all = Self::default();
+        for (range, more) in &self.0 {
+            let mut start = range.start;
+            while start < range.end {
+                match gaps.peek().map(|gap| (gap.range.clone(), gap.room)) {
+                    Some((gap, room)) if gap.start <= start => {
+                        gaps.next();
+                        let is_in = gap.end > start;
+                        all.0
+                            .push((gap.clone(), room + if is_in { *more } else { 0.0 }));
+                        start = start.max(gap.end);
+                    }
+                    Some((gap, _)) if gap.start < range.end => {
+                        all.0.push((start..gap.start, *more));
+                        start = gap.start;
+                    }
+                    _ => {
+                        all.0.push((start..range.end, *more));
+                        break;
+                    }
+                }
+            }
+        }
+        all.0.extend(gaps.map(|gap| (gap.range.clone(), gap.room)));
+        all
+    }
+
     /// Adds `text`, whose letters are `spacing` apart, with `push`
     pub(super) fn push(
         &self,
         builder: &mut TreeBuilder<TextBrush>,
         text: &str,
         spacing: f32,
+        behind: &mut Behind<'_, impl FnMut(&mut TreeBuilder<TextBrush>)>,
         mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) {
-        if self.is_empty() {
+        if self.is_empty() && behind.gaps.is_empty() {
             push(builder, text);
             return;
         }
@@ -70,21 +114,35 @@ impl Widened {
                     Some((range, _)) => (None, range.start),
                     None => (None, usize::MAX),
                 };
+                let gap = behind.gaps.partition_point(|gap| gap.range.end <= at);
+                let gap = behind.gaps.get(gap).map(|gap| &gap.range);
+                let end = gap.map_or(end, |gap| end.min(gap.end));
                 let len = (end - at).min(word.len());
                 // (the text is another one while it is built without the marks of `unicode-bidi`)
                 let len = (len..=word.len()).find(|len| word.is_char_boundary(*len));
                 let (now, later) = word.split_at(len.unwrap_or(word.len()));
                 if let Some(more) = more {
-                    builder.push_style_modification_span(&[StyleProperty::LetterSpacing(
-                        spacing + more,
-                    )]);
-                    nth += 1;
+                    let spaced = [
+                        StyleProperty::LetterSpacing(spacing + more),
+                        StyleProperty::FontFeatures(FontFeatures::List(Cow::Borrowed(
+                            behind.features,
+                        ))),
+                    ];
+                    let is_joined = spacing == 0.0 && gap.is_some_and(|gap| gap.start <= at);
+                    builder.push_style_modification_span(match is_joined {
+                        true => &spaced,
+                        false => &spaced[..1],
+                    });
                 }
                 push(builder, now);
                 if more.is_some() {
                     builder.pop_style_span();
                 }
                 at += now.len();
+                if gap.is_some_and(|gap| gap.end == at) {
+                    (behind.mark)(builder);
+                }
+                nth += usize::from(next.is_some_and(|(range, _)| range.end <= at));
                 word = later;
             }
         }

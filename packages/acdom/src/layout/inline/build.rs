@@ -288,7 +288,12 @@ fn push_inside_marker(
         Marker::String(text) => {
             let start = builder.text().len();
             let spacing = acss_to_parley::letter_spacing(style);
-            widened.push(builder, text, spacing, |builder, text| {
+            let behind = &mut super::justify::Behind {
+                gaps: &[],
+                features: &[],
+                mark: |_: &mut TreeBuilder<TextBrush>| {},
+            };
+            widened.push(builder, text, spacing, behind, |builder, text| {
                 builder.push_text(text);
             });
             breaks.text(
