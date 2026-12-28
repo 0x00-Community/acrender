@@ -120,6 +120,7 @@ input {
 ::placeholder {
     color: color-mix(in srgb, currentcolor 54%, transparent);
     -webkit-text-security: none;
+    text-overflow: inherit;
 }
 
 /* https://html.spec.whatwg.org/#hidden-elements */

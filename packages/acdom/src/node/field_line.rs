@@ -34,6 +34,30 @@ impl Node {
         (start, f64::from(down))
     }
 
+    /// The mark that a line of this text field, or of its placeholder, ends in where it has no more room
+    /// (`text-overflow`), and how far that is from the start of the line, in CSS px. There is none while
+    /// the field has the focus, as in Chrome
+    pub fn text_field_mark(&self, placeholder: bool) -> Option<(&Layout<TextBrush>, f64)> {
+        let input = self.element_data()?.text_input_data()?;
+        let mark = input.marks[usize::from(placeholder)].as_ref()?;
+        if self.is_focussed() {
+            return None;
+        }
+        let (text, scrolled) = match placeholder {
+            true => (input.placeholder.as_ref()?, 0.0),
+            false if input.is_multiline => (&input.editor, 0.0),
+            false => (&input.editor, input.scroll_offset),
+        };
+        let text = text.try_layout()?;
+        let start = match placeholder {
+            true => self.placeholder_place(text).0,
+            false => self.text_field_start(text),
+        };
+        let (beside_button, room) = self.text_field_box();
+        let end = f64::from(beside_button + room + scrolled) - start;
+        Some((mark.try_layout()?, end))
+    }
+
     fn start_of_text(&self, text: &Layout<TextBrush>, style: &ComputedStyle) -> f64 {
         if !self.is_one_line_field() {
             return 0.0;
@@ -118,4 +142,46 @@ fn share_before(style: &ComputedStyle, rtl: bool) -> f32 {
         Alignment::Center => return 0.5,
     };
     if at_right { 1.0 } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{BaseDocument, DocumentConfig, test_html};
+
+    /// Chrome 159: a field ends its text in what its `text-overflow` says, but while it has the focus;
+    /// so it does its placeholder's, unless that says something else
+    #[test]
+    fn a_field_marks_where_its_text_is_cut() {
+        let html = "<style>input { width: 100px; padding: 0; border: 0; text-overflow: ellipsis }\
+            .clip::placeholder { text-overflow: clip }</style>\
+            <input id=a value='a long text that is cut'><input id=b placeholder='a long text that is cut'>\
+            <input id=c class=clip placeholder=x><input id=d value=x style='text-overflow: clip'>\
+            <textarea id=e style='text-overflow: \"cut\"'></textarea>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(test_html::go_mono_font_ctx()),
+            ..Default::default()
+        };
+        let mut doc = test_html::load(html, config);
+        doc.resolve(0.0);
+        let mark = |doc: &BaseDocument, id: &str, placeholder: bool| {
+            let node = doc.get_node(doc.get_element_by_id(id).unwrap()).unwrap();
+            let mark = node.text_field_mark(placeholder);
+            mark.map(|(mark, end)| (mark.lines().count(), end))
+        };
+        assert_eq!(mark(&doc, "a", false), Some((1, 100.0)));
+        assert_eq!(mark(&doc, "a", true), None);
+        assert_eq!(mark(&doc, "b", true), Some((1, 100.0)));
+        assert_eq!(mark(&doc, "c", true), None);
+        assert_eq!(mark(&doc, "d", false), None);
+        assert!(mark(&doc, "e", false).is_some());
+        let a = doc.get_element_by_id("a").unwrap();
+        doc.set_focus_to(a);
+        doc.resolve(0.0);
+        assert_eq!(mark(&doc, "a", false), None);
+        doc.clear_focus();
+        doc.resolve(0.0);
+        assert!(mark(&doc, "a", false).is_some());
+    }
 }

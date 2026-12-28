@@ -408,6 +408,15 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// What cuts the lines of this text field, or its placeholder's (`text-overflow`)
+    fn mark_of_field(&self, placeholder: bool) -> Option<crate::text::Ellipsis<'_>> {
+        let (marker, end) = self.node.text_field_mark(placeholder)?;
+        Some(crate::text::Ellipsis {
+            end: (end * self.scale) as f32,
+            marker,
+        })
+    }
+
     fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
         // Render the text in text inputs
         if let Some(input_data) = self.text_input {
@@ -490,7 +499,7 @@ impl ElementCx<'_, '_> {
                     self.transform * Affine::translate(at - Vec2::new(scroll_x, scroll_y)),
                     self.scale,
                     self.node.id,
-                    None,
+                    self.mark_of_field(true),
                     Some(placeholder_text),
                     &mut draw_text_context,
                     &self.screen(),
@@ -505,7 +514,7 @@ impl ElementCx<'_, '_> {
                 transform,
                 self.scale,
                 self.node.id,
-                None,
+                self.mark_of_field(false),
                 Some(input_data.editor.raw_text()),
                 &mut draw_text_context,
                 &self.screen(),

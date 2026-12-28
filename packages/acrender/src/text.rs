@@ -1878,7 +1878,7 @@ pub(crate) fn stroke_text<'a>(
                 && root_style.is_none_or(|style| shown(style))
             {
                 let at = (x, painted.run.baseline());
-                let color = color_of_root();
+                let color = color.unwrap_or_else(color_of_root);
                 let marker = ellipsis.marker;
                 draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
             }

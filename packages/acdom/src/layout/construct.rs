@@ -2,6 +2,7 @@ use crate::generated::GeneratedImage;
 use crate::layout::editable::holds_line_when_empty;
 use crate::layout::text_transform::CaseTransform;
 use crate::traits::node_id::NodeId;
+use acss::values::text::OverflowSide;
 use core::str;
 use std::sync::Arc;
 
@@ -1374,6 +1375,34 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     if let Some(placeholder) = text_input_data.placeholder.as_mut() {
         placeholder.refresh_layout(font_ctx, layout_ctx);
     }
+    // acrender: what its lines end in where they are cut; the placeholder's too, unless either says so
+    let cut = |style: Option<&std::sync::Arc<acss::ComputedStyle>>| {
+        let sides = &style?.groups.text_overflow().0;
+        match sides.last()? {
+            OverflowSide::Clip => None,
+            OverflowSide::Ellipsis => Some("\u{2026}".to_owned()),
+            OverflowSide::String(text) => Some(text.replace(['\r', '\n'], " ")),
+        }
+    };
+    let own_cut = cut(style.as_ref());
+    let placeholder_cut = (own_cut.as_ref())
+        .and_then(|_| {
+            cut(text_input_data
+                .placeholder_style
+                .as_ref()
+                .or(style.as_ref()))
+        })
+        .filter(|_| text_input_data.placeholder.is_some());
+    text_input_data.marks =
+        [(own_cut, &own), (placeholder_cut, &of_placeholder)].map(|(mark, look)| {
+            let mark = mark.filter(|mark| !mark.is_empty())?;
+            let mut editor = Box::new(parley::PlainEditor::new(16.0));
+            crate::fonts::seed_fallbacks(&mut font_ctx.collection, &mark);
+            editor.set_text(&mark);
+            configure(&mut editor, look);
+            editor.refresh_layout(font_ctx, layout_ctx);
+            Some(editor)
+        });
     // acrender: the field's average and widest character widths size it by its `size` / `cols`
     let mut zero = parley::PlainEditor::new(16.0);
     zero.set_text("0");

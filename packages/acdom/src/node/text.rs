@@ -454,6 +454,9 @@ pub struct TextInputData {
     pub line_height: f32,
     /// acrender: the style of `::placeholder`, which the placeholder is laid out and painted with
     pub placeholder_style: Option<std::sync::Arc<acss::ComputedStyle>>,
+    /// acrender: the marks that the field's lines and its placeholder's end in where they are cut
+    /// (`text-overflow`), in the style of each
+    pub(crate) marks: [Option<Box<parley::PlainEditor<TextBrush>>>; 2],
     /// acrender: how `-webkit-text-security` and `text-transform` show the text, and the text
     changed: Option<(CaseTransform, String)>,
 }
@@ -477,6 +480,7 @@ impl TextInputData {
             extra_width: 0.0,
             line_height: 0.0,
             placeholder_style: None,
+            marks: [None, None],
             changed: None,
         }
     }
