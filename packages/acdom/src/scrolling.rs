@@ -303,7 +303,7 @@ impl BaseDocument {
         let Some(node) = self.nodes.get_mut(node_id) else {
             return;
         };
-        let content = node.final_layout().content_box_size();
+        let content = node.text_field_room();
         let Some(input) = node
             .element_data_mut()
             .and_then(|element| element.text_input_data_mut())
@@ -335,7 +335,7 @@ impl BaseDocument {
         let Some(node) = self.nodes.get(node_id) else {
             return false;
         };
-        let content = node.final_layout().content_box_size();
+        let content = node.text_field_room();
         let Some(input) = node
             .element_data()
             .and_then(|element| element.text_input_data())

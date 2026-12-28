@@ -420,8 +420,13 @@ impl ElementCx<'_, '_> {
                 (scroll_offset, 0.0)
             };
 
-            let transform = self.transform
-                * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
+            // acrender: with `text` as far in as the alignment and the indent have it
+            let placed = |text| {
+                let start = self.node.text_field_start(text);
+                let x = (pos.x + start) * self.scale - scroll_x;
+                self.transform * Affine::translate((x, pos.y * self.scale - scroll_y))
+            };
+            let transform = placed(input_data.editor.try_layout().unwrap());
 
             let mut repainted = None;
             if self.node.is_focussed() {
@@ -474,7 +479,7 @@ impl ElementCx<'_, '_> {
                     scene,
                     layout.lines(),
                     self.context.dom,
-                    transform,
+                    placed(layout),
                     self.scale,
                     self.node.id,
                     None,
@@ -544,15 +549,27 @@ impl ElementCx<'_, '_> {
             let [x0, y0, x1, y1] = crate::text::snap_to_device(transform, [x0, top, x1, bottom]);
             Rect::new(x0, y0, x1, y1)
         };
-        let bar = snap(on_line.x0, on_line.x0);
-        let bar = Rect::new(bar.x0, bar.y0, bar.x0 + thickness, bar.y1);
+        // (it is in the line, or in the field where that is wider)
+        let line_end = layout.map_or(on_line.x0, |layout| {
+            let room = self.node.final_layout().content_box_size().width;
+            let field = f64::from(room) - self.node.text_field_start(layout);
+            (field * self.scale).max(layout.full_width().into())
+        });
+        let end = snap(line_end, line_end).x0 - thickness;
+        let caret = snap(on_line.x0, on_line.x0);
+        let bar = Rect::new(
+            caret.x0.min(end),
+            caret.y0,
+            caret.x0.min(end) + thickness,
+            caret.y1,
+        );
         let across = character.map_or_else(
             || {
                 let space = self.context.dom.zero_advance(self.node.id) * self.scale;
                 let is_rtl = layout.is_some_and(|layout| layout.is_rtl());
                 match is_rtl {
-                    true => (bar.x0 - space, bar.x0),
-                    false => (bar.x0, bar.x0 + space),
+                    true => (caret.x0 - space, caret.x0),
+                    false => (caret.x0, caret.x0 + space),
                 }
             },
             |(_, x0, x1)| (x0, x1),

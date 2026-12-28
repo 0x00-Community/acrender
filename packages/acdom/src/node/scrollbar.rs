@@ -107,7 +107,7 @@ impl Node {
     /// not know; none for any other element
     pub(crate) fn text_field_scroll(&self) -> Option<(Point<f64>, Point<f64>)> {
         let input = self.element_data()?.text_input_data()?;
-        let content = self.final_layout().content_box_size();
+        let content = self.text_field_room();
         let most = input.max_scroll_offset(content.width, content.height);
         let along = |v: f32| match input.is_multiline {
             true => Point {

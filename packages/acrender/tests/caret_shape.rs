@@ -123,3 +123,66 @@ fn a_block_of_one_colour_shows_on_a_character_of_a_page() {
         assert_eq!(fills.collect::<Vec<_>>(), [wanted], "{css}");
     }
 }
+
+/// Where the first glyph and the caret, which is at the end of the text, are in a field 400px wide, in px
+fn placed(attributes: &str, css: &str) -> (Option<f64>, f64) {
+    let mut doc = support::resolved(&format!(
+        "<!DOCTYPE html><style>body {{ margin: 0 }} input {{ all: unset; display: block; \
+         font: 20px/60px monospace; width: 400px; {css} }}</style><input id=f {attributes}>"
+    ));
+    let field = support::by_id(&doc, "f");
+    doc.set_focus_to(field);
+    doc.with_text_input(field, |mut driver| driver.move_to_text_end());
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 600, 0, 0);
+    let (mut text, mut caret) = (None, f64::NAN);
+    for command in &scene.commands {
+        match command {
+            RenderCommand::Fill(fill) if fill.shape.bounding_box().width() < 100.0 => {
+                let at = fill
+                    .transform
+                    .transform_rect_bbox(fill.shape.bounding_box());
+                caret = at.x0;
+            }
+            RenderCommand::GlyphRun(run) => {
+                let glyph = kurbo::Point::new(f64::from(run.glyphs[0].x), 0.0);
+                text = Some((run.transform * glyph).x);
+            }
+            _ => {}
+        }
+    }
+    (text, caret)
+}
+
+#[test]
+fn the_text_of_a_field_is_where_its_alignment_and_its_indent_have_it() {
+    let (text, end) = placed("value=abcd", "");
+    assert_eq!(text, Some(0.0));
+    let wide = |css: &str, from: f64| {
+        let (at, caret) = placed("value=abcd", css);
+        let at = at.expect("text");
+        assert!((at - from).abs() < 1.0, "{css}: {at}, not {from}");
+        assert!((caret - at - end).abs() <= 1.0, "{css}: {caret}");
+    };
+    wide("text-align: right", 400.0 - end);
+    wide("text-align: end", 400.0 - end);
+    wide("text-align: center", 200.0 - end / 2.0);
+    wide("text-indent: 30px", 30.0);
+    wide("text-indent: 10%; text-align: right", 400.0 - end);
+    wide("text-indent: 40px; text-align: center", 220.0 - end / 2.0);
+    wide("direction: rtl", 400.0 - end);
+    wide("direction: rtl; text-align: left", 0.0);
+    wide("text-indent: -900px", -900.0);
+}
+
+#[test]
+fn the_caret_is_in_the_field() {
+    for css in ["text-align: right", "direction: rtl", "text-align: end"] {
+        assert_eq!(placed("", css), (None, 399.0), "{css}");
+    }
+    assert_eq!(placed("", "text-align: center"), (None, 200.0));
+    let (hint, caret) = placed("placeholder=abcd", "text-align: right");
+    assert!(hint.is_some_and(|x| x < 380.0 && x > 300.0), "{hint:?}");
+    assert_eq!(caret, 399.0);
+}

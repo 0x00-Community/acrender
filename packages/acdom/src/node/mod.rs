@@ -3,6 +3,7 @@
 mod attributes;
 mod baseline; // acrender
 mod element;
+mod field_line; // acrender
 #[cfg(feature = "file-input")]
 mod file_input; // acrender
 mod gauge; // acrender
