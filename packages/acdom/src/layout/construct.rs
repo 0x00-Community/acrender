@@ -351,10 +351,14 @@ fn push_hoisted_children_and_pseudos(
     let wraps_inlines = wrap.is_some_and(|wrap| wraps_inline_boxes(wrap.needs_wrap));
     for child_id in doc.nodes[container_node_id].boxes_and_pseudos() {
         let child = &doc.nodes[child_id];
-        // acrender: white space after inline content separates it from the next
-        let between = || wraps_inlines && out.inline_run_open(doc);
+        // acrender: white space after inline content separates it from the next; between the items
+        // of a flex or grid container it is nothing, whatever `white-space` says
+        let is_space = match wraps_inlines || wrap.is_none() {
+            true => child.is_collapsible_whitespace_node(),
+            false => child.is_whitespace_node(),
+        };
         if child.data.kind() == NodeKind::Comment
-            || child.is_collapsible_whitespace_node() && !between()
+            || is_space && !out.inline_run_open(doc)
             || child.is_in_top_layer()
         {
             continue;
@@ -1122,10 +1126,11 @@ fn collect_complex_layout_children(
         // Skip comment nodes. Note that we do *not* skip `Display::None` nodes as they may need to be hidden.
         // Taffy knows how to deal with `Display::None` children.
         //
-        // Also hide all-whitespace flexbox children as these should be ignored, and collapsible
+        // Also hide all-whitespace flexbox children as these should be ignored (after other text they
+        // go on with it: `{first} {last}` of a template is three text nodes), and collapsible
         // whitespace after a table part, which generates no box in the anonymous table
         if child_node_kind == NodeKind::Comment
-            || (hide_whitespace && is_whitespace_node)
+            || (hide_whitespace && is_whitespace_node && !out.inline_run_open(doc))
             || between_table_parts
         {
             // return;

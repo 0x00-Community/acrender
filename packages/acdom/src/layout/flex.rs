@@ -952,6 +952,29 @@ mod tests {
         sizes(&html)
     }
 
+    /// `{first} {last}` of a template is three text nodes, in one item as in Chrome
+    #[test]
+    fn white_space_between_texts_is_kept_in_their_item() {
+        let of = |style: &str, content: &str| {
+            sizes(&format!(
+                "<div id=a style='display: inline-flex; {style}'>{content}</div>"
+            ))[0]
+        };
+        let is_grid = "display: inline-grid; grid-auto-flow: column";
+        for style in ["", is_grid, "white-space: pre"] {
+            let whole = of(style, "ab cd<b>e</b>");
+            assert_eq!(of(style, "ab<!-- --> <!-- -->cd<b>e</b>"), whole, "{style}");
+            let in_contents = "ab<i style='display: contents'> </i>cd<b>e</b>";
+            assert_eq!(of(style, in_contents), whole, "{style}");
+            let leading = " <!-- -->ab<!-- --> <!-- -->cd<b>e</b> <b></b>";
+            assert_eq!(of(style, leading), whole, "{style}");
+            assert_eq!(
+                of(style, "<b>ab</b> <b>e</b>"),
+                of(style, "<b>ab</b><b>e</b>")
+            );
+        }
+    }
+
     #[cfg(feature = "floats")]
     #[test]
     fn a_percentage_in_a_float_is_of_nothing_until_that_has_a_width() {
