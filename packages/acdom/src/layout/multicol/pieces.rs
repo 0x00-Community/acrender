@@ -102,9 +102,12 @@ pub(super) struct Chunks {
     /// Before the first place it can break at, and after the last
     first: f64,
     last: f64,
-    /// The highest, but for those in the boxes in it
+    /// The highest, but for those in the boxes in it and those after a box that spans all columns,
+    /// which are in another row
     most: f64,
     whole: bool,
+    /// Whether there is a box that spans all columns in it
+    spanned: bool,
 }
 
 #[derive(Debug, Default)]
@@ -219,6 +222,8 @@ struct Runs {
     first: Option<f64>,
     most: f64,
     run: f64,
+    /// `most` before the first box that spans all columns
+    before_spanner: Option<f64>,
 }
 
 impl Runs {
@@ -227,6 +232,7 @@ impl Runs {
             first: None,
             most: 0.0,
             run: edge,
+            before_spanner: None,
         }
     }
 
@@ -240,6 +246,9 @@ impl Runs {
         self.run += chunks.first;
         if !chunks.whole {
             self.end();
+            if chunks.spanned {
+                self.before_spanner.get_or_insert(self.most);
+            }
             self.run = chunks.last;
         }
     }
@@ -251,8 +260,9 @@ impl Runs {
         Chunks {
             first: self.first.unwrap_or(last),
             last,
-            most: self.most,
+            most: self.before_spanner.unwrap_or(self.most),
             whole,
+            spanned: self.before_spanner.is_some(),
         }
     }
 }
@@ -918,6 +928,7 @@ impl Piece {
             last: self.height,
             most: self.height,
             whole: true,
+            spanned: false,
         };
         let (above, below) = self.edges;
         self.chunks = match &self.inside {
@@ -930,6 +941,7 @@ impl Piece {
                 for piece in pieces.iter().filter(|piece| piece.in_flow()) {
                     if piece.role == Role::Spanner {
                         runs.end();
+                        runs.before_spanner.get_or_insert(runs.most);
                         after = Break::Auto;
                         continue;
                     }
@@ -957,6 +969,7 @@ impl Piece {
                     last: most(|piece| piece.chunks.last),
                     most: 0.0,
                     whole: pieces.iter().all(|piece| piece.chunks.whole),
+                    spanned: false,
                 }
             }
             Inside::Lines(lines) => {
@@ -976,6 +989,7 @@ impl Piece {
                         last: last.1 - widows.0,
                         most: 0.0,
                         whole: lines.orphans >= count,
+                        spanned: false,
                     });
                     end = last.1;
                 }

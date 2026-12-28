@@ -257,6 +257,27 @@ const CASES: &[Case] = &[
         ],
     ),
     (
+        "spanhigh",
+        r#"<div id=m style="columns:3;width:320px;column-gap:10px;line-height:20px"><div id=a style="height:60px"></div><div id=s style="column-span:all;height:10px"></div><div id=b style="height:200px;break-inside:avoid"></div></div>"#,
+        &[
+            "m: 0 0 320 230",
+            "a: 0 0 100 20 | 110 0 100 20 | 220 0 100 20",
+            "s: 0 20 320 10",
+            "b: 0 30 100 200",
+        ],
+    ),
+    (
+        "spanhighin",
+        r#"<div id=m style="columns:3;width:320px;column-gap:10px;line-height:20px"><div><div id=a style="height:60px"></div><div id=s style="column-span:all;height:10px"></div><div id=b><img style="width:10px;height:200px;vertical-align:top"></div></div><div id=e style="height:30px"></div></div>"#,
+        &[
+            "m: 0 0 320 230",
+            "a: 0 0 100 20 | 110 0 100 20 | 220 0 100 20",
+            "s: 0 20 320 10",
+            "b: 0 30 100 200",
+            "e: 110 30 100 30",
+        ],
+    ),
+    (
         "span2",
         r#"<div id=m style="columns:2;width:210px;column-gap:10px;line-height:20px"><span>l</span><br><span>l</span><br><span>l</span><br><h2 id=s style="column-span:all;margin:5px 0">x</h2><h2 id=s2 style="column-span:all;margin:15px 0">x</h2><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div>"#,
         &["m: 0 0 210 155", "s: 0 45 210 20", "s2: 0 80 210 20"],
