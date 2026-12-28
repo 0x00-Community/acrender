@@ -494,6 +494,10 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
+        // acrender
+        if let Some(width) = self.least_width_of_control(node_id, inputs) {
+            return taffy::LayoutOutput::from_outer_size(Size { width, height: 0.0 });
+        }
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
         let node = &mut self.nodes[dom_node_id(node_id)];
         let native_appearance = node.has_native_appearance(); // acrender

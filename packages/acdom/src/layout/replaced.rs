@@ -203,6 +203,12 @@ pub(super) fn compute_replaced_layout(
         height: parent_size.height,
     };
 
+    // acrender: what an item of a flex container is no smaller than (its automatic minimum) is not that
+    let basis_of_max = match sizing_mode == SizingMode::ContentSize && !context.in_least_width {
+        true => parent_size,
+        false => basis_for_max_and_preferred,
+    };
+
     // `stretch` fills the containing block (less margins) when its size is definite, and
     // behaves as `auto` otherwise.
     // See https://drafts.csswg.org/css-sizing-4/#stretch-fit-sizing
@@ -241,7 +247,7 @@ pub(super) fn compute_replaced_layout(
             .maybe_add(adjustment),
         max: style
             .max_size()
-            .maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value)
+            .maybe_resolve(basis_of_max, &resolve_calc_value)
             .maybe_add(adjustment),
     };
 

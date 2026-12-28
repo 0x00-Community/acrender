@@ -16,6 +16,7 @@ use taffy::{
 
 use super::ratio::{Place, Ratio};
 use super::{LayoutPassState, dom_node_id, resolve_calc_value, taffy_node_id};
+use crate::local_name;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Keyword {
@@ -657,7 +658,7 @@ impl LayoutPassState<'_> {
         }
     }
 
-    fn is_column(&self, node_id: NodeId) -> bool {
+    pub(super) fn is_column(&self, node_id: NodeId) -> bool {
         let node = &self.nodes[dom_node_id(node_id)];
         node.taffy_display() == taffy::Display::Flex
             && matches!(

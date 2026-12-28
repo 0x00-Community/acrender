@@ -468,6 +468,13 @@ input[type="button" i] {
     display: inline-block;
 }
 
+/* acrender: the label of one that is a value is on one line, as in Chrome's html.css */
+input[type="submit" i],
+input[type="reset" i],
+input[type="button" i] {
+    white-space: pre;
+}
+
 /* acrender: Chrome's html.css colours of disabled controls (its theme draws a native one's face and
    frame in its own, render/form_controls.rs) */
 input:disabled,
