@@ -1320,6 +1320,19 @@ mod tests {
     }
 
     #[test]
+    fn heights_in_the_shadow_tree_of_a_replaced_element_are_parts_of_its_height() {
+        let doc = page(
+            "<div style='height: 300px; line-height: 0'>
+             <video id=v style='width: 200px; height: 100px'></video>
+             <x-shadow><div id=all style='height: 100%'><b id=half style='display: block; height: 50%'></b></div></x-shadow>
+             </div>",
+        );
+        assert_eq!(rect(&doc, "v")[2..], [200.0, 100.0]);
+        assert_eq!(rect(&doc, "all")[2..], [200.0, 100.0]);
+        assert_eq!(rect(&doc, "half")[2..], [200.0, 50.0]);
+    }
+
+    #[test]
     fn a_large_host_is_slotted_and_emptied_quickly() {
         let mut doc = page("<div id=host></div><x-shadow><slot></slot></x-shadow>");
         let host = by_id(&doc, "host");

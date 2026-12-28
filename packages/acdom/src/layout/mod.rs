@@ -238,6 +238,7 @@ fn is_no_containing_block(node: &Node) -> bool {
         || node.display_style().is_some_and(|display| {
             display.outside() == display::DisplayOutside::Inline
                 && display.inside() == display::DisplayInside::Flow
+                && !(node.data.downcast_element()).is_some_and(is_replaced_element)
         })
 }
 
