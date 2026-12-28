@@ -74,6 +74,18 @@ pub fn outside_hanging(x0: f32, x1: f32, strip: Option<(f32, f32)>) -> Option<(f
     (right > left).then_some((left, right))
 }
 
+/// acrender: the character that a caret before `byte` stands on (`caret-shape: block`): none behind the last one of
+/// a line. `preserves` is as for [`is_taken_out`]
+pub fn character_at<B: Brush>(
+    layout: &parley::Layout<B>,
+    byte: usize,
+    preserves: impl FnOnce(&B) -> bool,
+) -> Option<Cluster<'_, B>> {
+    let cluster = Cluster::from_byte_index(layout, byte)?;
+    let is_there = cluster.text_range().start == byte && !cluster.is_hard_line_break();
+    (is_there && !is_taken_out(&cluster, layout.is_rtl(), preserves)).then_some(cluster)
+}
+
 /// acrender: whether `cluster` is collapsible white space its line ends with (see
 /// [`hanging_white_space`]; `rtl` is its layout's direction, `preserves` whether a run's white
 /// space is preserved, which keeps it there). Chrome takes such white space out of the line, so a

@@ -145,7 +145,7 @@ pub use document::{
 };
 pub use fonts::{BULLET_FONT, decode_font_bytes, seed_text_fallbacks, system_font_ctx}; // acrender
 pub use fonts::{CanvasFont, CanvasTextShaper}; // acrender
-pub use highlights::TextHighlight; // acrender
+pub use highlights::{TextCaret, TextHighlight}; // acrender
 pub use markup5ever::{
     LocalName, Namespace, NamespaceStaticSet, Prefix, PrefixStaticSet, QualName, local_name,
     namespace_prefix, namespace_url, ns,

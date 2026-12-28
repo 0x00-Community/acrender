@@ -44,7 +44,6 @@ use acdom::acss::properties::keywords::{
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::display::{Display, Inside, Internal, Outside};
 use acdom::acss::values::image::ImageOf;
-use acdom::acss::values::outline::AutoOr;
 use acdom::acss::values::transform::ComputedPositionPair;
 
 use kurbo::{self, Affine, BezPath, Insets, Point, Rect, Size, Vec2};

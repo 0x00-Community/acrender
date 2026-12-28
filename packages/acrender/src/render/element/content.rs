@@ -2,9 +2,10 @@ use std::cell::Ref;
 use std::ops::Range;
 
 use acde_scene::corner::LayerShape;
-use acdom::node::MissingImage;
+use acdom::node::{MissingImage, TextInputData};
 use kurbo::{BezPath, Shape as _};
 
+use crate::caret::{CaretLook, CaretShape};
 use crate::render::element::glass::Backdrop;
 use crate::render::mask::Masked;
 
@@ -437,22 +438,15 @@ impl ElementCx<'_, '_> {
                 if !selected.is_painted_with_text() {
                     crate::text::draw_behind(scene, transform, &std::mem::take(&mut behind));
                 }
-                if let Some(cursor) = input_data.editor.cursor_geometry(1.5) {
-                    let caret_color = match &self.style.groups.caret_color().caret {
-                        AutoOr::Auto => values::current_color(&self.style),
-                        AutoOr::Color(caret_color) => values::color(&self.style, caret_color),
-                    };
-
-                    scene.fill(
-                        Fill::NonZero,
-                        transform,
-                        caret_color,
-                        None,
-                        &convert_rect(&cursor),
-                    );
-                };
+                let caret = input_data.editor.cursor_geometry(1.5).and_then(|bar| {
+                    let look = CaretLook::of(&self.style);
+                    let (rect, on) =
+                        self.field_caret(input_data, convert_rect(&bar), look, transform);
+                    scene.fill(Fill::NonZero, transform, look.color, None, &rect);
+                    on.filter(|_| look.text.is_some()).map(|on| (on, look))
+                });
                 let places = places.iter().map(|(rect, line)| (*line, rect.x0, rect.x1));
-                repainted = selected.repainted_at(places, behind);
+                repainted = selected.repainted_at(self.node.id, places, behind, caret);
             }
 
             // Render text
@@ -496,6 +490,68 @@ impl ElementCx<'_, '_> {
                 &self.screen(),
             );
         }
+    }
+
+    /// Where the caret of a text field is that looks like `look`, on the line from `on_line`'s top to its bottom at
+    /// its left, and the character it is on: its line and from where to where it is. It is as high as the font
+    fn field_caret(
+        &self,
+        input: &TextInputData,
+        on_line: Rect,
+        look: CaretLook,
+        transform: Affine,
+    ) -> (Rect, Option<(usize, f64, f64)>) {
+        let thickness = self.scale.round().max(1.0);
+        let focus = input.editor.raw_selection().focus();
+        let layout = input.editor.try_layout();
+        let is_before = focus.affinity() == parley::Affinity::Downstream;
+        let is_bar = !matches!(look.shape, CaretShape::Block | CaretShape::Underscore);
+        let character = layout.filter(|_| is_before && !is_bar);
+        let character = character.and_then(|layout| {
+            let cluster = acdom::node::character_at(layout, focus.index(), |_| true)?;
+            let mut lines = layout.lines();
+            let line = lines.position(|line| line.text_range().contains(&focus.index()))?;
+            let x0 = f64::from(cluster.visual_offset()?);
+            Some((line, x0, x0 + f64::from(cluster.advance())))
+        });
+        let middle = on_line.center().y as f32;
+        let mut lines = layout.into_iter().flat_map(|layout| layout.lines());
+        let line = lines.find(|line| {
+            let metrics = line.metrics();
+            (metrics.block_min_coord..metrics.block_max_coord).contains(&middle)
+        });
+        let (top, bottom) = line.map_or((on_line.y0, on_line.y1), |line| {
+            let font = line.items().find_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) => Some(run.span_metrics()),
+                parley::PositionedLayoutItem::InlineBox(_) => None,
+            });
+            let font = font.or_else(|| layout?.root_span_metrics());
+            let baseline = line.metrics().baseline;
+            font.map_or((on_line.y0, on_line.y1), |font| {
+                let (top, bottom) = (baseline - font.ascent, baseline + font.descent);
+                (top.into(), bottom.into())
+            })
+        });
+        let snap = |x0, x1| {
+            let [x0, y0, x1, y1] = crate::text::snap_to_device(transform, [x0, top, x1, bottom]);
+            Rect::new(x0, y0, x1, y1)
+        };
+        let bar = snap(on_line.x0, on_line.x0);
+        let bar = Rect::new(bar.x0, bar.y0, bar.x0 + thickness, bar.y1);
+        let across = character.map_or_else(
+            || {
+                let space = self.context.dom.zero_advance(self.node.id) * self.scale;
+                let is_rtl = layout.is_some_and(|layout| layout.is_rtl());
+                match is_rtl {
+                    true => (bar.x0 - space, bar.x0),
+                    false => (bar.x0, bar.x0 + space),
+                }
+            },
+            |(_, x0, x1)| (x0, x1),
+        );
+        let across = snap(across.0, across.1);
+        let place = look.place(bar, (across.x0, across.x1), thickness);
+        (place, character.filter(|_| look.shape == CaretShape::Block))
     }
 
     pub(in crate::render) fn draw_marker(&self, scene: &mut impl PaintScene, pos: Point) {

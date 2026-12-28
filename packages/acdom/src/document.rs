@@ -303,6 +303,7 @@ pub struct BaseDocument {
     selected_letters: Vec<(NodeId, usize, usize)>,
     /// acrender: see `highlights.rs`
     pub(crate) text_highlights: Vec<crate::highlights::TextHighlight>,
+    pub(crate) text_caret: Option<crate::highlights::TextCaret>,
     /// acrender: see `layouts`
     pub(crate) layouts: u64,
 
@@ -653,6 +654,7 @@ impl BaseDocument {
             text_selection: TextSelection::default(),
             selected_letters: Vec::new(),
             text_highlights: Vec::new(),
+            text_caret: None,
             layouts: 0,
         };
 

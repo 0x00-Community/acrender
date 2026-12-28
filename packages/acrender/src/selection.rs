@@ -21,6 +21,7 @@ use kurbo::{Rect, Vec2};
 use parley::Layout;
 
 use crate::SELECTION_COLOR;
+use crate::caret::CaretLook;
 use crate::color::Color;
 use crate::text::{ResolvedDecoration, TextShadow, resolved_decoration, text_shadows};
 use crate::values;
@@ -99,6 +100,15 @@ impl Look {
     pub(crate) fn highlight(&self) -> Option<Color> {
         let color = self.background.unwrap_or(SELECTION_COLOR);
         (color.components[3] > 0.0).then_some(color)
+    }
+
+    /// Of the character under a caret that is a block
+    fn of_caret(caret: CaretLook) -> Self {
+        Self {
+            background: Some(caret.color),
+            color: caret.text,
+            ..Self::default()
+        }
     }
 
     fn repaints_text(&self) -> bool {
@@ -196,16 +206,23 @@ impl Selected {
         Repainted::of(layers, !self.named.is_empty())
     }
 
-    /// The same for the lines of a text field, whose editor knows where its selection is. `behind` as for `repainted`
+    /// The same for the lines of the text field `field`, whose editor knows where its selection is, and the
+    /// character under its caret when that is a block. `behind` as for `repainted`
     pub(crate) fn repainted_at(
         &self,
+        field: NodeId,
         places: impl Iterator<Item = (usize, f64, f64)>,
         behind: Vec<Behind>,
+        caret: Option<((usize, f64, f64), CaretLook)>,
     ) -> Option<Repainted> {
         let any = self.looks.iter().any(|(_, look)| look.repaints_text());
         let layer = (any || !behind.is_empty())
             .then(|| Layer::new(places.collect(), self.looks.clone(), Some(behind)));
-        Repainted::of(layer.into_iter().collect(), false)
+        let caret = caret.map(|(place, look)| {
+            let looks = vec![(field, Look::of_caret(look))];
+            Layer::new(vec![place], looks, Some(Vec::new()))
+        });
+        Repainted::of(layer.into_iter().chain(caret).collect(), false)
     }
 }
 
@@ -378,8 +395,10 @@ impl<'dom> Selections<'dom> {
 
     /// What names highlight of the text of the inline root `node`
     fn named(&self, node: NodeId) -> Vec<Named> {
+        let caret = self.doc.text_caret();
+        let caret = caret.filter(|caret| caret.range.0 == node);
         let of_node = self.named.get(&node).map_or(&[][..], Vec::as_slice);
-        if of_node.is_empty() {
+        if of_node.is_empty() && caret.is_none() {
             return Vec::new();
         }
         let texts = self.texts_in(node);
@@ -391,7 +410,17 @@ impl<'dom> Selections<'dom> {
                 looks: texts.iter().filter_map(look).collect(),
             }
         });
-        named.filter(|named| !named.looks.is_empty()).collect()
+        let mut named: Vec<Named> = named.filter(|named| !named.looks.is_empty()).collect();
+        named.extend(caret.and_then(|caret| {
+            let (_, start, end) = caret.range;
+            let style = self.doc.get_node(caret.element)?.style()?;
+            let look = Look::of_caret(CaretLook::of(style));
+            Some(Named {
+                ranges: vec![(start, end)],
+                looks: texts.iter().map(|&id| (id, look.clone())).collect(),
+            })
+        }));
+        named
     }
 
     /// What is selected of the text `node` lays out: an inline root in the selection, or the

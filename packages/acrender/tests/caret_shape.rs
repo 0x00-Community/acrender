@@ -1,0 +1,97 @@
+//! acrender: the caret of a text field in the shapes and the colours of `caret-shape` and `caret-color`, as
+//! Chrome 159 has them
+mod support;
+
+use acde_scene::{Paint, RenderCommand, Scene};
+use kurbo::Shape as _;
+
+type Rgba = [u8; 4];
+/// A caret: its colour, from which letter to which it is, and how high in px
+type Caret = (Rgba, f64, f64, f64);
+/// Glyphs: their colour and how many
+type Glyphs = (Rgba, usize);
+
+const RED: Rgba = [255, 0, 0, 255];
+const BLACK: Rgba = [0, 0, 0, 255];
+const BLUE: Rgba = [0, 0, 255, 255];
+
+fn rgba(paint: &Paint) -> Rgba {
+    match paint {
+        Paint::Solid(color) => color.to_rgba8().to_u8_array(),
+        _ => panic!("not a colour: {paint:?}"),
+    }
+}
+
+/// What is painted of a field with `text` in a monospace font whose caret is before the letter `at`
+fn painted_in(text: &str, css: &str, at: usize) -> (Caret, Vec<Glyphs>) {
+    let mut doc = support::resolved(&format!(
+        "<!DOCTYPE html><style>body {{ margin: 0 }} input {{ all: unset; display: block; color: black; \
+         font: 20px/60px monospace; width: 400px; {css} }}</style><input id=f value=\"{text}\">"
+    ));
+    let field = support::by_id(&doc, "f");
+    doc.set_focus_to(field);
+    doc.with_text_input(field, |mut driver| driver.move_to_byte(at));
+    doc.resolve(0.0);
+    let letter = doc.zero_advance(field);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 600, 0, 0);
+    let (mut caret, mut glyphs) = (None, Vec::new());
+    for command in &scene.commands {
+        match command {
+            RenderCommand::Fill(fill) if fill.shape.bounding_box().width() < 100.0 => {
+                let bounds = fill.shape.bounding_box();
+                let across = [bounds.x0, bounds.x1].map(|x| (x / letter * 10.0).round() / 10.0);
+                caret = Some((rgba(&fill.brush), across[0], across[1], bounds.height()));
+            }
+            RenderCommand::GlyphRun(run) => glyphs.push((rgba(&run.brush), run.glyphs.len())),
+            _ => {}
+        }
+    }
+    (caret.expect("a caret"), glyphs)
+}
+
+fn painted(css: &str, at: usize) -> (Caret, Vec<Glyphs>) {
+    painted_in("abcd", css, at)
+}
+
+#[test]
+fn a_block_is_on_the_character_after_the_caret() {
+    let ((color, from, to, height), glyphs) = painted("caret-shape: block", 1);
+    assert_eq!((color, from, to), ([0, 0, 0, 128], 1.0, 2.0));
+    assert!(
+        (20.0..30.0).contains(&height),
+        "as high as the font: {height}"
+    );
+    assert_eq!(glyphs, [(BLACK, 4)]);
+    let ((_, from, to, _), _) = painted("caret-shape: block", 4);
+    assert_eq!((from, to), (4.0, 5.0), "a \"0\" after the last");
+}
+
+#[test]
+fn an_underscore_is_a_line_under_the_character() {
+    let ((color, from, to, height), _) = painted("caret-shape: underscore; caret-color: red", 2);
+    assert_eq!((color, from, to, height), (RED, 2.0, 3.0, 1.0));
+}
+
+#[test]
+fn the_second_colour_is_that_of_the_character_on_a_block() {
+    let css = "caret-shape: block; caret-color: red blue";
+    let (caret, glyphs) = painted(css, 1);
+    assert_eq!(caret.0, RED);
+    assert_eq!(glyphs, [(BLACK, 3), (BLUE, 1)]);
+    let (_, glyphs) = painted("caret-color: red blue", 1);
+    assert_eq!(glyphs, [(BLACK, 4)], "a bar is on none");
+}
+
+#[test]
+fn a_bar_is_as_it_is_without_a_shape() {
+    let (bar, _) = painted("caret-shape: bar", 1);
+    let (auto, _) = painted("", 1);
+    assert_eq!(bar, auto);
+    let (_, x0, x1, height) = bar;
+    assert_eq!(x0, 1.0);
+    assert!(x1 < 1.2, "a px: {x1} letters");
+    let ((.., empty), _) = painted_in("", "", 0);
+    assert_eq!(height, empty, "as high as the font, not as the line");
+    assert!((20.0..30.0).contains(&height), "{height}");
+}

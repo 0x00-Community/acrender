@@ -12,7 +12,33 @@ pub struct TextHighlight {
     pub ranges: Vec<(NodeId, usize, usize)>,
 }
 
+/// The character under a caret that is a block (`caret-shape: block`), which is painted in the colours of the caret
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextCaret {
+    /// The element whose style says how the caret looks
+    pub element: NodeId,
+    /// The inline root, and the bytes of its text
+    pub range: (NodeId, usize, usize),
+}
+
 impl BaseDocument {
+    pub fn set_text_caret(&mut self, caret: Option<TextCaret>) {
+        self.text_caret = caret;
+    }
+
+    pub fn text_caret(&self) -> Option<TextCaret> {
+        self.text_caret
+    }
+
+    /// How wide a "0" is in the font of `node`, in px of the page
+    pub fn zero_advance(&self, node: NodeId) -> f64 {
+        let style = self.get_node(node).and_then(|n| n.style());
+        style.map_or(0.0, |style| {
+            let zoom = f64::from(style.effective_zoom());
+            crate::font_metrics::zero_advance(&self.font_ctx, style) * zoom
+        })
+    }
+
     /// What is highlighted now, those painted first first; a name comes once, and what several of its ranges
     /// hold is painted once
     pub fn set_text_highlights(&mut self, mut highlights: Vec<TextHighlight>) {

@@ -4,6 +4,7 @@
 #![allow(clippy::collapsible_if)]
 
 mod cache;
+mod caret; // acrender
 mod color;
 mod filters;
 mod gradient;
@@ -30,6 +31,7 @@ use render::DocumentPainter;
 pub use acde_scene as scene;
 pub use acdom;
 pub use cache::{CacheStats, Change, PaintCache, Piece, Run};
+pub use caret::{CaretLook, CaretShape};
 pub use render::placed;
 #[cfg(feature = "svg")]
 pub use render::svg_picture; // acrender
