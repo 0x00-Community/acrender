@@ -19,7 +19,7 @@ use image::{AnimationDecoder, Frames, ImageDecoder, ImageFormat, ImageResult};
 use linebender_resource_handle::Blob;
 
 use crate::image_color::drawn_by;
-use crate::node::{ElementData, ImageData, RasterImageData};
+use crate::node::{ElementData, Gauge, ImageData, Node, RasterImageData};
 use crate::traits::net::Bytes;
 use crate::{BaseDocument, NodeId};
 
@@ -32,6 +32,10 @@ const USUAL: f64 = 100.0;
 const LATE: f64 = 1.0;
 /// How long the thread waits before it looks for images that are gone
 const SWEEP: Duration = Duration::from_secs(5);
+/// What moves in a progress bar without a value goes there and back in this many seconds, as in
+/// Chrome, and is drawn anew after so many
+const THERE_AND_BACK: f64 = 2.5;
+const BAR_FRAME: f64 = 1.0 / 60.0;
 
 static HELD: AtomicUsize = AtomicUsize::new(0);
 
@@ -508,6 +512,12 @@ fn movers(element: &ElementData) -> impl Iterator<Item = Mover> + '_ {
         .filter_map(Mover::of)
 }
 
+/// Whether this is a \<progress\> without a value that is drawn natively
+fn is_moving_bar(node: &Node) -> bool {
+    let gauge = node.element_data().and_then(|element| element.gauge());
+    gauge == Some(Gauge::Progress(None)) && node.has_native_appearance()
+}
+
 impl BaseDocument {
     /// `node` shows other images than before
     pub(crate) fn note_moving_images(&mut self, node: NodeId) {
@@ -515,6 +525,19 @@ impl BaseDocument {
         if element.is_some_and(|element| movers(element).next().is_some()) {
             self.moving_images.insert(node);
         }
+    }
+
+    /// `node` may be a progress bar without a value now, which moves as images do
+    pub(crate) fn note_moving_bar(&mut self, node: NodeId) {
+        if self.nodes.get(node).is_some_and(is_moving_bar) {
+            self.moving_images.insert(node);
+        }
+    }
+
+    /// How far from its start what moves in a progress bar without a value is now, from 0 to 1
+    pub fn moving_bar_position(&self) -> f64 {
+        let at = (self.animation_clock / THERE_AND_BACK).rem_euclid(1.0) * 2.0;
+        at.min(2.0 - at)
     }
 
     /// Whether there are images that move, on the screen or not
@@ -535,16 +558,18 @@ impl BaseDocument {
                 return false;
             };
             let movers: Vec<Mover> = movers(element).collect();
-            if movers.is_empty() {
+            let bar = is_moving_bar(&self.nodes[node]);
+            if movers.is_empty() && !bar {
                 return false;
             }
             if !self.is_on_screen(node) {
                 return true;
             }
-            let mut changed = false;
-            for mover in movers {
-                let (moved, next) =
-                    *(known.entry(mover.key())).or_insert_with(|| mover.advance(now));
+            let mut changed = bar;
+            let moved = movers
+                .into_iter()
+                .map(|mover| *(known.entry(mover.key())).or_insert_with(|| mover.advance(now)));
+            for (moved, next) in moved.chain(bar.then_some((true, Some(now + BAR_FRAME)))) {
                 changed |= moved;
                 let earliest = self.images_move_at.into_iter().chain(next);
                 self.images_move_at = earliest.reduce(f64::min);

@@ -232,6 +232,7 @@ impl BaseDocument {
         }
         if !pseudo {
             self.note_base_select(node_id);
+            self.note_moving_bar(node_id);
         }
         self.scroll_anchors_restyled(node_id, old.as_deref(), new.as_deref());
         self.repaint_decorated(node_id, old.as_deref(), new.as_deref());

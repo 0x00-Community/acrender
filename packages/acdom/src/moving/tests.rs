@@ -224,3 +224,36 @@ fn an_svg_image_moves_from_when_it_is_first_shown() {
     at(&mut doc, 5.0);
     assert_eq!((width(&doc), doc.wakes_at()), (Some(0.5), None));
 }
+
+#[test]
+fn a_progress_bar_without_a_value_moves() {
+    let mut doc = page(
+        "<progress id=a></progress><progress id=b value=1></progress>
+         <progress id=c style='appearance: none'></progress>",
+    );
+    at(&mut doc, 5.0);
+    let next = doc.wakes_at().unwrap();
+    assert!((5.0..5.1).contains(&next), "{next}");
+    assert!(doc.moving_bar_position() < 0.001);
+    let before = ["a", "b", "c"].map(|id| epoch(&doc, id));
+    doc.resolve(5.625);
+    assert!((doc.moving_bar_position() - 0.5).abs() < 0.001);
+    let after = ["a", "b", "c"].map(|id| epoch(&doc, id));
+    let painted: Vec<bool> = (0..3).map(|i| after[i] != before[i]).collect();
+    assert_eq!(painted, [true, false, false]);
+
+    let value = |doc: &mut BaseDocument, id: &str, value: Option<&str>| {
+        let node = doc.get_element_by_id(id).unwrap();
+        let name = crate::qual_name!("value");
+        match value {
+            Some(value) => doc.mutate().set_attribute(node, name, value),
+            None => doc.mutate().clear_attribute(node, name),
+        }
+    };
+    value(&mut doc, "a", Some("0.5"));
+    at(&mut doc, 6.0);
+    assert_eq!(doc.wakes_at(), None);
+    value(&mut doc, "b", None);
+    doc.resolve(7.0);
+    assert!(doc.wakes_at().is_some());
+}

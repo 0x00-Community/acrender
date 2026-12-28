@@ -655,6 +655,9 @@ impl DocumentMutator<'_> {
 
         if (tag, attr) == tag_and_attr!("input", "checked") {
             element.set_checkbox_input_checked(false);
+        } else if (tag, attr) == tag_and_attr!("progress", "value") {
+            // acrender
+            self.doc.note_moving_bar(node_id);
         } else if (tag, attr) == tag_and_attr!("base", "href") {
             self.doc.update_base_url();
         } else if (tag, attr) == tag_and_attr!("link", "href")
