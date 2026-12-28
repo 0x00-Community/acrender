@@ -225,6 +225,8 @@ impl ElementCx<'_, '_> {
             return None;
         }
         Some(crate::text::Ellipsis {
+            start: 0.0,
+            rtl: text_layout.layout.is_rtl(),
             end: self.frame.content_box.width().max(unrounded) as f32,
             marker,
         })
@@ -410,8 +412,10 @@ impl ElementCx<'_, '_> {
 
     /// What cuts the lines of this text field, or its placeholder's (`text-overflow`)
     fn mark_of_field(&self, placeholder: bool) -> Option<crate::text::Ellipsis<'_>> {
-        let (marker, end) = self.node.text_field_mark(placeholder)?;
+        let (marker, (start, end), rtl) = self.node.text_field_mark(placeholder)?;
         Some(crate::text::Ellipsis {
+            start: (start * self.scale) as f32,
+            rtl,
             end: (end * self.scale) as f32,
             marker,
         })
@@ -429,18 +433,13 @@ impl ElementCx<'_, '_> {
             };
 
             // Apply the scroll offset (stored in CSS pixels, scaled here to device pixels) so
-            // that the caret stays visible. Single-line inputs scroll horizontally; multi-line
-            // inputs scroll vertically.
-            let scroll_offset = input_data.scroll_offset as f64 * self.scale;
-            let (scroll_x, scroll_y) = if input_data.is_multiline {
-                (0.0, scroll_offset)
-            } else {
-                (scroll_offset, 0.0)
-            };
+            // that the caret stays visible.
+            let scrolled = input_data.scroll_offset;
+            let scrolled = Vec2::new(scrolled.x, scrolled.y) * self.scale;
 
             // acrender: with the text as far in as the alignment and the indent have it
             let start = (self.node).text_field_start(input_data.editor.try_layout().unwrap());
-            let at = Vec2::new(pos.x + start, pos.y) * self.scale - Vec2::new(scroll_x, scroll_y);
+            let at = Vec2::new(pos.x + start, pos.y) * self.scale - scrolled;
             let transform = self.transform * Affine::translate(at);
 
             let mut repainted = None;
@@ -496,7 +495,7 @@ impl ElementCx<'_, '_> {
                     scene,
                     layout.lines(),
                     self.context.dom,
-                    self.transform * Affine::translate(at - Vec2::new(scroll_x, scroll_y)),
+                    self.transform * Affine::translate(at - scrolled),
                     self.scale,
                     self.node.id,
                     self.mark_of_field(true),

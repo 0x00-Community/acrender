@@ -1177,8 +1177,11 @@ fn inside(doc: &BaseDocument, mut node: NodeId, ancestor: NodeId) -> bool {
 
 /// acrender: where lines end in a mark, "…" or another string (`text-overflow`).
 pub(crate) struct Ellipsis<'a> {
-    /// The width of the box's content box, in layout units.
+    /// From where on the line to where the box's content box is, in layout units.
+    pub start: f32,
     pub end: f32,
+    /// Whether lines go over the start, as those from right to left do.
+    pub rtl: bool,
     /// The mark shaped in the box's own style.
     pub marker: &'a parley::Layout<TextBrush>,
 }
@@ -1471,12 +1474,11 @@ pub(crate) fn stroke_text<'a>(
         // for the mark onwards are dropped, and it is drawn after the last glyph kept. A line from right
         // to left goes over the left side
         let (line_start, line_advance) = (line.metrics().offset, line.metrics().advance);
-        let mut cut = ellipsis.as_ref().and_then(|(e, width)| match rtl {
+        let mut cut = ellipsis.as_ref().and_then(|(e, width)| match e.rtl {
             false => (line_start + line_advance - line.metrics().hanging_advance > e.end + 0.5)
                 .then_some(Kept::Before(e.end - width)),
-            true => {
-                (line_start + line.metrics().hanging_advance < -0.5).then_some(Kept::After(*width))
-            }
+            true => (line_start + line.metrics().hanging_advance < e.start - 0.5)
+                .then_some(Kept::After(e.start + width)),
         });
         // (whether nothing of the line is kept behind here)
         let mut is_over = false;

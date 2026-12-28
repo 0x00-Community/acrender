@@ -74,6 +74,33 @@ fn a_line_from_right_to_left_is_cut_at_its_left_end() {
     assert!(first < 24 + alone.0, "{first} {alone:?}");
 }
 
+/// A field from right to left has the start of its text at its right end, and the mark at the left one
+#[test]
+fn a_field_ends_with_its_mark_where_its_text_is_cut() {
+    let field = |rest: &str| {
+        drawn(&format!(
+            "<style>input {{ font: 20px/40px monospace; width: 124px; height: 40px; padding: 0; border: 0 }}</style>\
+             <input {rest}>"
+        ))
+    };
+    let line = |rest: &str| drawn(&format!("<div style='{CLIPS}'>{rest}</div>"));
+    let long = "value=llllllllllllllllllll";
+    let cut = field(&format!("{long} style='text-overflow: \"end\"'"));
+    close(dark(&cut, 0..40), dark(&line("lllllllend"), 0..40));
+    let hint = field("placeholder=llllllllllllllllllll style='text-overflow: \"end\"'");
+    assert_ne!(hint.rgba, field("placeholder=llllllllllllllllllll").rgba);
+    let back = field(&format!("{long} dir=rtl style='text-overflow: \"end\"'"));
+    let plain = field(&format!("{long} dir=rtl"));
+    let width = back.width as usize;
+    let differs = |x: usize| {
+        (0..40).any(|y| {
+            back.rgba[(y * width + x) * 4..][..4] != plain.rgba[(y * width + x) * 4..][..4]
+        })
+    };
+    assert!((0..40).any(differs));
+    assert!(!(45..124).any(differs));
+}
+
 #[test]
 fn two_values_are_for_the_left_and_the_right_side() {
     let of = |sides: &str, dir: &str| {

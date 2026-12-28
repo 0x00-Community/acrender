@@ -93,13 +93,13 @@ pub(crate) struct ScrollRange {
 }
 
 impl ScrollRange {
-    const NONE: Self = ScrollRange {
+    pub(crate) const NONE: Self = ScrollRange {
         min: Point::ZERO,
         max: Point::ZERO,
     };
 
     /// What `extent` px of overflow make scrollable, on the far side or on the near one
-    fn new(extent: Point<f64>, reversed: taffy::Point<bool>) -> Self {
+    pub(crate) fn new(extent: Point<f64>, reversed: taffy::Point<bool>) -> Self {
         let axis = |extent: f64, reversed: bool| match reversed {
             true => (0.0 - extent, 0.0),
             false => (0.0, extent),
@@ -267,10 +267,19 @@ impl BaseDocument {
         has_changed
     }
 
-    /// acrender: how far the text field `node_id` has scrolled its text, and how far it can; none
-    /// for any other element
+    /// acrender: how far the text field `node_id` has scrolled its text, and over how much it can;
+    /// none for any other element
     pub fn text_field_scroll(&self, node_id: NodeId) -> Option<(Point<f64>, Point<f64>)> {
-        self.nodes.get(node_id)?.text_field_scroll()
+        let node = self.nodes.get(node_id)?;
+        let range = node.text_field_range()?;
+        let extent = Point {
+            x: range.max.x - range.min.x,
+            y: range.max.y - range.min.y,
+        };
+        Some((
+            node.element_data()?.text_input_data()?.scroll_offset,
+            extent,
+        ))
     }
 
     /// acrender: sets how far the text field `node_id` has scrolled its text; whether that changed it
@@ -285,13 +294,12 @@ impl BaseDocument {
         let Some(input) = element.text_input_data_mut() else {
             return false;
         };
-        let to = if input.is_multiline { to.y } else { to.x } as f32;
         if input.scroll_offset == to {
             return false;
         }
         input.scroll_offset = to;
         element.repaint();
-        match to == 0.0 {
+        match to == Point::ZERO {
             true => self.scrolled_nodes.remove(&node_id),
             false => self.scrolled_nodes.insert(node_id),
         };
@@ -301,29 +309,9 @@ impl BaseDocument {
 
     /// acrender: scrolls the text of the text field `node_id` so that its caret is seen
     pub fn reveal_caret(&mut self, node_id: NodeId) {
-        let Some(node) = self.nodes.get_mut(node_id) else {
+        let node = self.nodes.get(node_id);
+        let Some(to) = node.and_then(|node| node.offset_that_shows_caret()) else {
             return;
-        };
-        let content = node.text_field_room();
-        let Some(input) = node
-            .element_data_mut()
-            .and_then(|element| element.text_input_data_mut())
-            .filter(|_| content.width > 0.0 && content.height > 0.0)
-        else {
-            return;
-        };
-        let before = input.scroll_offset;
-        input.clamp_scroll_offset(content.width, content.height);
-        let to = std::mem::replace(&mut input.scroll_offset, before);
-        let to = match input.is_multiline {
-            true => Point {
-                x: 0.0,
-                y: f64::from(to),
-            },
-            false => Point {
-                x: f64::from(to),
-                y: 0.0,
-            },
         };
         let target = ScrollTarget::Node(node_id);
         self.stop_scroll_animation(target);
@@ -336,19 +324,20 @@ impl BaseDocument {
         let Some(node) = self.nodes.get(node_id) else {
             return false;
         };
-        let content = node.text_field_room();
         let Some(input) = node
             .element_data()
             .and_then(|element| element.text_input_data())
         else {
             return false;
         };
-        let most = match node.is_focussed() {
-            true => input.farthest_scroll_offset(content.width, content.height),
-            false => input.max_scroll_offset(content.width, content.height),
+        let range = match node.is_focussed() {
+            true => node.text_field_range_with_caret(),
+            false => node.text_field_range(),
         };
-        let to = f64::from(input.scroll_offset.min(most));
-        self.scroll_text_field(node_id, Point { x: to, y: to });
+        let to = range
+            .unwrap_or(ScrollRange::NONE)
+            .clamp(input.scroll_offset);
+        self.scroll_text_field(node_id, to);
         true
     }
 
@@ -376,7 +365,6 @@ impl BaseDocument {
             return Some(sub_doc.scroll(request, dispatch_event));
         }
 
-        // Single-line inputs scroll their text horizontally, multi-line inputs vertically.
         let target = ScrollTarget::Node(node_id);
         let (at, range) = self
             .text_field_scroll(node_id)
@@ -704,9 +692,9 @@ impl BaseDocument {
                 let Some(node) = self.nodes.get(node_id) else {
                     return (Point::ZERO, ScrollRange::NONE);
                 };
-                if let Some((at, most)) = self.text_field_scroll(node_id) {
-                    let forward = taffy::Point { x: false, y: false };
-                    return (at, ScrollRange::new(most, forward));
+                let field = node.element_data().and_then(|e| e.text_input_data());
+                if let Some((input, range)) = field.zip(node.text_field_range()) {
+                    return (input.scroll_offset, range);
                 }
 
                 // acrender: by its used overflow: the element whose overflow the viewport takes

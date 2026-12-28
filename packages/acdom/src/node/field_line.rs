@@ -2,10 +2,12 @@
 //! editor lays that of a field out as wide as it is, so that it can be scrolled; the alignment and the indent of
 //! the field place it in the field's content box.
 
-use super::{Node, TextBrush};
-use crate::{BaseDocument, NodeId, acss_to_parley};
+use super::{Node, TextBrush, TextInputData};
+use crate::scrolling::ScrollRange;
+use crate::{BaseDocument, NodeId, Point, acss_to_parley};
 use acss::ComputedStyle;
 use acss::properties::keywords::Direction;
+use kurbo::Rect;
 use parley::{Alignment, Layout};
 
 impl Node {
@@ -35,18 +37,20 @@ impl Node {
     }
 
     /// The mark that a line of this text field, or of its placeholder, ends in where it has no more room
-    /// (`text-overflow`), and how far that is from the start of the line, in CSS px. There is none while
-    /// the field has the focus, as in Chrome
-    pub fn text_field_mark(&self, placeholder: bool) -> Option<(&Layout<TextBrush>, f64)> {
+    /// (`text-overflow`), from where to where on the line that room is, in CSS px, and whether the line
+    /// goes from right to left. There is none while the field has the focus or is scrolled, as in Chrome
+    pub fn text_field_mark(
+        &self,
+        placeholder: bool,
+    ) -> Option<(&Layout<TextBrush>, (f64, f64), bool)> {
         let input = self.element_data()?.text_input_data()?;
         let mark = input.marks[usize::from(placeholder)].as_ref()?;
-        if self.is_focussed() {
+        if self.is_focussed() || input.scroll_offset != Point::ZERO {
             return None;
         }
-        let (text, scrolled) = match placeholder {
-            true => (input.placeholder.as_ref()?, 0.0),
-            false if input.is_multiline => (&input.editor, 0.0),
-            false => (&input.editor, input.scroll_offset),
+        let text = match placeholder {
+            true => input.placeholder.as_ref()?,
+            false => &input.editor,
         };
         let text = text.try_layout()?;
         let start = match placeholder {
@@ -54,8 +58,103 @@ impl Node {
             false => self.text_field_start(text),
         };
         let (beside_button, room) = self.text_field_box();
-        let end = f64::from(beside_button + room + scrolled) - start;
-        Some((mark.try_layout()?, end))
+        let from = f64::from(beside_button) - start;
+        let room = (from, from + f64::from(room));
+        Some((mark.try_layout()?, room, text.is_rtl()))
+    }
+
+    /// The offsets that this text field can be scrolled to: over as much of its text, or in one of more
+    /// lines of the placeholder it shows, as it has no room for; none for any other element
+    pub(crate) fn text_field_range(&self) -> Option<ScrollRange> {
+        let input = self.element_data()?.text_input_data()?;
+        let empty = input.is_multiline && input.editor.raw_text().is_empty();
+        let text = match input.placeholder.as_ref().filter(|_| empty) {
+            Some(placeholder) => placeholder.try_layout(),
+            None => input.editor.try_layout(),
+        };
+        let Some(text) = text else {
+            return Some(ScrollRange::NONE);
+        };
+        let room = self.text_field_room();
+        // (white space that hangs at the end of a line is no reason to scroll. A line that goes over
+        // its end shows in the padding there, as in Chrome, which has the offsets be whole px)
+        let (width, height, beside) = match input.is_multiline {
+            true => {
+                let padding = self.final_layout().padding;
+                let beside = if text.is_rtl() {
+                    padding.left
+                } else {
+                    padding.right
+                };
+                (text.width(), text.height() / text.scale(), beside)
+            }
+            false => (text.full_width(), 0.0, 0.0),
+        };
+        let beyond = |extent: f32| f64::from(extent.max(0.0).round());
+        let extent = Point {
+            x: beyond(width / text.scale() - room.width - beside),
+            y: beyond(height - room.height),
+        };
+        let reversed = taffy::Point {
+            x: text.is_rtl(),
+            y: false,
+        };
+        Some(ScrollRange::new(extent, reversed))
+    }
+
+    /// [`Self::text_field_range`], or somewhat more where the caret at the end of the text is seen
+    pub(crate) fn text_field_range_with_caret(&self) -> Option<ScrollRange> {
+        let mut range = self.text_field_range()?;
+        let Some((input, text, caret)) = self.field_caret() else {
+            return Some(range);
+        };
+        let room = self.text_field_room();
+        if !text.is_rtl() && (!input.is_multiline || range.max.x > 0.0) {
+            range.max.x = range.max.x.max(caret.x1 - f64::from(room.width));
+        }
+        if input.is_multiline {
+            range.max.y = range.max.y.max(caret.y1 - f64::from(room.height));
+        }
+        Some(range)
+    }
+
+    /// Where this text field is to be scrolled to for its caret to be seen
+    pub(crate) fn offset_that_shows_caret(&self) -> Option<Point<f64>> {
+        let (input, text, caret) = self.field_caret()?;
+        let room = self.text_field_room();
+        if room.width <= 0.0 || room.height <= 0.0 {
+            return None;
+        }
+        let shift = match (input.is_multiline, self.style()) {
+            (false, Some(style)) => f64::from(self.room_before(text, style)),
+            _ => 0.0,
+        };
+        let reveal =
+            |at: f64, from: f64, to: f64, room: f32| at.max(to - f64::from(room)).min(from);
+        let at = input.scroll_offset;
+        let to = Point {
+            x: reveal(at.x, caret.x0 + shift, caret.x1 + shift, room.width),
+            y: match input.is_multiline {
+                true => reveal(at.y, caret.y0, caret.y1, room.height),
+                false => 0.0,
+            },
+        };
+        Some(self.text_field_range_with_caret()?.clamp(to))
+    }
+
+    /// The caret of this text field, in its text, in CSS px
+    fn field_caret(&self) -> Option<(&TextInputData, &Layout<TextBrush>, Rect)> {
+        let input = self.element_data()?.text_input_data()?;
+        let text = input.editor.try_layout()?;
+        let caret = input.editor.cursor_geometry(1.5)?;
+        let scale = f64::from(text.scale());
+        let caret = Rect::new(
+            caret.x0 / scale,
+            caret.y0 / scale,
+            caret.x1 / scale,
+            caret.y1 / scale,
+        );
+        Some((input, text, caret))
     }
 
     fn start_of_text(&self, text: &Layout<TextBrush>, style: &ComputedStyle) -> f64 {
@@ -63,20 +162,36 @@ impl Node {
             return 0.0;
         }
         let (beside_button, _) = self.text_field_box();
-        let room = self.text_field_room().width;
-        let free = (room - text.full_width() / text.scale()).max(0.0);
         let indent = if text.is_rtl() {
             0.0
         } else {
             self.text_indent()
         };
-        f64::from(beside_button + indent + free * share_before(style, text.is_rtl()))
+        f64::from(beside_button + indent + self.room_before(text, style))
+    }
+
+    /// How much of the room of this text field of one line is on the left of `text`, styled `style`: a
+    /// text too long for it has its start in the field, so one from right to left goes over the left side
+    fn room_before(&self, text: &Layout<TextBrush>, style: &ComputedStyle) -> f32 {
+        let free = self.text_field_room().width - text.full_width() / text.scale();
+        match (free < 0.0, text.is_rtl()) {
+            (true, true) => free,
+            (true, false) => 0.0,
+            _ => free * share_before(style, text.is_rtl()),
+        }
     }
 
     /// The size of the content box of this text field, less its button and the indent of its text, in
     /// CSS px
-    pub(crate) fn text_field_room(&self) -> taffy::Size<f32> {
-        let content = self.final_layout().content_box_size();
+    fn text_field_room(&self) -> taffy::Size<f32> {
+        // (the lines of one of more lines are as wide as layout has the box, before that is rounded)
+        let content = match self.is_one_line_field() {
+            true => self.final_layout().content_box_size(),
+            false => taffy::Size {
+                width: self.unrounded_layout().content_box_size().width,
+                height: self.final_layout().content_box_size().height,
+            },
+        };
         let indent = if self.is_one_line_field() {
             self.text_indent()
         } else {
@@ -168,11 +283,11 @@ mod tests {
         let mark = |doc: &BaseDocument, id: &str, placeholder: bool| {
             let node = doc.get_node(doc.get_element_by_id(id).unwrap()).unwrap();
             let mark = node.text_field_mark(placeholder);
-            mark.map(|(mark, end)| (mark.lines().count(), end))
+            mark.map(|(mark, room, _)| (mark.lines().count(), room))
         };
-        assert_eq!(mark(&doc, "a", false), Some((1, 100.0)));
+        assert_eq!(mark(&doc, "a", false), Some((1, (0.0, 100.0))));
         assert_eq!(mark(&doc, "a", true), None);
-        assert_eq!(mark(&doc, "b", true), Some((1, 100.0)));
+        assert_eq!(mark(&doc, "b", true), Some((1, (0.0, 100.0))));
         assert_eq!(mark(&doc, "c", true), None);
         assert_eq!(mark(&doc, "d", false), None);
         assert!(mark(&doc, "e", false).is_some());
@@ -183,5 +298,94 @@ mod tests {
         doc.clear_focus();
         doc.resolve(0.0);
         assert!(mark(&doc, "a", false).is_some());
+    }
+
+    fn laid_out(html: &str) -> BaseDocument {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(test_html::go_mono_font_ctx()),
+            ..Default::default()
+        };
+        let html = format!(
+            "<style>input, textarea {{ font: 20px Go Mono; width: 120px; height: 46px; padding: 0; border: 0 }}</style>{html}"
+        );
+        let mut doc = test_html::load(&html, config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    /// The offsets that the field `id` can be scrolled to: left, right, down
+    fn range(doc: &BaseDocument, id: &str) -> [f64; 3] {
+        let node = doc.get_node(doc.get_element_by_id(id).unwrap()).unwrap();
+        let range = node.text_field_range().unwrap();
+        [range.min.x, range.max.x, range.max.y]
+    }
+
+    /// Chrome 159: a field of more lines scrolls sideways over lines that do not wrap, to the left in one from
+    /// right to left; white space that hangs scrolls nothing; what is seen of a placeholder counts too
+    #[test]
+    fn fields_scroll_over_the_text_they_have_no_room_for() {
+        let doc = laid_out(
+            "<textarea id=pre style='white-space: pre'>aaaaaaaaaaaaaaaaaaaa\nb\nc</textarea>\
+            <textarea id=off wrap=off>aaaaaaaaaaaaaaaaaaaa</textarea>\
+            <textarea id=wrap>aaaa aaaa aaaa aaaa</textarea>\
+            <textarea id=hangs>aaaaaaaa                </textarea>\
+            <textarea id=rtl dir=rtl wrap=off>aaaaaaaaaaaaaaaaaaaa</textarea>\
+            <textarea id=padded wrap=off style='padding: 0 10px 0 7px'>aaaaaaaaaaaaaaaaaaaa</textarea>\
+            <textarea id=hint wrap=off placeholder=aaaaaaaaaaaaaaaaaaaa></textarea>\
+            <textarea id=nohint wrap=off placeholder=aaaaaaaaaaaaaaaaaaaa>b</textarea>\
+            <input id=line value=aaaaaaaaaaaaaaaaaaaa><input id=back dir=rtl value=aaaaaaaaaaaaaaaaaaaa>\
+            <input id=inhint placeholder=aaaaaaaaaaaaaaaaaaaa>",
+        );
+        assert_eq!(range(&doc, "pre"), [0.0, 120.0, 23.0]);
+        assert_eq!(range(&doc, "off"), [0.0, 120.0, 0.0]);
+        assert_eq!(range(&doc, "wrap"), [0.0, 0.0, 0.0]);
+        assert_eq!(range(&doc, "hangs"), [0.0, 0.0, 0.0]);
+        assert_eq!(range(&doc, "rtl"), [-120.0, 0.0, 0.0]);
+        assert_eq!(range(&doc, "padded"), [0.0, 110.0, 0.0]);
+        assert_eq!(range(&doc, "hint"), [0.0, 120.0, 0.0]);
+        assert_eq!(range(&doc, "nohint"), [0.0, 0.0, 0.0]);
+        assert_eq!(range(&doc, "line"), [0.0, 120.0, 0.0]);
+        assert_eq!(range(&doc, "back"), [-120.0, 0.0, 0.0]);
+        assert_eq!(range(&doc, "inhint"), [0.0, 0.0, 0.0]);
+    }
+
+    /// The text of a field follows its caret, in both directions, and stays where it was as long as the caret
+    /// is seen; a field cannot be scrolled past its text
+    #[test]
+    fn fields_follow_their_caret() {
+        let mut doc = laid_out(
+            "<textarea id=pre wrap=off>aaaaaaaaaaaaaaaaaaaa\nb\nc\nd</textarea>\
+            <textarea id=wrap>aaaa aaaa aaaa aaaa aaaa</textarea>\
+            <input id=line value=aaaaaaaaaaaaaaaaaaaa><input id=back dir=rtl value=aaaaaaaaaaaaaaaaaaaa>\
+            <input id=short value=aa>",
+        );
+        let mut at = |id: &str, byte: usize| {
+            let node = doc.get_element_by_id(id).unwrap();
+            doc.set_focus_to(node);
+            doc.with_text_input(node, |mut driver| driver.move_to_byte(byte));
+            doc.reveal_caret(node);
+            let field = doc.get_node(node).unwrap().element_data().unwrap();
+            let at = field.text_input_data().unwrap().scroll_offset;
+            (at.x.round(), at.y.round())
+        };
+        assert_eq!(at("pre", 0), (0.0, 0.0));
+        assert_eq!(at("pre", 5), (0.0, 0.0));
+        assert_eq!(at("pre", 15), (62.0, 0.0));
+        assert_eq!(at("pre", 20), (122.0, 0.0));
+        assert_eq!(at("pre", 15), (120.0, 0.0));
+        assert_eq!(at("pre", 21), (0.0, 0.0));
+        assert_eq!(at("pre", 26), (0.0, 46.0));
+        assert_eq!(at("wrap", 24), (0.0, 23.0));
+        assert_eq!(at("line", 20), (122.0, 0.0));
+        assert_eq!(at("line", 0), (0.0, 0.0));
+        assert_eq!(at("back", 20), (0.0, 0.0));
+        assert_eq!(at("back", 0), (-120.0, 0.0));
+        assert_eq!(at("short", 2), (0.0, 0.0));
+        let line = doc.get_element_by_id("line").unwrap();
+        doc.scroll_to(line, 1000.0, 1000.0, crate::ScrollBehavior::Instant);
+        assert_eq!(doc.text_field_scroll(line).unwrap().0.x.round(), 120.0);
+        doc.scroll_by(line, -20.0, 0.0, crate::ScrollBehavior::Instant);
+        assert_eq!(doc.text_field_scroll(line).unwrap().0.x.round(), 100.0);
     }
 }

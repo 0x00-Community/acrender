@@ -9,6 +9,7 @@ use web_time::Duration;
 
 use super::{Node, OverContent};
 use crate::Point;
+use crate::scrolling::ScrollRange;
 
 /// How long overlay scrollbars stay fully opaque after their last activity
 /// (a scroll, or the pointer leaving the thumb), and how long the fade-out
@@ -103,39 +104,26 @@ impl Node {
         }
     }
 
-    /// acrender: how far a text field has scrolled its text and how far it can, which its layout does
-    /// not know; none for any other element
-    pub(crate) fn text_field_scroll(&self) -> Option<(Point<f64>, Point<f64>)> {
-        let input = self.element_data()?.text_input_data()?;
-        let content = self.text_field_room();
-        let most = input.max_scroll_offset(content.width, content.height);
-        let along = |v: f32| match input.is_multiline {
-            true => Point {
-                x: 0.0,
-                y: f64::from(v),
-            },
-            false => Point {
-                x: f64::from(v),
-                y: 0.0,
-            },
-        };
-        Some((along(input.scroll_offset), along(most)))
-    }
-
-    /// acrender: how far the node is scrolled in an axis, and how much farther than its scrollport
-    /// its content reaches there
+    /// acrender: how far the node is scrolled in an axis from where its content starts on the left or at
+    /// the top, and how much farther than its scrollport its content reaches there
     fn scrolled(&self, axis: AbsoluteAxis) -> (f64, f64) {
-        let layout = self.final_layout();
-        let (at, extent) = self.text_field_scroll().unwrap_or_else(|| {
-            let extent = Point {
-                x: f64::from(layout.scroll_width()),
-                y: f64::from(layout.scroll_height()),
-            };
-            (*self.scroll_offset(), extent)
-        });
+        // (the layout does not know how a text field scrolls its text)
+        let field = self.element_data().and_then(|e| e.text_input_data());
+        let (at, range) = match field.zip(self.text_field_range()) {
+            Some((input, range)) => (input.scroll_offset, range),
+            None => {
+                let layout = self.final_layout();
+                let extent = Point {
+                    x: f64::from(layout.scroll_width()),
+                    y: f64::from(layout.scroll_height()),
+                };
+                let reversed = layout.scrollable_overflow_rect.is_reversed();
+                (*self.scroll_offset(), ScrollRange::new(extent, reversed))
+            }
+        };
         match axis {
-            AbsoluteAxis::Horizontal => (at.x, extent.x),
-            AbsoluteAxis::Vertical => (at.y, extent.y),
+            AbsoluteAxis::Horizontal => (at.x - range.min.x, range.max.x - range.min.x),
+            AbsoluteAxis::Vertical => (at.y - range.min.y, range.max.y - range.min.y),
         }
     }
 
@@ -166,8 +154,7 @@ impl Node {
         if self.styled_bars().is_some() {
             return self.styled_thumb(axis);
         }
-        let layout = self.final_layout();
-        let (scroll_offset, scroll_extent) = self.scrolled(axis);
+        let (from_start, scroll_extent) = self.scrolled(axis);
         if scroll_extent <= 0.5 {
             return None;
         }
@@ -192,14 +179,7 @@ impl Node {
         let thumb_len = (viewport_len * viewport_len / (viewport_len + scroll_extent))
             .max(MIN_THUMB_LENGTH)
             .min(viewport_len);
-        // acrender: content that starts at the far end is scrolled back from there
-        let reversed = layout.scrollable_overflow_rect.is_reversed();
-        let reversed = match axis {
-            AbsoluteAxis::Horizontal => reversed.x,
-            AbsoluteAxis::Vertical => reversed.y,
-        };
-        let from_start = if reversed { scroll_extent } else { 0.0 };
-        let progress = ((from_start + scroll_offset) / scroll_extent).clamp(0.0, 1.0);
+        let progress = (from_start / scroll_extent).clamp(0.0, 1.0);
         // Round a sub-pixel displacement up to a whole pixel so any nonzero
         // scroll visibly moves the thumb off the origin.
         let thumb_start = match progress * (viewport_len - thumb_len) {
