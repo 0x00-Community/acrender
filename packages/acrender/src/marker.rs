@@ -28,7 +28,11 @@ pub(crate) fn draw(
     let color = values::current_color(style);
     let size = f64::from(symbol.size());
     let origin = at + (0.0, f64::from(symbol.top()));
-    let place = Rect::from_origin_size(origin, (size, size));
+    // on whole pixels, as Blink's `ToPixelSnappedRect` of the marker's box
+    let place = [origin.x, origin.y, origin.x + size, origin.y + size];
+    let [x0, y0, x1, y1] = crate::text::snap_to_device(transform, place);
+    let place = Rect::new(x0, y0, x1, y1);
+    let (origin, size) = (place.origin(), place.width());
     match symbol.shape {
         MarkerShape::Disc => {
             let disc = Ellipse::from_rect(place);
@@ -46,8 +50,7 @@ pub(crate) fn draw(
                 Pointing::Down => [(0.0, 0.07), (0.5, 0.93), (1.0, 0.07)],
                 Pointing::Up => [(0.0, 0.93), (0.5, 0.07), (1.0, 0.93)],
             };
-            let [first, second, third] =
-                corners.map(|(x, y)| place.origin() + (x * size, y * size));
+            let [first, second, third] = corners.map(|(x, y)| origin + (x * size, y * size));
             let mut path = BezPath::new();
             path.move_to(first);
             path.line_to(second);

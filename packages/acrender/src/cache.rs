@@ -38,6 +38,8 @@ struct Dep {
     /// The box's acss style: acss keeps the `Arc` while the style is unchanged
     style: Option<Style>,
     layout: Layout,
+    /// Where its text starts (it is not on whole pixels across)
+    text_shift: f32,
     columns: InColumns,
     transform: Option<Affine>,
     scroll: (f64, f64),
@@ -118,6 +120,7 @@ impl Dep {
             root,
             style: node.style().cloned(),
             layout: *node.final_layout(),
+            text_shift: node.layout_data().text_shift,
             columns: in_columns(node),
             transform: node.transform().as_deref().copied(),
             scroll: scroll_of(node),
@@ -161,6 +164,7 @@ impl Dep {
         }
         same_style
             && layout == *now
+            && self.text_shift == node.layout_data().text_shift
             && self.columns.0 == node.layout_data().parts
             && self.columns.1 == node.layout_data().columns
             && self.transform == node.transform().as_deref().copied()

@@ -138,3 +138,56 @@ fn glyphs_with_colours_take_the_opacity_of_the_text() {
     let transparent = "color: transparent; text-shadow: 40px 0 blue";
     assert_eq!(in_the_box(transparent), [WHITE, blue]);
 }
+
+/// Where the text of a page painted in 400 by 300 starts, one place for each run
+fn starts(doc: &mut acdom::BaseDocument, scale: f64) -> Vec<(f64, f64)> {
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    let size = (400.0 * scale) as u32;
+    acrender::paint_scene(&mut scene, doc, scale, size, size, 0, 0);
+    let runs = scene.commands.iter().filter_map(|command| match command {
+        RenderCommand::GlyphRun(run) => run.glyphs.first().map(|glyph| {
+            let at = run.transform * kurbo::Point::new(glyph.x.into(), glyph.y.into());
+            ((at.x * 64.0).round() / 64.0, at.y)
+        }),
+        _ => None,
+    });
+    runs.collect()
+}
+
+/// Chrome 159 paints text across where its box is before the box is moved to whole pixels, and
+/// down on whole pixels
+#[test]
+fn text_is_painted_at_the_fraction_of_its_box() {
+    let page = "<style>body { margin: 0; font: 16px/20px monospace }\
+         div { position: absolute; top: 10px }</style>\
+         <div id=a style='left: 10.25px'>a</div>\
+         <div style='left: 40.75px'>a</div>\
+         <div style='left: 70px; top: 10.25px'>a</div>\
+         <div style='left: 100px'><b style='display: inline-block; font-weight: 400; \
+         margin-left: 3.5px; padding-left: 0.25px'>a</b></div>";
+    let mut doc = support::load(page, support::config(400, 300, 1.0, None));
+    let at = starts(&mut doc, 1.0);
+    let across: Vec<f64> = at.iter().map(|at| at.0).collect();
+    assert_eq!(across, [10.25, 40.75, 70.0, 103.75]);
+    assert!(
+        at.iter()
+            .all(|one| one.1 == at[0].1 && one.1.fract() == 0.0),
+        "{at:?}"
+    );
+
+    let a = support::by_id(&doc, "a");
+    let style = "left: 10.5px";
+    doc.mutate()
+        .set_attribute(a, acdom::qual_name!("style"), style);
+    assert_eq!(starts(&mut doc, 1.0)[0].0, 10.5);
+}
+
+/// At a scale of 2 the fraction is that of a device pixel
+#[test]
+fn text_is_painted_at_the_fraction_of_a_device_pixel() {
+    let page = "<style>body { margin: 0; font: 16px/20px monospace }</style>\
+         <div style='position: absolute; left: 10.125px'>a</div>";
+    let mut doc = support::load(page, support::config(800, 600, 2.0, None));
+    assert_eq!(starts(&mut doc, 2.0)[0].0, 20.25);
+}

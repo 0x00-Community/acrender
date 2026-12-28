@@ -184,6 +184,10 @@ pub struct LayoutData {
     pub baseline_shift: taffy::Rect<f32>,
     pub unrounded_layout: Layout,
     pub final_layout: Layout,
+    /// acrender: how far right of the content edge of `final_layout` its text is, in CSS px: what
+    /// rounding took from its place across. Blink paints text there and every box on whole pixels;
+    /// the lines themselves are on whole pixels too (their baselines are rounded)
+    pub text_shift: f32,
     pub scroll_offset: crate::Point<f64>,
     /// acrender: the area the box and what it holds take: its border box, its lines (an inline
     /// root's text past its box included) and its children's, in its own space and device pixels
@@ -320,6 +324,7 @@ impl LayoutData {
             baseline_shift: taffy::Rect::ZERO,
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
+            text_shift: 0.0,
             scroll_offset: crate::Point::ZERO,
             scrollable_overflow: KurboRect::ZERO,
             ink_overflow: KurboRect::ZERO,

@@ -103,6 +103,11 @@ impl Snap {
         layout
     }
 
+    /// `v` cut to a LayoutUnit, in CSS px
+    fn cut(self, v: f32) -> f32 {
+        (self.units(v) / 64.0 / self.scale) as f32
+    }
+
     /// `units` rounded half up to a device pixel, as Blink rounds a LayoutUnit (`Round`), in CSS px
     fn px(self, units: f64) -> f32 {
         (((units + 32.0) / 64.0).floor() / self.scale) as f32
@@ -297,6 +302,14 @@ impl LayoutPassState<'_> {
         // acrender: `unrounded_layout` is left as the placer wrote it: Taffy's cache may skip placing
         // this node again on a later layout, and only `final_layout` is read downstream
         self.set_final_layout(node_id, &layout);
+        let to_text = |l: &Layout| l.border.left + l.padding.left;
+        let text_shift = match self.nodes[dom_node_id(node_id)].writing_mode().0.vertical {
+            true => 0.0,
+            false => snap.cut(pos.x + to_text(&unrounded)) - (rounded_pos.x + to_text(&layout)),
+        };
+        self.nodes[dom_node_id(node_id)]
+            .layout_data_mut()
+            .text_shift = text_shift;
         (pos, rounded_pos, size)
     }
 

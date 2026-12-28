@@ -360,16 +360,15 @@ impl ElementCx<'_, '_> {
                 builder.visit(doc, node, None);
             }
         }
-        let layout = node.final_layout();
         let scroll = node.scroll_offset();
         if let Some(text) = node
             .element_data()
             .and_then(|e| e.inline_layout_data.as_ref())
         {
             if node.flags.is_inline_root() {
-                let x = (layout.padding.left + layout.border.left) as f64 - scroll.x;
-                let y = (layout.padding.top + layout.border.top) as f64 - scroll.y
-                    + text.block_offset as f64;
+                let origin = node.text_origin();
+                let x = origin.x - scroll.x;
+                let y = origin.y - scroll.y + text.block_offset as f64;
                 let at = transform * Affine::translate((x * scale, y * scale));
                 crate::text::draw_text_mask(
                     scene,

@@ -332,10 +332,10 @@ impl ElementCx<'_, '_> {
         let Some(text_layout) = self.element.inline_layout_data.as_deref() else {
             return;
         };
-        let layout = self.node.final_layout();
+        let origin = self.node.text_origin();
         let pos = Point {
-            x: (layout.padding.left + layout.border.left) as f64,
-            y: (layout.padding.top + layout.border.top + text_layout.block_offset) as f64,
+            x: origin.x,
+            y: origin.y + text_layout.block_offset as f64,
         };
         let transform =
             self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
@@ -630,6 +630,8 @@ impl ElementCx<'_, '_> {
                     return;
                 };
                 let layout = *node.final_layout();
+                let [x, y, ..] = crate::text::snap_to_device(transform, [0.0; 4]);
+                let transform = transform.pre_translate(Vec2::new(x, y));
                 if let Some(cx) = self.context.element_cx(node, layout, transform) {
                     cx.draw_image(scene);
                     cx.draw_drawn_image(scene);
@@ -1029,10 +1031,10 @@ impl ElementCx<'_, '_> {
             return Vec::new();
         };
         let at = entry.position(self.node.tree(), self.node.id);
-        let layout = root.final_layout();
+        let origin = root.text_origin();
         let to_text = Vec2::new(
-            f64::from(at.x + layout.padding.left + layout.border.left),
-            f64::from(at.y + layout.padding.top + layout.border.top + text.block_offset),
+            f64::from(at.x) + origin.x,
+            f64::from(at.y) + origin.y + f64::from(text.block_offset),
         );
         let at = transform.pre_translate(to_text * self.scale);
         crate::text::mask_pieces((&text.layout, at, root.id), self.context, entry.node_id)

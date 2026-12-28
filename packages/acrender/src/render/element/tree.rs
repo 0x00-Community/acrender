@@ -263,10 +263,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // bounds grew by the element's position, so a moved fragment never looked in view)
         let border_box = Rect::from_origin_size(Point::ZERO, box_size * self.scale);
         let scaled_pb = (padding + border).map(f64::from);
-        let content_position = kurbo::Point {
-            x: scaled_pb.left,
-            y: scaled_pb.top,
-        };
+        // acrender: what is drawn there is text
+        let content_position = node.text_origin();
         let content_box_size = kurbo::Size {
             width: (size.width as f64 - scaled_pb.left - scaled_pb.right) * self.scale,
             height: (size.height as f64 - scaled_pb.top - scaled_pb.bottom) * self.scale,

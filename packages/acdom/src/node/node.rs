@@ -329,6 +329,17 @@ impl Node {
         &self.layout_data().final_layout
     }
 
+    /// acrender: where the text of this box starts from its border box, in CSS px: its content edge,
+    /// across at the place it has before rounding (`LayoutData::text_shift`)
+    pub fn text_origin(&self) -> kurbo::Point {
+        let data = self.layout_data();
+        let layout = &data.final_layout;
+        kurbo::Point::new(
+            f64::from(layout.padding.left + layout.border.left + data.text_shift),
+            f64::from(layout.padding.top + layout.border.top),
+        )
+    }
+
     #[inline]
     pub fn final_layout_mut(&mut self) -> &mut Layout {
         &mut self.layout_data_mut().final_layout
