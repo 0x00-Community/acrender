@@ -13,12 +13,30 @@ pub struct TextHighlight {
 }
 
 impl BaseDocument {
-    /// What is highlighted now, those painted first first; a name comes once
-    pub fn set_text_highlights(&mut self, highlights: Vec<TextHighlight>) {
+    /// What is highlighted now, those painted first first; a name comes once, and what several of its ranges
+    /// hold is painted once
+    pub fn set_text_highlights(&mut self, mut highlights: Vec<TextHighlight>) {
+        for highlight in &mut highlights {
+            let ranges = &mut highlight.ranges;
+            ranges.sort_unstable();
+            ranges.dedup_by(|next, last| {
+                let goes_on = next.0 == last.0 && next.1 <= last.2;
+                if goes_on {
+                    last.2 = last.2.max(next.2);
+                }
+                goes_on
+            });
+        }
         self.text_highlights = highlights;
     }
 
     pub fn text_highlights(&self) -> &[TextHighlight] {
         &self.text_highlights
+    }
+
+    /// How often the document was laid out: what is in the laid-out texts by its place there, as the
+    /// highlights and the selection are, is to be placed again when this is another number
+    pub fn layouts(&self) -> u64 {
+        self.layouts
     }
 }

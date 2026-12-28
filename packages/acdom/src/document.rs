@@ -303,6 +303,8 @@ pub struct BaseDocument {
     selected_letters: Vec<(NodeId, usize, usize)>,
     /// acrender: see `highlights.rs`
     pub(crate) text_highlights: Vec<crate::highlights::TextHighlight>,
+    /// acrender: see `layouts`
+    pub(crate) layouts: u64,
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
@@ -651,6 +653,7 @@ impl BaseDocument {
             text_selection: TextSelection::default(),
             selected_letters: Vec::new(),
             text_highlights: Vec::new(),
+            layouts: 0,
         };
 
         let device = doc.css_device();

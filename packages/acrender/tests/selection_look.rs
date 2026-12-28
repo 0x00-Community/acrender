@@ -341,3 +341,54 @@ fn a_named_highlight_draws_its_lines_and_colours_those_of_the_text() {
     let last = painted.last().map(|p| p.0);
     assert_eq!(last, Some('_'), "a line through the text is over it");
 }
+
+/// What several ranges of a name hold is painted once, and white space that a line ends with is not
+#[test]
+fn a_name_highlights_its_text_once_and_no_white_space_at_the_end_of_a_line() {
+    let css = "::highlight(x) { background: rgb(255, 230, 150) }";
+    let painted = named(css, &[("x", &[(3, 5), (1, 4), (0, 1)])], None);
+    assert_eq!(
+        painted,
+        [('#', YELLOW, 0, 5), ('a', BLACK, 5, 6), ('a', BLACK, 0, 5)]
+    );
+    let css =
+        "p { font: 20px monospace; width: 3ch } ::highlight(x) { background: rgb(255, 230, 150) }";
+    let mut doc = page(css, "<p id=t>ab cde</p>");
+    let node = support::by_id(&doc, "t");
+    let name = "x".into();
+    doc.set_text_highlights(vec![acdom::TextHighlight {
+        name,
+        ranges: vec![(node, 0, 6)],
+    }]);
+    let letter = f64::from(doc.get_node(node).unwrap().final_layout().size.width) / 3.0;
+    let behind = commands(&mut doc)
+        .into_iter()
+        .filter_map(|command| match command {
+            RenderCommand::Fill(fill) if rgb(&fill.brush) == YELLOW => {
+                Some((fill.shape.bounding_box().width() / letter).round())
+            }
+            _ => None,
+        });
+    assert_eq!(behind.collect::<Vec<_>>(), [2.0, 3.0]);
+}
+
+/// Highlighted text has the outlines its highlight says, not those of the text, but under the default look
+#[test]
+fn highlighted_text_is_outlined_as_its_highlight_says() {
+    let css = "p { -webkit-text-stroke: 1px red } ::highlight(y) { -webkit-text-stroke: 1px blue }\
+               ::highlight(x) { color: rgb(255, 230, 150) }";
+    let names: &[(&str, &[(usize, usize)])] = &[("x", &[(0, 2)]), ("y", &[(2, 4)])];
+    let wanted = [
+        ('a', BLACK, 4, 6),
+        ('a', RED, 4, 6),
+        ('a', YELLOW, 0, 2),
+        ('a', BLACK, 2, 4),
+        ('a', BLUE, 2, 4),
+    ];
+    assert_eq!(named(css, names, None), wanted);
+    let selected = named(css, &[], Some((0, 6)));
+    assert_eq!(
+        selected,
+        [('#', DEFAULT, 0, 6), ('a', BLACK, 0, 6), ('a', RED, 0, 6)]
+    );
+}

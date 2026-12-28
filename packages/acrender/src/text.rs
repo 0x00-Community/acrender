@@ -39,6 +39,7 @@ use line_run::LineRun;
 use painted::{PaintedRun, Part, Which};
 
 pub(crate) use decoration::{ResolvedDecoration, resolved_decoration};
+pub(crate) use painted::text_stroke;
 pub(crate) use shadow::{TextShadow, text_shadows};
 
 /// The pieces of the inline elements with an outline (border boxes, device px)
@@ -1566,7 +1567,12 @@ pub(crate) fn stroke_text<'a>(
                 let shown = run_style.is_none_or(|own| self::shown(own));
                 // acrender: moved with the relatively positioned spans it is in
                 let moved = moves.of(style.brush.id);
-                let x0 = glyph_run.offset();
+                let across = (glyph_run.offset(), glyph_run.offset() + glyph_run.advance());
+                let across = match named {
+                    true => decoration::without_hanging(doc, style.brush.id, across, strip),
+                    false => Some(across),
+                };
+                let across = across.unwrap_or((glyph_run.offset(), glyph_run.offset()));
                 runs.push(PaintedRun {
                     style: own,
                     synthetic,
@@ -1578,10 +1584,10 @@ pub(crate) fn stroke_text<'a>(
                     moved,
                     cut: cut_here,
                     blank,
-                    parts: Part::of(&looks, &chosen),
+                    parts: Part::of(&looks, &chosen, scale),
                     marks: marks.map(|marks| marks.up_to(cut_here.map(|(limit, _)| limit))),
                     decorations: Vec::new(),
-                    across: (x0.into(), (x0 + glyph_run.advance()).into()),
+                    across: (across.0.into(), across.1.into()),
                     run: glyph_run,
                 });
                 // Accumulate this run's contribution to each decorating box on its ancestor
@@ -1787,6 +1793,10 @@ pub(crate) fn stroke_text<'a>(
                 }
                 for (place, part) in painted.parts.iter().enumerate() {
                     let color = part.color().unwrap_or(painted.color);
+                    let own = part.stroke.as_ref();
+                    let stroke = own.map_or(stroke, |own| {
+                        own.as_ref().and_then(|(_, color)| *color).unwrap_or(color)
+                    });
                     painted.paint(scene, (color, stroke), at, Which::Part(place));
                 }
                 if let (Some(marks), Some(own)) = (&painted.marks, painted.style) {

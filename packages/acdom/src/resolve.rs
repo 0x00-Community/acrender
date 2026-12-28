@@ -187,6 +187,7 @@ impl BaseDocument {
             }
             timer.record_time("layout");
             if laid_out {
+                self.layouts += 1; // acrender
                 #[cfg(feature = "svg")]
                 self.settle_svg_sizes(); // acrender
                 let mut scrolled = self.follow_scroll_anchors(); // acrender

@@ -20,7 +20,7 @@ use parley::Layout;
 
 use crate::SELECTION_COLOR;
 use crate::color::Color;
-use crate::text::{ResolvedDecoration, TextShadow, resolved_decoration, text_shadows};
+use crate::text::{ResolvedDecoration, TextShadow, resolved_decoration, text_shadows, text_stroke};
 use crate::values;
 
 /// The look of the selected text of one element, or of its text that a name highlights
@@ -33,6 +33,9 @@ pub(crate) struct Look {
     /// The shadows of the selected glyphs; `None` when no rule applies (they keep their own)
     pub(crate) shadows: Option<Arc<[TextShadow]>>,
     pub(crate) decoration: Option<ResolvedDecoration>,
+    /// How wide the outlines of the glyphs are (px) and their colour, `None` for that of the text, where a rule
+    /// applies: the text's own `-webkit-text-stroke` does not go for highlighted text then
+    pub(crate) stroke: Option<(f64, Option<Color>)>,
 }
 
 impl Look {
@@ -54,6 +57,7 @@ impl Look {
             color: colored.then(|| values::current_color(style)),
             shadows: Some(text_shadows(style).collect()),
             decoration: resolved_decoration(style, style.color()),
+            stroke: Some(text_stroke(style)),
         }
     }
 

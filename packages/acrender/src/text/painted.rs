@@ -3,6 +3,7 @@
 //! through it over it (css-text-decor-4 §5).
 use acde_scene::PaintScene;
 use acdom::acss::ComputedStyle;
+use acdom::acss::values::color::ComputedColor;
 use acdom::acss::values::svg::{PaintLayer, PaintOrder};
 use acdom::fonts::Synthetic;
 use kurbo::{Affine, Cap, Join, Rect, Stroke};
@@ -39,8 +40,9 @@ pub(super) struct PaintedRun<'a> {
     /// The glyphs of it that are highlighted, by the highlights they are in
     pub(super) parts: Vec<Part<'a>>,
     pub(super) marks: Option<emphasis::Marks<'a>>,
-    /// The decorations of the line that go on under it, and from where to where
+    /// The decorations of the line that go on under it
     pub(super) decorations: Vec<usize>,
+    /// From where to where lines and highlights go under it: not under white space that the line ends with
     pub(super) across: (f64, f64),
 }
 
@@ -49,6 +51,8 @@ pub(super) struct Part<'a> {
     /// How those highlights look, the first painted first
     looks: Vec<&'a Look>,
     has: Vec<bool>,
+    /// The pen its outlines are drawn with: not that of the run where a rule applies
+    pub(super) stroke: Option<Option<(Stroke, Option<Color>)>>,
 }
 
 impl Part<'_> {
@@ -58,7 +62,7 @@ impl Part<'_> {
     }
 
     /// The glyphs of a run that are highlighted: `chosen`, which of them each of `looks` is on
-    pub(super) fn of<'a>(looks: &[&'a Look], chosen: &[Vec<bool>]) -> Vec<Part<'a>> {
+    pub(super) fn of<'a>(looks: &[&'a Look], chosen: &[Vec<bool>], scale: f64) -> Vec<Part<'a>> {
         let count = chosen.first().map_or(0, Vec::len);
         let mut parts: Vec<(Vec<usize>, Part<'a>)> = Vec::new();
         for glyph in 0..count {
@@ -69,9 +73,12 @@ impl Part<'_> {
             }
             let at = parts.iter().position(|(of, _)| *of == on);
             let at = at.unwrap_or_else(|| {
-                let looks = on.iter().map(|&at| looks[at]).collect();
+                let looks: Vec<_> = on.iter().map(|&at| looks[at]).collect();
                 let has = vec![false; count];
-                parts.push((on, Part { looks, has }));
+                let stroke = looks.iter().rev().find_map(|look| look.stroke);
+                let stroke = stroke.map(|(width, color)| Some((pen(width * scale)?, color)));
+                let part = Part { looks, has, stroke };
+                parts.push((on, part));
                 parts.len() - 1
             });
             parts[at].1.has[glyph] = true;
@@ -138,7 +145,15 @@ impl PaintedRun<'_> {
         if matches!(chosen, Which::Rest) && (0..count).all(|glyph| !self.is(glyph, chosen)) {
             return;
         }
-        let outlines = self.stroke.as_ref().map(|(pen, _)| (stroke, pen.into()));
+        let own = || self.stroke.as_ref().map(|(pen, _)| pen);
+        let pen = match chosen {
+            Which::Part(at) => match &self.parts[at].stroke {
+                Some(stroke) => stroke.as_ref().map(|(pen, _)| pen),
+                None => own(),
+            },
+            _ => own(),
+        };
+        let outlines = pen.map(|pen| (stroke, pen.into()));
         let filled = (paint, StyleRef::from(Fill::NonZero));
         let (first, second) = match self.stroke_first {
             true => (outlines, Some(filled)),
@@ -214,12 +229,6 @@ impl PaintedRun<'_> {
         bounds.inflate(size, size)
     }
 
-    /// From where to where it is on the line
-    pub(super) fn ends(&self) -> (f64, f64) {
-        let start = f64::from(self.run.offset());
-        (start, start + f64::from(self.run.advance()))
-    }
-
     fn bounds(&self) -> Rect {
         let metrics = self.run.run().font_metrics();
         let (x0, baseline) = (self.run.offset() as f64, self.run.baseline() as f64);
@@ -234,14 +243,27 @@ impl PaintedRun<'_> {
 
 /// The pen for the outlines of text in `style`, in device pixels, and its colour
 pub(super) fn stroke_of(style: &ComputedStyle, scale: f64) -> Option<(Stroke, Color)> {
+    let (width, color) = text_stroke(style);
+    let color = color.unwrap_or_else(|| crate::values::current_color(style));
+    Some((pen(width * scale)?, color))
+}
+
+/// How wide the outlines of text in `style` are, in px, and their colour, `None` for that of the text
+pub(crate) fn text_stroke(style: &ComputedStyle) -> (f64, Option<Color>) {
     let width = style.groups._webkit_text_stroke_width().0;
-    let width = f64::from(crate::values::zoomed(style, width)) * scale;
-    let color = crate::values::color(style, style.groups._webkit_text_stroke_color());
+    let color = match style.groups._webkit_text_stroke_color() {
+        ComputedColor::CurrentColor => None,
+        color => Some(crate::values::color(style, color)),
+    };
+    (crate::values::zoomed(style, width).into(), color)
+}
+
+fn pen(width: f64) -> Option<Stroke> {
     let pen = Stroke::new(width)
         .with_join(Join::Miter)
         .with_miter_limit(4.0)
         .with_caps(Cap::Butt);
-    (width > 0.0).then_some((pen, color))
+    (width > 0.0).then_some(pen)
 }
 
 /// Whether the outlines are under the text (`paint-order`)
@@ -358,7 +380,7 @@ pub(super) fn paint_behind(
                 baseline + f64::from(font.descent),
             );
             let transform = transform * Affine::translate(run.moved);
-            for (x0, x1) in highlight.within(run.ends()) {
+            for (x0, x1) in highlight.within(run.across) {
                 let [x0, y0, x1, y1] = snap_to_device(transform, [x0, top, x1, bottom]);
                 let rect = Rect::new(x0, y0, x1, y1);
                 scene.fill(Fill::NonZero, transform, color, None, &rect);
