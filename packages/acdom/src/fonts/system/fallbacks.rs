@@ -416,7 +416,12 @@ mod tests {
             seed_language(&mut ctx.collection, &format!("en-x-r{n}"));
         }
         seed_language(&mut ctx.collection, &"ja-".repeat(10_000));
-        assert_eq!(cascade::lists(), lists);
+        // (tests that run beside this one may read a few)
+        assert!(
+            cascade::lists() < lists + 100,
+            "{lists} {}",
+            cascade::lists()
+        );
     }
 
     #[test]
