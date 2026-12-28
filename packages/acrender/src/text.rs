@@ -1373,6 +1373,11 @@ pub(crate) fn stroke_text<'a>(
         .get_node(inline_root_id)
         .filter(|root| root.is_anonymous())
         .and_then(|root| root.parent);
+    let shown_lines = {
+        let past_text = selected.as_ref().map_or((0.0, 0.0), |s| s.past_text);
+        let root = doc.get_node(inline_root_id);
+        ShownLines::of(root, past_text, transform, scale, screen)
+    };
     for (index, line) in lines.enumerate() {
         // acrender: lines after the one `-webkit-line-clamp` ends on are not painted (as in Firefox;
         // clipping alone leaves the tops of tall glyphs, e.g. CJK fallback fonts, showing)
@@ -1380,6 +1385,10 @@ pub(crate) fn stroke_text<'a>(
             break;
         }
         if part.skips_line(index) {
+            continue;
+        }
+        if !shown_lines.has(&line) {
+            screen.cut_short();
             continue;
         }
         let strip = acdom::node::hanging_white_space(&line, rtl);
@@ -1832,6 +1841,64 @@ pub(crate) fn stroke_text<'a>(
     }
 }
 
+/// acrender: the lines of a text that show: of those before and after them nothing is drawn, which counts where a
+/// text of thousands of lines is scrolled
+pub(crate) struct ShownLines {
+    /// From where to where a line shows of which something is there
+    rows: (f64, f64),
+}
+
+impl ShownLines {
+    /// Of the inline root or the text field `node`, whose lines `transform` places and whose highlights
+    /// reach `past_text` (see [`Selected::past_text`])
+    pub(crate) fn of(
+        node: Option<&acdom::Node>,
+        past_text: (f64, f64),
+        transform: Affine,
+        scale: f64,
+        screen: &crate::render::Screen<'_>,
+    ) -> Self {
+        let element = node.and_then(|node| node.element_data());
+        let text = element.and_then(|element| element.inline_layout_data.as_deref());
+        let past_line = match text {
+            Some(text) => Some(text.ink_past_line),
+            None => node.and_then(|node| node.style()).map(|style| {
+                let reach = acdom::text_outsets(style, 0.0);
+                (reach.top, reach.bottom)
+            }),
+        };
+        let seen = screen.seen(transform);
+        let rows = past_line.map_or((f64::NEG_INFINITY, f64::INFINITY), |(over, under)| {
+            let (over, under) = (over + past_text.0, under + past_text.1);
+            (seen.y0 - under * scale - 1.0, seen.y1 + over * scale + 1.0)
+        });
+        Self { rows }
+    }
+
+    fn has(&self, line: &Line<'_, TextBrush>) -> bool {
+        let metrics = line.metrics();
+        let top = metrics.block_min_coord.min(metrics.content_block_min_coord);
+        let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord);
+        f64::from(bottom) >= self.rows.0 && f64::from(top) <= self.rows.1
+    }
+
+    /// The part of the bytes `range` that is in the lines from the first that shows to the last
+    pub(crate) fn cut(
+        &self,
+        layout: &Layout<TextBrush>,
+    ) -> impl Fn((usize, usize)) -> Option<(usize, usize)> + use<> {
+        let mut shown = layout.lines().filter(|line| self.has(line));
+        let first = shown.next().map(|line| line.text_range());
+        let last = shown.next_back().map(|line| line.text_range());
+        let bytes = first.map(|first| (first.start, last.unwrap_or(first).end));
+        move |(from, to)| {
+            let (start, end) = bytes?;
+            let (from, to) = (from.max(start), to.min(end));
+            (from < to).then_some((from, to))
+        }
+    }
+}
+
 /// acrender: which glyphs of a run are selected: those with their middle in one of the selected
 /// stretches of the line; a glyph without an advance (a combining mark) goes with its base
 fn selected_glyphs(run: &LineRun<'_>, places: &[(usize, f64, f64)]) -> Vec<bool> {
@@ -1927,11 +1994,14 @@ pub(crate) fn behind_selection(
     root: NodeId,
     selected: &Selected,
     moves: &Moves<'_>,
+    shown: &ShownLines,
 ) -> Vec<Behind> {
     let mut behind = Vec::new();
     let of_root = selected.highlight(root);
     let space = selected.goes_on.then(|| space_after(layout)).flatten();
-    let (start, end) = selected.range;
+    let Some((start, end)) = shown.cut(layout)(selected.range) else {
+        return behind;
+    };
     text_range_geometry(layout, start..end, |rect, line_idx| {
         let mut rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
         // where the last run's piece goes on with the space after the text

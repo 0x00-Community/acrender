@@ -66,6 +66,10 @@ pub struct TextLayout {
     /// acrender: whether an inline element in its lines draws an outline (which acrender draws in
     /// the outline phase), worked out with its ink (`layout::ink`)
     pub outlines: bool,
+    /// acrender: how far (CSS px) what is drawn of a line reaches over it and under it, the farthest of any
+    /// (its glyphs, decorations and shadows, the boxes of its inline elements, relative positioning), worked
+    /// out with its ink, so that lines that do not show need not be drawn
+    pub ink_past_line: (f64, f64),
     /// acrender: what the inline elements take of the lines, in their order (see [`LinePiece`]):
     /// recorded in the walk of the lines' items that inline layout makes each time it breaks them,
     /// so that the bounds of a span's layer and the ink of the lines (`layout::ink`), worked out

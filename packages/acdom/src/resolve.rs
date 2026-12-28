@@ -540,6 +540,7 @@ impl BaseDocument {
         {
             text.span_layers.ink = ink_of_lines.layers;
             text.outlines = ink_of_lines.outlines;
+            text.ink_past_line = ink_of_lines.past_line;
         }
         (ink, extent)
     }

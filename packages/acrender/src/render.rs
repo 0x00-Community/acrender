@@ -325,13 +325,15 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
 
     /// acrender: where the scene being painted shows (see [`Screen`])
     pub(crate) fn screen(&self) -> Screen<'_> {
+        let from_window = Affine::translate((-self.initial_x, -self.initial_y));
         let (placement, viewport) = (self.recording.borrow().last())
             .map_or((Affine::IDENTITY, self.viewport()), |b| {
                 (b.placement, b.viewport)
             });
         Screen {
-            from_scene: Affine::translate((-self.initial_x, -self.initial_y)) * placement,
-            viewport,
+            from_scene: from_window * placement,
+            // (what shows through the filters it is in where it is not itself)
+            viewport: self.reach.get().seen_in(viewport, placement),
             recording: Some(&self.recording),
         }
     }
@@ -626,7 +628,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         let seat = Seat::of(node, Place::Flat(place), None);
         let area = (self.screen()).part(Affine::IDENTITY, EVERYWHERE, 0.0);
         let initial = Vec2::new(self.initial_x, self.initial_y);
-        let area = self.reach.get().seen_in(area, Affine::IDENTITY);
         self.ensure(&cache, node.id, seat, area - initial);
         let cache = cache.borrow();
         let mut frame = Flattening::new(&cache, self, area, 0);
@@ -709,30 +710,40 @@ impl Screen<'_> {
         }
     }
 
-    /// The part of the space `transform` maps into the scene that shows: the viewport mapped
-    /// back (its bounding box), grown by `margin`. Where that leaves part of `bounds` (in that
+    /// What shows of the space that `transform` maps into the scene: the viewport mapped back (its bounding box)
+    pub(crate) fn seen(&self, transform: Affine) -> Rect {
+        let to_screen = self.from_scene * transform;
+        match to_screen.determinant().abs() > 1e-12 {
+            true => to_screen.inverse().transform_rect_bbox(self.viewport),
+            false => Rect::ZERO,
+        }
+    }
+
+    /// The same grown by `margin`. Where that leaves part of `bounds` (in that
     /// space) out, the fragment being recorded is right only where it was placed, as when an
     /// element is culled
     pub(crate) fn part(&self, transform: Affine, bounds: Rect, margin: f64) -> Rect {
-        let to_screen = self.from_scene * transform;
-        let visible = match to_screen.determinant().abs() > 1e-12 {
-            true => to_screen
-                .inverse()
-                .transform_rect_bbox(self.viewport)
-                .inflate(margin, margin),
-            false => Rect::ZERO,
+        let visible = match self.seen(transform) {
+            Rect::ZERO => Rect::ZERO,
+            seen => seen.inflate(margin, margin),
         };
         let inside = visible.x0 <= bounds.x0
             && visible.y0 <= bounds.y0
             && bounds.x1 <= visible.x1
             && bounds.y1 <= visible.y1;
-        if !inside
-            && let Some(recording) = self.recording
+        if !inside {
+            self.cut_short();
+        }
+        visible
+    }
+
+    /// Something was left out as it does not show: the fragment being recorded is right only where it was placed
+    pub(crate) fn cut_short(&self) {
+        if let Some(recording) = self.recording
             && let Some(builder) = recording.borrow_mut().last_mut()
         {
             builder.cut_short();
         }
-        visible
     }
 }
 

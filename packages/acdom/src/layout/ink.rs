@@ -202,6 +202,8 @@ pub(crate) struct TextInk {
     pub layers: HashMap<NodeId, Rect>,
     /// Whether an inline element in the lines draws an outline
     pub outlines: bool,
+    /// How far what is drawn of a line reaches over it and under it, the farthest of any
+    pub past_line: (f64, f64),
 }
 
 /// How wide the outlines of the glyphs are drawn, half of it inside them (CSS px)
@@ -276,6 +278,7 @@ pub(crate) fn text_ink(
     let basis = basis as f64;
     let scale = text.layout.scale() as f64;
     let mut outlines = false;
+    let mut past_line = (0.0_f64, 0.0_f64);
     // the ink of the layer the last pieces are in, put in `layers` when a piece is in another
     let mut open: Option<(NodeId, Rect)> = None;
     // (an element's reach, shift and layer are the same for each of its items, and the rects below
@@ -301,6 +304,9 @@ pub(crate) fn text_ink(
             reach = lines_around.map_or(reach, |lines| reach.max(lines));
         }
         let (layer, shift) = text.placement(root_id, piece);
+        let down = f64::from(shift.y);
+        past_line.0 = past_line.0.max(reach.top - down);
+        past_line.1 = past_line.1.max(reach.bottom + down);
         let piece = Rect::new(
             piece.x0 as f64 / scale + shift.x as f64,
             piece.top as f64 / scale + shift.y as f64,
@@ -339,6 +345,7 @@ pub(crate) fn text_ink(
         extent,
         layers,
         outlines,
+        past_line,
     }
 }
 

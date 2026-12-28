@@ -23,7 +23,7 @@ use parley::Layout;
 use crate::SELECTION_COLOR;
 use crate::caret::CaretLook;
 use crate::color::Color;
-use crate::text::{ResolvedDecoration, TextShadow, resolved_decoration, text_shadows};
+use crate::text::{ResolvedDecoration, ShownLines, TextShadow, resolved_decoration, text_shadows};
 use crate::values;
 
 /// The look of the selected text of one element, or of its text that a name highlights
@@ -152,6 +152,17 @@ pub(crate) struct Selected {
 }
 
 impl Selected {
+    /// How far over and under the text its highlights reach (CSS px)
+    pub(crate) fn past_text(&self) -> (f64, f64) {
+        let named = self.named.iter().flat_map(|named| &named.looks);
+        let looks = self.looks.iter().chain(named);
+        let shadows = looks.flat_map(|(_, look)| look.shadows.as_deref().unwrap_or_default());
+        shadows.fold((0.0, 0.0), |(over, under), shadow| {
+            let past = shadow.past();
+            (over.max(past.0), under.max(past.1))
+        })
+    }
+
     /// The look of the text of `node`
     pub(crate) fn look(&self, node: NodeId) -> Option<&Look> {
         self.looks
@@ -179,15 +190,17 @@ impl Selected {
     }
 
     /// Where the glyphs that are drawn in other colours are, by line; `None` when none are. `behind` is what
-    /// is still to be painted behind the selection
+    /// is still to be painted behind the selection; the lines that do not show are left out
     pub(crate) fn repainted(
         &self,
         layout: &Layout<TextBrush>,
         behind: Vec<Behind>,
+        shown: &ShownLines,
     ) -> Option<Repainted> {
+        let cut = shown.cut(layout);
         let places = |ranges: &[(usize, usize)]| {
             let mut places = Vec::new();
-            for &(start, end) in ranges {
+            for (start, end) in ranges.iter().filter_map(|&range| cut(range)) {
                 text_range_geometry(layout, start..end, |rect, line| {
                     places.push((line, rect.x0, rect.x1));
                 });
@@ -210,7 +223,7 @@ impl Selected {
                 Some(behind),
             ));
         }
-        Repainted::of(layers, !self.named.is_empty())
+        Repainted::of(layers, self)
     }
 
     /// The same for the lines of the text field `field`, whose editor knows where its selection is, and the
@@ -232,7 +245,7 @@ impl Selected {
             let looks = vec![(field, Look::of_caret(look))];
             Layer::new(vec![place], looks, Some(Vec::new()))
         });
-        Repainted::of(layer.into_iter().chain(caret).collect(), false)
+        Repainted::of(layer.into_iter().chain(caret).collect(), self)
     }
 }
 
@@ -254,6 +267,8 @@ pub(crate) struct Repainted {
     layers: Vec<Layer>,
     /// Whether some are of names
     pub(crate) named: bool,
+    /// See [`Selected::past_text`]
+    pub(crate) past_text: (f64, f64),
 }
 
 /// The text that one highlight is on
@@ -274,8 +289,12 @@ pub(crate) struct OnLine<'a> {
 }
 
 impl Repainted {
-    fn of(layers: Vec<Layer>, named: bool) -> Option<Self> {
-        (!layers.is_empty()).then_some(Self { layers, named })
+    fn of(layers: Vec<Layer>, of: &Selected) -> Option<Self> {
+        (!layers.is_empty()).then(|| Self {
+            layers,
+            named: !of.named.is_empty(),
+            past_text: of.past_text(),
+        })
     }
 
     /// The highlights of line `line`, those painted first first

@@ -16,6 +16,17 @@ pub(crate) struct TextShadow {
     blur: f64,
 }
 
+impl TextShadow {
+    /// How far over and under what it is of it reaches, in (zoomed) CSS pixels
+    pub(crate) fn past(&self) -> (f64, f64) {
+        let blur = self.blur * 1.5;
+        (
+            (blur - self.offset.y).max(0.0),
+            (blur + self.offset.y).max(0.0),
+        )
+    }
+}
+
 /// The shadows of `style`'s text, the last one (drawn first) first
 ///
 /// `current` is what `currentcolor` is in them

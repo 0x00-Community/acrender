@@ -8,6 +8,7 @@ use kurbo::{BezPath, Shape as _};
 use crate::caret::{CaretLook, CaretShape};
 use crate::render::element::glass::Backdrop;
 use crate::render::mask::Masked;
+use crate::text::ShownLines;
 
 use crate::render::*;
 
@@ -279,11 +280,15 @@ impl ElementCx<'_, '_> {
 
             // Render text selection highlight (if any) using cached selection ranges
             let selected = self.context.selections.get(self.node.id);
+            let screen = self.screen();
+            let past_text = selected.as_ref().map_or((0.0, 0.0), |s| s.past_text());
+            let shown = ShownLines::of(Some(self.node), past_text, transform, self.scale, &screen);
             let mut behind = Vec::new();
             if let Some(selected) = &selected {
                 let moves = crate::text::Moves::of_root(self.context.dom, self.node.id, self.scale);
                 let layout = &text_layout.layout;
-                behind = crate::text::behind_selection(layout, self.node.id, selected, &moves);
+                behind =
+                    crate::text::behind_selection(layout, self.node.id, selected, &moves, &shown);
                 if !selected.is_painted_with_text() {
                     crate::text::draw_behind(scene, transform, &std::mem::take(&mut behind));
                 }
@@ -292,7 +297,7 @@ impl ElementCx<'_, '_> {
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             draw_text_context.selected =
-                selected.and_then(|s| s.repainted(&text_layout.layout, behind));
+                selected.and_then(|s| s.repainted(&text_layout.layout, behind, &shown));
             crate::text::stroke_text(
                 scene,
                 text_layout.layout.lines(),
@@ -362,8 +367,11 @@ impl ElementCx<'_, '_> {
         let mut draw_text_context = self.context.draw_text_context.borrow_mut();
         draw_text_context.layer = Some(span);
         let selected = self.context.selections.get(self.node.id);
+        let screen = self.screen();
+        let past_text = selected.as_ref().map_or((0.0, 0.0), |s| s.past_text());
+        let shown = ShownLines::of(Some(self.node), past_text, transform, self.scale, &screen);
         draw_text_context.selected =
-            selected.and_then(|s| s.repainted(&text_layout.layout, Vec::new()));
+            selected.and_then(|s| s.repainted(&text_layout.layout, Vec::new(), &shown));
         crate::text::stroke_text(
             scene,
             text_layout.layout.lines(),
