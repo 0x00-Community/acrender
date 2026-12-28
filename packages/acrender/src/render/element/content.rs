@@ -251,7 +251,7 @@ impl ElementCx<'_, '_> {
 
             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
             // behind the text and selection highlight.
-            crate::text::draw_inline_backgrounds(
+            let late = crate::text::draw_inline_backgrounds(
                 scene,
                 &text_layout.layout,
                 self.context,
@@ -272,7 +272,7 @@ impl ElementCx<'_, '_> {
                 let layout = &text_layout.layout;
                 behind =
                     crate::text::behind_selection(layout, self.node.id, selected, &moves, &shown);
-                if !selected.is_painted_with_text() {
+                if !selected.is_painted_with_text() && late.is_empty() {
                     crate::text::draw_behind(scene, transform, &std::mem::take(&mut behind));
                 }
             }
@@ -281,6 +281,7 @@ impl ElementCx<'_, '_> {
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             draw_text_context.selected =
                 selected.and_then(|s| s.repainted(&text_layout.layout, behind, &shown));
+            draw_text_context.late = late;
             crate::text::stroke_text(
                 scene,
                 text_layout.layout.lines(),
@@ -338,7 +339,7 @@ impl ElementCx<'_, '_> {
         };
         let transform =
             self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
-        crate::text::draw_inline_backgrounds(
+        let late = crate::text::draw_inline_backgrounds(
             scene,
             &text_layout.layout,
             self.context,
@@ -349,6 +350,7 @@ impl ElementCx<'_, '_> {
         );
         let mut draw_text_context = self.context.draw_text_context.borrow_mut();
         draw_text_context.layer = Some(span);
+        draw_text_context.late = late;
         let selected = self.context.selections.get(self.node.id);
         let screen = self.screen();
         let past_text = selected.as_ref().map_or((0.0, 0.0), |s| s.past_text());

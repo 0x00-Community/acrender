@@ -568,3 +568,42 @@ fn the_parts_of_an_inline_around_a_block_are_painted() {
         "{found:?}"
     );
 }
+
+/// Lines are painted one after the other (CSS2 appendix E; Chrome 159): a background that reaches up
+/// to the line before goes over the text there
+#[test]
+fn a_background_goes_over_the_text_of_the_line_before() {
+    let order = |line_height: u32, selected: bool| {
+        let html = format!(
+            "<style>body {{ margin: 0; font: 20px/{line_height}px sans-serif }} \
+             i {{ background: rgb(255, 0, 0); padding: 10px 0 }}</style><p id=p style='margin: 0'><i>aa<br>bb</i></p>"
+        );
+        let mut doc = support::load(&html, support::config(400, 300, 1.0, None));
+        doc.resolve(0.0);
+        if selected {
+            let root = doc.get_element_by_id("p").unwrap();
+            doc.set_text_selection(root, 0, root, 5);
+        }
+        let mut scene = Scene::new();
+        acrender::paint_scene(&mut scene, &mut doc, 1.0, 400, 300, 0, 0);
+        let kinds = scene.commands.iter().filter_map(|command| match command {
+            RenderCommand::GlyphRun(_) => Some('t'),
+            RenderCommand::Fill(fill) => match &fill.brush {
+                Paint::Solid(color) => {
+                    let c = color.to_rgba8();
+                    match [c.r, c.g, c.b] {
+                        RED => Some('b'),
+                        [255, 255, 255] => None,
+                        _ => Some('s'),
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        });
+        kinds.collect::<String>()
+    };
+    assert_eq!(order(60, false), "bbtt");
+    assert_eq!(order(20, false), "btbt");
+    assert_eq!(order(20, true), "bstbst");
+}

@@ -166,6 +166,10 @@ fn place_piece(
 /// acrender: `what` picks the pieces' backgrounds (with their box shadows and borders, under the
 /// text) or their outlines (in the outline phase, over all the inline content of the stacking
 /// context, as Chrome draws them)
+///
+/// acrender: lines are painted one after the other (CSS2 appendix E), so the backgrounds that reach up to
+/// the text of the line before go over that: they are returned, for `stroke_text`
+/// ([`DrawTextContext::late`])
 pub(crate) fn draw_inline_backgrounds<'dom>(
     scene: &mut impl PaintScene,
     layout: &'dom Layout<TextBrush>,
@@ -174,10 +178,13 @@ pub(crate) fn draw_inline_backgrounds<'dom>(
     inline_root_id: NodeId,
     layer: Option<NodeId>,
     what: InlinePaint,
-) {
+) -> LateBackgrounds {
     let of = (layout, transform, inline_root_id);
-    draw_inline_pieces(scene, of, painter, layer, what, &mut Vec::new());
+    draw_inline_pieces(scene, of, painter, layer, what, &mut Vec::new())
 }
+
+/// acrender: the backgrounds in lines that go over the text of the lines before them, by line
+pub(crate) type LateBackgrounds = Vec<(usize, acde_scene::Scene)>;
 
 /// acrender: the pieces of the lines that the `mask-image`s of the inline element `span`, a layer of
 /// `inline_root`, are painted on (see [`draw_inline_backgrounds`])
@@ -200,7 +207,8 @@ fn draw_inline_pieces<'dom>(
     layer: Option<NodeId>,
     what: InlinePaint,
     kept: &mut Vec<InlinePiece>,
-) {
+) -> LateBackgrounds {
+    let mut late = LateBackgrounds::new();
     let doc = painter.dom;
     use acdom::node::InlineEdge;
     use order::Step;
@@ -223,7 +231,7 @@ fn draw_inline_pieces<'dom>(
     let mut lines_of: HashMap<NodeId, (usize, usize)> = HashMap::new();
     // acrender: whether a run sits on the baseline of an element it is in (`vertical-align`)
     let Some(root) = doc.get_node(inline_root_id) else {
-        return;
+        return late;
     };
     let mut chains = acdom::node::BaselineChains::new(root);
     // acrender: the pieces of the elements with edges open on a line, and those of the edge-less
@@ -515,22 +523,44 @@ fn draw_inline_pieces<'dom>(
         }
         pieces.push((piece, moved, doc.text_style(brush)));
     }
+    if what == InlinePaint::Backgrounds {
+        for (fragment, (piece, ..)) in fragments.iter().zip(&pieces) {
+            let line = fragment.line;
+            let (Some(piece), Some(before)) = (piece, line.checked_sub(1)) else {
+                continue;
+            };
+            let before = layout.get(before).map(|line| *line.metrics());
+            let over = before.is_some_and(|before| {
+                let bottom = before.content_block_max_coord.max(before.block_max_coord);
+                piece.at[1] < f64::from(bottom) - 0.01
+            });
+            if over && late.last().is_none_or(|(last, _)| *last != line) {
+                late.push((line, acde_scene::Scene::new()));
+            }
+        }
+    }
+    let mut of_line = late.iter_mut().peekable();
     for (fragment, (piece, moved, line_style)) in fragments.iter().zip(pieces) {
         let Some(piece) = piece else { continue };
         let strip = strips.get(&fragment.node).filter(|strip| strip.len() > 1);
-        fragment.draw(
-            scene,
-            painter,
-            (layout, transform, inline_root_id),
-            (piece, strip.map(Vec::as_slice), moved),
-            (what, line_style, &mut outlined, kept),
-        );
+        let of = (layout, transform, inline_root_id);
+        let piece = (piece, strip.map(Vec::as_slice), moved);
+        let how = (what, line_style, &mut outlined, &mut *kept);
+        while of_line.next_if(|(line, _)| *line < fragment.line).is_some() {}
+        match of_line
+            .peek_mut()
+            .filter(|(line, _)| *line == fragment.line)
+        {
+            Some((_, late)) => fragment.draw(late, painter, of, piece, how),
+            None => fragment.draw(scene, painter, of, piece, how),
+        }
     }
     for (node, pieces) in outlined {
         if let Some(node) = doc.get_node(node) {
             painter.draw_inline_outline(scene, node, transform, &pieces);
         }
     }
+    late
 }
 
 /// acrender: the background of the first line of a block, whose styles are in `::first-line`: as long
@@ -1121,6 +1151,8 @@ pub(crate) struct DrawTextContext {
     pub(crate) layer: Option<NodeId>,
     /// acrender: the selected glyphs the next stroke_text draws in the colours of `::selection`
     pub(crate) selected: Option<Repainted>,
+    /// acrender: the backgrounds the next stroke_text draws before the text of their lines
+    pub(crate) late: LateBackgrounds,
 }
 
 /// acrender: what a text mask takes (see [`DrawTextContext::mask`])
@@ -1339,7 +1371,9 @@ pub(crate) fn stroke_text<'a>(
         mask,
         layer,
         selected,
+        late,
     } = context;
+    let mut late = std::mem::take(late).into_iter().peekable();
     let selected = selected.take();
     let mask = mask.take();
     // acrender: the lines' own pass, or the layer of a positioned span (a mask takes all the text)
@@ -1403,6 +1437,9 @@ pub(crate) fn stroke_text<'a>(
         ShownLines::of(root, past_text, transform, scale, screen)
     };
     for (index, line) in lines.enumerate() {
+        while let Some((_, backgrounds)) = late.next_if(|(line, _)| *line <= index) {
+            scene.append_scene(backgrounds, Affine::IDENTITY);
+        }
         if part.skips_line(index) {
             continue;
         }
