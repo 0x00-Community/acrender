@@ -1,6 +1,6 @@
 use crate::layout::editable::holds_line_when_empty;
 use crate::traits::node_id::NodeId;
-use acss::properties::keywords::{Float, LineBreak, Position as PositionProperty, WordBreak};
+use acss::properties::keywords::{LineBreak, WordBreak};
 use acss::values::text::OverflowSide;
 use markup5ever::local_name;
 use std::borrow::Cow;
@@ -880,7 +880,6 @@ fn build_with_marks(
             }
             let cut = cut.filter(|&cut| cut > 0);
             let styles = spans.styles();
-            let style = node.style();
             if node.text_data().is_none() {
                 spans.meet(node_id, styled, start);
             }
@@ -895,14 +894,7 @@ fn build_with_marks(
                     }
 
                     let display = node.display_style().unwrap_or(Display::inline());
-                    let position = style
-                        .map(|s| *s.groups.position())
-                        .unwrap_or(PositionProperty::Static);
-                    let float = style.map(|s| *s.groups.float()).unwrap_or(Float::None);
-                    let is_out_of_flow = matches!(
-                        position,
-                        PositionProperty::Absolute | PositionProperty::Fixed
-                    ) || float != Float::None;
+                    let is_out_of_flow = node.leaves_the_flow();
 
                     match (display.outside(), display.inside()) {
                         (DisplayOutside::None, DisplayInside::None) => {

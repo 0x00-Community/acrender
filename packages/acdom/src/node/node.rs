@@ -562,12 +562,20 @@ impl Node {
     }
 
     /// acrender: whether this is a `<br>` or a `<wbr>`, which is a part of the text around it like a
-    /// character, whatever its `display` and `content` are (Chrome 159)
+    /// character, whatever its `display` and `content` are (Chrome 159). (The root element is a
+    /// box whatever it is, as no line could hold it)
     pub(crate) fn is_line_break(&self) -> bool {
         self.element_data().is_some_and(|element| {
             let name = &element.name;
-            matches!(name.local, local_name!("br") | local_name!("wbr")) && name.ns == ns!(html)
+            matches!(name.local, local_name!("br") | local_name!("wbr"))
+                && name.ns == ns!(html)
+                && !self.is_root_box()
         })
+    }
+
+    fn is_root_box(&self) -> bool {
+        (self.dom_parent())
+            .is_some_and(|parent| self.with(parent).data.kind() == NodeKind::Document)
     }
 
     /// acrender: the kind of this node in a flex or grid container, where a line break is among the
@@ -602,28 +610,15 @@ impl Node {
     /// block-level box, `None` for an in-flow inline whose children decide, and `Some(false)` for
     /// anything else (its children do not count)
     fn block_level_in_flow(&self) -> Option<bool> {
-        let style = self.style();
         let display = self.display_style().unwrap_or(Display::inline());
         // it has no box to float or to take out of the flow
         if display.is_contents() {
             return None;
         }
 
-        // Ignore out-of-flow items
-        let position = style
-            .map(|s| *s.groups.position())
-            .unwrap_or(Position::Relative);
-        let is_in_flow = matches!(
-            position,
-            Position::Static | Position::Relative | Position::Sticky
-        );
-        if !is_in_flow {
-            return Some(false);
-        }
-        // Floated boxes do not break up the inline flow: they participate in the
-        // inline formatting context as out-of-flow inline boxes
-        let is_floating = style.is_some_and(|s| *s.groups.float() != keywords::Float::None);
-        if is_floating {
+        // Out-of-flow items do not count, and floated boxes do not break up the inline flow: they
+        // participate in the inline formatting context as out-of-flow inline boxes
+        if self.leaves_the_flow() {
             return Some(false);
         }
         match display.outside() {
@@ -1413,6 +1408,7 @@ impl Node {
     /// for nodes without computed styles (e.g. text nodes).
     pub fn taffy_position(&self) -> taffy::Position {
         self.style()
+            .filter(|_| !self.is_line_break())
             .map(|s| acss_taffy::convert::position(*s.groups.position()))
             .unwrap_or(taffy::Position::Static)
     }
@@ -1421,7 +1417,26 @@ impl Node {
     /// block's hoisted child list rather than from its parent (`display: none` boxes
     /// generate no box and are never hoisted).
     pub fn is_out_of_flow(&self) -> bool {
-        self.style().is_some_and(|s| style_is_out_of_flow(s))
+        self.style().is_some_and(|s| style_is_out_of_flow(s)) && !self.is_line_break()
+    }
+
+    /// acrender: whether this is a float. A line break is none, whatever its `float` is, nor can it
+    /// be positioned (Chrome 159)
+    pub(crate) fn is_float(&self) -> bool {
+        (self.style()).is_some_and(|style| *style.groups.float() != keywords::Float::None)
+            && !self.is_line_break()
+    }
+
+    /// acrender: whether this is a float or an absolutely or fixed positioned box
+    pub(crate) fn leaves_the_flow(&self) -> bool {
+        self.is_float()
+            || !self.is_line_break()
+                && (self.style()).is_some_and(|style| {
+                    matches!(
+                        style.groups.position(),
+                        Position::Absolute | Position::Fixed
+                    )
+                })
     }
 
     pub fn text_content(&self) -> String {

@@ -4,7 +4,6 @@ use crate::traits::node_id::NodeId;
 use core::str;
 use std::sync::Arc;
 
-use acss::properties::keywords::{Float, Position as PositionProperty};
 use markup5ever::{LocalName, QualName, local_name, ns};
 use parley::StyleProperty;
 
@@ -211,13 +210,7 @@ fn is_not_displayed(node: &Node) -> bool {
 /// inline content after it goes on in the same line instead of starting another anonymous block
 /// (an absolutely positioned inline-block, blockified, would otherwise end the line it sits on)
 pub(crate) fn joins_inline_run(node: &Node) -> bool {
-    node.style().is_some_and(|style| {
-        *style.groups.float() != Float::None
-            || matches!(
-                *style.groups.position(),
-                PositionProperty::Absolute | PositionProperty::Fixed
-            )
-    })
+    node.leaves_the_flow()
 }
 
 /// acrender: whether a wrapping policy puts inline-level boxes in anonymous blocks, as a block
@@ -456,11 +449,6 @@ fn classify_flow_children(
             // display:none children generate no boxes and cast no vote.
             continue;
         } else {
-            let position = style
-                .map(|s| *s.groups.position())
-                .unwrap_or(PositionProperty::Static);
-            let float = style.map(|s| *s.groups.float()).unwrap_or(Float::None);
-
             // Ignore nodes whose whitespace is entirely collapsed away
             if child.is_collapsible_whitespace_node() {
                 continue;
@@ -471,12 +459,7 @@ fn classify_flow_children(
                 continue;
             }
 
-            let is_in_flow = matches!(
-                position,
-                PositionProperty::Static | PositionProperty::Relative | PositionProperty::Sticky
-            ) && matches!(float, Float::None);
-
-            if !is_in_flow {
+            if child.leaves_the_flow() {
                 // acrender: an initial letter is in the first line, which is there for it
                 if doc
                     .nodes

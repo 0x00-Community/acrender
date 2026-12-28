@@ -1439,6 +1439,46 @@ mod tests {
         assert_eq!(bounds(&text).0, [[9.0, 30.0, 0.0, 0.0]]);
     }
 
+    /// Neither `float` nor `position` is for a line break, as in Chrome 159
+    #[test]
+    fn a_line_break_does_not_leave_the_flow() {
+        let height = |content: &str| {
+            let (all, _) = bounds(&format!(
+                "<div id=s style='line-height: 20px'>{content}</div>"
+            ));
+            all[0][3]
+        };
+        for style in ["float: right", "position: absolute", "position: fixed"] {
+            assert_eq!(height(&format!("abc<br style='{style}'>abc")), 40.0);
+            assert_eq!(height(&format!("<br style='{style}'>")), 20.0);
+            assert_eq!(height(&format!("<wbr style='{style}'>")), 0.0);
+            assert_eq!(height(&format!("abc<wbr style='{style}'>abc")), 20.0);
+            let between = format!("<p style='margin: 0'>a</p><br style='{style}'>");
+            assert_eq!(
+                height(&format!("{between}<p style='margin: 0'>a</p>")),
+                60.0
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_break_may_be_the_root() {
+        let html = "<style>br { white-space: pre-line }</style>";
+        let mut doc = crate::test_html::load(html, DocumentConfig::default());
+        doc.resolve(0.0);
+        let (html, root) = (doc.root_element().id, doc.root_node().id);
+        let mut mutator = doc.mutate();
+        mutator.remove_node(html);
+        let br = mutator.create_element(crate::qual_name!("br", html), vec![]);
+        let text = mutator.create_text_node("");
+        mutator.append_children(br, &[text]);
+        mutator.append_children(root, &[br]);
+        drop(mutator);
+        doc.resolve(0.0);
+        doc.mutate().set_node_text(text, " ");
+        doc.resolve(0.0);
+    }
+
     /// A `<br>` between texts is no item of its own, as in Chrome 159
     #[test]
     fn a_line_break_among_items_is_in_their_text() {

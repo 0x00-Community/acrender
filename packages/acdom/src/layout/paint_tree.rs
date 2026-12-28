@@ -22,7 +22,6 @@ use crate::layout::display::DisplayInside;
 use crate::node::has_mask_image;
 use crate::tree::NodeTree;
 use crate::{BaseDocument, Node};
-use acss::properties::keywords::Float;
 use acss::values::shape::ClipPathOf;
 use taffy::{Point, Rect};
 
@@ -1023,8 +1022,5 @@ impl BaseDocument {
 /// order within each.
 #[inline(always)]
 fn node_to_paint_order(node: &Node) -> i32 {
-    match node.style().map(|style| *style.groups.float()) {
-        None | Some(Float::None) => 0,
-        Some(_) => 1,
-    }
+    i32::from(node.is_float())
 }
