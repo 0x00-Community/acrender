@@ -760,6 +760,7 @@ pre,
 plaintext {
     display: block;
     font-family: monospace;
+    text-autospace: no-autospace; /* acrender: css-text-4 §8.5 */
     white-space: pre;
     margin-block-start: 1em;
     margin-block-end: 1em;
@@ -1080,6 +1081,7 @@ code,
 kbd,
 samp {
     font-family: monospace;
+    text-autospace: no-autospace; /* acrender: css-text-4 §8.5 */
 }
 
 u,

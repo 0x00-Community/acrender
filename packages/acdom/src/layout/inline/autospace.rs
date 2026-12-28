@@ -6,7 +6,9 @@
 //! `spacing`, which also takes it away where a line ends).
 use std::ops::Range;
 
+use acss::properties::keywords::{TextOrientation, WritingMode};
 use acss::values::TextAutospace;
+use acss::values::misc::ComputedTextCombineUpright;
 use icu_properties::props::{EastAsianWidth, GeneralCategory};
 use icu_properties::{CodePointMapData, CodePointMapDataBorrowed};
 use parley::{Cluster, Layout};
@@ -79,6 +81,19 @@ impl Around {
             TextAutospace::NoAutospace => (false, false),
             TextAutospace::Spaces { alpha, numeric, .. } => (*alpha, *numeric),
         };
+        // (letters that stand upright in a vertical line are like ideographs there)
+        let is_vertical = matches!(
+            style.groups.writing_mode(),
+            WritingMode::VerticalRl | WritingMode::VerticalLr
+        );
+        let stand = *style.groups.text_orientation() == TextOrientation::Upright
+            || !matches!(
+                style.groups.text_combine_upright(),
+                ComputedTextCombineUpright::None
+            );
+        if is_vertical && stand {
+            return None;
+        }
         (letters || digits).then(|| Self {
             letters,
             digits,
@@ -249,6 +264,7 @@ mod tests {
             ("国<bdi>a</bdi>国", "国\u{2066}a\u{2069}国"),
             ("国<b class=n>a</b>国", "国a国"),
             ("国<b class=s>国</b>a", "国国++a"),
+            ("<code>国a</code>国a", "国a国+a"),
         ] {
             assert_eq!(lines("", content), [expected], "{content}");
         }
