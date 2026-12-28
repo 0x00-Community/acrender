@@ -261,7 +261,7 @@ fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
 /// the room it is drawn in, an image as a box and the gap after it
 fn push_inside_marker(
     builder: &mut TreeBuilder<TextBrush>,
-    breaks: &mut Sources<NodeId>,
+    (breaks, bidi): (&mut Sources<NodeId>, &mut Bidi),
     (nodes, widened): (&crate::NodeTree, &super::justify::Widened),
     item: &crate::Node,
 ) {
@@ -287,6 +287,7 @@ fn push_inside_marker(
     builder.push_style_span(marker_style(item.id, *node, style, item.language()));
     match marker {
         Marker::String(text) => {
+            let apart = bidi.isolate(text, *style.groups.direction(), builder, breaks);
             let start = builder.text().len();
             let spacing = acss_to_parley::letter_spacing(style);
             let behind = &mut super::justify::Behind {
@@ -303,6 +304,9 @@ fn push_inside_marker(
                 breaks_anywhere(style),
                 builder.has_pending_whitespace(),
             );
+            if apart {
+                bidi.close(builder, breaks);
+            }
         }
         Marker::Symbol(_) | Marker::Image { .. } => {
             let image = matches!(marker, Marker::Image { .. }).then(|| node.as_u64());
@@ -447,7 +451,8 @@ fn build_with_marks(
     // (its lines are known, and end after so many characters)
     let has_lines = !spacing.widened.is_empty() || text_layout.hyphens.is_settled();
     let own = (nodes, &spacing.widened);
-    push_inside_marker(&mut builder, &mut breaks, own, root_node);
+    let mut bidi = Bidi::with(marks, base_direction);
+    push_inside_marker(&mut builder, (&mut breaks, &mut bidi), own, root_node);
     // The marker is a separate box, so words in the content don't continue from it.
     let mut text_transformer = TextTransformer::default();
     text_transformer.word_break(&builder);
@@ -463,8 +468,6 @@ fn build_with_marks(
     let mut hyphenation = Hyphenation::new(std::mem::take(&mut text_layout.hyphens)); // acrender
 
     let content = root_node.boxes_and_pseudos();
-    // acrender
-    let mut bidi = Bidi::with(marks, base_direction);
     let overridden = (block_style.map(|style| acss_to_parley::own_bidi_controls(style)))
         .filter(|(start, _)| {
             !start.is_empty()
@@ -973,7 +976,7 @@ fn build_with_marks(
                                 });
                                 if starts {
                                     let own = (nodes, &spacing.widened);
-                                    push_inside_marker(builder, breaks, own, node);
+                                    push_inside_marker(builder, (breaks, bidi), own, node);
                                 }
                                 let inside: Vec<NodeId> = inside().collect();
                                 let is_ruby = super::ruby::is_ruby(node);

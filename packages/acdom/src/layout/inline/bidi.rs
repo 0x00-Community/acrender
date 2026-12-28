@@ -13,6 +13,7 @@
 use super::breaks::{Object, Sources};
 use crate::NodeId;
 use crate::node::{InlineEdge, TextBrush};
+use acss::properties::keywords::Direction;
 use parley::{BaseDirection, TreeBuilder, WhiteSpaceCollapse};
 use parley_engine::{Analysis, AnalysisDataSources, AnalysisOptions, Analyzer};
 use std::collections::HashMap;
@@ -86,6 +87,25 @@ impl Bidi {
         self.open.push(controls);
         self.push(controls.0, Object::StartEdge, builder, breaks);
         true
+    }
+
+    /// Keeps `text`, the marker of a list item, apart from what comes after it, where that matters to the order
+    /// of either; whether it is to be closed after it
+    pub(super) fn isolate(
+        &mut self,
+        text: &str,
+        direction: Direction,
+        builder: &mut TreeBuilder<TextBrush>,
+        breaks: &mut Sources<NodeId>,
+    ) -> bool {
+        if self.base != BaseDirection::Rtl && !text.chars().any(is_right_to_left) {
+            return false;
+        }
+        let start = match direction {
+            Direction::Ltr => "\u{2066}",
+            Direction::Rtl => "\u{2067}",
+        };
+        self.open((start, "\u{2069}"), builder, breaks)
     }
 
     /// The content of the element that was opened last ends
@@ -413,6 +433,15 @@ mod tests {
         ] {
             let doc = load(&format!("<div id=d>{html}</div>"));
             assert_eq!(seen(&doc, "#d"), lines, "{html}");
+        }
+        // a marker is apart from the text that it marks
+        for (dir, line) in [
+            ("rtl", "ge 3\u{5d1}2\u{5d0}"),
+            ("ltr", "\u{5d1}2\u{5d0}ge 3"),
+        ] {
+            let list = "display: list-item; list-style: '\u{5d0}2\u{5d1}' inside";
+            let doc = load(&format!("<div id=d dir={dir} style=\"{list}\">ge 3</div>"));
+            assert_eq!(seen(&doc, "#d"), [line], "{dir}");
         }
         // that of a block is that of the lines right in it
         let doc =
