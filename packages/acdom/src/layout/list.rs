@@ -316,6 +316,11 @@ impl crate::Node {
         }
     }
 
+    /// Whether this is a list item with a marker outside it
+    pub(crate) fn has_outside_marker(&self) -> bool {
+        self.outside_marker().is_some()
+    }
+
     /// Where this list item's outside marker is, from the top left of its content box (CSS px):
     /// outside its border box, before its start edge, on the baseline of its first line. That is the
     /// line of a text, the box of a symbol or an image

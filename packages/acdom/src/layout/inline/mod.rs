@@ -1213,6 +1213,114 @@ mod tests {
         (bounds.collect(), scrolled)
     }
 
+    /// Chrome 159, for 64 lines: a number is rounded down, a length to the nearest
+    #[test]
+    fn lines_are_a_whole_number_of_layout_units_high() {
+        let text = "a<br>".repeat(64);
+        for (css, height) in [
+            ("line-height: 1.507", 1928.0),
+            ("line-height: 150.7%", 1929.0),
+            ("line-height: 1.507em", 1929.0),
+            ("line-height: 30.02px", 1921.0),
+            ("line-height: 30.03px", 1922.0),
+            ("font-size: 32px; line-height: 1.6", 3276.0),
+            ("font-size: 32px; line-height: 1.6em", 3277.0),
+        ] {
+            let (at, _) = bounds(&format!("<div id=a style='{css}'>{text}</div>"));
+            assert_eq!(at, [[0.0, 0.0, 400.0, height]], "{css}");
+        }
+    }
+
+    /// Chrome 159
+    #[test]
+    fn a_line_break_and_an_empty_element_have_a_place_in_any_box() {
+        let line = "line-height: 40px; width: 200px";
+        let (at, _) = bounds(&format!(
+            "<div style='display: flex; {line}'><br id=a></div>"
+        ));
+        assert_eq!(at, [[0.0, 8.0, 0.0, 23.0]]);
+        let (at, _) = bounds(&format!(
+            "<div style='text-align: right; {line}'><b id=a></b></div>"
+        ));
+        assert_eq!(at, [[200.0, 0.0, 0.0, 0.0]]);
+        let (at, _) = bounds(&format!("<div dir=rtl style='{line}'><b id=a></b></div>"));
+        assert_eq!(at, [[200.0, 0.0, 0.0, 0.0]]);
+        let (at, _) = bounds(&format!(
+            "<ul style='margin: 0; {line}'><li><b id=a></b></ul>"
+        ));
+        assert_eq!(at, [[40.0, 8.0, 0.0, 23.0]]);
+    }
+
+    /// Chrome 159: nothing in it, but a line of its own
+    #[test]
+    fn an_empty_element_makes_the_line_it_is_on_higher() {
+        let high = |content: &str| {
+            let (at, _) = bounds(&format!(
+                "<div id=a style='line-height: 24px'>{content}</div>"
+            ));
+            at[0][3]
+        };
+        let icon = "<i style='line-height: 40px'></i>";
+        assert_eq!(high("a"), 24.0);
+        for content in [
+            format!("{icon}a"),
+            format!("a{icon}"),
+            format!("<b>{icon}</b> a"),
+            format!("{icon}<img width=1 height=1>"),
+            format!("<img width=1 height=1>{icon}"),
+            format!("{icon}<br>"),
+            "a<i style='line-height: 40px'><b></b></i>".to_string(),
+        ] {
+            assert_eq!(high(&content), 40.0, "{content}");
+        }
+        assert_eq!(high("a<i style='vertical-align: 5px'></i>"), 29.0);
+        // alone it is on no line
+        assert_eq!(high(icon), 0.0);
+        assert_eq!(high(&format!("a<br>{icon}")), 24.0);
+        assert_eq!(high(&format!("{icon}{icon} ")), 0.0);
+    }
+
+    /// Chrome 159: an inline element of which nothing shows is where what is in it is
+    #[test]
+    fn an_element_without_a_box_is_as_large_as_what_is_in_it() {
+        let at = |css: &str, content: &str| {
+            let line = "line-height: 40px";
+            let html = format!("<div style='{line}'><i id=a style='{css}'>{content}</i></div>");
+            bounds(&html).0[0]
+        };
+        let own = [0.0, 8.0, 24.0, 23.0];
+        assert_eq!(at("", "ab"), own);
+        let inner = "<b style='padding: 5px 0'>ab</b>";
+        assert_eq!(at("", inner), [0.0, 3.0, 24.0, 33.0]);
+        assert_eq!(at("", &format!("<u>{inner}</u>")), [0.0, 3.0, 24.0, 33.0]);
+        assert_eq!(at("background: red", inner), own);
+        assert_eq!(at("outline: 1px solid", inner), own);
+        let moved = "<b style='position: relative; top: 9px'>ab</b>";
+        assert_eq!(at("", moved), [0.0, 17.0, 24.0, 23.0]);
+        assert_eq!(at("", &format!("a{moved}")), [0.0, 8.0, 36.0, 32.0]);
+        assert_eq!(at("position: relative", moved), own);
+        assert_eq!(at("", "<br>"), [0.0, 8.0, 0.0, 23.0]);
+        assert_eq!(at("background: red", "<br>"), [0.0, 8.0, 0.0, 23.0]);
+        assert_eq!(at("", "<br><br>"), [0.0, 8.0, 0.0, 23.0]);
+    }
+
+    /// Chrome 159: half the height of an `x` is no whole number of pixels
+    #[test]
+    fn the_middle_of_a_box_is_where_that_of_the_text_is_to_the_fraction() {
+        let html = "<style>body { margin: 0; font: 20px/40px 'Go Mono' }</style>\
+                    <i id=a style='display: inline-block; vertical-align: middle; width: 9px; height: 9px'></i>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..Default::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let id = doc.get_element_by_id("a").unwrap();
+        let y = doc.get_client_bounding_rect(id).unwrap().y;
+        assert!((y.fract()).abs() > 0.05, "{y}");
+    }
+
     /// As in Chrome 159: the font is higher than its line, and the padding of an inline element or
     /// where it is moved to count as well
     #[test]

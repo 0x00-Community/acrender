@@ -172,6 +172,11 @@ impl LineEnds {
         Cow::Owned(kept)
     }
 
+    /// Whether a text is on the line that something would be added to now
+    pub(super) fn is_at_start(&self) -> bool {
+        self.at_start
+    }
+
     pub(super) fn is_after_space(&self) -> bool {
         self.after_space
     }
@@ -213,6 +218,19 @@ impl LineEnds {
             false => text.trim_end_matches(collapsible),
         }
     }
+}
+
+/// Whether what is `pending` puts anything on the line, if only its end
+pub(super) fn has_more((nodes, root): (&NodeTree, NodeId), pending: &[Step]) -> bool {
+    let visits = pending.iter().rev().map_while(|step| match step {
+        Step::Break(_) | Step::Rest(..) => None,
+        Step::Visit(node, _) | Step::Hoisted(node) => Some(Some(*node)),
+        Step::Close(..) | Step::CloseAt(..) | Step::Ruby(..) => Some(None),
+    });
+    pending
+        .iter()
+        .any(|step| matches!(step, Step::Break(_) | Step::Rest(..)))
+        || has_content((nodes, root), visits.flatten())
 }
 
 /// Whether there is something to come before the line ends

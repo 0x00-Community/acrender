@@ -76,6 +76,14 @@ impl BaseDocument {
     }
 }
 
+impl Node {
+    /// Where a line with nothing on it is as aligned in this block, from the left of its content box (CSS px)
+    pub(super) fn start_of_empty_line(&self, rtl: bool) -> f32 {
+        let share = self.style().map_or(0.0, |style| share_before(style, rtl));
+        share * self.unrounded_layout().content_box_size().width.max(0.0)
+    }
+}
+
 /// How much of the free room of a line of text styled `style` is on its left
 fn share_before(style: &ComputedStyle, rtl: bool) -> f32 {
     let own = acss_to_parley::text_align(style);

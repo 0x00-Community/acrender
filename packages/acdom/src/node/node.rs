@@ -2139,6 +2139,7 @@ impl Node {
             && self
                 .style()
                 .is_some_and(|style| Display::from_acss(*style.groups.display()).is_inline_flow())
+            || self.is_line_break() && self.style().is_some()
     }
 
     /// The node whose box this node's `Layout.location` is relative to: the
@@ -2507,14 +2508,139 @@ impl Node {
             y: content_box_inset.top + inline_layout.block_offset,
         };
         let basis = root_layout.size.width - content_box_inset.left - content_box_inset.right;
-        let mut boxes = self
-            .inline_fragment_boxes_in(inline_root, inline_layout, origin, basis)
-            .peekable();
-        let empty = match boxes.peek() {
-            Some(_) => None,
-            None => self.empty_fragment_box(inline_root, inline_layout, origin),
+        let place = (&**inline_layout, origin, basis);
+        let boxes = match self.is_box_in(inline_root, inline_layout) {
+            true => self.fragments_in(inline_root, place, &[]),
+            false => self.fragments_of_contents_in(inline_root, place),
         };
-        Some(boxes.chain(empty))
+        Some(boxes.into_iter().map(|(_, rect)| rect))
+    }
+
+    /// acrender: the fragments of an inline element, each with its line, without what is in `others`,
+    /// elements in it; one with no width when it adds nothing to the lines
+    fn fragments_in(
+        &self,
+        inline_root: &Node,
+        (text, origin, basis): (&crate::node::TextLayout, taffy::Point<f32>, f32),
+        others: &[NodeId],
+    ) -> Vec<(usize, taffy::Rect<f32>)> {
+        let lines = 0..text.layout.len();
+        let mut boxes: Vec<_> = self
+            .fragments_on(inline_root, text, origin, basis, (lines, others))
+            .collect();
+        if boxes.is_empty() {
+            boxes.extend(self.empty_fragment_box(inline_root, text, origin));
+        }
+        boxes
+    }
+
+    /// acrender: the fragments of an inline element that has no box ([`Self::is_box_in`]): what holds the
+    /// text and the boxes in it, on each line
+    fn fragments_of_contents_in(
+        &self,
+        inline_root: &Node,
+        place: (&crate::node::TextLayout, taffy::Point<f32>, f32),
+    ) -> Vec<(usize, taffy::Rect<f32>)> {
+        let (mut inside, mut line_breaks) = (Vec::new(), Vec::new());
+        let mut pending = self.tree().inline_content(inline_root.id, self);
+        while let Some(id) = pending.pop() {
+            let node = self.with(id);
+            if node.is_line_break() {
+                line_breaks.push(id);
+            } else if node.is_non_atomic_inline() {
+                match node.is_box_in(inline_root, place.0) {
+                    true => inside.push(id),
+                    false => pending.extend(self.tree().inline_content(inline_root.id, node)),
+                }
+            }
+        }
+        let mut boxes = match inside.is_empty() && line_breaks.is_empty() {
+            true => return self.fragments_in(inline_root, place, &[]),
+            false => {
+                let (text, origin, basis) = place;
+                let lines = 0..text.layout.len();
+                self.fragments_on(inline_root, text, origin, basis, (lines, &inside))
+                    .collect::<Vec<_>>()
+            }
+        };
+        for id in inside.into_iter().rev() {
+            for (line, rect) in self.with(id).fragments_in(inline_root, place, &[]) {
+                match boxes.iter_mut().find(|(of, _)| *of == line) {
+                    Some((_, whole)) => *whole = whole.union(rect),
+                    None => boxes.push((line, rect)),
+                }
+            }
+        }
+        for id in line_breaks.into_iter().rev() {
+            let fragments = self.with(id).fragments_in(inline_root, place, &[]);
+            let alone = |(line, _): &(usize, _)| boxes.iter().all(|(of, _)| of != line);
+            let fragments: Vec<_> = fragments.into_iter().filter(alone).collect();
+            boxes.extend(fragments);
+        }
+        boxes.sort_by_key(|(line, _)| *line);
+        boxes
+    }
+
+    /// acrender: whether an inline element has a box in the lines of `inline_root`, as in Chrome: it has
+    /// a background, edges or an outline, moves or is a layer, or an element in it has a margin, is not
+    /// on its baseline or in a font that is higher or lower. One without is where its contents are,
+    /// with their edges
+    fn is_box_in(&self, inline_root: &Node, text: &crate::node::TextLayout) -> bool {
+        let Some(style) = self.style() else {
+            return true;
+        };
+        let g = &style.groups;
+        let zero = |lp: &acss::values::calc::ComputedLp| match lp {
+            acss::values::calc::ComputedLp::Px(v) | acss::values::calc::ComputedLp::Percent(v) => {
+                *v == 0.0
+            }
+            _ => false,
+        };
+        let has_margin = |g: &acss::properties::Groups| {
+            let margins = [
+                g.margin_top(),
+                g.margin_bottom(),
+                g.margin_left(),
+                g.margin_right(),
+            ];
+            margins.iter().any(|margin| {
+                matches!(margin, acss::values::length::ComputedMargin::Lp(lp) if !zero(lp))
+            })
+        };
+        if crate::node::InlineEdge::needed(style)
+            || !zero(g.padding_top())
+            || !zero(g.padding_bottom())
+            || has_margin(g)
+            || g.background_color().resolve(g.color()).alpha > 0.0
+            || (g.background_image().0.iter())
+                .any(|image| !matches!(image, acss::values::image::ImageOf::None))
+            || !g.box_shadow().0.is_empty()
+            || !matches!(
+                g.outline_style(),
+                acss::properties::keywords::OutlineStyle::None
+            )
+            || layers_inline(g)
+            || acss_taffy::convert::inline_containing_block_claims(style)
+                .for_position(taffy::Position::Absolute)
+        {
+            return true;
+        }
+        let own = std::cell::OnceCell::new();
+        let differs = |id: NodeId| {
+            let node = self.with(id);
+            node.is_non_atomic_inline()
+                && !node.is_line_break()
+                && (node.style()).is_some_and(|inner| {
+                    super::shifts_off_baseline(node)
+                        || has_margin(&inner.groups)
+                        || !same_first_font(style, inner)
+                            && *own.get_or_init(|| self.inline_content_metrics(text, inline_root))
+                                != node.inline_content_metrics(text, inline_root)
+                })
+        };
+        (self.tree().inline_content(inline_root.id, self))
+            .into_iter()
+            .any(differs)
     }
 
     /// acrender: what holds all of [`Self::inline_fragment_boxes`], which effects on the element
@@ -2525,7 +2651,8 @@ impl Node {
             .reduce(|a, b| a.union(b))
     }
 
-    /// acrender: the box of an inline element that adds nothing to its lines (`<span></span>`), as
+    /// acrender: the box of an inline element that adds nothing to its lines (`<span></span>`), and
+    /// its line, as
     /// Chrome gives it one: no width, where it is in the text, as tall as its content area; no
     /// height either where there is no line for it (a block with no text, after the last `<br>`)
     fn empty_fragment_box(
@@ -2533,7 +2660,7 @@ impl Node {
         inline_root: &Node,
         text: &crate::node::TextLayout,
         origin: taffy::Point<f32>,
-    ) -> Option<taffy::Rect<f32>> {
+    ) -> Option<(usize, taffy::Rect<f32>)> {
         let start = text.empty_spans.get(&self.id)?;
         let layout = &text.layout;
         let shift = text.shift_of(self.id);
@@ -2550,7 +2677,10 @@ impl Node {
                 bottom: origin.y + shift.y + bottom / scale,
             }
         };
-        if on_no_line {
+        let before_all = inline_root.start_of_empty_line(layout.is_rtl()) * layout.scale();
+        // (the marker outside a list item makes a line of its own)
+        let beside_marker = on_no_line && before.is_none() && inline_root.has_outside_marker();
+        if on_no_line && !beside_marker {
             let above = layout
                 .lines()
                 .take_while(|line| before.is_some() && line.text_range().start < at)
@@ -2559,15 +2689,17 @@ impl Node {
                 let metrics = line.metrics();
                 (metrics.inline_min_coord, metrics.block_max_coord)
             });
-            return Some(place(x, y, y));
+            return Some((layout.len(), place(x + before_all, y, y)));
         }
-        let line = layout
+        let (index, line) = layout
             .lines()
-            .take_while(|line| line.text_range().start <= at)
+            .enumerate()
+            .take_while(|(_, line)| line.text_range().start <= at)
             .last()?;
         let metrics = line.metrics();
         // (a line written from right to left ends at its left side, whatever its last text is)
         let x = match layout.is_rtl() && at == line.text_range().end {
+            _ if beside_marker => before_all,
             true => metrics.inline_min_coord + metrics.offset,
             false => {
                 let affinity = parley::Affinity::Downstream;
@@ -2587,7 +2719,7 @@ impl Node {
             ),
             None => (metrics.block_min_coord, metrics.block_max_coord),
         };
-        Some(place(x, top, bottom))
+        Some((index, place(x, top, bottom)))
     }
 
     /// acrender: [`inline_fragment_boxes`](Self::inline_fragment_boxes) from the lines of `text`,
@@ -2615,6 +2747,20 @@ impl Node {
         basis: f32,
         lines: std::ops::Range<usize>,
     ) -> impl Iterator<Item = taffy::Rect<f32>> + 'a {
+        self.fragments_on(inline_root, text, origin, basis, (lines, &[]))
+            .map(|(_, rect)| rect)
+    }
+
+    /// acrender: [`inline_fragment_boxes_on`](Self::inline_fragment_boxes_on), each with its line, of
+    /// what is not in `others`, elements in this one
+    fn fragments_on<'a>(
+        &'a self,
+        inline_root: &'a Node,
+        text: &'a crate::node::TextLayout,
+        origin: taffy::Point<f32>,
+        basis: f32,
+        (lines, others): (std::ops::Range<usize>, &[NodeId]),
+    ) -> impl Iterator<Item = (usize, taffy::Rect<f32>)> + use<'a> {
         use parley::PositionedLayoutItem;
 
         let layout = &text.layout;
@@ -2625,7 +2771,12 @@ impl Node {
         // acrender: what is in this element (and the element), each with whether it sits on the
         // element's baseline, found once rather than by a walk up from each item of the lines,
         // which went quadratic in the depth of nested spans
-        let inside = self.inline_content_on_baseline(inline_root.id);
+        let mut inside = self.inline_content_on_baseline(inline_root.id);
+        for &other in others {
+            for id in (self.with(other).inline_content_on_baseline(inline_root.id)).into_keys() {
+                inside.remove(&id);
+            }
+        }
         // acrender: with nothing on a line telling where its baseline is (only a `<sup>` there), an
         // element on its inline root's baseline has its baseline on the line's
         let on_root_baseline = super::BaselineChains::new(inline_root)
@@ -2643,6 +2794,7 @@ impl Node {
         let (above, below) = (edges.top, edges.bottom);
         let rtl = layout.is_rtl();
 
+        let repeat = std::iter::repeat::<usize>;
         // A rect per line box (the target's fragments on that line), and one more for preserved
         // white space it has hanging at the line's end
         lines
@@ -2754,7 +2906,7 @@ impl Node {
                     span = Some((at, at));
                 }
                 if span.is_none() && hung.is_none() {
-                    return [None, None].into_iter().flatten();
+                    return [None, None].into_iter().flatten().zip(repeat(index));
                 }
                 let (y0, y1) = match (baseline, content) {
                     (Some((_, at)), Some((ascent, descent))) => {
@@ -2776,8 +2928,9 @@ impl Node {
                 if first.is_none_or(|f| second.is_some_and(|s| s.left < f.left)) {
                     std::mem::swap(&mut first, &mut second);
                 }
-                [first, second].into_iter().flatten()
+                [first, second].into_iter().flatten().zip(repeat(index))
             })
+            .map(|(rect, index)| (index, rect))
     }
 
     /// acrender: the ascent and descent (layout units) of this inline element's content area: its

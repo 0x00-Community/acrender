@@ -190,6 +190,23 @@ fn numbered(mut breaks: Vec<(usize, NodeId)>, text: &str) -> Vec<(usize, NodeId)
     breaks
 }
 
+/// acrender: whether a line that the inline element `node`, in `parent`, is on may be higher for it when it
+/// has nothing in it: in another font or size (not only bolder or slanted), with another `line-height`, or not on the baseline
+fn is_line_of_its_own(node: &crate::Node, parent: &crate::Node) -> bool {
+    use acss::values::content::ContentOf;
+    node.style().zip(parent.style()).is_some_and(|(own, of)| {
+        // (a pseudo-element that is not there)
+        let is_none = matches!(own.groups.content(), ContentOf::None | ContentOf::Normal);
+        if node.is_anonymous() && is_none {
+            return false;
+        }
+        own.groups.font_family() != of.groups.font_family()
+            || acss_to_parley::font_size(own) != acss_to_parley::font_size(of)
+            || acss_to_parley::line_height(own) != acss_to_parley::line_height(of)
+            || crate::node::shifts_off_baseline(node)
+    })
+}
+
 /// acrender: how many of the next steps of `pending` are up to the last end edge that a line break before
 /// them has on its line: as in Chrome, all those that nothing comes before
 fn end_edges(nodes: &crate::NodeTree, pending: &[Step]) -> usize {
@@ -740,6 +757,9 @@ fn build_with_marks(
     ) {
         // acrender: where in the text the last atomic box was added
         let mut last_box = None;
+        // and the last on a line, and whether anything comes on the line if there is nothing on it
+        let mut last_on_line = None;
+        let mut has_more: Option<bool> = None;
         // acrender: `vertical-align` of a box in the line, against its parent box's font
         let vertical_align =
             |styles: Styles<'_>, node: &crate::Node, style: &acss::ComputedStyle| {
@@ -802,7 +822,8 @@ fn build_with_marks(
                 }
                 Step::CloseAt(node_id, start) => {
                     last_box = Some(builder.text().len());
-                    if builder.text().len() == start.text {
+                    // (one with line breaks alone is on the line that the first ends)
+                    if (builder.text()[start.text..].chars()).all(super::ends_line) {
                         empty_spans.insert(node_id, start);
                     }
                     spans.pop(builder);
@@ -828,6 +849,7 @@ fn build_with_marks(
                     continue;
                 }
                 Step::Break(element) => {
+                    has_more = None;
                     add_break(builder, bidi, breaks);
                     // (where the break ends in the text, until all of that is there)
                     line_breaks.extend(element.map(|element| (builder.text().len(), element)));
@@ -926,6 +948,7 @@ fn build_with_marks(
                                         letter_spacing_of(styles, styled),
                                     );
                                     last_box = Some(builder.text().len());
+                                    last_on_line = last_box;
                                     breaks.atomic(builder.text(), styled);
                                     line_ends.added(builder.text());
                                 }
@@ -969,10 +992,27 @@ fn build_with_marks(
                                 });
                                 spans.push(builder, Span::Inline(node_id, align));
                                 // acrender: padding / border / margin of the span (see node::InlineEdge)
-                                let edges = node
-                                    .style()
-                                    .is_some_and(|s| crate::node::InlineEdge::needed(s))
-                                    && makes_line((nodes, root), node);
+                                let edges = match makes_line((nodes, root), node) {
+                                    true => (node.style())
+                                        .is_some_and(|s| crate::node::InlineEdge::needed(s)),
+                                    // (one with nothing in it has the height of a line of its own
+                                    // on that of others)
+                                    false => {
+                                        starts
+                                            && ends
+                                            && is_line_of_its_own(node, &nodes[styled])
+                                            && (!line_ends.is_at_start()
+                                                || last_on_line.is_some_and(|at: usize| {
+                                                    !builder.text()[at..].contains(super::ends_line)
+                                                })
+                                                || *has_more.get_or_insert_with(|| {
+                                                    super::line_ends::has_more(
+                                                        (nodes, root),
+                                                        &pending,
+                                                    )
+                                                }))
+                                    }
+                                };
                                 let of = |end| crate::node::InlineEdge { node: node_id, end };
                                 let edge = |end: bool| InlineBox {
                                     id: of(end).id(),
@@ -1057,6 +1097,7 @@ fn build_with_marks(
                                     continue;
                                 }
                                 last_box = Some(builder.text().len());
+                                last_on_line = last_box;
                                 breaks.atomic(builder.text(), styled);
                                 line_ends.added(builder.text());
                             }
@@ -1064,6 +1105,7 @@ fn build_with_marks(
                     };
                 }
                 NodeData::Text(data) => {
+                    has_more = None;
                     // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                     // dbg!(&data.content);
 
