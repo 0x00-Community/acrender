@@ -72,6 +72,11 @@ bitflags! {
         /// The height of the flex container the node is depends on its contents: percentages in its
         /// `row-gap` are zero, and stay so once it is known (css-align-3 §8.3)
         const HEIGHT_OF_CONTENTS = 1 << 19;
+        /// The width the percentages of the node are of depends on its contents and is not known yet:
+        /// those of its margins and padding are zero (css-sizing-3 §5.2.1)
+        const OF_NO_WIDTH = 1 << 20;
+        /// The same for what the node lays out, while its own width is found
+        const FINDS_WIDTH = 1 << 21;
     }
 }
 
@@ -716,11 +721,15 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
     #[inline]
     fn margin(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
         let g = &self.style.groups;
+        let side = |value| match self.flags.contains(StyleFlags::OF_NO_WIDTH) {
+            true => convert::margin_of_nothing(value, self.used()),
+            false => convert::margin(value, self.used()),
+        };
         let margin = self.rect(taffy::Rect {
-            left: convert::margin(g.margin_left(), self.used()),
-            right: convert::margin(g.margin_right(), self.used()),
-            top: convert::margin(g.margin_top(), self.used()),
-            bottom: convert::margin(g.margin_bottom(), self.used()),
+            left: side(g.margin_left()),
+            right: side(g.margin_right()),
+            top: side(g.margin_top()),
+            bottom: side(g.margin_bottom()),
         });
         if self.flags.contains(StyleFlags::IS_SPLIT_INLINE) {
             return taffy::Rect {
@@ -761,7 +770,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         }
         let g = &self.style.groups;
         let used = self.used();
-        let side = |value| convert::length_percentage(value, used);
+        let side = |value| match self.flags.contains(StyleFlags::OF_NO_WIDTH) {
+            true => convert::length_of_nothing(value, used),
+            false => convert::length_percentage(value, used),
+        };
         let physical = taffy::Rect {
             left: side(g.padding_left()),
             right: side(g.padding_right()),

@@ -331,10 +331,20 @@ impl LayoutPassState<'_> {
             vertical_margins_are_collapsible: taffy::Line::FALSE,
             ..inputs
         };
+        // (they are laid out once that width is known)
+        let sized_again = by_content && available_space.width.is_definite();
+        let first_inputs = match sized_again {
+            true => LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                axis: RequestedAxis::Horizontal,
+                ..child_inputs
+            },
+            false => child_inputs,
+        };
         self.size_inline_boxes(
             &mut inline_layout.layout,
             (inline_layout.rtl_edges.as_deref(), &inline_layout.rubies),
-            child_inputs,
+            first_inputs,
             scale,
         );
 
@@ -542,7 +552,7 @@ impl LayoutPassState<'_> {
             return LayoutOutput::from_outer_size(clamped_size);
         }
 
-        if by_content && available_space.width.into_option().is_some() {
+        if sized_again {
             let gutter = content_box_inset.horizontal_axis_sum()
                 - container_pb.horizontal_components().sum();
             let content_width = (width / scale - gutter).max(0.0);

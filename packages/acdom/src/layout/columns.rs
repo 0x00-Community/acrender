@@ -472,11 +472,8 @@ impl LayoutPassState<'_> {
         let gaps = layout.gap * columns.len().saturating_sub(1) as f32;
         let min: f32 = columns.iter().map(|column| column.min).sum();
         let border_box = |columns_width: f32| columns_width + gaps + frame;
-        let margin = style
-            .margin
-            .resolve_or_zero(parent_width, resolve_calc_value);
+        // (its margins are already taken from it)
         let room = inputs.available_space.width.into_option();
-        let room = room.map(|space| space - margin.horizontal_axis_sum());
         let width = known.unwrap_or_else(|| {
             let of_contents = |available| match available {
                 AvailableSpace::MinContent => border_box(min),

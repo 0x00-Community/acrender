@@ -1021,12 +1021,13 @@ pub(crate) fn build_table_context(
             let spacing_x = if num_columns == 0 { 0.0 } else { spacing_x };
             let shown = !rows.is_empty() && num_columns != 0;
             let spacing_y = if shown { spacing_y } else { 0.0 };
-            let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
+            let with = |side, spacing| acss_taffy::convert::with_length(side, spacing, &calcs);
+            let padding = style.padding;
             style.padding = taffy::Rect {
-                left: style_helpers::length(padding.left + spacing_x),
-                right: style_helpers::length(padding.right + spacing_x),
-                top: style_helpers::length(padding.top + spacing_y),
-                bottom: style_helpers::length(padding.bottom + spacing_y),
+                left: with(padding.left, spacing_x),
+                right: with(padding.right, spacing_x),
+                top: with(padding.top, spacing_y),
+                bottom: with(padding.bottom, spacing_y),
             };
             taffy::Size {
                 width: style_helpers::length(spacing_x),

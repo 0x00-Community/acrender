@@ -180,10 +180,14 @@ impl Drop for CalcHandles {
 /// Resolve a `calc()` length-percentage created by [`length_percentage`] (a handle to an acss
 /// [`ComputedLp`] inside a live [`ComputedStyle`] or [`CalcHandles`]) against `parent_size`.
 pub fn resolve_calc_value(calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
+    with_calc(calc_ptr, |calc| calc.resolve(parent_size))
+}
+
+fn with_calc<T>(calc: taffy::style::CalcHandle, read: impl FnOnce(&ComputedLp) -> T) -> T {
     // SAFETY: Taffy only hands back handles made by `calc_handle`, which point to a `ComputedLp`
     // owned by a style or a `CalcHandles` that outlives the layout pass reading it
-    let calc = unsafe { &*calc_ptr.ptr().cast::<ComputedLp>() };
-    calc.resolve(parent_size)
+    let calc = unsafe { &*calc.ptr().cast::<ComputedLp>() };
+    read(calc)
 }
 
 #[inline]
@@ -629,30 +633,41 @@ pub fn table_cell_vertical_align(style: &ComputedStyle) -> Option<taffy::AlignCo
     Some(align)
 }
 
-/// `side` and `px` more
+/// `side` and `px` more (a `calc()` of more than a length and a percentage stays as it is)
 #[cfg(feature = "block")]
-pub(crate) fn with_length(
+pub fn with_length(
     side: taffy::LengthPercentage,
     px: f32,
     calcs: &crate::CalcHandles,
 ) -> taffy::LengthPercentage {
     let raw = side.into_raw();
-    match raw.tag() {
-        _ if px == 0.0 => side,
-        taffy::CompactLength::LENGTH_TAG => taffy::LengthPercentage::length(raw.value() + px),
-        taffy::CompactLength::PERCENT_TAG => {
-            let value = ComputedLp::Mixed {
-                px,
-                percent: raw.value() * 100.0,
-                range: acss::values::length::Range::NonNegative,
-            };
-            let calc = taffy::CompactLength::calc(calcs.keep(value));
-            // SAFETY: the pointer targets the heap allocation owned by `calcs`, which lives as
-            // long as the styles handed to Taffy with it
-            unsafe { taffy::LengthPercentage::from_raw(calc) }
+    let (own, percent) = match raw.tag() {
+        _ if px == 0.0 => return side,
+        taffy::CompactLength::LENGTH_TAG => {
+            return taffy::LengthPercentage::length(raw.value() + px);
         }
-        _ => side,
-    }
+        taffy::CompactLength::PERCENT_TAG => (0.0, raw.value() * 100.0),
+        _ if raw.is_plain_calc() => {
+            let parts = with_calc(raw.calc_value(), |calc| match calc {
+                ComputedLp::Mixed { px, percent, .. } => Some((*px, *percent)),
+                _ => None,
+            });
+            let Some(parts) = parts else {
+                return side;
+            };
+            parts
+        }
+        _ => return side,
+    };
+    let value = ComputedLp::Mixed {
+        px: own + px,
+        percent,
+        range: acss::values::length::Range::NonNegative,
+    };
+    let calc = taffy::CompactLength::calc(calcs.keep(value));
+    // SAFETY: the pointer targets the heap allocation owned by `calcs`, which lives as long as the
+    // styles handed to Taffy with it
+    unsafe { taffy::LengthPercentage::from_raw(calc) }
 }
 
 /// `length` with `px` taken off, unless it is a keyword or a `calc()`
@@ -810,7 +825,22 @@ pub fn gap(input: &GapOf<ComputedLp>, used: Used<'_>) -> taffy::LengthPercentage
 pub fn gap_of_nothing(input: &GapOf<ComputedLp>, used: Used<'_>) -> taffy::LengthPercentage {
     match input {
         GapOf::Normal => taffy::LengthPercentage::ZERO,
-        GapOf::Lp(lp) => length(used.px(lp.resolve(0.0)).max(0.0)),
+        GapOf::Lp(lp) => length_of_nothing(lp, used),
+    }
+}
+
+/// A padding with percentages of zero
+#[inline]
+pub fn length_of_nothing(lp: &ComputedLp, used: Used<'_>) -> taffy::LengthPercentage {
+    length(used.px(lp.resolve(0.0)).max(0.0))
+}
+
+/// A margin with percentages of zero
+#[inline]
+pub fn margin_of_nothing(val: &ComputedMargin, used: Used<'_>) -> taffy::LengthPercentageAuto {
+    match val {
+        ComputedMargin::Auto => taffy::LengthPercentageAuto::AUTO,
+        ComputedMargin::Lp(lp) => taffy::LengthPercentageAuto::length(used.px(lp.resolve(0.0))),
     }
 }
 

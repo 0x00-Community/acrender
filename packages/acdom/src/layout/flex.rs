@@ -9,13 +9,19 @@
 //! room for instead and takes what comes out: a picture in a column is then as high as that width
 //! makes it, and as wide as that height does, which is all of the room, and the items of a row share what
 //! their contents need by those and not by how they flex.
+//!
+//! The same for a block container (a float, an inline block, a box out of the flow): what is in it has
+//! nothing to be a percentage of while that width is found, and then has the width. Taffy resolves
+//! those of its children once, before.
 use taffy::{
     AbsoluteAxis, AvailableSpace, BoxSizing, CompactLength, CoreStyle as _, FlexDirection,
     FlexWrap, FlexboxContainerStyle as _, FlexboxItemStyle as _, LayoutInput, LayoutOutput,
     LayoutPartialTree as _, Line, MaybeMath as _, MaybeResolve as _, NodeId, Overflow,
-    RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode, compute_flexbox_layout,
-    compute_grid_layout,
+    RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode, compute_block_layout,
+    compute_flexbox_layout, compute_grid_layout,
 };
+
+use acss_taffy::StyleFlags;
 
 use super::replaced::is_replaced_element;
 use super::{LayoutPassState, dom_node_id, resolve_calc_value, taffy_node_id};
@@ -44,6 +50,18 @@ struct ByContents {
     /// Whether a column ends at a height, and goes on beside that, or the lines have a number: only
     /// the algorithm knows them
     has_lines: bool,
+}
+
+/// Whether `inputs` ask how wide a box is alone
+pub(super) fn finds_width(inputs: LayoutInput) -> bool {
+    inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal
+}
+
+/// `inputs` for a box that is `width` wide
+pub(super) fn with_width(mut inputs: LayoutInput, width: f32) -> LayoutInput {
+    inputs.known_dimensions.width = Some(width);
+    inputs.known_dimensions_are_definite.width = true;
+    inputs
 }
 
 impl LayoutPassState<'_> {
@@ -178,11 +196,9 @@ impl LayoutPassState<'_> {
     pub(super) fn with_width_of_contents(
         &mut self,
         node_id: NodeId,
-        mut inputs: LayoutInput,
+        inputs: LayoutInput,
     ) -> LayoutInput {
-        let of_width =
-            inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal;
-        if of_width
+        if finds_width(inputs)
             || inputs.run_mode == RunMode::PerformHiddenLayout
             || self.by_contents(node_id, inputs).is_none()
         {
@@ -194,15 +210,36 @@ impl LayoutPassState<'_> {
             ..inputs
         };
         let output = self.compute_child_layout_in_current_wm(node_id, measured, None);
-        inputs.known_dimensions.width = Some(output.size.width);
-        inputs.known_dimensions_are_definite.width = true;
-        inputs
+        with_width(inputs, output.size.width)
+    }
+
+    /// How wide the block container `node_id` is, where `inputs` do not say
+    pub(super) fn width_of_blocks(
+        &mut self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+    ) -> Option<LayoutOutput> {
+        if inputs.known_dimensions.width.is_some()
+            || inputs.run_mode == RunMode::PerformHiddenLayout
+        {
+            return None;
+        }
+        let measured = LayoutInput {
+            run_mode: RunMode::ComputeSize,
+            axis: RequestedAxis::Horizontal,
+            ..inputs
+        };
+        let of_contents = self.sized_contents;
+        let flags = of_contents.map_or(StyleFlags::empty(), |(_, flags)| flags);
+        self.sized_contents = Some((dom_node_id(node_id), flags | StyleFlags::FINDS_WIDTH));
+        let output = compute_block_layout(self, node_id, measured, None);
+        self.sized_contents = of_contents;
+        Some(output)
     }
 
     /// Whether how wide the contents of the flex container `node_id` are is being worked out
     pub(super) fn finds_width_of_contents(&self, node_id: NodeId, inputs: LayoutInput) -> bool {
-        inputs.run_mode == RunMode::ComputeSize
-            && inputs.axis == RequestedAxis::Horizontal
+        finds_width(inputs)
             && self
                 .by_contents(node_id, inputs)
                 .is_some_and(|container| container.kind != Kind::Grid)
@@ -211,9 +248,9 @@ impl LayoutPassState<'_> {
     /// Lays out a grid. As wide as its contents it is no wider than there is room for, where its tracks
     /// of `fr` would have it so
     pub(super) fn compute_grid(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
-        let of_width =
-            inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal;
-        if of_width && let Some(width) = self.width_of_contents(node_id, inputs) {
+        if finds_width(inputs)
+            && let Some(width) = self.width_of_contents(node_id, inputs)
+        {
             return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
         }
         compute_grid_layout(self, node_id, inputs)
@@ -761,6 +798,7 @@ mod tests {
         let id = doc.get_element_by_id("a").unwrap();
         assert_eq!(doc.nodes[id].final_layout().scroll_width(), 0.0);
     }
+
     #[test]
     fn a_grid_as_wide_as_its_contents_is_no_wider_than_the_room() {
         let grid = |columns: &str| {
@@ -783,5 +821,105 @@ mod tests {
         );
         assert_eq!(grid("50% 1fr"), [(150.0, 20.0), (75.0, 20.0), (75.0, 20.0)]);
         assert_eq!(grid("300px 1fr")[0].0, 350.0);
+    }
+
+    /// The sizes in `inner`, whose `<>` is three boxes of 40 by 20, in a float in a block `width` wide
+    #[cfg(feature = "floats")]
+    fn in_float(width: u32, inner: &str) -> Vec<(f32, f32)> {
+        let html = format!(
+            "<style>body {{ font-size: 0 }}
+             b {{ display: inline-block; width: 40px; height: 20px; vertical-align: top }}</style>
+             <div style='width: {width}px'><div id=a style='float: left'>{}</div></div>",
+            inner.replace("<>", "<b></b><b></b><b></b>")
+        );
+        sizes(&html)
+    }
+
+    #[cfg(feature = "floats")]
+    #[test]
+    fn a_percentage_in_a_float_is_of_nothing_until_that_has_a_width() {
+        let of_block = |width: u32, style: &str| {
+            in_float(width, &format!("<div id=b style='{style}'><></div>"))
+        };
+        let boxes = [
+            (
+                "width: 50%",
+                [(120.0, 60.0), (60.0, 60.0)],
+                [(100.0, 60.0), (50.0, 60.0)],
+            ),
+            (
+                "max-width: 50%",
+                [(120.0, 60.0), (60.0, 60.0)],
+                [(100.0, 60.0), (50.0, 60.0)],
+            ),
+            (
+                "margin: 0 10%",
+                [(120.0, 40.0), (96.0, 40.0)],
+                [(100.0, 40.0), (80.0, 40.0)],
+            ),
+            (
+                "margin-left: -10%",
+                [(120.0, 20.0), (132.0, 20.0)],
+                [(100.0, 40.0), (110.0, 40.0)],
+            ),
+            (
+                "margin-left: calc(10px + 10%)",
+                [(130.0, 40.0), (107.0, 40.0)],
+                [(100.0, 40.0), (80.0, 40.0)],
+            ),
+            (
+                "padding: 0 10%",
+                [(120.0, 40.0), (120.0, 40.0)],
+                [(100.0, 40.0), (100.0, 40.0)],
+            ),
+            (
+                "padding-left: calc(10px + 10%)",
+                [(130.0, 40.0), (130.0, 40.0)],
+                [(100.0, 40.0), (100.0, 40.0)],
+            ),
+            (
+                "padding-top: 10%",
+                [(120.0, 32.0), (120.0, 32.0)],
+                [(100.0, 50.0), (100.0, 50.0)],
+            ),
+            (
+                "display: inline-block; padding: 0 10%",
+                [(120.0, 40.0), (120.0, 40.0)],
+                [(100.0, 40.0), (100.0, 40.0)],
+            ),
+            (
+                "display: inline-block; margin: 0 10%",
+                [(120.0, 40.0), (96.0, 40.0)],
+                [(100.0, 40.0), (80.0, 40.0)],
+            ),
+            (
+                "display: table; padding: 0 10%; border-spacing: 0",
+                [(120.0, 40.0), (120.0, 40.0)],
+                [(100.0, 40.0), (100.0, 40.0)],
+            ),
+        ];
+        for (style, wide, narrow) in boxes {
+            assert_eq!(of_block(800, style), wide, "{style} in 800px");
+            assert_eq!(of_block(100, style), narrow, "{style} in 100px");
+        }
+        // The edges of an inline element
+        for style in ["padding: 0 10%", "margin-left: 20%"] {
+            let html = format!("<span style='{style}'><></span>");
+            assert_eq!(in_float(800, &html), [(120.0, 40.0)], "{style}");
+        }
+    }
+
+    #[test]
+    fn the_margins_of_a_table_leave_it_the_rest_of_the_room() {
+        let table = |width: u32| {
+            let html = format!(
+                "<style>b {{ display: inline-block; width: 40px; height: 20px; vertical-align: top }}
+                 td {{ padding: 0; font-size: 0 }}</style><div style='width: {width}px'>
+                 <table id=t cellspacing=0 style='margin: 0 40px'><td><b></b><b></b><b></b></table></div>"
+            );
+            sizes(&html)
+        };
+        assert_eq!(table(200), [(120.0, 20.0)]);
+        assert_eq!(table(199), [(119.0, 40.0)]);
     }
 }

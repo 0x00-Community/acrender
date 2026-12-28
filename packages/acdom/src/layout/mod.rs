@@ -221,6 +221,17 @@ fn axis_of_contents(inputs: taffy::LayoutInput) -> Option<acss_taffy::StyleFlags
     }
 }
 
+/// acrender: whether a width or a side of the padding of a box with `style` is a percentage of its
+/// containing block's width
+fn has_percentages(style: &taffy_style::LayoutStyle<'_>) -> bool {
+    let (size, padding) = (style.size(), style.padding());
+    let limits = [style.min_size().width, style.max_size().width];
+    let padding = [padding.left, padding.right, padding.top, padding.bottom];
+    size.width.into_raw().uses_percentage()
+        || (limits.iter()).any(|limit| limit.into_raw().uses_percentage())
+        || (padding.iter()).any(|side| side.into_raw().uses_percentage())
+}
+
 /// acrender: whether `node`, which lays out blocks, is an anonymous block or an inline element
 fn is_no_containing_block(node: &Node) -> bool {
     node.is_anonymous()
@@ -296,6 +307,9 @@ impl LayoutPassState<'_> {
         let mut of_contents = axis_of_contents(inputs).unwrap_or(acss_taffy::StyleFlags::empty());
         if self.is_flex_of_unknown_height(node_id, inputs) {
             of_contents |= acss_taffy::StyleFlags::HEIGHT_OF_CONTENTS;
+        }
+        if inputs.parent_size.width.is_none() {
+            of_contents |= acss_taffy::StyleFlags::OF_NO_WIDTH;
         }
         let of_contents = (dom_node_id(node_id), of_contents);
         let sized_contents = self.sized_contents.replace(of_contents);
@@ -469,6 +483,16 @@ impl LayoutPassState<'_> {
             output.scrollable_overflow_rect =
                 taffy::ScrollableOverflow::new(taffy::Rect::ZERO, reversed);
         }
+    }
+
+    /// acrender: whether `inputs` measure `node_id`, which has sizes or padding that are percentages of
+    /// the width of its containing block, where that is not known
+    fn is_part_of_nothing(&self, node_id: NodeId, inputs: &taffy::LayoutInput) -> bool {
+        if inputs.run_mode != RunMode::ComputeSize || inputs.parent_size.width.is_some() {
+            return false;
+        }
+        let node = &self.nodes[dom_node_id(node_id)];
+        node.style().is_some() && has_percentages(&self.child_layout_style(node))
     }
 
     /// acrender: see [`Self::sized_contents`]
@@ -1248,7 +1272,10 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         if self.is_cut_off(dom_node_id(node_id)) {
             return None;
         }
-        let mut output = data.cache.get(inputs)?;
+        let mut output = match self.is_part_of_nothing(node_id, inputs) {
+            true => data.no_width_cache.as_ref()?.get(inputs)?,
+            false => data.cache.get(inputs)?,
+        };
         // acrender: a size it was measured in comes without its baselines, and a line places a box
         // without any by its bottom edge. Chrome 159 leaves an `inline-block` where it is when its
         // block is laid out again; acdom moved it 2.6px up
@@ -1271,6 +1298,7 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         if self.is_cut_off(dom_node_id(node_id)) {
             return;
         }
+        let of_nothing = self.is_part_of_nothing(node_id, inputs);
         let node = self.node_from_id_mut(node_id);
         // acrender: a replaced element without a size of its own is measured by what is around it too
         // (`ReplacedContext::flex_room`), and measuring one takes no time
@@ -1290,7 +1318,11 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         {
             data.measured_baselines.store(&layout_output);
         }
-        data.cache.store(inputs, layout_output);
+        let cache = match of_nothing {
+            true => data.no_width_cache.get_or_insert_default(),
+            false => &mut data.cache,
+        };
+        cache.store(inputs, layout_output);
     }
 
     #[inline]
@@ -1319,6 +1351,12 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         // acrender: the columns before what spans all of them are not those after it
         if self.follows_spanner(dom_node_id(child_node_id)) {
             style.flags |= acss_taffy::StyleFlags::CLEARS_FLOATS;
+        }
+        // acrender: while the container is as wide as what is in it, that has nothing to be a part of
+        if (self.sized_contents)
+            .is_some_and(|(_, flags)| flags.contains(acss_taffy::StyleFlags::FINDS_WIDTH))
+        {
+            style.flags |= acss_taffy::StyleFlags::OF_NO_WIDTH;
         }
         style
     }

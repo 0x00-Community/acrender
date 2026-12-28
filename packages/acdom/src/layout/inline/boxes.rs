@@ -439,26 +439,22 @@ impl LayoutPassState<'_> {
         output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, reversed);
     }
 
-    /// acrender: whether an atomic inline or a float in `layout` has a width or a side margin that
-    /// is a percentage of its containing block's width
+    /// acrender: whether an atomic inline or a float in `layout`, or an edge of an inline element,
+    /// has a width, padding or a side margin that is a percentage of its containing block's width
     pub(super) fn has_percentage_boxes(&self, layout: &parley::Layout<TextBrush>) -> bool {
         let boxes = layout.inline_boxes().map(|ibox| ibox.id);
         let floats = layout.floated_boxes().map(|ibox| ibox.id);
-        boxes
-            .chain(floats)
-            .filter(|&id| crate::node::InlineEdge::of(id).is_none())
-            .any(|id| {
-                let node = &self.nodes[NodeId::from_u64(id)];
-                let style = self.child_layout_style(node);
-                let margin = style.margin();
-                style.size().width.into_raw().uses_percentage()
+        boxes.chain(floats).any(|id| {
+            let edge = crate::node::InlineEdge::of(id);
+            let node = &self.nodes[edge.map_or(NodeId::from_u64(id), |edge| edge.node)];
+            let style = self.child_layout_style(node);
+            let margin = style.margin();
+            super::super::has_percentages(&style)
                     // Some of these are as wide as the containing block
-                    || style.is_replaced() && self.is_without_natural_width(node)
-                    || style.min_size().width.into_raw().uses_percentage()
-                    || style.max_size().width.into_raw().uses_percentage()
+                    || edge.is_none() && style.is_replaced() && self.is_without_natural_width(node)
                     || margin.left.into_raw().uses_percentage()
                     || margin.right.into_raw().uses_percentage()
-            })
+        })
     }
 
     pub(super) fn size_inline_boxes(
@@ -501,7 +497,10 @@ impl LayoutPassState<'_> {
                 }
                 // acrender: a span's edge: as wide as that side's margin + border + padding, no height
                 if let Some(edge) = crate::node::InlineEdge::of(ibox.id) {
-                    let style = self.child_layout_style(&self.nodes[edge.node]);
+                    let mut style = self.child_layout_style(&self.nodes[edge.node]);
+                    if parent_size.width.is_none() {
+                        style.flags |= StyleFlags::OF_NO_WIDTH;
+                    }
                     let right = crate::node::is_right_side(edge, rtl_edges);
                     let side = |r: taffy::Rect<f32>| if right { r.right } else { r.left };
                     // percentages: of the containing block's width (this inline container's content box)
@@ -512,7 +511,10 @@ impl LayoutPassState<'_> {
                     (ibox.width, ibox.height, ibox.baseline) = (width * scale, 0.0, None);
                     return;
                 }
-                let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
+                let mut style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
+                if parent_size.width.is_none() {
+                    style.flags |= StyleFlags::OF_NO_WIDTH;
+                }
                 let margin = style
                     .margin()
                     .resolve_or_zero(parent_size.width, resolve_calc_value);

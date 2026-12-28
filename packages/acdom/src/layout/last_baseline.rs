@@ -7,18 +7,25 @@ use taffy::{
     LengthPercentageAuto, MaybeResolve, ResolveOrZero, RunMode, Size,
 };
 
+use super::flex::{finds_width, with_width};
 use super::replaced::is_replaced_element;
 use super::{LayoutPassState, resolve_calc_value};
 use crate::{NodeId, dom_node_id};
 
 impl LayoutPassState<'_> {
-    /// Taffy's block layout, with the last baseline of what it laid out
+    /// Taffy's block layout, with the last baseline of what it laid out. A container as wide as its
+    /// contents is found that width first (`layout::flex`)
     pub(super) fn compute_blocks(
         &mut self,
         node_id: taffy::NodeId,
         inputs: taffy::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
+        let inputs = match self.width_of_blocks(node_id, inputs) {
+            Some(output) if finds_width(inputs) => return output,
+            Some(output) => with_width(inputs, output.size.width),
+            None => inputs,
+        };
         let mut output = taffy::compute_block_layout(self, node_id, inputs, block_ctx);
         self.note_candidates(dom_node_id(node_id), &mut output);
         if inputs.run_mode == RunMode::PerformLayout {
