@@ -1,4 +1,4 @@
-//! acrender: soft hyphens (css-text-3 §5.4): a line may end after one, and shows a hyphen there.
+//! acrender: hyphens (css-text-3 §5.4): a line may end after a soft one, and shows a hyphen there.
 //!
 //! Parley lets a line end after U+00AD but knows of no hyphen, so construction puts an inline box
 //! behind each ([`InlineEdge::hyphen_id`]), which takes no room, but for the one that a line ends
@@ -7,9 +7,12 @@
 //! the place before. A floated box next to each says how long the line is there. With all lines
 //! broken, the boxes at their ends get their widths and the lines are put where they are ([`show`]).
 //!
-//! `hyphens: auto` is taken as `manual`: there are no dictionaries.
+//! With `hyphens: auto` there is such a box between the syllables of a word too ([`syllables`]). Those that
+//! no line ends with would keep the letters on their sides from being shaped together, so once the lines are
+//! known the text is built again without them ([`LayoutPassState::settle_hyphens`]).
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use acss::properties::keywords::Hyphens;
 use acss::values::text::HyphenateCharacter;
@@ -19,6 +22,7 @@ use parley::{LayoutContext, TextWrapMode, TreeBuilder};
 
 use super::breaks::{Object, Sources};
 use crate::acss_to_parley;
+use crate::layout::LayoutPassState;
 use crate::node::{InlineEdge, TextBrush, TextLayout};
 use crate::traits::node_id::NodeId;
 
@@ -30,12 +34,14 @@ const MOST_REFUSED: usize = 32;
 /// How far two sums of the same advances may be apart, in layout units.
 const CLOSE: f32 = 0.01;
 
-/// The soft hyphens of an inline root.
+/// The hyphens of an inline root.
 #[derive(Clone, Default)]
 pub struct SoftHyphens {
     /// In the order of the text
     places: Vec<Place>,
     marks: HashMap<NodeId, Mark>,
+    /// Which of the places between syllables are in the text, once that is known: those lines end at
+    kept: Option<Vec<usize>>,
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +51,8 @@ struct Place {
     /// Which of the inline boxes it is
     index: usize,
     node: NodeId,
+    /// Which of the places between syllables it is, if it is one
+    syllable: Option<usize>,
 }
 
 /// The hyphen of an element, in its style
@@ -60,6 +68,16 @@ impl SoftHyphens {
         Some(&self.marks.get(&InlineEdge::hyphen_of(id)?)?.layout)
     }
 
+    /// Whether the text has only those of the hyphens that its lines ended with
+    pub(super) fn is_settled(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    /// The text is to have all of them
+    pub(super) fn unsettle(&mut self) {
+        self.kept = None;
+    }
+
     fn width(&self, node: NodeId) -> f32 {
         self.marks.get(&node).map_or(0.0, |mark| mark.width)
     }
@@ -70,15 +88,126 @@ pub(super) fn are_off(style: &acss::ComputedStyle) -> bool {
     *style.groups.hyphens() == Hyphens::None
 }
 
+/// How the words of an element are taken apart
+#[derive(Clone, Copy)]
+pub(super) struct Syllables {
+    #[cfg(feature = "hyphenation")]
+    language: hypher::Lang,
+    /// How many characters a word has at least, and how many of them are before and after a hyphen
+    word: usize,
+    before: usize,
+    after: usize,
+}
+
+impl Syllables {
+    /// Those in `style`, for text in `language`: only with `hyphens: auto`, and where the patterns of the
+    /// language are known
+    #[cfg(feature = "hyphenation")]
+    pub(super) fn of(style: &acss::ComputedStyle, language: Option<&str>) -> Option<Self> {
+        let config = acss_to_parley::line_break_config(style, None);
+        if *style.groups.hyphens() != Hyphens::Auto
+            || acss_to_parley::text_wrap_mode(style) != TextWrapMode::Wrap
+            || config.word_break == parley::WordBreak::BreakAll
+            || config.line_break == parley::LineBreak::Anywhere
+        {
+            return None;
+        }
+        let code: [u8; 2] = (language?.split(['-', '_']).next())
+            .and_then(|code| code.as_bytes().try_into().ok())?;
+        let language = hypher::Lang::from_iso(code.map(|c| c.to_ascii_lowercase()))?;
+        let [word, before, after] = (style.groups.hyphenate_limit_chars().0)
+            .map(|limit| limit.and_then(|limit| usize::try_from(limit).ok()));
+        let bounds = language.bounds();
+        Some(Self {
+            language,
+            word: word.unwrap_or(SHORTEST_WORD),
+            before: before.unwrap_or(bounds.0),
+            after: after.unwrap_or(bounds.1),
+        })
+    }
+
+    #[cfg(not(feature = "hyphenation"))]
+    pub(super) fn of(_: &acss::ComputedStyle, _: Option<&str>) -> Option<Self> {
+        None
+    }
+
+    /// Where the syllables of `word`, which is letters only, start: all but the first
+    #[cfg(feature = "hyphenation")]
+    fn starts(self, word: &str) -> Vec<usize> {
+        // (a name in English is left as it is, like in Chrome)
+        let is_name =
+            self.language == hypher::Lang::English && word.starts_with(char::is_uppercase);
+        if is_name || word.len() > LONGEST_WORD || word.chars().count() < self.word {
+            return Vec::new();
+        }
+        let mut starts = Vec::new();
+        let mut at = 0;
+        for syllable in hypher::hyphenate_bounded(word, self.language, self.before, self.after) {
+            starts.push(at);
+            at += syllable.len();
+        }
+        // (none between a letter and what is over it)
+        let is_letter = |at: &usize| {
+            word.get(*at..)
+                .is_some_and(|rest| !rest.starts_with(is_mark))
+        };
+        starts.into_iter().skip(1).filter(is_letter).collect()
+    }
+
+    #[cfg(not(feature = "hyphenation"))]
+    fn starts(self, _: &str) -> Vec<usize> {
+        Vec::new()
+    }
+}
+
+/// The shortest word with hyphens, where the style does not say it (as in Chrome)
+#[cfg(feature = "hyphenation")]
+const SHORTEST_WORD: usize = 5;
+
+/// The longest word with hyphens, in bytes: finding them takes time by the length of the word and of the
+/// patterns, and more than this is none.
+#[cfg(feature = "hyphenation")]
+const LONGEST_WORD: usize = 400;
+
+fn is_mark(c: char) -> bool {
+    use icu_properties::props::GeneralCategory;
+    matches!(
+        icu_properties::CodePointMapData::<GeneralCategory>::new().get(c),
+        GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark
+    )
+}
+
+/// The first word of letters in `text`
+fn word_in(text: &str) -> Option<Range<usize>> {
+    let start = text.find(char::is_alphabetic)?;
+    let rest = &text[start..];
+    let end = rest.find(|c: char| !c.is_alphabetic() && !is_mark(c));
+    Some(start..end.map_or(text.len(), |end| start + end))
+}
+
 /// Puts the boxes in as the text is built
 #[derive(Default)]
 pub(super) struct Hyphenation {
+    /// Which of the places between syllables get one, if not all
+    kept: Option<Vec<usize>>,
+    /// How many of those places were met
+    met: usize,
+    /// For each of the boxes, which of those places it is at
+    boxes: Vec<Option<usize>>,
     /// The floated box that goes where a line ends that ends at the last soft hyphen: after the
     /// end edges that follow it
     waiting: Option<u64>,
 }
 
 impl Hyphenation {
+    /// For text whose hyphens were `before`
+    pub(super) fn new(before: SoftHyphens) -> Self {
+        Self {
+            kept: before.kept,
+            ..Self::default()
+        }
+    }
+
     /// Whether text in `style` gets hyphens
     pub(super) fn applies(style: &acss::ComputedStyle) -> bool {
         !are_off(style)
@@ -86,18 +215,21 @@ impl Hyphenation {
             && !matches!(style.groups.hyphenate_character(), HyphenateCharacter::String(s) if s.is_empty())
     }
 
-    /// Adds `text` of the element `source`, whose letters are `spacing` apart, with `add`, and a box behind each of its soft hyphens
+    /// Adds `text` of the element `source`, whose letters are `spacing` apart, with `add`, and a box behind
+    /// each of its soft hyphens (`soft`) and between its syllables
     pub(super) fn text(
         &mut self,
         text: &str,
-        (source, spacing): (NodeId, f32),
+        source: (NodeId, f32),
+        (soft, syllables): (bool, Option<Syllables>),
         builder: &mut TreeBuilder<TextBrush>,
         breaks: &mut Sources<NodeId>,
         mut add: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) {
         let mut rest = text;
         let mut from = 0;
-        while let Some(found) = rest[from..].find(SOFT_HYPHEN) {
+        let mut is_after = false;
+        while soft && let Some(found) = rest[from..].find(SOFT_HYPHEN) {
             let end = from + found + SOFT_HYPHEN.len_utf8();
             let after = rest[end..].chars().next();
             let before = rest[..end - SOFT_HYPHEN.len_utf8()].chars().next_back();
@@ -106,26 +238,96 @@ impl Hyphenation {
                 from = end;
                 continue;
             }
-            self.settle(builder);
-            add(builder, &rest[..end]);
-            let id = InlineEdge::hyphen_id(source);
-            let item = InlineBox {
-                id,
-                index: 0,
-                width: 0.0,
-                height: 0.0,
-                baseline: None,
-                vertical_align: Default::default(),
+            self.words(
+                &rest[..end],
+                source,
+                (syllables, is_after),
+                builder,
+                breaks,
+                &mut add,
+            );
+            self.put(None, source, builder, breaks);
+            (rest, from, is_after) = (&rest[end..], 0, true);
+        }
+        self.words(
+            rest,
+            source,
+            (syllables, is_after),
+            builder,
+            breaks,
+            &mut add,
+        );
+    }
+
+    /// Adds `text`, with a box between the syllables of its words, but for those with a soft hyphen in them:
+    /// that says where they are taken apart. One is before `text` if it `is_after` that
+    fn words(
+        &mut self,
+        mut text: &str,
+        source: (NodeId, f32),
+        (syllables, mut is_after): (Option<Syllables>, bool),
+        builder: &mut TreeBuilder<TextBrush>,
+        breaks: &mut Sources<NodeId>,
+        add: &mut impl FnMut(&mut TreeBuilder<TextBrush>, &str),
+    ) {
+        // (up to where it was looked at)
+        let mut from = 0;
+        while let Some(syllables) = syllables
+            && let Some(word) = word_in(&text[from..])
+        {
+            let (start, end) = (from + word.start, from + word.end);
+            let mut taken = 0;
+            let is_told = is_after && start == 0 || text[end..].starts_with(SOFT_HYPHEN);
+            is_after = false;
+            let starts = match is_told {
+                true => Vec::new(),
+                false => syllables.starts(&text[start..end]),
             };
-            super::build::push_box(builder, item, spacing);
-            breaks.edge(builder.text(), Object::EndEdge);
-            self.waiting = Some(id);
-            (rest, from) = (&rest[end..], 0);
+            for at in starts {
+                let nth = self.met;
+                self.met += 1;
+                let is_kept = |kept: &Vec<usize>| kept.binary_search(&nth).is_ok();
+                if !self.kept.as_ref().is_none_or(is_kept) {
+                    continue;
+                }
+                let at = start + at;
+                self.settle(builder);
+                add(builder, &text[taken..at]);
+                self.put(Some(nth), source, builder, breaks);
+                taken = at;
+            }
+            (text, from) = (&text[taken..], end - taken);
         }
-        if !rest.is_empty() {
+        if !text.is_empty() {
             self.settle(builder);
-            add(builder, rest);
+            add(builder, text);
         }
+    }
+
+    /// Adds a box for a hyphen, between the syllables where `syllable` says or behind a soft one
+    fn put(
+        &mut self,
+        syllable: Option<usize>,
+        (source, spacing): (NodeId, f32),
+        builder: &mut TreeBuilder<TextBrush>,
+        breaks: &mut Sources<NodeId>,
+    ) {
+        let id = InlineEdge::hyphen_id(source);
+        let item = InlineBox {
+            id,
+            index: 0,
+            width: 0.0,
+            height: 0.0,
+            baseline: None,
+            vertical_align: Default::default(),
+        };
+        super::build::push_box(builder, item, spacing);
+        breaks.edge(builder.text(), Object::EndEdge);
+        if syllable.is_some() {
+            breaks.chance(builder.text().len());
+        }
+        self.boxes.push(syllable);
+        self.waiting = Some(id);
     }
 
     /// What comes next may start a line
@@ -143,20 +345,23 @@ pub(super) fn joins(c: char) -> bool {
         | '\u{10ac0}'..='\u{10aff}' | '\u{10d00}'..='\u{10d3f}' | '\u{1e900}'..='\u{1e95f}')
 }
 
-/// The boxes of `layout`, just built, with the hyphens of their elements
+/// The boxes of `layout`, just built with those of `added`, with the hyphens of their elements
 pub(super) fn find(
+    added: Hyphenation,
     nodes: &crate::NodeTree,
     layout: &Layout<TextBrush>,
     layout_ctx: &mut LayoutContext<TextBrush>,
     font_ctx: &mut FontContext,
     scale: f32,
 ) -> SoftHyphens {
+    let mut syllables = added.boxes.into_iter();
     let places: Vec<Place> = (layout.inline_boxes().enumerate())
         .filter_map(|(index, ibox)| {
             Some(Place {
                 at: ibox.index,
                 index,
                 node: InlineEdge::hyphen_of(ibox.id)?,
+                syllable: syllables.next().flatten(),
             })
         })
         .collect();
@@ -169,7 +374,11 @@ pub(super) fn find(
             marks.insert(place.node, mark);
         }
     }
-    SoftHyphens { places, marks }
+    SoftHyphens {
+        places,
+        marks,
+        kept: added.kept,
+    }
 }
 
 fn shape(
@@ -336,19 +545,16 @@ impl<'a> Lines<'a> {
     }
 }
 
-/// Gives the hyphens that the lines of `inline` end with their widths. Whether there are any: the
-/// lines are to be broken again where they are then, which `forced` says how
-pub(super) fn show(inline: &mut TextLayout, forced: &mut Vec<(usize, u32)>) -> bool {
+fn is_soft(line: &parley::Line<'_, TextBrush>) -> bool {
+    matches!(
+        line.break_reason(),
+        BreakReason::Regular | BreakReason::Emergency
+    )
+}
+
+/// Which of the places the lines of `inline` end at, in order
+fn at_ends(inline: &TextLayout) -> Vec<usize> {
     let places = &inline.hyphens.places;
-    if places.is_empty() {
-        return false;
-    }
-    let is_soft = |line: &parley::Line<'_, TextBrush>| {
-        matches!(
-            line.break_reason(),
-            BreakReason::Regular | BreakReason::Emergency
-        )
-    };
     let mut ends: Vec<usize> = Vec::new();
     for line in inline.layout.lines().filter(is_soft) {
         let range = line.text_range();
@@ -361,6 +567,63 @@ pub(super) fn show(inline: &mut TextLayout, forced: &mut Vec<(usize, u32)>) -> b
             ends.push(nth);
         }
     }
+    ends
+}
+
+impl LayoutPassState<'_> {
+    /// Once the lines of `text` are broken: how many characters they keep, when it was built again with only
+    /// those hyphens between syllables that its lines end with
+    pub(super) fn settle_hyphens(
+        &mut self,
+        node_id: NodeId,
+        text: &mut TextLayout,
+        inputs: taffy::LayoutInput,
+        (width, indent): (f32, (f32, parley::IndentOptions)),
+    ) -> Option<Vec<(usize, u32)>> {
+        let hyphens = &text.hyphens;
+        let has_syllables = || hyphens.places.iter().any(|place| place.syllable.is_some());
+        if hyphens.is_settled() || !has_syllables() {
+            return None;
+        }
+        let ends = at_ends(text);
+        let kept = (ends.iter())
+            .filter_map(|&nth| hyphens.places[nth].syllable)
+            .collect();
+        let gone: Vec<usize> = (hyphens.places.iter().enumerate())
+            .filter(|(nth, place)| place.syllable.is_some() && ends.binary_search(nth).is_err())
+            .map(|(_, place)| place.at)
+            .collect();
+        let gone_before = |at: usize| gone.partition_point(|gone| *gone < at);
+        let forced = (text.layout.lines().enumerate())
+            .filter(|(_, line)| is_soft(line))
+            .map(|(index, line)| {
+                let range = line.text_range();
+                let chars = text.text[range.clone()].chars().count();
+                let chars = chars - (gone_before(range.end) - gone_before(range.start));
+                (index, u32::try_from(chars).unwrap_or(u32::MAX))
+            })
+            .collect();
+        self.disturbances += 1;
+        self.fit(node_id, text, |text| {
+            text.hyphens.kept = Some(kept);
+            (text.spacing).shift(|at| at - gone_before(at) * '\u{FFFC}'.len_utf8());
+        });
+        let scale = self.viewport.scale();
+        let known = (text.rtl_edges.as_deref(), &text.rubies);
+        self.size_inline_boxes(&mut text.layout, known, inputs, scale);
+        hide(text);
+        self.settle_tabs(node_id, text, Some(width + 0.01), indent);
+        Some(forced)
+    }
+}
+
+/// Gives the hyphens that the lines of `inline` end with their widths. Whether there are any: the
+/// lines are to be broken again where they are then, which `forced` says how
+pub(super) fn show(inline: &mut TextLayout, forced: &mut Vec<(usize, u32)>) -> bool {
+    if inline.hyphens.places.is_empty() {
+        return false;
+    }
+    let ends = at_ends(inline);
     if ends.is_empty() {
         return false;
     }
@@ -462,6 +725,127 @@ mod tests {
         assert_eq!(of("width: 40px", "aaaa&shy;<br>bb"), ["aaaa", "bb"]);
         assert_eq!(of("width: 72px", "אבגד&shy;הוזח"), ["אבגד-", "הוזח"]);
         assert_eq!(of("width: 0", word), ["aaaa-", "bbbb-", "cccc"]);
+    }
+
+    #[test]
+    #[cfg(feature = "hyphenation")]
+    fn words_are_taken_apart_between_syllables() {
+        let of = |css: &str, lang: &str, content: &str| {
+            let css = format!("width: 74px; hyphens: auto; {css}");
+            lines(&css, &format!("<span lang='{lang}'>{content}</span>"))
+                .0
+                .join("|")
+        };
+        // (what Chrome 159 does)
+        for (lang, content, expected) in [
+            (
+                "en",
+                "regulation implementation now",
+                "regu-|lation|imple-|menta-|tion|now",
+            ),
+            (
+                "De-dE",
+                "Donaudampfschifffahrt",
+                "Donau-|dampf-|schiff-|fahrt",
+            ),
+            (
+                "fr",
+                "constitutionnellement",
+                "consti-|tu-|tion-|nelle-|ment",
+            ),
+            ("ru", "ответственность", "ответ-|ствен-|ность"),
+            ("", "regulation now", "regulation|now"),
+            ("zh", "regulation now", "regulation|now"),
+            ("en", "Regulation REGULATION", "Regulation|REGULATION"),
+            ("de", "Entwicklung", "Ent-|wick-|lung"),
+            ("en", "regulation42", "regu-|la-|tion42"),
+            ("en", "(regulation).", "(regu-|la-|tion)."),
+            ("en", "well-regulation", "well-|regu-|lation"),
+            (
+                "en",
+                "regulat&shy;ion regulation",
+                "regulat-|ion|regu-|lation",
+            ),
+            ("en", "a into of regular", "a into|of|regu-|lar"),
+            ("fr", "de\u{301}veloppement", "de\u{301}ve-|loppe-|ment"),
+        ] {
+            assert_eq!(of("", lang, content), expected, "{content}");
+        }
+        for (css, content, expected) in [
+            ("hyphens: manual", "regulation", "regulation"),
+            (
+                "hyphenate-limit-chars: 8",
+                "regulation example",
+                "regu-|lation|example",
+            ),
+            (
+                "hyphenate-limit-chars: 5 2 6",
+                "implementation",
+                "imple-|men-|tation",
+            ),
+            (
+                "word-break: break-all",
+                "regulation now",
+                "regula|tion n|ow",
+            ),
+            ("overflow-wrap: anywhere", "regulation", "regu-|lation"),
+            ("white-space: nowrap", "regulation now", "regulation now"),
+            ("width: 62px", "an example of it", "an|exam-|ple|of it"),
+            ("width: 86px", "an example of it", "an ex-|ample|of it"),
+            (
+                "width: 170px; text-align: justify",
+                "a regulation of implementation and example",
+                "a regulation|of implementa-|tion and exam-|ple",
+            ),
+        ] {
+            assert_eq!(of(css, "en", content), expected, "{css}");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "hyphenation")]
+    fn only_the_syllables_at_the_ends_of_lines_are_apart() {
+        let html = "<meta charset=utf-8><style>body { margin: 0; font: 20px/20px monospace }</style>\
+                    <div id=p lang=en style='width: 86px; hyphens: auto'>implementation \
+                    国regulation now</div>";
+        let config = DocumentConfig {
+            font_ctx: Some(test_html::go_mono_font_ctx()),
+            ..Default::default()
+        };
+        let mut doc: BaseDocument = test_html::load(html, config);
+        let mut of = |width: &str| {
+            let id = doc.get_element_by_id("p").unwrap();
+            doc.mutate().set_style_property(id, "width", width);
+            doc.resolve(0.0);
+            let inline = &doc.nodes[id].element_data().unwrap().inline_layout_data;
+            let inline = inline.as_ref().unwrap();
+            let lines = inline
+                .layout
+                .lines()
+                .map(|line| &inline.text[line.text_range()]);
+            lines.collect::<Vec<_>>().join("|").replace('\u{FFFC}', "-")
+        };
+        assert_eq!(of("86px"), "imple-|menta-|tion 国|regula-|tion |now");
+        assert_eq!(of("400px"), "implementation 国regulation now");
+        assert_eq!(of("118px"), "implemen-|tation 国|regula-|tion now");
+    }
+
+    #[test]
+    #[cfg(feature = "hyphenation")]
+    fn syllables_count_in_the_widths_by_the_content() {
+        // (as in Chrome 159)
+        for (word, chars) in [
+            ("regulation", 4.0),
+            ("implementation", 4.0),
+            ("example", 3.0),
+        ] {
+            let css = "width: min-content; hyphens: auto";
+            let (_, size) = lines(css, &format!("<span lang=en>{word}</span>"));
+            assert_eq!((size[0] / 12.0).round(), chars, "{word}");
+        }
+        let css = "width: max-content; hyphens: auto";
+        let (shown, _) = lines(css, "<span lang=en>regulation now</span>");
+        assert_eq!(shown, ["regulation now"]);
     }
 
     #[test]

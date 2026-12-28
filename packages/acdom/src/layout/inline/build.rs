@@ -10,7 +10,7 @@ use parley::{
 
 use super::bidi::{Bidi, Levels, Marks};
 use super::breaks::{Object, Sources, Wrapping, tailored};
-use super::hyphens::{self, Hyphenation, SOFT_HYPHEN};
+use super::hyphens::{self, Hyphenation, SOFT_HYPHEN, Syllables};
 use super::line_ends::{LineEnds, has_content, makes_line};
 use super::ruby::Building;
 use super::spans::{OpenSpans, Span};
@@ -154,6 +154,7 @@ type Spaced<'a> = (
     &'a mut Tabs,
     &'a mut Building,
     &'a mut super::spacing::Building,
+    &'a mut Hyphenation,
 );
 
 /// acrender: adds a forced break
@@ -444,7 +445,7 @@ fn build_with_marks(
     let mut spacing = super::spacing::Building::new(before, narrow); // acrender
     text_layout.unfitted = None; // acrender: of text that was another one
     // (its lines are known, and end after so many characters)
-    let has_lines = !spacing.widened.is_empty();
+    let has_lines = !spacing.widened.is_empty() || text_layout.hyphens.is_settled();
     let own = (nodes, &spacing.widened);
     push_inside_marker(&mut builder, &mut breaks, own, root_node);
     // The marker is a separate box, so words in the content don't continue from it.
@@ -459,6 +460,7 @@ fn build_with_marks(
     let mut tabs = Tabs::new(std::mem::take(&mut text_layout.tabs)); // acrender
     let annotation = super::ruby::is_annotation(nodes, root_node);
     let mut ruby = Building::new(std::mem::take(&mut text_layout.rubies), annotation); // acrender
+    let mut hyphenation = Hyphenation::new(std::mem::take(&mut text_layout.hyphens)); // acrender
 
     let content = root_node.boxes_and_pseudos();
     // acrender
@@ -481,7 +483,7 @@ fn build_with_marks(
             &mut text_transformer,
             (&mut empty_spans, &mut after_boxes, &mut line_breaks),
             &mut breaks,
-            (&mut tabs, &mut ruby, &mut spacing),
+            (&mut tabs, &mut ruby, &mut spacing, &mut hyphenation),
             &mut bidi,
         ),
         nodes,
@@ -535,7 +537,14 @@ fn build_with_marks(
         &text_layout.text,
         &text_layout.bidi_controls,
     ); // acrender
-    text_layout.hyphens = hyphens::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale); // acrender
+    text_layout.hyphens = hyphens::find(
+        hyphenation,
+        nodes,
+        &text_layout.layout,
+        layout_ctx,
+        font_ctx,
+        scale,
+    ); // acrender
     text_layout.emphasis = // acrender
         super::Emphasis::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale);
     text_layout.rubies = ruby.done(&text_layout.layout); // acrender
@@ -684,7 +693,7 @@ fn build_with_marks(
             text_transformer,
             (empty_spans, after_boxes, line_breaks),
             breaks,
-            (tabs, ruby, spacing),
+            (tabs, ruby, spacing, hyphenation),
             bidi,
         ): (
             &mut OpenSpans<'_>,
@@ -730,7 +739,6 @@ fn build_with_marks(
         // the text transform of the element that had it last, there
         let mut transforms: Option<(TextBrush, CaseTransform)> = None;
         let mut line_ends = LineEnds::new(builder.text());
-        let mut hyphenation = Hyphenation::default();
         while let Some(step) = pending.pop() {
             if !matches!(step, Step::Close(..) | Step::CloseAt(..)) {
                 hyphenation.settle(builder);
@@ -1093,6 +1101,8 @@ fn build_with_marks(
                             WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces
                         );
                     let soft = text.contains(SOFT_HYPHEN);
+                    let syllables = (nodes[parent].style())
+                        .and_then(|style| Syllables::of(style, nodes[parent].language()));
                     let style = nodes[parent].style().filter(|_| soft);
                     let hyphenated = style.is_some_and(|style| Hyphenation::applies(style));
                     let unhyphenated = style.is_some_and(|style| hyphens::are_off(style));
@@ -1134,10 +1144,11 @@ fn build_with_marks(
                             }
                             None => text,
                         };
-                        match hyphenated {
+                        match hyphenated || syllables.is_some() {
                             true => hyphenation.text(
                                 text,
                                 (parent, letter_spacing_of(styles, styled)),
+                                (hyphenated, syllables),
                                 builder,
                                 breaks,
                                 &mut push,

@@ -204,6 +204,13 @@ impl Spacing {
             .map(|place| (nth, place))
     }
 
+    /// The text has its gaps at other places now, by `moved`
+    pub(super) fn shift(&mut self, moved: impl Fn(usize) -> usize) {
+        for gap in &mut self.gaps {
+            gap.range = moved(gap.range.start)..moved(gap.range.end);
+        }
+    }
+
     /// Whether something in it is as it is at the edge of a line
     fn is_fitted(&self) -> bool {
         !self.at_edges.is_empty() || !self.closed.is_empty()
@@ -466,9 +473,9 @@ impl Building {
                 built,
             })
             .collect();
+        // (runs are only told of lines)
+        layout.break_all_lines(None);
         if !spacing.places.is_empty() {
-            // (runs are only told of lines)
-            layout.break_all_lines(None);
             measure(&mut spacing.places, layout, text);
         }
         let edges = (layout.inline_boxes())
@@ -960,7 +967,7 @@ impl LayoutPassState<'_> {
     /// inside of a line
     pub(super) fn open_lines(&mut self, node_id: NodeId, text: &mut TextLayout) {
         let spacing = &mut text.spacing;
-        if spacing.is_fitted() || !spacing.widened.is_empty() {
+        if spacing.is_fitted() || !spacing.widened.is_empty() || text.hyphens.is_settled() {
             self.disturbances += 1;
             if let Some(unfitted) = text.unfitted.take() {
                 let widths = text.content_widths;
@@ -972,6 +979,7 @@ impl LayoutPassState<'_> {
             spacing.widened = Widened::default();
             text.spacing.at_edges.clear();
             text.spacing.closed.clear();
+            text.hyphens.unsettle();
             self.build_again(node_id, text);
         }
     }
@@ -982,13 +990,13 @@ impl LayoutPassState<'_> {
         &mut self,
         node_id: NodeId,
         text: &mut TextLayout,
-        change: impl FnOnce(&mut Spacing),
+        change: impl FnOnce(&mut TextLayout),
     ) {
         let unfitted = match text.unfitted.take() {
             Some(unfitted) => unfitted,
             None => Box::new(text.clone()),
         };
-        change(&mut text.spacing);
+        change(text);
         // (the widths by the content are those of text that is not in lines)
         let widths = text.content_widths.take();
         self.build_again(node_id, text);
@@ -1045,8 +1053,8 @@ impl LayoutPassState<'_> {
         if at_edges.is_empty() && closed.is_empty() {
             return None;
         }
-        self.fit(node_id, text, |spacing| {
-            (spacing.at_edges, spacing.closed) = (at_edges, closed);
+        self.fit(node_id, text, |text| {
+            (text.spacing.at_edges, text.spacing.closed) = (at_edges, closed);
         });
         let scale = self.viewport.scale();
         let known = (text.rtl_edges.as_deref(), &text.rubies);

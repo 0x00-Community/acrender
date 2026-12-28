@@ -18,6 +18,7 @@ default = [
     "file-input",
     "text-transform-icu",
     "complex-scripts",
+    "hyphenation",
 ]
 tracing = ["dep:tracing"]
 svg = ["dep:svgtypes", "dep:roxmltree", "dep:flate2"]
@@ -26,6 +27,8 @@ woff = ["dep:wuff"]
 system-fonts = ["parley/system", "dep:objc2-core-foundation", "dep:objc2-core-text", "dep:memmap2"]
 # complex-scripts: enable dictionary-based line-breaking
 complex-scripts = ["parley/complex-scripts"]
+# hyphenation: the patterns of about 50 languages for `hyphens: auto` (1.1 MiB)
+hyphenation = ["dep:hypher"]
 # text-transform-icu: language-aware, Unicode-complete case mapping for `text-transform`
 # (otherwise falls back to the standard library's case mapping)
 text-transform-icu = ["dep:icu_casemap", "dep:writeable"]
@@ -70,6 +73,7 @@ icu_locale_core = { workspace = true }
 icu_properties = { workspace = true }
 icu_segmenter = { workspace = true }
 writeable = { workspace = true, optional = true }
+hypher = { version = "=0.1.8", optional = true }
 
 # Other dependencies
 slotmap = { workspace = true }

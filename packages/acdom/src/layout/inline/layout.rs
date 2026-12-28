@@ -795,6 +795,20 @@ impl LayoutPassState<'_> {
             }
             let balanced = balanced_lines(&mut inline_layout);
             if balanced.is_empty() {
+                let settled = match inputs.run_mode {
+                    taffy::RunMode::PerformLayout => self.settle_hyphens(
+                        node_id,
+                        &mut inline_layout,
+                        child_inputs,
+                        (width, indent),
+                    ),
+                    _ => None,
+                };
+                if let Some(ends) = settled {
+                    forced_lines = ends;
+                    set_lines(&mut inline_layout.layout);
+                    continue;
+                }
                 narrow_ends.sort_unstable();
                 if let Some(ends) = self.trim_lines(
                     node_id,
@@ -1097,6 +1111,20 @@ impl LayoutPassState<'_> {
             }
             let balanced = balanced_lines(&mut inline_layout);
             if balanced.is_empty() {
+                let settled = match inputs.run_mode {
+                    taffy::RunMode::PerformLayout => self.settle_hyphens(
+                        node_id,
+                        &mut inline_layout,
+                        child_inputs,
+                        (width, indent),
+                    ),
+                    _ => None,
+                };
+                if let Some(ends) = settled {
+                    forced_lines = ends;
+                    set_lines(&mut inline_layout.layout);
+                    continue;
+                }
                 narrow_ends.sort_unstable();
                 if let Some(ends) = self.trim_lines(
                     node_id,

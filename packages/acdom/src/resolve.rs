@@ -659,6 +659,7 @@ impl BaseDocument {
             .map(|task: ConstructionTask| match task.data {
                 ConstructionTaskData::InlineLayout(mut layout) => {
                     layout.content_widths = None;
+                    layout.hyphens = Default::default(); // acrender: those of other lines
                     build_inline_layout_into(
                         &self.nodes,
                         &mut self.layout_ctx,

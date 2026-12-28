@@ -302,7 +302,7 @@ impl LayoutPassState<'_> {
             boxes[index].width += room;
         }
         self.disturbances += 1;
-        self.fit(node_id, text, |spacing| spacing.widened = widened);
+        self.fit(node_id, text, |text| text.spacing.widened = widened);
         for (index, sized) in boxes.into_iter().enumerate() {
             text.layout.edit_inline_box(index, |item| {
                 item.width = sized.width;

@@ -29,6 +29,7 @@ dependencies = [
  "html-escape",
  "html5ever",
  "http",
+ "hypher",
  "icu_casemap",
  "icu_locale_core",
  "icu_properties",
@@ -596,6 +597,12 @@ dependencies = [
  "bytes",
  "itoa",
 ]
+
+[[package]]
+name = "hypher"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45f2b4f6b5da34d400d4c112eadcc14512cc5d04307a8eee182586d9bebd7ce6"
 
 [[package]]
 name = "icu_casemap"
