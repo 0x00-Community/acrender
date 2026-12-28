@@ -241,3 +241,23 @@ fn a_gradient_between_circles_has_both() {
     assert_eq!(circle.end_center, (100.0, 50.0).into());
     assert_eq!((circle.start_radius, circle.end_radius), (10.0, 60.0));
 }
+
+#[test]
+fn a_step_at_the_end_of_a_radial_gradient_is_seen() {
+    let (gradient, _) = gradient("radial-gradient(10px at 0 0, red 100%, blue 0)", 1.0);
+    let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+    let known = [0.0, 0.5, 0.98, 0.99, 1.0].map(|offset| color(&gradient, offset));
+    assert_eq!(known, [red, red, red, blue, blue]);
+}
+
+#[test]
+fn a_color_without_a_component_has_that_of_its_neighbours() {
+    let (gradient, _) = gradient(
+        "linear-gradient(90deg in srgb, black, color(srgb none 0 0), white)",
+        1.0,
+    );
+    let reds: Vec<_> = (gradient.stops.iter())
+        .map(|stop| (stop.offset, stop.color.components[0]))
+        .collect();
+    assert_eq!(reds, [(0.0, 0.0), (0.5, 0.0), (0.5, 1.0), (1.0, 1.0)]);
+}

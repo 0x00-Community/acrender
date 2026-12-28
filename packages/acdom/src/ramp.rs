@@ -7,10 +7,10 @@ use acde_scene::peniko::color::{
 use acde_scene::peniko::{ColorStop, InterpolationAlphaSpace};
 
 /// How far apart two colors may be (in Oklab) and still look the same
-const TOLERANCE: f32 = 0.004;
+const TOLERANCE: f32 = 0.0015;
 
 /// How often what is between two stops may be halved, whatever their colors are
-const DEEPEST: u32 = 6;
+const DEEPEST: u32 = 8;
 
 /// How the colors between two stops are found
 #[derive(Clone, Copy, Debug)]
@@ -21,19 +21,54 @@ pub struct Mixing {
 }
 
 impl Mixing {
-    /// `stops` (in order of their offsets) for mixing in sRGB
+    /// `stops` (in order of their offsets) for mixing in sRGB. What a color says nothing of it has
+    /// from its neighbour, so between two others it is two colors
     pub fn in_srgb(self, stops: impl IntoIterator<Item = ColorStop>) -> Vec<ColorStop> {
         let mut out: Vec<ColorStop> = Vec::new();
+        let mut last: Option<ColorStop> = None;
         for stop in stops {
-            if let Some(last) = out.last().copied()
-                && self.space != ColorSpaceTag::Srgb
-                && stop.offset > last.offset
-            {
-                self.between(last, stop, &mut out);
+            let mut end = stop.color;
+            if let Some(last) = last {
+                let start;
+                [start, end] = self.ends(last.color, stop.color);
+                let first = out.len() == 1;
+                match out.last_mut() {
+                    Some(known) if first => known.color = start,
+                    Some(known) if alike(known.color, start) => {}
+                    _ => out.push(ColorStop {
+                        color: start,
+                        ..last
+                    }),
+                }
+                if self.space != ColorSpaceTag::Srgb && stop.offset > last.offset {
+                    self.between(last, stop, &mut out);
+                }
             }
-            out.push(stop);
+            out.push(ColorStop { color: end, ..stop });
+            last = Some(stop);
         }
         out
+    }
+
+    /// The two colors in sRGB, with what one of them lacks from the other
+    fn ends(self, from: DynamicColor, to: DynamicColor) -> [DynamicColor; 2] {
+        let whole = |color: DynamicColor| {
+            color.cs == ColorSpaceTag::Srgb && color.flags.missing().is_empty()
+        };
+        if whole(from) && whole(to) {
+            return [from, to];
+        }
+        let straight = self.alpha == InterpolationAlphaSpace::Unpremultiplied;
+        [0.0, 1.0].map(|t| {
+            let color: AlphaColor<Srgb> = if straight {
+                let mix = from.interpolate_unpremultiplied(to, self.space, self.hue);
+                mix.eval(t).to_alpha_color()
+            } else {
+                let mix = from.interpolate(to, self.space, self.hue);
+                mix.eval(t).to_alpha_color()
+            };
+            DynamicColor::from_alpha_color(color)
+        })
     }
 
     fn between(self, from: ColorStop, to: ColorStop, out: &mut Vec<ColorStop>) {
@@ -75,10 +110,17 @@ impl Mixing {
     }
 }
 
+/// Whether nobody sees that the two colors in sRGB are not the same
+fn alike(a: DynamicColor, b: DynamicColor) -> bool {
+    let near = |(a, b): (f32, f32)| (a - b).abs() < 1e-3;
+    a.components.into_iter().zip(b.components).all(near)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use acde_scene::peniko::Color;
+    use acde_scene::peniko::color::Missing;
 
     fn stop(offset: f32, color: Color) -> ColorStop {
         ColorStop {
@@ -123,6 +165,26 @@ mod tests {
     }
 
     #[test]
+    fn what_a_color_lacks_it_has_from_its_neighbours() {
+        let mixing = Mixing {
+            space: ColorSpaceTag::Srgb,
+            hue: HueDirection::Shorter,
+            alpha: InterpolationAlphaSpace::Premultiplied,
+        };
+        let mut no_red = stop(0.5, Color::new([0.0, 0.5, 0.5, 1.0]));
+        no_red.color.flags.set_missing(Missing::single(0));
+        let [black, white] = [Color::BLACK, Color::WHITE];
+        let stops = mixing.in_srgb([stop(0.0, black), no_red, stop(1.0, white)]);
+        let reds: Vec<_> = (stops.iter())
+            .map(|stop| (stop.offset, stop.color.components[0]))
+            .collect();
+        assert_eq!(reds, [(0.0, 0.0), (0.5, 0.0), (0.5, 1.0), (1.0, 1.0)]);
+        let stops = mixing.in_srgb([no_red, stop(1.0, white)]);
+        assert_eq!(stops.len(), 2);
+        assert_eq!(stops[0].color.components[0], 1.0);
+    }
+
+    #[test]
     fn colors_that_are_no_colors_end() {
         let wild = [f32::MAX, f32::INFINITY, f32::NAN, -1e38, 1e30];
         for (a, b) in wild.iter().zip(wild.iter().cycle().skip(1)) {
@@ -144,7 +206,7 @@ mod tests {
                         stop(0.0, Color::new([*a, 0.0, *b, 1.0])),
                         stop(1.0, Color::new([0.0, *b, *a, 0.5])),
                     ];
-                    assert!(mixing.in_srgb(ends).len() <= 65);
+                    assert!(mixing.in_srgb(ends).len() <= 257);
                 }
             }
         }

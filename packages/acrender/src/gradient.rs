@@ -1,6 +1,7 @@
 //! acrender: CSS gradients (acss's computed `ComputedGradient`) as peniko gradients. The geometry
 //! is in the device pixels of the tile being filled; acss lengths are unzoomed, so the gradient's
 //! lengths are times the box's effective zoom and the device's scale
+use crate::color::Color;
 use crate::values::{self, ComputedStyle};
 use acdom::acss::values::angle::ComputedAngle;
 use acdom::acss::values::background::ComputedPosition;
@@ -63,7 +64,7 @@ pub(crate) fn to_peniko_gradient(
         }
         Kind::WebkitLinear(direction) => {
             let along = legacy::line(direction, rect);
-            (on_line(style, gradient, along, scale), None)
+            (on_line(style, gradient, along, true, scale), None)
         }
         Kind::Webkit { from, to, radii } => {
             let ends = [from, to].map(|end| legacy::point(end, style, rect, scale));
@@ -108,17 +109,24 @@ fn linear(
     let length = (w * along.x).abs() + (h * along.y).abs();
     let half = along * (length / 2.0);
     let line = Line::new(rect.center() - half, rect.center() + half);
-    on_line(style, gradient, line, scale)
+    on_line(style, gradient, line, true, scale)
 }
 
-/// The gradient whose line goes from one end of `line` to the other (device px)
-fn on_line(style: &ComputedStyle, gradient: &ComputedGradient, line: Line, scale: f64) -> Gradient {
+/// The gradient whose line goes from one end of `line` to the other (device px); whether nothing of
+/// the box is past these
+fn on_line(
+    style: &ComputedStyle,
+    gradient: &ComputedGradient,
+    line: Line,
+    ends_with_box: bool,
+    scale: f64,
+) -> Gradient {
     let along = line.p1 - line.p0;
     if along == Vec2::ZERO {
         return solid(&stops(style, gradient, 1.0));
     }
     let at = |offset: f32| line.p0 + along * f64::from(offset);
-    let stops = stops(style, gradient, along.hypot() / scale);
+    let mut stops = stops(style, gradient, along.hypot() / scale);
     let Some((first, last)) = ends(&stops) else {
         return solid(&stops);
     };
@@ -129,7 +137,15 @@ fn on_line(style: &ComputedStyle, gradient: &ComputedGradient, line: Line, scale
         let stops = within(stops, first, last);
         return made(Gradient::new_linear(at(first), at(last)), &stops, true);
     }
-    let (first, last) = (first.min(0.0), last.max(1.0));
+    let (first, last) = match ends_with_box {
+        true => {
+            if first < 0.0 || last > 1.0 {
+                stops = cut(stops, 0.0, 1.0);
+            }
+            (0.0, 1.0)
+        }
+        false => with_room(&stops, first.min(0.0), last.max(1.0)),
+    };
     let stops = within(stops, first, last);
     made(Gradient::new_linear(at(first), at(last)), &stops, false)
 }
@@ -149,7 +165,7 @@ fn radial(stops: Vec<ColorStop>, repeating: bool) -> Gradient {
         let circles = Gradient::new_two_point_radial(origin, inner, origin, inner + period);
         return made(circles, &within(stops, first, last), true);
     }
-    let last = last.max(1.0);
+    let last = with_room(&stops, 0.0, last.max(1.0)).1;
     let stops = within(cut(stops, 0.0, last), 0.0, last);
     made(Gradient::new_radial(origin, last), &stops, false)
 }
@@ -173,6 +189,23 @@ fn conic(stops: Vec<ColorStop>, repeating: bool) -> Gradient {
     made(sweep, &cut(stops, 0.0, 1.0), false)
 }
 
+/// From `first` to `last`, and some more where two of the `stops` make a step at an end: what is past
+/// it has the color of the outer one, but a gradient drawn from a table of colors has one color there
+fn with_room(stops: &[ColorStop], first: f32, last: f32) -> (f32, f32) {
+    let room = (last - first) / 64.0;
+    let are_at = |a: Option<&ColorStop>, b: Option<&ColorStop>, end: f32| {
+        let is_there = |stop: Option<&ColorStop>| stop.is_some_and(|stop| stop.offset == end);
+        is_there(a) && is_there(b)
+    };
+    let mut from_end = stops.iter().rev();
+    let before = are_at(stops.first(), stops.get(1), first);
+    let after = are_at(from_end.next(), from_end.next(), last);
+    (
+        if before { first - room } else { first },
+        if after { last + room } else { last },
+    )
+}
+
 fn made(gradient: Gradient, stops: &[ColorStop], repeating: bool) -> Gradient {
     let extend = if repeating {
         Extend::Repeat
@@ -180,6 +213,11 @@ fn made(gradient: Gradient, stops: &[ColorStop], repeating: bool) -> Gradient {
         Extend::Pad
     };
     gradient.with_stops(stops).with_extend(extend)
+}
+
+/// `color` everywhere
+pub(crate) fn uniform(color: Color) -> Gradient {
+    solid(&[ColorStop::from((0.0, color))])
 }
 
 /// The color of the last stop everywhere
@@ -240,9 +278,10 @@ fn cut(stops: Vec<ColorStop>, from: f32, to: f32) -> Vec<ColorStop> {
         ColorStop { offset, color }
     };
     let (start, end) = (at(from, &stops), at(to, &stops));
+    // (of the colors at the end all: the last one is beyond it)
     let inside = stops
         .into_iter()
-        .filter(|stop| stop.offset > from && stop.offset < to);
+        .filter(|stop| stop.offset > from && stop.offset <= to);
     std::iter::once(start).chain(inside).chain([end]).collect()
 }
 
@@ -283,22 +322,43 @@ fn stops(style: &ComputedStyle, gradient: &ComputedGradient, length: f64) -> Vec
         alpha: InterpolationAlphaSpace::Premultiplied,
     };
     let mut out: Vec<ColorStop> = Vec::new();
-    let mut hint = None;
+    let (mut last, mut hint) = (None, None);
     for (item, offset) in items.iter().zip(offsets) {
         let offset = offset.unwrap_or_default();
         let Stop::Color(color, _) = item else {
             hint = Some(offset);
             continue;
         };
-        let color = DynamicColor::from_alpha_color(values::color(style, color));
+        let color = values::dynamic_color(style, color);
         let stop = ColorStop { offset, color };
-        match (out.last().copied(), hint.take()) {
+        match (last.replace(stop), hint.take()) {
             (Some(last), Some(hint)) => hinted(last, hint, stop, mixing, &mut out),
-            (Some(last), None) => out.extend(mixing.in_srgb([last, stop]).drain(1..)),
-            (None, _) => out.push(stop),
+            (Some(last), None) => add(&mut out, mixing.in_srgb([last, stop])),
+            (None, _) => {}
         }
     }
+    // a color alone
+    if let (true, Some(only)) = (out.is_empty(), last) {
+        out.push(only);
+    }
+    for stop in &mut out {
+        stop.color = DynamicColor::from_alpha_color(stop.color.to_alpha_color::<Srgb>());
+    }
     out
+}
+
+/// Puts the stops between two colors after those before, once the one they share
+fn add(out: &mut Vec<ColorStop>, more: Vec<ColorStop>) {
+    let near = |(a, b): (f32, f32)| (a - b).abs() < 1e-3;
+    let same = |a: &ColorStop, b: &ColorStop| {
+        let (a, b) = (a.color.components, b.color.components);
+        a.into_iter().zip(b).all(near)
+    };
+    let shared = match (out.last(), more.first()) {
+        (Some(last), Some(first)) => same(last, first),
+        _ => false,
+    };
+    out.extend(more.into_iter().skip(usize::from(shared)));
 }
 
 /// Places the stops that say not where they are: the first at the start, the last at the end, those
@@ -331,18 +391,19 @@ fn settle(offsets: &mut [Option<f32>]) {
 fn hinted(last: ColorStop, hint: f32, stop: ColorStop, mixing: Mixing, out: &mut Vec<ColorStop>) {
     let (left, right) = (hint - last.offset, stop.offset - hint);
     if left <= 0.0 {
-        out.push(ColorStop {
+        let start = ColorStop {
             offset: last.offset,
             ..stop
-        });
+        };
+        add(out, vec![last, start, stop]);
     } else if right <= 0.0 {
-        out.push(ColorStop {
+        let end = ColorStop {
             offset: stop.offset,
             ..last
-        });
+        };
+        add(out, vec![last, end, stop]);
     } else if left == right {
-        out.extend(mixing.in_srgb([last, stop]).drain(1..));
-        return;
+        add(out, mixing.in_srgb([last, stop]));
     } else {
         let mix = last.color.interpolate(stop.color, mixing.space, mixing.hue);
         let middle = left / (left + right);
@@ -376,10 +437,8 @@ fn hinted(last: ColorStop, hint: f32, stop: ColorStop, mixing: Mixing, out: &mut
             hue: step,
             ..mixing
         };
-        out.extend(mixing.in_srgb(points).drain(1..));
-        return;
+        add(out, mixing.in_srgb(points));
     }
-    out.push(stop);
 }
 
 fn tag(space: Space) -> ColorSpaceTag {

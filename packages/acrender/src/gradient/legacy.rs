@@ -58,7 +58,7 @@ pub(super) fn between(
     gradient.stops.sort_by(|a, b| share(a).total_cmp(&share(b)));
     let Some((inner, outer)) = radii else {
         return (
-            super::on_line(style, &gradient, Line::new(from, to), scale),
+            super::on_line(style, &gradient, Line::new(from, to), false, scale),
             None,
         );
     };
