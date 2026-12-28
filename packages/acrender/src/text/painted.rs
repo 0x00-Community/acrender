@@ -12,10 +12,10 @@ use skrifa::raw::TableProvider as _;
 
 use super::line_run::LineRun;
 use super::shadow::{draw_text_shadows, text_shadows};
-use super::{decoration, emphasis};
+use super::{decoration, emphasis, snap_to_device};
 use crate::FONT_EMBOLDEN_ENABLED;
 use crate::color::Color;
-use crate::selection::Look;
+use crate::selection::{Look, OnLine};
 
 pub(super) struct PaintedRun<'a> {
     pub(super) run: LineRun<'a>,
@@ -36,29 +36,76 @@ pub(super) struct PaintedRun<'a> {
     pub(super) cut: Option<(f32, f32)>,
     /// The glyphs that are not drawn (tabs)
     pub(super) blank: Vec<usize>,
-    /// How its selected glyphs look, and which those are
-    pub(super) look: Option<(&'a Look, Vec<bool>)>,
+    /// The glyphs of it that are highlighted, by the highlights they are in
+    pub(super) parts: Vec<Part<'a>>,
     pub(super) marks: Option<emphasis::Marks<'a>>,
     /// The decorations of the line that go on under it, and from where to where
     pub(super) decorations: Vec<usize>,
     pub(super) across: (f64, f64),
 }
 
+/// The glyphs of a run that are in the same highlights
+pub(super) struct Part<'a> {
+    /// How those highlights look, the first painted first
+    looks: Vec<&'a Look>,
+    has: Vec<bool>,
+}
+
+impl Part<'_> {
+    /// The colour of its text: of the last that gives one
+    pub(super) fn color(&self) -> Option<Color> {
+        self.looks.iter().rev().find_map(|look| look.color)
+    }
+
+    /// The glyphs of a run that are highlighted: `chosen`, which of them each of `looks` is on
+    pub(super) fn of<'a>(looks: &[&'a Look], chosen: &[Vec<bool>]) -> Vec<Part<'a>> {
+        let count = chosen.first().map_or(0, Vec::len);
+        let mut parts: Vec<(Vec<usize>, Part<'a>)> = Vec::new();
+        for glyph in 0..count {
+            let on = (0..looks.len()).filter(|&at| chosen[at][glyph]);
+            let on: Vec<usize> = on.collect();
+            if on.is_empty() {
+                continue;
+            }
+            let at = parts.iter().position(|(of, _)| *of == on);
+            let at = at.unwrap_or_else(|| {
+                let looks = on.iter().map(|&at| looks[at]).collect();
+                let has = vec![false; count];
+                parts.push((on, Part { looks, has }));
+                parts.len() - 1
+            });
+            parts[at].1.has[glyph] = true;
+        }
+        parts.into_iter().map(|(_, part)| part).collect()
+    }
+}
+
+/// Which glyphs of a run
+#[derive(Clone, Copy)]
+pub(super) enum Which {
+    All,
+    /// Those in no highlight
+    Rest,
+    /// Those of a part, by its place
+    Part(usize),
+}
+
 impl PaintedRun<'_> {
-    /// The glyphs that are drawn, or only those that are selected, or the others
-    pub(super) fn glyphs(
-        &self,
-        chosen: Option<bool>,
-    ) -> impl Iterator<Item = acde_scene::Glyph> + Clone {
-        let is_selected = move |index: usize| {
-            let look = self.look.as_ref();
-            look.is_some_and(|(_, selected)| selected[index])
-        };
+    fn is(&self, index: usize, which: Which) -> bool {
+        match which {
+            Which::All => true,
+            Which::Rest => !self.parts.iter().any(|part| part.has[index]),
+            Which::Part(at) => self.parts[at].has[index],
+        }
+    }
+
+    /// The glyphs that are drawn, or only some of them
+    pub(super) fn glyphs(&self, which: Which) -> impl Iterator<Item = acde_scene::Glyph> + Clone {
         self.run
             .positioned_glyphs()
             .enumerate()
             .filter(|(index, _)| !self.blank.contains(index))
-            .filter(move |(index, _)| chosen.is_none_or(|c| is_selected(*index) == c))
+            .filter(move |(index, _)| self.is(*index, which))
             .map(|(_, glyph)| glyph)
             .take_while(|glyph| {
                 self.cut
@@ -71,9 +118,12 @@ impl PaintedRun<'_> {
             })
     }
 
-    /// Those with the look of the text, where some are selected
-    pub(super) fn rest(&self) -> Option<bool> {
-        self.look.as_ref().map(|_| false)
+    /// Those with the look of the text
+    pub(super) fn rest(&self) -> Which {
+        match self.parts.is_empty() {
+            true => Which::All,
+            false => Which::Rest,
+        }
     }
 
     /// Paints them in the colour `paint`, with their outlines in `stroke`
@@ -82,14 +132,10 @@ impl PaintedRun<'_> {
         scene: &mut impl PaintScene,
         (paint, stroke): (Color, Color),
         at: Affine,
-        chosen: Option<bool>,
+        chosen: Which,
     ) {
-        let some = match (&self.look, chosen) {
-            (_, None) => true,
-            (Some((_, selected)), Some(of)) => selected.contains(&of),
-            (None, Some(of)) => !of,
-        };
-        if !some {
+        let count = self.parts.first().map_or(0, |part| part.has.len());
+        if matches!(chosen, Which::Rest) && (0..count).all(|glyph| !self.is(glyph, chosen)) {
             return;
         }
         let outlines = self.stroke.as_ref().map(|(pen, _)| (stroke, pen.into()));
@@ -110,7 +156,7 @@ impl PaintedRun<'_> {
         color: Color,
         style: StyleRef<'_>,
         at: Affine,
-        chosen: Option<bool>,
+        chosen: Which,
     ) {
         let run = self.run.run();
         // (glyphs with colours of their own take only its opacity)
@@ -146,13 +192,7 @@ impl PaintedRun<'_> {
     }
 
     /// Paints all of what they cover in `color`, as their shadow is, also where they have colours of their own
-    fn paint_shape(
-        &self,
-        scene: &mut impl PaintScene,
-        color: Color,
-        at: Affine,
-        chosen: Option<bool>,
-    ) {
+    fn paint_shape(&self, scene: &mut impl PaintScene, color: Color, at: Affine, chosen: Which) {
         if !has_colors(self.run.run().font()) {
             return self.paint(scene, (color, color), at, chosen);
         }
@@ -172,6 +212,12 @@ impl PaintedRun<'_> {
         let size = f64::from(self.run.run().font_size());
         let bounds = self.bounds();
         bounds.inflate(size, size)
+    }
+
+    /// From where to where it is on the line
+    pub(super) fn ends(&self) -> (f64, f64) {
+        let start = f64::from(self.run.offset());
+        (start, start + f64::from(self.run.advance()))
     }
 
     fn bounds(&self) -> Rect {
@@ -216,11 +262,13 @@ fn has_colors(font: &FontData) -> bool {
     })
 }
 
-/// The shadows of the text of a line, with those of its decorations, which are in the colours of the shadows
+/// The shadows of the text of a line, with those of its decorations, which are in the colours of the shadows;
+/// under highlighted text too where that is highlighted by a name (`named`)
 pub(super) fn paint_shadows(
     scene: &mut impl PaintScene,
     runs: &[PaintedRun<'_>],
     lines: &[decoration::Lines<'_>],
+    named: bool,
     transform: Affine,
     scale: f64,
 ) {
@@ -254,23 +302,67 @@ pub(super) fn paint_shadows(
                 }
                 for run in group {
                     // the selected glyphs keep the text's own shadows only under the default highlight
-                    run.paint_shape(scene, color, at, run.rest());
+                    let which = if named { Which::All } else { run.rest() };
+                    run.paint_shape(scene, color, at, which);
                     if let Some(marks) = &run.marks {
                         marks.paint(scene, scale, color, at);
                     }
                 }
             },
         );
-        for run in group {
-            let shadows = (run.look.as_ref()).and_then(|(look, _)| look.shadows.as_deref());
-            draw_text_shadows(
-                scene,
-                shadows.unwrap_or_default().iter().copied(),
-                scale,
-                transform,
-                run.bounds(),
-                |scene: &mut _, color, at| run.paint_shape(scene, color, at, Some(true)),
+    }
+}
+
+/// The shadows that the highlights of a line give the text they are on
+pub(super) fn paint_shadows_of_highlights(
+    scene: &mut impl PaintScene,
+    runs: &[PaintedRun<'_>],
+    transform: Affine,
+    scale: f64,
+) {
+    for run in runs.iter().filter(|run| run.shown) {
+        let transform = transform * Affine::translate(run.moved);
+        for (at, part) in run.parts.iter().enumerate() {
+            let shadows = part.looks.iter().filter_map(|look| look.shadows.as_deref());
+            let shape = |scene: &mut _, color, to| {
+                run.paint_shape(scene, color, to, Which::Part(at));
+            };
+            let shadows = shadows.flatten().copied();
+            draw_text_shadows(scene, shadows, scale, transform, run.bounds(), shape);
+        }
+    }
+}
+
+/// What is behind the highlighted text of a line, one highlight over the other, as high as the font of the
+/// text has it
+pub(super) fn paint_behind(
+    scene: &mut impl PaintScene,
+    runs: &[PaintedRun<'_>],
+    highlights: &[OnLine<'_>],
+    transform: Affine,
+) {
+    for highlight in highlights {
+        if let Some(behind) = highlight.behind {
+            crate::text::draw_behind(scene, transform, behind);
+            continue;
+        }
+        for run in runs.iter().filter(|run| run.shown) {
+            let look = highlight.look(run.run.style().brush.id);
+            let Some(color) = look.and_then(Look::highlight) else {
+                continue;
+            };
+            let font = run.run.span_metrics();
+            let baseline = f64::from(run.run.baseline());
+            let (top, bottom) = (
+                baseline - f64::from(font.ascent),
+                baseline + f64::from(font.descent),
             );
+            let transform = transform * Affine::translate(run.moved);
+            for (x0, x1) in highlight.within(run.ends()) {
+                let [x0, y0, x1, y1] = snap_to_device(transform, [x0, top, x1, bottom]);
+                let rect = Rect::new(x0, y0, x1, y1);
+                scene.fill(Fill::NonZero, transform, color, None, &rect);
+            }
         }
     }
 }

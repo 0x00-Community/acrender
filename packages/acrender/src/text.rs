@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use crate::FONT_EMBOLDEN_ENABLED;
 use crate::color::Color;
-use crate::selection::{Repainted, Selected};
+use crate::selection::{Behind, OnLine, Repainted, Selected};
 use crate::values;
 
 mod decoration;
@@ -36,8 +36,9 @@ use decoration::{
 };
 use ink::{InkCache, InkRun, east_asian_glyphs};
 use line_run::LineRun;
-use painted::PaintedRun;
+use painted::{PaintedRun, Part, Which};
 
+pub(crate) use decoration::{ResolvedDecoration, resolved_decoration};
 pub(crate) use shadow::{TextShadow, text_shadows};
 
 /// The pieces of the inline elements with an outline (border boxes, device px)
@@ -1382,7 +1383,13 @@ pub(crate) fn stroke_text<'a>(
             continue;
         }
         let strip = acdom::node::hanging_white_space(&line, rtl);
-        let selected_here = selected.as_ref().map_or(&[][..], |s| s.on_line(index));
+        let highlights = selected
+            .as_ref()
+            .map_or(Vec::new(), |selected| selected.on_line(index));
+        let named = !highlights.is_empty() && selected.as_ref().is_some_and(|s| s.named);
+        // acrender: the lines that highlights draw at their text, by the highlight
+        let mut lines_there: Vec<Vec<LineDecoration>> = Vec::new();
+        lines_there.resize_with(highlights.len(), Vec::new);
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
@@ -1543,13 +1550,15 @@ pub(crate) fn stroke_text<'a>(
                 let blank = typed
                     .filter(|_| !glyph_run.hyphen)
                     .map_or(Vec::new(), |text| tab_glyphs(&glyph_run, text));
-                // acrender: the look of this run's selected glyphs, and which those are
-                let look = selected
-                    .as_ref()
-                    .filter(|_| !selected_here.is_empty())
-                    .and_then(|s| s.look(style.brush.id))
-                    .map(|look| (look, selected_glyphs(&glyph_run, selected_here)))
-                    .filter(|(_, chosen)| chosen.contains(&true));
+                // acrender: how the highlights on this run look, and which of its glyphs each is on
+                let (looks, chosen): (Vec<_>, Vec<_>) = highlights
+                    .iter()
+                    .filter_map(|on| {
+                        let look = on.look(style.brush.id)?;
+                        Some((look, selected_glyphs(&glyph_run, on.places)))
+                    })
+                    .unzip();
+                let is_lined = looks.iter().any(|look| look.decoration.is_some());
                 let marks = emphasis::Marks::of(doc, &glyph_run, root_text);
                 let own = run_style.map(|style| &**style);
                 // acrender: the text of a box with `visibility: hidden` is not painted; decorations its
@@ -1569,7 +1578,7 @@ pub(crate) fn stroke_text<'a>(
                     moved,
                     cut: cut_here,
                     blank,
-                    look,
+                    parts: Part::of(&looks, &chosen),
                     marks: marks.map(|marks| marks.up_to(cut_here.map(|(limit, _)| limit))),
                     decorations: Vec::new(),
                     across: (x0.into(), (x0 + glyph_run.advance()).into()),
@@ -1580,7 +1589,8 @@ pub(crate) fn stroke_text<'a>(
                 // sizes within a box produce a single straight line rather than one stepped
                 // segment per run.
                 // acrender: only when some box on the path has a decoration
-                let Some(painted) = runs.last_mut().filter(|_| shown && !decorated.is_empty())
+                let Some(painted) =
+                    (runs.last_mut()).filter(|_| shown && (is_lined || !decorated.is_empty()))
                 else {
                     continue;
                 };
@@ -1630,6 +1640,30 @@ pub(crate) fn stroke_text<'a>(
                         Some(inks.len() - 1)
                     }
                 };
+                let colored = match highlights.is_empty() {
+                    true => Vec::new(),
+                    false => {
+                        let own = named.then_some(painted.color);
+                        highlight_colors(&highlights, run_node_id, (run_x0, run_x1), own)
+                    }
+                };
+                for (on, lines) in highlights.iter().zip(&mut lines_there) {
+                    let look = on.look(run_node_id);
+                    let Some(deco) = look.and_then(|look| look.decoration.clone()) else {
+                        continue;
+                    };
+                    lines.push(LineDecoration {
+                        node_id: run_node_id,
+                        first_line: true,
+                        shift: moved,
+                        deco,
+                        covered: on.within((run_x0, run_x1)).collect(),
+                        own: Some(geometry.clone()),
+                        first: None,
+                        selected: Vec::new(),
+                        runs: ink_run.into_iter().collect(),
+                    });
+                }
                 for &at in decorated.iter() {
                     let entry = &stack[at];
                     // acrender: the runs a span moves have their own piece of the line
@@ -1654,12 +1688,7 @@ pub(crate) fn stroke_text<'a>(
                     let acc = &mut deco_boxes[idx];
                     acc.cover(run_x0, run_x1);
                     acc.runs.extend(ink_run);
-                    if let Some(color) = painted.look.as_ref().and_then(|(look, _)| look.color) {
-                        let pieces = selected_here
-                            .iter()
-                            .map(|&(_, x0, x1)| (x0.max(run_x0), x1.min(run_x1), color));
-                        acc.selected.extend(pieces.filter(|(x0, x1, _)| x1 > x0));
-                    }
+                    acc.selected.extend_from_slice(&colored);
                     if acc.first.is_none() {
                         acc.first = Some(geometry.clone());
                     }
@@ -1692,7 +1721,7 @@ pub(crate) fn stroke_text<'a>(
             }
         }
 
-        let decorations = match deco_boxes.is_empty() {
+        let mut lines_of = |deco_boxes: &[LineDecoration]| match deco_boxes.is_empty() {
             true => Vec::new(),
             false => lines_of(
                 transform,
@@ -1707,12 +1736,20 @@ pub(crate) fn stroke_text<'a>(
                 (&inks, ink),
             ),
         };
+        let decorations = lines_of(deco_boxes);
+        let of_highlights: Vec<_> = lines_there.iter().flat_map(|own| lines_of(own)).collect();
         if mask.is_none() {
-            painted::paint_shadows(scene, &runs, &decorations, transform, scale);
+            painted::paint_shadows(scene, &runs, &decorations, named, transform, scale);
+        }
+        if named {
+            painted::paint_behind(scene, &runs, &highlights, transform);
+        }
+        if !highlights.is_empty() {
+            painted::paint_shadows_of_highlights(scene, &runs, transform, scale);
         }
         // (innermost boxes first: those around them are drawn over them)
         let decorate = |scene: &mut _, through: bool| {
-            for lines in decorations.iter().rev() {
+            for lines in decorations.iter().rev().chain(&of_highlights) {
                 let at = transform * Affine::translate(lines.shift);
                 lines.paint(scene, at, Some(through), None);
             }
@@ -1723,10 +1760,10 @@ pub(crate) fn stroke_text<'a>(
             if painted.shown {
                 let stroke = painted.stroke.as_ref().map(|(_, stroke)| *stroke);
                 let stroke = color.or(stroke).unwrap_or(painted.color);
-                let count = painted.glyphs(None).count();
+                let count = painted.glyphs(Which::All).count();
                 let source = source.filter(|_| {
                     painted.blank.is_empty()
-                        && painted.look.is_none()
+                        && painted.parts.is_empty()
                         && painted.stroke.is_none()
                         && !painted.run.hyphen
                 });
@@ -1743,14 +1780,14 @@ pub(crate) fn stroke_text<'a>(
                         brush_alpha: 1.0,
                         transform: at,
                         glyph_transform: painted.synthetic.slant,
-                        glyphs: painted.glyphs(None).collect(),
+                        glyphs: painted.glyphs(Which::All).collect(),
                         text: Some(text),
                     }),
                     None => painted.paint(scene, (painted.color, stroke), at, painted.rest()),
                 }
-                if let Some((look, _)) = &painted.look {
-                    let color = look.color.unwrap_or(painted.color);
-                    painted.paint(scene, (color, stroke), at, Some(true));
+                for (place, part) in painted.parts.iter().enumerate() {
+                    let color = part.color().unwrap_or(painted.color);
+                    painted.paint(scene, (color, stroke), at, Which::Part(place));
                 }
                 if let (Some(marks), Some(own)) = (&painted.marks, painted.style) {
                     let color = color.unwrap_or_else(|| emphasis::color(own));
@@ -1807,18 +1844,61 @@ fn selected_glyphs(run: &LineRun<'_>, places: &[(usize, f64, f64)]) -> Vec<bool>
     chosen.into_iter().map(|c| c == Some(true)).collect()
 }
 
-/// Draw selection highlight rectangles for the selected part of a layout.
+/// acrender: the stretches of what is from `x0` to `x1` on a line that highlights of the text of `node` colour,
+/// with the colour of the last that gives one there, `own` where none does
+fn highlight_colors(
+    highlights: &[OnLine<'_>],
+    node: NodeId,
+    (x0, x1): (f64, f64),
+    own: Option<Color>,
+) -> Vec<(f64, f64, Color)> {
+    let mut on = Vec::new();
+    for highlight in highlights {
+        let Some(look) = highlight.look(node) else {
+            continue;
+        };
+        on.extend((highlight.within((x0, x1))).map(|(from, to)| (from, to, look.color)));
+    }
+    let mut edges: Vec<f64> = on.iter().flat_map(|&(from, to, _)| [from, to]).collect();
+    edges.sort_by(f64::total_cmp);
+    edges.dedup();
+    let mut colored: Vec<(f64, f64, Color)> = Vec::new();
+    for edge in edges.windows(2) {
+        let [from, to] = [edge[0], edge[1]];
+        let here = || on.iter().filter(|on| on.0 <= from && on.1 >= to);
+        if here().next().is_none() {
+            continue;
+        }
+        let Some(color) = here().rev().find_map(|on| on.2).or(own) else {
+            continue;
+        };
+        match colored.last_mut() {
+            Some(last) if last.1 == from && last.2 == color => last.1 = to,
+            _ => colored.push((from, to, color)),
+        }
+    }
+    colored
+}
+
+/// acrender: paints what is behind highlighted text
+pub(crate) fn draw_behind(scene: &mut impl PaintScene, transform: Affine, behind: &[Behind]) {
+    for piece in behind {
+        let at = transform * Affine::translate(piece.shift);
+        scene.fill(Fill::NonZero, at, piece.color, None, &piece.rect);
+    }
+}
+
+/// The highlight rectangles for the selected part of a layout, by line.
 ///
 /// acrender: each run's piece in the highlight of the element its text is in, moved with the
 /// relatively positioned spans that move it (`moves`); what is between the runs has the root's
-pub(crate) fn draw_text_selection(
-    scene: &mut impl PaintScene,
+pub(crate) fn behind_selection(
     layout: &Layout<TextBrush>,
-    transform: Affine,
     root: NodeId,
     selected: &Selected,
     moves: &Moves<'_>,
-) {
+) -> Vec<Behind> {
+    let mut behind = Vec::new();
     let of_root = selected.highlight(root);
     let space = selected.goes_on.then(|| space_after(layout)).flatten();
     let (start, end) = selected.range;
@@ -1837,11 +1917,13 @@ pub(crate) fn draw_text_selection(
                 after.1 = end;
             }
         }
-        let mut fill = |at: Affine, (x0, x1): (f64, f64), color: Option<Color>| {
-            if let Some(color) = color {
-                let piece = kurbo::Rect::new(x0, rect.y0, x1, rect.y1);
-                scene.fill(Fill::NonZero, at, color, None, &piece);
-            }
+        let mut fill = |shift: Vec2, (x0, x1): (f64, f64), color: Option<Color>| {
+            behind.extend(color.map(|color| Behind {
+                line: line_idx,
+                shift,
+                rect: Rect::new(x0, rect.y0, x1, rect.y1),
+                color,
+            }));
         };
         // acrender: the pieces of the highlight that are not the root's, or are moved
         let mut own: Vec<(f64, f64)> = Vec::new();
@@ -1869,7 +1951,7 @@ pub(crate) fn draw_text_selection(
                 if (shift == kurbo::Vec2::ZERO && color == of_root) || x1 <= x0 {
                     continue;
                 }
-                fill(transform * Affine::translate(shift), (x0, x1), color);
+                fill(shift, (x0, x1), color);
                 own.push((x0, x1));
             }
         }
@@ -1877,11 +1959,12 @@ pub(crate) fn draw_text_selection(
         let mut from = rect.x0;
         for (x0, x1) in own.into_iter().chain([(rect.x1, rect.x1)]) {
             if x0 > from {
-                fill(transform, (from, x0), of_root);
+                fill(Vec2::ZERO, (from, x0), of_root);
             }
             from = from.max(x1);
         }
     });
+    behind
 }
 
 /// acrender: the space that shows the selection going on after the end of the text, as Chrome has

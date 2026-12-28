@@ -278,20 +278,21 @@ impl ElementCx<'_, '_> {
 
             // Render text selection highlight (if any) using cached selection ranges
             let selected = self.context.selections.get(self.node.id);
+            let mut behind = Vec::new();
             if let Some(selected) = &selected {
-                crate::text::draw_text_selection(
-                    scene,
-                    &text_layout.layout,
-                    transform,
-                    self.node.id,
-                    selected,
-                    &crate::text::Moves::of_root(self.context.dom, self.node.id, self.scale),
-                );
+                let moves = crate::text::Moves::of_root(self.context.dom, self.node.id, self.scale);
+                let layout = &text_layout.layout;
+                behind = crate::text::behind_selection(layout, self.node.id, selected, &moves);
+                // (over the shadows of the text when names highlight it too)
+                if !selected.is_named() {
+                    crate::text::draw_behind(scene, transform, &std::mem::take(&mut behind));
+                }
             }
 
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
-            draw_text_context.selected = selected.and_then(|s| s.repainted(&text_layout.layout));
+            draw_text_context.selected =
+                selected.and_then(|s| s.repainted(&text_layout.layout, behind));
             crate::text::stroke_text(
                 scene,
                 text_layout.layout.lines(),
@@ -361,7 +362,8 @@ impl ElementCx<'_, '_> {
         let mut draw_text_context = self.context.draw_text_context.borrow_mut();
         draw_text_context.layer = Some(span);
         let selected = self.context.selections.get(self.node.id);
-        draw_text_context.selected = selected.and_then(|s| s.repainted(&text_layout.layout));
+        draw_text_context.selected =
+            selected.and_then(|s| s.repainted(&text_layout.layout, Vec::new()));
         crate::text::stroke_text(
             scene,
             text_layout.layout.lines(),

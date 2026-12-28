@@ -72,19 +72,31 @@ impl BaseDocument {
         )
     }
 
-    /// acrender: whether the page has any rule for `::selection`
-    pub fn styles_selections(&self) -> bool {
-        self.acss
-            .engine
-            .borrow_mut()
-            .has_rules_for(acss::Pseudo::Selection)
+    /// acrender: the style that a highlight has in `node_id`, with what it inherits of those above
+    pub(crate) fn whole_highlight_style(
+        &self,
+        node_id: NodeId,
+        of: acss::HighlightOf<'_>,
+    ) -> Option<Arc<ComputedStyle>> {
+        let mut engine = self.acss.engine.borrow_mut();
+        engine.whole_highlight_style(&super::Facts(self), id(node_id), of)
     }
 
-    /// acrender: what the `::selection` rules of the element `node_id` itself give (its ancestors'
-    /// are theirs: a highlight inherits along the elements); `None` when none selects it
-    pub fn selection_style(&self, node_id: NodeId) -> Option<acss::Highlight> {
+    /// acrender: whether the page has any rule for highlights of a kind
+    pub fn styles_highlights(&self, of: acss::HighlightOf<'_>) -> bool {
+        (self.acss.engine.borrow_mut()).has_rules_for(of.pseudo())
+    }
+
+    /// acrender: what the rules for a highlight of text give in the element `node_id`, whose parent has
+    /// `above` of it; `None` when none selects it or an element above it
+    pub fn highlight_style(
+        &self,
+        node_id: NodeId,
+        of: acss::HighlightOf<'_>,
+        above: Option<&acss::Highlight>,
+    ) -> Option<acss::Highlight> {
         let mut engine = self.acss.engine.borrow_mut();
-        engine.highlight_style(&super::Facts(self), id(node_id), acss::Pseudo::Selection)
+        engine.highlight_style(&super::Facts(self), id(node_id), of, above)
     }
 
     /// acrender: the style the `pseudo` of `node_id` has or would have if it had a box

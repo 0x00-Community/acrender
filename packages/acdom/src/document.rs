@@ -301,6 +301,8 @@ pub struct BaseDocument {
     pub(crate) text_selection: TextSelection,
     /// acrender: see `set_selected_letters`
     selected_letters: Vec<(NodeId, usize, usize)>,
+    /// acrender: see `highlights.rs`
+    pub(crate) text_highlights: Vec<crate::highlights::TextHighlight>,
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
@@ -648,6 +650,7 @@ impl BaseDocument {
             scroll_anchors: Default::default(),
             text_selection: TextSelection::default(),
             selected_letters: Vec::new(),
+            text_highlights: Vec::new(),
         };
 
         let device = doc.css_device();
@@ -3608,6 +3611,18 @@ impl BaseDocument {
             None => return Vec::new(),
         };
 
+        self.text_ranges_between(
+            (anchor_node, self.text_selection.anchor.offset),
+            (focus_node, self.text_selection.focus.offset),
+        )
+    }
+
+    /// acrender: the stretches of the inline roots between two places in their texts, whichever is first
+    pub fn text_ranges_between(
+        &self,
+        (anchor_node, anchor_offset): (NodeId, usize),
+        (focus_node, focus_offset): (NodeId, usize),
+    ) -> Vec<(NodeId, usize, usize)> {
         // Guard against stale selection endpoints: nodes may have been removed from
         // the document (e.g. by script) since the selection was made.
         let node_is_in_doc = |node_id: NodeId| {
@@ -3621,17 +3636,8 @@ impl BaseDocument {
 
         // Single node selection
         if anchor_node == focus_node {
-            let start = self
-                .text_selection
-                .anchor
-                .offset
-                .min(self.text_selection.focus.offset);
-            let end = self
-                .text_selection
-                .anchor
-                .offset
-                .max(self.text_selection.focus.offset);
-
+            let start = anchor_offset.min(focus_offset);
+            let end = anchor_offset.max(focus_offset);
             if start == end {
                 return Vec::new();
             }
@@ -3645,26 +3651,14 @@ impl BaseDocument {
         }
 
         // Determine document order using the collected inline_roots order
-        // (inline_roots is already in document order from first to last)
-        let first_in_roots = inline_roots[0];
-
-        let (first_node, first_offset, last_node, last_offset) =
-            if first_in_roots == anchor_node || (first_in_roots != focus_node) {
-                // anchor is first (or neither endpoint is in roots, which shouldn't happen)
-                (
-                    anchor_node,
-                    self.text_selection.anchor.offset,
-                    focus_node,
-                    self.text_selection.focus.offset,
-                )
-            } else {
-                // focus is first
-                (
-                    focus_node,
-                    self.text_selection.focus.offset,
-                    anchor_node,
-                    self.text_selection.anchor.offset,
-                )
+        // (inline_roots is already in document order from first to last); the anchor is first when
+        // neither is there, which shouldn't happen
+        let anchor = (anchor_node, anchor_offset);
+        let focus = (focus_node, focus_offset);
+        let ((first_node, first_offset), (last_node, last_offset)) =
+            match inline_roots[0] == focus_node {
+                true => (focus, anchor),
+                false => (anchor, focus),
             };
 
         let mut ranges = Vec::with_capacity(inline_roots.len());

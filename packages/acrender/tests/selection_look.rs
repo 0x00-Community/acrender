@@ -218,3 +218,126 @@ fn the_cached_paint_follows_the_rules_of_the_selection() {
     doc.resolve(0.0);
     assert_eq!(painted(&mut doc), [GREY]);
 }
+
+/// What is painted of a page whose `<p id=t>abcdef</p>` is highlighted by those names, in order: what is
+/// behind the text (`#`), its glyphs (`a`) and its lines (`_`), with the letters they are from and to
+fn named(
+    css: &str,
+    names: &[(&str, &[(usize, usize)])],
+    selected: Option<(usize, usize)>,
+) -> Vec<(char, Rgb, usize, usize)> {
+    let css =
+        format!("p {{ font-family: monospace; width: 6ch; text-decoration-skip-ink: none }} {css}");
+    let mut doc = page(&css, "<p id=t>abcdef</p>");
+    let node = support::by_id(&doc, "t");
+    let letter = f64::from(doc.get_node(node).unwrap().final_layout().size.width) / 6.0;
+    let place = |x: f64| (x / letter).round() as usize;
+    let highlight = |(name, ranges): &(&str, &[(usize, usize)])| acdom::TextHighlight {
+        name: (*name).into(),
+        ranges: ranges.iter().map(|&(from, to)| (node, from, to)).collect(),
+    };
+    doc.set_text_highlights(names.iter().map(highlight).collect());
+    if let Some((from, to)) = selected {
+        doc.set_text_selection(node, from, node, to);
+    }
+    let commands = commands(&mut doc);
+    let painted = commands.iter().filter_map(|command| match command {
+        RenderCommand::Fill(fill) if fill.shape.bounding_box().width() < 700.0 => {
+            let bounds = fill.shape.bounding_box();
+            Some(('#', rgb(&fill.brush), place(bounds.x0), place(bounds.x1)))
+        }
+        RenderCommand::GlyphRun(run) => {
+            let first = place(f64::from(run.glyphs.first()?.x));
+            let last = place(f64::from(run.glyphs.last()?.x));
+            Some(('a', rgb(&run.brush), first, last + 1))
+        }
+        RenderCommand::Stroke(line) => {
+            let bounds = line.shape.bounding_box();
+            Some(('_', rgb(&line.brush), place(bounds.x0), place(bounds.x1)))
+        }
+        _ => None,
+    });
+    painted.collect()
+}
+
+#[test]
+fn named_highlights_have_the_look_of_their_rules() {
+    let css = "::highlight(x) { background: rgb(255, 230, 150) } p::highlight(y) { color: red }";
+    let both: &[(&str, &[(usize, usize)])] = &[("x", &[(1, 3)]), ("y", &[(4, 6)])];
+    assert_eq!(
+        named(css, both, None),
+        [
+            ('#', YELLOW, 1, 3),
+            ('a', BLACK, 0, 4),
+            ('a', BLACK, 1, 3),
+            ('a', RED, 4, 6)
+        ]
+    );
+    assert_eq!(named(css, &[("z", &[(1, 3)])], None), [('a', BLACK, 0, 6)]);
+    assert_eq!(named("", both, None), [('a', BLACK, 0, 6)]);
+}
+
+/// The last of those on a letter that gives it a colour does so, and each is painted over the one before
+#[test]
+fn highlights_on_the_same_text_are_painted_one_over_the_other() {
+    let css = "::highlight(x) { background: rgb(255, 230, 150); color: blue } \
+               ::highlight(y) { background: rgb(230, 230, 230); color: currentcolor } \
+               ::highlight(z) { color: red }";
+    let names: &[(&str, &[(usize, usize)])] =
+        &[("x", &[(0, 4)]), ("y", &[(2, 5)]), ("z", &[(3, 6)])];
+    let letters = [
+        (BLUE, 0, 2),
+        (BLUE, 2, 3),
+        (RED, 3, 4),
+        (RED, 4, 5),
+        (RED, 5, 6),
+    ];
+    let letters = letters.map(|(color, from, to)| ('a', color, from, to));
+    let mut wanted = vec![('#', YELLOW, 0, 4), ('#', GREY, 2, 5)];
+    wanted.extend(letters);
+    assert_eq!(named(css, names, None), wanted);
+    let selected = named(css, &[("x", &[(0, 4)])], Some((2, 6)));
+    assert_eq!(
+        selected[..2],
+        [('#', YELLOW, 0, 4), ('#', DEFAULT, 2, 6)],
+        "the selection is over them"
+    );
+}
+
+/// The shadows of the text are under what is behind it, those of a highlight over that
+#[test]
+fn a_named_highlight_leaves_the_text_its_shadows() {
+    let css = "p { text-shadow: 1px 1px rgb(0, 0, 255) } \
+               ::highlight(x) { background: rgb(255, 230, 150); text-shadow: 1px 1px red }";
+    let painted = named(css, &[("x", &[(1, 3)])], None);
+    let wanted = [
+        ('a', BLUE, 0, 6),
+        ('#', YELLOW, 1, 3),
+        ('a', RED, 1, 3),
+        ('a', BLACK, 0, 6),
+        ('a', BLACK, 1, 3),
+    ];
+    assert_eq!(painted, wanted);
+}
+
+/// The lines of the text take the colour of the highlighted text, and the highlight has lines of its own
+#[test]
+fn a_named_highlight_draws_its_lines_and_colours_those_of_the_text() {
+    let css = "p { text-decoration: underline green } ::highlight(x) { color: blue } \
+               ::highlight(y) { text-decoration: line-through red }";
+    let painted = named(css, &[("x", &[(0, 3)]), ("y", &[(2, 5)])], None);
+    let lines: Vec<_> = painted
+        .iter()
+        .filter(|p| p.0 == '_')
+        .map(|p| (p.1, p.2, p.3))
+        .collect();
+    let wanted = [
+        ((0, 128, 0), 5, 6),
+        (BLUE, 0, 3),
+        (BLACK, 3, 5),
+        (RED, 2, 5),
+    ];
+    assert_eq!(lines, wanted);
+    let last = painted.last().map(|p| p.0);
+    assert_eq!(last, Some('_'), "a line through the text is over it");
+}

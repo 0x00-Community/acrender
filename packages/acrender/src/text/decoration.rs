@@ -1,5 +1,7 @@
 use acde_scene::PaintScene;
+use acdom::acss::ComputedStyle;
 use acdom::acss::properties::keywords::{BoxDecorationBreak, Direction, TextDecorationStyle};
+use acdom::acss::values::AbsoluteColor;
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::{ComputedThickness, DecorationLine, ThicknessOf};
 use acdom::acss::values::display::Display;
@@ -48,8 +50,8 @@ fn select_best_dash_gap(stroke_length: f64, dash_length: f64, gap_length: f64) -
 /// can be cached on the ancestor stack and reused across every run within the same
 /// decorating box. The `text-decoration-inset` and `text-underline-offset` values
 /// depend on the run's advance/font-size and are resolved lazily when drawing.
-#[derive(Clone)]
-pub(super) struct ResolvedDecoration {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ResolvedDecoration {
     /// The lines drawn: [`UNDERLINE`] | [`OVERLINE`] | [`LINE_THROUGH`]
     pub(super) line: u8,
     pub(super) style: TextDecorationStyle,
@@ -119,19 +121,37 @@ pub(super) fn resolve_decoration_entry(
         text_color
     };
 
+    // Decorations propagate through the box tree, and a `display: contents` element
+    // generates no box, so its decorations have no effect on descendants.
+    let is_contents = matches!(g.display(), Display::Contents);
+    // `text-decoration-color: currentColor` (the initial value) resolves against
+    // the decorating box's own colour, not the descendant run's; acrender: its glyph
+    // colour (`-webkit-text-fill-color`), as Chrome 158 paints it
+    let decoration = (!is_contents)
+        .then(|| resolved_decoration(style, &fill))
+        .flatten();
+
+    DecorationStackEntry {
+        node_id,
+        first_line,
+        text_color,
+        decoration,
+    }
+}
+
+/// The decoration that `style` gives, in `current` where it has no colour of its own
+pub(crate) fn resolved_decoration(
+    style: &ComputedStyle,
+    current: &AbsoluteColor,
+) -> Option<ResolvedDecoration> {
+    let g = &style.groups;
     // spelling-error / grammar-error (and blink) draw no line
     let line = match g.text_decoration_line() {
         DecorationLine::Lines(bits) => bits & (UNDERLINE | OVERLINE | LINE_THROUGH),
         DecorationLine::SpellingError | DecorationLine::GrammarError => 0,
     };
-    // Decorations propagate through the box tree, and a `display: contents` element
-    // generates no box, so its decorations have no effect on descendants.
-    let is_contents = matches!(g.display(), Display::Contents);
-    let decoration = (!is_contents && line != 0).then(|| {
-        // `text-decoration-color: currentColor` (the initial value) resolves against
-        // the decorating box's own colour, not the descendant run's; acrender: its glyph
-        // colour (`-webkit-text-fill-color`), as Chrome 158 paints it
-        let color = values::color_against(g.text_decoration_color(), &fill);
+    (line != 0).then(|| {
+        let color = values::color_against(g.text_decoration_color(), current);
         let position = g.text_underline_position();
 
         ResolvedDecoration {
@@ -150,14 +170,7 @@ pub(super) fn resolve_decoration_entry(
             cloned: *g.box_decoration_break() == BoxDecorationBreak::Clone,
             rtl: *g.direction() == Direction::Rtl,
         }
-    });
-
-    DecorationStackEntry {
-        node_id,
-        first_line,
-        text_color,
-        decoration,
-    }
+    })
 }
 
 /// The run-dependent geometry used to position and size a decoration, captured from a
@@ -203,7 +216,7 @@ pub(super) struct LineDecoration {
     /// Geometry from the first run the box covers (fallback when it has no own text on
     /// this line, e.g. it only wraps differently-sized descendants).
     pub(super) first: Option<DecorationRunGeometry>,
-    /// acrender: the stretches under selected text, and its `::selection` colour
+    /// acrender: the stretches under highlighted text, and the colour that has there
     pub(super) selected: Vec<(f64, f64, Color)>,
     /// acrender: its runs that lines are left out around (by their place in the line's list)
     pub(super) runs: Vec<usize>,

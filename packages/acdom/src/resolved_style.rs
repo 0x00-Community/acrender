@@ -128,20 +128,25 @@ impl BaseDocument {
         names: &[&str],
     ) -> Vec<String> {
         let node = self.get_node(node_id).filter(|n| n.flags.is_in_document());
-        let answer = node
-            .zip(acss::Pseudo::parse(pseudo))
-            .and_then(|(node, pseudo)| {
-                let style = self.acss_ungenerated_style(node_id, pseudo)?;
-                let inputs = AcssInputs::of(self, style);
-                let value = |name: &&str| {
-                    let value = self.resolve_used(node_id, node, &inputs, false, name);
-                    match pseudo.generated() && *name == "content" && value == "normal" {
-                        true => "none".to_owned(),
-                        false => value,
-                    }
-                };
-                Some(names.iter().map(value).collect())
-            });
+        let named = acss::Pseudo::highlight_name(pseudo);
+        let highlight = named.as_deref().map(acss::HighlightOf::Custom);
+        let pseudo = highlight.map_or_else(|| acss::Pseudo::parse(pseudo), |of| Some(of.pseudo()));
+        let highlight = highlight.or_else(|| {
+            (pseudo == Some(acss::Pseudo::Selection)).then_some(acss::HighlightOf::Selection)
+        });
+        let answer = node.zip(pseudo).and_then(|(node, pseudo)| {
+            let style = (highlight.and_then(|of| self.whole_highlight_style(node_id, of)))
+                .or_else(|| self.acss_ungenerated_style(node_id, pseudo))?;
+            let inputs = AcssInputs::of(self, style);
+            let value = |name: &&str| {
+                let value = self.resolve_used(node_id, node, &inputs, false, name);
+                match pseudo.generated() && *name == "content" && value == "normal" {
+                    true => "none".to_owned(),
+                    false => value,
+                }
+            };
+            Some(names.iter().map(value).collect())
+        });
         answer.unwrap_or_else(|| vec![String::new(); names.len()])
     }
 
