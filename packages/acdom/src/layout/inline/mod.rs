@@ -1194,7 +1194,7 @@ mod tests {
             ("aaaaa !b", "aaaaa |!b"),
             ("aaaaa /b", "aaaaa |/b"),
             ("a.com/bb?c=d&amp;e", "a.com/bb?|c=d&e"),
-            ("<u></u><u></u><u></u>&nbsp;aaa", "**|*_aaa"),
+            ("<u></u><u></u><u></u>&nbsp;aaa", "***|_aaa"),
             ("aaaa<u></u>.", "aaaa*|."),
         ];
         assert_eq!(

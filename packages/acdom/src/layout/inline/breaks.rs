@@ -47,7 +47,7 @@ pub(crate) enum Object {
 /// Whether a line may end between two characters, where Chrome differs from UAX #14
 pub(crate) fn tailored(pair: LineBreakContext) -> Option<bool> {
     match (pair.before, pair.after) {
-        (OBJECT, NO_BREAK_SPACE) | (NO_BREAK_SPACE, OBJECT) => Some(false),
+        (OBJECT, NO_BREAK_SPACE) | (NO_BREAK_SPACE, OBJECT) => Some(true),
         // (since Unicode 15.1; the rules Parley has keep a Hebrew word with a hyphen in it together)
         (SOFT_HYPHEN, '\u{5D0}'..='\u{5F2}' | '\u{FB1D}'..='\u{FB4F}') => Some(true),
         _ => CHROMIUM_LINE_BREAK_OVERRIDE(pair),
@@ -116,6 +116,33 @@ fn with_told_quotes(text: String, configs: &[(Range<usize>, LineBreakConfig)]) -
         });
     }
     told
+}
+
+/// Whether a line may end between two characters is up to the style of the first one, as in Chrome, and to
+/// Parley to that of the second: `configs`, for its characters
+fn of_the_text_before(
+    text: &str,
+    configs: Vec<(Range<usize>, LineBreakConfig)>,
+) -> Vec<(Range<usize>, LineBreakConfig)> {
+    let behind = |at: usize| {
+        let c = text.get(at..).and_then(|rest| rest.chars().next());
+        at + c.map_or(0, char::len_utf8)
+    };
+    let mut last = None;
+    let mut shifted: Vec<(Range<usize>, LineBreakConfig)> = Vec::with_capacity(configs.len());
+    for (range, config) in configs {
+        let start = match last == Some(range.start) {
+            true => behind(range.start),
+            false => range.start,
+        };
+        if let Some((before, _)) = shifted.last_mut().filter(|_| start != range.start) {
+            before.end = start;
+        }
+        last = Some(range.end);
+        shifted.push((start..range.end.max(start), config));
+    }
+    shifted.retain(|(range, _)| !range.is_empty());
+    shifted
 }
 
 /// How lines end in the text of an element
@@ -348,6 +375,7 @@ impl<S: Copy + PartialEq> Sources<S> {
         }
         owners.sort_by_key(|owned| owned.range.start);
         let bare = with_told_quotes(bare, &configs);
+        let configs = of_the_text_before(&bare, configs);
         // what the table says of each pair, next to what UAX #14 and the styles do
         // (Parley only takes an override that owns what it uses)
         let table = Arc::new(Mutex::new(Vec::new()));
@@ -508,7 +536,8 @@ mod tests {
     /// `content` in lines that end wherever they may
     fn lines(lang: &str, content: &str) -> String {
         let css = ".n { white-space: nowrap } .w { white-space: normal } .p { white-space: pre } \
-                   .a { overflow-wrap: anywhere } .e { padding: 1px } .box { display: inline-block }";
+                   .a { overflow-wrap: anywhere } .e { padding: 1px } .box { display: inline-block } \
+                   .k { word-break: break-all } .l { line-break: anywhere }";
         let html = format!(
             "<style>{css}</style><div id=t lang='{lang}' style='width: 1px'>{content}</div>"
         );
@@ -554,6 +583,29 @@ mod tests {
         ] {
             assert_eq!(lines("", content), expected, "{content}");
         }
+    }
+
+    #[test]
+    fn where_a_line_ends_between_two_elements_is_up_to_the_first() {
+        // (what Chrome 159 does)
+        for (content, expected) in [
+            ("aa<b class=k>aa</b>aa", "aaa|a|aa"),
+            ("<b class=k>aa</b>aa", "a|a|aa"),
+            ("aa<b class=k>aa</b>", "aaa|a"),
+            ("a<b class=k>a</b>a<b class=k>a</b>a", "aa|aa|a"),
+            ("aa<b class=l>aa</b>aa", "aaa|a|aa"),
+            ("aa<b class='k e'>aa</b>aa", "aa\u{fffc}a|a\u{fffc}|aa"),
+        ] {
+            assert_eq!(lines("", content), expected, "{content}");
+        }
+    }
+
+    #[test]
+    fn a_no_break_space_does_not_hold_a_box() {
+        let content = "aa&nbsp;<b class='box e'></b>&nbsp;aa";
+        assert_eq!(lines("", content), "aa\u{a0}|\u{fffc}|\u{a0}aa");
+        let content = "<b class=k>aa&nbsp;<b class='box e'></b></b>&nbsp;aa";
+        assert_eq!(lines("", content), "a|a\u{a0}|\u{fffc}|\u{a0}aa");
     }
 
     #[test]
