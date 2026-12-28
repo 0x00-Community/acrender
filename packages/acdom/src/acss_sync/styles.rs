@@ -8,15 +8,19 @@
 use std::sync::Arc;
 
 use acss::ComputedStyle;
+use acss::values::calc::ComputedLp;
 use acss::values::content::ContentOf;
 use acss::values::display::{Display, Inside, Internal, Outside};
+use acss::values::length::SizeOf;
+use acss::values::svg::BaselineShiftOf;
 
 use acss::properties::Affects;
+use acss::properties::keywords::Float;
 
 use super::id;
 use crate::BaseDocument;
 use crate::layout::damage::{ALL_DAMAGE, style_damage};
-use crate::node::{InputPart, Node, NodeData, NodeFlags};
+use crate::node::{InputPart, MissingImage, Node, NodeData, NodeFlags};
 use crate::traits::node_id::NodeId;
 
 /// What kind of box a node is to acss
@@ -86,6 +90,28 @@ impl BaseDocument {
                 let parent = self.nodes.get(input)?.style()?.clone();
                 let engine = self.acss.engine.get_mut();
                 engine.anonymous_style(&parent, Display::INLINE)
+            }
+            BoxKind::InputPart(image, InputPart::Icon) => {
+                let parent = self.nodes.get(image)?.style()?.clone();
+                let engine = self.acss.engine.get_mut();
+                // a layout without floats has it in the line
+                let floats = cfg!(feature = "floats");
+                let display = match floats {
+                    true => Display::BLOCK,
+                    false => Display::INLINE_BLOCK,
+                };
+                let mut style = engine.anonymous_style(&parent, display)?;
+                let groups = &mut Arc::make_mut(&mut style).groups;
+                let side = SizeOf::Lp(ComputedLp::Px(MissingImage::ICON as f32));
+                let size = Arc::make_mut(&mut groups.size);
+                (size.width, size.height) = (side.clone(), side);
+                match floats {
+                    true => Arc::make_mut(&mut groups.flow).float = Float::InlineStart,
+                    false => {
+                        Arc::make_mut(&mut groups.svg).baseline_shift = BaselineShiftOf::Top;
+                    }
+                }
+                Some(style)
             }
             BoxKind::InputPart(input, InputPart::FileButton) => {
                 self.nodes.get(input)?.style()?;

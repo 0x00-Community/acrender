@@ -22,7 +22,7 @@ use crate::layout::damage::ALL_DAMAGE;
 use crate::layout::{LayoutPassState, resolve_calc_value};
 use crate::node::Node;
 use crate::traits::node_id::NodeId;
-use crate::{BaseDocument, dom_node_id};
+use crate::{BaseDocument, ElementData, dom_node_id};
 
 const VISIBLE: taffy::Point<Overflow> = taffy::Point {
     x: Overflow::Visible,
@@ -443,7 +443,7 @@ impl Node {
         // an image that is laid out as its text shows none of it outside its box, as in Chrome
         if self
             .element_data()
-            .is_some_and(|e| e.image_text().is_some())
+            .is_some_and(ElementData::is_image_as_box)
         {
             return true;
         }

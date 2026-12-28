@@ -1452,16 +1452,16 @@ impl ElementCx<'_, '_> {
         };
         let text = matches!(missing, MissingImage::Text(_));
         // one without a source is a place a script fills later
-        if !text && self.element.attr(local_name!("src")).is_none() {
-            return;
-        }
+        let asks = self.element.attr(local_name!("src")).is_some();
         let area = self.frame.content_box;
         let px = self.scale * f64::from(self.style.effective_zoom());
         if area.width() < px || area.height() < px {
             return;
         }
-        let framed = !text && (area.width() > 16.5 * px || area.height() > 16.5 * px);
-        if missing == MissingImage::Nothing && !framed {
+        // a place that has no room for the icon in its frame stays empty
+        let is_place = !text && (!asks || acdom::has_both_sides(&self.style));
+        let framed = is_place && (!asks || area.width().min(area.height()) > 17.5 * px);
+        if (is_place || missing == MissingImage::Nothing) && !framed {
             return;
         }
         let inset = if framed { 2.0 * px } else { 0.0 };
@@ -1480,8 +1480,11 @@ impl ElementCx<'_, '_> {
         let at = self
             .transform
             .pre_translate(Vec2::new(left, area.y0 + inset))
-            .pre_scale(px);
-        draw_broken_picture(scene, at);
+            .pre_scale(px * 16.0 / 14.0)
+            .pre_translate(Vec2::new(-1.0, -1.0));
+        if text || asks {
+            draw_broken_picture(scene, at);
+        }
         scene.pop_layer();
     }
 

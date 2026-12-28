@@ -85,7 +85,7 @@ fn a_box_that_is_not_in_the_flow_or_one_in_a_line_has_none_of_them() {
 fn only_text_has_a_line_under_it() {
     for between in [
         "<i style='padding: 0 20px'>b</i>",
-        "<img style='display: inline-block; width: 20px; height: 5px; margin: 0'>b",
+        "<canvas style='width: 20px; height: 5px'></canvas>b",
         "<b style='display: inline-block; width: 20px; height: 5px'></b>b",
     ] {
         let html = format!("{STYLE}<div class=u>a{between}c</div>");

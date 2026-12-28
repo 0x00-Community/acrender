@@ -70,12 +70,12 @@ fn a_broken_image_shows_an_icon_and_its_text() {
         let icon = drawn("<img src=x>", scale);
         let (left, top, right, bottom) = bounds(&icon).unwrap();
         assert!(
-            left <= s(2) && top <= s(2) && right < s(16) && bottom < s(16),
+            left <= s(1) && top <= s(1) && right < s(16) && bottom < s(16),
             "{:?}",
             bounds(&icon)
         );
         assert!(
-            right >= s(14) - 1 && bottom >= s(14) - 1,
+            right >= s(16) - 1 && bottom >= s(16) - 1,
             "{:?}",
             bounds(&icon)
         );
@@ -91,16 +91,22 @@ fn a_broken_image_shows_an_icon_and_its_text() {
 }
 
 #[test]
-fn its_place_has_a_frame_unless_a_script_is_to_fill_it() {
+fn its_place_has_a_frame_and_an_icon_if_it_asks_for_a_picture() {
     let framed = drawn("<img src=x width=60 height=50>", 1.0);
     assert_eq!(bounds(&framed), Some((0, 0, 59, 49)));
     assert!(!framed.contains(&(40, 40)) && framed.contains(&(30, 0)) && framed.contains(&(0, 30)));
     assert_eq!(drawn("<img src=x alt='' width=60 height=50>", 1.0), framed);
+    let empty = drawn("<img width=60 height=50>", 1.0);
+    assert_eq!(bounds(&empty), Some((0, 0, 59, 49)));
+    assert_eq!(empty.len(), 2 * 60 + 2 * 48, "no icon");
+    assert_eq!(drawn("<img alt='' width=60 height=50>", 1.0), empty);
+    let small = drawn("<img width=12 height=12>", 1.0);
+    assert_eq!(small.len(), 2 * 12 + 2 * 10);
     for body in [
-        "<img width=60 height=50>",
         "<img src=x alt=''>",
         "<img>",
-        "<img alt='' width=60 height=50>",
+        "<img src=x width=17 height=30>",
+        "<img src=x alt='' height=30>",
     ] {
         assert_eq!(drawn(body, 1.0), [], "{body}");
     }
@@ -115,9 +121,9 @@ fn nothing_of_it_is_outside_its_box() {
     let (_, _, right, bottom) = bounds(&text).unwrap();
     assert!(right < 40 && bottom < 24, "{:?}", bounds(&text));
     assert!(!text.contains(&(1, 1)), "its corners are round");
-    let place = drawn("<img src=x style='width: 12px; height: 10px'>", 1.0);
+    let place = drawn("<img src=x style='width: 18px; height: 18px'>", 1.0);
     let (_, _, right, bottom) = bounds(&place).unwrap();
-    assert!(right < 12 && bottom < 10);
+    assert!(right < 18 && bottom < 18);
 }
 
 #[test]

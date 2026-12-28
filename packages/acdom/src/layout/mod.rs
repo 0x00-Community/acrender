@@ -483,7 +483,7 @@ impl LayoutPassState<'_> {
         let drop_down = element
             .select_data()
             .is_some_and(|select| select.drawn && !select.list_box);
-        if drop_down || element.image_text().is_some() {
+        if drop_down || element.is_image_as_box() {
             let reversed = output.scrollable_overflow_rect.is_reversed();
             output.scrollable_overflow_rect =
                 taffy::ScrollableOverflow::new(taffy::Rect::ZERO, reversed);

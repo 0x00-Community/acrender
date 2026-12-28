@@ -20,8 +20,8 @@ use crate::{
         CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, sort_layout_children_by_order,
     },
     node::{
-        ListItemLayoutPosition, NodeFlags, NodeKind, SpecialElementData, TextBrush, TextInputData,
-        TextLayout,
+        InputPart, ListItemLayoutPosition, NodeFlags, NodeKind, SpecialElementData, TextBrush,
+        TextInputData, TextLayout,
     },
     qual_name,
 };
@@ -925,6 +925,7 @@ pub(super) fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
             false => acss::Pseudo::After,
         };
         match part {
+            Some((InputPart::Icon, _)) => Some(Vec::new()),
             Some((_, text)) => Some(vec![Piece::Text(text.to_owned())]),
             None => doc
                 .acss_pseudo_style(node_id, before)

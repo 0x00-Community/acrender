@@ -67,7 +67,6 @@ impl crate::BaseDocument {
     /// One of a known size keeps its place when it says nothing, or in quirks mode, and one that asks for
     /// no picture and says nothing is as large as it is said to be, as in Chrome
     pub(super) fn is_image_as_text(&self, node: &Node, style: &ComputedStyle) -> bool {
-        use acss::values::length::{ComputedSize, SizeOf};
         let element = node.element_data();
         element.is_some_and(|element| {
             let asks = (element.attr(local_name!("src"))).is_some_and(|src| !src.is_empty());
@@ -76,11 +75,7 @@ impl crate::BaseDocument {
                 Some(MissingImage::Nothing) if !asks => return false,
                 Some(_) => {}
             }
-            let is_said = |size: &ComputedSize| !matches!(size, SizeOf::Auto);
-            let width = is_said(style.groups.width());
-            let height = is_said(style.groups.height());
-            let ratio = acss_taffy::convert::aspect_ratio(style.groups.aspect_ratio());
-            let given = (width && height) || (ratio.is_some() && (width || height));
+            let given = has_both_sides(style);
             let says = element
                 .attr(local_name!("alt"))
                 .is_some_and(|alt| !alt.is_empty());
@@ -106,6 +101,16 @@ impl crate::BaseDocument {
             .as_ref()?
             .cell(node.id)
     }
+}
+
+/// acrender: whether `style` says how wide and how high a box is, by a ratio if need be
+pub fn has_both_sides(style: &ComputedStyle) -> bool {
+    use acss::values::length::{ComputedSize, SizeOf};
+    let is_said = |size: &ComputedSize| !matches!(size, SizeOf::Auto);
+    let width = is_said(style.groups.width());
+    let height = is_said(style.groups.height());
+    let ratio = || acss_taffy::convert::aspect_ratio(style.groups.aspect_ratio());
+    (width && height) || ((width || height) && ratio().is_some())
 }
 
 impl Node {
@@ -246,8 +251,9 @@ impl Node {
             if el.is_date_or_time_input() {
                 flags |= acss_taffy::StyleFlags::CENTERS_CONTENTS;
             }
-            // acrender: a fieldset and its rendered legend establish new block formatting contexts
-            if self.is_fieldset_or_legend() {
+            // acrender: a fieldset and its rendered legend establish new block formatting contexts, and
+            // so does an image without a picture, whose icon is a float in it
+            if self.is_fieldset_or_legend() || el.is_image_as_box() {
                 flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
             }
             if self.is_svg_foreign_object() {

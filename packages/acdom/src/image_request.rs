@@ -1056,6 +1056,28 @@ mod tests {
         near(page.size("alt"), 16.0 + word, 20.0);
     }
 
+    /// Sizes measured in Chrome 159: such an image is a block as any other
+    #[test]
+    #[cfg(feature = "floats")]
+    fn a_block_of_an_image_without_a_picture_is_as_wide_as_its_container() {
+        let html = "<style>body { margin: 0; font: 16px/20px sans-serif; width: 64px } img { display: block }</style>\
+             <img id=icon src=x><img id=empty src=x alt=''><img id=bare>\
+             <img id=wide src=x style='width: 200px'><img id=most src=x style='max-width: 40px'>\
+             <div id=under style='width: 20px'><img id=wrap src=x alt=testing></div>";
+        let mut page = Page::new(html, 1.0);
+        page.answer();
+        assert_eq!(page.size("icon"), (64.0, 16.0));
+        assert_eq!(page.size("empty"), (64.0, 0.0));
+        assert_eq!(page.size("bare"), (0.0, 0.0));
+        assert_eq!(page.size("wide"), (200.0, 16.0));
+        assert_eq!(page.size("most"), (40.0, 16.0));
+        assert_eq!(
+            page.size("wrap"),
+            (20.0, 36.0),
+            "a word that does not fit beside the icon is under it"
+        );
+    }
+
     #[test]
     fn an_image_with_a_size_keeps_it_with_its_text_in_quirks_mode() {
         let html = "<!-- quirks --><img id=i src=x width=200 height=100 alt=testing>";

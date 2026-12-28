@@ -1164,6 +1164,19 @@ impl ElementData {
         }
     }
 
+    /// acrender: whether this is an image without a picture that is a box as any element's, with an icon
+    /// and its text in it if there are any. One that asks for no picture and says nothing is not
+    pub(crate) fn is_image_as_box(&self) -> bool {
+        self.missing_image().is_some_and(|missing| match missing {
+            MissingImage::Text(_) => true,
+            // (the icon is a float)
+            MissingImage::Icon => cfg!(feature = "floats"),
+            MissingImage::Nothing => self
+                .attr(local_name!("src"))
+                .is_some_and(|src| !src.is_empty()),
+        })
+    }
+
     /// acrender: what an input or an image draws in the box of its `::before` (`before`) or `::after` slot, and
     /// its text. The parts of a control are boxes of the layout only: no node of the tree, so
     /// scripts do not see them (in browsers they are in a user agent shadow tree). A page's own
@@ -1173,7 +1186,13 @@ impl ElementData {
             return before.then_some((InputPart::Label, label));
         }
         if let Some(text) = self.image_text() {
-            return before.then_some((InputPart::Label, text));
+            return Some(match before {
+                true => (InputPart::Icon, ""),
+                false => (InputPart::Label, text),
+            });
+        }
+        if before && self.missing_image() == Some(MissingImage::Icon) && self.is_image_as_box() {
+            return Some((InputPart::Icon, ""));
         }
         if !self.is_file_input() {
             return None;
@@ -1195,9 +1214,12 @@ impl ElementData {
     /// a file input's button. `None` for an element that draws none
     pub fn input_button_text(&self) -> Option<&str> {
         let input = self.name.local == local_name!("input");
-        self.input_part(true)
-            .filter(|_| input)
-            .map(|(_, text)| text)
+        let image = self.image_text().filter(|_| input);
+        image.or_else(|| {
+            self.input_part(true)
+                .filter(|_| input)
+                .map(|(_, text)| text)
+        })
     }
 
     /// acrender: whether the boxes of its `::before` and `::after` are its own (`input_part`), which no
@@ -1242,6 +1264,8 @@ pub(crate) enum InputPart {
     Label,
     /// The button of a file input, styled by `::file-selector-button`
     FileButton,
+    /// The place of the icon of an image that says something, beside what it says
+    Icon,
 }
 
 #[derive(Debug, Clone, PartialEq)]

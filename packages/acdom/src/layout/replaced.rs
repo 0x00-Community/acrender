@@ -19,7 +19,7 @@ pub(crate) fn is_replaced_element(element: &ElementData) -> bool {
     let tag_name = &element.name.local;
     element.content_image().is_some()
         || (*tag_name == local_name!("object") && (element.shows_document || element.shows_image))
-        || (element.is_picture() && element.image_text().is_none())
+        || (element.is_picture() && !element.is_image_as_box())
         || *tag_name == local_name!("svg")
         || *tag_name == local_name!("canvas")
         || *tag_name == local_name!("video")
