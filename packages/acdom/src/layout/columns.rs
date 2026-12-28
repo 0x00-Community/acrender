@@ -251,10 +251,16 @@ fn cut_percentages(columns: &mut [Column]) {
 }
 
 /// the width of the columns of a table as wide as its content (without the spacing
-/// between them): their widest widths, more if a percentage width needs it, as in Chrome (a column
-/// of 50% makes the columns twice as wide as it, or as the other columns together)
-fn max_columns_width(columns: &[Column]) -> f32 {
+/// between them): their widest widths, more if a percentage width needs it (`with_percentages`), as
+/// in Chrome (a column of 50% makes the columns twice as wide as it, or as the other columns
+/// together, which no width is enough for where the percentages are 100%)
+fn max_columns_width(columns: &[Column], with_percentages: bool) -> f32 {
+    /// Chrome's widest table
+    const WIDEST: f32 = 1_000_000.0;
     let mut width: f32 = columns.iter().map(|column| column.max).sum();
+    if !with_percentages {
+        return width;
+    }
     let mut percent_sum = 0.0;
     let mut other_max = 0.0;
     for column in columns {
@@ -267,10 +273,13 @@ fn max_columns_width(columns: &[Column]) -> f32 {
             None => other_max += column.max,
         }
     }
-    if percent_sum < 1.0 && other_max > 0.0 {
-        width = width.max(other_max / (1.0 - percent_sum));
+    if other_max > 0.0 {
+        width = width.max(match percent_sum < 0.9999 {
+            true => other_max / (1.0 - percent_sum),
+            false => WIDEST,
+        });
     }
-    width
+    width.min(WIDEST.max(columns.iter().map(|column| column.max).sum()))
 }
 
 /// share `target` out over `columns` as the automatic table layout shares a table's
@@ -475,12 +484,13 @@ impl LayoutPassState<'_> {
         // (its margins are already taken from it)
         let room = inputs.available_space.width.into_option();
         let width = known.unwrap_or_else(|| {
+            let by_percent = columns.iter().any(|column| column.percent.is_some())
+                && self.counts_percentages(table, inputs);
+            let widest = border_box(max_columns_width(&columns, by_percent));
             let of_contents = |available| match available {
                 AvailableSpace::MinContent => border_box(min),
-                AvailableSpace::MaxContent => border_box(max_columns_width(&columns)),
-                AvailableSpace::Definite(_) => {
-                    border_box(max_columns_width(&columns)).maybe_min(room)
-                }
+                AvailableSpace::MaxContent => widest,
+                AvailableSpace::Definite(_) => widest.maybe_min(room),
             };
             let width = given.unwrap_or_else(|| match style.size.width.tag() {
                 taffy::CompactLength::STRETCH_TAG if own && room.is_some() => {
@@ -521,6 +531,25 @@ impl LayoutPassState<'_> {
             widths: distribute(columns_width, &columns),
             table: border_box(columns_width),
         }
+    }
+
+    /// Whether the columns of `table` with a percentage have a say in how wide it is by its contents.
+    /// While the width of a box around it is worked out they have none in a flex or grid container
+    /// or another table, as in Chrome
+    fn counts_percentages(&self, table: NodeId, inputs: LayoutInput) -> bool {
+        let is_laid_out =
+            inputs.available_space.width.is_definite() && inputs.parent_size.width.is_some();
+        let above = |id: NodeId| self.nodes[id].containing_block();
+        is_laid_out
+            || !std::iter::successors(above(table), |&id| above(id)).any(|id| {
+                let node = &self.nodes[id];
+                node.table_context().is_some()
+                    || node.is_table_cell()
+                    || matches!(
+                        node.taffy_display(),
+                        taffy::Display::Flex | taffy::Display::Grid
+                    )
+            })
     }
 
     fn width_of_cell(&mut self, cell: &TableCell, width: AvailableSpace) -> f32 {

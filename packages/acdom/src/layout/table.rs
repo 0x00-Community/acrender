@@ -3559,6 +3559,62 @@ td,th{width:20px;height:20px;padding:0} .a{position:absolute}</style>
         }
     }
 
+    /// Chrome 159: each cell is as wide as its box needs or the percentage it has, in a window of 1200px
+    #[test]
+    fn columns_with_a_percentage_widen_a_table_by_its_contents() {
+        let table = |cells: &[(f32, &str)]| {
+            let cell = |(width, own): &(f32, &str)| {
+                format!(
+                    "<td style='padding:0;width:{own}'><i style='display:inline-block;height:9px;width:{width}px'></i>"
+                )
+            };
+            let cells: String = cells.iter().map(cell).collect();
+            format!("<table id=t style='border-spacing:0'><tr>{cells}</table>")
+        };
+        let line: &[(f32, &str)] = &[(0.0, "50%"), (20.0, "auto"), (0.0, "50%")];
+        let half: &[(f32, &str)] = &[(10.0, "50%"), (20.0, "auto")];
+        let cases = [
+            ("<div style='width:500px'>", line, 500.0),
+            (
+                "<div style='width:500px'>",
+                &[(10.0, "99%"), (20.0, "auto")],
+                500.0,
+            ),
+            (
+                "<div style='width:500px'>",
+                &[(10.0, "100%"), (0.0, "auto")],
+                10.0,
+            ),
+            ("<div style='width:max-content'>", line, 1_000_000.0),
+            ("<div style='float:left'>", half, 40.0),
+            ("<div style='display:flex'>", half, 30.0),
+            ("<div style='display:flex'><div>", half, 30.0),
+            (
+                "<div style='display:flex'><div style='width:300px'>",
+                half,
+                40.0,
+            ),
+            (
+                "<div style='display:grid;grid-template-columns:auto 1fr'><div>",
+                half,
+                30.0,
+            ),
+            (
+                "<div style='display:flex;flex-direction:column;align-items:start'>",
+                half,
+                40.0,
+            ),
+            ("<table><td>", half, 30.0),
+            ("<table style='width:400px'><td>", half, 40.0),
+        ];
+        for (around, cells, width) in cases {
+            let mut doc = load(&format!("{around}{}", table(cells)));
+            doc.resolve(0.0);
+            let table = &doc.nodes[doc.get_element_by_id("t").unwrap()];
+            assert_eq!(table.final_layout().size.width, width, "{around} {cells:?}");
+        }
+    }
+
     /// Chrome 159
     #[test]
     fn the_width_of_a_cell_is_within_its_limits() {
