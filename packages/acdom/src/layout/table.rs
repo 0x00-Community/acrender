@@ -1909,9 +1909,10 @@ fn collect_table_cells(
             }
             // acrender: a cell fills the rows it spans and its `height` is only a minimum (CSS 2
             // 17.5.3), as a definite height would keep the grid from stretching it; `min-height`
-            // and `max-height` do not apply to cells, as in Chrome
-            style.max_size.height = style_helpers::auto();
-            style.min_size.height = style_helpers::auto();
+            // and `max-height` do not apply to cells, as in Chrome. Its columns are what its
+            // `max-width` has a say in, which it is as wide as
+            style.max_size = taffy::Size::auto();
+            style.min_size = taffy::Size::auto();
             style.size.height = style_helpers::auto();
             if let Some(height) = height.length {
                 style.min_size.height = style_helpers::length(height);
@@ -3520,6 +3521,23 @@ td,th{width:20px;height:20px;padding:0} .a{position:absolute}</style>
         assert_eq!(set(k, "").0, (40.0, 10.0));
         assert_eq!(set(r, ""), whole);
         assert_eq!((hit, second), (by_id(&doc, "b"), by_id(&doc, "c")));
+    }
+
+    /// Chrome 159: limits have a part in how wide the columns are, not the cells in them
+    #[test]
+    fn a_cell_is_as_wide_as_its_column_whatever_its_limits() {
+        let table = |css: &str| {
+            format!(
+                "<table style='width: 500px; border-spacing: 0'><tr><td id=c style='padding: 0; {css}'>a</table>"
+            )
+        };
+        for css in ["", "max-width: 50px", "min-width: 900px; max-width: 50px"] {
+            let mut doc = load(&table(css));
+            doc.resolve(0.0);
+            let cell = &doc.nodes[doc.get_element_by_id("c").unwrap()];
+            let width = if css.starts_with("min") { 900.0 } else { 500.0 };
+            assert_eq!(cell.final_layout().size.width, width, "{css}");
+        }
     }
 
     /// acrender: a `<br>` in a cell is on the baseline of its line, whatever the cell's own
