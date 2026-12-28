@@ -46,7 +46,7 @@ impl BaseDocument {
                     true => room(port),
                     false => port,
                 };
-                let holds_it = inner.map_or(is_content, |inner| !inner.is_caption_of(around));
+                let holds_it = inner.map_or(is_content, |inner| !inner.is_unclipped_by(around));
                 let port = around.overflow_clip().filter(|_| holds_it);
                 let cuts = [port, around.clip_path_bounds()].map(|cut| cut.map(with_room));
                 let own = [around.clip_rect(), around.cut_to()];

@@ -420,7 +420,7 @@ fn classify_flow_children(
     let pseudo_ids = node.before().into_iter().chain(node.after());
     let child_ids = node.box_children().chain(pseudo_ids);
     // acrender: a fieldset's rendered legend is block-level whatever its display
-    let legend = super::fieldset::legend_candidate(doc, container_node_id);
+    let legend = super::fieldset::legend_candidate(&doc.nodes, container_node_id);
     for child_id in child_ids {
         let child = &doc.nodes[child_id];
         if child.is_in_top_layer() {
@@ -1085,14 +1085,15 @@ fn collect_complex_layout_children(
     needs_wrap: fn(NodeKind, DisplayOutside) -> bool,
 ) {
     // acrender: a fieldset's rendered legend is block-level whatever its display
-    let legend = super::fieldset::legend_candidate(doc, container_node_id);
+    let legend = super::fieldset::legend_candidate(&doc.nodes, container_node_id);
     doc.iter_children_and_pseudos_mut(container_node_id, |child_id, doc| {
         // acrender: its box is in the root element (layout::top_layer)
         if doc.nodes[child_id].is_in_top_layer() {
             return;
         }
         if Some(child_id) == legend {
-            out.push(child_id, doc);
+            // (what is before and after it goes on in the same lines)
+            out.children.push(child_id);
             return;
         }
         if is_not_displayed(&doc.nodes[child_id]) && out.push_not_displayed(child_id, doc) {

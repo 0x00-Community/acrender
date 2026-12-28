@@ -384,7 +384,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             {
                 let clip = should_clip.then(|| cx.clip_of_parts(is_text_input));
                 if clip.is_some() {
-                    cx.draw_flow_children(scene, clip_rect, phase, Of::Captions);
+                    cx.draw_flow_children(scene, clip_rect, phase, Of::LeftOut);
                 }
                 let of = Of::flow(clip.is_some());
                 let at = cx.transform;
@@ -631,15 +631,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     cull: clip_rect,
                                 };
 
-                                // acrender: a table's captions are not among what it clips
-                                if clip.is_some() && node.flags.is_table_root() {
+                                // acrender: a table's captions and a fieldset's legend are not among what it clips
+                                if clip.is_some() && node.may_leave_out_of_clip() {
                                     for phase in Phase::EACH {
-                                        cx.draw_flow_children(
-                                            scene,
-                                            clip_rect,
-                                            phase,
-                                            Of::Captions,
-                                        );
+                                        cx.draw_flow_children(scene, clip_rect, phase, Of::LeftOut);
                                     }
                                 }
                                 let of = Of::flow(clip.is_some());
@@ -921,8 +916,11 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // Also! we can cache the bezpaths themselves, saving us a bunch of work
         // acrender: a fieldset with a rendered legend paints its box from the border through the
         // legend's middle, with a gap in the border behind the legend
-        let (mut frame, legend_gap) = match self.dom.rendered_legend(node.id) {
-            Some(legend) => fieldset_frame(&style, &layout, self.dom.get_node(legend), scale),
+        let (mut frame, legend_gap) = match self.dom.legend_place(node.id) {
+            Some((legend, at)) => {
+                let legend = self.dom.get_node(legend).map(|legend| (legend, at));
+                fieldset_frame(&style, &layout, legend, scale)
+            }
             None => {
                 let captions = self.dom.table_captions(node.id);
                 (table_frame(&style, &layout, captions, scale), None)
@@ -979,19 +977,19 @@ fn paints_in_phases(node: &Node, style: &ComputedStyle) -> bool {
 }
 
 /// acrender: which of the in-flow children of a box are painted: a table that clips its overflow
-/// paints its captions outside the clip
+/// paints its captions outside the clip, and a fieldset its legend
 #[derive(Clone, Copy, PartialEq)]
 enum Of {
     All,
-    Captions,
-    AllButCaptions,
+    LeftOut,
+    Clipped,
 }
 
 impl Of {
     /// Inside the overflow clip of a box, or without one
     fn flow(clips: bool) -> Self {
         match clips {
-            true => Of::AllButCaptions,
+            true => Of::Clipped,
             false => Of::All,
         }
     }
@@ -1106,7 +1104,7 @@ impl ElementCx<'_, '_> {
     }
 
     fn draw_flow_children(&self, scene: &mut Scene, clip_rect: Rect, phase: Phase, of: Of) {
-        if of == Of::Captions && !self.node.flags.is_table_root() {
+        if of == Of::LeftOut && !self.node.may_leave_out_of_clip() {
             return;
         }
         // acrender: the boxes in the tree of an <svg> are painted with its shapes
@@ -1122,7 +1120,7 @@ impl ElementCx<'_, '_> {
             let Some(child) = tree.get(*child_id) else {
                 continue;
             };
-            if of != Of::All && child.is_caption_of(self.node) != (of == Of::Captions) {
+            if of != Of::All && child.is_unclipped_by(self.node) != (of == Of::LeftOut) {
                 continue;
             }
             let whole = match self.context.pinned.contains(child_id) {

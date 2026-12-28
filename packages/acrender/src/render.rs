@@ -850,10 +850,10 @@ fn table_frame(
 fn fieldset_frame(
     style: &ComputedStyle,
     layout: &Layout,
-    legend: Option<&Node>,
+    legend: Option<(&Node, taffy::Point<f32>)>,
     scale: f64,
 ) -> (CssBox, Option<Rect>) {
-    let Some(legend) = legend else {
+    let Some((legend, at)) = legend else {
         return (create_css_rect(style, layout, scale), None);
     };
     let l = legend.final_layout();
@@ -870,7 +870,7 @@ fn fieldset_frame(
     let mut padding = layout.padding;
     padding.top = ((band + layout.padding.top as f64 - top - border).max(0.0)) as f32;
     let frame = create_css_box(style, border_box, layout.border, padding, scale);
-    let (x, y) = (l.location.x as f64, l.location.y as f64);
+    let (x, y) = (at.x as f64, at.y as f64);
     let gap = Rect::new(
         x,
         (y - l.margin.top as f64).min(top),

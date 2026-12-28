@@ -170,6 +170,21 @@ impl Display {
         }
     }
 
+    /// The box of a `<fieldset>` whose content is in a box of its own: what is not flex, grid or a flow
+    /// is a flow, and there is no marker
+    pub(crate) fn for_fieldset(self) -> Display {
+        let is_table = self.is_of_table() || self.inside() == DisplayInside::Table;
+        match (is_table, self.outside()) {
+            (true, DisplayOutside::Inline) => Display::INLINE_BLOCK,
+            _ if self.is_inline_flow() => Display::INLINE_BLOCK,
+            (true, _) => Display::BLOCK,
+            (false, _) => Display {
+                list_item: false,
+                ..self
+            },
+        }
+    }
+
     /// A button-like `<input>` (submit, reset, button, color…) is an atomic box: inline-block
     /// when inline-level, block otherwise
     /// acrender: whether it is one of the parts of a table

@@ -120,12 +120,12 @@ impl Node {
             })
     }
 
-    /// acrender: whether the node is a table cell (`display: table-cell`, which form controls and
-    /// images do not become)
+    /// acrender: whether the node is a table cell (`display: table-cell`, which form controls,
+    /// images and fieldsets do not become)
     pub fn is_table_cell(&self) -> bool {
-        let never = self
-            .element_data()
-            .is_some_and(|element| element.is_never_of_table());
+        let never = self.element_data().is_some_and(|element| {
+            element.is_never_of_table() || element.name.local == local_name!("fieldset")
+        });
         !never
             && self.style().is_some_and(|style| {
                 matches!(
@@ -243,8 +243,8 @@ impl Node {
             if el.is_button_input() {
                 flags |= acss_taffy::StyleFlags::IS_BUTTON_INPUT;
             }
-            // acrender: a fieldset establishes a new block formatting context
-            if el.name.local == local_name!("fieldset") {
+            // acrender: a fieldset and its rendered legend establish new block formatting contexts
+            if self.is_fieldset_or_legend() {
                 flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
             }
             if self.is_svg_foreign_object() {

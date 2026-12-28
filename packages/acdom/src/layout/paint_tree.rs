@@ -226,7 +226,7 @@ impl HoistedPaintChild {
                 let Some(node) = tree.get(id) else {
                     break;
                 };
-                let is_clipped = inner.is_none_or(|inner| !inner.is_caption_of(node));
+                let is_clipped = inner.is_none_or(|inner| !inner.is_unclipped_by(node));
                 let (cut_to, overflow) = (node.cut_to(), node.clips_overflow() && is_clipped);
                 if cut_to.is_some() || overflow {
                     let position = hoisted_child_position(tree, sc_root_id, id);
@@ -296,16 +296,17 @@ impl HoistedPaintChild {
     }
 
     /// Whether the overflow clip of `sc_root_id` leaves the child out: it escapes it
-    /// ([`Self::escapes_overflow_of`]), or it is in a caption of that table
+    /// ([`Self::escapes_overflow_of`]), or it is in a caption of that table or the legend of that
+    /// fieldset
     pub fn is_outside_clip_of(&self, tree: &NodeTree, sc_root_id: NodeId) -> bool {
-        let is_in_caption = || {
-            let table = tree.get(sc_root_id).filter(|n| n.flags.is_table_root())?;
+        let is_left_out = || {
+            let table = tree.get(sc_root_id).filter(|n| n.may_leave_out_of_clip())?;
             let up = |node: &&Node| tree.get(node.containing_block()?);
             let mut around = std::iter::successors(tree.get(self.node_id), up);
             let around = around.by_ref().take_while(|node| node.id != sc_root_id);
-            Some(around.last()?.is_caption_of(table))
+            Some(around.last()?.is_unclipped_by(table))
         };
-        self.escapes_overflow_of(tree, sc_root_id) || is_in_caption() == Some(true)
+        self.escapes_overflow_of(tree, sc_root_id) || is_left_out() == Some(true)
     }
 
     /// Whether it, or a layer it lets out itself, escapes `sc_root_id`
@@ -827,8 +828,6 @@ impl BaseDocument {
                 self.stack_span_contexts(node_id, spans, &child_starts, &mut entries);
             }
 
-            paint_children.sort_by_cached_key(|id| node_to_paint_order(&self.nodes[*id]));
-
             let node = &self.nodes[node_id];
             *node.paint_children.borrow_mut() = Some(paint_children);
             *node.layout_children.borrow_mut() = Some(children);
@@ -1015,12 +1014,4 @@ impl BaseDocument {
         }
         false
     }
-}
-
-/// acrender: paint sort key of an in-flow child: floats paint above the in-flow
-/// blocks (CSS 2.1 Appendix E steps 4 and 5); the stable sort keeps tree
-/// order within each.
-#[inline(always)]
-fn node_to_paint_order(node: &Node) -> i32 {
-    i32::from(node.is_float())
 }

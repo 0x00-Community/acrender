@@ -342,7 +342,7 @@ impl Node {
                 !super::replaced::is_replaced_element(element)
                     && !matches!(
                         &*element.name.local,
-                        "input" | "select" | "textarea" | "button" | "fieldset"
+                        "input" | "select" | "textarea" | "button"
                     )
             })
     }
@@ -900,6 +900,8 @@ impl LayoutPassState<'_> {
         let node = &self.nodes[node];
         let children = node.layout_children.borrow();
         let mut children = children.as_deref().unwrap_or_default().to_vec();
+        let legend = self.fieldset_frame(node.id).map(|frame| frame.legend);
+        children.retain(|&child| Some(child) != legend);
         children.extend(node.hoisted_children.borrow().iter().copied());
         children.retain(|&child| self.nodes.contains_key(child));
         children
@@ -1015,7 +1017,11 @@ impl LayoutPassState<'_> {
                 .as_ref()
                 .is_none_or(|in_flow| in_flow.contains(child))
         };
+        let legend = self.fieldset_frame(parent).map(|frame| frame.legend);
         for child in children.as_deref().unwrap_or_default() {
+            if Some(*child) == legend {
+                continue;
+            }
             if laid_out(child) {
                 pieces.extend(crate::with_stack(|| {
                     self.piece_of(*child, parent, spanners)

@@ -182,6 +182,7 @@ impl BaseDocument {
                     || *tag == local_name!("img")
                     || *tag == local_name!("input")
                     || *tag == local_name!("textarea")
+                    || *tag == local_name!("fieldset")
                     || *tag == local_name!("button"))
             });
         let generates_box = node.flags.is_in_document() && !display.none && stored;

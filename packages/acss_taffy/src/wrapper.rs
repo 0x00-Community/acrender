@@ -913,7 +913,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockItemStyle for TaffyAcssStyle<
     #[inline]
     fn is_table(&self) -> bool {
         // (a control takes its width from its content as a table does)
-        convert::is_table(self.effective_display()) || self.flags.contains(StyleFlags::IS_CONTROL)
+        let is_table = convert::is_table(self.effective_display())
+            && !self.flags.contains(StyleFlags::IS_FLOW_ROOT);
+        is_table || self.flags.contains(StyleFlags::IS_CONTROL)
     }
 
     #[inline]

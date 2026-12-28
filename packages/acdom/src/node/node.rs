@@ -553,6 +553,11 @@ impl Node {
             Some(element) if display.is_of_table() && element.is_never_of_table() => {
                 Display::INLINE
             }
+            // acrender: a fieldset holds its content in a box of its own, which is no table, and has no
+            // marker (HTML's rendering of fieldset)
+            Some(element) if element.name.local == local_name!("fieldset") => {
+                display.for_fieldset()
+            }
             // acrender: a line break is text, whatever box its style asks for
             Some(_) if self.is_line_break() && !display.is_none() && !display.is_contents() => {
                 Display::INLINE
@@ -1391,12 +1396,11 @@ impl Node {
                 let is_flow_root = self.is_multicol() || self.is_clamp_container();
                 if is_flow_root || is_button {
                     taffy::Display::FlowRoot
-                } else if display.inside() == DisplayInside::Flow
-                    && self
-                        .element_data()
-                        .is_some_and(|el| el.name.local == local_name!("fieldset"))
+                } else if self.is_fieldset_or_legend()
+                    && (self.display_style()).is_some_and(|d| d.inside() == DisplayInside::Flow)
                 {
-                    // acrender: a fieldset behaves as `flow-root` (HTML's rendering of fieldset)
+                    // acrender: a fieldset and its rendered legend behave as `flow-root` (HTML's
+                    // rendering of fieldset)
                     taffy::Display::FlowRoot
                 } else {
                     acss_taffy::convert::display(*style.groups.display())
@@ -1706,6 +1710,9 @@ impl Node {
         }
 
         if clipped_out {
+            if let Some(hit) = self.hit_left_out(local_x, local_y, scale, walk) {
+                return Some(hit);
+            }
             if matches_hoisted_content && let Some(hit) = layers(true, walk) {
                 return Some(hit);
             }
@@ -1910,7 +1917,7 @@ impl Node {
                     walk.over_content = Some(over);
                 }
                 if clipped_out {
-                    return None;
+                    return self.hit_left_out(local_x, local_y, scale, walk);
                 }
                 if let Some(hit) = self.hit_flow(x, y, scale, walk, phase) {
                     return Some(hit);
@@ -1932,6 +1939,20 @@ impl Node {
                 own_hit(walk)
             }
         }
+    }
+
+    /// acrender: hit-test the children that what it clips leaves out
+    /// ([`is_unclipped_by`](Self::is_unclipped_by)) at `(x, y)` (its border-box space)
+    fn hit_left_out(&self, x: f32, y: f32, scale: f64, walk: &mut HitWalk) -> Option<HitResult> {
+        if !self.may_leave_out_of_clip() {
+            return None;
+        }
+        let children = self.paint_children.borrow();
+        let children = children.as_deref().unwrap_or_default().iter().rev();
+        children
+            .filter_map(|child| self.tree().get(*child))
+            .filter(|child| child.is_unclipped_by(self))
+            .find_map(|child| child.hit_inner(x, y, scale, walk))
     }
 
     /// acrender: where this in-flow child of `parent` (one of its paint children) is painted and
@@ -2152,9 +2173,7 @@ impl Node {
 
     fn is_styled_inline(&self, element: &ElementData) -> bool {
         !crate::layout::replaced::is_inline_box_element(element)
-            && self
-                .style()
-                .is_some_and(|style| Display::from_acss(*style.groups.display()).is_inline_flow())
+            && self.display_style().is_some_and(Display::is_inline_flow)
             || self.is_line_break() && self.style().is_some()
     }
 
@@ -3435,6 +3454,19 @@ mod test {
     use crate::{
         Attribute, BaseDocument, DocumentConfig, ElementData, NodeData, NodeId, qual_name,
     };
+
+    /// Floats are painted, and hit, in the order of the tree, whichever block they are in
+    #[test]
+    fn a_float_in_a_later_block_is_over_an_earlier_float() {
+        let doc = laid_out(
+            "<style>body { margin: 0 } .none { float: left; width: 0; height: 0 }\
+             .box { width: 50px; height: 50px }</style>\
+             <div class=none><div class=box id=first></div></div>\
+             <div><div class=box id=second style='float: left'></div></div>",
+        );
+        let hit = doc.hit(10.0, 10.0).map(|hit| hit.node_id);
+        assert_eq!(hit, doc.get_element_by_id("second"));
+    }
 
     fn laid_out(html: &str) -> BaseDocument {
         let config = DocumentConfig {

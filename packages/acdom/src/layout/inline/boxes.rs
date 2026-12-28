@@ -348,7 +348,9 @@ impl LayoutPassState<'_> {
             }
             let ancestor = &self.nodes[id];
             if let Some(style) = ancestor.style() {
-                let is_span = Display::from_acss(*style.groups.display()).is_inline_flow();
+                let is_span = ancestor
+                    .display_style()
+                    .is_some_and(Display::is_inline_flow);
                 let claims = match is_span {
                     true => acss_taffy::convert::inline_containing_block_claims(style),
                     false => acss_taffy::convert::containing_block_claims(style),

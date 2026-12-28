@@ -1007,7 +1007,7 @@ impl LayoutPassState<'_> {
                 }
 
                 // acrender: its content is in columns, or was
-                if node.is_multicol() {
+                if node.is_multicol() && self.rendered_legend(dom_node_id(node_id)).is_none() {
                     return self.compute_multicol_layout(node_id, inputs);
                 }
                 self.leave_columns(dom_node_id(node_id));
@@ -1040,6 +1040,9 @@ impl LayoutPassState<'_> {
                             |tree, id, inputs| tree.compute_flex_layout(id, inputs)
                         }
                         Display::Grid => |tree, id, inputs| tree.compute_grid(id, inputs),
+                        _ if node.is_multicol() => {
+                            |tree, id, inputs| tree.compute_multicol_layout(id, inputs)
+                        }
                         _ => |tree, id, inputs| tree.compute_blocks(id, inputs, None),
                     };
                     return self.compute_fieldset_layout(node_id, legend, inputs, algorithm);
