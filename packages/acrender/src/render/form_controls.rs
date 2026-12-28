@@ -5,7 +5,7 @@ use acde_scene::PaintScene;
 use acdom::acss::properties::keywords::{Appearance, Direction};
 use acdom::acss::values::outline::AutoOr;
 use acdom::local_name;
-use acdom::node::{Gauge, GaugeRegion};
+use acdom::node::{Gauge, GaugeRegion, SelectItem};
 use acdom::traits::shell::ColorScheme;
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Stroke};
 use peniko::Fill;
@@ -820,9 +820,13 @@ impl ElementCx<'_, '_> {
                         fg = Color::WHITE;
                     }
                 }
-                let x = content.x0
-                    + select.inset.start as f64 * self.scale
-                    + if item.grouped { indent } else { 0.0 };
+                let inset = select.inset.start as f64 * self.scale;
+                let before = if item.grouped { indent } else { 0.0 };
+                let room = content.width() - 2.0 * inset;
+                let style = doc.get_node(item.node).and_then(|node| node.style());
+                let sizes = (item.layout.width().into(), room, before);
+                let style = style.unwrap_or(&self.style);
+                let x = content.x0 + inset + SelectItem::label_start(style, sizes, self.scale);
                 let y = y + (row - item.layout.height() as f64) / 2.0;
                 text.color = Some(fg);
                 crate::text::stroke_text(
@@ -842,14 +846,19 @@ impl ElementCx<'_, '_> {
             return;
         }
         let arrow = select.arrow_width() as f64 * self.scale;
-        let start = content.x0 + select.inset.start as f64 * self.scale;
+        let rtl = *self.style.groups.direction() == Direction::Rtl;
         if let Some(layout) = select.label() {
-            let label = kurbo::Rect::new(
-                start.min(content.x1),
-                content.y0,
-                (content.x1 - arrow).max(start.min(content.x1)),
-                content.y1,
-            );
+            let before = select.inset.start as f64 * self.scale;
+            let (left, right) = if rtl {
+                (arrow, before)
+            } else {
+                (before, arrow)
+            };
+            let start = (content.x0 + left).min(content.x1);
+            let end = (content.x1 - right).max(start);
+            let label = Rect::new(start, content.y0, end, content.y1);
+            let sizes = (layout.width().into(), label.width(), 0.0);
+            let start = start + SelectItem::label_start(&self.style, sizes, self.scale);
             scene.push_clip_layer(Fill::NonZero, self.transform, &label);
             let y = content.y0 + (content.height() - layout.height() as f64) / 2.0;
             text.color = Some(color);
@@ -872,23 +881,32 @@ impl ElementCx<'_, '_> {
         if arrow <= 0.0 {
             return;
         }
-        let size = select.font_size as f64 * 0.28 * self.scale;
-        let center = Point::new(
-            content.x1 - arrow / 2.0,
-            content.y0 + content.height() / 2.0,
-        );
-        let mut chevron = BezPath::new();
-        chevron.move_to((center.x - size, center.y - size / 2.0));
-        chevron.line_to((center.x, center.y + size / 2.0));
-        chevron.line_to((center.x + size, center.y - size / 2.0));
-        let stroke = Stroke {
-            width: 1.5 * self.scale,
-            join: Join::Round,
-            start_cap: Cap::Round,
-            end_cap: Cap::Round,
-            ..Stroke::default()
+        // acrender: Chrome's arrow is 8px wide and 4px high whatever the font, a line of 1px that a
+        // zoom does not widen, in the middle of the theme's room for it inside the border (not the
+        // padding), as high up as the middle of the box (`ThemePainterDefault::SetupMenuListArrow`)
+        let zoom = f64::from(self.style.effective_zoom()) * self.scale;
+        let (width, height) = (8.0 * zoom, 4.0 * zoom);
+        let frame = self.frame.border_box;
+        let inside = self.frame.padding_box;
+        let beside = (arrow - zoom - width) / 2.0;
+        let x = match rtl {
+            true => inside.x0 + beside,
+            false => inside.x1 - beside - width,
         };
+        let y = frame.center().y - height / 2.0;
+        let mut chevron = BezPath::new();
+        chevron.move_to((x, y));
+        chevron.line_to((x + width / 2.0, y + height));
+        chevron.line_to((x + width, y));
+        let stroke = Stroke::new(self.scale).with_caps(Cap::Butt);
+        let is_cut = x < frame.x0 || x + width > frame.x1 || height > frame.height();
+        if is_cut {
+            scene.push_clip_layer(Fill::NonZero, self.transform, &frame);
+        }
         scene.stroke(&stroke, self.transform, color, None, &chevron);
+        if is_cut {
+            scene.pop_layer();
+        }
     }
 }
 

@@ -3,8 +3,12 @@
 //! display size above 1) shows rows for every option and optgroup label. The embedder keeps each
 //! option's selectedness in its `:checked` state (`ElementState::CHECKED`).
 
-use crate::traits::node_id::NodeId;
+use acss::ComputedStyle;
+use acss::properties::keywords::Direction;
 use kurbo::Rect;
+
+use crate::acss_to_parley::{text_align, text_align_last};
+use crate::traits::node_id::NodeId;
 
 use super::TextBrush;
 
@@ -31,6 +35,40 @@ pub struct SelectItem {
     pub hidden: bool,
     /// The label, laid out on one line in the select's font (device pixels)
     pub layout: parley::Layout<TextBrush>,
+}
+
+impl SelectItem {
+    /// How far from the left of a room `room` wide a label `width` wide starts, `before` behind the
+    /// side the text in `style` starts at: aligned as a line of its own, from that side when it
+    /// is too wide (in the unit `scale` has to the CSS px)
+    pub fn label_start(
+        style: &ComputedStyle,
+        (width, room, before): (f64, f64, f64),
+        scale: f64,
+    ) -> f64 {
+        use parley::Alignment;
+        let indent = style
+            .groups
+            .text_indent()
+            .length
+            .resolve((room / scale) as f32);
+        let zoom = f64::from(style.effective_zoom());
+        let before = before + f64::from(indent) * zoom * scale;
+        let left = (room - before - width).max(0.0);
+        let rtl = *style.groups.direction() == Direction::Rtl;
+        let from_start = before
+            + match text_align_last(style).unwrap_or_else(|| text_align(style)) {
+                Alignment::Center => left / 2.0,
+                Alignment::End => left,
+                Alignment::Right if !rtl => left,
+                Alignment::Left if rtl => left,
+                _ => 0.0,
+            };
+        match rtl {
+            true => room - from_start - width,
+            false => from_start,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
