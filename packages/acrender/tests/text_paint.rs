@@ -214,3 +214,22 @@ fn text_is_as_bold_as_the_system_has_it() {
         (is_mac, is_mac, true)
     );
 }
+
+/// Chrome 159: the line text stands on is on a whole pixel also where a transform or a layer has it between two
+#[test]
+fn moved_text_stands_on_whole_pixels() {
+    let page = "<style>body { margin: 0; font: 16px/20px monospace; -webkit-font-smoothing: antialiased }\
+         p { position: absolute; top: 10px; margin: 0 }</style>\
+         <p>a</p><p style='transform: translateY(0.25px)'>a</p>\
+         <p style='transform: translateY(0.5px)'>a</p>\
+         <p style='will-change: transform; transform: translateY(0.75px)'>a</p>\
+         <svg width=9 height=99><text y=30.25>a</text></svg>";
+    let mut doc = support::load(page, support::config(400, 300, 1.0, None));
+    let mut at: Vec<f64> = starts(&mut doc, 1.0).iter().map(|at| at.1).collect();
+    assert_eq!(at.len(), 5);
+    assert!(at.iter().all(|y| y.fract() == 0.0), "{at:?}");
+    at.retain(|y| *y < 30.0);
+    let still = at[0].min(at[1]);
+    at.sort_by(f64::total_cmp);
+    assert_eq!(at, [0.0, 0.0, 1.0, 1.0].map(|by| still + by));
+}

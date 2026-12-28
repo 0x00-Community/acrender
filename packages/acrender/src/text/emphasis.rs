@@ -101,7 +101,7 @@ impl<'a> Marks<'a> {
                 Fill::NonZero,
                 &acde_scene::Paint::from(color),
                 1.0,
-                transform.pre_translate(outlines.moved),
+                outlines.placed(transform, f64::from(self.baseline)),
                 synthetic.slant,
                 glyphs,
             );

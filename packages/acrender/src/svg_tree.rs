@@ -775,17 +775,20 @@ impl<'p> Painter<'_, 'p> {
         }
         let size = f64::from(face.size) * scale;
         let bold = kurbo::Vec2::new(bold, bold) * scale;
-        let outlines = Outlines::of(size, face.is_smoothed, bold, color).in_style(&style);
+        let outlines = Outlines::of(size, face.is_smoothed, bold, color)
+            .over(scale)
+            .in_style(&style);
+        let baseline = run.glyphs.first().map_or(0.0, |glyph| f64::from(glyph.y));
         self.scene.draw_glyphs(
             &face.font,
             face.size,
             outlines.hint,
             &face.coords,
-            outlines.grown / scale,
+            outlines.grown,
             style,
             color,
             1.0,
-            at.pre_translate(outlines.moved / scale),
+            outlines.placed(at, baseline),
             face.skew,
             run.glyphs.iter().copied(),
         );

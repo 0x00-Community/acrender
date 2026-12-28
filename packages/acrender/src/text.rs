@@ -1338,7 +1338,7 @@ fn draw_ellipsis_marker(
             Fill::NonZero,
             &acde_scene::Paint::from(color),
             1.0,
-            transform.pre_translate(outlines.moved),
+            outlines.placed(transform, f64::from(baseline)),
             synthetic.slant,
             glyphs.positioned_glyphs().map(|glyph| acde_scene::Glyph {
                 id: glyph.id as _,
@@ -1860,7 +1860,7 @@ pub(crate) fn stroke_text<'a>(
                         style: Fill::NonZero.into(),
                         brush: acde_scene::Paint::from(painted.color),
                         brush_alpha: 1.0,
-                        transform: at.pre_translate(painted.outlines.moved),
+                        transform: painted.outlines.placed(at, painted.baseline()),
                         glyph_transform: painted.synthetic.slant,
                         glyphs: painted.glyphs(Which::All).collect(),
                         text: Some(text),

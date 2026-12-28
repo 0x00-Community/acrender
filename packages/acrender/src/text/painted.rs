@@ -135,6 +135,10 @@ impl PaintedRun<'_> {
             })
     }
 
+    pub(super) fn baseline(&self) -> f64 {
+        f64::from(self.run.baseline())
+    }
+
     /// Those with the look of the text
     pub(super) fn rest(&self) -> Which {
         match self.parts.is_empty() {
@@ -205,7 +209,7 @@ impl PaintedRun<'_> {
             style,
             &acde_scene::Paint::from(paint),
             1.0, // alpha
-            at.pre_translate(outlines.moved),
+            outlines.placed(at, self.baseline()),
             self.synthetic.slant,
             self.glyphs(chosen),
         );
