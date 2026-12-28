@@ -157,7 +157,7 @@ impl LayoutPassState<'_> {
                     (AvailableSpace::Definite(size), _) => size,
                     (_, Some(size)) => size,
                     _ => {
-                        let (width, height) = self.css_viewport_size();
+                        let (width, height) = self.page_size();
                         if parent_wm.is_vertical() {
                             width
                         } else {
@@ -388,7 +388,7 @@ impl BaseDocument {
             .containing_block()
             .filter(|id| Some(node_id) != root_id && self.nodes.get(*id).is_some())
         else {
-            let (width, height) = self.css_viewport_size();
+            let (width, height) = self.page_size();
             let viewport = Size { width, height };
             let wm = root_id.map_or(WritingMode::default(), |root| {
                 self.nodes[root].layout_data().writing_mode

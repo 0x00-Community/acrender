@@ -27,10 +27,13 @@ pub(crate) fn opacity_at(elapsed: Duration) -> f32 {
 }
 
 /// A specific scrollbar: one axis of one scroll container.
+/// acrender: or, of one that the page styles, the part of it that is meant; for those of the viewport the
+/// container is the root element
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScrollbarRef {
     pub node_id: NodeId,
     pub axis: AbsoluteAxis,
+    pub part: Option<crate::BarPart>,
 }
 
 /// The computed value of `scrollbar-width` (css-scrollbars-1).
@@ -81,6 +84,10 @@ impl Node {
     pub fn wants_scrollbar(&self, axis: AbsoluteAxis) -> bool {
         use acss::properties::keywords::Overflow;
         if self.style().is_none() || self.scrollbar_width() == ScrollbarWidth::None {
+            return false;
+        }
+        // acrender: the page draws its own
+        if self.styled_bars().is_some() {
             return false;
         }
         // acrender: by its used overflow (the element whose overflow the viewport takes has none)
@@ -155,6 +162,10 @@ impl Node {
         const THUMB_MARGIN: f64 = 2.0;
         const MIN_THUMB_LENGTH: f64 = 32.0;
 
+        // acrender
+        if self.styled_bars().is_some() {
+            return self.styled_thumb(axis);
+        }
         let layout = self.final_layout();
         let (scroll_offset, scroll_extent) = self.scrolled(axis);
         if scroll_extent <= 0.5 {
@@ -207,6 +218,10 @@ impl Node {
 
     /// Content px scrolled per thumb px dragged, for the given axis.
     pub fn scrollbar_drag_ratio(&self, axis: AbsoluteAxis) -> f64 {
+        // acrender
+        if self.styled_bars().is_some() {
+            return self.styled_drag_ratio(axis).unwrap_or(0.0);
+        }
         let Some(thumb) = self.scrollbar_thumb(axis) else {
             return 0.0;
         };
@@ -237,6 +252,10 @@ impl Node {
         }) {
             return None;
         }
+        // acrender: all of a bar that the page styles takes the pointer
+        if self.styled_bars().is_some() {
+            return self.styled_bar_at(x, y);
+        }
         for axis in [AbsoluteAxis::Vertical, AbsoluteAxis::Horizontal] {
             if !self.wants_scrollbar(axis) {
                 continue;
@@ -247,6 +266,7 @@ impl Node {
                 return Some(ScrollbarRef {
                     node_id: self.id,
                     axis,
+                    part: None,
                 });
             }
         }

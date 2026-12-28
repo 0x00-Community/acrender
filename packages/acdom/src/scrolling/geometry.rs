@@ -118,7 +118,11 @@ impl BaseDocument {
             ScrollTarget::Viewport => {
                 let scale = self.viewport.scale_f64();
                 let (width, height) = self.viewport.window_size;
-                Size::new(f64::from(width) / scale, f64::from(height) / scale)
+                let bars = self.nodes.styled_bars.room_in_viewport();
+                Size::new(
+                    (f64::from(width) / scale - f64::from(bars.width)).max(0.0),
+                    (f64::from(height) / scale - f64::from(bars.height)).max(0.0),
+                )
             }
             ScrollTarget::Node(id) => self.nodes.get(id).map_or(Size::ZERO, |node| {
                 Size::new(

@@ -65,11 +65,7 @@ impl ElementCx<'_, '_> {
     /// Geometry comes from [`Node::scrollbar_thumb`], shared with the
     /// thumb-drag hit testing in blitz-dom.
     #[cfg(feature = "scrollbars")]
-    pub(in crate::render) fn draw_scrollbars(
-        &self,
-        scene: &mut impl PaintScene,
-        transform: Affine,
-    ) {
+    pub(in crate::render) fn draw_scrollbars(&self, scene: &mut Scene, transform: Affine) {
         // css-scrollbars-1 scrollbar-color: author thumb/track colors
         use acdom::node::ScrollbarRef;
         use taffy::AbsoluteAxis;
@@ -87,6 +83,10 @@ impl ElementCx<'_, '_> {
         // painting), wherever they are drawn (here, after its layers or as a layer entry)
         if *self.style.groups.visibility() != Visibility::Visible {
             return;
+        }
+
+        if let Some(bars) = self.node.styled_bars() {
+            return self.context.draw_styled_bars(scene, bars, transform);
         }
 
         let drag_target = self.context.scrollbar_drag_target;
@@ -155,7 +155,11 @@ impl ElementCx<'_, '_> {
                 );
             }
 
-            let this = ScrollbarRef { node_id, axis };
+            let this = ScrollbarRef {
+                node_id,
+                axis,
+                part: None,
+            };
             let is_active = drag_target == Some(this);
             let is_hovered = hovered_thumb == Some(this);
             let color = match custom_thumb {

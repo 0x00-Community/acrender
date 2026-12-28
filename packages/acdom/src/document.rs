@@ -1173,6 +1173,7 @@ impl BaseDocument {
             self.hovered_scrollbar = None;
         }
         self.scrollbar_activity.remove(&node_id);
+        self.forget_styled_bars(node_id);
         self.scrolled_nodes.remove(&node_id);
         self.scroll_snap.removed(node_id);
         self.scroll_states.removed(node_id);
@@ -2534,6 +2535,17 @@ impl BaseDocument {
             tracing::warn!("No DOM - not resolving hit test");
             return (None, None);
         }
+        // acrender: the scrollbars that the page styles for the viewport are over all of it
+        if let Some(bar) = self.viewport_bar_at(x, y) {
+            let hit = HitResult {
+                node_id: bar.node_id,
+                x,
+                y,
+                is_text: false,
+                inline_root: None,
+            };
+            return (Some(hit), Some(bar));
+        }
         let mut walk = crate::node::HitWalk::new(Some(self));
         let hit = self
             .root_element()
@@ -2589,6 +2601,20 @@ impl BaseDocument {
         }
     }
 
+    /// acrender: the scrollbar at the point (x, y) of the window that the pointer can take. A
+    /// faded-out thumb is not interactive: pointer moves never fade overlay scrollbars back in
+    /// (only scrolling shows them)
+    pub fn scrollbar_at(&self, x: f32, y: f32) -> Option<crate::node::ScrollbarRef> {
+        let scroll = self.viewport_scroll();
+        self.hit_with_scrollbar(x + scroll.x as f32, y + scroll.y as f32)
+            .1
+            .filter(|bar| self.takes_pointer(bar))
+    }
+
+    fn takes_pointer(&self, bar: &crate::node::ScrollbarRef) -> bool {
+        bar.part.is_some() || self.scrollbar_opacity(bar.node_id) > 0.0
+    }
+
     pub fn set_hover_to(&mut self, x: f32, y: f32) -> bool {
         // Record the pointer position in client (unscrolled) coordinates so
         // that `refresh_hover` can re-resolve hover state after layout or
@@ -2599,10 +2625,7 @@ impl BaseDocument {
         });
 
         let (hit, hovered_scrollbar) = self.hit_with_scrollbar(x, y);
-        // A faded-out thumb is not interactive: pointer moves never fade
-        // overlay scrollbars back in (only scrolling shows them).
-        let hovered_scrollbar =
-            hovered_scrollbar.filter(|scrollbar| self.scrollbar_opacity(scrollbar.node_id) > 0.0);
+        let hovered_scrollbar = hovered_scrollbar.filter(|bar| self.takes_pointer(bar));
         // Scrollbar-thumb hover is part of hover state: track it here so a
         // pointer crossing a thumb restyles it even when the hit node (the
         // content under the overlay thumb) is unchanged.
@@ -2613,6 +2636,7 @@ impl BaseDocument {
             for scrollbar in [self.hovered_scrollbar, hovered_scrollbar]
                 .into_iter()
                 .flatten()
+                .filter(|scrollbar| scrollbar.part.is_none())
             {
                 self.show_scrollbars(scrollbar.node_id);
             }

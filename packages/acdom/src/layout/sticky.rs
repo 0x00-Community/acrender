@@ -219,21 +219,22 @@ impl BaseDocument {
         let view = match scroller {
             Some(scroller) => {
                 let (at, layout) = self.physical_unrounded_geometry(scroller);
+                let bars = self.nodes[scroller].insets_of_bars(&layout);
                 Edges {
-                    left: at.x + layout.border.left + layout.padding.left,
+                    left: at.x + layout.border.left + bars.left + layout.padding.left,
                     top: at.y + layout.border.top + layout.padding.top,
                     right: at.x + layout.size.width
                         - layout.border.right
-                        - layout.scrollbar_size.width
+                        - bars.right
                         - layout.padding.right,
                     bottom: at.y + layout.size.height
                         - layout.border.bottom
-                        - layout.scrollbar_size.height
+                        - bars.bottom
                         - layout.padding.bottom,
                 }
             }
             None => {
-                let (width, height) = self.css_viewport_size();
+                let (width, height) = self.page_size();
                 let scroll = self.viewport_scroll();
                 Edges {
                     left: scroll.x as f32,

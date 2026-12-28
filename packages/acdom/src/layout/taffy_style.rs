@@ -58,6 +58,7 @@ impl crate::BaseDocument {
         if flags.contains(acss_taffy::StyleFlags::IS_ROOT) {
             layout_style.root_box = self.root_box;
         }
+        layout_style.bars = node.room_of_bars();
         layout_style
     }
 

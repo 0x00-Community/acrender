@@ -61,6 +61,8 @@ pub struct NodeTree {
     pub(crate) text_box_trims: crate::layout::text_box::TextBoxTrims,
     /// acrender: the inline elements that blocks split
     pub(crate) splits: crate::layout::split::Splits,
+    /// acrender: the scrollbars that the page styles
+    pub(crate) styled_bars: crate::styled_bars::AllStyledBars,
 }
 
 impl NodeTree {
@@ -78,6 +80,7 @@ impl NodeTree {
             first_lines: Default::default(),
             text_box_trims: Default::default(),
             splits: Default::default(),
+            styled_bars: Default::default(),
         }
     }
 

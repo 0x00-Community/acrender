@@ -305,7 +305,7 @@ impl BaseDocument {
                 (area, corner_radii(block, area.size()))
             }
             None => {
-                let (width, height) = self.css_viewport_size();
+                let (width, height) = self.page_size();
                 let size = Size::new(width.into(), height.into());
                 (size.to_rect(), [Vec2::ZERO; 4])
             }

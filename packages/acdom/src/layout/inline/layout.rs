@@ -196,10 +196,17 @@ impl LayoutPassState<'_> {
             Overflow::Scroll => style.scrollbar_width(),
             _ => 0.0,
         });
-        // TODO: make side configurable based on the `direction` property
         let mut content_box_inset = container_pb;
-        content_box_inset.right += scrollbar_gutter.x;
+        // acrender: at the end of the lines
+        let gutter = match style.direction() {
+            taffy::Direction::Rtl => (scrollbar_gutter.x, 0.0),
+            taffy::Direction::Ltr => (0.0, scrollbar_gutter.x),
+        };
+        content_box_inset.left += gutter.0;
+        content_box_inset.right += gutter.1;
         content_box_inset.bottom += scrollbar_gutter.y;
+        // acrender: the lines are as far from the edges as the scrollbars leave them
+        let container_pb = content_box_inset;
 
         let container_direction = style.direction();
         let is_scroll_container =
@@ -1380,7 +1387,7 @@ impl LayoutPassState<'_> {
         // overflow, as a block's children into its
         let mut boxes_overflow: Option<taffy::Rect<f32>> = None;
         let padding_box = Point {
-            x: border.left,
+            x: border.left + gutter.0,
             y: border.top,
         };
         let mut reaches = |layout: &taffy::Layout, clip| {
@@ -1662,8 +1669,8 @@ impl LayoutPassState<'_> {
             .inline_layout_data = Some(inline_layout);
 
         let oof_position_inset = taffy::Rect {
-            left: border.left,
-            right: border.right + scrollbar_gutter.x,
+            left: border.left + gutter.0,
+            right: border.right + gutter.1,
             top: border.top,
             bottom: border.bottom + scrollbar_gutter.y,
         };

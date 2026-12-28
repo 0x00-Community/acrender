@@ -165,6 +165,9 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     /// lays this one out: an anonymous block box, whose children's containing block is around it
     /// (CSS2 §9.2.1.1)
     pub basis_of_height: Option<f32>,
+    /// The room its scrollbars take of its padding box (physical): the vertical one of the width, the
+    /// horizontal one of the height; `None` when they are over it
+    pub bars: Option<taffy::Size<f32>>,
     /// The writing mode of the algorithm laying this box out
     #[cfg(feature = "writing-mode")]
     pub layout_wm: Frame,
@@ -199,6 +202,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             content_limits: ContentLimits::default(),
             root_box: None,
             basis_of_height: None,
+            bars: None,
             #[cfg(feature = "writing-mode")]
             layout_wm,
             #[cfg(feature = "writing-mode")]
@@ -246,6 +250,66 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
     fn is_sized_by_contents(&self) -> bool {
         let flags = StyleFlags::SIZED_BY_CONTENTS | StyleFlags::IS_SPLIT_INLINE;
         self.flags.intersects(flags)
+    }
+
+    /// The room of its scrollbars that Taffy takes for one: it has the same for both, at the end of the
+    /// lines and below them
+    fn width_of_bars(&self, bars: taffy::Size<f32>) -> f32 {
+        if Frame(self.style.axes).is_vertical() {
+            return 0.0;
+        }
+        match bars.width > 0.0 && bars.height > 0.0 {
+            true => bars.width.min(bars.height),
+            false => bars.width.max(bars.height),
+        }
+    }
+
+    /// The rest of that room (physical), which is laid out as if its borders were wider
+    fn rest_of_bars(&self) -> taffy::Rect<f32> {
+        let Some(bars) = self.bars else {
+            return taffy::Rect::ZERO;
+        };
+        let own = self.width_of_bars(bars);
+        let across = (bars.width - own).max(0.0);
+        let at_left = !Frame(self.style.axes).is_vertical()
+            && *self.style.groups.direction() == keywords::Direction::Rtl;
+        taffy::Rect {
+            left: if at_left { across } else { 0.0 },
+            right: if at_left { 0.0 } else { across },
+            top: 0.0,
+            bottom: (bars.height - own).max(0.0),
+        }
+    }
+
+    /// What of its scrollbars is in the borders it is laid out with (in the axes of its layout), which
+    /// is to be taken off them again
+    pub fn border_for_bars(&self) -> taffy::Rect<f32> {
+        self.layout_wm().logical_rect(self.rest_of_bars())
+    }
+
+    /// The room of its scrollbars in the axes of its layout
+    pub fn room_of_bars(&self) -> taffy::Size<f32> {
+        self.size_in(self.bars.unwrap_or(taffy::Size::ZERO))
+    }
+
+    /// By how much its `content-box` size is laid out smaller, as the borders are that much wider
+    fn bars_in_size(&self) -> Option<taffy::Size<f32>> {
+        self.bars?;
+        let rest = self.rest_of_bars().sum_axes();
+        let counts = taffy::CoreStyle::box_sizing(self) == taffy::BoxSizing::ContentBox;
+        (counts && rest != taffy::Size::ZERO).then_some(rest)
+    }
+
+    fn limit_less_bars(
+        &self,
+        limit: taffy::Size<taffy::LengthPercentageAuto>,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        match self.bars_in_size() {
+            Some(rest) => limit.zip_map(rest, |limit, rest| {
+                convert::limit_less(limit, rest, self.calcs)
+            }),
+            None => limit,
+        }
     }
 
     #[inline(always)]
@@ -473,13 +537,25 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn overflow(&self) -> taffy::Point<taffy::Overflow> {
-        self.layout_wm()
-            .logical_point(convert::used_overflow(&self.style, self.flags))
+        let mut overflow = convert::used_overflow(&self.style, self.flags);
+        if let Some(bars) = self.bars {
+            let with_bar =
+                |overflow: taffy::Overflow, bar: f32| match overflow.is_scroll_container() {
+                    true if bar > 0.0 => taffy::Overflow::Scroll,
+                    true => taffy::Overflow::Hidden,
+                    false => overflow,
+                };
+            overflow = taffy::Point {
+                x: with_bar(overflow.x, bars.height),
+                y: with_bar(overflow.y, bars.width),
+            };
+        }
+        self.layout_wm().logical_point(overflow)
     }
 
     #[inline]
     fn scrollbar_width(&self) -> f32 {
-        0.0
+        self.bars.map_or(0.0, |bars| self.width_of_bars(bars))
     }
 
     #[inline]
@@ -526,6 +602,13 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             true => taffy::Dimension::auto(),
             false => convert::dimension(g.width(), self.used()),
         };
+        let (width, height) = match self.bars_in_size() {
+            Some(rest) => (
+                convert::dimension_less(width, rest.width, self.calcs),
+                convert::dimension_less(height, rest.height, self.calcs),
+            ),
+            None => (width, height),
+        };
         let by_ratio = self.content_limits.size;
         let over = |ratio: Option<f32>, styled| ratio.map_or(styled, taffy::Dimension::length);
         let mut size = self.size_in(taffy::Size {
@@ -564,7 +647,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             let zero = taffy::LengthPercentageAuto::length(0.0);
             min = min.map(|min| if min.is_auto() { zero } else { min });
         }
-        self.with_limit_of_basis(self.size_in(min))
+        self.with_limit_of_basis(self.size_in(self.limit_less_bars(min)))
     }
 
     #[inline]
@@ -586,10 +669,11 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         if let Some(band) = self.content_box_band() {
             height = band.shrink_limit(height);
         }
-        self.with_limit_of_basis(self.size_in(taffy::Size {
+        let max = self.limit_less_bars(taffy::Size {
             width: max.width,
             height,
-        }))
+        });
+        self.with_limit_of_basis(self.size_in(max))
     }
 
     /// None for a replaced element, whose own layout finds both sides from its content's ratio too
@@ -696,7 +780,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             return taffy::Rect::zero();
         }
         let g = &self.style.groups;
-        self.rect(taffy::Rect {
+        let own = taffy::Rect {
             left: convert::border(g.border_left_width().0, *g.border_left_style(), self.used()),
             right: convert::border(
                 g.border_right_width().0,
@@ -712,7 +796,20 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
                 *g.border_bottom_style(),
                 self.used(),
             ),
-        })
+        };
+        let border = match self.rest_of_bars() {
+            taffy::Rect::ZERO => own,
+            bars => {
+                let with = |side, bar| convert::with_length(side, bar, self.calcs);
+                taffy::Rect {
+                    left: with(own.left, bars.left),
+                    right: with(own.right, bars.right),
+                    top: with(own.top, bars.top),
+                    bottom: with(own.bottom, bars.bottom),
+                }
+            }
+        };
+        self.rect(border)
     }
 }
 

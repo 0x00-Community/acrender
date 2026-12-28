@@ -574,7 +574,9 @@ impl LayoutPassState<'_> {
                         .map(|i| i.char_width)
                         .filter(|w| *w > 0.0)
                         .unwrap_or(font_size.unwrap_or(16.0) * 0.6);
-                    let gutter = textarea_scrollbar_gutter(node);
+                    // (the bars that the page styles are in that room)
+                    let bars = node.room_of_bars().unwrap_or(taffy::Size::ZERO);
+                    let gutter = (textarea_scrollbar_gutter(node) - bars.width).max(0.0);
                     let style = self.layout_style_of(node);
                     let mut output = compute_leaf_layout(
                         inputs,
@@ -596,7 +598,8 @@ impl LayoutPassState<'_> {
                             + style
                                 .border()
                                 .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-                        let content_width = (output.size.width - pb.horizontal_axis_sum()).max(0.0);
+                        let content_width =
+                            (output.size.width - pb.horizontal_axis_sum() - bars.width).max(0.0);
                         drop(style);
                         let doc = &mut *self.doc;
                         let scale = doc.viewport.scale();
@@ -617,10 +620,11 @@ impl LayoutPassState<'_> {
                             // (chat composers grow the box to its scrollHeight)
                             if let Some(text) = input.editor.try_layout() {
                                 let overflow = output.scrollable_overflow_rect;
+                                // (and no more than it: not the `rows` and `cols` that a box
+                                // with a size of its own does not have)
                                 let mut rect = overflow.rect();
-                                rect.bottom = rect
-                                    .bottom
-                                    .max(padding.top + text.height() / scale + padding.bottom);
+                                rect.right = padding.left + content_width + padding.right;
+                                rect.bottom = padding.top + text.height() / scale + padding.bottom;
                                 output.scrollable_overflow_rect =
                                     taffy::ScrollableOverflow::new(rect, overflow.is_reversed());
                             }
@@ -1008,8 +1012,25 @@ impl LayoutPartialTree for LayoutPassState<'_> {
     }
 
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
+        let node = self.node_from_id(node_id);
+        let bars = node.room_of_bars().map(|_| {
+            let style = self.child_layout_style(node);
+            (style.border_for_bars(), style.room_of_bars())
+        });
         let data = self.node_from_id_mut(node_id).layout_data_mut();
         data.unrounded_layout = *layout;
+        // acrender: what of its scrollbars was laid out as borders
+        if let Some((border, room)) = bars {
+            let layout = &mut data.unrounded_layout;
+            let own = layout.border;
+            layout.border = taffy::Rect {
+                left: own.left - border.left,
+                right: own.right - border.right,
+                top: own.top - border.top,
+                bottom: own.bottom - border.bottom,
+            };
+            layout.scrollbar_size = room;
+        }
         // acrender: it is where it was not moved to a column yet
         data.strip = None;
         data.fragments = None;

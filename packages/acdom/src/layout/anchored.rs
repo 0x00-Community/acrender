@@ -274,12 +274,13 @@ impl BaseDocument {
                 continue;
             }
             let (at, layout) = self.physical_unrounded_geometry(id);
-            let (border, bar) = (layout.border, layout.scrollbar_size);
+            let border = layout.border;
+            let bars = self.nodes[id].insets_of_bars(&layout);
             seen = Area {
-                left: seen.left.max(at.x + border.left),
+                left: seen.left.max(at.x + border.left + bars.left),
                 top: seen.top.max(at.y + border.top),
-                right: (seen.right).min(at.x + layout.size.width - border.right - bar.width),
-                bottom: (seen.bottom).min(at.y + layout.size.height - border.bottom - bar.height),
+                right: (seen.right).min(at.x + layout.size.width - border.right - bars.right),
+                bottom: (seen.bottom).min(at.y + layout.size.height - border.bottom - bars.bottom),
             };
             if seen.width() <= 0.0 || seen.height() <= 0.0 {
                 return false;

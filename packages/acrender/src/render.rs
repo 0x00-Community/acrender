@@ -297,6 +297,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             }
             None => self.render_element(scene, root_id, root_transform, viewport_clip_rect),
         }
+        #[cfg(feature = "scrollbars")]
+        self.draw_viewport_bars(scene, root_transform);
         // (the pieces of the cached fragments are painted after the scene)
         for _ in 0..open {
             match self.cache {
@@ -455,6 +457,69 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         };
         cx.canvas = Some(canvas);
         cx.draw_background(scene);
+    }
+
+    /// acrender: the scrollbars that the page styles for the viewport, over all it shows: what goes past
+    /// the page's own size ends at them
+    #[cfg(feature = "scrollbars")]
+    fn draw_viewport_bars(&self, scene: &mut Scene, root_transform: Affine) {
+        let Some(bars) = self.dom.styled_bars_of_viewport() else {
+            return;
+        };
+        let mut own = Scene::new();
+        let at = Affine::translate((self.initial_x, self.initial_y));
+        for place in bars.places().filter(|_| self.canvas) {
+            let place = place.scale_from_origin(self.scale);
+            layers::push_layer(&mut own, &place, 1.0, at, None, None);
+            self.draw_canvas_background(&mut own, root_transform);
+            own.pop_layer();
+        }
+        self.draw_styled_bars(&mut own, bars, at);
+        if own.commands.is_empty() {
+            return;
+        }
+        match self.cache {
+            Some(_) => {
+                let range = 0..own.commands.len();
+                self.pieces.borrow_mut().push(Piece {
+                    commands: own.commands.into(),
+                    range,
+                    transform: Affine::IDENTITY,
+                });
+            }
+            None => scene.commands.append(&mut own.commands),
+        }
+    }
+
+    /// acrender: `bars` with the corner they are placed from at the origin of `transform`: the box of
+    /// each part, and white where they meet if nothing styles that, as Chrome draws them
+    #[cfg(feature = "scrollbars")]
+    pub(crate) fn draw_styled_bars(
+        &self,
+        scene: &mut Scene,
+        bars: &acdom::StyledBars,
+        transform: Affine,
+    ) {
+        if let Some(corner) = bars.bare_corner() {
+            let corner = corner.scale_from_origin(self.scale);
+            scene.fill(Fill::NonZero, transform, Color::WHITE, None, &corner);
+        }
+        for id in bars.boxes() {
+            let Some(node) = self.dom.get_node(id) else {
+                continue;
+            };
+            if let Some(builder) = self.recording.borrow_mut().last_mut() {
+                builder.visit(self.dom, node, None);
+            }
+            let layout = *node.final_layout();
+            if layout.size.width <= 0.0 || layout.size.height <= 0.0 {
+                continue;
+            }
+            let at = Vec2::new(layout.location.x.into(), layout.location.y.into()) * self.scale;
+            if let Some(cx) = self.element_cx(node, layout, transform.pre_translate(at)) {
+                cx.draw_own_box(scene);
+            }
+        }
     }
 
     /// acrender: records `node_id`'s fragment in its local space (border box at the origin, before

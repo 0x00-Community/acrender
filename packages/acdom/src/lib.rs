@@ -95,6 +95,7 @@ mod scrolling;
 mod selection;
 mod shadow; // acrender
 mod sheets; // acrender
+mod styled_bars; // acrender
 #[cfg(feature = "svg")]
 pub mod svg; // acrender
 #[cfg(test)]
@@ -158,6 +159,7 @@ pub use scrolling::{
     ScrollBehavior, ScrollContainer, ScrollLogicalPosition, ScrollStep, SnapChange,
 };
 pub use sheets::{UserAgentStyles, UserAgentStylesheet}; // acrender
+pub use styled_bars::{BarPart, StyledBars}; // acrender
 pub use tree::NodeTree;
 
 /// Convert a Blitz [`NodeId`] into a [`taffy::NodeId`] (which wraps a `u64`).

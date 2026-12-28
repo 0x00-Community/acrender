@@ -33,7 +33,7 @@ impl BaseDocument {
             NodeData::AnonymousBlock(_) => {
                 let parent = node.parent?;
                 let element = self.nodes.get(parent)?.element_data()?;
-                if element.backdrop == Some(node.id) {
+                if element.backdrop == Some(node.id) || self.nodes.styled_bars.is_part(node.id) {
                     return node.style().cloned();
                 }
                 // what an input draws in itself is no pseudo-element of the page's

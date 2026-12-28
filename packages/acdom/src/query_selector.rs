@@ -14,7 +14,7 @@ fn acss_id(node: NodeId) -> acss::NodeId {
     acss::NodeId::from_u64(node.as_u64())
 }
 
-fn document_id(node: acss::NodeId) -> NodeId {
+pub(crate) fn document_id(node: acss::NodeId) -> NodeId {
     NodeId::from_u64(node.as_u64())
 }
 

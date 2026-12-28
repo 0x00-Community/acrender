@@ -196,13 +196,16 @@ impl LayoutPassState<'_> {
     pub(super) fn area_of_flow(&self, scroller: NodeId) -> taffy::Rect<f32> {
         let node = &self.nodes[scroller];
         let layout = *node.unrounded_layout();
-        let (border, padding, bar) = (layout.border, layout.padding, layout.scrollbar_size);
+        let padding = layout.padding;
+        let bars = node.insets_of_bars(&layout);
+        let mut border = layout.border;
+        border.left += bars.left;
         let reversed = layout.scrollable_overflow_rect.is_reversed();
         let mut flow = taffy::Rect {
             left: border.left,
             top: border.top,
-            right: layout.size.width - border.right - bar.width,
-            bottom: layout.size.height - border.bottom - bar.height,
+            right: layout.size.width - border.right - bars.right,
+            bottom: layout.size.height - border.bottom - bars.bottom,
         };
         let mut take = |left: f32, top: f32, right: f32, bottom: f32| {
             match reversed.x {

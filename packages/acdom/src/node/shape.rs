@@ -223,8 +223,9 @@ impl Node {
     pub(crate) fn overflow_clip_contains(&self, x: f32, y: f32) -> bool {
         let layout = self.final_layout();
         let (size, border) = (layout.size, layout.border);
-        (border.left..size.width - border.right).contains(&x)
-            && (border.top..size.height - border.bottom).contains(&y)
+        let bars = self.scrollbar_insets();
+        (border.left + bars.left..size.width - border.right - bars.right).contains(&x)
+            && (border.top..size.height - border.bottom - bars.bottom).contains(&y)
             && self.is_inside_corners(x, y, border)
     }
 

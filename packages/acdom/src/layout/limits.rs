@@ -554,7 +554,7 @@ impl LayoutPassState<'_> {
         node_id: NodeId,
         output: &taffy::LayoutOutput,
     ) {
-        let (width, height) = self.css_viewport_size();
+        let (width, height) = self.page_size();
         let size = self.layout_frame().logical_size(Size { width, height });
         let style = self.get_core_container_style(node_id);
         let margin = style.margin();

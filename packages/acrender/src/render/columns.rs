@@ -9,7 +9,7 @@ use acde_scene::PaintScene;
 use acdom::Part;
 use acdom::acss::properties::keywords::BorderStyle;
 use acdom::acss::values::gaps::{Count, GapItem, GapList, RepeatCount};
-use kurbo::{Affine, BezPath, Insets, Rect, Vec2};
+use kurbo::{Affine, BezPath, Insets, PathEl, Point, Rect, Shape as _, Vec2};
 use peniko::Fill;
 
 /// The area of the box a part is (device px), and how far from there it is seen
@@ -126,10 +126,24 @@ impl ElementCx<'_, '_> {
 
     /// The padding (or `content`) box, for a clip: of each part, cut where the box goes on
     pub(super) fn clip_of_parts(&self, content: bool) -> BezPath {
-        self.path_of_parts(match content {
+        let path = self.path_of_parts(match content {
             true => CssBox::content_box_path,
             false => CssBox::padding_box_path,
-        })
+        });
+        let bars = self.node.scrollbar_insets();
+        if bars == taffy::Rect::ZERO {
+            return path;
+        }
+        let bars = bars.map(f64::from);
+        // its scrollbars are beside what it scrolls
+        let of = self.frame.padding_box;
+        let port = Rect::new(
+            of.x0 + bars.left * self.scale,
+            of.y0,
+            of.x1 - bars.right * self.scale,
+            of.y1 - bars.bottom * self.scale,
+        );
+        cut_to(&path, port)
     }
 
     /// The border box of each part, cut where the box goes on
@@ -248,4 +262,58 @@ impl ElementCx<'_, '_> {
             fill(inner_color, &inner);
         }
     }
+}
+
+/// What of `path`, whose outlines are convex, is in `area`
+fn cut_to(path: &BezPath, area: Rect) -> BezPath {
+    /// To a tenth of a pixel, as the corners of a box are drawn
+    const TOLERANCE: f64 = 0.1;
+    let mut outlines: Vec<Vec<Point>> = Vec::new();
+    kurbo::flatten(
+        path.path_elements(TOLERANCE),
+        TOLERANCE,
+        |element| match element {
+            PathEl::MoveTo(to) => outlines.push(vec![to]),
+            PathEl::LineTo(to) => outlines
+                .iter_mut()
+                .last()
+                .into_iter()
+                .for_each(|o| o.push(to)),
+            _ => {}
+        },
+    );
+    // how far inside of each side of the area a point is
+    let sides: [fn(Rect, Point) -> f64; 4] = [
+        |area, p| p.x - area.x0,
+        |area, p| area.x1 - p.x,
+        |area, p| p.y - area.y0,
+        |area, p| area.y1 - p.y,
+    ];
+    let mut cut = BezPath::new();
+    for mut outline in outlines {
+        for inside in sides {
+            let mut left = Vec::with_capacity(outline.len() + 1);
+            for (at, &to) in outline.iter().enumerate() {
+                let from = outline[(at + outline.len() - 1) % outline.len()];
+                let (before, after) = (inside(area, from), inside(area, to));
+                if (before < 0.0) != (after < 0.0) {
+                    left.push(from.lerp(to, before / (before - after)));
+                }
+                if after >= 0.0 {
+                    left.push(to);
+                }
+            }
+            outline = left;
+            if outline.is_empty() {
+                break;
+            }
+        }
+        let mut points = outline.into_iter();
+        if let Some(first) = points.next() {
+            cut.move_to(first);
+            points.for_each(|point| cut.line_to(point));
+            cut.close_path();
+        }
+    }
+    cut
 }

@@ -304,7 +304,7 @@ impl LayoutPassState<'_> {
     fn root_placer(&self, root: NodeId) -> Placer {
         #[cfg(feature = "writing-mode")]
         {
-            let (width, height) = self.css_viewport_size();
+            let (width, height) = self.page_size();
             Placer {
                 wm: self.layout_wm_of(dom_node_id(root)),
                 size: Size { width, height },

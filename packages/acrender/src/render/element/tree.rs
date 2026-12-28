@@ -982,6 +982,16 @@ impl Of {
 }
 
 impl ElementCx<'_, '_> {
+    /// acrender: the shadows, background and border of a box that is nothing else
+    #[cfg(feature = "scrollbars")]
+    pub(in crate::render) fn draw_own_box(&self, scene: &mut Scene) {
+        let shown = *self.style.groups.visibility() == Visibility::Visible;
+        if shown {
+            self.draw_outset_box_shadow(scene);
+        }
+        self.draw_own_background(scene, shown);
+    }
+
     /// acrender: the box's own background and borders (and those of a table's rows and columns
     /// behind its cells): CSS 2.1 Appendix E steps 1 and 4
     fn draw_own_background(&self, scene: &mut Scene, shown: bool) {

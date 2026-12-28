@@ -256,6 +256,7 @@ impl BaseDocument {
                             - layout.border.right
                             - layout.padding.left
                             - layout.padding.right
+                            - layout.scrollbar_size.width
                             + node.baseline_shift().horizontal_axis_sum()
                     }
                 } else if border_box {
@@ -266,6 +267,7 @@ impl BaseDocument {
                         - layout.border.bottom
                         - layout.padding.top
                         - layout.padding.bottom
+                        - layout.scrollbar_size.height
                         + node.baseline_shift().vertical_axis_sum()
                 };
                 return format_used_px(in_layout_units(size.max(0.0)));
@@ -338,12 +340,14 @@ impl BaseDocument {
                                         - pl.border.left
                                         - pl.border.right
                                         - pl.padding.left
-                                        - pl.padding.right,
+                                        - pl.padding.right
+                                        - pl.scrollbar_size.width,
                                     pl.size.height
                                         - pl.border.top
                                         - pl.border.bottom
                                         - pl.padding.top
-                                        - pl.padding.bottom,
+                                        - pl.padding.bottom
+                                        - pl.scrollbar_size.height,
                                 )
                             })
                             .unwrap_or((0.0, 0.0));

@@ -655,6 +655,42 @@ pub(crate) fn with_length(
     }
 }
 
+/// `length` with `px` taken off, unless it is a keyword or a `calc()`
+fn less(raw: taffy::CompactLength, px: f32, calcs: &crate::CalcHandles) -> taffy::CompactLength {
+    match raw.tag() {
+        taffy::CompactLength::LENGTH_TAG => {
+            taffy::CompactLength::length((raw.value() - px).max(0.0))
+        }
+        taffy::CompactLength::PERCENT_TAG => {
+            let value = ComputedLp::Mixed {
+                px: -px,
+                percent: raw.value() * 100.0,
+                range: acss::values::length::Range::NonNegative,
+            };
+            taffy::CompactLength::calc(calcs.keep(value))
+        }
+        _ => raw,
+    }
+}
+
+pub(crate) fn dimension_less(
+    of: taffy::Dimension,
+    px: f32,
+    calcs: &crate::CalcHandles,
+) -> taffy::Dimension {
+    // SAFETY: as in `with_length`; any other value is the one that was there
+    unsafe { taffy::Dimension::from_raw(less(of.into_raw(), px, calcs)) }
+}
+
+pub(crate) fn limit_less(
+    of: taffy::LengthPercentageAuto,
+    px: f32,
+    calcs: &crate::CalcHandles,
+) -> taffy::LengthPercentageAuto {
+    // SAFETY: as in `with_length`; any other value is the one that was there
+    unsafe { taffy::LengthPercentageAuto::from_raw(less(of.into_raw(), px, calcs)) }
+}
+
 /// Convert `justify-content`, resolving `left`/`right` against the flex main axis and the text
 /// direction; they behave as `start` when the main axis is not the inline axis.
 #[cfg(feature = "flexbox")]

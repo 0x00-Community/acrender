@@ -31,6 +31,8 @@ enum BoxKind {
     /// The `::first-letter` of a block, in the node (`layout::first_letter`)
     FirstLetter(NodeId, NodeId),
     Anonymous(NodeId),
+    /// A part of a scrollbar that the page styles (`styled_bars`)
+    BarPart,
     Unstyled,
 }
 
@@ -41,6 +43,9 @@ fn box_kind(doc: &BaseDocument, node: &Node) -> BoxKind {
             let Some(parent_id) = node.parent else {
                 return BoxKind::Unstyled;
             };
+            if doc.nodes.styled_bars.is_part(node.id) {
+                return BoxKind::BarPart;
+            }
             let parent = doc.nodes.get(parent_id).and_then(|p| p.element_data());
             if parent.is_some_and(|p| p.backdrop == Some(node.id)) {
                 return BoxKind::Backdrop(parent_id);
@@ -131,6 +136,7 @@ impl BaseDocument {
                 let parent = self.nodes.get(owner)?.style()?.clone();
                 self.acss.engine.get_mut().anonymous_style(&parent, display)
             }
+            BoxKind::BarPart => self.style_of_bar_part(node_id),
             BoxKind::Unstyled => None,
         }
     }
@@ -200,6 +206,20 @@ impl BaseDocument {
     /// mask images for a flush when they changed
     fn acss_restyle_box(&mut self, node_id: NodeId, impact: Affects) {
         let new = self.acss_box_style(node_id);
+        self.acss_give_style(node_id, new, impact);
+    }
+
+    /// The same with the style `new` for it
+    pub(crate) fn acss_put_style(&mut self, node_id: NodeId, new: Option<Arc<ComputedStyle>>) {
+        self.acss_give_style(node_id, new, Affects::Rebuild);
+    }
+
+    fn acss_give_style(
+        &mut self,
+        node_id: NodeId,
+        new: Option<Arc<ComputedStyle>>,
+        impact: Affects,
+    ) {
         let pseudo = matches!(
             self.nodes.get(node_id).map(|n| &n.data),
             Some(NodeData::AnonymousBlock(_))
@@ -227,6 +247,9 @@ impl BaseDocument {
         self.scroll_states.styled(node_id, new.as_deref());
         self.initial_scrolls.styled(node_id, new.as_deref());
         self.nodes.text_box_trims.styled(node_id, new.as_deref());
+        if !pseudo {
+            self.nodes.styled_bars.styled(node_id, new.as_deref());
+        }
         if drawn_same {
             return;
         }

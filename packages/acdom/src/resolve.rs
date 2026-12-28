@@ -61,6 +61,8 @@ impl BaseDocument {
             });
         }
 
+        self.begin_styled_bars(); // acrender
+
         let root_node_id = self.root_element().id;
         debug_timer!(timer, feature = "log-phase-times");
 
@@ -109,6 +111,7 @@ impl BaseDocument {
                 self.acss_restyle(current_time_for_animations);
                 self.acss_take_damage();
             }
+            self.update_styled_bars(); // acrender
             self.update_content_images(); // acrender
             self.resolve_generated();
             self.resolve_first_letters(); // acrender
@@ -170,6 +173,17 @@ impl BaseDocument {
                     self.resolve_deferred_tasks();
                     self.resolve_layout();
                 }
+                // acrender: and the scrollbars that the page styles come where they are needed
+                for _ in 0..crate::styled_bars::ROUNDS {
+                    if !self.settle_styled_bars() {
+                        break;
+                    }
+                    root_damage |= self.propagate_damage_flags(root_node_id);
+                    self.resolve_layout_children();
+                    self.resolve_deferred_tasks();
+                    self.resolve_layout();
+                    root_damage |= self.acss_settle_containers(root_node_id);
+                }
             }
             timer.record_time("layout");
             if laid_out {
@@ -212,6 +226,7 @@ impl BaseDocument {
         self.scroll_to_initial_targets(); // acrender
         self.snap_after_layout(); // acrender
         self.note_late_scroll_states(states_were_behind); // acrender
+        self.place_styled_bars(); // acrender
         timer.record_time("transform");
 
         // Build paint children / stacking contexts for damaged subtrees. Runs
@@ -289,7 +304,7 @@ impl BaseDocument {
     /// reconstruction, the root's cached layout is gone, or the viewport changed. Otherwise taffy would
     /// return the root's cached layout and `round_layout` would walk the whole tree for the same result.
     fn needs_layout(&mut self, root_node_id: NodeId, root_damage: RestyleDamage) -> bool {
-        let viewport = self.css_viewport_size();
+        let viewport = self.page_size();
         let needed = root_damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC)
             || self.laid_out_viewport != Some(viewport)
             || self.nodes[root_node_id]
@@ -721,7 +736,7 @@ impl BaseDocument {
     }
 
     fn lay_out_page(&mut self) {
-        let (width, height) = self.css_viewport_size();
+        let (width, height) = self.page_size();
 
         let available_space = taffy::Size {
             width: AvailableSpace::Definite(width),
