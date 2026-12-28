@@ -266,6 +266,7 @@ impl LayoutPassState<'_> {
             }
         }
         .max(0.0);
+        let has_height = !style.size().height.is_auto();
         let suppresses_baseline = style.contain().suppresses_baseline();
         drop(style);
 
@@ -313,7 +314,8 @@ impl LayoutPassState<'_> {
                     false => available_space.width.into_option(),
                 },
                 // Anonymous blocks do not establish the containing block for percentages.
-                height: if self.nodes[node_id].is_anonymous() {
+                // acrender: (the box of a pseudo-element, which may have a height, does)
+                height: if self.nodes[node_id].is_anonymous() && !has_height {
                     parent_size.height
                 } else if known_dimensions.height.is_some()
                     && !inputs.known_dimensions_are_definite.height

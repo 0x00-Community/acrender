@@ -802,7 +802,8 @@ impl LayoutPassState<'_> {
 
                 if is_replaced_element(element_data) {
                     let node = &self.doc.nodes[dom_node_id(node_id)];
-                    let (intrinsic_sizes, default_object_size) = self.natural_sizes(node);
+                    let (intrinsic_sizes, default_object_size) =
+                        self.sizes_of_generated(node, inputs.parent_size);
                     let around = node.layout_parent.get();
                     let replaced_context = ReplacedContext {
                         ratio: self.ratio_of_replaced(node, intrinsic_sizes.ratio),

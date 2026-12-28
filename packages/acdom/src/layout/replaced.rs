@@ -2,7 +2,9 @@ use markup5ever::{LocalName, local_name};
 
 use super::LayoutPassState;
 use super::ratio::Ratio;
-use crate::node::{ElementData, ImageData, MissingImage, Node, SpecialElementData};
+use crate::node::{ElementData, ImageData, Marker, MissingImage, Node, SpecialElementData};
+use acss::values::length::{ComputedSize, SizeOf};
+use std::sync::PoisonError;
 use taffy::{
     AvailableSpace, BoxSizing, CoreStyle, LayoutInput, LayoutOutput, MaybeMath, MaybeResolve,
     RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode,
@@ -411,6 +413,54 @@ impl LayoutPassState<'_> {
             && self.ratio_of_replaced(node, sizes.ratio).is_some()
     }
 
+    /// The `sizes` ([`Self::natural_sizes`]) of `node`, where it is an image that CSS puts in the page. What has
+    /// no size of its own is, as in Chrome, half as large as the ascent of the font where it marks a list item, and
+    /// where a gradient is in the `content` of a pseudo-element, as large as that is said to be, of whose content
+    /// box `within` is the size.
+    pub(super) fn sizes_of_generated(
+        &self,
+        node: &Node,
+        within: Size<Option<f32>>,
+    ) -> (IntrinsicSizes, Size<f32>) {
+        let (sizes, default) = self.natural_sizes(node);
+        let around = node.parent.and_then(|parent| self.doc.nodes.get(parent));
+        let Some(around) = around.filter(|_| node.is_generated_image()) else {
+            return (sizes, default);
+        };
+        let Some(style) = node.style() else {
+            return (sizes, default);
+        };
+        let item = around.element_data().filter(|e| e.marker == Some(node.id));
+        let item = item.and_then(|element| element.list_item_data.as_deref());
+        if item.is_some_and(|item| matches!(item.marker, Marker::Image { gap } if gap > 0.0)) {
+            let scale = self.doc.viewport.scale();
+            let mut fonts = (self.doc.font_ctx.lock()).unwrap_or_else(PoisonError::into_inner);
+            let side = crate::font_metrics::text_line(&mut fonts, style, scale).ascent / 2.0;
+            let sized = sizes.width.is_some() || sizes.height.is_some();
+            let ratio = sizes.ratio.filter(|_| sized);
+            let sizes = IntrinsicSizes { ratio, ..sizes };
+            let square = Size {
+                width: side,
+                height: side,
+            };
+            return (sizes, square);
+        }
+        let drawn = (node.element_data()).is_some_and(|element| element.drawn_image().is_some());
+        let of_pseudo = around.style().filter(|_| drawn);
+        let default = of_pseudo.map_or(default, |style| {
+            let is_said = |size: &ComputedSize| !matches!(size, SizeOf::Auto);
+            let said = Size {
+                width: is_said(style.groups.width()),
+                height: is_said(style.groups.height()),
+            };
+            Size {
+                width: within.width.filter(|_| said.width).unwrap_or(0.0),
+                height: within.height.filter(|_| said.height).unwrap_or(0.0),
+            }
+        });
+        (sizes, default)
+    }
+
     /// The intrinsic dimensions of a replaced element, and its default object size, in the axes of
     /// the running algorithm
     pub(super) fn natural_sizes(&self, node: &Node) -> (IntrinsicSizes, Size<f32>) {
@@ -482,6 +532,9 @@ impl LayoutPassState<'_> {
                 )
             }
             Some(ImageData::None) => (IntrinsicSizes::default(), taffy::Size::ZERO),
+            _ if element_data.drawn_image().is_some() => {
+                (IntrinsicSizes::default(), taffy::Size::ZERO)
+            }
             _ if element_data.missing_image() == Some(MissingImage::Icon) => {
                 let side = MissingImage::ICON as f32;
                 (

@@ -51,25 +51,41 @@ pub(crate) enum Piece {
 
 /// A picture that `content` or `list-style-image` puts in the page
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct GeneratedImage {
-    pub url: String,
-    /// image px per CSS px, which an `image-set()` says
-    pub density: f32,
+pub(crate) enum GeneratedImage {
+    Loaded {
+        url: String,
+        /// image px per CSS px, which an `image-set()` says
+        density: f32,
+    },
+    /// A gradient or a colour
+    Drawn(ComputedImage),
 }
 
 impl GeneratedImage {
-    /// The attribute of an `<img>` that shows it, and its value
-    pub(crate) fn attribute(&self) -> (LocalName, String) {
-        match self.density {
-            1.0 => (local_name!("src"), self.url.clone()),
-            density => (local_name!("srcset"), format!("{} {density}x", self.url)),
+    /// The attribute of an `<img>` that shows it, and its value; none when it is drawn
+    pub(crate) fn attribute(&self) -> Option<(LocalName, String)> {
+        match self {
+            Self::Loaded { url, density: 1.0 } => Some((local_name!("src"), url.clone())),
+            Self::Loaded { url, density } => {
+                Some((local_name!("srcset"), format!("{url} {density}x")))
+            }
+            Self::Drawn(_) => None,
         }
     }
 
     /// Whether `node` was made to show it
     pub(crate) fn is_shown_by(&self, node: &Node) -> bool {
-        let (name, value) = self.attribute();
-        node.is_generated_image() && node.attr(name) == Some(&value)
+        let shows_it = match self {
+            Self::Drawn(image) => {
+                node.element_data()
+                    .and_then(|element| element.drawn_image())
+                    == Some(image)
+            }
+            Self::Loaded { .. } => {
+                (self.attribute()).is_some_and(|(name, value)| node.attr(name) == Some(&value))
+            }
+        };
+        node.is_generated_image() && shows_it
     }
 }
 
@@ -564,13 +580,16 @@ impl BaseDocument {
         format!("{}{}{}", text.prefix, text.text, text.suffix)
     }
 
-    /// The picture `image` shows, when it is one from a URL
+    /// The picture `image` shows, when it is one from a URL or one that is drawn
     pub(crate) fn generated_image(&self, image: &ComputedImage) -> Option<GeneratedImage> {
         match self.used_image(image) {
-            (ImageOf::Url(url), density) => Some(GeneratedImage {
+            (ImageOf::Url(url), density) => Some(GeneratedImage::Loaded {
                 url: url.href.to_string(),
                 density,
             }),
+            (image @ (ImageOf::Gradient(_) | ImageOf::Solid(_)), _) => {
+                Some(GeneratedImage::Drawn(image.clone()))
+            }
             _ => None,
         }
     }

@@ -9,6 +9,7 @@ use acdom::acss::values::background::{
     Attachment, BlendMode as BackgroundMode, Clip, ComputedPosition, ComputedSize, Repeat,
     RepeatKeyword, SizeLength, SizeOf, VisualBox,
 };
+use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::image::{ComputedImage, ImageOf};
 use acdom::acss::values::mask::{CoordBox, MaskClip};
 use acdom::node::{ImageData, ImageResourceData, RasterImageData};
@@ -453,6 +454,37 @@ impl ElementCx<'_, '_> {
     }
 
     /// Draw a single layer of a CSS image layer list (`background-image` or `mask-image`)
+    /// acrender: the gradient or the colour that `content` or `list-style-image` puts in the box, all over its
+    /// content box
+    pub(in crate::render) fn draw_drawn_image(&self, scene: &mut impl PaintScene) {
+        let Some(image) = self.element.drawn_image() else {
+            return;
+        };
+        if self.frame.content_box.is_zero_area() {
+            return;
+        }
+        let whole = SizeOf::Explicit(SizeLength::Auto, SizeLength::Auto);
+        let start = ComputedPosition::Lp(ComputedLp::Percent(0.0));
+        let layer = ImageLayerStyles {
+            style: &self.style,
+            image,
+            density: 1.0,
+            image_data: &None,
+            faded: &[],
+            position_x: &start,
+            position_y: &start,
+            repeat: Repeat {
+                x: RepeatKeyword::NoRepeat,
+                y: RepeatKeyword::NoRepeat,
+            },
+            size: &whole,
+            clip: BoxModelBox::ContentBox,
+            origin: BoxModelBox::ContentBox,
+            attachment: Attachment::Scroll,
+        };
+        self.draw_image_layer(scene, &layer);
+    }
+
     pub(super) fn draw_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
         match layer.image {
             ImageOf::None => {

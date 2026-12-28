@@ -623,6 +623,7 @@ impl ElementCx<'_, '_> {
                 let layout = *node.final_layout();
                 if let Some(cx) = self.context.element_cx(node, layout, transform) {
                     cx.draw_image(scene);
+                    cx.draw_drawn_image(scene);
                     #[cfg(feature = "svg")]
                     cx.draw_svg(scene);
                 }

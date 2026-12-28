@@ -806,7 +806,10 @@ impl ElementData {
     /// where that one cannot be had, as in Chrome
     pub(crate) fn content_image(&self) -> Option<&ContentImage> {
         let image = self.content_image.as_deref()?;
-        let failed = matches!(image.resource.status, Status::Error);
+        let failed = match image {
+            ContentImage::Loaded { resource, .. } => matches!(resource.status, Status::Error),
+            ContentImage::Drawn(_) => false,
+        };
         (!failed || self.name.local != local_name!("img")).then_some(image)
     }
 
@@ -814,8 +817,17 @@ impl ElementData {
     /// ([`Self::image_data`]), and how many of its pixels go to a CSS px
     pub fn shown_image(&self) -> Option<(&ImageData, f64)> {
         match self.content_image() {
-            Some(image) => Some((&image.resource.image, image.density)),
+            Some(ContentImage::Loaded { resource, density }) => Some((&resource.image, *density)),
+            Some(ContentImage::Drawn(_)) => None,
             None => Some((self.image_data()?, self.image_density())),
+        }
+    }
+
+    /// acrender: the gradient or the colour that `content` or `list-style-image` puts in its box
+    pub fn drawn_image(&self) -> Option<&acss::values::image::ComputedImage> {
+        match self.content_image()? {
+            ContentImage::Drawn(image) => Some(image),
+            ContentImage::Loaded { .. } => None,
         }
     }
 
@@ -1306,10 +1318,14 @@ pub struct ImageResourceData {
 
 /// acrender: see [`ElementData::content_image`]
 #[derive(Debug, Clone)]
-pub(crate) struct ContentImage {
-    pub(crate) resource: ImageResourceData,
-    /// how many of its pixels go to a CSS px
-    pub(crate) density: f64,
+pub(crate) enum ContentImage {
+    Loaded {
+        resource: ImageResourceData,
+        /// how many of its pixels go to a CSS px
+        density: f64,
+    },
+    /// A gradient or a colour, which has no size of its own
+    Drawn(acss::values::image::ComputedImage),
 }
 
 impl ImageResourceData {

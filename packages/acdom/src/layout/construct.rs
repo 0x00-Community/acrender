@@ -1016,11 +1016,15 @@ pub(super) fn generated_image(image: &GeneratedImage) -> ElementData {
         name: QualName::new(None, ns!(), local),
         value: value.into(),
     };
-    let (source, value) = image.attribute();
-    ElementData::new(
-        name(local_name!("img")),
-        vec![attr(source, &value), attr(local_name!("alt"), "")],
-    )
+    let source = image
+        .attribute()
+        .map(|(source, value)| attr(source, &value));
+    let attributes = source.into_iter().chain([attr(local_name!("alt"), "")]);
+    let mut element = ElementData::new(name(local_name!("img")), attributes.collect());
+    if let GeneratedImage::Drawn(image) = image {
+        element.content_image = Some(Box::new(crate::node::ContentImage::Drawn(image.clone())));
+    }
+    element
 }
 
 /// acrender: gives a pseudo-element's box what its `content` says; whether that is something else

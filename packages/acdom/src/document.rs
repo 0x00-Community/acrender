@@ -2160,7 +2160,10 @@ impl BaseDocument {
             ImageType::FirstLine(idx) => (&mut el.first_line_images, idx),
             ImageType::Content => {
                 el.paint_epoch += 1;
-                return el.content_image.as_mut().map(|image| &mut image.resource);
+                return match el.content_image.as_deref_mut()? {
+                    crate::node::ContentImage::Loaded { resource, .. } => Some(resource),
+                    crate::node::ContentImage::Drawn(_) => None,
+                };
             }
             ImageType::Image => return None,
         };

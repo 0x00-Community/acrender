@@ -8,16 +8,24 @@ use acss::values::image::{ComputedImage, ImageOf};
 use markup5ever::{local_name, ns};
 
 use super::damage::ALL_DAMAGE;
+use crate::generated::GeneratedImage;
 use crate::node::ContentImage;
 use crate::node::ElementData;
 use crate::util::ImageType;
 use crate::{BaseDocument, NodeId};
 
+/// The image that an element is to show, loaded from where or drawn
+enum Wanted {
+    Loaded(url::Url, f64),
+    Drawn(ComputedImage),
+}
+
 /// The one image that is the whole `content`
 fn image_of(style: &ComputedStyle) -> Option<&ComputedImage> {
     match style.groups.content() {
         ContentOf::Items(items, _) => match &items[..] {
-            [ItemOf::Image(image @ (ImageOf::Url(_) | ImageOf::Set(_)))] => Some(image),
+            [ItemOf::Image(ImageOf::CrossFade(_) | ImageOf::None)] => None,
+            [ItemOf::Image(image)] => Some(image),
             _ => None,
         },
         _ => None,
@@ -70,23 +78,35 @@ impl BaseDocument {
         };
         let image = node.style().and_then(|style| image_of(style));
         let wanted = image.and_then(|image| {
-            let image = self.generated_image(image)?;
-            Some((url::Url::parse(&image.url).ok()?, f64::from(image.density)))
+            Some(match self.generated_image(image)? {
+                GeneratedImage::Loaded { url, density } => {
+                    Wanted::Loaded(url::Url::parse(&url).ok()?, f64::from(density))
+                }
+                GeneratedImage::Drawn(image) => Wanted::Drawn(image),
+            })
         });
         let known = element.content_image.as_deref();
         let same = match (&wanted, known) {
-            (Some((url, density)), Some(known)) => {
-                *known.resource.url == *url && known.density == *density
-            }
+            (
+                Some(Wanted::Loaded(url, density)),
+                Some(ContentImage::Loaded {
+                    resource,
+                    density: known,
+                }),
+            ) => *resource.url == *url && known == density,
+            (Some(Wanted::Drawn(image)), Some(ContentImage::Drawn(known))) => image == known,
             (wanted, known) => wanted.is_none() && known.is_none(),
         };
         if same {
             return;
         }
-        let image = wanted.map(|(url, density)| {
-            Box::new(ContentImage {
-                resource: self.css_image(url, (node_id, ImageType::Content)),
-                density,
+        let image = wanted.map(|wanted| {
+            Box::new(match wanted {
+                Wanted::Loaded(url, density) => ContentImage::Loaded {
+                    resource: self.css_image(url, (node_id, ImageType::Content)),
+                    density,
+                },
+                Wanted::Drawn(image) => ContentImage::Drawn(image),
             })
         });
         if let Some(element) = self.nodes[node_id].element_data_mut() {
@@ -243,5 +263,31 @@ mod tests {
             "<style>div {{ content: image-set({WIDE} 2x); float: left }}</style><div id=d>text</div>"
         ));
         assert_eq!(place(&doc, "d")[2..], [15.0, 5.0]);
+    }
+
+    #[test]
+    fn an_image_without_a_size_that_marks_an_item_is_half_as_high_as_its_font() {
+        let svg = |rest: &str| {
+            format!("url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' {rest}/>\")")
+        };
+        let doc = page(&format!(
+            "<style>li {{ font: 20px sans-serif }}</style><ul><li id=none style='list-style-image: {}'>a\
+             <li id=ratio style='list-style-image: {}'>b<li id=wide style='list-style-image: {}'>c</ul>",
+            svg("").replace('\'', "&#39;"),
+            svg("viewBox='0 0 40 20'").replace('\'', "&#39;"),
+            svg("width='30'").replace('\'', "&#39;"),
+        ));
+        let size = |id: &str| {
+            let item = &doc.nodes[doc.get_element_by_id(id).unwrap()];
+            doc.nodes[item.marker().unwrap()].final_layout().size
+        };
+        let none = size("none");
+        assert!((7.0..12.0).contains(&none.height), "{none:?}");
+        assert_eq!(none.width, none.height);
+        assert_eq!(size("ratio"), none);
+        assert_eq!(
+            (size("wide").width, size("wide").height),
+            (30.0, none.height)
+        );
     }
 }
