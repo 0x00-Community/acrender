@@ -132,18 +132,24 @@ impl<'a, 'd> TreeSink for Sink<'a, 'd> {
 /// The font is a subset: the test's text has to keep to its characters, ` ,.T` and
 /// `abcdeghiklnorstux`
 pub(crate) fn go_mono_font_ctx() -> parley::FontContext {
-    font_ctx_of(include_bytes!("../assets/test-fonts/go-mono.ttf"))
+    font_ctx_of(&[GO_MONO])
 }
 
 /// A font context whose only font is part of Noto Sans CJK JP (an em wide, `halt` with half of that for
 /// punctuation): it has `国（）「」。、：・“”a` and spaces, the ideographic one too
 pub(crate) fn punctuation_font_ctx() -> parley::FontContext {
-    font_ctx_of(include_bytes!(
-        "../assets/test-fonts/noto-sans-cjk-punctuation.otf"
-    ))
+    font_ctx_of(&[PUNCTUATION])
 }
 
-fn font_ctx_of(font: &'static [u8]) -> parley::FontContext {
+/// Go Mono, and for what it does not have the font of [`punctuation_font_ctx`]
+pub(crate) fn go_mono_and_cjk_font_ctx() -> parley::FontContext {
+    font_ctx_of(&[GO_MONO, PUNCTUATION])
+}
+
+const GO_MONO: &[u8] = include_bytes!("../assets/test-fonts/go-mono.ttf");
+const PUNCTUATION: &[u8] = include_bytes!("../assets/test-fonts/noto-sans-cjk-punctuation.otf");
+
+fn font_ctx_of(fonts: &[&'static [u8]]) -> parley::FontContext {
     use parley::fontique::{Blob, Collection, CollectionOptions, GenericFamily, SourceCache};
     let mut font_ctx = parley::FontContext {
         source_cache: SourceCache::new_shared(),
@@ -152,9 +158,11 @@ fn font_ctx_of(font: &'static [u8]) -> parley::FontContext {
             system_fonts: false,
         }),
     };
-    let registered = font_ctx
-        .collection
-        .register_fonts(Blob::new(std::sync::Arc::new(font) as _), None);
+    let mut registered = Vec::new();
+    for font in fonts {
+        let font = Blob::new(std::sync::Arc::new(*font) as _);
+        registered.extend(font_ctx.collection.register_fonts(font, None));
+    }
     for generic in [
         GenericFamily::SansSerif,
         GenericFamily::SystemUi,

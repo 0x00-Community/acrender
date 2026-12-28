@@ -17,7 +17,7 @@ use taffy::Point;
 use super::super::first_line::Styles;
 use super::super::text_transform::GENERAL_CATEGORY;
 use crate::acss_to_parley;
-use crate::node::{InlineEdge, TextBrush, TextLayout};
+use crate::node::{InlineEdge, Node, TextBrush, TextLayout};
 use crate::traits::node_id::NodeId;
 
 /// The emphasis marks of an inline root
@@ -26,6 +26,20 @@ pub struct Emphasis {
     marks: HashMap<TextBrush, EmphasisMark>,
     /// The boxes in the lines that have some, by their ids, which leave room for them as well
     boxes: HashMap<u64, Room>,
+    /// The stretches of text in the lines that are there
+    stretches: Vec<Stretch>,
+}
+
+/// Text of one element in a line. Its marks are next to the em boxes of all the fonts in it, and so
+/// level with each other, as in Chrome
+#[derive(Clone)]
+struct Stretch {
+    brush: TextBrush,
+    baseline: f32,
+    /// From where to where it goes
+    x: [f32; 2],
+    /// How far its em boxes are over and under its baseline
+    em: [f32; 2],
 }
 
 /// The emphasis mark of the text of an element, in the pixels of the layout
@@ -34,8 +48,8 @@ pub struct EmphasisMark {
     pub layout: Layout<TextBrush>,
     /// Where the middle of the mark is from where it starts
     pub middle: f32,
-    /// Where its baseline is from that of the text
-    pub baseline: f32,
+    /// How far its em box is over and under its baseline
+    em: [f32; 2],
     /// How much of the width of a character is the space between letters
     pub spacing: f32,
     room: Room,
@@ -49,14 +63,17 @@ struct Room {
 }
 
 impl Room {
-    fn of(style: &ComputedStyle, scale: f32) -> Option<Self> {
+    fn of(node: &Node, style: &ComputedStyle, scale: f32) -> Option<Self> {
         if *style.groups.text_emphasis_style() == TextEmphasisStyle::None {
             return None;
         }
-        let under = matches!(
-            style.groups.text_emphasis_position(),
-            TextEmphasisPosition::Side { under: true, .. }
-        );
+        let under = match style.groups.text_emphasis_position() {
+            TextEmphasisPosition::Side { under, .. } => *under,
+            // as Chinese is set
+            TextEmphasisPosition::Auto => (node.declared_language())
+                .and_then(|tag| tag.split('-').next())
+                .is_some_and(|language| language.eq_ignore_ascii_case("zh")),
+        };
         Some(Self {
             under,
             height: acss_to_parley::font_size(style) * scale / 2.0,
@@ -80,6 +97,22 @@ impl Emphasis {
         self.marks.get(&brush)
     }
 
+    /// Where the baseline of the marks of the text with `brush` is, at `x` in a line whose text there has
+    /// this `baseline`, from that; and whether they are under the text
+    pub fn place(&self, brush: TextBrush, baseline: f32, x: f32) -> Option<(f32, bool)> {
+        let mark = self.mark(brush)?;
+        let stretch = self.stretches.iter().find(|stretch| {
+            stretch.brush == brush
+                && (stretch.baseline - baseline).abs() < 0.5
+                && (stretch.x[0]..=stretch.x[1]).contains(&x)
+        })?;
+        let from = match mark.room.under {
+            false => -stretch.em[0] - mark.em[1],
+            true => stretch.em[1] + mark.em[0],
+        };
+        Some((from, mark.room.under))
+    }
+
     /// The marks of what is in `layout`, just built
     pub(super) fn find(
         nodes: &crate::NodeTree,
@@ -98,7 +131,7 @@ impl Emphasis {
             let styles = Styles { nodes, first_line };
             if let Some(node) = nodes.get(brush.id)
                 && let Some(style) = styles.of(node)
-                && let Some(room) = Room::of(style, scale)
+                && let Some(room) = Room::of(node, style, scale)
                 && let Some(mark) =
                     EmphasisMark::shape(nodes, (brush, style), room, layout_ctx, font_ctx, scale)
             {
@@ -108,7 +141,7 @@ impl Emphasis {
         for ibox in layout.inline_boxes() {
             if InlineEdge::of(ibox.id).is_none()
                 && let Some(node) = nodes.get(NodeId::from_u64(ibox.id))
-                && let Some(room) = node.style().and_then(|style| Room::of(style, scale))
+                && let Some(room) = node.style().and_then(|style| Room::of(node, style, scale))
             {
                 found.boxes.insert(ibox.id, room);
             }
@@ -144,8 +177,6 @@ impl EmphasisMark {
         };
         crate::fonts::seed_fallbacks(&mut font_ctx.collection, text);
         nodes.web_fonts.want_styled(font_ctx, style, text);
-        // (the mark is next to the em box of the text, with its own)
-        let over = crate::font_metrics::primary_em_over(font_ctx, style);
         let spacing = acss_to_parley::letter_spacing(style) * scale;
         let language = nodes.get(brush.id).and_then(|node| node.language());
         let style = acss_to_parley::style(brush.id, style, language);
@@ -162,27 +193,72 @@ impl EmphasisMark {
         builder.push_text(text);
         let mut layout = builder.build().0;
         layout.break_all_lines(None);
-        let (middle, baseline) = {
+        let (middle, em) = {
             let line = layout.lines().next()?;
             let run = line.items().find_map(|item| match item {
                 PositionedLayoutItem::GlyphRun(run) => Some(run),
                 PositionedLayoutItem::InlineBox(_) => None,
             })?;
-            let (size, own) = (room.height, em_over(run.run()));
-            let baseline = match room.under {
-                false => -(over * size * 2.0).round() - ((1.0 - own) * size).round(),
-                true => ((1.0 - over) * size * 2.0).round() + (own * size).round(),
-            };
-            (middle_of(&run)?, baseline)
+            (middle_of(&run)?, em_of(run.run(), em_over(run.run())))
         };
         Some(Self {
             layout,
             middle,
-            baseline,
+            em,
             spacing,
             room,
         })
     }
+}
+
+/// The em box of `run`, `part` of which is over the baseline, as text is drawn: in whole pixels
+fn em_of(run: &parley::Run<'_, TextBrush>, part: f32) -> [f32; 2] {
+    [part, 1.0 - part].map(|part| (part * run.font_size()).round())
+}
+
+/// Notes where the text with marks is in the lines of `text`
+pub(super) fn place(text: &mut TextLayout) {
+    let mut stretches: Vec<Stretch> = Vec::new();
+    if text.emphasis.marks.is_empty() {
+        return;
+    }
+    let mut ems: HashMap<(u64, u32), f32> = HashMap::new();
+    for line in text.layout.lines() {
+        // (whether the last stretch goes on with what follows)
+        let mut goes_on = false;
+        for item in line.items() {
+            let run = match item {
+                PositionedLayoutItem::GlyphRun(run) => run,
+                PositionedLayoutItem::InlineBox(ibox) => {
+                    goes_on &= InlineEdge::of(ibox.id).is_some();
+                    continue;
+                }
+            };
+            let (brush, baseline) = (run.style().brush, run.baseline());
+            if !text.emphasis.marks.contains_key(&brush) {
+                goes_on = false;
+                continue;
+            }
+            let font = run.run().font();
+            let part = ems.entry((font.data.id(), font.index));
+            let em = em_of(run.run(), *part.or_insert_with(|| em_over(run.run())));
+            let (start, end) = (run.offset(), run.offset() + run.advance());
+            match stretches.last_mut() {
+                Some(last) if goes_on && last.brush == brush && last.baseline == baseline => {
+                    last.x[1] = end;
+                    last.em = [0, 1].map(|side| last.em[side].max(em[side]));
+                }
+                _ => stretches.push(Stretch {
+                    brush,
+                    baseline,
+                    x: [start, end],
+                    em,
+                }),
+            }
+            goes_on = true;
+        }
+    }
+    text.emphasis.stretches = stretches;
 }
 
 fn first_grapheme(text: &str) -> &str {
@@ -345,7 +421,7 @@ mod tests {
 
     fn load(html: &str) -> BaseDocument {
         let config = DocumentConfig {
-            font_ctx: Some(test_html::go_mono_font_ctx()),
+            font_ctx: Some(test_html::go_mono_and_cjk_font_ctx()),
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
             ..Default::default()
         };
@@ -434,6 +510,37 @@ mod tests {
         let under = "text-emphasis: dot; text-emphasis-position: under; padding: 25px";
         let (_, down, higher) = lines(under, "a");
         assert!(down == 0.0 && (15.0..=25.0).contains(&higher), "{higher}");
+    }
+
+    #[test]
+    fn marks_are_next_to_the_highest_of_the_fonts_of_the_text() {
+        let from = |lang: &str, content: &str| -> Vec<String> {
+            let doc = load(&format!("<div id=p {lang}>{content}</div>"));
+            let node = &doc.nodes[doc.get_element_by_id("p").unwrap()];
+            let inline = (node.element_data().unwrap().inline_layout_data.as_ref()).unwrap();
+            let stretches = inline.emphasis.stretches.iter();
+            let places = stretches.map(|of| {
+                let x = (of.x[0] + of.x[1]) / 2.0;
+                let (from, under) = (inline.emphasis.place(of.brush, of.baseline, x)).unwrap();
+                format!("{from} {}", if under { "under" } else { "over" })
+            });
+            places.collect()
+        };
+        let under = "text-emphasis-position: under";
+        assert_eq!(
+            from("", "<em>a</em>b<em>\u{56fd}</em>"),
+            ["-36 over", "-39 over"]
+        );
+        assert_eq!(from("", "<em>a\u{56fd}a</em>"), ["-39 over"]);
+        let both = format!("<em style='{under}'>a</em>b<em style='{under}'>\u{56fd}</em>");
+        assert_eq!(from("", &both), ["24 under", "21 under"]);
+        let one = format!("<em style='{under}'>a\u{56fd}</em>");
+        assert_eq!(from("", &one), ["24 under"]);
+        // where nothing is said it depends on the language
+        let auto = "<em style='text-emphasis-position: auto'>a</em>";
+        assert_eq!(from("lang=ZH-tw", auto), ["24 under"]);
+        assert_eq!(from("lang=ja", auto), ["-36 over"]);
+        assert_eq!(from("", auto), ["-36 over"]);
     }
 
     #[test]

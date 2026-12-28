@@ -49,13 +49,14 @@ impl<'a> Marks<'a> {
             }
         }
         // (beyond the ruby annotation there, if there is one)
-        let under = mark.baseline > 0.0;
-        let ruby = (text.rubies).beyond(run.baseline(), (from + to) / 2.0, under);
+        let middle = (from + to) / 2.0;
+        let (baseline, under) = text.emphasis.place(brush, run.baseline(), middle)?;
+        let ruby = (text.rubies).beyond(run.baseline(), middle, under);
         Some(Self {
             mark,
             style: doc.text_style(brush).map(|style| &**style),
             places,
-            baseline: run.baseline() + if under { ruby } else { -ruby },
+            baseline: run.baseline() + baseline + if under { ruby } else { -ruby },
         })
     }
 
@@ -82,7 +83,7 @@ impl<'a> Marks<'a> {
             let synthetic = Synthetic::of(run, self.style);
             let glyphs = self.places.iter().flat_map(|(start, width)| {
                 let x = start + (width - self.mark.spacing) / 2.0 - self.mark.middle;
-                let y = self.baseline + self.mark.baseline - glyphs.baseline();
+                let y = self.baseline - glyphs.baseline();
                 glyphs
                     .positioned_glyphs()
                     .map(move |glyph| acde_scene::Glyph {

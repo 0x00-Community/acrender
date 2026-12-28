@@ -1327,6 +1327,7 @@ impl LayoutPassState<'_> {
         let mut ordinary_boxes = Vec::new();
         super::clones::Clones::place(&mut inline_layout);
         super::ruby::place(&mut inline_layout);
+        super::emphasis::place(&mut inline_layout);
         let clones = &inline_layout.clones;
         for (index, line) in inline_layout.layout.lines().enumerate() {
             clones.add_pieces(&mut pieces, (index, &line), false);

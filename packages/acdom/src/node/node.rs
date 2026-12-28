@@ -1270,6 +1270,12 @@ impl Node {
     /// document's default language ([`DocumentConfig::default_lang`](crate::DocumentConfig), the
     /// embedder's UI language, used for font fallback). `lang=""` is an unknown language.
     pub fn language(&self) -> Option<&str> {
+        self.declared_language()
+            .or_else(|| self.tree().default_lang.as_deref())
+    }
+
+    /// acrender: [`language`](Self::language), if the content says so itself
+    pub fn declared_language(&self) -> Option<&str> {
         let mut current = Some(self);
         while let Some(node) = current {
             if let Some(own) = node.element_data().and_then(|e| e.own_lang()) {
@@ -1277,7 +1283,7 @@ impl Node {
             }
             current = node.parent.map(|p| self.with(p));
         }
-        self.tree().default_lang.as_deref()
+        None
     }
 
     /// acrender: a form control is drawn as a native widget unless its `appearance` is `none`
