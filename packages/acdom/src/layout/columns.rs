@@ -250,13 +250,14 @@ fn cut_percentages(columns: &mut [Column]) {
     }
 }
 
+/// Chrome's widest table
+const WIDEST: f32 = 1_000_000.0;
+
 /// the width of the columns of a table as wide as its content (without the spacing
 /// between them): their widest widths, more if a percentage width needs it (`with_percentages`), as
 /// in Chrome (a column of 50% makes the columns twice as wide as it, or as the other columns
 /// together, which no width is enough for where the percentages are 100%)
 fn max_columns_width(columns: &[Column], with_percentages: bool) -> f32 {
-    /// Chrome's widest table
-    const WIDEST: f32 = 1_000_000.0;
     let mut width: f32 = columns.iter().map(|column| column.max).sum();
     if !with_percentages {
         return width;
@@ -486,7 +487,12 @@ impl LayoutPassState<'_> {
         let width = known.unwrap_or_else(|| {
             let by_percent = columns.iter().any(|column| column.percent.is_some())
                 && self.counts_percentages(table, inputs);
-            let widest = border_box(max_columns_width(&columns, by_percent));
+            // A fixed layout in a part of what is around it takes all the room
+            let of_around = style.size.width.into_raw().uses_percentage();
+            let widest = match layout.is_fixed && of_around {
+                true => WIDEST,
+                false => border_box(max_columns_width(&columns, by_percent)),
+            };
             let of_contents = |available| match available {
                 AvailableSpace::MinContent => border_box(min),
                 AvailableSpace::MaxContent => widest,

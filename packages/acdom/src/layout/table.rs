@@ -3617,6 +3617,40 @@ td,th{width:20px;height:20px;padding:0} .a{position:absolute}</style>
 
     /// Chrome 159
     #[test]
+    fn a_fixed_table_of_a_part_of_its_container_takes_all_the_room() {
+        let cases = [
+            ("width: 100%", 300.0, 300.0),
+            ("width: 50%", 300.0, 150.0),
+            ("width: calc(50% + 10px)", 300.0, 160.0),
+            ("width: 100%; max-width: 200px", 200.0, 200.0),
+            ("width: 120px", 120.0, 120.0),
+            ("min-width: 100%", 60.0, 60.0),
+        ];
+        let around = [
+            "<div style='width:300px;display:flex'><div id=c>",
+            "<div style='width:300px'><div id=c style='display:inline-block'>",
+            "<div style='width:300px;position:relative'><div id=c style='position:absolute'>",
+            "<div style='width:300px'><div id=c style='display:table-cell'>",
+        ];
+        for around in around {
+            for (style, container, table) in cases {
+                let cells = "<tr><td><div style='width:60px'></div>";
+                let html = format!(
+                    "{around}<table cellspacing=0 cellpadding=0 id=t style='table-layout:fixed;{style}'>{cells}"
+                );
+                let mut doc = load(&html);
+                doc.resolve(0.0);
+                let widths = ["c", "t"].map(|id| {
+                    let node = &doc.nodes[doc.get_element_by_id(id).unwrap()];
+                    node.final_layout().size.width
+                });
+                assert_eq!(widths, [container, table], "{around} {style}");
+            }
+        }
+    }
+
+    /// Chrome 159
+    #[test]
     fn the_width_of_a_cell_is_within_its_limits() {
         let cases = [
             ("auto", "width: 50px; max-width: 1px", 1.0),
