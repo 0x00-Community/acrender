@@ -1878,13 +1878,6 @@ fn collect_table_cells(
                 style.border = taffy::Rect::zero();
             }
 
-            // In the fixed table layout algorithm the widths of columns are not
-            // affected by cell contents, so cells must not impose a min-content
-            // floor on their tracks.
-            if is_fixed {
-                style.min_size.width = style_helpers::length(0.0);
-            }
-
             // The margin properties do not apply to table-internal elements
             style.margin = taffy::Rect::ZERO.map(style_helpers::length);
 
@@ -1911,14 +1904,17 @@ fn collect_table_cells(
             // 17.5.3), as a definite height would keep the grid from stretching it; `min-height`
             // and `max-height` do not apply to cells, as in Chrome. Its columns are what its
             // `max-width` has a say in, which it is as wide as
-            style.max_size = taffy::Size::auto();
-            style.min_size = taffy::Size::auto();
+            let limits = taffy::Line {
+                start: std::mem::replace(&mut style.min_size, taffy::Size::auto()).width,
+                end: std::mem::replace(&mut style.max_size, taffy::Size::auto()).width,
+            };
             style.size.height = style_helpers::auto();
             if let Some(height) = height.length {
                 style.min_size.height = style_helpers::length(height);
             }
 
             let width = std::mem::replace(&mut style.size.width, style_helpers::auto());
+            let width = width_within(width, limits.map(Into::into), is_fixed);
             cells.push(TableCell {
                 node_id,
                 row: row.saturating_sub(1),
@@ -1950,6 +1946,29 @@ fn collect_table_cells(
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
         }
     }
+}
+
+/// acrender: the `width` of a cell within its `min-width` and `max-width`, those that are lengths.
+/// In the fixed layout a `min-width` is only the least that a `max-width` can be, as in Chrome
+fn width_within(
+    width: taffy::Dimension,
+    limits: taffy::Line<taffy::Dimension>,
+    is_fixed: bool,
+) -> taffy::Dimension {
+    let length = |of: taffy::Dimension| {
+        let is_length = of.tag() == taffy::CompactLength::LENGTH_TAG;
+        is_length.then(|| of.value())
+    };
+    let Some(own) = length(width) else {
+        return width;
+    };
+    let (min, max) = (length(limits.start), length(limits.end));
+    let least = min.unwrap_or(0.0);
+    let within = max.map_or(own, |max| own.min(max.max(least)));
+    style_helpers::length(match is_fixed {
+        true => within,
+        false => within.max(least),
+    })
 }
 
 /// acrender: the kinds of box whose children the table fixup corrects
@@ -3537,6 +3556,41 @@ td,th{width:20px;height:20px;padding:0} .a{position:absolute}</style>
             let cell = &doc.nodes[doc.get_element_by_id("c").unwrap()];
             let width = if css.starts_with("min") { 900.0 } else { 500.0 };
             assert_eq!(cell.final_layout().size.width, width, "{css}");
+        }
+    }
+
+    /// Chrome 159
+    #[test]
+    fn the_width_of_a_cell_is_within_its_limits() {
+        let cases = [
+            ("auto", "width: 50px; max-width: 1px", 1.0),
+            ("auto", "width: 50px; min-width: 150px", 150.0),
+            (
+                "auto",
+                "width: 200px; min-width: 150px; max-width: 100px",
+                150.0,
+            ),
+            ("auto", "width: 50px; max-width: 30px; padding: 0 5px", 40.0),
+            (
+                "auto",
+                "width: 50px; max-width: 30px; padding: 0 5px; box-sizing: border-box",
+                30.0,
+            ),
+            ("fixed", "width: 50px; max-width: 30px", 30.0),
+            ("fixed", "width: 50px; min-width: 150px", 50.0),
+            (
+                "fixed",
+                "width: 200px; min-width: 150px; max-width: 100px",
+                150.0,
+            ),
+        ];
+        for (layout, css, width) in cases {
+            let mut doc = load(&format!(
+                "<table style='width: 500px; border-collapse: collapse; table-layout: {layout}'><tr><td><td id=c style='padding: 0; {css}'></table>"
+            ));
+            doc.resolve(0.0);
+            let cell = &doc.nodes[doc.get_element_by_id("c").unwrap()];
+            assert_eq!(cell.final_layout().size.width, width, "{layout} {css}");
         }
     }
 
