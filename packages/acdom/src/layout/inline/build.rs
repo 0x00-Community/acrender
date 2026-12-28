@@ -377,6 +377,9 @@ fn build_with_marks(
     let mut breaks = Sources::default(); // acrender
     let before = std::mem::take(&mut text_layout.spacing);
     let mut spacing = super::spacing::Building::new(before, narrow); // acrender
+    text_layout.unfitted = None; // acrender: of text that was another one
+    // (its lines are known, and end after so many characters)
+    let has_lines = !spacing.widened.is_empty();
     let own = (nodes, &spacing.widened);
     push_inside_marker(&mut builder, &mut breaks, own, root_node);
     // The marker is a separate box, so words in the content don't continue from it.
@@ -426,8 +429,8 @@ fn build_with_marks(
     text_layout.first_line = spans.done(&mut builder);
 
     // acrender: where the lines may break, see `breaks`
-    let plan = breaks.plan(builder.text(), |id| {
-        let node = &nodes[id];
+    let config = |id| {
+        let node: &crate::Node = &nodes[id];
         node.style()
             .map(|style| {
                 (
@@ -437,7 +440,11 @@ fn build_with_marks(
                 )
             })
             .unwrap_or_default()
-    });
+    };
+    let plan = match has_lines {
+        true => None,
+        false => breaks.plan(builder.text(), config),
+    };
     let planned;
     builder.set_line_break_override(Some(match plan {
         Some(plan) => {

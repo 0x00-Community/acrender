@@ -243,12 +243,8 @@ impl LayoutPassState<'_> {
         for (index, room) in wider {
             boxes[index].width += room;
         }
-        text.spacing.widened = widened;
-        // (the widths by the content are those of text that is not in lines)
-        let widths = text.content_widths.take();
         self.disturbances += 1;
-        self.build_again(node_id, text);
-        text.content_widths = widths;
+        self.fit(node_id, text, |spacing| spacing.widened = widened);
         for (index, sized) in boxes.into_iter().enumerate() {
             text.layout.edit_inline_box(index, |item| {
                 item.width = sized.width;

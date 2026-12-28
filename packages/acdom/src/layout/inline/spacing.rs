@@ -10,6 +10,7 @@
 //! ([`LayoutPassState::trim_lines`]). The narrow form is the font's own (`halt`): characters of a font
 //! without it keep their width.
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use acss::properties::keywords::TextSpacingTrim;
@@ -449,7 +450,26 @@ fn marks_of(layout: &Layout<TextBrush>, places: &[Place]) -> Vec<(usize, usize)>
 
 /// Finds out from the glyphs in `layout`, with all of `text` in lines, what `places` are
 fn measure(places: &mut [Place], layout: &Layout<TextBrush>, text: &str) {
-    let mut known: HashMap<(u64, u32, u32, char), (Class, f32)> = HashMap::new();
+    SHAPES.with_borrow_mut(|known| measure_with(known, places, layout, text));
+}
+
+/// A font (its data, the face in that and how it is varied), a glyph of it and the character that is
+type Shown = (u64, u32, Box<[i16]>, u32, char);
+
+/// How many glyphs of punctuation are remembered
+const MOST_SHAPES: usize = 2048;
+
+thread_local! {
+    /// What the glyphs of punctuation are, by the last fonts there was text in
+    static SHAPES: RefCell<HashMap<Shown, (Class, f32)>> = RefCell::default();
+}
+
+fn measure_with(
+    known: &mut HashMap<Shown, (Class, f32)>,
+    places: &mut [Place],
+    layout: &Layout<TextBrush>,
+    text: &str,
+) {
     for run in layout
         .lines()
         .flat_map(|line| line.runs().collect::<Vec<_>>())
@@ -473,7 +493,11 @@ fn measure(places: &mut [Place], layout: &Layout<TextBrush>, text: &str) {
                 continue;
             };
             let font = run.font();
-            let key = (font.data.id(), font.index, glyph.id, c);
+            let varied = (run.normalized_coords().iter()).map(|coord| coord.to_bits());
+            let key = (font.data.id(), font.index, varied.collect(), glyph.id, c);
+            if known.len() >= MOST_SHAPES && !known.contains_key(&key) {
+                known.clear();
+            }
             let (class, shrink) = *known.entry(key).or_insert_with(|| {
                 let coords: Vec<NormalizedCoord> = (run.normalized_coords().iter())
                     .map(|coord| NormalizedCoord::from_bits(coord.to_bits()))
@@ -822,11 +846,38 @@ impl LayoutPassState<'_> {
     pub(super) fn open_lines(&mut self, node_id: NodeId, text: &mut TextLayout) {
         let spacing = &mut text.spacing;
         if !spacing.at_edges.is_empty() || !spacing.widened.is_empty() {
+            self.disturbances += 1;
+            if let Some(unfitted) = text.unfitted.take() {
+                let widths = text.content_widths;
+                *text = *unfitted;
+                text.content_widths = widths;
+                text.generation = self.nodes.next_text_generation();
+                return;
+            }
             spacing.widened = Widened::default();
             text.spacing.at_edges.clear();
-            self.disturbances += 1;
             self.build_again(node_id, text);
         }
+    }
+
+    /// Builds `text` again as `change` has it for the lines it is in, and keeps what it was before any such
+    /// change
+    pub(super) fn fit(
+        &mut self,
+        node_id: NodeId,
+        text: &mut TextLayout,
+        change: impl FnOnce(&mut Spacing),
+    ) {
+        let unfitted = match text.unfitted.take() {
+            Some(unfitted) => unfitted,
+            None => Box::new(text.clone()),
+        };
+        change(&mut text.spacing);
+        // (the widths by the content are those of text that is not in lines)
+        let widths = text.content_widths.take();
+        self.build_again(node_id, text);
+        text.content_widths = widths;
+        text.unfitted = Some(unfitted);
     }
 
     /// Once the lines of `text` are broken, where `found` are narrow at their ends: how many characters
@@ -874,11 +925,7 @@ impl LayoutPassState<'_> {
         if at_edges.is_empty() {
             return None;
         }
-        text.spacing.at_edges = at_edges;
-        // (the widths by the content are those of text that is not in lines)
-        let widths = text.content_widths.take();
-        self.build_again(node_id, text);
-        text.content_widths = widths;
+        self.fit(node_id, text, |spacing| spacing.at_edges = at_edges);
         let scale = self.viewport.scale();
         let known = (text.rtl_edges.as_deref(), &text.rubies);
         self.size_inline_boxes(&mut text.layout, known, inputs, scale);

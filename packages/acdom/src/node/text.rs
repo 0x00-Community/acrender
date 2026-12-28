@@ -108,6 +108,9 @@ pub struct TextLayout {
     /// acrender: what is in the first line, when that has styles of its own (`layout::first_line`)
     pub(crate) first_line: Option<crate::layout::first_line::FirstLineText>,
     pub(crate) forced_lines: Vec<(usize, u32)>,
+    /// acrender: the same before it was built again for the lines it is in now (narrow punctuation at
+    /// their edges, room between ideographs), to break other lines without shaping it once more
+    pub(crate) unfitted: Option<Box<TextLayout>>,
     /// acrender: whether the lines are in more than one column, so not each under the one before
     pub(crate) in_columns: bool,
 }
