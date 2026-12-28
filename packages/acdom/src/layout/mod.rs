@@ -854,6 +854,11 @@ impl LayoutPassState<'_> {
                                 baseline -= edges.bottom + 4.0 * zoom;
                             }
                             output.baselines.first = Some(baseline);
+                            // (there is nothing in it, however small it is made)
+                            output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+                                taffy::Rect::ZERO,
+                                output.scrollable_overflow_rect.is_reversed(),
+                            );
                             return output;
                         }
                         // acrender: a slider made of parts sits on the baseline as a native one
@@ -2151,6 +2156,21 @@ mod form_control_tests {
     /// acrender: a textarea is `cols` average characters wide plus the scrollbar Chrome keeps
     /// room for while it may scroll (`overflow: visible` counts as `auto`), and `rows` lines of
     /// its font tall (Go Mono at 16px: a 10px average, an 18px line)
+    /// Pages lay their own look over boxes that they make small
+    #[test]
+    fn there_is_nothing_to_scroll_to_in_a_small_check_box() {
+        for kind in ["checkbox", "radio"] {
+            let small = format!("<input type={kind} id=i style='width: 0; height: 0; margin: 0'>");
+            let doc = load(&format!(
+                "<div id=s style='height: 5px; line-height: 0'>{small}</div>"
+            ));
+            for id in ["i", "s"] {
+                let layout = doc.nodes[by_id(&doc, id)].final_layout();
+                assert_eq!((layout.scroll_width(), layout.scroll_height()), (0.0, 0.0));
+            }
+        }
+    }
+
     #[test]
     fn a_textarea_is_cols_wide_plus_a_scrollbar_and_rows_tall() {
         let doc = load(
