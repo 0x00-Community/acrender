@@ -328,6 +328,9 @@ impl DocumentMutator<'_> {
         self.label_attribute_changed(node_id, &changed);
         self.image_attribute_changed(node_id, &changed, before);
         self.doc.acss_attribute_changed(node_id, &changed);
+        if crate::page_language::may_name_language(&changed.local) {
+            self.doc.note_page_language(node_id);
+        }
         if BaseDocument::feeds_control_parts(&changed.local) {
             self.doc.note_control_parts(node_id);
         }
@@ -572,6 +575,9 @@ impl DocumentMutator<'_> {
         self.label_attribute_changed(node_id, &changed);
         self.image_attribute_changed(node_id, &changed, before);
         self.doc.acss_attribute_changed(node_id, &changed);
+        if crate::page_language::may_name_language(&changed.local) {
+            self.doc.note_page_language(node_id);
+        }
         if BaseDocument::feeds_control_parts(&changed.local) {
             self.doc.note_control_parts(node_id);
         }
@@ -1137,6 +1143,7 @@ impl<'doc> DocumentMutator<'doc> {
             // pending) is not loaded again on insertion
             let image_known = doc.image_known(node_id);
             let is_linked_picture = doc.shows_linked_picture(node_id);
+            doc.note_page_language(node_id);
 
             let node = &mut doc.nodes[node_id];
             let NodeData::Element(ref mut element) = node.data else {

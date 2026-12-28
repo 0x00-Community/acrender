@@ -48,6 +48,8 @@ pub struct NodeTree {
     pub(crate) modal: Option<NodeId>,
     /// acrender: `DocumentConfig::default_lang`
     pub(crate) default_lang: Option<String>,
+    /// acrender: what the page says its language is, other than by `lang` (`page_language`)
+    pub(crate) page_language: Option<String>,
     /// acrender: source of `TextLayout::generation` values (unique across layouts: a rebuilt layout
     /// is a new object, so a per-layout counter would repeat)
     text_generation: AtomicU64,
@@ -74,6 +76,7 @@ impl NodeTree {
             viewport_overflow_element: None,
             modal: None,
             default_lang: None,
+            page_language: None,
             text_generation: AtomicU64::new(1),
             web_fonts: Default::default(),
             first_letters: Default::default(),

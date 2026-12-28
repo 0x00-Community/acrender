@@ -84,6 +84,7 @@ mod image_color; // acrender
 mod layout;
 mod moving; // acrender
 mod mutator;
+mod page_language; // acrender
 mod preload; // acrender
 mod query_selector;
 mod quotes; // acrender
@@ -131,7 +132,8 @@ pub use crate::layout::table::{TableCell, TableContext}; // acrender
 pub use crate::layout::taffy_style::has_both_sides; // acrender
 pub use crate::layout::text_transform::{full_size_kana, full_width, security_mask};
 #[cfg(feature = "writing-mode")]
-pub use crate::layout::writing_mode::physical_overflow; // acrender
+pub use crate::layout::writing_mode::physical_overflow;
+pub use crate::page_language::content_language; // acrender // acrender
 
 pub use crate::traits::node_id::NodeId;
 // Re-export taffy: it is part of blitz-dom's public API (e.g. `Node::style`,

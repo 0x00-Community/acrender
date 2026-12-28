@@ -110,6 +110,10 @@ impl Host for StandaloneFacts<'_> {
         self.facts.assigned(slot)
     }
 
+    fn default_language(&self) -> Option<&str> {
+        self.facts.default_language()
+    }
+
     fn auto_direction(&self, node: acss::NodeId) -> Option<acss::properties::keywords::Direction> {
         self.facts.auto_direction(node)
     }

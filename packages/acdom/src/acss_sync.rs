@@ -914,6 +914,10 @@ impl acss::Host for Facts<'_> {
         self.slot_elements(NodeId::from_u64(slot.as_u64()))
     }
 
+    fn default_language(&self) -> Option<&str> {
+        self.0.nodes.page_language.as_deref()
+    }
+
     fn auto_direction(&self, node: acss::NodeId) -> Option<acss::properties::keywords::Direction> {
         self.0.acss_auto_direction(NodeId::from_u64(node.as_u64()))
     }

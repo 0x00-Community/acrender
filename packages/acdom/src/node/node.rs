@@ -1315,7 +1315,7 @@ impl Node {
             }
             current = node.parent.map(|p| self.with(p));
         }
-        None
+        self.tree().page_language.as_deref()
     }
 
     /// acrender: a form control is drawn as a native widget unless its `appearance` is `none`
