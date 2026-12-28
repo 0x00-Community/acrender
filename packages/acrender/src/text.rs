@@ -39,7 +39,6 @@ use line_run::LineRun;
 use painted::{PaintedRun, Part, Which};
 
 pub(crate) use decoration::{ResolvedDecoration, resolved_decoration};
-pub(crate) use painted::text_stroke;
 pub(crate) use shadow::{TextShadow, text_shadows};
 
 /// The pieces of the inline elements with an outline (border boxes, device px)
@@ -1584,7 +1583,10 @@ pub(crate) fn stroke_text<'a>(
                     moved,
                     cut: cut_here,
                     blank,
-                    parts: Part::of(&looks, &chosen, scale),
+                    parts: match own {
+                        Some(own) => Part::of(&looks, &chosen, *own.color()),
+                        None => Vec::new(),
+                    },
                     marks: marks.map(|marks| marks.up_to(cut_here.map(|(limit, _)| limit))),
                     decorations: Vec::new(),
                     across: (across.0.into(), across.1.into()),
@@ -1653,22 +1655,31 @@ pub(crate) fn stroke_text<'a>(
                         highlight_colors(&highlights, run_node_id, (run_x0, run_x1), own)
                     }
                 };
-                for (on, lines) in highlights.iter().zip(&mut lines_there) {
-                    let look = on.look(run_node_id);
-                    let Some(deco) = look.and_then(|look| look.decoration.clone()) else {
-                        continue;
-                    };
-                    lines.push(LineDecoration {
-                        node_id: run_node_id,
-                        first_line: true,
-                        shift: moved,
-                        deco,
-                        covered: on.within((run_x0, run_x1)).collect(),
-                        own: Some(geometry.clone()),
-                        first: None,
-                        selected: Vec::new(),
-                        runs: ink_run.into_iter().collect(),
-                    });
+                for (place, lines) in lines_there.iter_mut().enumerate() {
+                    let looks = painted.looks_on(&highlights[..=place], (run_x0, run_x1));
+                    let mut last = None;
+                    for (x0, x1, look) in looks {
+                        let Some(deco) = look.decoration.clone() else {
+                            continue;
+                        };
+                        if last.replace(deco.clone()) == Some(deco.clone())
+                            && let Some(line) = lines.last_mut()
+                        {
+                            line.covered.push((x0, x1));
+                            continue;
+                        }
+                        lines.push(LineDecoration {
+                            node_id: run_node_id,
+                            first_line: true,
+                            shift: moved,
+                            deco,
+                            covered: vec![(x0, x1)],
+                            own: Some(geometry.clone()),
+                            first: None,
+                            selected: Vec::new(),
+                            runs: ink_run.into_iter().collect(),
+                        });
+                    }
                 }
                 for &at in decorated.iter() {
                     let entry = &stack[at];
@@ -1745,9 +1756,9 @@ pub(crate) fn stroke_text<'a>(
         let decorations = lines_of(deco_boxes);
         let of_highlights: Vec<_> = lines_there.iter().flat_map(|own| lines_of(own)).collect();
         if mask.is_none() {
-            painted::paint_shadows(scene, &runs, &decorations, named, transform, scale);
+            painted::paint_shadows(scene, &runs, &decorations, transform, scale);
         }
-        if named {
+        if !highlights.is_empty() {
             painted::paint_behind(scene, &runs, &highlights, transform);
         }
         if !highlights.is_empty() {
@@ -1793,10 +1804,6 @@ pub(crate) fn stroke_text<'a>(
                 }
                 for (place, part) in painted.parts.iter().enumerate() {
                     let color = part.color().unwrap_or(painted.color);
-                    let own = part.stroke.as_ref();
-                    let stroke = own.map_or(stroke, |own| {
-                        own.as_ref().and_then(|(_, color)| *color).unwrap_or(color)
-                    });
                     painted.paint(scene, (color, stroke), at, Which::Part(place));
                 }
                 if let (Some(marks), Some(own)) = (&painted.marks, painted.style) {
@@ -1854,32 +1861,42 @@ fn selected_glyphs(run: &LineRun<'_>, places: &[(usize, f64, f64)]) -> Vec<bool>
     chosen.into_iter().map(|c| c == Some(true)).collect()
 }
 
-/// acrender: the stretches of what is from `x0` to `x1` on a line that highlights of the text of `node` colour,
-/// with the colour of the last that gives one there, `own` where none does
-fn highlight_colors(
+/// acrender: the stretches of what is from `x0` to `x1` on a line that highlights of the text of `node` are on, with
+/// those that are
+fn highlight_pieces(
     highlights: &[OnLine<'_>],
     node: NodeId,
     (x0, x1): (f64, f64),
-    own: Option<Color>,
-) -> Vec<(f64, f64, Color)> {
+) -> Vec<(f64, f64, Vec<usize>)> {
     let mut on = Vec::new();
-    for highlight in highlights {
-        let Some(look) = highlight.look(node) else {
-            continue;
-        };
-        on.extend((highlight.within((x0, x1))).map(|(from, to)| (from, to, look.color)));
+    for (place, highlight) in highlights.iter().enumerate() {
+        if highlight.look(node).is_some() {
+            on.extend((highlight.within((x0, x1))).map(|(from, to)| (from, to, place)));
+        }
     }
     let mut edges: Vec<f64> = on.iter().flat_map(|&(from, to, _)| [from, to]).collect();
     edges.sort_by(f64::total_cmp);
     edges.dedup();
+    let pieces = edges.windows(2).map(|edge| {
+        let here = on.iter().filter(|on| on.0 <= edge[0] && on.1 >= edge[1]);
+        (edge[0], edge[1], here.map(|on| on.2).collect())
+    });
+    pieces
+        .filter(|(.., on): &(_, _, Vec<_>)| !on.is_empty())
+        .collect()
+}
+
+/// acrender: those that they colour, with the colour of the last that gives one there, `own` where none does
+fn highlight_colors(
+    highlights: &[OnLine<'_>],
+    node: NodeId,
+    across: (f64, f64),
+    own: Option<Color>,
+) -> Vec<(f64, f64, Color)> {
     let mut colored: Vec<(f64, f64, Color)> = Vec::new();
-    for edge in edges.windows(2) {
-        let [from, to] = [edge[0], edge[1]];
-        let here = || on.iter().filter(|on| on.0 <= from && on.1 >= to);
-        if here().next().is_none() {
-            continue;
-        }
-        let Some(color) = here().rev().find_map(|on| on.2).or(own) else {
+    for (from, to, on) in highlight_pieces(highlights, node, across) {
+        let mut colors = (on.iter().rev()).filter_map(|&at| highlights[at].look(node)?.color);
+        let Some(color) = colors.next().or(own) else {
             continue;
         };
         match colored.last_mut() {
@@ -1927,9 +1944,10 @@ pub(crate) fn behind_selection(
                 after.1 = end;
             }
         }
-        let mut fill = |shift: Vec2, (x0, x1): (f64, f64), color: Option<Color>| {
+        let mut fill = |node, shift: Vec2, (x0, x1): (f64, f64), color: Option<Color>| {
             behind.extend(color.map(|color| Behind {
                 line: line_idx,
+                node,
                 shift,
                 rect: Rect::new(x0, rect.y0, x1, rect.y1),
                 color,
@@ -1958,10 +1976,13 @@ pub(crate) fn behind_selection(
                 } else {
                     x1.min(rect.x1)
                 };
-                if (shift == kurbo::Vec2::ZERO && color == of_root) || x1 <= x0 {
+                let relative = selected
+                    .look(id)
+                    .is_some_and(crate::selection::Look::is_relative);
+                if (shift == kurbo::Vec2::ZERO && color == of_root && !relative) || x1 <= x0 {
                     continue;
                 }
-                fill(shift, (x0, x1), color);
+                fill(id, shift, (x0, x1), color);
                 own.push((x0, x1));
             }
         }
@@ -1969,7 +1990,7 @@ pub(crate) fn behind_selection(
         let mut from = rect.x0;
         for (x0, x1) in own.into_iter().chain([(rect.x1, rect.x1)]) {
             if x0 > from {
-                fill(Vec2::ZERO, (from, x0), of_root);
+                fill(root, Vec2::ZERO, (from, x0), of_root);
             }
             from = from.max(x1);
         }

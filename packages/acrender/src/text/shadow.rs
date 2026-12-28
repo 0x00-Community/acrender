@@ -6,6 +6,7 @@ use peniko::{Fill, Mix};
 
 use crate::color::Color;
 use crate::values::{self, ComputedStyle};
+use acdom::acss::values::color::AbsoluteColor;
 
 /// One `text-shadow`, its lengths in (zoomed) CSS pixels
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,11 +17,16 @@ pub(crate) struct TextShadow {
 }
 
 /// The shadows of `style`'s text, the last one (drawn first) first
-pub(crate) fn text_shadows(style: &ComputedStyle) -> impl Iterator<Item = TextShadow> + '_ {
+///
+/// `current` is what `currentcolor` is in them
+pub(crate) fn text_shadows<'a>(
+    style: &'a ComputedStyle,
+    current: &'a AbsoluteColor,
+) -> impl Iterator<Item = TextShadow> + 'a {
     let px = |v: f32| values::zoomed(style, v) as f64;
     let shadows = style.groups.text_shadow().0.iter().rev();
     shadows.map(move |shadow| TextShadow {
-        color: values::color(style, &shadow.color),
+        color: values::color_against(&shadow.color, current),
         offset: Vec2::new(px(shadow.x), px(shadow.y)),
         blur: px(shadow.blur),
     })

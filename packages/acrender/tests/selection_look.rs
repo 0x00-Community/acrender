@@ -137,14 +137,19 @@ fn the_shadows_of_selected_text_are_the_highlights() {
     let own = "p { text-shadow: 1px 1px red }";
     expect(own, Some(DEFAULT), &[(RED, 6), (BLACK, 6)]);
     let none = format!("{own} p::selection {{ background: rgb(230, 230, 230) }}");
-    expect(&none, Some(GREY), &[(RED, 3), (BLACK, 3), (BLACK, 3)]);
+    expect(&none, Some(GREY), &[(RED, 6), (BLACK, 3), (BLACK, 3)]);
     // shadows alone leave the default highlight
     let other = format!("{own} p::selection {{ text-shadow: 1px 1px blue }}");
     expect(
         &other,
         Some(DEFAULT),
-        &[(RED, 3), (BLUE, 3), (BLACK, 3), (BLACK, 3)],
+        &[(RED, 6), (BLUE, 3), (BLACK, 3), (BLACK, 3)],
     );
+    // the text's own are under what is behind it
+    for css in [own, &none] {
+        let kinds: Vec<char> = named(css, &[], Some((1, 4))).iter().map(|p| p.0).collect();
+        assert_eq!(kinds[..3], ['a', '#', 'a'], "{css}");
+    }
 }
 
 #[test]
@@ -374,16 +379,15 @@ fn a_name_highlights_its_text_once_and_no_white_space_at_the_end_of_a_line() {
 
 /// Highlighted text has the outlines its highlight says, not those of the text, but under the default look
 #[test]
-fn highlighted_text_is_outlined_as_its_highlight_says() {
-    let css = "p { -webkit-text-stroke: 1px red } ::highlight(y) { -webkit-text-stroke: 1px blue }\
-               ::highlight(x) { color: rgb(255, 230, 150) }";
+fn text_that_a_rule_highlights_has_no_outlines() {
+    let css = "p { -webkit-text-stroke: 1px red } ::highlight(y) { -webkit-text-stroke: 1px blue; \
+               -webkit-text-fill-color: red } ::highlight(x) { color: rgb(255, 230, 150) }";
     let names: &[(&str, &[(usize, usize)])] = &[("x", &[(0, 2)]), ("y", &[(2, 4)])];
     let wanted = [
         ('a', BLACK, 4, 6),
         ('a', RED, 4, 6),
         ('a', YELLOW, 0, 2),
         ('a', BLACK, 2, 4),
-        ('a', BLUE, 2, 4),
     ];
     assert_eq!(named(css, names, None), wanted);
     let selected = named(css, &[], Some((0, 6)));
@@ -391,4 +395,26 @@ fn highlighted_text_is_outlined_as_its_highlight_says() {
         selected,
         [('#', DEFAULT, 0, 6), ('a', BLACK, 0, 6), ('a', RED, 0, 6)]
     );
+}
+
+/// `currentcolor` in a highlight without a colour of its own is that of the text with those under it
+#[test]
+fn a_highlight_paints_in_the_colour_that_the_text_has_under_it() {
+    let css = "p { color: red } ::highlight(x) { color: blue } \
+               ::highlight(y) { background: currentcolor; text-decoration: underline }";
+    let names: &[(&str, &[(usize, usize)])] = &[("x", &[(0, 3)]), ("y", &[(1, 5)])];
+    let behind = |painted: &[(char, Rgb, usize, usize)], kind| -> Vec<_> {
+        let pieces = painted.iter().filter(|piece| piece.0 == kind);
+        pieces
+            .map(|&(_, color, from, to)| (color, from, to))
+            .collect()
+    };
+    let painted = named(css, names, None);
+    assert_eq!(behind(&painted, '#'), [(BLUE, 1, 3), (RED, 3, 5)]);
+    assert_eq!(behind(&painted, '_'), [(BLUE, 1, 3), (RED, 3, 5)]);
+    let css =
+        "p { color: red } ::highlight(x) { color: blue } ::selection { background: currentcolor }";
+    let painted = named(css, &[("x", &[(2, 4)])], Some((1, 6)));
+    let wanted = [(RED, 1, 2), (BLUE, 2, 4), (RED, 4, 6)];
+    assert_eq!(behind(&painted, '#'), wanted);
 }

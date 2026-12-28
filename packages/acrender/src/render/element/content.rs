@@ -283,8 +283,7 @@ impl ElementCx<'_, '_> {
                 let moves = crate::text::Moves::of_root(self.context.dom, self.node.id, self.scale);
                 let layout = &text_layout.layout;
                 behind = crate::text::behind_selection(layout, self.node.id, selected, &moves);
-                // (over the shadows of the text when names highlight it too)
-                if !selected.is_named() {
+                if !selected.is_painted_with_text() {
                     crate::text::draw_behind(scene, transform, &std::mem::take(&mut behind));
                 }
             }
@@ -424,19 +423,20 @@ impl ElementCx<'_, '_> {
                     .get(self.node.id)
                     .unwrap_or_default();
                 let places = input_data.editor.selection_geometry();
-                if let Some(highlight) = selected.highlight(self.node.id) {
-                    for (rect, _line_idx) in places.iter() {
-                        scene.fill(
-                            Fill::NonZero,
-                            transform,
-                            highlight,
-                            None,
-                            &convert_rect(rect),
-                        );
-                    }
+                let color = selected.highlight(self.node.id);
+                let pieces = places.iter().flat_map(|(rect, line)| {
+                    Some(crate::selection::Behind {
+                        line: *line,
+                        node: self.node.id,
+                        shift: kurbo::Vec2::ZERO,
+                        rect: convert_rect(rect),
+                        color: color?,
+                    })
+                });
+                let mut behind: Vec<_> = pieces.collect();
+                if !selected.is_painted_with_text() {
+                    crate::text::draw_behind(scene, transform, &std::mem::take(&mut behind));
                 }
-                repainted = selected
-                    .repainted_at(places.iter().map(|(rect, line)| (*line, rect.x0, rect.x1)));
                 if let Some(cursor) = input_data.editor.cursor_geometry(1.5) {
                     let caret_color = match &self.style.groups.caret_color().caret {
                         AutoOr::Auto => values::current_color(&self.style),
@@ -451,6 +451,8 @@ impl ElementCx<'_, '_> {
                         &convert_rect(&cursor),
                     );
                 };
+                let places = places.iter().map(|(rect, line)| (*line, rect.x0, rect.x1));
+                repainted = selected.repainted_at(places, behind);
             }
 
             // Render text

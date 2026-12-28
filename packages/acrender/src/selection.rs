@@ -4,15 +4,17 @@
 //! A highlight inherits along the elements (css-pseudo-4), which acss sees to. What Chrome 159 does with
 //! it: once a colour or a background is declared the default highlight of the selection is gone (no
 //! background declared is none), the declared colour goes for the glyphs (over `-webkit-text-fill-color`)
-//! and their decorations, and once any rule applies the text's own shadows are not drawn. Where a name
-//! highlights some of the text too, those shadows are, under the backgrounds of all the highlights; what
-//! is highlighted by several has the colour of the last that has one, and the shadows and the lines of all.
+//! and their decorations, and once any rule applies the text has no outlines. Its own shadows are under the
+//! backgrounds of the highlights, also under the default one. What is highlighted by several has the colour of the last that has one, and
+//! the shadows and the lines of all; `currentcolor` in one that has none is the colour of those under it.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use acdom::acss::{Highlight, HighlightOf};
+use acdom::acss::values::color::{AbsoluteColor, ComputedColor};
+use acdom::acss::{ComputedStyle, Highlight, HighlightOf};
 use acdom::node::{TextBrush, text_range_geometry};
 use acdom::{BaseDocument, NodeId};
 use kurbo::{Rect, Vec2};
@@ -20,7 +22,7 @@ use parley::Layout;
 
 use crate::SELECTION_COLOR;
 use crate::color::Color;
-use crate::text::{ResolvedDecoration, TextShadow, resolved_decoration, text_shadows, text_stroke};
+use crate::text::{ResolvedDecoration, TextShadow, resolved_decoration, text_shadows};
 use crate::values;
 
 /// The look of the selected text of one element, or of its text that a name highlights
@@ -33,9 +35,19 @@ pub(crate) struct Look {
     /// The shadows of the selected glyphs; `None` when no rule applies (they keep their own)
     pub(crate) shadows: Option<Arc<[TextShadow]>>,
     pub(crate) decoration: Option<ResolvedDecoration>,
-    /// How wide the outlines of the glyphs are (px) and their colour, `None` for that of the text, where a rule
-    /// applies: the text's own `-webkit-text-stroke` does not go for highlighted text then
-    pub(crate) stroke: Option<(f64, Option<Color>)>,
+    /// What `currentcolor` is in the highlights over it, where it gives the text a colour
+    current: Option<AbsoluteColor>,
+    /// Its style, where some of the above is in the colour that the text has under it
+    relative: Option<Relative>,
+}
+
+#[derive(Clone, Debug)]
+struct Relative(Arc<ComputedStyle>);
+
+impl PartialEq for Relative {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl Look {
@@ -51,14 +63,36 @@ impl Look {
         let style = &own.style;
         let is_default = of == HighlightOf::Selection && !own.background && !own.color;
         let colored = own.color && !own.color_from_text;
+        let relative = !colored && is_relative(style);
         Self {
             background: (!is_default)
                 .then(|| values::color(style, style.groups.background_color())),
             color: colored.then(|| values::current_color(style)),
-            shadows: Some(text_shadows(style).collect()),
+            shadows: Some(text_shadows(style, style.color()).collect()),
             decoration: resolved_decoration(style, style.color()),
-            stroke: Some(text_stroke(style)),
+            current: colored.then(|| *style.color()),
+            relative: relative.then(|| Relative(style.clone())),
         }
+    }
+
+    /// Whether it depends on the highlights under it
+    pub(crate) fn is_relative(&self) -> bool {
+        self.relative.is_some()
+    }
+
+    /// It over text that is `current` without it, which it changes to what that is with it
+    pub(crate) fn over(&self, current: &mut AbsoluteColor) -> Cow<'_, Self> {
+        *current = self.current.unwrap_or(*current);
+        let Some(Relative(style)) = &self.relative else {
+            return Cow::Borrowed(self);
+        };
+        let background = style.groups.background_color();
+        Cow::Owned(Self {
+            background: (self.background).map(|_| values::color_against(background, current)),
+            shadows: Some(text_shadows(style, current).collect()),
+            decoration: resolved_decoration(style, current),
+            ..self.clone()
+        })
     }
 
     /// The highlight behind the text; `None` when nothing shows
@@ -70,6 +104,17 @@ impl Look {
     fn repaints_text(&self) -> bool {
         self.color.is_some() || self.shadows.is_some()
     }
+}
+
+/// Whether what a highlight with this style paints is in its `color`
+fn is_relative(style: &ComputedStyle) -> bool {
+    let absolute = |color: &ComputedColor| matches!(color, ComputedColor::Absolute(_));
+    let g = &style.groups;
+    let mut shadows = g.text_shadow().0.iter();
+    !absolute(g.background_color())
+        || shadows.any(|shadow| !absolute(&shadow.color))
+        || (resolved_decoration(style, style.color()).is_some()
+            && !absolute(g.text_decoration_color()))
 }
 
 /// The part of an inline root's text that a name highlights
@@ -86,6 +131,8 @@ pub(crate) struct Selected {
     pub(crate) range: (usize, usize),
     /// Whether the selection goes on after the end of the text
     pub(crate) goes_on: bool,
+    /// Whether some of the text has shadows
+    shadowed: bool,
     /// The elements that have a look of their own; the default highlight for any other
     looks: Vec<(NodeId, Look)>,
     /// Those painted first first
@@ -110,10 +157,13 @@ impl Selected {
         !self.looks.is_empty()
     }
 
-    /// Whether names highlight some of the text: the backgrounds of all the highlights are painted with it
-    /// then, over its shadows
-    pub(crate) fn is_named(&self) -> bool {
-        !self.named.is_empty()
+    /// Whether the backgrounds of the highlights are painted with the text: over its shadows, and under those of
+    /// the highlights
+    pub(crate) fn is_painted_with_text(&self) -> bool {
+        let has_shadows = |look: &Look| look.shadows.is_some();
+        self.shadowed
+            || !self.named.is_empty()
+            || self.looks.iter().any(|(_, look)| has_shadows(look))
     }
 
     /// Where the glyphs that are drawn in other colours are, by line; `None` when none are. `behind` is what
@@ -143,16 +193,18 @@ impl Selected {
                 Some(behind),
             ));
         }
-        Repainted::of(layers, self.is_named())
+        Repainted::of(layers, !self.named.is_empty())
     }
 
-    /// The same for the lines of a text field, whose editor knows where its selection is
+    /// The same for the lines of a text field, whose editor knows where its selection is. `behind` as for `repainted`
     pub(crate) fn repainted_at(
         &self,
         places: impl Iterator<Item = (usize, f64, f64)>,
+        behind: Vec<Behind>,
     ) -> Option<Repainted> {
         let any = self.looks.iter().any(|(_, look)| look.repaints_text());
-        let layer = any.then(|| Layer::new(places.collect(), self.looks.clone(), Some(Vec::new())));
+        let layer = (any || !behind.is_empty())
+            .then(|| Layer::new(places.collect(), self.looks.clone(), Some(behind)));
         Repainted::of(layer.into_iter().collect(), false)
     }
 }
@@ -161,6 +213,8 @@ impl Selected {
 #[derive(Clone, Debug)]
 pub(crate) struct Behind {
     pub(crate) line: usize,
+    /// The element whose look it is of
+    pub(crate) node: NodeId,
     /// How far the spans it is in move it
     pub(crate) shift: Vec2,
     pub(crate) rect: Rect,
@@ -317,11 +371,17 @@ impl<'dom> Selections<'dom> {
         ids
     }
 
+    fn has_shadows(&self, node: NodeId) -> bool {
+        let style = self.doc.get_node(node).and_then(|n| n.style());
+        style.is_some_and(|style| !style.groups.text_shadow().0.is_empty())
+    }
+
     /// What names highlight of the text of the inline root `node`
     fn named(&self, node: NodeId) -> Vec<Named> {
-        let Some(of_node) = self.named.get(&node) else {
+        let of_node = self.named.get(&node).map_or(&[][..], Vec::as_slice);
+        if of_node.is_empty() {
             return Vec::new();
-        };
+        }
         let texts = self.texts_in(node);
         let named = of_node.iter().map(|(name, ranges)| {
             let (name, known) = &self.names[*name];
@@ -352,9 +412,13 @@ impl<'dom> Selections<'dom> {
                 .into_iter()
                 .collect();
             let named = self.named(node);
-            return (!looks.is_empty() || !named.is_empty()).then_some(Selected {
+            let is_field = self.doc.get_node(node).is_some_and(|n| n.is_focussed());
+            let shadowed = is_field && self.has_shadows(node);
+            let any = shadowed || !looks.is_empty() || !named.is_empty();
+            return any.then_some(Selected {
                 looks,
                 named,
+                shadowed,
                 ..Selected::default()
             });
         };
@@ -365,7 +429,9 @@ impl<'dom> Selections<'dom> {
             .and_then(|e| e.inline_layout_data.as_deref());
         let goes_on =
             self.last != Some(node) && layout.is_some_and(|text| range.1 >= text.text.len());
-        let looks = self.texts_in(node).into_iter().filter_map(|id| {
+        let texts = self.texts_in(node);
+        let shadowed = texts.iter().any(|&id| self.has_shadows(id));
+        let looks = texts.into_iter().filter_map(|id| {
             let look = match self
                 .doc
                 .get_node(id)
@@ -381,6 +447,7 @@ impl<'dom> Selections<'dom> {
         Some(Selected {
             range,
             goes_on,
+            shadowed,
             looks: looks.collect(),
             named: self.named(node),
         })

@@ -1,9 +1,11 @@
 //! acrender: the runs of a line as they are painted. Those of a line are gathered first, with the
 //! decorations of the line: shadows and the lines under and over the text go under all of it, and a line
 //! through it over it (css-text-decor-4 §5).
+use std::borrow::Cow;
+
 use acde_scene::PaintScene;
 use acdom::acss::ComputedStyle;
-use acdom::acss::values::color::ComputedColor;
+use acdom::acss::values::color::AbsoluteColor;
 use acdom::acss::values::svg::{PaintLayer, PaintOrder};
 use acdom::fonts::Synthetic;
 use kurbo::{Affine, Cap, Join, Rect, Stroke};
@@ -13,10 +15,10 @@ use skrifa::raw::TableProvider as _;
 
 use super::line_run::LineRun;
 use super::shadow::{draw_text_shadows, text_shadows};
-use super::{decoration, emphasis, snap_to_device};
+use super::{decoration, emphasis, highlight_pieces, snap_to_device};
 use crate::FONT_EMBOLDEN_ENABLED;
 use crate::color::Color;
-use crate::selection::{Look, OnLine};
+use crate::selection::{Behind, Look, OnLine};
 
 pub(super) struct PaintedRun<'a> {
     pub(super) run: LineRun<'a>,
@@ -49,10 +51,10 @@ pub(super) struct PaintedRun<'a> {
 /// The glyphs of a run that are in the same highlights
 pub(super) struct Part<'a> {
     /// How those highlights look, the first painted first
-    looks: Vec<&'a Look>,
+    looks: Vec<Cow<'a, Look>>,
     has: Vec<bool>,
-    /// The pen its outlines are drawn with: not that of the run where a rule applies
-    pub(super) stroke: Option<Option<(Stroke, Option<Color>)>>,
+    /// Whether its outlines are drawn: not where a rule applies
+    outlined: bool,
 }
 
 impl Part<'_> {
@@ -61,8 +63,13 @@ impl Part<'_> {
         self.looks.iter().rev().find_map(|look| look.color)
     }
 
-    /// The glyphs of a run that are highlighted: `chosen`, which of them each of `looks` is on
-    pub(super) fn of<'a>(looks: &[&'a Look], chosen: &[Vec<bool>], scale: f64) -> Vec<Part<'a>> {
+    /// The glyphs of a run that are highlighted: `chosen`, which of them each of `looks` is on. `current` is what
+    /// `currentcolor` is in the run
+    pub(super) fn of<'a>(
+        looks: &[&'a Look],
+        chosen: &[Vec<bool>],
+        current: AbsoluteColor,
+    ) -> Vec<Part<'a>> {
         let count = chosen.first().map_or(0, Vec::len);
         let mut parts: Vec<(Vec<usize>, Part<'a>)> = Vec::new();
         for glyph in 0..count {
@@ -73,11 +80,14 @@ impl Part<'_> {
             }
             let at = parts.iter().position(|(of, _)| *of == on);
             let at = at.unwrap_or_else(|| {
-                let looks: Vec<_> = on.iter().map(|&at| looks[at]).collect();
-                let has = vec![false; count];
-                let stroke = looks.iter().rev().find_map(|look| look.stroke);
-                let stroke = stroke.map(|(width, color)| Some((pen(width * scale)?, color)));
-                let part = Part { looks, has, stroke };
+                let mut current = current;
+                let looks = on.iter().map(|&at| looks[at].over(&mut current));
+                let looks: Vec<_> = looks.collect();
+                let part = Part {
+                    outlined: looks.iter().all(|look| look.shadows.is_none()),
+                    looks,
+                    has: vec![false; count],
+                };
                 parts.push((on, part));
                 parts.len() - 1
             });
@@ -145,15 +155,12 @@ impl PaintedRun<'_> {
         if matches!(chosen, Which::Rest) && (0..count).all(|glyph| !self.is(glyph, chosen)) {
             return;
         }
-        let own = || self.stroke.as_ref().map(|(pen, _)| pen);
-        let pen = match chosen {
-            Which::Part(at) => match &self.parts[at].stroke {
-                Some(stroke) => stroke.as_ref().map(|(pen, _)| pen),
-                None => own(),
-            },
-            _ => own(),
+        let outlined = match chosen {
+            Which::Part(at) => self.parts[at].outlined,
+            _ => true,
         };
-        let outlines = pen.map(|pen| (stroke, pen.into()));
+        let pen = self.stroke.as_ref().filter(|_| outlined);
+        let outlines = pen.map(|(pen, _)| (stroke, pen.into()));
         let filled = (paint, StyleRef::from(Fill::NonZero));
         let (first, second) = match self.stroke_first {
             true => (outlines, Some(filled)),
@@ -222,6 +229,38 @@ impl PaintedRun<'_> {
         scene.pop_layer();
     }
 
+    /// How the last of `highlights` looks on what is from `x0` to `x1` on the line, over the others
+    pub(super) fn looks_on<'a>(
+        &self,
+        highlights: &[OnLine<'a>],
+        across: (f64, f64),
+    ) -> Vec<(f64, f64, Cow<'a, Look>)> {
+        let node = self.run.style().brush.id;
+        let Some((last, below)) = highlights.split_last() else {
+            return Vec::new();
+        };
+        let Some(look) = last.look(node) else {
+            return Vec::new();
+        };
+        let style = self.style.filter(|_| look.is_relative());
+        let Some(style) = style else {
+            let places = last.within(across);
+            return places
+                .map(|(x0, x1)| (x0, x1, Cow::Borrowed(look)))
+                .collect();
+        };
+        let pieces = highlight_pieces(highlights, node, across).into_iter();
+        let pieces = pieces.filter(|(.., on)| on.last() == Some(&below.len()));
+        let look = |(x0, x1, on): (f64, f64, Vec<usize>)| {
+            let mut current = *style.color();
+            for look in on.iter().filter_map(|&at| below.get(at)?.look(node)) {
+                look.over(&mut current);
+            }
+            (x0, x1, look.over(&mut current))
+        };
+        pieces.map(look).collect()
+    }
+
     /// A box that the glyphs do not reach out of
     fn reach(&self) -> Rect {
         let size = f64::from(self.run.run().font_size());
@@ -243,27 +282,14 @@ impl PaintedRun<'_> {
 
 /// The pen for the outlines of text in `style`, in device pixels, and its colour
 pub(super) fn stroke_of(style: &ComputedStyle, scale: f64) -> Option<(Stroke, Color)> {
-    let (width, color) = text_stroke(style);
-    let color = color.unwrap_or_else(|| crate::values::current_color(style));
-    Some((pen(width * scale)?, color))
-}
-
-/// How wide the outlines of text in `style` are, in px, and their colour, `None` for that of the text
-pub(crate) fn text_stroke(style: &ComputedStyle) -> (f64, Option<Color>) {
     let width = style.groups._webkit_text_stroke_width().0;
-    let color = match style.groups._webkit_text_stroke_color() {
-        ComputedColor::CurrentColor => None,
-        color => Some(crate::values::color(style, color)),
-    };
-    (crate::values::zoomed(style, width).into(), color)
-}
-
-fn pen(width: f64) -> Option<Stroke> {
+    let width = f64::from(crate::values::zoomed(style, width)) * scale;
+    let color = style.groups._webkit_text_stroke_color();
     let pen = Stroke::new(width)
         .with_join(Join::Miter)
         .with_miter_limit(4.0)
         .with_caps(Cap::Butt);
-    (width > 0.0).then_some(pen)
+    (width > 0.0).then(|| (pen, crate::values::color(style, color)))
 }
 
 /// Whether the outlines are under the text (`paint-order`)
@@ -284,13 +310,11 @@ fn has_colors(font: &FontData) -> bool {
     })
 }
 
-/// The shadows of the text of a line, with those of its decorations, which are in the colours of the shadows;
-/// under highlighted text too where that is highlighted by a name (`named`)
+/// The shadows of the text of a line, with those of its decorations, which are in the colours of the shadows
 pub(super) fn paint_shadows(
     scene: &mut impl PaintScene,
     runs: &[PaintedRun<'_>],
     lines: &[decoration::Lines<'_>],
-    named: bool,
     transform: Affine,
     scale: f64,
 ) {
@@ -314,7 +338,7 @@ pub(super) fn paint_shadows(
         let bounds = of().fold(glyphs, |all, lines| all.union(lines.bounds(across)));
         draw_text_shadows(
             scene,
-            text_shadows(style),
+            text_shadows(style, style.color()),
             scale,
             transform,
             bounds,
@@ -323,9 +347,7 @@ pub(super) fn paint_shadows(
                     lines.paint(scene, at, None, Some((color, across)));
                 }
                 for run in group {
-                    // the selected glyphs keep the text's own shadows only under the default highlight
-                    let which = if named { Which::All } else { run.rest() };
-                    run.paint_shape(scene, color, at, which);
+                    run.paint_shape(scene, color, at, Which::All);
                     if let Some(marks) = &run.marks {
                         marks.paint(scene, scale, color, at);
                     }
@@ -355,6 +377,44 @@ pub(super) fn paint_shadows_of_highlights(
     }
 }
 
+/// A piece of what is behind the selection, in the colours that the highlights `below` it, the last of which it is,
+/// give the text there
+fn paint_behind_selection(
+    scene: &mut impl PaintScene,
+    runs: &[PaintedRun<'_>],
+    below: &[OnLine<'_>],
+    piece: &Behind,
+    transform: Affine,
+) {
+    let transform = transform * Affine::translate(piece.shift);
+    let mut fill = |x0: f64, x1: f64, color: Color| {
+        let rect = Rect::new(x0, piece.rect.y0, x1, piece.rect.y1);
+        scene.fill(Fill::NonZero, transform, color, None, &rect);
+    };
+    let look = below.last().and_then(|own| own.look(piece.node));
+    let mut from = piece.rect.x0;
+    if below.len() > 1 && look.is_some_and(Look::is_relative) {
+        for run in runs {
+            let within = (run.across.0.max(from), run.across.1.min(piece.rect.x1));
+            if run.run.style().brush.id != piece.node || within.1 <= within.0 {
+                continue;
+            }
+            for (x0, x1, look) in run.looks_on(below, within) {
+                if x0 > from {
+                    fill(from, x0, piece.color);
+                }
+                if let Some(color) = look.highlight() {
+                    fill(x0, x1, color);
+                }
+                from = x1;
+            }
+        }
+    }
+    if piece.rect.x1 > from {
+        fill(from, piece.rect.x1, piece.color);
+    }
+}
+
 /// What is behind the highlighted text of a line, one highlight over the other, as high as the font of the
 /// text has it
 pub(super) fn paint_behind(
@@ -363,16 +423,19 @@ pub(super) fn paint_behind(
     highlights: &[OnLine<'_>],
     transform: Affine,
 ) {
-    for highlight in highlights {
+    for (place, highlight) in highlights.iter().enumerate() {
+        let below = &highlights[..=place];
         if let Some(behind) = highlight.behind {
-            crate::text::draw_behind(scene, transform, behind);
+            for piece in behind {
+                paint_behind_selection(scene, runs, below, piece, transform);
+            }
             continue;
         }
         for run in runs.iter().filter(|run| run.shown) {
-            let look = highlight.look(run.run.style().brush.id);
-            let Some(color) = look.and_then(Look::highlight) else {
+            let looks = run.looks_on(below, run.across);
+            if looks.is_empty() {
                 continue;
-            };
+            }
             let font = run.run.span_metrics();
             let baseline = f64::from(run.run.baseline());
             let (top, bottom) = (
@@ -380,7 +443,10 @@ pub(super) fn paint_behind(
                 baseline + f64::from(font.descent),
             );
             let transform = transform * Affine::translate(run.moved);
-            for (x0, x1) in highlight.within(run.across) {
+            for (x0, x1, look) in looks {
+                let Some(color) = look.highlight() else {
+                    continue;
+                };
                 let [x0, y0, x1, y1] = snap_to_device(transform, [x0, top, x1, bottom]);
                 let rect = Rect::new(x0, y0, x1, y1);
                 scene.fill(Fill::NonZero, transform, color, None, &rect);
