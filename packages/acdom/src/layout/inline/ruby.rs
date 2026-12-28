@@ -14,7 +14,7 @@
 //! - Annotations need room as the marks of `text-emphasis` do (`emphasis::moved`).
 //!
 //! An annotation does not follow its base onto a second line: it is over what is on the first one.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use acss::ComputedStyle;
@@ -97,11 +97,6 @@ struct Extent {
 }
 
 impl Extent {
-    const NONE: Self = Self {
-        drawn: [f32::NEG_INFINITY; 2],
-        exact: [f32::NEG_INFINITY; 2],
-    };
-
     /// The em box of text in the size `size`, `part` of which is over the baseline
     fn em(size: f32, part: f32) -> Self {
         let exact = [part * size, (1.0 - part) * size];
@@ -404,7 +399,7 @@ impl Rubies {
                 && (placed.of_line - baseline).abs() < 0.5
                 && (placed.x..placed.x + placed.width).contains(&x)
         });
-        there.map(|placed| placed.height).sum()
+        there.map(|placed| placed.height).fold(0.0, f32::max)
     }
 
     /// Whether the inline box `id` is an annotation
@@ -895,6 +890,35 @@ pub(super) fn place(text: &mut TextLayout) {
 /// The bytes of a line, and what is on it: from where to where, and how high
 type LineItems = (Range<usize>, Vec<(Range<f32>, Extent)>);
 
+/// The annotations on one side of a line that are equally far from it: they have one baseline, as in
+/// Chrome. How far that is follows from the highest of their bases, and of the annotations that are
+/// nearer. Each as it is drawn, and as it counts for the height of lines
+#[derive(Clone, Copy, Default)]
+struct Row {
+    /// Where the row starts, from the baseline of the line
+    near: [f32; 2],
+    /// How far its annotations reach from their baseline to the line, and away from it
+    inner: [f32; 2],
+    outer: [f32; 2],
+}
+
+impl Row {
+    fn add(&mut self, pair: &Pair, base: Extent) {
+        let (side, other) = if pair.under { (1, 0) } else { (0, 1) };
+        let of = |extent: Extent, side: usize| [extent.drawn[side], extent.exact[side]];
+        let most = |now: &mut [f32; 2], of: [f32; 2], around: f32| {
+            *now = [0, 1].map(|at| now[at].max(of[at] + around));
+        };
+        most(&mut self.near, of(base, side), 0.0);
+        most(&mut self.inner, of(pair.own, other), pair.around[other]);
+        most(&mut self.outer, of(pair.own, side), pair.around[side]);
+    }
+
+    fn far(&self) -> [f32; 2] {
+        [0, 1].map(|at| self.near[at] + self.inner[at] + self.outer[at])
+    }
+}
+
 fn annotations(text: &TextLayout) -> Vec<Annotation> {
     let pairs = &text.rubies.pairs;
     let mut found: Vec<Annotation> = Vec::with_capacity(pairs.len());
@@ -927,6 +951,10 @@ fn annotations(text: &TextLayout) -> Vec<Annotation> {
         lines.push((line.text_range(), items));
     }
     let all: Vec<_> = text.layout.lines().collect();
+    let mut rows: BTreeMap<(usize, bool, usize), Row> = BTreeMap::new();
+    let mut of_rows: Vec<((usize, bool, usize), Extent)> = Vec::with_capacity(pairs.len());
+    // those whose base the next one may be in: where that starts, and which row they are in
+    let mut inner: Vec<(usize, (usize, bool, usize))> = Vec::new();
     for pair in pairs {
         let id = |end| InlineEdge::ruby_id(pair.annotation, end);
         let Some((line, start)) = rooms.get(&id(false)).cloned() else {
@@ -940,8 +968,7 @@ fn annotations(text: &TextLayout) -> Vec<Annotation> {
             None => (start.start, metrics.inline_max_coord.max(start.end)),
         };
         let rtl = end.is_some_and(|(_, end)| end.start < start.start);
-        let items = &mut lines[line].1;
-        let inside = items.iter().filter(|(x, _)| {
+        let inside = lines[line].1.iter().filter(|(x, _)| {
             let middle = (x.start + x.end) / 2.0;
             left <= middle && middle <= right
         });
@@ -953,43 +980,47 @@ fn annotations(text: &TextLayout) -> Vec<Annotation> {
             true => 0.0,
             false => pair.over[side],
         };
-        let x = left - over_text(usize::from(rtl));
-        let across = (right - left + over_text(0) + over_text(1)).max(pair.width);
-        let (side, other) = if pair.under { (1, 0) } else { (0, 1) };
-        // from the baseline of the line away from it
-        let near = base.drawn[side] + pair.around[other];
-        let own = near + pair.own.drawn[other];
-        let far = base.exact[side]
-            + pair.around[0]
-            + pair.around[1]
-            + pair.own.exact[0]
-            + pair.own.exact[1];
-        let mut reach = Extent::NONE;
-        reach.exact[side] = far;
-        reach.drawn[side] = own + pair.own.drawn[side] + pair.around[side];
-        items.push((x..x + across, reach));
-        let line_side = match pair.under {
-            true => metrics.block_max_coord - metrics.baseline,
-            false => metrics.baseline - metrics.block_min_coord,
-        };
+        let mut row = (line, pair.under, 0);
+        while let Some((_, of)) = inner.pop_if(|(start, _)| *start >= pair.base.start) {
+            if (of.0, of.1) == (row.0, row.1) {
+                row.2 = row.2.max(of.2 + 1);
+            }
+        }
+        inner.push((pair.base.start, row));
+        rows.entry(row).or_default().add(pair, base);
+        of_rows.push((row, base));
         found.push(Annotation {
             node: pair.annotation,
             of_line: metrics.baseline,
-            height: reach.drawn[side] - base.drawn[side],
+            height: 0.0,
             line,
-            x,
-            width: across,
-            baseline: match pair.under {
-                true => metrics.baseline + own,
-                false => metrics.baseline - own,
-            },
-            bottom: match pair.under {
-                true => metrics.baseline + base.drawn[side],
-                false => metrics.baseline - base.drawn[side],
-            },
+            x: left - over_text(usize::from(rtl)),
+            width: (right - left + over_text(0) + over_text(1)).max(pair.width),
+            baseline: 0.0,
+            bottom: 0.0,
             under: pair.under,
-            beyond: far - line_side,
+            beyond: 0.0,
         });
+    }
+    let mut last: Option<((usize, bool, usize), [f32; 2])> = None;
+    for (row, of) in &mut rows {
+        if let Some((_, far)) = last.filter(|(last, _)| (last.0, last.1) == (row.0, row.1)) {
+            of.near = [0, 1].map(|at| of.near[at].max(far[at]));
+        }
+        last = Some((*row, of.far()));
+    }
+    for (annotation, (row, base)) in found.iter_mut().zip(of_rows) {
+        let of = &rows[&row];
+        let metrics = all[annotation.line].metrics();
+        let [drawn, exact] = of.far();
+        let (side, away, line_side) = match annotation.under {
+            true => (1, 1.0, metrics.block_max_coord - metrics.baseline),
+            false => (0, -1.0, metrics.baseline - metrics.block_min_coord),
+        };
+        annotation.height = drawn - base.drawn[side];
+        annotation.baseline = metrics.baseline + away * (of.near[0] + of.inner[0]);
+        annotation.bottom = metrics.baseline + away * of.near[0];
+        annotation.beyond = exact - line_side;
     }
     found
 }
@@ -1138,6 +1169,39 @@ mod tests {
                 "a 6 17 24 23",
                 "r 6 9 24 11",
                 "s 0 -1 36 11"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_annotations_of_a_line_have_one_baseline() {
+        let small = "<ruby>aa<rt id=r style='font-size: 6px'>b</rt></ruby>";
+        let big = "<ruby>aa<rt id=s style='font-size: 18px'>b</rt></ruby>";
+        assert_eq!(
+            boxes(&format!("<div>{small}{big}</div>")),
+            ["r 0 8 24 7", "s 24 -3 24 21"]
+        );
+        assert_eq!(
+            boxes(&format!("<div>{small}<br>{big}</div>")),
+            ["r 0 4 24 7", "s 0 30 24 21"]
+        );
+        // over the highest base
+        let higher = "<ruby><b style='font: 30px monospace'>a</b><rt id=s>b</rt></ruby>";
+        let plain = "<ruby>aa<rt id=r>b</rt></ruby>";
+        assert_eq!(
+            boxes(&format!("<div>{higher}{plain}</div>")),
+            ["r 18 -1 24 11", "s 0 -1 18 11"]
+        );
+        // and those further away over all of the nearer ones
+        let outer = |id: &str, inner: &str| format!("<ruby>{inner}<rt id={id}>c</rt></ruby>");
+        let (one, other) = (outer("a", big), outer("b", plain));
+        assert_eq!(
+            boxes(&format!("<div>{one}{other}</div>")),
+            [
+                "a 0 -1 24 11",
+                "r 24 15 24 11",
+                "s 0 7 24 21",
+                "b 24 -1 24 11"
             ]
         );
     }
