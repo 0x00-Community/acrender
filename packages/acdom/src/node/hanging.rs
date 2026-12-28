@@ -6,9 +6,16 @@ use parley::{Brush, Cluster, Line, PositionedLayoutItem};
 /// its right, on its left in an RTL layout (`rtl`), as Parley places it; `None` when nothing
 /// hangs. Chrome takes collapsible white space there out of the line, so no fragment, background
 /// or decoration covers it, and keeps preserved white space (`pre-wrap`) there as a fragment of
-/// its own (see [`Node::preserves_white_space`](crate::node::Node::preserves_white_space))
+/// its own (see [`Node::preserves_white_space`](crate::node::Node::preserves_white_space)). An
+/// ideographic space (U+3000) hangs as well, yet stays part of the text it is in: only what comes
+/// behind the last one is meant here
 pub fn hanging_white_space<B: Brush>(line: &Line<'_, B>, rtl: bool) -> Option<(f32, f32)> {
     let hanging = line.metrics().hanging_advance;
+    if hanging <= 0.0 {
+        return None;
+    }
+    let tail = behind_wide_characters(line, rtl);
+    let hanging = if tail < hanging - 0.01 { tail } else { hanging };
     if hanging <= 0.0 {
         return None;
     }
@@ -25,6 +32,32 @@ pub fn hanging_white_space<B: Brush>(line: &Line<'_, B>, rtl: bool) -> Option<(f
         true => (left, left + hanging),
         false => (right - hanging, right),
     })
+}
+
+/// How long the text is that `line` has behind its last character of three bytes, as an ideographic
+/// space is one. (Parley does not tell which white space a cluster is; every other character of
+/// that length is no white space, and what hangs is behind it anyway)
+fn behind_wide_characters<B: Brush>(line: &Line<'_, B>, rtl: bool) -> f32 {
+    let mut tail = 0.0;
+    for run in line.runs() {
+        let (mut behind, mut found) = (0.0, false);
+        for cluster in run.clusters() {
+            match cluster.text_range().len() {
+                3 => (behind, found) = (0.0, true),
+                _ => behind += cluster.advance(),
+            }
+        }
+        match (rtl, found) {
+            // (the line ends on the left, where the first run is)
+            (true, _) => tail += behind,
+            (false, true) => tail = behind,
+            (false, false) => tail += behind,
+        }
+        if rtl && found {
+            break;
+        }
+    }
+    tail
 }
 
 /// acrender: what of `x0..x1` on a line is outside `strip`, the white space the line ends with
@@ -58,4 +91,49 @@ pub fn is_taken_out<B: Brush>(
     };
     outside_hanging(x0, x0 + cluster.advance(), Some(strip)).is_none()
         && !preserves(&cluster.style().brush)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{DocumentConfig, test_html};
+
+    /// Where `b` is in `body` in lines 60px wide, `国` being 20px wide: from where to where, in each line
+    fn rects(css: &str, body: &str) -> Vec<(f32, f32)> {
+        let html = format!(
+            "<style>body {{ margin: 0; font: 20px/20px sans-serif }} p {{ margin: 0; width: 60px; {css} }}\
+             </style><p>{body}</p>"
+        );
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(400, 400, 1.0, ColorScheme::Light)),
+            font_ctx: Some(test_html::punctuation_font_ctx()),
+            ..Default::default()
+        };
+        let mut doc = test_html::load(&html, config);
+        doc.resolve(0.0);
+        let found = doc.query_selector("b").unwrap().unwrap();
+        let rects = doc.node_client_rects(found);
+        let edges = rects.iter().map(|r| (r.x, r.x + r.width));
+        // (lines are placed at sixty-fourths of a px)
+        edges
+            .map(|(x0, x1)| (x0.round() as f32, x1.round() as f32))
+            .collect()
+    }
+
+    #[test]
+    fn an_ideographic_space_stays_at_the_end_of_a_line() {
+        // it goes on past the end of the line
+        let wide = "国国国<b>\u{3000}\u{3000}</b>国";
+        assert_eq!(rects("", wide), [(60.0, 100.0)]);
+        assert_eq!(
+            rects("", "<b>国国\u{3000}\u{3000}国</b>"),
+            [(0.0, 80.0), (0.0, 20.0)]
+        );
+        // without the spaces behind it
+        assert_eq!(rects("", "<b>国国国\u{3000} </b>国"), [(0.0, 80.0)]);
+        // from right to left it does so on the left
+        assert_eq!(rects("direction: rtl", wide), [(-40.0, 0.0)]);
+        // a space alone is taken out
+        assert_eq!(rects("", "<b>国国国 </b>国"), [(0.0, 60.0)]);
+    }
 }
