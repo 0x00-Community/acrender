@@ -1053,6 +1053,27 @@ mod tests {
         is("fr", &[("border-top-width", "0px")]);
     }
 
+    /// The margins of a `<body>`: `marginwidth` is of the left and the right, as `leftmargin` is where
+    /// there is none
+    #[test]
+    fn body_margins_come_from_its_attributes() {
+        let margins = |attributes: &str| {
+            let (doc, _) = page(&format!("<body {attributes}><p id=p>"), &[]);
+            let p = doc.get_element_by_id("p").unwrap();
+            let body = doc.get_node(p).unwrap().dom_parent().unwrap();
+            ["top", "right", "bottom", "left"]
+                .map(|side| doc.resolved_style_value(body, &format!("margin-{side}")))
+        };
+        let all = "topmargin=1 leftmargin=2 rightmargin=3 bottommargin=4";
+        assert_eq!(margins(all), ["1px", "2px", "1px", "2px"]);
+        let all = "marginwidth=20 marginheight=10 topmargin=1 leftmargin=2";
+        assert_eq!(margins(all), ["10px", "20px", "10px", "20px"]);
+        assert_eq!(
+            margins("marginwidth=x leftmargin=2"),
+            ["8px", "2px", "8px", "2px"]
+        );
+    }
+
     /// `<body link>` and `<body alink>` colour the links, also once they change
     #[test]
     fn the_body_colours_its_links() {

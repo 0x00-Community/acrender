@@ -531,9 +531,13 @@ fn html_hints(
     // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images:
     // the ratio a picture has room kept in before it is here
     if matches!(tag, "img" | "video" | "canvas") || is_image_input {
-        let side = |name| match parse_dimension(sides.attr(name)?, false)? {
-            Dimension::Px(px) => Some(px),
-            Dimension::Percent(_) => None,
+        let side = |name| match tag {
+            // (it has so many pixels)
+            "canvas" => parse_non_negative_integer(sides.attr(name)?).map(f64::from),
+            _ => match parse_dimension(sides.attr(name)?, false)? {
+                Dimension::Px(px) => Some(px),
+                Dimension::Percent(_) => None,
+            },
         };
         if let Some((width, height)) = side(local_name!("width")).zip(side(local_name!("height"))) {
             let _ = write!(out, "aspect-ratio:auto {width}/{height};");
@@ -670,14 +674,21 @@ fn html_hints(
                 }
             }
             // no rightmargin / bottommargin: the spec has none and browsers ignore them
+            // (those named for a side are of that and the opposite one, and give way to the others)
             "marginwidth" | "marginheight" | "leftmargin" | "topmargin" if tag == "body" => {
-                if let Some(px) = parse_non_negative_integer(value) {
-                    let sides: &[&str] = match name {
-                        "marginwidth" => &["left", "right"],
-                        "marginheight" => &["top", "bottom"],
-                        "leftmargin" => &["left"],
-                        _ => &["top"],
-                    };
+                let is_valid = |attr| {
+                    let value = element.attr(LocalName::from(attr));
+                    value.and_then(parse_non_negative_integer).is_some()
+                };
+                let (sides, over) = match name {
+                    "marginwidth" => (["left", "right"], None),
+                    "marginheight" => (["top", "bottom"], None),
+                    "leftmargin" => (["left", "right"], Some("marginwidth")),
+                    _ => (["top", "bottom"], Some("marginheight")),
+                };
+                if let Some(px) = parse_non_negative_integer(value)
+                    && !over.is_some_and(is_valid)
+                {
                     for side in sides {
                         let _ = write!(out, "margin-{side}:{px}px;");
                     }

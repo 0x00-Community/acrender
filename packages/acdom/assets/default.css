@@ -247,6 +247,10 @@ input[type="image" i] {
     cursor: pointer;
 }
 
+input:is([type="hidden" i], [type="file" i], [type="image" i]) {
+    appearance: none;
+}
+
 input:disabled,
 textarea:disabled {
     cursor: default;
