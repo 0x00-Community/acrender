@@ -630,3 +630,18 @@ fn white_space_at_the_end_of_a_line_is_nothing_to_scroll_to() {
         assert_eq!(node.unrounded_layout().scroll_width(), 0.0, "{id}");
     }
 }
+
+/// Chrome 159
+#[test]
+fn a_line_goes_to_the_next_column_and_the_float_beside_it_stays() {
+    let html = "<div id=m style=\"columns:2;column-fill:auto;width:190px;height:100px;column-gap:10px;orphans:2;widows:1\">\
+        <div style=\"height:20px\"></div>\
+        <div id=f style=\"float:left;width:100%;height:80px\"></div>&nbsp;<br></div>";
+    let doc = load(html);
+    assert_eq!(rects(&doc, "f"), "0 20 90 80");
+    let columns = doc.nodes[by_id(&doc, "m")].unrounded_layout();
+    assert_eq!(
+        (columns.scroll_width(), columns.scroll_height()),
+        (0.0, 0.0)
+    );
+}

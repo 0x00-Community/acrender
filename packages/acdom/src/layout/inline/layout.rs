@@ -1896,10 +1896,9 @@ impl LayoutPassState<'_> {
                         height => {
                             let height = height.filter(|_| !is_scroll_container);
                             let height = height.unwrap_or(measured_size.height);
-                            padding.top
-                                + whole.map_or(height, |(_, whole)| whole.max(height))
-                                + aligned_by.max(0.0)
-                                + end_padding.1
+                            let height = whole.map_or(height, |(_, whole)| whole.max(height));
+                            // (the lines of a column box can all be above it, in a later column)
+                            (padding.top + height + aligned_by.max(0.0) + end_padding.1).max(0.0)
                         }
                     },
                 };
