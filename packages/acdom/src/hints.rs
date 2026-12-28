@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use markup5ever::{local_name, ns};
+use markup5ever::{LocalName, local_name, ns};
 
 use crate::node::ElementData;
 
@@ -163,10 +163,11 @@ fn parse_dimension(input: &str, nonzero: bool) -> Option<Dimension> {
     if nonzero && value == 0.0 {
         return None;
     }
-    if rest.starts_with('%') {
-        Some(Dimension::Percent(value))
-    } else {
-        Some(Dimension::Px(value))
+    match rest.chars().next() {
+        Some('%') => Some(Dimension::Percent(value)),
+        // a share of what is left over, which only the columns of a `<frameset>` know
+        Some('*') => None,
+        _ => Some(Dimension::Px(value)),
     }
 }
 
@@ -307,6 +308,25 @@ const GENERIC_FAMILIES: &[&str] = &[
     "fangsong",
 ];
 
+/// `text` as a CSS string, which it can never close
+fn push_css_string(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\0' => out.push('\u{fffd}'),
+            c if c.is_control() => {
+                let _ = write!(out, "\\{:x} ", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
 /// `<font face>` as a `font-family` list: each comma-separated name a CSS string (a quoted name
 /// unquoted first) and the generic families keywords, so the attribute text can never close the
 /// declaration
@@ -330,21 +350,7 @@ fn font_face_families(input: &str) -> Option<String> {
             out.push_str(&lower);
             continue;
         }
-        out.push('"');
-        for c in name.chars() {
-            match c {
-                '"' | '\\' => {
-                    out.push('\\');
-                    out.push(c);
-                }
-                '\0' => out.push('\u{fffd}'),
-                c if c.is_control() => {
-                    let _ = write!(out, "\\{:x} ", u32::from(c));
-                }
-                c => out.push(c),
-            }
-        }
-        out.push('"');
+        push_css_string(&mut out, name);
     }
     (!out.is_empty()).then_some(out)
 }
@@ -420,6 +426,74 @@ fn svg_space_attribute(element: &ElementData) -> Option<(&'static str, String)> 
     Some(("white-space-collapse", value.to_string()))
 }
 
+/// Whether `tag` is a part of a table that `align` and `valign` line up what is in
+fn is_table_part(tag: &str) -> bool {
+    matches!(
+        tag,
+        "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "col" | "colgroup"
+    )
+}
+
+/// Whether `align` says something of its own of the elements `tag`, or nothing
+fn is_box_with_own_align(tag: &str) -> bool {
+    matches!(
+        tag,
+        "table"
+            | "caption"
+            | "hr"
+            | "img"
+            | "embed"
+            | "iframe"
+            | "object"
+            | "marquee"
+            | "input"
+            | "textarea"
+            | "select"
+            | "button"
+    )
+}
+
+/// The colour, the thickness and the filling of an `<hr>`
+/// (<https://html.spec.whatwg.org/multipage/rendering.html#the-hr-element-2>), as Chrome 159 has it:
+/// a colour that is none makes the line solid too
+fn hr_hints(element: &ElementData, out: &mut String) {
+    let color = element.attr(local_name!("color"));
+    if color.is_some() || element.attr(local_name!("noshade")).is_some() {
+        out.push_str("border-style:solid;");
+    }
+    let color = match color {
+        Some(written) => parse_legacy_color(written),
+        None => element
+            .attr(local_name!("noshade"))
+            .map(|_| "#808080".to_owned()),
+    };
+    if let Some(color) = color {
+        let _ = write!(out, "border-color:{color};background-color:{color};");
+    }
+    if let Some(size) = element.attr(local_name!("size")) {
+        match parse_integer(size).unwrap_or(0) {
+            ..=1 => out.push_str("border-bottom-width:0;"),
+            size => {
+                let _ = write!(out, "height:{}px;", size - 2);
+            }
+        }
+    }
+}
+
+/// The colours that `<body link>` and `<body alink>` give links, as rules of the browser's own
+pub(crate) fn link_rules(body: &ElementData) -> String {
+    let mut out = String::new();
+    for (name, selector) in [("link", "a[href]"), ("alink", "a[href]:active")] {
+        let color = body
+            .attr(LocalName::from(name))
+            .and_then(parse_legacy_color);
+        if let Some(color) = color {
+            let _ = write!(out, "{selector} {{ color: {color} }}");
+        }
+    }
+    out
+}
+
 /// The presentational hints of HTML element `element`, a cell of `table` if that is given, with the
 /// `width` and `height` of `source` if that is
 fn html_hints(
@@ -473,36 +547,18 @@ fn html_hints(
         let name = &*attr.name.local;
         let value = attr.value.as_str();
         match name {
-            // https://html.spec.whatwg.org/multipage/rendering.html#alignment: only these elements
-            "align"
-                if matches!(
-                    tag,
-                    "div"
-                        | "p"
-                        | "h1"
-                        | "h2"
-                        | "h3"
-                        | "h4"
-                        | "h5"
-                        | "h6"
-                        | "thead"
-                        | "tbody"
-                        | "tfoot"
-                        | "tr"
-                        | "td"
-                        | "th"
-                ) =>
-            {
+            // https://html.spec.whatwg.org/multipage/rendering.html#alignment: these elements move
+            // the blocks in them too
+            "align" if is_table_part(tag) || matches!(tag, "div" | "p") => {
                 let keyword = match value.to_ascii_lowercase().as_str() {
-                    "left" => Some("-webkit-left"),
-                    "right" => Some("-webkit-right"),
-                    "center" | "middle" => Some("-webkit-center"),
-                    "justify" => Some("justify"),
-                    _ => None,
+                    "left" => "-webkit-left",
+                    "right" => "-webkit-right",
+                    "center" | "middle" => "-webkit-center",
+                    "absmiddle" if is_table_part(tag) => "center",
+                    "justify" => "justify",
+                    _ => continue,
                 };
-                if let Some(keyword) = keyword {
-                    let _ = write!(out, "text-align:{keyword};");
-                }
+                let _ = write!(out, "text-align:{keyword};");
             }
             // as Chrome maps it (the spec's `bottom` is not its)
             "align" if is_image_input || matches!(tag, "embed" | "iframe" | "img" | "object") => {
@@ -518,6 +574,41 @@ fn html_hints(
                     _ => continue,
                 };
                 let _ = write!(out, "{float}vertical-align:{align};");
+            }
+            // https://html.spec.whatwg.org/multipage/rendering.html#the-hr-element-2
+            "align" if tag == "hr" => {
+                let (left, right) = match value.to_ascii_lowercase().as_str() {
+                    "left" => ("0", "auto"),
+                    "right" => ("auto", "0"),
+                    "center" => ("auto", "auto"),
+                    _ => continue,
+                };
+                let _ = write!(out, "margin-left:{left};margin-right:{right};");
+            }
+            // of a `<legend>` it is where the box is; any other element (but a table, a caption
+            // and a form control) takes it as Chrome does
+            "align" if tag == "legend" => {
+                let value = value.to_ascii_lowercase();
+                if matches!(value.as_str(), "left" | "right" | "center") {
+                    let _ = write!(out, "justify-self:{value};");
+                }
+            }
+            "align" if !is_box_with_own_align(tag) => {
+                let keyword = match value.to_ascii_lowercase().as_str() {
+                    "left" => "left",
+                    "right" => "right",
+                    "center" => "center",
+                    "middle" => "center",
+                    "justify" => "justify",
+                    _ => continue,
+                };
+                let _ = write!(out, "text-align:{keyword};");
+            }
+            "valign" if is_table_part(tag) || matches!(tag, "table" | "img") => {
+                let value = value.to_ascii_lowercase();
+                if matches!(value.as_str(), "top" | "middle" | "bottom" | "baseline") {
+                    let _ = write!(out, "vertical-align:{value};");
+                }
             }
             "width" | "height" if source.is_none() => {
                 let width = name == "width";
@@ -540,7 +631,7 @@ fn html_hints(
                 }
             }
             "hspace" | "vspace"
-                if matches!(tag, "embed" | "img" | "object" | "marquee") || is_image_input =>
+                if matches!(tag, "embed" | "img" | "object" | "marquee" | "input") =>
             {
                 if let Some(size) = parse_dimension(value, false) {
                     let size = size.css();
@@ -559,14 +650,23 @@ fn html_hints(
                 let _ = write!(out, "border-width:{px}px;");
             }
             "cellspacing" if tag == "table" => {
-                if let Some(px) = parse_non_negative_integer(value) {
-                    let _ = write!(out, "border-spacing:{px}px;");
+                if let Some(Dimension::Px(px)) = parse_dimension(value, false) {
+                    let _ = write!(out, "border-spacing:{}px;", px.trunc());
+                }
+            }
+            "bordercolor" if matches!(tag, "table" | "frameset") => {
+                if let Some(color) = parse_legacy_color(value) {
+                    let _ = write!(out, "border-color:{color};");
                 }
             }
             // width alone would compute back to zero against border-style: none
             "border" if matches!(tag, "img" | "object") || is_image_input => {
-                if let Some(px) = parse_non_negative_integer(value) {
-                    let _ = write!(out, "border-width:{px}px;border-style:solid;");
+                let px = parse_non_negative_integer(value).unwrap_or(0);
+                let _ = write!(out, "border-width:{px}px;border-style:solid;");
+            }
+            "frameborder" if tag == "iframe" => {
+                if parse_integer(value).unwrap_or(0) == 0 {
+                    out.push_str("border-width:0;");
                 }
             }
             // no rightmargin / bottommargin: the spec has none and browsers ignore them
@@ -599,11 +699,40 @@ fn html_hints(
                     let _ = write!(out, "font-size:{size};");
                 }
             }
-            "bgcolor" => {
+            "text" if tag == "body" => {
+                if let Some(color) = parse_legacy_color(value) {
+                    let _ = write!(out, "color:{color};");
+                }
+            }
+            "background" if is_table_part(tag) || matches!(tag, "body" | "table") => {
+                let url = value.trim_matches(is_html_space);
+                if !url.is_empty() {
+                    out.push_str("background-image:url(");
+                    push_css_string(&mut out, url);
+                    out.push_str(");");
+                }
+            }
+            "wrap" if tag == "pre" => out.push_str("white-space:pre-wrap;"),
+            // the host of the editing lets a word go on in the next line rather than out of the box
+            "contenteditable" => match value.to_ascii_lowercase().as_str() {
+                "" | "true" => out.push_str("overflow-wrap:break-word;"),
+                "plaintext-only" => {
+                    out.push_str("overflow-wrap:break-word;white-space-collapse:preserve;");
+                }
+                _ => {}
+            },
+            "draggable" => match value.to_ascii_lowercase().as_str() {
+                "true" => out.push_str("-webkit-user-drag:element;user-select:none;"),
+                "false" => out.push_str("-webkit-user-drag:none;"),
+                _ => {}
+            },
+            "bgcolor" if is_table_part(tag) || matches!(tag, "body" | "table" | "marquee") => {
                 if let Some(color) = parse_legacy_color(value) {
                     let _ = write!(out, "background-color:{color};");
                 }
             }
+            // https://html.spec.whatwg.org/multipage/rendering.html#hidden-elements
+            "hidden" if tag == "embed" => out.push_str("width:0;height:0;"),
             "hidden" if value.eq_ignore_ascii_case("until-found") => {
                 out.push_str("content-visibility:hidden;")
             }
@@ -632,11 +761,13 @@ fn html_hints(
         "td" | "th" => {
             let padding = table
                 .and_then(|t| t.attr(local_name!("cellpadding")))
-                .and_then(parse_non_negative_integer);
+                .filter(|written| !written.is_empty())
+                .map(|written| parse_non_negative_integer(written).unwrap_or(0));
             if let Some(px) = padding {
                 let _ = write!(out, "padding:{px}px;");
             }
         }
+        "hr" => hr_hints(element, &mut out),
         "li" => {
             if let Some(value) = element.attr(local_name!("value")).and_then(parse_integer) {
                 let _ = write!(out, "counter-set:list-item {value};");

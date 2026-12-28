@@ -2,6 +2,7 @@ use markup5ever::{LocalName, local_name};
 
 use super::LayoutPassState;
 use super::ratio::Ratio;
+use super::select::parse_non_negative_integer;
 use crate::node::{ElementData, ImageData, Marker, MissingImage, Node, SpecialElementData};
 use acss::values::length::{ComputedSize, SizeOf};
 use std::sync::PoisonError;
@@ -515,10 +516,12 @@ impl LayoutPassState<'_> {
         let attr_size = taffy::Size {
             width: element_data
                 .attr(local_name!("width"))
-                .and_then(|val| val.parse::<f32>().ok()),
+                .and_then(parse_non_negative_integer)
+                .map(|width| width as f32),
             height: element_data
                 .attr(local_name!("height"))
-                .and_then(|val| val.parse::<f32>().ok()),
+                .and_then(parse_non_negative_integer)
+                .map(|height| height as f32),
         };
 
         // Get the element's intrinsic dimensions and default object size

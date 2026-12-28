@@ -933,6 +933,171 @@ mod tests {
         assert_eq!(value(&doc, "cpc", "padding-top"), "1px");
     }
 
+    /// The other presentational attributes, as Chrome 159 maps them (measured with a page that sets each
+    /// on each element)
+    #[test]
+    fn legacy_attributes_map_to_what_chrome_maps_them_to() {
+        let (doc, _) = page(
+            "<body text=red><div id=text></div>\
+             <table id=bc bordercolor=lime border=1><tr id=row valign=TOP><td id=cell valign=bottom></td></tr></table>\
+             <table id=rules rules=ROWS><tr><td id=ruled></td></tr></table>\
+             <table id=wrong rules=foo frame=foo><tr><td id=wrongc></td></tr></table>\
+             <table cellspacing=5% id=sp></table>\
+             <hr id=hr1 align=right width=50 color=red size=1><hr id=hr2 noshade size=9><hr id=hr3 color=>\
+             <span id=sa align=RIGHT></span><div id=da align=right></div>\
+             <span id=bg bgcolor=red></span><input id=in align=right hspace=3 vspace=4>\
+             <img id=im border=x width=3*><pre id=pre wrap></pre>\
+             <div id=ed contenteditable></div><div id=dr draggable=true></div>\
+             <fieldset id=fs><legend id=le align=CENTER></legend></fieldset>\
+             <iframe id=fr frameborder=0></iframe>",
+            &[],
+        );
+        let is = |id: &str, expected: &[(&str, &str)]| {
+            for (property, wanted) in expected {
+                assert_eq!(value(&doc, id, property), *wanted, "{id} {property}");
+            }
+        };
+        let red = "rgb(255, 0, 0)";
+        is("text", &[("color", red)]);
+        is(
+            "bc",
+            &[
+                ("border-top-style", "solid"),
+                ("border-top-color", "rgb(0, 255, 0)"),
+            ],
+        );
+        is("row", &[("vertical-align", "top")]);
+        is(
+            "cell",
+            &[
+                ("vertical-align", "bottom"),
+                ("border-top-style", "solid"),
+                ("border-top-color", "rgb(0, 255, 0)"),
+            ],
+        );
+        is(
+            "rules",
+            &[
+                ("border-collapse", "collapse"),
+                ("border-top-style", "hidden"),
+            ],
+        );
+        is(
+            "ruled",
+            &[("border-top-style", "solid"), ("border-left-style", "none")],
+        );
+        is(
+            "wrong",
+            &[
+                ("border-collapse", "separate"),
+                ("border-top-style", "none"),
+            ],
+        );
+        is("wrongc", &[("border-top-style", "none")]);
+        is("sp", &[("border-spacing", "2px")]);
+        is(
+            "hr1",
+            &[
+                ("margin-right", "0px"),
+                ("border-top-style", "solid"),
+                ("border-top-color", red),
+                ("background-color", red),
+                ("border-bottom-width", "0px"),
+            ],
+        );
+        let grey = "rgb(128, 128, 128)";
+        is(
+            "hr2",
+            &[
+                ("border-top-color", grey),
+                ("background-color", grey),
+                ("height", "7px"),
+            ],
+        );
+        is(
+            "hr3",
+            &[
+                ("border-top-style", "solid"),
+                ("background-color", "rgba(0, 0, 0, 0)"),
+            ],
+        );
+        is("sa", &[("text-align", "right")]);
+        is("da", &[("text-align", "-webkit-right")]);
+        is("bg", &[("background-color", "rgba(0, 0, 0, 0)")]);
+        is(
+            "in",
+            &[
+                ("text-align", "start"),
+                ("margin-left", "3px"),
+                ("margin-top", "4px"),
+            ],
+        );
+        is(
+            "im",
+            &[("border-top-width", "0px"), ("border-top-style", "solid")],
+        );
+        is("pre", &[("white-space", "pre-wrap")]);
+        is("ed", &[("overflow-wrap", "break-word")]);
+        is(
+            "dr",
+            &[("user-select", "none"), ("-webkit-user-drag", "element")],
+        );
+        is("le", &[("justify-self", "center"), ("text-align", "start")]);
+        is(
+            "fs",
+            &[
+                ("unicode-bidi", "normal"),
+                ("border-top-color", "rgb(239, 239, 239)"),
+            ],
+        );
+        is("fr", &[("border-top-width", "0px")]);
+    }
+
+    /// `<body link>` and `<body alink>` colour the links, also once they change
+    #[test]
+    fn the_body_colours_its_links() {
+        let (mut doc, _) = page(
+            "<body link=red alink=lime><a id=a href=x>x</a><a id=plain>x</a>",
+            &[],
+        );
+        assert_eq!(value(&doc, "a", "color"), "rgb(255, 0, 0)");
+        assert_eq!(value(&doc, "plain", "color"), "rgb(0, 0, 0)");
+        let a = doc.get_element_by_id("a").unwrap();
+        let body = doc.get_node(a).unwrap().dom_parent().unwrap();
+        doc.mutate()
+            .set_attribute(body, crate::qual_name!("link"), "#00f");
+        doc.resolve(0.0);
+        assert_eq!(value(&doc, "a", "color"), "rgb(0, 0, 255)");
+        doc.mutate()
+            .clear_attribute(body, crate::qual_name!("link"));
+        doc.resolve(0.0);
+        assert_eq!(value(&doc, "a", "color"), "rgb(0, 0, 238)");
+    }
+
+    /// The pointer over controls, as in Chrome: the pointer of what is around stays out
+    #[test]
+    fn controls_have_pointers_of_their_own() {
+        let (doc, _) = page(
+            "<div style='cursor: pointer'><input id=text><textarea id=area></textarea><button id=button></button>\
+             <select id=select></select><input id=check type=checkbox><input id=off disabled>\
+             <input id=image type=image><label id=label></label><span id=span></span></div>",
+            &[],
+        );
+        for (id, wanted) in [
+            ("text", "text"),
+            ("area", "text"),
+            ("button", "default"),
+            ("select", "default"),
+            ("check", "default"),
+            ("off", "default"),
+            ("image", "pointer"),
+            ("label", "default"),
+            ("span", "pointer"),
+        ] {
+            assert_eq!(value(&doc, id, "cursor"), wanted, "{id}");
+        }
+    }
+
     #[test]
     fn implicit_document_scope_stays_in_its_owner_element() {
         let (doc, _) = page(

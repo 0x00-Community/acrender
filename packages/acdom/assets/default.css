@@ -102,6 +102,10 @@ a[href] {
     text-decoration: underline;
 }
 
+a[href]:active {
+    color: ActiveText;
+}
+
 /* https://html.spec.whatwg.org/#bidi-rendering */
 input[type=tel]:dir(ltr) {
     direction: ltr;
@@ -223,6 +227,30 @@ button {
     color: FieldText;
 }
 
+/* acrender: as in Chrome's html.css, whatever the pointer is over what a control is in */
+input,
+textarea {
+    cursor: text;
+}
+
+input:is([type="date" i], [type="time" i], [type="datetime-local" i], [type="month" i], [type="week" i],
+    [type="range" i], [type="color" i], [type="file" i], [type="checkbox" i], [type="radio" i],
+    [type="button" i], [type="submit" i], [type="reset" i]),
+select,
+button,
+label {
+    cursor: default;
+}
+
+input[type="image" i] {
+    cursor: pointer;
+}
+
+input:disabled,
+textarea:disabled {
+    cursor: default;
+}
+
 textarea {
     font-family: monospace;
 }
@@ -254,17 +282,11 @@ select {
     white-space: nowrap;
 }
 
-select:where([multiple], [size]) {
+select:where(:-acss-list-box) {
     overflow-x: hidden;
     overflow-y: auto;
     vertical-align: text-bottom;
     border-radius: 2px;
-}
-
-select:where([size="0"], [size="1"]):where(:not([multiple])) {
-    overflow: visible;
-    vertical-align: baseline;
-    border-radius: 0;
 }
 
 select:focus {
@@ -334,7 +356,7 @@ select:disabled:-acss-base-select {
     cursor: not-allowed;
 }
 
-select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])):-acss-base-select {
+select:-acss-list-box:-acss-list-box:-acss-base-select {
     display: inline-block;
     box-sizing: content-box;
     overflow: auto;
@@ -346,7 +368,7 @@ select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])):-acss-
     block-size: calc(max(24px, 1lh) * attr(size type(<integer>), 4));
 }
 
-select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])):-acss-base-select:is(:hover, :active) {
+select:-acss-list-box:-acss-list-box:-acss-base-select:is(:hover, :active) {
     background-color: transparent;
 }
 
@@ -542,7 +564,7 @@ fieldset {
     display: block;
     margin-inline-start: 2px;
     margin-inline-end: 2px;
-    border: 2px groove #c0c0c0;
+    border: 2px groove ThreeDFace;
     padding-block-start: 0.35em;
     padding-block-end: 0.625em;
     padding-inline-start: 0.75em;
@@ -575,7 +597,6 @@ address,
 article,
 aside,
 blockquote,
-body,
 caption,
 center,
 col,
@@ -585,7 +606,6 @@ dir,
 div,
 dl,
 dt,
-fieldset,
 figcaption,
 figure,
 footer,
@@ -599,15 +619,12 @@ h6,
 header,
 hgroup,
 hr,
-html,
 legend,
 li,
 listing,
 main,
-marquee,
 menu,
 nav,
-noframes,
 ol,
 p,
 plaintext,
@@ -775,11 +792,11 @@ table {
     text-indent: 0;
 }
 
-table[align="left"] {
+table[align="left" i] {
     float: left;
 }
 
-table[align="right"] {
+table[align="right" i] {
     float: right;
     text-align: start;
 }
@@ -796,21 +813,14 @@ th[nowrap] {
 }
 
 
-/* border collapse rules */
-
-/* Set hidden if we have 'frame' or 'rules' attribute.
-     Set it on all sides when we do so there's more consistency
-     in what authors should expect */
-
-/* Put this first so 'border' and 'frame' rules can override it. */
-table[rules] {
+/* acrender: https://html.spec.whatwg.org/multipage/rendering.html#tables-2: `border`, `frame` and `rules`, as Chrome
+   maps them. A value that is none of theirs says nothing. `rules` comes first, `border` before `frame`, so that each may
+   override the ones before; `border` with a value has its width as a hint (hints.rs) */
+table:is([rules="none" i], [rules="groups" i], [rules="rows" i], [rules="cols" i], [rules="all" i]) {
     border-width: thin;
     border-style: hidden;
+    border-collapse: collapse;
 }
-
-/* 'border' before 'frame' so 'frame' overrides
-      A border with a given value should, of course, pass that value
-      as the border-width in pixels -> attr mapping */
 
 /* :-moz-table-border-nonzero is like [border]:not([border="0"]) except it
      also checks for other zero-like values according to HTML attribute
@@ -820,130 +830,126 @@ table:-moz-table-border-nonzero {
     border-style: outset;
 }
 
-table[frame] {
-    border: thin hidden;
-}
-
-/* specificity must beat table:-moz-table-border-nonzero rule above */
-table[frame="void"] {
-    border-style: hidden;
-}
-
-table[frame="above"] {
-    border-style: outset hidden hidden hidden;
-}
-
-table[frame="below"] {
-    border-style: hidden hidden outset hidden;
-}
-
-table[frame="lhs"] {
-    border-style: hidden hidden hidden outset;
-}
-
-table[frame="rhs"] {
-    border-style: hidden outset hidden hidden;
-}
-
-table[frame="hsides"] {
-    border-style: outset hidden;
-}
-
-table[frame="vsides"] {
-    border-style: hidden outset;
-}
-
-table[frame="box"],
-table[frame="border"] {
-    border-style: outset;
-}
-
-
-/* Internal Table Borders */
-
-/* 'border' cell borders first */
-
-table:-moz-table-border-nonzero>*>tr>td,
-table:-moz-table-border-nonzero>*>tr>th,
-table:-moz-table-border-nonzero>*>td,
-table:-moz-table-border-nonzero>*>th,
-table:-moz-table-border-nonzero>td,
-table:-moz-table-border-nonzero>th {
-    border-width: thin;
-    border-style: inset;
-}
-
-/* collapse only if rules are really specified */
-table[rules]:not([rules="none"], [rules=""]) {
-    border-collapse: collapse;
-}
-
-/* only specified rules override 'border' settings
-  (increased specificity to achieve this) */
-table[rules]:not([rules=""])>tr>td,
-table[rules]:not([rules=""])>*>tr>td,
-table[rules]:not([rules=""])>tr>th,
-table[rules]:not([rules=""])>*>tr>th,
-table[rules]:not([rules=""])>td,
-table[rules]:not([rules=""])>th {
-    border-width: thin;
-    border-style: none;
-}
-
-
-table[rules][rules="none"]>tr>td,
-table[rules][rules="none"]>*>tr>td,
-table[rules][rules="none"]>tr>th,
-table[rules][rules="none"]>*>tr>th,
-table[rules][rules="none"]>td,
-table[rules][rules="none"]>th {
-    border-width: thin;
-    border-style: none;
-}
-
-table[rules][rules="all"]>tr>td,
-table[rules][rules="all"]>*>tr>td,
-table[rules][rules="all"]>tr>th,
-table[rules][rules="all"]>*>tr>th,
-table[rules][rules="all"]>td,
-table[rules][rules="all"]>th {
-    border-width: thin;
+table[bordercolor]:-moz-table-border-nonzero {
     border-style: solid;
 }
 
-table[rules][rules="rows"]>tr,
-table[rules][rules="rows"]>*>tr {
-    border-block-start-width: thin;
-    border-block-end-width: thin;
-    border-block-start-style: solid;
-    border-block-end-style: solid;
+table:is([frame="void" i], [frame="above" i], [frame="below" i], [frame="lhs" i], [frame="rhs" i], [frame="hsides" i], [frame="vsides" i], [frame="box" i], [frame="border" i]) {
+    border-width: thin;
 }
 
-
-table[rules][rules="cols"]>tr>td,
-table[rules][rules="cols"]>*>tr>td,
-table[rules][rules="cols"]>tr>th,
-table[rules][rules="cols"]>*>tr>th {
-    border-inline-start-width: thin;
-    border-inline-end-width: thin;
-    border-inline-start-style: solid;
-    border-inline-end-style: solid;
+table[frame][frame="void" i] {
+    border-style: hidden;
 }
 
-table[rules][rules="groups"]>colgroup {
-    border-inline-start-width: thin;
-    border-inline-end-width: thin;
-    border-inline-start-style: solid;
-    border-inline-end-style: solid;
+table[frame][frame="above" i] {
+    border-style: solid hidden hidden;
 }
 
-table[rules][rules="groups"]>tfoot,
-table[rules][rules="groups"]>thead,
-table[rules][rules="groups"]>tbody {
-    border-block-start-width: thin;
-    border-block-end-width: thin;
-    border-block-start-style: solid;
-    border-block-end-style: solid;
+table[frame][frame="below" i] {
+    border-style: hidden hidden solid;
+}
+
+table[frame][frame="lhs" i] {
+    border-style: hidden hidden hidden solid;
+}
+
+table[frame][frame="rhs" i] {
+    border-style: hidden solid hidden hidden;
+}
+
+table[frame][frame="hsides" i] {
+    border-style: solid hidden;
+}
+
+table[frame][frame="vsides" i] {
+    border-style: hidden solid;
+}
+
+table[frame][frame="box" i] {
+    border-style: solid;
+}
+
+table[frame][frame="border" i] {
+    border-style: solid;
+}
+
+/* the borders of the cells; the rules win over those that `border` asks for */
+table:-moz-table-border-nonzero>tr>td,
+table:-moz-table-border-nonzero>*>tr>td,
+table:-moz-table-border-nonzero>td,
+table:-moz-table-border-nonzero>tr>th,
+table:-moz-table-border-nonzero>*>tr>th,
+table:-moz-table-border-nonzero>th {
+    border-width: thin;
+    border-style: inset;
+    border-color: inherit;
+}
+
+table[bordercolor]:-moz-table-border-nonzero>tr>td,
+table[bordercolor]:-moz-table-border-nonzero>*>tr>td,
+table[bordercolor]:-moz-table-border-nonzero>td,
+table[bordercolor]:-moz-table-border-nonzero>tr>th,
+table[bordercolor]:-moz-table-border-nonzero>*>tr>th,
+table[bordercolor]:-moz-table-border-nonzero>th {
+    border-style: solid;
+}
+
+table:is([rules="none" i], [rules="groups" i], [rules="rows" i], [rules="cols" i])[rules][rules]>tr>td,
+table:is([rules="none" i], [rules="groups" i], [rules="rows" i], [rules="cols" i])[rules][rules]>*>tr>td,
+table:is([rules="none" i], [rules="groups" i], [rules="rows" i], [rules="cols" i])[rules][rules]>td,
+table:is([rules="none" i], [rules="groups" i], [rules="rows" i], [rules="cols" i])[rules][rules]>tr>th,
+table:is([rules="none" i], [rules="groups" i], [rules="rows" i], [rules="cols" i])[rules][rules]>*>tr>th,
+table:is([rules="none" i], [rules="groups" i], [rules="rows" i], [rules="cols" i])[rules][rules]>th {
+    border-width: thin;
+    border-style: none;
+}
+
+table[rules][rules][rules="all" i]>tr>td,
+table[rules][rules][rules="all" i]>*>tr>td,
+table[rules][rules][rules="all" i]>td,
+table[rules][rules][rules="all" i]>tr>th,
+table[rules][rules][rules="all" i]>*>tr>th,
+table[rules][rules][rules="all" i]>th {
+    border-width: thin;
+    border-style: solid;
+    border-color: inherit;
+}
+
+table[rules][rules][rules][rules="rows" i]>tr>td,
+table[rules][rules][rules][rules="rows" i]>*>tr>td,
+table[rules][rules][rules][rules="rows" i]>td,
+table[rules][rules][rules][rules="rows" i]>tr>th,
+table[rules][rules][rules][rules="rows" i]>*>tr>th,
+table[rules][rules][rules][rules="rows" i]>th {
+    border-top-style: solid;
+    border-bottom-style: solid;
+    border-color: inherit;
+}
+
+table[rules][rules][rules][rules="cols" i]>tr>td,
+table[rules][rules][rules][rules="cols" i]>*>tr>td,
+table[rules][rules][rules][rules="cols" i]>td,
+table[rules][rules][rules][rules="cols" i]>tr>th,
+table[rules][rules][rules][rules="cols" i]>*>tr>th,
+table[rules][rules][rules][rules="cols" i]>th {
+    border-left-style: solid;
+    border-right-style: solid;
+    border-color: inherit;
+}
+
+table[rules="groups" i]>colgroup {
+    border-left: thin solid;
+    border-right: thin solid;
+    border-color: inherit;
+}
+
+table[rules="groups" i]>tfoot,
+table[rules="groups" i]>thead,
+table[rules="groups" i]>tbody {
+    border-top: thin solid;
+    border-bottom: thin solid;
+    border-color: inherit;
 }
 
 
@@ -1184,8 +1190,7 @@ li {
 
 /* leafs */
 
-/* <hr> noshade and color attributes are handled completely by
- * HTMLHRElement::MapAttributesIntoRule.
+/* its attributes are presentational hints (hints.rs)
  * https://html.spec.whatwg.org/#the-hr-element-2
  */
 hr {
@@ -1200,10 +1205,6 @@ hr {
 
     /* FIXME: This is not really per spec */
     display: block;
-}
-
-hr[size="1"] {
-    border-style: solid none none none;
 }
 
 /* Note that we only intend for the alt content to show up if the image is

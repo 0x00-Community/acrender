@@ -196,6 +196,14 @@ fn element_state(data: &ElementData) -> acss::State {
     {
         s = s.union(acss::State::OPEN);
     }
+    if data.name.local == local_name!("select") {
+        let multiple = data.attr(local_name!("multiple")).is_some();
+        let (_, list) =
+            crate::layout::select::select_mode(multiple, data.attr(local_name!("size")));
+        if list {
+            s = s.union(acss::State::LIST_BOX);
+        }
+    }
     s
 }
 

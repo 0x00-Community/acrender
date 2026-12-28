@@ -28,6 +28,8 @@ pub(crate) struct Feed {
     synced: bool,
     /// Elements whose attributes, inline style or existence changed since the last feed
     dirty_nodes: HashSet<NodeId>,
+    /// The browser's rules for links that `<body link>` and `<body alink>` ask for, and their sheet
+    links: (String, Option<acss::SheetId>),
 }
 
 impl Feed {
@@ -44,7 +46,29 @@ impl Feed {
 }
 
 impl BaseDocument {
+    /// Hand acss the rules for links that the attributes of the `<body>` ask for when they changed
+    fn acss_feed_links(&self, feed: &mut Feed) {
+        let body = self.find_body_node().and_then(|body| body.element_data());
+        let rules = body.map(crate::hints::link_rules).unwrap_or_default();
+        let (written, sheet) = &mut feed.links;
+        if *written == rules {
+            return;
+        }
+        let mut engine = self.acss.engine.borrow_mut();
+        match *sheet {
+            Some(sheet) => {
+                engine.set_sheet_text(sheet, &rules);
+            }
+            None => {
+                let origin = acss::Origin::UserAgent;
+                *sheet = engine.add_sheet(&rules, origin, "", None);
+            }
+        }
+        *written = rules;
+    }
+
     pub(super) fn acss_feed(&self, feed: &mut Feed) {
+        self.acss_feed_links(feed);
         self.acss
             .engine
             .borrow_mut()
