@@ -665,6 +665,10 @@ mod tests {
     /// What is on the lines of `#p` in Go Mono at 20px, 12px a character, with `-` for a hyphen
     /// that shows and nothing for the others; and how wide and high it is
     fn lines(css: &str, content: &str) -> (Vec<String>, [f32; 2]) {
+        lines_of(&page(css, content))
+    }
+
+    fn page(css: &str, content: &str) -> BaseDocument {
         let html = format!(
             "<meta charset=utf-8><style>body {{ margin: 0; font: 20px/20px monospace }} #p {{ {css} }}\
              .f {{ float: left; width: 60px; height: 20px }} .e {{ padding: 0 6px }}</style>\
@@ -682,6 +686,10 @@ mod tests {
         };
         let mut doc: BaseDocument = test_html::load(&html, config);
         doc.resolve(0.0);
+        doc
+    }
+
+    fn lines_of(doc: &BaseDocument) -> (Vec<String>, [f32; 2]) {
         let node = &doc.nodes[doc.get_element_by_id("p").unwrap()];
         let inline = (node.element_data().unwrap().inline_layout_data.as_ref()).unwrap();
         let mut boxes = inline.layout.inline_boxes();
@@ -857,6 +865,27 @@ mod tests {
         let (shown, size) = lines("width: max-content", word);
         assert_eq!(shown, ["aaabbbbcc"]);
         assert_eq!(size, [108.0, 20.0]);
+    }
+
+    #[test]
+    #[cfg(feature = "hyphenation")]
+    fn a_change_of_what_hyphens_are_builds_the_text_again() {
+        let mut doc = page("width: 74px", "<span id=s lang=en>regulation</span>");
+        let s = doc.get_element_by_id("s").unwrap();
+        let mut with = |name: &str, value: &str| {
+            doc.mutate().set_style_property(s, name, value);
+            doc.resolve(0.0);
+            lines_of(&doc).0
+        };
+        assert_eq!(with("hyphens", "auto"), ["regu-", "lation"]);
+        assert_eq!(with("hyphenate-limit-chars", "5 5 4"), ["regula-", "tion"]);
+        assert_eq!(with("hyphenate-character", "''"), ["regula", "tion"]);
+        assert_eq!(with("hyphens", "manual"), ["regulation"]);
+        assert_eq!(with("hyphens", "auto"), ["regula", "tion"]);
+        let lang = crate::QualName::new(None, crate::ns!(), crate::local_name!("lang"));
+        doc.mutate().set_attribute(s, lang, "zz");
+        doc.resolve(0.0);
+        assert_eq!(lines_of(&doc).0, ["regulation"]);
     }
 
     #[test]
