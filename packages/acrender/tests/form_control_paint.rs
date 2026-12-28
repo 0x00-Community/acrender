@@ -8,7 +8,7 @@ mod support;
 
 use acde_scene::{Paint, RenderCommand, Scene};
 use acdom::traits::shell::ColorScheme;
-use acdom::{BaseDocument, local_name};
+use acdom::{BaseDocument, ElementState, local_name, qual_name};
 use kurbo::{Cap, Join, Rect, Shape};
 
 /// A fill or stroke the page painted: its kind, bounding box (transform applied, stroke width not
@@ -46,34 +46,35 @@ fn painted_at(
     scale: f64,
 ) -> (BaseDocument, Vec<Mark>) {
     let (doc, scene) = scene_at(html, accent, scheme, scale);
+    (doc, marks_in(&scene, scale))
+}
+
+/// The marks of a scene painted at device scale `scale`
+fn marks_in(scene: &Scene, scale: f64) -> Vec<Mark> {
     let css = kurbo::Affine::scale(1.0 / scale);
     let rgba = |paint: &Paint| match paint {
         Paint::Solid(c) => c.components.map(|v| (v * 255.0).round() as u8),
         other => panic!("a control is painted in solid colours, not {other:?}"),
     };
-    let marks = scene
-        .commands
-        .iter()
-        .filter_map(|command| match command {
-            RenderCommand::Fill(f) => Some(Mark {
-                stroke: None,
-                bounds: (css * f.transform).transform_rect_bbox(f.shape.bounding_box()),
-                rgba: rgba(&f.brush),
-            }),
-            RenderCommand::Stroke(s) => Some(Mark {
-                stroke: Some(s.style.clone()),
-                bounds: (css * s.transform).transform_rect_bbox(s.shape.bounding_box()),
-                rgba: rgba(&s.brush),
-            }),
-            RenderCommand::BoxShadow(b) => Some(Mark {
-                stroke: None,
-                bounds: (css * b.transform).transform_rect_bbox(b.rect),
-                rgba: b.brush.to_rgba8().to_u8_array(),
-            }),
-            _ => None,
-        })
-        .collect();
-    (doc, marks)
+    let mark = |command: &RenderCommand| match command {
+        RenderCommand::Fill(f) => Some(Mark {
+            stroke: None,
+            bounds: (css * f.transform).transform_rect_bbox(f.shape.bounding_box()),
+            rgba: rgba(&f.brush),
+        }),
+        RenderCommand::Stroke(s) => Some(Mark {
+            stroke: Some(s.style.clone()),
+            bounds: (css * s.transform).transform_rect_bbox(s.shape.bounding_box()),
+            rgba: rgba(&s.brush),
+        }),
+        RenderCommand::BoxShadow(b) => Some(Mark {
+            stroke: None,
+            bounds: (css * b.transform).transform_rect_bbox(b.rect),
+            rgba: b.brush.to_rgba8().to_u8_array(),
+        }),
+        _ => None,
+    };
+    scene.commands.iter().filter_map(mark).collect()
 }
 
 /// The resolved document of `html` and the scene painted for it
@@ -109,6 +110,13 @@ fn scene_at(
         .collect();
     for (id, fraction) in ranges {
         doc.set_range_fraction(id, fraction);
+    }
+    // (and which options are selected)
+    for option in doc.query_selector_all("option[selected]").unwrap() {
+        doc.change_state(option, |node| {
+            let element = node.element_data_mut().unwrap();
+            element.element_state.insert(ElementState::CHECKED);
+        });
     }
     doc.resolve(0.0);
     let mut scene = Scene::new();
@@ -628,6 +636,150 @@ fn native_fields_and_buttons_are_drawn_as_chrome_s_theme_draws_them() {
         rgb(239),
         "a rounded button's CSS background",
     );
+}
+
+#[test]
+fn a_page_s_background_or_border_with_the_ua_sheet_s_value_gives_back_the_css_boxes() {
+    // css-ui-4 "appearance-disabling properties": declaring one is enough, whatever its value;
+    // `revert`, and properties that are not on the list, keep the native look
+    let controls = [
+        ("<input type=color style='$'>", "background-size: auto"),
+        ("<button style='$'>B</button>", "background-color: #efefef"),
+        ("<input style='$'>", "border-top-style: inset"),
+        ("<input type=search style='$'>", "border-image-slice: 100%"),
+        (
+            "<textarea style='$'></textarea>",
+            "background-clip: border-box",
+        ),
+        (
+            "<select style='$'><option>S</select>",
+            "border-top-left-radius: 0",
+        ),
+    ];
+    let is_native = |control: &str, style: &str| {
+        let (_, scene) = scene_of(&control.replace('$', style), None, ColorScheme::Light);
+        // (only the frame the theme strokes has round corners)
+        scene.commands.iter().any(|command| {
+            let RenderCommand::Stroke(stroke) = command else {
+                return false;
+            };
+            let bounds = stroke.shape.bounding_box();
+            stroke.style.width == 1.0 && stroke.shape.area().abs() < bounds.area() - 1.0
+        })
+    };
+    for (control, style) in controls {
+        assert!(is_native(control, ""), "{control}");
+        assert!(!is_native(control, style), "{control} {style}");
+        for kept in [
+            "background: revert; border: revert",
+            "background-repeat: repeat",
+        ] {
+            assert!(is_native(control, kept), "{control} {kept}");
+        }
+    }
+}
+
+/// The arrow of the first drop-down box of a page (its line's bounds), when there is one
+fn arrow(html: &str) -> Rect {
+    let lines = marks(html, None);
+    let line = lines.iter().rfind(|mark| mark.stroke.is_some());
+    line.expect("an arrow").bounds
+}
+
+#[test]
+fn a_drop_down_box_s_arrow_is_chrome_s_whatever_the_font_and_the_padding() {
+    // Chrome 159: 8 by 4 px, half of what the theme's room has left from the border, as high up as
+    // the middle of the box, on the other side in right-to-left text; it grows with the zoom only
+    let room = if cfg!(target_os = "macos") {
+        11.0
+    } else {
+        15.0
+    };
+    let gap = (room - 8.0) / 2.0;
+    let css = "body { margin: 0 } select { display: block; margin: 0; box-sizing: border-box; \
+               width: 100px; height: 40px; border: 5px solid; font-size: 13px }";
+    let at = |style: &str| {
+        arrow(&format!(
+            "<style>{css}</style><select style='{style}'><option>S</select>"
+        ))
+    };
+    let right = Rect::new(95.0 - gap - 8.0, 18.0, 95.0 - gap, 22.0);
+    for style in ["", "padding: 7px", "font-size: 30px"] {
+        assert!(near(at(style), right), "{style} {:?}", at(style));
+    }
+    let left = Rect::new(5.0 + gap, 18.0, 13.0 + gap, 22.0);
+    assert!(near(at("direction: rtl"), left));
+    let zoomed = right.scale_from_origin(2.0);
+    assert!(near(at("zoom: 2"), zoomed), "{:?}", at("zoom: 2"));
+}
+
+#[test]
+fn a_drop_down_box_s_label_and_the_rows_of_a_list_box_are_aligned_as_text() {
+    let place = |attributes: &str| {
+        let page = format!(
+            "<style>body {{ margin: 0 }} select {{ appearance: none; display: block; margin: 0; \
+             padding: 0; border: 0; width: 200px }}</style>\
+             <select {attributes}><option selected>abc</select>"
+        );
+        let (_, scene) = scene_of(&page, None, ColorScheme::Light);
+        let mut runs = scene.commands.iter().filter_map(|command| match command {
+            RenderCommand::GlyphRun(run) => {
+                Some(run.transform.translation().x + f64::from(run.glyphs[0].x))
+            }
+            _ => None,
+        });
+        runs.next().expect("a label")
+    };
+    let right = place("style='text-align: right'");
+    let width = 200.0 - right;
+    assert!((15.0..60.0).contains(&width), "{width}");
+    for (style, x) in [
+        ("", 0.0),
+        ("text-align: center", right / 2.0),
+        ("text-align-last: end", right),
+        ("text-indent: 10%", 20.0),
+        ("direction: rtl", right),
+        ("direction: rtl; text-align: left", 0.0),
+        ("direction: rtl; text-indent: 20px", right - 20.0),
+        ("text-align: center; width: 10px", 0.0),
+        ("direction: rtl; width: 10px", 10.0 - width),
+    ] {
+        let at = place(&format!("style='{style}'"));
+        assert!((at - x).abs() < 0.02, "{style}: {at}, not {x}");
+    }
+    // (an option of a list box is padded by 2px)
+    for (style, x) in [
+        ("", 2.0),
+        ("text-align: center", right / 2.0),
+        ("direction: rtl", right - 2.0),
+    ] {
+        let at = place(&format!("size=3 style='{style}'"));
+        assert!((at - x).abs() < 0.02, "{style}: {at}, not {x}");
+    }
+}
+
+#[test]
+fn a_progress_bar_the_page_gave_a_background_shows_its_css_boxes() {
+    let page =
+        "<style>body { margin: 0 } * { width: 100px; height: 10px }</style><progress value=.5>";
+    let (mut doc, native) = painted(page, None);
+    let colours = |marks: &[Mark]| -> Vec<[u8; 4]> { marks.iter().map(|mark| mark.rgba).collect() };
+    let native = colours(&native);
+    assert!(native.contains(&ACCENT));
+    let progress = doc.query_selector("progress").unwrap().unwrap();
+    let mut painted_with = |style: &str| {
+        doc.mutate()
+            .set_attribute(progress, qual_name!("style"), style);
+        doc.resolve(0.0);
+        let mut scene = Scene::new();
+        acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 600, 0, 0);
+        colours(&marks_in(&scene, 1.0))
+    };
+    let styled = [[128, 128, 128, 255], [0, 128, 0, 255]];
+    assert_eq!(painted_with("background-color: transparent"), styled);
+    assert_eq!(painted_with(""), native);
+    assert_eq!(painted_with("border-top-width: 0"), styled);
+    assert_eq!(painted_with("background: revert"), native);
 }
 
 #[test]

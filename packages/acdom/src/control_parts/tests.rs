@@ -152,6 +152,29 @@ fn progress_and_meter_fill_their_bars() {
 }
 
 #[test]
+fn a_background_or_border_of_the_page_makes_a_gauge_an_ordinary_box() {
+    let css = "meter, progress { background: none; border: 0 }
+        .native { background: revert; border: revert }";
+    for tag in ["meter", "progress"] {
+        let mut doc = page(css, &format!("<{tag} value=.5></{tag}>"));
+        doc.resolve(0.0);
+        let id = control(&doc);
+        let is_native = |doc: &BaseDocument| doc.get_node(id).unwrap().has_native_appearance();
+        assert!(!is_native(&doc), "{tag}");
+        let part = if tag == "meter" {
+            super::METER_BAR
+        } else {
+            super::PROGRESS_BAR
+        };
+        assert!(self::part(&doc, part).is_some(), "{tag}");
+        doc.mutate()
+            .set_attribute(id, qual_name!("class"), "native");
+        doc.resolve(0.0);
+        assert!(is_native(&doc), "{tag}");
+    }
+}
+
+#[test]
 fn a_control_that_goes_takes_its_parts_along() {
     let mut doc = page(THUMB, "<input type=range>");
     doc.resolve(0.0);

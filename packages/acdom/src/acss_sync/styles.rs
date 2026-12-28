@@ -237,6 +237,10 @@ impl BaseDocument {
             (None, None) => true,
             _ => false,
         };
+        let was_native = self.nodes[node_id].has_native_appearance();
+        let Some(data) = self.nodes[node_id].element_data_mut() else {
+            return;
+        };
         let old = std::mem::replace(&mut data.style, new);
         let new = data.style.clone();
         #[cfg(feature = "svg")]
@@ -260,7 +264,11 @@ impl BaseDocument {
         }
         self.scroll_anchors_restyled(node_id, old.as_deref(), new.as_deref());
         self.repaint_decorated(node_id, old.as_deref(), new.as_deref());
-        let damage = style_damage(old.as_deref(), new.as_deref(), impact, pseudo);
+        // acrender: the boxes of a native control are others than those of a styled one
+        let damage = match was_native == self.nodes[node_id].has_native_appearance() {
+            true => style_damage(old.as_deref(), new.as_deref(), impact, pseudo),
+            false => ALL_DAMAGE,
+        };
         let puts = |style: &Option<Arc<ComputedStyle>>| {
             (style.as_ref()).is_some_and(|style| crate::layout::content_image::puts_one(style))
         };

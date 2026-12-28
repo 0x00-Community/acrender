@@ -139,6 +139,11 @@ pub struct Slider {
 }
 
 impl Node {
+    /// Whether this is a \<progress\> or \<meter\>
+    pub(crate) fn is_gauge(&self) -> bool {
+        matches!(self.control_kind(), Some(Kind::Progress | Kind::Meter))
+    }
+
     fn control_kind(&self) -> Option<Kind> {
         let element = self.element_data().filter(|e| e.name.ns == ns!(html))?;
         match element.name.local {

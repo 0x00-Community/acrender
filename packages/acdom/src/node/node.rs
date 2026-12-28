@@ -1287,10 +1287,15 @@ impl Node {
     }
 
     /// acrender: a form control is drawn as a native widget unless its `appearance` is `none`
-    /// (https://drafts.csswg.org/css-ui-4/#appearance-switching); then it is an ordinary box
+    /// (https://drafts.csswg.org/css-ui-4/#appearance-switching); then it is an ordinary box. So is
+    /// a progress bar or meter the page gave a background or border
+    /// (https://drafts.csswg.org/css-ui-4/#appearance-disabling-properties)
     pub fn has_native_appearance(&self) -> bool {
-        self.style()
-            .is_none_or(|style| *style.groups.appearance() != keywords::Appearance::None)
+        self.style().is_none_or(|style| {
+            *style.groups.appearance() != keywords::Appearance::None
+                && !(self.is_gauge()
+                    && (style.has_author_background() || style.has_author_border()))
+        })
     }
 
     /// acrender: the file input whose button (its `::file-selector-button` box) this is
