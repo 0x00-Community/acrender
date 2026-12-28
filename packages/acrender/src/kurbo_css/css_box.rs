@@ -150,17 +150,20 @@ impl CssBox {
     }
 
     /// acrender: one radius and corner shape standing in for all four corners where only one fits
-    /// (blurred box shadows, the backdrop area handed to the compositor): the average radius, with
+    /// (the backdrop area handed to the compositor): the average radius, with
     /// the corner shape of the top left corner
     pub fn average_corner(&self) -> (f64, f64) {
         (self.border_radii.average(), self.corner_shapes[0])
     }
 
-    /// acrender: the radius of a rounded rect cutting as much off each corner as the corner shape
-    /// does, for the blurred box shadow (vello blurs rounded rects only)
-    pub fn shadow_radius(&self) -> f64 {
-        let (radius, k) = self.average_corner();
-        corner::equivalent_radius(radius, k)
+    /// acrender: the radii of the corners of the border box, from the top left one clockwise, when they are all
+    /// parts of circles
+    pub fn circular_corners(&self) -> Option<[f64; 4]> {
+        let r = &self.border_radii;
+        let radii = [r.top_left, r.top_right, r.bottom_right, r.bottom_left];
+        let is_circular = |r: &Vec2| (r.x - r.y).abs() < 0.01 || r.x <= 0.0 || r.y <= 0.0;
+        (self.has_round_corners() && radii.iter().all(is_circular))
+            .then(|| radii.map(|r| r.x.min(r.y).max(0.0)))
     }
 
     fn corner_shape(&self, corner: Corner) -> f64 {
@@ -321,6 +324,11 @@ impl CssBox {
     /// acrender: [`spread_path`](Self::spread_path) by as much as `by` says for each side: the margin
     /// box, whose corners are rounded alike (CSS Shapes 1 §4)
     pub fn grown_path(&self, by: Insets) -> BezPath {
+        self.grown(by).border_box_path()
+    }
+
+    /// acrender: the box, without a border, that is as much larger as `by` says for each side
+    pub fn grown(&self, by: Insets) -> CssBox {
         use Corner::*;
         let grow = |r: f64, by: f64| {
             if r <= 0.0 {
@@ -347,7 +355,6 @@ impl CssBox {
         let rect = shrink(self.border_box, Insets::ZERO - by);
         CssBox::new(rect, Insets::ZERO, Insets::ZERO, 0.0, radii)
             .with_corner_shapes(self.corner_shapes)
-            .border_box_path()
     }
 
     /// Construct a bezpath drawing the frame padding
