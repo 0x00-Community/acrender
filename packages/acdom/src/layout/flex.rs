@@ -253,7 +253,9 @@ impl LayoutPassState<'_> {
             && inputs.available_space.height != AvailableSpace::MaxContent
             && self.is_column(node_id)
             && self.get_core_container_style(node_id).flex_wrap() != FlexWrap::NoWrap;
-        if !breaks || self.inner_size(node_id, inputs).height.is_definite() {
+        // (a ratio makes it as high as that, or as the highest item, and breaks it there)
+        let by_ratio = self.basis_of_height.map(|(of, _)| of) == Some(dom_node_id(node_id));
+        if !breaks || by_ratio || self.inner_size(node_id, inputs).height.is_definite() {
             return inputs;
         }
         let available_space = Size {
@@ -307,7 +309,17 @@ impl LayoutPassState<'_> {
         let of_contents = self.sized_contents;
         let flags = of_contents.map_or(StyleFlags::empty(), |(_, flags)| flags);
         self.sized_contents = Some((dom_node_id(node_id), flags | StyleFlags::FINDS_WIDTH));
+        // Its height is known all the same, for percentages of it
+        let basis_of_height = self.basis_of_height;
+        let inherent = LayoutInput {
+            sizing_mode: SizingMode::InherentSize,
+            ..inputs
+        };
+        if let AvailableSpace::Definite(height) = self.inner_size(node_id, inherent).height {
+            self.basis_of_height = Some((dom_node_id(node_id), height));
+        }
         let output = compute_block_layout(self, node_id, measured, None);
+        self.basis_of_height = basis_of_height;
         self.sized_contents = of_contents;
         Some(output)
     }
@@ -1083,5 +1095,51 @@ mod tests {
             "display: inline-block; vertical-align: top; width: 33.33333333%",
             3,
         );
+    }
+
+    /// Chrome 159: its ratio or its `max-height` breaks a column into several, which its items fill
+    #[test]
+    fn a_column_breaks_at_the_height_it_can_have() {
+        let items = "<div id=a style='flex:1 0 60px;width:20px'></div><div id=b style='flex:1 0 60px;width:20px'></div>";
+        let column = "display:flex;flex-flow:column wrap";
+        for of_height in [
+            "width:100px;aspect-ratio:1/1",
+            "width:100px;max-height:100px",
+            "width:100px;max-height:80px;padding:10px 0",
+        ] {
+            let body = format!("<div style='{column};{of_height}'>{items}</div>");
+            let height = if of_height.contains("max") {
+                60.0
+            } else {
+                100.0
+            };
+            assert_eq!(
+                sizes(&body),
+                [(20.0, height), (20.0, height)],
+                "{of_height}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_column_breaks_anew_where_its_highest_changes() {
+        let item = "<div style='min-width:50px;min-height:100px'></div>";
+        let mut doc = test_html::load(
+            &format!(
+                "<div id=t style='width:max-content;height:200px'><div id=f style='display:flex;flex-flow:column wrap;max-height:100%'>{item}{item}</div></div>"
+            ),
+            DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                ..Default::default()
+            },
+        );
+        for (height, size) in [("200px", (50.0, 200.0)), ("100px", (100.0, 100.0))] {
+            let id = doc.get_element_by_id("t").unwrap();
+            let style = format!("width:max-content;height:{height}");
+            (doc.mutate()).set_attribute(id, crate::qual_name!("style"), &style);
+            doc.resolve(0.0);
+            let layout = doc.nodes[doc.get_element_by_id("f").unwrap()].final_layout();
+            assert_eq!((layout.size.width, layout.size.height), size, "in {height}");
+        }
     }
 }

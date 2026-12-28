@@ -181,6 +181,8 @@ pub struct LayoutData {
     /// acrender: the sizes measured with nothing for its percentages to be of, when it has some:
     /// `cache` does not tell them from those with a containing block
     pub no_width_cache: Option<Box<Cache>>,
+    /// The height that percentages in its style were of in what the caches hold, where that was known
+    pub(crate) height_around: Option<f32>,
     /// The place of the baseline of a table cell's contents, in the width it was last looked for in
     pub cell_baseline: Option<(f32, f32)>,
     /// What moves the contents of a table cell down to the baseline of its row (physical, px)
@@ -316,6 +318,7 @@ impl LayoutData {
         self.measured_baselines.0.clear();
         self.content_cache = None;
         self.no_width_cache = None;
+        self.height_around = None;
     }
 
     pub const fn new() -> Self {
@@ -325,6 +328,7 @@ impl LayoutData {
             baselines: taffy::Baselines::NONE,
             content_cache: None,
             no_width_cache: None,
+            height_around: None,
             cell_baseline: None,
             baseline_shift: taffy::Rect::ZERO,
             unrounded_layout: Layout::new(),

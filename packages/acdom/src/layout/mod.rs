@@ -499,6 +499,24 @@ impl LayoutPassState<'_> {
         node.style().is_some() && has_percentages(&self.child_layout_style(node))
     }
 
+    /// acrender: whether `node_id` has heights that are percentages of another height in `inputs` than
+    /// in what its caches hold, which do not tell them apart
+    fn is_part_of_another(&self, node_id: NodeId, inputs: &taffy::LayoutInput) -> bool {
+        let node = &self.nodes[dom_node_id(node_id)];
+        let before = node.try_layout_data().and_then(|data| data.height_around);
+        let (Some(before), Some(now)) = (before, inputs.parent_size.height) else {
+            return false;
+        };
+        before != now && node.style().is_some() && {
+            let style = self.child_layout_style(node);
+            let limits = [style.min_size().height, style.max_size().height];
+            style.size().height.into_raw().uses_percentage()
+                || limits
+                    .iter()
+                    .any(|limit| limit.into_raw().uses_percentage())
+        }
+    }
+
     /// acrender: see [`Self::sized_contents`]
     fn limits_left_out(&self, node: crate::NodeId) -> acss_taffy::StyleFlags {
         match self.sized_contents {
@@ -1273,7 +1291,7 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         if (data.disturbed || moved) && inputs.run_mode == RunMode::PerformLayout {
             return None;
         }
-        if self.is_cut_off(dom_node_id(node_id)) {
+        if self.is_cut_off(dom_node_id(node_id)) || self.is_part_of_another(node_id, inputs) {
             return None;
         }
         let mut output = match self.is_part_of_nothing(node_id, inputs) {
@@ -1303,6 +1321,7 @@ impl taffy::CacheTree for LayoutPassState<'_> {
             return;
         }
         let of_nothing = self.is_part_of_nothing(node_id, inputs);
+        let of_another = self.is_part_of_another(node_id, inputs);
         let node = self.node_from_id_mut(node_id);
         // acrender: a replaced element without a size of its own is measured by what is around it too
         // (`ReplacedContext::flex_room`), and measuring one takes no time
@@ -1314,6 +1333,10 @@ impl taffy::CacheTree for LayoutPassState<'_> {
             return;
         }
         let data = node.layout_data_mut();
+        if of_another {
+            data.clear_caches();
+        }
+        data.height_around = inputs.parent_size.height.or(data.height_around);
         if inputs.run_mode == RunMode::PerformLayout {
             data.disturbed = false; // acrender
         }
