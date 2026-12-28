@@ -286,3 +286,43 @@ fn an_inline_box_at_a_fractional_place_paints_its_sides_on_whole_pixels() {
         .collect();
     assert_eq!(columns, [(10.0, 11.0), (13.0, 14.0)], "{stripes:?}");
 }
+
+#[test]
+fn a_background_ends_under_the_opaque_border_of_a_rounded_box() {
+    // where a box at 10,10 of 100 x 60 px has its red background: under an opaque border the edge is
+    // in the middle of it, so that no red mixes into the antialiased edge
+    let of = |style: &str| {
+        let html = format!(
+            "<style>div {{ position: absolute; box-sizing: border-box; left: 10px; top: 10px; \
+             width: 100px; height: 60px; background: red; {style} }}</style><div></div>"
+        );
+        let fills = fills_of(&html, 1.0, [255, 0, 0]);
+        let points = fills.concat();
+        let (xs, ys) = (points.iter().map(|p| p.x), points.iter().map(|p| p.y));
+        [
+            xs.clone().fold(f64::MAX, f64::min),
+            ys.clone().fold(f64::MAX, f64::min),
+            xs.fold(f64::MIN, f64::max),
+            ys.fold(f64::MIN, f64::max),
+        ]
+    };
+    let whole = [10.0, 10.0, 110.0, 70.0];
+    let round = "border-radius: 12px; border: 4px solid #333";
+    assert_eq!(of(round), [12.0, 12.0, 108.0, 68.0]);
+    assert_eq!(
+        of(&format!("{round}; border-width: 2px 4px 6px 8px")),
+        [14.0, 11.0, 108.0, 67.0]
+    );
+    assert_eq!(
+        of(&format!("{round}; border: 6px double #333")),
+        [11.0, 11.0, 109.0, 69.0]
+    );
+    for other in [
+        "border: 4px solid #333",
+        &format!("{round}; border-color: rgb(0 0 0 / .5)"),
+        &format!("{round}; border-style: dashed"),
+        &format!("{round}; border-left: none"),
+    ] {
+        assert_eq!(of(other), whole, "{other}");
+    }
+}

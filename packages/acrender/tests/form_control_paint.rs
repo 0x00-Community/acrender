@@ -621,9 +621,10 @@ fn native_fields_and_buttons_are_drawn_as_chrome_s_theme_draws_them() {
         "a page's border colour draws the CSS border: {red:?}"
     );
     let round = box_of(&doc, "round").round();
+    // (which ends in the middle of its 2px border)
     assert_fill(
         within(&marks, round)[0],
-        round,
+        round.inflate(-1.0, -1.0),
         rgb(239),
         "a rounded button's CSS background",
     );

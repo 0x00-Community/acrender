@@ -258,6 +258,20 @@ impl BoxBorder {
             && matches!(style, BorderStyle::Solid | BorderStyle::Double)
     }
 
+    /// How far in from the border box the background can end unseen, when each side covers its own
+    /// outer edge: Blink's `BorderObscuresBackgroundEdge` and the "safe" amounts of its
+    /// `BackgroundRoundedRectAdjustedForBleedAvoidance`
+    pub(super) fn covered(&self) -> Option<Insets> {
+        let covers = |edge: &BorderEdge| {
+            edge.should_render() && edge.alpha() >= 1.0 && !is_dotted_or_dashed(edge.style)
+        };
+        let share = |width: f64, side: Edge| match self.edge(side).style {
+            BorderStyle::Double => width / 6.0,
+            _ => width / 2.0,
+        };
+        (self.edges.iter().all(covers)).then(|| insets_of(self, share))
+    }
+
     /// Whether Blink fills this border as its sides' rectangles together: solid sides, not all
     /// four, of one translucent colour, on a box with square corners
     fn is_side_rects(&self, rounded: bool) -> bool {

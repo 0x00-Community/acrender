@@ -594,7 +594,7 @@ impl ElementCx<'_, '_> {
     }
 
     /// acrender: the four sides of the box's border, as Blink's `BoxBorderPainter` takes them
-    fn box_border(&self) -> BoxBorder {
+    pub(super) fn box_border(&self) -> BoxBorder {
         let style = &*self.style;
         let g = &style.groups;
         let side = |edge: Edge, style_of: BorderStyle, color| {

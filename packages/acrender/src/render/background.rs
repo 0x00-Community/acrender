@@ -12,7 +12,7 @@ use acdom::acss::values::background::{
 use acdom::acss::values::image::{ComputedImage, ImageOf};
 use acdom::acss::values::mask::{CoordBox, MaskClip};
 use acdom::node::{ImageData, ImageResourceData, RasterImageData};
-use kurbo::{self, Affine, BezPath, Point, Rect, Shape, Size, Vec2};
+use kurbo::{self, Affine, BezPath, Insets, Point, Rect, Shape, Size, Vec2};
 use peniko::{self, Fill};
 use std::ops::Range;
 
@@ -245,11 +245,11 @@ impl ElementCx<'_, '_> {
         if self.clips_to_text(get_cyclic(clips, layer_count - 1)) {
             if color != Color::TRANSPARENT {
                 self.with_text_clip(scene, |scene| {
-                    self.draw_solid_bg(scene, color, || self.box_path(background_clip))
+                    self.draw_solid_bg(scene, color, || self.background_path(background_clip))
                 });
             }
         } else {
-            self.draw_solid_bg(scene, color, || self.box_path(background_clip));
+            self.draw_solid_bg(scene, color, || self.background_path(background_clip));
         }
 
         if economy {
@@ -264,7 +264,7 @@ impl ElementCx<'_, '_> {
                 continue;
             }
             layer.clip = self.cell_clip(layer.clip);
-            let background_clip_path = self.box_path(layer.clip);
+            let background_clip_path = self.background_path(layer.clip);
 
             let (clip, transform) = (&background_clip_path, self.transform);
             let paint = |scene: &mut S| {
@@ -416,6 +416,22 @@ impl ElementCx<'_, '_> {
             BoxModelBox::BorderBox => self.frame.border_box_path(),
             BoxModelBox::PaddingBox => self.frame.padding_box_path(),
             BoxModelBox::ContentBox => self.frame.content_box_path(),
+        }
+    }
+
+    /// acrender: what a background clipped to `css_box` is painted in: that box, but the middle of
+    /// the border when there are rounded corners under an opaque one, along whose antialiased
+    /// edge the background would show, as in Blink
+    fn background_path(&self, css_box: BoxModelBox) -> BezPath {
+        let under_border = matches!(css_box, BoxModelBox::BorderBox)
+            && self.canvas.is_none()
+            && self.frame.has_border_radius()
+            && self.frame.has_round_corners()
+            && matches!(self.style.groups.border_image_source(), ImageOf::None);
+        let covered = under_border.then(|| self.box_border().covered()).flatten();
+        match covered {
+            Some(covered) => self.frame.grown_path(Insets::ZERO - covered),
+            None => self.box_path(css_box),
         }
     }
 
