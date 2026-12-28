@@ -192,6 +192,35 @@ pub(crate) fn basic_shape_from(
     }
 }
 
+/// The part of a picture `width` by `height` CSS px large that `object-view-box` has the element
+/// show as if it were all of it; `None` for all of it, as when the part has no area
+pub fn object_view_box(style: &ComputedStyle, width: f64, height: f64) -> Option<Rect> {
+    let shape = style.groups.object_view_box().0.as_deref()?;
+    let along = |length: &ComputedLp, basis: f64| -> f64 {
+        css_values::resolve(length, basis as f32, 1.0).into()
+    };
+    let (x, y) = (
+        |l: &ComputedLp| along(l, width),
+        |l: &ComputedLp| along(l, height),
+    );
+    let part = match shape {
+        ShapeOf::Inset([top, right, bottom, left], _) => {
+            Rect::new(x(left), y(top), width - x(right), height - y(bottom))
+        }
+        ShapeOf::Xywh([left, top, across, down], _) => {
+            Rect::from_origin_size((x(left), y(top)), (x(across), y(down)))
+        }
+        ShapeOf::Rect([top, right, bottom, left], _) => Rect::new(
+            left.as_ref().map_or(0.0, x),
+            top.as_ref().map_or(0.0, y),
+            right.as_ref().map_or(width, x),
+            bottom.as_ref().map_or(height, y),
+        ),
+        _ => return None,
+    };
+    (part.is_finite() && part.width() > 0.0 && part.height() > 0.0).then_some(part)
+}
+
 /// The polygon through `points` with an arc of `radius` at each corner, less where the sides that meet
 /// there are too short: an arc takes no more than half of each (CSS Shapes 2, `polygon()`)
 fn rounded_polygon(points: &[Point], radius: f64) -> BezPath {

@@ -10,6 +10,50 @@ use crate::render::mask::Masked;
 
 use crate::render::*;
 
+/// acrender: has the pixels of the images in a canvas's `picture` be seen when it is drawn larger. Those
+/// that it holds smaller than they are stay smooth: their pixels are not the canvas's
+fn show_pixels(picture: &mut Scene) {
+    for command in &mut picture.commands {
+        let own = match command {
+            acde_scene::RenderCommand::Fill(fill) => {
+                fill.transform * fill.brush_transform.unwrap_or_default()
+            }
+            _ => continue,
+        };
+        if own.determinant().abs() < 1.0 - 1e-6 {
+            continue;
+        }
+        if let Some(acde_scene::Paint::Image(image)) = command.brush_mut() {
+            image.sampler.quality = peniko::ImageQuality::Low;
+        }
+    }
+}
+
+/// acrender: the part of a picture that a box shows as if it were all of it
+#[derive(Clone, Copy)]
+struct ShownPart {
+    origin: (f32, f32),
+    size: taffy::Size<f32>,
+}
+
+impl ShownPart {
+    /// How large all of the picture, as large as `natural`, is and where it starts, when the part
+    /// is `size` large and starts at `at`
+    fn whole(
+        self,
+        natural: taffy::Size<f32>,
+        size: taffy::Size<f32>,
+        at: (f32, f32),
+    ) -> (taffy::Size<f32>, (f32, f32)) {
+        let (x, y) = (size.width / self.size.width, size.height / self.size.height);
+        let whole = taffy::Size {
+            width: natural.width * x,
+            height: natural.height * y,
+        };
+        (whole, (at.0 - self.origin.0 * x, at.1 - self.origin.1 * y))
+    }
+}
+
 impl ElementCx<'_, '_> {
     /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
     /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
@@ -1133,7 +1177,6 @@ impl ElementCx<'_, '_> {
     }
 
     /// acrender: how many device px a CSS px of an image it shows is
-    #[cfg(feature = "svg")]
     pub(in crate::render) fn scale_of_images(&self) -> f64 {
         self.scale * f64::from(self.style.effective_zoom())
     }
@@ -1178,12 +1221,26 @@ impl ElementCx<'_, '_> {
         let density = (self.element.shown_image()).map_or(1.0, |(_, density)| density as f32);
         let (width, height) = svg.dense_size_in((px.width / zoom, px.height / zoom), density);
         let natural = taffy::Size { width, height }.map(|side| side * zoom);
-        let fitted = compute_object_fit(px, Some(natural), *self.style.groups.object_fit());
+        let sized = svg.intrinsic_width().and(svg.intrinsic_height()).is_some();
+        let part = sized.then(|| self.shown_part(natural, zoom)).flatten();
+        let object = part.map_or(natural, |part| part.size);
+        let fitted = compute_object_fit(px, Some(object), *self.style.groups.object_fit());
         let size = taffy::Size {
             width: fitted.width * device.width / px.width,
             height: fitted.height * device.height / px.height,
         };
-        let (x_offset, y_offset) = self.object_position(device, size);
+        let mut at = self.object_position(device, size);
+        let (mut size, mut fitted) = (size, fitted);
+        if let Some(part) = part {
+            fitted = part.whole(natural, fitted, (0.0, 0.0)).0;
+            let whole = taffy::Size {
+                width: fitted.width * device.width / px.width,
+                height: fitted.height * device.height / px.height,
+            };
+            at = part.whole(natural, size, at).1;
+            size = whole;
+        }
+        let (x_offset, y_offset) = at;
         let shown = ShownSvg {
             size: (size.width, size.height),
             px: (fitted.width / zoom, fitted.height / zoom),
@@ -1198,6 +1255,36 @@ impl ElementCx<'_, '_> {
             draw_svg_image(&mut local, svg, shown, inner, &self.context.again);
             scene.append_scene(local, self.transform);
         });
+    }
+
+    /// acrender: the part of a picture as large as `natural` that `object-view-box` has the box
+    /// show, a CSS px of the picture being `px` of these
+    fn shown_part(&self, natural: taffy::Size<f32>, px: f32) -> Option<ShownPart> {
+        let (width, height) = (natural.width / px, natural.height / px);
+        let part = acdom::css_paths::object_view_box(&self.style, width.into(), height.into())?;
+        Some(ShownPart {
+            origin: (part.x0 as f32 * px, part.y0 as f32 * px),
+            size: taffy::Size {
+                width: part.width() as f32 * px,
+                height: part.height() as f32 * px,
+            },
+        })
+    }
+
+    /// acrender: how large the picture that is as large as `natural` is drawn in a content box of
+    /// `container` (device px), and where it starts in it, by `object-fit`, `object-position` and
+    /// `object-view-box`; a CSS px of the picture is `px` of `natural`
+    fn place_of_object(
+        &self,
+        container: taffy::Size<f32>,
+        natural: taffy::Size<f32>,
+        px: f32,
+    ) -> (taffy::Size<f32>, (f32, f32)) {
+        let part = self.shown_part(natural, px);
+        let object = part.map_or(natural, |part| part.size);
+        let size = compute_object_fit(container, Some(object), *self.style.groups.object_fit());
+        let at = self.object_position(container, size);
+        part.map_or((size, at), |part| part.whole(natural, size, at))
     }
 
     /// The offset (device px) of replaced content of `paint_size` in a content box of
@@ -1295,10 +1382,8 @@ impl ElementCx<'_, '_> {
             let x = self.frame.content_box.origin().x;
             let y = self.frame.content_box.origin().y;
 
-            let object_fit = *self.style.groups.object_fit();
             let quality = to_image_quality(*self.style.groups.image_rendering());
 
-            // Apply object-fit algorithm
             let container_size = taffy::Size {
                 width: width as f32,
                 height: height as f32,
@@ -1310,10 +1395,8 @@ impl ElementCx<'_, '_> {
                 width: (f64::from(image.width) * to_device) as f32,
                 height: (f64::from(image.height) * to_device) as f32,
             };
-            let paint_size = compute_object_fit(container_size, Some(object_size), object_fit);
-
-            // Compute object-position
-            let (x_offset, y_offset) = self.object_position(container_size, paint_size);
+            let (paint_size, (x_offset, y_offset)) =
+                self.place_of_object(container_size, object_size, zoom as f32);
             let x = x + x_offset as f64;
             let y = y + y_offset as f64;
 
@@ -1411,39 +1494,51 @@ impl ElementCx<'_, '_> {
         let (paint_size, (x_offset, y_offset)) = if iframe {
             (container_size, (0.0, 0.0))
         } else {
-            let paint_size = compute_object_fit(
-                container_size,
-                Some(object_size),
-                *self.style.groups.object_fit(),
-            );
-            (paint_size, self.object_position(container_size, paint_size))
+            // (a pixel of it is a CSS px)
+            let px = self.scale_of_images() as f32;
+            self.place_of_object(container_size, object_size.map(|side| side * px), px)
         };
         let x = self.frame.content_box.origin().x + x_offset as f64;
         let y = self.frame.content_box.origin().y + y_offset as f64;
+        let (across, down) = (
+            f64::from(paint_size.width / object_size.width),
+            f64::from(paint_size.height / object_size.height),
+        );
         let transform = self
             .transform
             .pre_translate(Vec2 { x, y })
-            .pre_scale_non_uniform(
-                paint_size.width as f64 / object_size.width as f64,
-                paint_size.height as f64 / object_size.height as f64,
-            );
+            .pre_scale_non_uniform(across, down);
         let bitmap = Rect::new(
             0.0,
             0.0,
             object_size.width.into(),
             object_size.height.into(),
         );
-        scene.push_layer(
-            Fill::NonZero,
-            peniko::Mix::Normal,
-            1.0,
-            transform,
-            &bitmap,
-            None,
-            None,
+        let mut picture = (**picture).clone();
+        let quality = to_image_quality(*self.style.groups.image_rendering());
+        if quality == peniko::ImageQuality::Low && !iframe && across.max(down) > 1.0 {
+            show_pixels(&mut picture);
+        }
+        self.with_replaced_content_clip(
+            scene,
+            container_size,
+            paint_size,
+            x_offset,
+            y_offset,
+            |scene| {
+                scene.push_layer(
+                    Fill::NonZero,
+                    peniko::Mix::Normal,
+                    1.0,
+                    transform,
+                    &bitmap,
+                    None,
+                    None,
+                );
+                scene.append_scene(picture, transform);
+                scene.pop_layer();
+            },
         );
-        scene.append_scene((**picture).clone(), transform);
-        scene.pop_layer();
     }
 
     pub(in crate::render) fn draw_sub_document(&self, scene: &mut Scene) {

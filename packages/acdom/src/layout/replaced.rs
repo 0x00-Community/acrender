@@ -497,6 +497,29 @@ impl LayoutPassState<'_> {
             _ => tag_intrinsic_sizes(&element_data.name.local, attr_size),
         };
 
+        // acrender: of a picture with a size, the part that `object-view-box` shows
+        let sides = intrinsic_sizes.width.zip(intrinsic_sizes.height);
+        let shown = sides
+            .zip(node.style())
+            .and_then(|((width, height), style)| {
+                crate::css_paths::object_view_box(style, width.into(), height.into())
+            });
+        let intrinsic_sizes = match shown {
+            Some(part) => IntrinsicSizes {
+                width: Some(part.width() as f32),
+                height: Some(part.height() as f32),
+                ratio: Some((part.width() / part.height()) as f32),
+            },
+            None => intrinsic_sizes,
+        };
+        let zoom = node.style().map_or(1.0, |style| style.effective_zoom());
+        let intrinsic_sizes = IntrinsicSizes {
+            width: intrinsic_sizes.width.map(|width| width * zoom),
+            height: intrinsic_sizes.height.map(|height| height * zoom),
+            ratio: intrinsic_sizes.ratio,
+        };
+        let default_object_size = default_object_size.map(|side| side * zoom);
+
         #[cfg(feature = "writing-mode")]
         let (intrinsic_sizes, default_object_size) = if node.writing_mode().is_vertical() {
             // Intrinsic sizes are physical; the element's algorithm runs in its own writing mode

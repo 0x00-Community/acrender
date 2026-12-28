@@ -359,3 +359,128 @@ fn a_page_long_background_is_painted_where_it_shows() {
         }
     }
 }
+
+/// The colors of a page 100 px large at these places
+fn colors(html: &str, places: &[(u32, u32)]) -> Vec<[u8; 3]> {
+    let mut doc = page_in(html, 1.0, ColorScheme::Light);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 800, 0, 0);
+    let picture = raster::rasterize(&scene, (100, 100)).on_white();
+    (places.iter())
+        .map(|(x, y)| {
+            let at = (y * 100 + x) as usize * 4;
+            [0, 1, 2].map(|c| picture.rgba[at + c])
+        })
+        .collect()
+}
+
+fn near(a: &[[u8; 3]], b: &[[u8; 3]]) -> bool {
+    let pairs = a.iter().flatten().zip(b.iter().flatten());
+    a.len() == b.len() && pairs.into_iter().all(|(a, b)| a.abs_diff(*b) <= 2)
+}
+
+#[test]
+fn images_fade_into_each_other() {
+    let red = svg(
+        "width='40' height='20'",
+        "<rect width='40' height='20' fill='red'/>",
+    );
+    let half = svg(
+        "width='20' height='40'",
+        "<rect width='10' height='40' fill='blue'/>",
+    );
+    let page = |image: &str| {
+        format!("<div style=\"width: 100px; height: 100px; background: {image} no-repeat\"></div>")
+    };
+    // 30 x 30, the mean of their sizes
+    let both = format!("cross-fade(url(\"{red}\") 50%, url(\"{half}\"))").replace('"', "'");
+    let seen = colors(&page(&both), &[(5, 25), (25, 25), (35, 5), (5, 35)]);
+    let (white, pink) = ([255; 3], [255, 127, 127]);
+    assert!(
+        near(&seen, &[[128, 0, 128], pink, white, white]),
+        "{seen:?}"
+    );
+    let old =
+        format!("-webkit-cross-fade(url(\"{red}\"), url(\"{half}\"), 0.25)").replace('"', "'");
+    let seen = colors(&page(&old), &[(5, 24), (34, 24), (36, 24), (34, 26)]);
+    assert!(
+        near(&seen, &[[191, 0, 64], [255, 64, 64], white, white]),
+        "{seen:?}"
+    );
+    // colors and gradients are as large as there is room; what is missing of a whole is clear
+    for (image, color) in [
+        ("cross-fade(red, blue)", [128, 0, 128]),
+        ("cross-fade(20% red, 30% blue)", [178, 128, 204]),
+        ("cross-fade(100% red, 100% blue)", [128, 0, 128]),
+        (
+            "cross-fade(linear-gradient(red, red), image(blue) 75%)",
+            [64, 0, 191],
+        ),
+        ("cross-fade(cross-fade(red, blue), lime)", [64, 128, 64]),
+        ("image(green)", [0, 128, 0]),
+        ("image-set(image(green) 1x)", [0, 128, 0]),
+    ] {
+        let seen = colors(&page(image), &[(50, 50), (99, 99)]);
+        assert!(near(&seen, &[color; 2]), "{image}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_faded_image_is_a_mask_and_a_border() {
+    let html = "<div style='width: 60px; height: 60px; background: red; \
+                mask-image: cross-fade(image(black), transparent)'></div>\
+                <div style='width: 20px; height: 0; border: 10px solid; \
+                border-image: cross-fade(red, blue) 1'></div>";
+    let seen = colors(html, &[(30, 30), (5, 65), (45, 65)]);
+    let half = [128, 0, 128];
+    assert!(near(&seen, &[[255, 127, 127], half, [255; 3]]), "{seen:?}");
+}
+
+#[test]
+fn an_element_shows_a_part_of_its_picture() {
+    let quarters = "<rect width='20' height='20' fill='red'/>\
+                    <rect x='20' width='20' height='20' fill='lime'/>\
+                    <rect y='20' width='20' height='20' fill='blue'/>\
+                    <rect x='20' y='20' width='20' height='20'/>";
+    let picture = svg("width='40' height='40'", quarters);
+    let page = |css: &str| {
+        format!("<style>body {{ font-size: 0 }}</style><img style='{css}' src=\"{picture}\">")
+    };
+    let (red, lime, blue, white) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3]);
+    let own = page("object-view-box: inset(0 0 50% 25%)");
+    assert_eq!(
+        colors(&own, &[(1, 1), (11, 1), (29, 19), (31, 1), (1, 21)]),
+        [red, lime, lime, white, white]
+    );
+    let zoomed = page("zoom: 2; object-view-box: rect(20px 20px 40px 0)");
+    assert_eq!(
+        colors(&zoomed, &[(1, 1), (39, 39), (41, 41)]),
+        [blue, blue, white]
+    );
+    let fitted = page(
+        "width: 40px; height: 80px; object-fit: contain; object-view-box: xywh(0 0 20px 20px)",
+    );
+    // what is around the part shows where there is room
+    assert_eq!(
+        colors(&fitted, &[(1, 10), (39, 50), (1, 65), (41, 50)]),
+        [white, red, blue, white]
+    );
+    let nothing = page("object-view-box: inset(50%)");
+    assert_eq!(colors(&nothing, &[(1, 1), (39, 1)]), [red, lime]);
+}
+
+#[test]
+fn a_zoomed_picture_is_larger() {
+    let picture = svg(
+        "width='20' height='10'",
+        "<rect width='20' height='10' fill='red'/>",
+    );
+    let page = |css: &str| format!("<img style='{css}' src=\"{picture}\">");
+    let (red, white) = ([255, 0, 0], [255; 3]);
+    let places = [(1, 1), (39, 19), (41, 1), (1, 21)];
+    assert_eq!(colors(&page("zoom: 2"), &places), [red, red, white, white]);
+    let layer = format!(
+        "<div style=\"width: 40px; height: 40px; zoom: 2; background: url('{picture}') no-repeat\"></div>"
+    );
+    assert_eq!(colors(&layer, &places), [red, red, white, white]);
+}
