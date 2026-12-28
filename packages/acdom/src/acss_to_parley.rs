@@ -396,6 +396,17 @@ pub(crate) fn text_align_last(style: &ComputedStyle) -> Option<parley::Alignment
     }
 }
 
+pub(crate) fn overflow_wrap(style: &ComputedStyle) -> parley::OverflowWrap {
+    // css-text-3: `word-break: break-word` is `normal` with `overflow-wrap: anywhere`
+    let break_word = *style.groups.word_break() == keywords::WordBreak::BreakWord;
+    match style.groups.overflow_wrap() {
+        _ if break_word => parley::OverflowWrap::Anywhere,
+        keywords::OverflowWrap::Normal => parley::OverflowWrap::Normal,
+        keywords::OverflowWrap::BreakWord => parley::OverflowWrap::BreakWord,
+        keywords::OverflowWrap::Anywhere => parley::OverflowWrap::Anywhere,
+    }
+}
+
 pub(crate) fn text_wrap_mode(style: &ComputedStyle) -> parley::TextWrapMode {
     match style.groups.text_wrap_mode() {
         keywords::TextWrapMode::Wrap => parley::TextWrapMode::Wrap,
@@ -571,19 +582,11 @@ pub(crate) fn style(
             .collect(),
     );
 
-    // css-text-3: `word-break: break-word` is `normal` with `overflow-wrap: anywhere`
-    let break_word = *groups.word_break() == keywords::WordBreak::BreakWord;
     let parley_engine::LineBreakConfig {
         word_break,
         line_break,
         language,
     } = line_break_config(style, lang);
-    let overflow_wrap = match groups.overflow_wrap() {
-        _ if break_word => parley::OverflowWrap::Anywhere,
-        keywords::OverflowWrap::Normal => parley::OverflowWrap::Normal,
-        keywords::OverflowWrap::BreakWord => parley::OverflowWrap::BreakWord,
-        keywords::OverflowWrap::Anywhere => parley::OverflowWrap::Anywhere,
-    };
 
     parley::TextStyle {
         font_family: parley::FontFamily::List(Cow::Owned(families)),
@@ -601,7 +604,7 @@ pub(crate) fn style(
         text_wrap_mode: text_wrap_mode(style),
         white_space_collapse: white_space_collapse(style),
         collapsed_space: Default::default(),
-        overflow_wrap,
+        overflow_wrap: overflow_wrap(style),
         word_break,
         line_break,
 

@@ -3,10 +3,13 @@ use crate::traits::node_id::NodeId;
 use acss::properties::keywords::{Float, LineBreak, Position as PositionProperty, WordBreak};
 use acss::values::text::OverflowSide;
 use markup5ever::local_name;
-use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, TreeBuilder, WhiteSpaceCollapse};
+use parley::{
+    FloatedBox, FontContext, InlineBox, LayoutContext, TextWrapMode, TreeBuilder,
+    WhiteSpaceCollapse,
+};
 
 use super::bidi::{Bidi, Levels, Marks};
-use super::breaks::{Object, Sources, tailored};
+use super::breaks::{Object, Sources, Wrapping, tailored};
 use super::hyphens::{self, Hyphenation, SOFT_HYPHEN};
 use super::line_ends::{LineEnds, has_content, makes_line};
 use super::ruby::Building;
@@ -37,6 +40,45 @@ pub(super) enum Step {
     Break(Option<NodeId>),
     /// The start of the base of a ruby annotation, or the end of both (`ruby`)
     Ruby(NodeId, bool),
+}
+
+/// acrender: makes `style` one that wraps, whose lines [`Sources`] says where not to end: preserved white
+/// space at the end of a line takes room as before, and words do not break to fit
+pub(super) fn unwrapped(style: &mut parley::TextStyle<'_, '_, TextBrush>) {
+    if style.text_wrap_mode == TextWrapMode::Wrap {
+        return;
+    }
+    style.text_wrap_mode = TextWrapMode::Wrap;
+    style.overflow_wrap = parley::OverflowWrap::Normal;
+    if style.white_space_collapse == WhiteSpaceCollapse::Preserve {
+        style.white_space_collapse = WhiteSpaceCollapse::BreakSpaces;
+    }
+}
+
+fn wraps(style: &acss::ComputedStyle) -> bool {
+    acss_to_parley::text_wrap_mode(style) == TextWrapMode::Wrap
+}
+
+/// acrender: whether lines may end in the nearest element around both `one` and `other`, which are in `root`
+fn wraps_around(nodes: &crate::NodeTree, root: NodeId, one: NodeId, other: NodeId) -> bool {
+    let up = |id: NodeId| {
+        let parent = |id: &NodeId| (*id != root).then(|| nodes.get(*id)?.parent).flatten();
+        std::iter::successors(Some(id), parent)
+    };
+    let (mut one, mut other) = (up(one).peekable(), up(other).peekable());
+    let depths = (one.clone().count(), other.clone().count());
+    for _ in depths.1..depths.0 {
+        one.next();
+    }
+    for _ in depths.0..depths.1 {
+        other.next();
+    }
+    let common = one.zip(other).find(|(one, other)| one == other);
+    let node = common.map_or(root, |(id, _)| id);
+    let style = nodes[node]
+        .style()
+        .or_else(|| nodes[nodes[node].parent?].style());
+    style.is_none_or(|style| wraps(style))
 }
 
 /// acrender: what the content of a layout is asked about later: where its empty spans start, and
@@ -124,6 +166,7 @@ fn add_break(builder: &mut TreeBuilder<TextBrush>, bidi: &mut Bidi, breaks: &mut
     ]);
     builder.push_text("\n");
     builder.pop_style_span();
+    breaks.broken();
     bidi.resume(builder, breaks);
 }
 
@@ -201,6 +244,13 @@ fn steps(
     steps
 }
 
+fn is_collapsed(collapse: WhiteSpaceCollapse) -> bool {
+    matches!(
+        collapse,
+        WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks
+    )
+}
+
 fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
     let style = styles.nodes.get(id).and_then(|node| styles.of(node));
     style.map_or(0.0, |style| acss_to_parley::letter_spacing(style))
@@ -241,14 +291,19 @@ fn push_inside_marker(
             widened.push(builder, text, spacing, |builder, text| {
                 builder.push_text(text);
             });
-            breaks.text(start..builder.text().len(), *node, breaks_anywhere(style));
+            breaks.text(
+                start..builder.text().len(),
+                *node,
+                breaks_anywhere(style),
+                builder.has_pending_whitespace(),
+            );
         }
         Marker::Symbol(_) | Marker::Image { .. } => {
             let image = matches!(marker, Marker::Image { .. }).then(|| node.as_u64());
             let room = crate::node::InlineEdge::marker_id(item.id);
             for id in image.into_iter().chain([room]) {
                 push_box(builder, place(id), acss_to_parley::letter_spacing(style));
-                breaks.object(builder.text(), Object::StartEdge);
+                breaks.edge(builder.text(), Object::StartEdge);
             }
         }
     }
@@ -302,7 +357,7 @@ fn build_with_marks(
     });
     let root_lang = root_node.language();
 
-    let parley_style = root_node_style
+    let mut parley_style = root_node_style
         .map(|s| acss_to_parley::style(inline_context_root_node_id, s, root_lang))
         .unwrap_or_else(|| parley::TextStyle {
             white_space_collapse: WhiteSpaceCollapse::Collapse,
@@ -312,13 +367,17 @@ fn build_with_marks(
     // acrender: the fallbacks of the text's scripts are ready before it is shaped (the builder
     // holds the font context until it is built)
     let mut scripts = crate::fonts::TextScripts::default();
-    let without_text = add_text_scripts(
+    let root_wraps = root_node_style.is_none_or(|style| wraps(style));
+    let (without_text, mixed) = add_text_scripts(
         nodes,
-        inline_context_root_node_id,
+        (inline_context_root_node_id, root_wraps),
         true,
         &mut scripts,
         font_ctx,
     );
+    if mixed {
+        unwrapped(&mut parley_style);
+    }
     scripts.seed(&mut font_ctx.collection);
     text_layout.fonts_without_text = (without_text.into_iter())
         .filter_map(|id| {
@@ -341,6 +400,7 @@ fn build_with_marks(
             vertical_align: Default::default(),
             white_space_collapse: normal.white_space_collapse,
             text_wrap_mode: normal.text_wrap_mode,
+            overflow_wrap: normal.overflow_wrap,
             ..acss_to_parley::style(inline_context_root_node_id, style, root_lang)
         }
     });
@@ -374,7 +434,7 @@ fn build_with_marks(
     builder.set_base_direction(base_direction);
 
     // Render position-inside list items
-    let mut breaks = Sources::default(); // acrender
+    let mut breaks = Sources::new(mixed); // acrender
     let before = std::mem::take(&mut text_layout.spacing);
     let mut spacing = super::spacing::Building::new(before, narrow); // acrender
     text_layout.unfitted = None; // acrender: of text that was another one
@@ -407,7 +467,8 @@ fn build_with_marks(
                 )
         })
         .is_some_and(|controls| bidi.open(controls, &mut builder, &mut breaks));
-    let mut spans = OpenSpans::new(nodes, &mut builder, &parley_style, first_line, old_end);
+    let own = (first_line, old_end);
+    let mut spans = OpenSpans::new((nodes, mixed), &mut builder, &parley_style, own);
     build_inline_layout_recursive(
         &mut builder,
         (
@@ -429,21 +490,23 @@ fn build_with_marks(
     text_layout.first_line = spans.done(&mut builder);
 
     // acrender: where the lines may break, see `breaks`
-    let config = |id| {
+    let wrapping = |id| {
         let node: &crate::Node = &nodes[id];
-        node.style()
-            .map(|style| {
-                (
-                    acss_to_parley::line_break_config(style, node.language()),
-                    acss_to_parley::white_space_collapse(style) == WhiteSpaceCollapse::BreakSpaces,
-                    hyphens::are_off(style),
-                )
-            })
-            .unwrap_or_default()
+        node.style().map_or_else(Wrapping::default, |style| {
+            let collapse = acss_to_parley::white_space_collapse(style);
+            Wrapping {
+                config: acss_to_parley::line_break_config(style, node.language()),
+                break_spaces: collapse == WhiteSpaceCollapse::BreakSpaces,
+                unhyphenated: hyphens::are_off(style),
+                collapses: is_collapsed(collapse),
+                wraps: wraps(style),
+            }
+        })
     };
+    let common = |one, other| wraps_around(nodes, inline_context_root_node_id, one, other);
     let plan = match has_lines {
         true => None,
-        false => breaks.plan(builder.text(), config),
+        false => breaks.plan(builder.text(), wrapping, &common),
     };
     let planned;
     builder.set_line_break_override(Some(match plan {
@@ -530,14 +593,16 @@ fn build_with_marks(
     /// contents`, not into inline boxes (their own contexts). In document order, with a stack of
     /// its own rather than recursively, as inline content can nest deeper than a thread's stack
     /// holds frames. The document's faces it would be shown in are asked for. Gives the inline
-    /// elements without text right in them whose font is not the root's
+    /// elements without text right in them whose font is not the root's, and whether some of the text
+    /// wraps and some does not
     fn add_text_scripts(
         nodes: &crate::NodeTree,
-        node_id: NodeId,
+        (node_id, root_wraps): (NodeId, bool),
         root: bool,
         scripts: &mut crate::fonts::TextScripts,
         font_ctx: &mut FontContext,
-    ) -> Vec<NodeId> {
+    ) -> (Vec<NodeId>, bool) {
+        let mut mixed = false;
         let inline_root = node_id;
         let root_style = nodes[inline_root].style();
         let mut without_text = Vec::new();
@@ -571,6 +636,8 @@ fn build_with_marks(
                         if !descends {
                             continue;
                         }
+                        mixed |= node.style().is_some_and(|style| wraps(style) != root_wraps)
+                            || (!root_wraps && element.name.local == local_name!("wbr"));
                     }
                     // a line is as high as the first font of the elements in it, text or not
                     add(" ", Some(node));
@@ -599,7 +666,7 @@ fn build_with_marks(
                 NodeData::Comment { .. } | NodeData::Document(_) => {}
             }
         }
-        without_text
+        (without_text, mixed)
     }
 
     /// acrender: adds `content` and what is in it to `builder` in document order, with a stack of
@@ -672,7 +739,7 @@ fn build_with_marks(
                         let styles = spans.styles();
                         let spacing = of.map_or(0.0, |edge| letter_spacing_of(styles, edge.node));
                         push_box(builder, edge, spacing);
-                        breaks.object(builder.text(), Object::EndEdge);
+                        breaks.edge(builder.text(), Object::EndEdge);
                         if let Some(of) = of {
                             mark_clone(builder, nodes, of);
                             bidi.hold(of, builder, breaks);
@@ -703,9 +770,9 @@ fn build_with_marks(
                     };
                     push_box(builder, room, letter_spacing_of(spans.styles(), annotation));
                     match end {
-                        true => breaks.object(builder.text(), Object::EndEdge),
+                        true => breaks.edge(builder.text(), Object::EndEdge),
                         false => {
-                            breaks.object(builder.text(), Object::StartEdge);
+                            breaks.edge(builder.text(), Object::StartEdge);
                             ruby.starts(builder.text());
                         }
                     }
@@ -810,7 +877,7 @@ fn build_with_marks(
                                         letter_spacing_of(styles, styled),
                                     );
                                     last_box = Some(builder.text().len());
-                                    breaks.object(builder.text(), Object::Atomic);
+                                    breaks.atomic(builder.text(), styled);
                                     line_ends.added(builder.text());
                                 }
                             } else if *tag_name == local_name!("br") {
@@ -834,6 +901,9 @@ fn build_with_marks(
                                 pending.insert(pending.len() - edges, step);
                             } else {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                                if *tag_name == local_name!("wbr") {
+                                    breaks.chance(len_with_space(builder));
+                                }
                                 let inside = || nodes.inline_content(root, node).into_iter();
                                 let (starts, ends) = nodes.inline_ends(root, node_id);
                                 let in_bidi = (node.style())
@@ -856,7 +926,6 @@ fn build_with_marks(
                                 let of = |end| crate::node::InlineEdge { node: node_id, end };
                                 let edge = |end: bool| InlineBox {
                                     id: of(end).id(),
-
                                     index: 0,
                                     // Set during layout
                                     width: 0.0,
@@ -875,7 +944,7 @@ fn build_with_marks(
                                             edge(false),
                                             letter_spacing_of(styles, node_id),
                                         );
-                                        breaks.object(builder.text(), Object::StartEdge);
+                                        breaks.edge(builder.text(), Object::StartEdge);
                                         mark_clone(builder, nodes, of(false));
                                         Step::Close(ends.then(|| edge(true)), in_bidi)
                                     }
@@ -931,14 +1000,14 @@ fn build_with_marks(
                                     letter_spacing_of(styles, styled),
                                 );
                                 if super::ruby::is_annotation(nodes, node) {
-                                    breaks.object(builder.text(), Object::EndEdge);
+                                    breaks.edge(builder.text(), Object::EndEdge);
                                     if let Some(base) = ruby.ends(node_id, builder.text()) {
                                         breaks.keep(base);
                                     }
                                     continue;
                                 }
                                 last_box = Some(builder.text().len());
-                                breaks.object(builder.text(), Object::Atomic);
+                                breaks.atomic(builder.text(), styled);
                                 line_ends.added(builder.text());
                             }
                         }
@@ -972,6 +1041,16 @@ fn build_with_marks(
                     };
                     let len = text.len();
                     let text = text_transformer.transform(text, transform, builder);
+                    // acrender: a space that collapses with the one before still lets a line end there
+                    if breaks.is_mixed()
+                        && text.starts_with([' ', '\t', '\n'])
+                        && (builder.has_pending_whitespace() || line_ends.is_after_space())
+                        && let Some(style) = node.parent.and_then(|id| nodes[id].style())
+                        && wraps(style)
+                        && is_collapsed(acss_to_parley::white_space_collapse(style))
+                    {
+                        breaks.chance(len_with_space(builder));
+                    }
                     let text = line_ends.trim((nodes, root), node, text, &pending);
                     let added_from = start;
                     let start = builder.text().len();
@@ -1024,7 +1103,29 @@ fn build_with_marks(
                             },
                         );
                     };
+                    // acrender: a line may end before text that does not wrap to fit it, like one
+                    // after it, where the element around both has words break
+                    let mut first = (nodes[parent].style())
+                        .filter(|style| breaks.is_mixed() && !wraps(style))
+                        .map(|style| acss_to_parley::overflow_wrap(style))
+                        .filter(|_| !text.starts_with(char::is_whitespace))
+                        .filter(|_| {
+                            let last = breaks.last();
+                            last.is_some_and(|last| wraps_around(nodes, root, last, parent))
+                        });
                     bidi.text(text, collapse, builder, breaks, |builder, breaks, text| {
+                        let text = match first.take().zip(text.chars().next()) {
+                            Some((overflow_wrap, c)) => {
+                                let (c, rest) = text.split_at(c.len_utf8());
+                                builder.push_style_modification_span(&[
+                                    parley::StyleProperty::OverflowWrap(overflow_wrap),
+                                ]);
+                                push(builder, c);
+                                builder.pop_style_span();
+                                rest
+                            }
+                            None => text,
+                        };
                         match hyphenated {
                             true => hyphenation.text(
                                 text,
@@ -1046,6 +1147,7 @@ fn build_with_marks(
                         start..builder.text().len(),
                         parent,
                         anywhere || unhyphenated,
+                        builder.has_pending_whitespace(),
                     );
                     spans.added((node_id, styled), len, added_from, builder);
                     if cut.is_some() {

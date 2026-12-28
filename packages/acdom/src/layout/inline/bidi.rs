@@ -68,7 +68,7 @@ impl Bidi {
     ) {
         for (index, control) in controls.char_indices() {
             builder.push_text(&controls[index..index + control.len_utf8()]);
-            breaks.object(builder.text(), object);
+            breaks.edge(builder.text(), object);
             self.at.push(builder.text().len() - control.len_utf8());
         }
     }

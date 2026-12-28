@@ -118,7 +118,7 @@ impl Hyphenation {
                 vertical_align: Default::default(),
             };
             super::build::push_box(builder, item, spacing);
-            breaks.object(builder.text(), Object::EndEdge);
+            breaks.edge(builder.text(), Object::EndEdge);
             self.waiting = Some(id);
             (rest, from) = (&rest[end..], 0);
         }

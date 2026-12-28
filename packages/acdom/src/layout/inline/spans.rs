@@ -18,6 +18,8 @@ pub(super) enum Span {
 
 pub(super) struct OpenSpans<'a> {
     nodes: &'a NodeTree,
+    /// Whether some of the text wraps and some does not (see `breaks`)
+    mixed: bool,
     root: &'a TextStyle<'static, 'static, TextBrush>,
     /// While the first line has styles of its own: what is open in it
     open: Option<Vec<Span>>,
@@ -28,11 +30,13 @@ impl<'a> OpenSpans<'a> {
     /// The text of a root styled `root`, whose first line has the style `first_line` and ends at
     /// `end`, when it has another one
     pub(super) fn new(
-        nodes: &'a NodeTree,
+        (nodes, mixed): (&'a NodeTree, bool),
         builder: &mut TreeBuilder<TextBrush>,
         root: &'a TextStyle<'static, 'static, TextBrush>,
-        first_line: Option<TextStyle<'static, 'static, TextBrush>>,
-        end: Option<(NodeId, usize)>,
+        (first_line, end): (
+            Option<TextStyle<'static, 'static, TextBrush>>,
+            Option<(NodeId, usize)>,
+        ),
     ) -> Self {
         let line = first_line.map(|style| {
             builder.push_style_span(style);
@@ -41,6 +45,7 @@ impl<'a> OpenSpans<'a> {
         let open = line.is_some().then(Vec::new);
         Self {
             nodes,
+            mixed,
             root,
             open,
             line,
@@ -69,10 +74,14 @@ impl<'a> OpenSpans<'a> {
             .unwrap_or_default(),
             ..acss_to_parley::style(*id, style, node.language())
         });
-        builder.push_style_span(style.unwrap_or_else(|| TextStyle {
+        let mut style = style.unwrap_or_else(|| TextStyle {
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             ..Default::default()
-        }));
+        });
+        if self.mixed {
+            super::build::unwrapped(&mut style);
+        }
+        builder.push_style_span(style);
     }
 
     pub(super) fn push(&mut self, builder: &mut TreeBuilder<TextBrush>, span: Span) {

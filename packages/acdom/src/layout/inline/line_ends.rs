@@ -117,6 +117,10 @@ impl LineEnds {
         }
     }
 
+    pub(super) fn is_after_space(&self) -> bool {
+        self.after_space
+    }
+
     /// A box or a line break was added, and `text` is the text now
     pub(super) fn added(&mut self, text: &str) {
         *self = Self::new(text);

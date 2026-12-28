@@ -14,6 +14,11 @@
 //! out for the whole text first and handed to Parley in the order it asks ([`Plan`]). So they are where
 //! quotation marks stand beside East Asian characters: whether one opens or closes what is quoted then
 //! depends on more than the pair ([`with_told_quotes`]).
+//!
+//! Parley lets a line end between two characters when the style of the first one wraps. To CSS it is the
+//! nearest element around both that tells, but for a space, which goes by its own (css-text-4 §5.1);
+//! Chrome lets it end where either does. Where only some of a root wraps, all of it does to Parley
+//! ([`unwrapped`](super::build::unwrapped)), and the answers say where it does not.
 use icu_properties::props::EastAsianWidth;
 use icu_properties::{CodePointMapData, CodePointMapDataBorrowed};
 use parley::{CHROMIUM_LINE_BREAK_OVERRIDE, LineBreakContext, WordBreak};
@@ -113,13 +118,56 @@ fn with_told_quotes(text: String, configs: &[(Range<usize>, LineBreakConfig)]) -
     told
 }
 
+/// How lines end in the text of an element
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Wrapping {
+    pub(crate) config: LineBreakConfig,
+    /// Its white space is `break-spaces`
+    pub(crate) break_spaces: bool,
+    /// They do not end at its soft hyphens
+    pub(crate) unhyphenated: bool,
+    /// Its white space collapses
+    pub(crate) collapses: bool,
+    /// They may end in it (`text-wrap-mode`)
+    pub(crate) wraps: bool,
+}
+
+/// A stretch of the text and the element whose style it has
+struct Owned<S> {
+    range: Range<usize>,
+    source: S,
+    wrapping: Wrapping,
+}
+
+/// Whether a line may end between two characters of `last` and of `next`, which it `may` for what they
+/// are. `common`: whether the nearest element around two others wraps
+fn wraps_between<S: Copy + PartialEq>(
+    may: bool,
+    (before, after): (char, char),
+    (last, next): (&Owned<S>, &Owned<S>),
+    common: &dyn Fn(S, S) -> bool,
+) -> bool {
+    // (a tab is a space here)
+    let kept = after == ' ' && !next.wrapping.collapses && !next.wrapping.wraps;
+    if before == ' ' && last.wrapping.collapses && kept {
+        return last.wrapping.wraps;
+    }
+    let own = before == ' ' || last.source == next.source;
+    may && (last.wrapping.wraps || (!own && common(last.source, next.source)))
+}
+
 /// What the text of an inline root is made of, noted as it is built
-#[derive(Default)]
 pub(crate) struct Sources<S> {
     /// Stretches of the text (bytes), in order, each with the element whose style it has
     runs: Vec<(Range<usize>, S)>,
-    /// The inline boxes: the byte each is at, in order
-    objects: Vec<(usize, Object)>,
+    /// The inline boxes: the byte each is at, in order, and for an atomic one the element it is in
+    objects: Vec<(usize, Object, Option<S>)>,
+    /// Where a line may end, whatever is there
+    chances: Vec<usize>,
+    /// Whether some of the text wraps and some does not
+    mixed: bool,
+    /// The element of a collapsible space that is in the text once something follows it
+    waiting: Option<S>,
     /// Where no line may end, whatever is there
     kept: Vec<Range<usize>>,
     /// Whether the table alone does not tell where the lines may break
@@ -127,16 +175,78 @@ pub(crate) struct Sources<S> {
 }
 
 impl<S: Copy + PartialEq> Sources<S> {
-    /// Text of `source` is at `range`; `own` if the table does not tell where its lines may break: its
-    /// style lets them end inside words, or not at its soft hyphens
-    pub(crate) fn text(&mut self, range: Range<usize>, source: S, own: bool) {
-        if range.is_empty() {
-            return;
+    /// For a text of which some wraps and some does not, when `mixed`
+    pub(crate) fn new(mixed: bool) -> Self {
+        Self {
+            runs: Vec::new(),
+            objects: Vec::new(),
+            chances: Vec::new(),
+            mixed,
+            waiting: None,
+            kept: Vec::new(),
+            planned: mixed,
         }
-        self.planned |= own;
+    }
+
+    pub(crate) fn is_mixed(&self) -> bool {
+        self.mixed
+    }
+
+    /// The element that what was added last is in
+    pub(crate) fn last(&self) -> Option<S> {
+        let run = self.runs.last().map(|(range, source)| (range.end, *source));
+        let boxes = self.objects.iter().rev();
+        let object = boxes.filter_map(|(at, _, source)| Some((*at + 1, (*source)?)));
+        let last = run.into_iter().chain(object.take(1));
+        last.max_by_key(|(end, _)| *end).map(|(_, source)| source)
+    }
+
+    /// A line may end at `at`, unless white space that collapses follows
+    pub(crate) fn chance(&mut self, at: usize) {
+        self.planned = true;
+        self.chances.push(at);
+    }
+
+    /// Text of `source` is at `range`; `own` if the table does not tell where its lines may break: its
+    /// style lets them end inside words, or not at its soft hyphens. `waits`: a collapsible space comes
+    /// after it when something else does
+    pub(crate) fn text(&mut self, range: Range<usize>, source: S, own: bool, waits: bool) {
+        if !range.is_empty() {
+            self.planned |= own;
+            let start = self.waited(range.start);
+            self.run(start..range.end, source);
+        }
+        self.waiting = waits.then(|| self.waiting.unwrap_or(source));
+    }
+
+    /// Something was added at `at`: where it starts, behind the space that waited for it
+    fn waited(&mut self, at: usize) -> usize {
+        let Some(source) = self.waiting.take() else {
+            return at;
+        };
+        self.run(at..at + 1, source);
+        at + 1
+    }
+
+    fn run(&mut self, range: Range<usize>, source: S) {
         match self.runs.last_mut() {
+            _ if range.is_empty() => {}
             Some((last, of)) if last.end == range.start && *of == source => last.end = range.end,
             _ => self.runs.push((range, source)),
+        }
+    }
+
+    /// A forced break was added, which no collapsible space stays before
+    pub(crate) fn broken(&mut self) {
+        self.waiting = None;
+    }
+
+    /// Where the box is that the text ends with
+    fn boxed(&mut self, text: &str) -> usize {
+        let at = text.len() - OBJECT.len_utf8();
+        match self.waiting.is_some() && text[..at].ends_with(' ') {
+            true => self.waited(at - 1),
+            false => at,
         }
     }
 
@@ -146,19 +256,26 @@ impl<S: Copy + PartialEq> Sources<S> {
         self.kept.push(range);
     }
 
-    /// The text ends with the character of an inline box
-    pub(crate) fn object(&mut self, text: &str, object: Object) {
-        self.planned |= object != Object::Atomic;
-        self.objects.push((text.len() - OBJECT.len_utf8(), object));
+    /// The text ends with the character of an inline box, which is no content of the line
+    pub(crate) fn edge(&mut self, text: &str, object: Object) {
+        self.planned = true;
+        let at = self.boxed(text);
+        self.objects.push((at, object, None));
     }
 
-    /// The answers for `text`, when [`tailored`] is not enough; `config` gives the line breaking
-    /// style of a stretch, whether its white space is `break-spaces`, and whether lines do not end at
-    /// its soft hyphens
+    /// The text ends with the character of an atomic inline box in `source`
+    pub(crate) fn atomic(&mut self, text: &str, source: S) {
+        let at = self.boxed(text);
+        self.objects.push((at, Object::Atomic, Some(source)));
+    }
+
+    /// The answers for `text`, when [`tailored`] is not enough; `wrapping` gives how lines end in
+    /// the text of an element, `common` whether they may in the nearest one around two others
     pub(crate) fn plan(
         &self,
         text: &str,
-        config: impl Fn(S) -> (LineBreakConfig, bool, bool),
+        wrapping: impl Fn(S) -> Wrapping,
+        common: &dyn Fn(S, S) -> bool,
     ) -> Option<Plan> {
         if !self.planned && !has_wide_quotes(text) {
             return None;
@@ -167,7 +284,8 @@ impl<S: Copy + PartialEq> Sources<S> {
         let mut bare = String::with_capacity(text.len());
         let mut copied = 0;
         let mut atomic = Vec::new();
-        for &(at, object) in &self.objects {
+        let mut owners = Vec::new();
+        for &(at, object, source) in &self.objects {
             bare.push_str(&text[copied..at]);
             copied = at + OBJECT.len_utf8();
             if object == Object::Atomic {
@@ -176,6 +294,11 @@ impl<S: Copy + PartialEq> Sources<S> {
                     break_after: Some(true),
                     ..InlineObject::new(bare.len())
                 });
+                owners.extend(source.filter(|_| self.mixed).map(|source| Owned {
+                    range: bare.len()..bare.len() + OBJECT.len_utf8(),
+                    source,
+                    wrapping: wrapping(source),
+                }));
                 bare.push(OBJECT);
             }
         }
@@ -183,30 +306,47 @@ impl<S: Copy + PartialEq> Sources<S> {
         let edges: Vec<usize> = self
             .objects
             .iter()
-            .filter(|(_, object)| *object != Object::Atomic)
-            .map(|(at, _)| *at)
+            .filter(|(_, object, _)| *object != Object::Atomic)
+            .map(|(at, ..)| *at)
             .collect();
         let in_bare = |at: usize| at - edges.partition_point(|&edge| edge < at) * OBJECT.len_utf8();
         let mut configs = Vec::new();
         let mut break_spaces: Vec<Range<usize>> = Vec::new();
         let mut unhyphenated: Vec<Range<usize>> = Vec::new();
-        for (range, source) in &self.runs {
-            let range = in_bare(range.start)..in_bare(range.end.min(text.len()));
+        // (a space that waited may have been noted before the text around it)
+        let mut runs: Vec<_> = self.runs.iter().collect();
+        runs.sort_by_key(|(range, _)| range.start);
+        let mut done = 0;
+        for (range, source) in runs {
+            let range = range.start.max(done)..range.end.min(text.len());
+            done = done.max(range.end);
             if range.is_empty() {
                 continue;
             }
-            let (config, spaces, no_hyphens) = config(*source);
-            if spaces {
+            let range = in_bare(range.start)..in_bare(range.end);
+            if range.is_empty() {
+                continue;
+            }
+            let wrapping = wrapping(*source);
+            if self.mixed {
+                owners.push(Owned {
+                    range: range.clone(),
+                    source: *source,
+                    wrapping,
+                });
+            }
+            if wrapping.break_spaces {
                 match break_spaces.last_mut() {
                     Some(last) if last.end == range.start => last.end = range.end,
                     _ => break_spaces.push(range.clone()),
                 }
             }
-            if no_hyphens {
+            if wrapping.unhyphenated {
                 unhyphenated.push(range.clone());
             }
-            configs.push((range, config));
+            configs.push((range, wrapping.config));
         }
+        owners.sort_by_key(|owned| owned.range.start);
         let bare = with_told_quotes(bare, &configs);
         // what the table says of each pair, next to what UAX #14 and the styles do
         // (Parley only takes an override that owns what it uses)
@@ -239,6 +379,9 @@ impl<S: Copy + PartialEq> Sources<S> {
         let mut before = None;
         let mut styles = configs.iter().peekable();
         let mut unhyphenated = unhyphenated.iter().peekable();
+        let mut owners = owners.iter().peekable();
+        let mut last_owner = None;
+        let mut chances = self.chances.iter().map(|at| in_bare(*at)).peekable();
         for ((at, after), info) in bare.char_indices().zip(analysis.char_info()) {
             while styles.next_if(|(range, _)| range.end <= at).is_some() {}
             let style = styles
@@ -258,15 +401,25 @@ impl<S: Copy + PartialEq> Sources<S> {
                 || unhyphenated
                     .peek()
                     .is_none_or(|range| !range.contains(&last));
-            allowed.push(
-                hyphenated
-                    && match own {
-                        Some(own) if style.line_break != parley::LineBreak::Anywhere => {
-                            own || (usual && style.word_break == WordBreak::BreakAll)
-                        }
-                        _ => usual,
-                    },
-            );
+            let mut may = hyphenated
+                && match own {
+                    Some(own) if style.line_break != parley::LineBreak::Anywhere => {
+                        own || (usual && style.word_break == WordBreak::BreakAll)
+                    }
+                    _ => usual,
+                };
+            while owners.next_if(|owned| owned.range.end <= at).is_some() {}
+            let owner = owners.peek().filter(|owned| owned.range.contains(&at));
+            let owner = owner.copied();
+            if let Some((before, both)) = before.zip(last_owner.zip(owner)) {
+                may = wraps_between(may, (before, after), both, common);
+            }
+            last_owner = owner;
+            while chances.next_if(|chance| *chance < at).is_some() {}
+            while chances.next_if_eq(&at).is_some() {
+                may |= after != ' ' || owner.is_some_and(|owned| !owned.wrapping.collapses);
+            }
+            allowed.push(may);
             before = Some(after);
         }
 
@@ -280,8 +433,8 @@ impl<S: Copy + PartialEq> Sources<S> {
         let mut run: Vec<Object> = Vec::new();
         for (index, (at, _)) in text.char_indices().enumerate() {
             let object = objects
-                .next_if(|(of, _)| *of == at)
-                .map(|(_, object)| *object);
+                .next_if(|(of, ..)| *of == at)
+                .map(|(_, object, _)| *object);
             if object.is_some() {
                 places.push(index);
             }
@@ -354,7 +507,11 @@ mod tests {
 
     /// `content` in lines that end wherever they may
     fn lines(lang: &str, content: &str) -> String {
-        let html = format!("<div id=t lang='{lang}' style='width: 1px'>{content}</div>");
+        let css = ".n { white-space: nowrap } .w { white-space: normal } .p { white-space: pre } \
+                   .a { overflow-wrap: anywhere } .e { padding: 1px } .box { display: inline-block }";
+        let html = format!(
+            "<style>{css}</style><div id=t lang='{lang}' style='width: 1px'>{content}</div>"
+        );
         let config = DocumentConfig {
             font_ctx: Some(test_html::punctuation_font_ctx()),
             ..Default::default()
@@ -369,6 +526,52 @@ mod tests {
             .lines()
             .map(|line| &text.text[line.text_range()]);
         lines.collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn lines_end_beside_text_that_does_not_wrap() {
+        // (what Chrome 159 does)
+        for (content, expected) in [
+            ("<b class=n>国国</b>国国", "国国|国|国"),
+            ("国<b class=n>国</b>国", "国|国|国"),
+            ("<b class=n>国</b><b class=n>国</b>", "国|国"),
+            ("<b class=n>国国</b><i class=box></i>", "国国|\u{fffc}"),
+            ("<b class=n>国<b class=w>国</b>国</b>国", "国国|国|国"),
+            ("<b class=n>国 国</b> 国", "国 国 |国"),
+            ("<b class=n>国 </b>a", "国 a"),
+            ("<b class=n>国-</b>a", "国-|a"),
+            ("a<b class=n> a</b>", "a a"),
+            ("a <b class=n>a a</b>", "a |a a"),
+            ("a <b class=p> \t</b> a", "a | \t |a"),
+            ("a<b class=p>a </b>a", "aa a"),
+            ("<b class=n><b class=w>国</b>国</b>", "国|国"),
+            ("<b class=n>国<b class=w>国</b></b>", "国国"),
+            ("<b class=n><b class=w>a a</b>-a</b>", "a |a-a"),
+            // a space that collapses with the one before
+            ("<b class=n><b class=w><b class=n>a </b> </b>a</b>", "a |a"),
+            // words break before and after it to fit, not in it
+            ("<b class=a>aa<b class=n>aa</b>aa</b>", "a|a|aa|a|a"),
+        ] {
+            assert_eq!(lines("", content), expected, "{content}");
+        }
+    }
+
+    #[test]
+    fn lines_end_at_wbr() {
+        for (content, expected) in [
+            ("aa<wbr>aa", "aa|aa"),
+            ("aa<wbr> aa", "aa |aa"),
+            ("aa <wbr>aa", "aa |aa"),
+            ("<b class=n>aa<wbr>aa</b>", "aa|aa"),
+            (
+                "<b class=n>a a<wbr><b class=e>a a</b></b>",
+                "a a|\u{fffc}a a\u{fffc}",
+            ),
+            ("<b class=e>aa</b><wbr>aa", "\u{fffc}aa\u{fffc}|aa"),
+            ("国<wbr>。国", "国|。|国"),
+        ] {
+            assert_eq!(lines("", content), expected, "{content}");
+        }
     }
 
     #[test]
