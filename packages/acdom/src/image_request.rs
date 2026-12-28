@@ -933,6 +933,63 @@ mod tests {
         assert_eq!((width, height.round()), (200.0, 67.0));
     }
 
+    /// Chrome 159
+    #[test]
+    fn an_image_without_a_source_has_no_size_of_its_own() {
+        let mut page = Page::new(
+            "<img id=a><img id=b src=''><img id=c width=200 height=100><img id=d width=200>\
+             <img id=e width=200 height=100 style='width: auto; height: auto'>\
+             <img id=f width=200 height=100 style='width: 80px; height: auto'>\
+             <img id=g style='width: 100%; display: block'>\
+             <div style='float: left'><img id=h width=200 height=100 style='max-width: 100%'></div>",
+            1.0,
+        );
+        let sizes = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|id| page.size(id));
+        let of_none = (0.0, 0.0);
+        let own = (200.0, 100.0);
+        let expected = [
+            of_none,
+            of_none,
+            own,
+            (200.0, 0.0),
+            of_none,
+            (80.0, 40.0),
+            (784.0, 0.0),
+            own,
+        ];
+        assert_eq!(sizes, expected);
+    }
+
+    /// Chrome 159: a box as wide as what it holds is no wider than its room for a picture that would
+    /// fit in it
+    #[test]
+    fn a_picture_wider_than_the_room_does_not_make_its_box_so() {
+        let img = "<img src=1000x500.png style='max-width: 100%'>";
+        let block = "<img src=1000x500.png style='max-width: 100%; display: block'>";
+        let set = "<img src=1000x500.png style='max-width: 100%; display: block; width: 900px'>";
+        for around in [
+            "display: inline-block",
+            "float: left",
+            "display: table",
+            "position: absolute",
+            "display: inline-flex; flex-direction: column",
+        ] {
+            for (img, height) in [(img, 200.0), (block, 200.0), (set, 200.0)] {
+                let mut page = Page::new(
+                    &format!(
+                        "<div style='position: relative; width: 400px; font: 0/0 a'>\
+                         <div id=box style='{around}'>{}</div></div>",
+                        img.replace("<img", "<img id=i")
+                    ),
+                    1.0,
+                );
+                page.answer();
+                let got = (page.size("box"), page.size("i"));
+                assert_eq!(got, ((400.0, height), (400.0, height)), "{around}: {img}");
+            }
+        }
+    }
+
     #[test]
     fn a_preload_takes_the_source_for_the_screen() {
         let page = Page::new(
@@ -983,7 +1040,7 @@ mod tests {
         assert_eq!(page.size("flex"), (200.0, 100.0));
         let wrapped = page.size("wrap");
         assert!(wrapped.0 < 17.0 + word && wrapped.1 >= 60.0, "{wrapped:?}");
-        near(page.size("edges"), 26.0 + word, 30.0);
+        assert_eq!(page.size("edges"), (310.0, 30.0));
 
         page.set("alt", "alt", "tip");
         near(page.size("alt"), 16.0 + tip, 20.0);

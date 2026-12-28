@@ -38,6 +38,17 @@ pub struct IntrinsicSizes {
     pub ratio: Option<f32>,
 }
 
+impl IntrinsicSizes {
+    /// acrender: `side` wide and high, and without a ratio
+    fn square(side: f32) -> Self {
+        IntrinsicSizes {
+            width: Some(side),
+            height: Some(side),
+            ratio: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ReplacedContext {
     /// The element's intrinsic dimensions, each possibly absent.
@@ -46,6 +57,9 @@ pub(super) struct ReplacedContext {
     /// used to fill in dimensions the intrinsic sizes leave unresolved. 300x150
     /// for most replaced elements; zero for an image with no loaded resource.
     pub default_object_size: Size<f32>,
+    /// acrender: whether the element is an image without a picture, whose sizes are those of what is there
+    /// instead: a ratio finds none of them for the other
+    pub is_without_picture: bool,
     /// acrender: the ratio of `aspect-ratio`, and that of the content where the property leaves it
     /// to that (css-sizing-4 §5.1)
     pub ratio: Option<Ratio>,
@@ -282,7 +296,9 @@ pub(super) fn compute_replaced_layout(
     };
     let own_ratio = context.ratio == intrinsic.ratio.map(Ratio::of_content);
     let natural = match (styled.ratio, intrinsic.width, intrinsic.height) {
-        (Some(_), Some(width), Some(height)) if own_ratio => outer(width, height),
+        (Some(_), Some(width), Some(height)) if own_ratio || context.is_without_picture => {
+            outer(width, height)
+        }
         (Some(ratio), Some(width), _) => {
             let width = width + around.width;
             Size {
@@ -335,6 +351,17 @@ pub(super) fn compute_replaced_layout(
         } => styled.limit(natural),
         given => known_dimensions.unwrap_or(styled.complete(given, natural)),
     };
+    // acrender: percentages of a width that is not known yet let the element be smaller, to nothing where
+    // there is no room: the box around it is no wider for it than there is
+    let least_is_zero = parent_size.width.is_none()
+        && known_dimensions.width.is_none()
+        && run_mode == RunMode::ComputeSize
+        && (percentage(size_style.width) || percentage(style.max_size().width.into()));
+    let room = available_space.width.into_option();
+    let size = Size {
+        width: size.width.maybe_min(room.filter(|_| least_is_zero)),
+        height: size.height,
+    };
     let size = size.maybe_max(around.map(Some));
 
     // The scrollable overflow rect is measured from the scroll origin at the
@@ -380,7 +407,7 @@ const DEFAULT_OBJECT_SIZE: taffy::Size<f32> = taffy::Size {
 
 /// The intrinsic dimensions and default object size for a replaced element
 /// whose intrinsic dimensions are determined by its tag: an image with no
-/// loaded resource has no intrinsic dimensions and a zero default object size;
+/// loaded resource is of no size, as in browsers;
 /// a canvas has an intrinsic size and aspect ratio given by its width/height
 /// attributes (defaulting to 300x150); other replaced elements (video, iframe,
 /// embed) have no intrinsic dimensions and the 300x150 default object size.
@@ -388,11 +415,11 @@ fn tag_intrinsic_sizes(
     tag_name: &LocalName,
     attr_size: taffy::Size<Option<f32>>,
 ) -> (IntrinsicSizes, taffy::Size<f32>) {
-    if matches!(
-        *tag_name,
-        local_name!("img") | local_name!("input") | local_name!("svg")
-    ) {
+    if *tag_name == local_name!("svg") {
         return (IntrinsicSizes::default(), taffy::Size::ZERO);
+    }
+    if matches!(*tag_name, local_name!("img") | local_name!("input")) {
+        return (IntrinsicSizes::square(0.0), taffy::Size::ZERO);
     }
     if *tag_name == local_name!("canvas") {
         let width = attr_size.width.unwrap_or(300.0);
@@ -537,19 +564,13 @@ impl LayoutPassState<'_> {
                     DEFAULT_OBJECT_SIZE,
                 )
             }
-            Some(ImageData::None) => (IntrinsicSizes::default(), taffy::Size::ZERO),
+            Some(ImageData::None) => (IntrinsicSizes::square(0.0), taffy::Size::ZERO),
             _ if element_data.drawn_image().is_some() => {
                 (IntrinsicSizes::default(), taffy::Size::ZERO)
             }
             _ if element_data.missing_image() == Some(MissingImage::Icon) => {
-                let side = MissingImage::ICON as f32;
-                (
-                    IntrinsicSizes::default(),
-                    taffy::Size {
-                        width: side,
-                        height: side,
-                    },
-                )
+                let icon = IntrinsicSizes::square(MissingImage::ICON as f32);
+                (icon, taffy::Size::ZERO)
             }
             // acrender: an <img> or a <video> may also hold what it was laid out with before it was replaced
             // (a table context)

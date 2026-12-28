@@ -8,7 +8,7 @@ use acss::ComputedStyle;
 use markup5ever::local_name;
 
 use crate::layout::display::{DisplayInside, DisplayOutside};
-use crate::node::{Node, NodeData};
+use crate::node::{MissingImage, Node, NodeData};
 
 /// A node's layout style
 pub(crate) type LayoutStyle<'a> = acss_taffy::TaffyAcssStyle<'a, Arc<ComputedStyle>>;
@@ -37,7 +37,7 @@ impl crate::BaseDocument {
         };
         let mut flags = node.layout_flags();
         if self.is_image_as_text(node, &style) {
-            flags |= acss_taffy::StyleFlags::SIZED_BY_CONTENTS;
+            flags |= acss_taffy::StyleFlags::HAS_NO_SIZE;
         }
         #[cfg(feature = "writing-mode")]
         let mut layout_style =
@@ -64,16 +64,23 @@ impl crate::BaseDocument {
 
     /// acrender: whether `node` is an `<img>` in a line that has no picture and is a phrasing element like
     /// any other, which `width` and `height` do not apply to (https://html.spec.whatwg.org/#images-3).
-    /// One with both given keeps its place when it says nothing, or in quirks mode
+    /// One of a known size keeps its place when it says nothing, or in quirks mode, and one that asks for
+    /// no picture and says nothing is as large as it is said to be, as in Chrome
     pub(super) fn is_image_as_text(&self, node: &Node, style: &ComputedStyle) -> bool {
-        use acss::values::length::SizeOf;
+        use acss::values::length::{ComputedSize, SizeOf};
         let element = node.element_data();
         element.is_some_and(|element| {
-            if element.missing_image().is_none() {
-                return false;
+            let asks = (element.attr(local_name!("src"))).is_some_and(|src| !src.is_empty());
+            match element.missing_image() {
+                None => return false,
+                Some(MissingImage::Nothing) if !asks => return false,
+                Some(_) => {}
             }
-            let (width, height) = (style.groups.width(), style.groups.height());
-            let given = !matches!(width, SizeOf::Auto) && !matches!(height, SizeOf::Auto);
+            let is_said = |size: &ComputedSize| !matches!(size, SizeOf::Auto);
+            let width = is_said(style.groups.width());
+            let height = is_said(style.groups.height());
+            let ratio = acss_taffy::convert::aspect_ratio(style.groups.aspect_ratio());
+            let given = (width && height) || (ratio.is_some() && (width || height));
             let says = element
                 .attr(local_name!("alt"))
                 .is_some_and(|alt| !alt.is_empty());

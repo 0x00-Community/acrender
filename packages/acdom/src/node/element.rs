@@ -1093,6 +1093,11 @@ impl ElementData {
         self.name.local == local_name!("img") || self.is_image_button()
     }
 
+    /// acrender: whether the element is there to show a picture and has none
+    pub(crate) fn is_without_picture(&self) -> bool {
+        self.is_picture() && matches!(self.shown_image(), None | Some((ImageData::None, _)))
+    }
+
     /// acrender: whether this is an `<input type=file>`
     pub(crate) fn is_file_input(&self) -> bool {
         cfg!(feature = "file-input")

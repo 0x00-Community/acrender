@@ -45,7 +45,7 @@ bitflags! {
         /// as `overflow: visible` (see [`convert::used_overflow`] and [`convert::used_min_size`])
         const VIEWPORT_OVERFLOW = 1 << 9;
         /// The node is as large as its contents whatever `width`, `height` and their limits and
-        /// `aspect-ratio` say: an `<img>` in a line that has no picture to show, which is as text
+        /// `aspect-ratio` say, for as long as those are measured
         const SIZED_BY_CONTENTS = 1 << 10;
         /// The node is a form control: as a block in a block container its `width: auto` is
         /// `fit-content`, as in Chrome (`AutoWidthShouldFitContent`)
@@ -80,6 +80,13 @@ bitflags! {
         /// The node is as large across its flex container as a keyword (`fit-content`) says: it is at
         /// the start of its line where it would be stretched, were that size `auto`
         const SIZED_ACROSS = 1 << 22;
+        /// The node is a replaced element with a `max-width` that is a percentage of a width not known
+        /// yet, which it may be smaller for than its `width`: it is measured rather than as wide as that
+        /// (https://drafts.csswg.org/css-sizing-3/#replaced-percentage-min-contribution)
+        const IS_COMPRESSIBLE = 1 << 23;
+        /// The node is as large as its contents whatever `width`, `height` and `aspect-ratio` say, but
+        /// keeps to its limits: an `<img>` in a line that has no picture to show, which is as text
+        const HAS_NO_SIZE = 1 << 24;
     }
 }
 
@@ -264,7 +271,8 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
 
     #[inline(always)]
     fn is_sized_by_contents(&self) -> bool {
-        let flags = StyleFlags::SIZED_BY_CONTENTS | StyleFlags::IS_SPLIT_INLINE;
+        let flags =
+            StyleFlags::SIZED_BY_CONTENTS | StyleFlags::IS_SPLIT_INLINE | StyleFlags::HAS_NO_SIZE;
         self.flags.intersects(flags)
     }
 
@@ -653,12 +661,18 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         if let Some(width) = self.root_box.and_then(|root| root.width) {
             size.width = taffy::Dimension::length(width);
         }
+        if self.flags.contains(StyleFlags::IS_COMPRESSIBLE) {
+            size.width = taffy::Dimension::auto();
+        }
         size
     }
 
     #[inline]
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
-        if self.is_sized_by_contents() {
+        if self
+            .flags
+            .intersects(StyleFlags::SIZED_BY_CONTENTS | StyleFlags::IS_SPLIT_INLINE)
+        {
             return taffy::Size::auto();
         }
         let min = convert::used_min_size(&self.style, self.used(), self.flags);
@@ -683,7 +697,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
-        if self.is_sized_by_contents() {
+        if self
+            .flags
+            .intersects(StyleFlags::SIZED_BY_CONTENTS | StyleFlags::IS_SPLIT_INLINE)
+        {
             return taffy::Size::auto();
         }
         let g = &self.style.groups;

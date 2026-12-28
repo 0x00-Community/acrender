@@ -930,6 +930,8 @@ impl LayoutPassState<'_> {
                     let around = node.layout_parent.get();
                     let replaced_context = ReplacedContext {
                         ratio: self.ratio_of_replaced(node, intrinsic_sizes.ratio),
+                        is_without_picture: (node.element_data())
+                            .is_some_and(crate::node::ElementData::is_without_picture),
                         intrinsic_sizes,
                         default_object_size,
                         flex_room: self
@@ -1358,6 +1360,13 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
             .is_some_and(|(_, flags)| flags.contains(acss_taffy::StyleFlags::FINDS_WIDTH))
         {
             style.flags |= acss_taffy::StyleFlags::OF_NO_WIDTH;
+            let max: taffy::Dimension = style.max_size().width.into();
+            let is_percentage =
+                !max.is_auto() && max.maybe_resolve(None, resolve_calc_value).is_none();
+            let child = self.node_from_id(child_node_id).data.downcast_element();
+            if is_percentage && child.is_some_and(is_replaced_element) {
+                style.flags |= acss_taffy::StyleFlags::IS_COMPRESSIBLE;
+            }
         }
         style
     }
