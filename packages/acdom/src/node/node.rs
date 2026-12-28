@@ -2819,6 +2819,10 @@ impl Node {
                 // is in no fragment (an element with nothing else there gets an empty one where it
                 // starts), preserved white space is a fragment of its own
                 let strip = crate::node::hanging_white_space(&line, rtl);
+                let before_ends = |x: f32, (s0, s1): (f32, f32)| match rtl {
+                    true => x >= s1,
+                    false => x <= s0,
+                };
 
                 let mut span: Option<(f32, f32)> = None;
                 let mut widen = |x0: f32, x1: f32| {
@@ -2847,7 +2851,8 @@ impl Node {
                             let x1 = x0 + glyph_run.advance();
                             if let Some((a, b)) = crate::node::outside_hanging(x0, x1, strip) {
                                 widen(a, b);
-                            } else if glyph_run.run().font_size() == 0.0 {
+                            } else if x0 >= x1 && strip.is_none_or(|ends| before_ends(x0, ends)) {
+                                // (a zero width space, what a caret is put beside; text of no size)
                                 widen(x0, x1);
                             }
                             if let Some((s0, s1)) = strip.filter(|(s0, s1)| x1 > *s0 && x0 < *s1) {

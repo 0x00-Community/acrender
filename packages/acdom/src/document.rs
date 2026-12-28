@@ -4723,6 +4723,33 @@ mod geometry_tests {
         assert_eq!(below(3), 30.0, "vertical-align: -8px");
     }
 
+    /// A zero width space is what an editor puts a caret beside: an inline element with nothing
+    /// else in it has a place, as in Chrome
+    #[test]
+    fn text_without_a_width_has_a_place() {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let html = "<style>body { margin: 0; font: 20px monospace }</style>\
+            <div id=x>ab<span id=a>&#x200B;</span>c</div><div><span id=b>&#x200B;</span></div>";
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let rects = |id: &str| -> Vec<[f64; 4]> {
+            let rects = doc.node_client_rects(by_id(&doc, id));
+            let of = |r: &crate::BoundingRect| [r.x, r.y, r.width, r.height];
+            rects.iter().map(of).collect()
+        };
+        let line = rects("x")[0][3];
+        let [[x, y, width, height]] = rects("a")[..] else {
+            panic!("{:?}", rects("a"));
+        };
+        assert_eq!((x.round(), y, width), (24.0, 0.0, 0.0));
+        assert_eq!(height, line);
+        assert_eq!(rects("b"), [[0.0, line, 0.0, line]]);
+    }
+
     /// acrender: a box laid out again without a change of its own (its container narrower, the
     /// viewport smaller) works out its overflow again, as in the page loaded so: it no longer
     /// keeps the overflow of its old size, which a scroller holding it scrolled sideways over
