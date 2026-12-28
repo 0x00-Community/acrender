@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use acss::ComputedStyle;
+use acss::values::content::ContentOf;
 use acss::values::display::{Display, Inside, Internal, Outside};
 
 use acss::properties::Affects;
@@ -184,7 +185,14 @@ impl BaseDocument {
         } else {
             acss::Pseudo::After
         };
-        self.acss.engine.borrow().pseudo_style(id(element), pseudo)
+        let style = self
+            .acss
+            .engine
+            .borrow()
+            .pseudo_style(id(element), pseudo)?;
+        // (acss has one for whatever declares `content`, `none` too)
+        let is_none = matches!(style.groups.content(), ContentOf::None | ContentOf::Normal);
+        (!is_none).then_some(style)
     }
 
     /// acss's style for `element`'s `::backdrop`, computed on demand; `None` when nothing styles it
