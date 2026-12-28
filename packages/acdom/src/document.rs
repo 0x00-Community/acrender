@@ -396,6 +396,8 @@ pub struct BaseDocument {
     pub(crate) hover_geometry_generation: u64,
     /// acrender: `@font-face` rules came into effect or left it (web_fonts.rs)
     pub(crate) font_faces_dirty: bool,
+    /// acrender: what the frame it is in asks of it
+    pub(crate) frame_owner: crate::FrameOwner,
     /// acrender: see `font_face_changes`
     pub(crate) font_face_changes: u64,
     /// acrender: this document's parsed SVGs (see util::SvgCache)
@@ -615,6 +617,7 @@ impl BaseDocument {
             #[cfg(feature = "svg")]
             svgz: None,
             font_generation: 0,
+            frame_owner: Default::default(),
             font_faces_dirty: false,
             font_face_changes: 0,
             image_order: Default::default(),

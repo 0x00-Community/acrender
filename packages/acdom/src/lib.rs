@@ -73,6 +73,7 @@ mod along; // acrender
 pub mod blend; // acrender
 pub mod css_paths; // acrender
 pub mod css_values; // acrender
+mod framed; // acrender
 mod highlights; // acrender
 mod hints; // acrender
 mod html;
@@ -116,6 +117,7 @@ pub use image_color::{WideRaster, decode_raster, take_wide_rasters}; // acrender
 pub mod util;
 mod web_fonts;
 
+pub use crate::framed::FrameOwner; // acrender
 pub use crate::layout::collapsed_borders::{CollapsedBorders, CollapsedEdge}; // acrender
 pub use crate::layout::display::{Display as BoxDisplay, DisplayInside, DisplayOutside}; // acrender
 pub use crate::layout::ink::{draws_outline, text_outsets}; // acrender

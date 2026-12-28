@@ -172,7 +172,7 @@ fn parse_dimension(input: &str, nonzero: bool) -> Option<Dimension> {
 }
 
 /// HTML's "rules for parsing non-negative integers" (`-0` is 0, a negative number an error)
-fn parse_non_negative_integer(input: &str) -> Option<u32> {
+pub(crate) fn parse_non_negative_integer(input: &str) -> Option<u32> {
     parse_integer(input).and_then(|value| u32::try_from(value).ok())
 }
 

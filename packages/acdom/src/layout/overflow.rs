@@ -395,7 +395,7 @@ impl BaseDocument {
             Overflow::Clip => Overflow::Hidden,
             overflow => overflow,
         };
-        if self.is_svg_image() {
+        if self.is_svg_image() || self.frame_owner.is_fixed {
             return taffy::Point {
                 x: Overflow::Hidden,
                 y: Overflow::Hidden,
