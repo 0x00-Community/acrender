@@ -260,8 +260,10 @@ impl Taken {
     /// margins may make it longer than all of `width`
     pub(super) fn give(self, state: &mut BreakerState, x: f32, room: f32, width: f32) {
         state.set_line_x(x + self.before);
-        state.set_layout_max_advance(width + (-self.taken).max(0.0));
-        state.set_line_max_advance(room - self.taken);
+        // (Parley refuses a line longer than the longest, which rounding gives in huge widths)
+        let room = room - self.taken;
+        state.set_layout_max_advance((width + (-self.taken).max(0.0)).max(room));
+        state.set_line_max_advance(room);
     }
 }
 
@@ -649,6 +651,20 @@ mod tests {
                 ["\u{fffc}aaaa\u{fffc} at 0", "bbbb at 0"],
                 "{kept}"
             );
+        }
+    }
+
+    /// Sizes past all numbers: the line is as long as there is room, and no longer
+    #[test]
+    fn an_endless_zoom_is_laid_out() {
+        let html = "<style>* { zoom: 18446744073709551617 }</style>\
+                    <fieldset>a <svg height=0em viewbox='0,65537,0,0'></svg></fieldset>";
+        for css in [
+            "",
+            "#p { float: left; width: auto }",
+            "#p::before { content: ''; float: left; width: 9px }",
+        ] {
+            page(css, html);
         }
     }
 }

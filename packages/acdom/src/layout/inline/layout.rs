@@ -1871,6 +1871,7 @@ fn place_as(
         let moved = moved.get(index).copied().unwrap_or(Point::ZERO);
         let state = breaker.state_mut();
         state.set_line_x(start + moved.x * scale);
+        state.set_layout_max_advance((width + 0.01).max(advance));
         state.set_line_max_advance(advance);
         state.set_line_y(f64::from(top + moved.y * scale));
         if let Some(chars) = forced_line(&forced, index) {
