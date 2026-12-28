@@ -111,8 +111,10 @@ impl Look {
         }
     }
 
-    fn repaints_text(&self) -> bool {
-        self.color.is_some() || self.shadows.is_some()
+    /// Whether something of it is painted with the text
+    fn is_painted_with_text(&self) -> bool {
+        let is_seen = |color: Color| color.components[3] > 0.0;
+        self.color.is_some() || self.shadows.is_some() || self.background.is_some_and(is_seen)
     }
 }
 
@@ -196,7 +198,12 @@ impl Selected {
         let mut layers: Vec<_> = named
             .map(|named| Layer::new(places(&named.ranges), named.looks.clone(), None))
             .collect();
-        if !behind.is_empty() || self.looks.iter().any(|(_, look)| look.repaints_text()) {
+        if !behind.is_empty()
+            || self
+                .looks
+                .iter()
+                .any(|(_, look)| look.is_painted_with_text())
+        {
             layers.push(Layer::new(
                 places(&[self.range]),
                 self.looks.clone(),
@@ -215,7 +222,10 @@ impl Selected {
         behind: Vec<Behind>,
         caret: Option<((usize, f64, f64), CaretLook)>,
     ) -> Option<Repainted> {
-        let any = self.looks.iter().any(|(_, look)| look.repaints_text());
+        let any = self
+            .looks
+            .iter()
+            .any(|(_, look)| look.is_painted_with_text());
         let layer = (any || !behind.is_empty())
             .then(|| Layer::new(places.collect(), self.looks.clone(), Some(behind)));
         let caret = caret.map(|(place, look)| {
@@ -310,7 +320,7 @@ impl<'a> OnLine<'a> {
         self.layer
             .looks
             .get(&node)
-            .filter(|look| look.repaints_text())
+            .filter(|look| look.is_painted_with_text())
     }
 
     /// The parts of what is from `x0` to `x1` on the line that it is on

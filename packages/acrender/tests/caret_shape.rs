@@ -95,3 +95,31 @@ fn a_bar_is_as_it_is_without_a_shape() {
     assert_eq!(height, empty, "as high as the font, not as the line");
     assert!((20.0..30.0).contains(&height), "{height}");
 }
+
+#[test]
+fn a_block_of_one_colour_shows_on_a_character_of_a_page() {
+    for (css, wanted) in [
+        ("", [0, 0, 0, 128]),
+        ("caret-color: red", RED),
+        ("caret-color: red blue", RED),
+    ] {
+        let mut doc = support::resolved(&format!(
+            "<!DOCTYPE html><style>body {{ margin: 0 }} p {{ margin: 0; font: 20px/60px monospace; \
+             color: black; caret-shape: block; {css} }}</style><p id=p>abcd"
+        ));
+        let element = support::by_id(&doc, "p");
+        doc.set_text_caret(Some(acdom::TextCaret {
+            element,
+            range: (element, 1, 2),
+        }));
+        let mut scene = Scene::new();
+        acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 600, 0, 0);
+        let fills = scene.commands.iter().filter_map(|command| match command {
+            RenderCommand::Fill(fill) if fill.shape.bounding_box().width() < 100.0 => {
+                Some(rgba(&fill.brush))
+            }
+            _ => None,
+        });
+        assert_eq!(fills.collect::<Vec<_>>(), [wanted], "{css}");
+    }
+}
