@@ -1632,7 +1632,12 @@ impl LayoutPassState<'_> {
             let line = line.metrics();
             let start = padding + line.inline_min_coord / scale;
             // (the white space at the end of a line is nothing to scroll to)
-            let end = line.offset + line.advance - line.hanging_advance;
+            // (nor is a line without any width)
+            let advance = line.advance - line.hanging_advance;
+            if advance <= 0.0 {
+                continue;
+            }
+            let end = line.offset + advance;
             let own = Rect {
                 left: start,
                 right: start + end / scale,

@@ -1386,11 +1386,24 @@ impl LayoutPassState<'_> {
         // Unbreakable content (e.g. `white-space: pre` text) may overflow the max advance the
         // lines were broken at. `width` is the advance the lines were broken at, so the actual
         // extent of the line boxes must be taken from the laid-out lines for `content_size`.
+        let shown_lines = inline_layout.clamp.unwrap_or(usize::MAX);
         let lines_width = match inline_layout.clamp {
             Some(shown) => (inline_layout.layout.lines().take(shown))
                 .map(|line| line.metrics().advance - line.metrics().hanging_advance)
                 .fold(0.0, f32::max),
             None => inline_layout.layout.width(),
+        };
+        // How far down there is something in the lines, if not in the last: Chrome has none scroll to
+        // a line that takes no width, but in a scroll container itself
+        let lines_height = {
+            let mut lines = inline_layout.layout.lines().take(shown_lines);
+            let takes_none = |line: &parley::Line<'_, _>| {
+                line.metrics().advance - line.metrics().hanging_advance <= 0.0
+            };
+            (lines.next_back().is_some_and(|line| takes_none(&line))).then(|| {
+                let last = lines.rfind(|line| !takes_none(line));
+                last.map_or(0.0, |line| line.metrics().block_max_coord / scale)
+            })
         };
         let mark_end = inline_layout.shown_mark();
         let mark_end = mark_end.map_or(0.0, |(mark, layout)| mark.x + layout.full_width());
@@ -1859,10 +1872,16 @@ impl LayoutPassState<'_> {
                     left: left.min(0.0),
                     right: right.max(0.0),
                     top: 0.0,
-                    bottom: padding.top
-                        + measured_size.height
-                        + aligned_by.max(0.0)
-                        + end_padding.1,
+                    bottom: match lines_height {
+                        Some(0.0) if !is_scroll_container => 0.0,
+                        height => {
+                            let height = height.filter(|_| !is_scroll_container);
+                            padding.top
+                                + height.unwrap_or(measured_size.height)
+                                + aligned_by.max(0.0)
+                                + end_padding.1
+                        }
+                    },
                 };
                 let mut rect = boxes_overflow.map_or(lines, |boxes| lines.union(boxes));
                 if is_scroll_container {

@@ -1213,6 +1213,36 @@ mod tests {
         (bounds.collect(), scrolled)
     }
 
+    /// Chrome 159: how far a box without a height is scrolled to see the lines in it, and that if it
+    /// is a scroll container
+    #[test]
+    fn lines_without_a_width_are_nothing_to_scroll_to() {
+        let cases = [
+            ("x", 20.0, 20.0),
+            ("<br>", 0.0, 20.0),
+            ("<br>x", 40.0, 40.0),
+            ("x<br><br>", 20.0, 40.0),
+            ("<span style='font-size:0'>x</span>", 0.0, 26.0),
+            (
+                "<i style='display:inline-block;width:0;height:50px'></i>",
+                0.0,
+                54.0,
+            ),
+            (
+                "<i style='display:inline-block;width:1px;height:50px'></i>",
+                54.0,
+                54.0,
+            ),
+        ];
+        for (content, alone, scrolling) in cases {
+            for (css, height) in [("", alone), (";overflow:hidden", scrolling)] {
+                let style = format!("height:0;line-height:20px;font-size:16px{css}");
+                let (_, scrolled) = bounds(&format!("<div id=s style='{style}'>{content}</div>"));
+                assert_eq!(scrolled.1.round(), height, "{content} {css}");
+            }
+        }
+    }
+
     /// Chrome 159, for 64 lines: a number is rounded down, a length to the nearest
     #[test]
     fn lines_are_a_whole_number_of_layout_units_high() {
