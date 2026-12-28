@@ -27,17 +27,38 @@ fn subtract_margins(mut child_inputs: LayoutInput, margin: taffy::Rect<f32>) -> 
     child_inputs
 }
 
+/// acrender: where the content of a box can be scrolled to sideways
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Scrolls {
+    /// The box is no scroll container
+    No,
+    /// From its left edge on
+    Right,
+    /// From its right edge on, which is as far from the left one, as in a box written from right to left
+    Left(f32),
+}
+
+impl Scrolls {
+    pub(crate) fn of(is_scroll_container: bool, direction: taffy::Direction, width: f32) -> Self {
+        match (is_scroll_container, direction) {
+            (false, _) => Self::No,
+            (true, taffy::Direction::Ltr) => Self::Right,
+            (true, taffy::Direction::Rtl) => Self::Left(width),
+        }
+    }
+}
+
 /// acrender: what a box laid out in an inline root (in its lines, or in its spans) reaches in the
 /// root's scrollable overflow, as Taffy has a box add its children's
 /// (`compute_scrollable_overflow_contribution`): its border box, and its own scrollable overflow
 /// where its `overflow` (and `contain`) let that out. `frame` is the root's padding box (its border
 /// widths), which the root's overflow is measured from. `None` for an empty box, or one wholly
-/// before the scroll origin of a root that is a scroll container (`in_scroll_container`)
+/// before the scroll origin of a root that `scrolls`
 pub(crate) fn overflow_reach(
     layout: &taffy::Layout,
     frame: taffy::Point<f32>,
     (overflow, contain): (taffy::Point<Overflow>, taffy::Contain),
-    in_scroll_container: bool,
+    scrolls: Scrolls,
 ) -> Option<taffy::Rect<f32>> {
     let own = layout.scrollable_overflow_rect.rect();
     let own = taffy::Rect {
@@ -71,10 +92,12 @@ pub(crate) fn overflow_reach(
         bottom: y + height,
     };
     // acrender: a box wholly before the scroll origin cannot be scrolled to
-    if in_scroll_container && (reach.right <= 0.0 || reach.bottom <= 0.0) {
-        return None;
-    }
-    Some(reach)
+    let is_reachable = match scrolls {
+        Scrolls::No => true,
+        Scrolls::Right => reach.right > 0.0 && reach.bottom > 0.0,
+        Scrolls::Left(width) => reach.left < width && reach.bottom > 0.0,
+    };
+    is_reachable.then_some(reach)
 }
 
 /// Layout inputs for an atomic inline box, with any sizing keyword on its `width` style
@@ -413,10 +436,11 @@ impl LayoutPassState<'_> {
             return;
         };
         let root = self.child_layout_style(self.node_from_id(node_id));
-        let root_overflow = root.overflow();
+        let (root_overflow, direction) = (root.overflow(), root.direction());
         drop(root);
         let is_scroll_container =
             root_overflow.x.is_scroll_container() || root_overflow.y.is_scroll_container();
+        let scrolls = Scrolls::of(is_scroll_container, direction, frame.size.width);
         let mut rect = output.scrollable_overflow_rect.rect();
         for &id in hoisted {
             let node = self.node_from_id(id);
@@ -427,16 +451,69 @@ impl LayoutPassState<'_> {
                 node.unrounded_layout(),
                 frame.offset,
                 (overflow, contain),
-                is_scroll_container,
+                scrolls,
             ) {
                 rect = rect.union(reach);
             }
         }
-        if is_scroll_container {
-            (rect.left, rect.top) = (0.0, 0.0);
-        }
         let reversed = output.scrollable_overflow_rect.is_reversed();
+        if is_scroll_container {
+            rect.top = 0.0;
+            match reversed.x {
+                true => rect.right = rect.right.min(frame.size.width),
+                false => rect.left = 0.0,
+            }
+        }
         output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, reversed);
+    }
+
+    /// acrender: what the text in the lines of `text` and the boxes of the inline elements in it with
+    /// padding or borders above or below take, which is more than the lines where these are less
+    /// high than the font: from the border box of the inline root, whose content box starts at
+    /// `origin` and is `width` wide
+    pub(super) fn reach_of_text(
+        &self,
+        text: &crate::node::TextLayout,
+        origin: taffy::Point<f32>,
+        width: f32,
+    ) -> Option<taffy::Rect<f32>> {
+        #[cfg(feature = "writing-mode")]
+        if self.layout_wm.is_vertical() {
+            return None;
+        }
+        let scale = text.layout.scale();
+        let areas = text.pieces.iter().filter_map(|piece| {
+            let (mut top, mut bottom) = piece.area;
+            if top > bottom {
+                return None;
+            }
+            let node = self.nodes.get(piece.node)?;
+            let edges = match node.is_non_atomic_inline() {
+                true => node.inline_padding_border(width),
+                false => taffy::Rect::ZERO,
+            };
+            if !piece.run {
+                if edges.top <= 0.0 && edges.bottom <= 0.0 {
+                    return None;
+                }
+                let (ascent, descent) = node.inline_content_metrics_near(text, piece);
+                (top, bottom) = (top - ascent, bottom + descent);
+            }
+            (top, bottom) = (top - edges.top * scale, bottom + edges.bottom * scale);
+            let shift = piece.placed.map_or(taffy::Point::ZERO, |(_, shift)| shift);
+            // (the lines have what is not moved, but for the white space at their ends)
+            let (x0, x1) = match shift.x == 0.0 {
+                true => (0.0, 0.0),
+                false => (piece.x0 / scale, piece.x1 / scale),
+            };
+            Some(taffy::Rect {
+                left: origin.x + shift.x + x0,
+                right: origin.x + shift.x + x1,
+                top: origin.y + shift.y + top / scale,
+                bottom: origin.y + shift.y + bottom / scale,
+            })
+        });
+        areas.reduce(taffy::Rect::union)
     }
 
     /// acrender: whether an atomic inline or a float in `layout`, or an edge of an inline element,

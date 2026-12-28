@@ -1463,7 +1463,8 @@ impl LayoutPassState<'_> {
             {
                 let ends = (mark.x, mark.x + layout.full_width());
                 let part = (node_id, true, ends.0, ends.1);
-                crate::node::LinePiece::add_part(&mut pieces, (index, &line), part);
+                let nowhere = crate::node::NOWHERE;
+                crate::node::LinePiece::add_part(&mut pieces, (index, &line), part, nowhere);
             }
         }
 
@@ -1502,9 +1503,12 @@ impl LayoutPassState<'_> {
             x: border.left + gutter.0,
             y: border.top,
         };
+        let scrolls = {
+            let client = final_size.width - border.horizontal_axis_sum() - gutter.0 - gutter.1;
+            super::boxes::Scrolls::of(is_scroll_container, container_direction, client)
+        };
         let mut reaches = |layout: &taffy::Layout, clip| {
-            let reach =
-                super::boxes::overflow_reach(layout, padding_box, clip, is_scroll_container);
+            let reach = super::boxes::overflow_reach(layout, padding_box, clip, scrolls);
             if let Some(reach) = reach {
                 boxes_overflow = Some(boxes_overflow.map_or(reach, |r| r.union(reach)));
             }
@@ -1791,6 +1795,21 @@ impl LayoutPassState<'_> {
             }
             inline_layout.padding_border = container_pb;
             inline_layout.content_size = final_size - content_box_inset.sum_axes();
+            // acrender: what the text and the edges in the lines reach, which may be more than those do
+            let origin = Point {
+                x: container_pb.left,
+                y: line_box_top,
+            };
+            let content = inline_layout.content_size.width;
+            if let Some(reach) = self.reach_of_text(&inline_layout, origin, content) {
+                let reach = taffy::Rect {
+                    left: reach.left - border.left - gutter.0,
+                    right: reach.right - border.left - gutter.0,
+                    top: reach.top - border.top,
+                    bottom: reach.bottom - border.top,
+                };
+                boxes_overflow = Some(boxes_overflow.map_or(reach, |boxes| boxes.union(reach)));
+            }
         }
 
         // Put layout back
@@ -1807,6 +1826,8 @@ impl LayoutPassState<'_> {
             bottom: border.bottom + scrollbar_gutter.y,
         };
 
+        let client = final_size.width - oof_position_inset.horizontal_axis_sum();
+
         LayoutOutput {
             size: final_size,
             scrollable_overflow_rect: {
@@ -1814,12 +1835,21 @@ impl LayoutPassState<'_> {
                 // padding past them (Taffy's block layout too), any other box's not: its padding
                 // is in its own box, and what overflows it is the lines alone
                 let end_padding = match is_scroll_container {
+                    true if container_direction == Direction::Rtl => (padding.left, padding.bottom),
                     true => (padding.right, padding.bottom),
                     false => (0.0, 0.0),
                 };
+                // (lines from right to left reach out at the left, where their scroller goes)
+                let (left, right) = match container_direction == Direction::Rtl {
+                    true => (
+                        client - padding.right - content_width - end_padding.0,
+                        client,
+                    ),
+                    false => (0.0, padding.left + content_width + end_padding.0),
+                };
                 let lines = taffy::Rect {
-                    left: 0.0,
-                    right: padding.left + content_width + end_padding.0,
+                    left: left.min(0.0),
+                    right: right.max(0.0),
                     top: 0.0,
                     bottom: padding.top
                         + measured_size.height
@@ -1828,9 +1858,20 @@ impl LayoutPassState<'_> {
                 };
                 let mut rect = boxes_overflow.map_or(lines, |boxes| lines.union(boxes));
                 if is_scroll_container {
-                    (rect.left, rect.top) = (rect.left.max(0.0), rect.top.max(0.0));
+                    rect.top = rect.top.max(0.0);
+                    match container_direction == Direction::Rtl {
+                        true => rect.right = rect.right.min(client.max(0.0)),
+                        false => rect.left = rect.left.max(0.0),
+                    }
                 }
-                taffy::ScrollableOverflow::new(rect, taffy::Point { x: false, y: false })
+                let reversed = is_scroll_container && container_direction == Direction::Rtl;
+                taffy::ScrollableOverflow::new(
+                    rect,
+                    taffy::Point {
+                        x: reversed,
+                        y: false,
+                    },
+                )
             },
             baselines: taffy::Baselines {
                 first: first_baseline,

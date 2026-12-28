@@ -54,5 +54,5 @@ pub(crate) use text::is_right_side;
 #[cfg(test)]
 pub(crate) use text::shift_work;
 pub use text::{EllipsisMark, SpanLayers, TextBrush, TextInputData, TextLayout};
-pub(crate) use text::{LinePiece, SpanStart};
+pub(crate) use text::{LinePiece, NOWHERE, SpanStart};
 pub use text_range::{caret_beside, line_break_place, space_advance, text_range_geometry}; // acrender

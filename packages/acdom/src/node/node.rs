@@ -2563,16 +2563,30 @@ impl Node {
             });
             return Some(place(x, y, y));
         }
-        let cursor = parley::Cursor::from_byte_index(layout, at, parley::Affinity::Downstream);
-        let x = cursor.geometry(layout, 0.0).x0 as f32;
         let line = layout
             .lines()
             .take_while(|line| line.text_range().start <= at)
             .last()?;
         let metrics = line.metrics();
+        // (a line written from right to left ends at its left side, whatever its last text is)
+        let x = match layout.is_rtl() && at == line.text_range().end {
+            true => metrics.inline_min_coord + metrics.offset,
+            false => {
+                let affinity = parley::Affinity::Downstream;
+                let cursor = parley::Cursor::from_byte_index(layout, at, affinity);
+                cursor.geometry(layout, 0.0).x0 as f32
+            }
+        };
         let content = self.inline_content_metrics(text, inline_root);
+        let basis = text.content_size.width;
+        let edges = self
+            .inline_padding_border(basis)
+            .map(|edge| edge * layout.scale());
         let (top, bottom) = match content.map(|content| self.trimmed_content_area(content)) {
-            Some((ascent, descent)) => (metrics.baseline - ascent, metrics.baseline + descent),
+            Some((ascent, descent)) => (
+                metrics.baseline - ascent - edges.top,
+                metrics.baseline + descent + edges.bottom,
+            ),
             None => (metrics.block_min_coord, metrics.block_max_coord),
         };
         Some(place(x, top, bottom))
@@ -2668,6 +2682,8 @@ impl Node {
                             let x1 = x0 + glyph_run.advance();
                             if let Some((a, b)) = crate::node::outside_hanging(x0, x1, strip) {
                                 widen(a, b);
+                            } else if glyph_run.run().font_size() == 0.0 {
+                                widen(x0, x1);
                             }
                             if let Some((s0, s1)) = strip.filter(|(s0, s1)| x1 > *s0 && x0 < *s1) {
                                 let (h0, h1) = (x0.max(s0), x1.min(s1));
@@ -2806,6 +2822,29 @@ impl Node {
             let root = inline_root.style()?;
             same_first_font(style, root).then(|| layout.root_span_metrics().map(of))?
         })
+    }
+
+    /// acrender: [`Self::inline_content_metrics`] of the element that `edges`, a piece of `text`, are
+    /// of, from what is next to them
+    pub(crate) fn inline_content_metrics_near(
+        &self,
+        text: &crate::node::TextLayout,
+        edges: &super::LinePiece,
+    ) -> (f32, f32) {
+        if let Some(&font) = text.fonts_without_text.get(&self.id) {
+            return font;
+        }
+        let mut lines = (edges.lines.0..=edges.lines.1).filter_map(|line| text.layout.get(line));
+        let own = lines.find_map(|line| {
+            line.items().find_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) if run.style().brush.id == self.id => {
+                    Some(run.span_metrics())
+                }
+                _ => None,
+            })
+        });
+        let metrics = own.or_else(|| text.layout.root_span_metrics());
+        metrics.map_or((0.0, 0.0), |m| (m.ascent, m.descent))
     }
 
     /// acrender: the content area `(ascent, descent)` (layout units) of this inline element with what

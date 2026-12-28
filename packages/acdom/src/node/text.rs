@@ -166,6 +166,9 @@ pub(crate) struct LinePiece {
     /// The least top of their line boxes (`block_min_coord`) and the greatest bottom
     pub top: f32,
     pub bottom: f32,
+    /// The least top and the greatest bottom of the content areas of the text in them, or of the
+    /// baselines the edges are on; nothing (`area.0 > area.1`) without either
+    pub area: (f32, f32),
     /// The first and the last line they are on
     pub lines: (usize, usize),
     /// The positioned span the element is in and how far it is moved, once inline layout has
@@ -173,6 +176,9 @@ pub(crate) struct LinePiece {
     /// [`TextLayout::placement`])
     pub placed: Option<(Option<NodeId>, taffy::Point<f32>)>,
 }
+
+/// The [`LinePiece::area`] of what has none
+pub(crate) const NOWHERE: (f32, f32) = (f32::INFINITY, f32::NEG_INFINITY);
 
 impl LinePiece {
     /// Adds to `pieces` the item `item` of the line `line` (the `index`th), to the last piece when
@@ -184,13 +190,16 @@ impl LinePiece {
         item: &parley::PositionedLayoutItem<'_, TextBrush>,
         parent: impl FnOnce(NodeId) -> Option<NodeId>,
     ) {
+        let mut area = NOWHERE;
         let (node, run, x0, x1) = match item {
-            parley::PositionedLayoutItem::GlyphRun(run) => (
-                run.style().brush.id,
-                true,
-                run.offset(),
-                run.offset() + run.advance(),
-            ),
+            parley::PositionedLayoutItem::GlyphRun(run) => {
+                if run.advance() > 0.0 {
+                    let (metrics, baseline) = (run.span_metrics(), run.baseline());
+                    area = (baseline - metrics.ascent, baseline + metrics.descent);
+                }
+                let ends = (run.offset(), run.offset() + run.advance());
+                (run.style().brush.id, true, ends.0, ends.1)
+            }
             parley::PositionedLayoutItem::InlineBox(b) => match super::InlineEdge::of(b.id) {
                 Some(edge) if super::InlineEdge::hyphen_of(b.id).is_some() => {
                     if b.width <= 0.0 {
@@ -198,14 +207,17 @@ impl LinePiece {
                     }
                     (edge.node, true, b.x, b.x + b.width)
                 }
-                Some(edge) => (edge.node, false, b.x, b.x + b.width),
+                Some(edge) => {
+                    area = (b.y, b.y);
+                    (edge.node, false, b.x, b.x + b.width)
+                }
                 None => match parent(NodeId::from_u64(b.id)).filter(|_| b.width > 0.0) {
                     Some(parent) => (parent, false, b.x, b.x + b.width),
                     None => return,
                 },
             },
         };
-        Self::add_part(pieces, (index, line), (node, run, x0, x1));
+        Self::add_part(pieces, (index, line), (node, run, x0, x1), area);
     }
 
     /// Adds what is of `node` from `x0` to `x1`, a glyph run or not, as [`Self::add`] does an item
@@ -213,6 +225,7 @@ impl LinePiece {
         pieces: &mut Vec<LinePiece>,
         (index, line): (usize, &parley::Line<'_, TextBrush>),
         (node, run, x0, x1): (NodeId, bool, f32, f32),
+        area: (f32, f32),
     ) {
         let metrics = line.metrics();
         let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
@@ -222,6 +235,7 @@ impl LinePiece {
                 last.x1 = last.x1.max(x1);
                 last.top = last.top.min(top);
                 last.bottom = last.bottom.max(bottom);
+                last.area = (last.area.0.min(area.0), last.area.1.max(area.1));
                 last.lines.1 = index;
             }
             _ => pieces.push(LinePiece {
@@ -231,6 +245,7 @@ impl LinePiece {
                 x1,
                 top,
                 bottom,
+                area,
                 lines: (index, index),
                 placed: None,
             }),

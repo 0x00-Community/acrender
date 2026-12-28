@@ -54,7 +54,12 @@ impl BaseDocument {
         }
         let style = self.layout_style_in(node, Default::default());
         let lets_out = (style.overflow(), style.contain());
-        let reach = overflow_reach(&layout, taffy::Point::ZERO, lets_out, false)?;
+        let reach = overflow_reach(
+            &layout,
+            taffy::Point::ZERO,
+            lets_out,
+            super::inline::Scrolls::No,
+        )?;
         Some(Rect::new(
             f64::from(reach.left),
             f64::from(reach.top),

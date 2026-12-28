@@ -1564,7 +1564,7 @@ impl LayoutPassState<'_> {
         data.laid_out = true;
         data.lines_moved = lines_moved;
         let reach = match &fragments {
-            None => super::inline::overflow_reach(&layout, frame, clip, false),
+            None => super::inline::overflow_reach(&layout, frame, clip, super::inline::Scrolls::No),
             Some(fragments) => fragments
                 .iter()
                 .map(|fragment| {
@@ -1575,7 +1575,7 @@ impl LayoutPassState<'_> {
                     if fragment.start > 0.0 {
                         part.scrollable_overflow_rect = taffy::ScrollableOverflow::ZERO;
                     }
-                    super::inline::overflow_reach(&part, frame, clip, false)
+                    super::inline::overflow_reach(&part, frame, clip, super::inline::Scrolls::No)
                 })
                 .fold(None, union),
         };

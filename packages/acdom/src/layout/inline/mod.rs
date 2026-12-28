@@ -20,7 +20,7 @@ mod spacing; // acrender
 mod spans; // acrender
 mod tabs; // acrender
 
-pub(crate) use boxes::overflow_reach; // acrender
+pub(crate) use boxes::{Scrolls, overflow_reach}; // acrender
 pub(crate) use build::build_inline_layout_into;
 pub(crate) use clamp::Asked; // acrender
 pub use clones::{CloneSide, Clones, repeats_edges}; // acrender
@@ -1185,6 +1185,99 @@ mod tests {
             lines(&cases.map(|(row, _)| row)),
             cases.map(|(_, want)| want)
         );
+    }
+
+    /// The bounds of the elements with an `id` in `body`, and what the first of them scrolls
+    /// (its scrolled width and height)
+    fn bounds(body: &str) -> (Vec<[f32; 4]>, (f32, f32)) {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            ..Default::default()
+        };
+        let html = format!("<style>body {{ margin: 0; font: 20px 'Go Mono' }}</style>{body}");
+        let mut doc = crate::test_html::load(&html, config);
+        doc.resolve(0.0);
+        let mut found = Vec::new();
+        doc.visit(|id, node| {
+            if node.attr(crate::local_name!("id")).is_some() {
+                found.push(id);
+            }
+        });
+        let first = &doc.nodes[found[0]];
+        let scrolled = (first.scroll_width(), first.scroll_height());
+        let bounds = found.iter().map(|&id| {
+            let b = doc.get_client_bounding_rect(id).unwrap();
+            [b.x, b.y, b.width, b.height].map(|v| (v as f32).round())
+        });
+        (bounds.collect(), scrolled)
+    }
+
+    /// As in Chrome 159: the font is higher than its line, and the padding of an inline element or
+    /// where it is moved to count as well
+    #[test]
+    fn a_box_scrolls_to_the_whole_of_its_text() {
+        let height = |line_height: f32, content: &str| {
+            let style = format!("overflow: auto; line-height: {line_height}px");
+            let (_, scrolled) = bounds(&format!("<div id=s style='{style}'>{content}</div>"));
+            scrolled.1
+        };
+        let plain = height(10.0, "abc");
+        assert!(plain > 10.0, "{plain}");
+        assert_eq!(height(60.0, "abc"), 60.0);
+        assert_eq!(height(10.0, "abc<br>abc"), plain + 10.0);
+        assert_eq!(height(10.0, "<div>abc</div>"), plain);
+        assert_eq!(
+            height(10.0, "<div style='overflow: hidden'>abc</div>"),
+            10.0
+        );
+        let padded = "<b style='padding: 7px 0'>abc</b>";
+        assert_eq!(height(10.0, padded), plain + 7.0);
+        let moved = "<b style='position: relative; top: 9px'>abc</b>";
+        assert_eq!(height(10.0, moved), plain + 9.0);
+        let moved_up = "<b style='position: relative; top: -90px'>abc</b>";
+        assert_eq!(height(10.0, moved_up), 10.0);
+    }
+
+    #[test]
+    fn a_line_from_right_to_left_is_scrolled_to_the_left() {
+        let scroller = "<div id=s style='direction: rtl; width: 100px; overflow: auto'>";
+        let (_, scrolled) = bounds(&format!("{scroller}abcabcabcabc</div>"));
+        assert!((scrolled.0 - 144.0).abs() < 1.0, "{scrolled:?}");
+        let moved = "<b style='position: relative; left: 90px'>abc</b>";
+        assert_eq!(bounds(&format!("{scroller}{moved}</div>")).1.0, 100.0);
+        let boxes = "<b style='display: inline-block; width: 150px'></b>";
+        assert_eq!(bounds(&format!("{scroller}{boxes}</div>")).1.0, 150.0);
+        let after = "<div dir=rtl style='width: 100px'>abc<b id=e></b></div>";
+        assert_eq!(bounds(after).0[0][0], 64.0);
+    }
+
+    #[test]
+    fn text_without_a_size_is_somewhere() {
+        let picture = "<canvas width=9 height=30></canvas>";
+        let text = format!("<div style='font-size: 0'>a{picture}<b id=t>b</b></div>");
+        assert_eq!(bounds(&text).0, [[9.0, 30.0, 0.0, 0.0]]);
+    }
+
+    /// A `<br>` between texts is no item of its own, as in Chrome 159
+    #[test]
+    fn a_line_break_among_items_is_in_their_text() {
+        let height = |display: &str, content: &str| {
+            let style = format!("display: {display}; line-height: 20px");
+            let (all, _) = bounds(&format!("<div id=s style='{style}'>{content}</div>"));
+            all[0][3]
+        };
+        for display in ["flex", "grid", "inline-flex"] {
+            assert_eq!(height(display, "abc<br>abc"), 40.0);
+            assert_eq!(height(display, "<br>"), 20.0);
+            assert_eq!(height(display, "<br><br>abc"), 60.0);
+            assert_eq!(height(display, "abc<wbr>abc"), 20.0);
+        }
+        assert_eq!(height("grid", "<b>abc</b> <br> <b>abc</b>"), 60.0);
+        assert_eq!(height("grid", "<b>abc</b><br hidden><b>abc</b>"), 40.0);
+        let styled = "<style>br { display: block; content: ''; margin-top: 7px }</style>";
+        let of_block = |br: &str| height("block", &format!("{styled}abc{br}abc"));
+        assert_eq!(of_block("<br>"), 40.0);
     }
 
     /// An inline element's fragments leave its margins out, and one with nothing in it has a

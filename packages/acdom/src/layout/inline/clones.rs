@@ -173,7 +173,8 @@ impl Clones {
         right: bool,
     ) {
         for side in self.on_line(index).filter(|side| side.right == right) {
-            LinePiece::add_part(pieces, (index, line), (side.node, false, side.x0, side.x1));
+            let part = (side.node, false, side.x0, side.x1);
+            LinePiece::add_part(pieces, (index, line), part, crate::node::NOWHERE);
         }
     }
 }
