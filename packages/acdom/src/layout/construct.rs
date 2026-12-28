@@ -648,6 +648,9 @@ fn collect_layout_children_with_wrap(
                 return;
             } else if is_text_field_type(type_attr) {
                 create_text_editor(doc, container_node_id, false);
+                // acrender: its button and the room of its text are boxes in it (control_parts.rs)
+                let container = doc.nodes[container_node_id].field_container();
+                out.children.extend(container);
                 return;
             }
         }

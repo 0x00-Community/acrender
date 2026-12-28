@@ -401,7 +401,31 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    pub(in crate::render) fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
+    /// acrender: draws the text of a text field; one wider than the room beside the field's button ends
+    /// there
+    pub(in crate::render) fn draw_text_field(&self, scene: &mut impl PaintScene, pos: Point) {
+        let Some(input) = self.text_input else {
+            return;
+        };
+        let content = self.frame.content_box;
+        let (x, room) = self.node.text_field_box();
+        let (x, room) = (f64::from(x) * self.scale, f64::from(room) * self.scale);
+        let texts = std::iter::once(&input.editor).chain(&input.placeholder);
+        let mut texts = texts.filter_map(|text| text.try_layout());
+        let is_beside = room < content.width() - 0.01;
+        let is_cut = is_beside && texts.any(|text| f64::from(text.full_width()) > room);
+        if is_cut {
+            let x0 = content.x0 + x;
+            let shown = Rect::new(x0, content.y0, x0 + room, content.y1);
+            scene.push_clip_layer(Fill::NonZero, self.transform, &shown);
+        }
+        self.draw_text_input_text(scene, pos);
+        if is_cut {
+            scene.pop_layer();
+        }
+    }
+
+    fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
         // Render the text in text inputs
         if let Some(input_data) = self.text_input {
             // For single-line inputs, add an offset to vertically center the text input layout
@@ -553,8 +577,8 @@ impl ElementCx<'_, '_> {
         };
         // (it is in the line, or in the field where that is wider)
         let line_end = layout.map_or(on_line.x0, |layout| {
-            let room = self.node.final_layout().content_box_size().width;
-            let field = f64::from(room) - self.node.text_field_start(layout);
+            let (x, room) = self.node.text_field_box();
+            let field = f64::from(x + room) - self.node.text_field_start(layout);
             (field * self.scale).max(layout.full_width().into())
         });
         let end = snap(line_end, line_end).x0 - thickness;

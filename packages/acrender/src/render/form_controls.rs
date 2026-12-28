@@ -272,7 +272,8 @@ impl ElementCx<'_, '_> {
             && ((self.element.name.local == local_name!("input")
                 && (self.element.checkbox_input_checked().is_some()
                     || self.element.range_input_fraction().is_some()))
-                || self.node.slider_of_thumb().is_some())
+                || self.node.slider_of_thumb().is_some()
+                || self.node.field_of_button().is_some())
     }
 
     /// acrender: the face and frame Chrome's theme draws a native button, colour well, text field
@@ -352,6 +353,12 @@ impl ElementCx<'_, '_> {
                 let colors = self.accented(disabled);
                 let content = self.frame.border_box;
                 draw_thumb(scene, content, self.transform, colors);
+            }
+            return;
+        }
+        if let Some((field, spins)) = self.node.field_of_button() {
+            if self.has_native_appearance() {
+                self.draw_field_button(scene, field, spins);
             }
             return;
         }

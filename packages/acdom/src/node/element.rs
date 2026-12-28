@@ -562,6 +562,8 @@ pub enum SpecialElementData {
     /// acrender: an \<input type=range\>'s value as a fraction of its range (0..=1)
     RangeInput(f64),
     ColorInput([u8; 3]),
+    /// acrender: the box in a text field where its text is, beside its button
+    FieldText,
     /// acrender: a \<select\>'s rows (see `node::select`)
     Select(Box<SelectData>),
     /// Selected files
@@ -583,6 +585,7 @@ impl Clone for SpecialElementData {
             Self::CheckboxInput(data) => Self::CheckboxInput(*data),
             Self::RangeInput(data) => Self::RangeInput(*data),
             Self::ColorInput(data) => Self::ColorInput(*data),
+            Self::FieldText => Self::FieldText,
             Self::Select(data) => Self::Select(data.clone()),
             #[cfg(feature = "file-input")]
             Self::FileInput(data) => Self::FileInput(data.clone()),
@@ -1353,6 +1356,7 @@ impl std::fmt::Debug for SpecialElementData {
             SpecialElementData::TextInput(_) => f.write_str("NodeSpecificData::TextInput"),
             SpecialElementData::CheckboxInput(_) => f.write_str("NodeSpecificData::CheckboxInput"),
             SpecialElementData::RangeInput(_) => f.write_str("NodeSpecificData::RangeInput"),
+            SpecialElementData::FieldText => f.write_str("NodeSpecificData::FieldText"),
             SpecialElementData::ColorInput(_) => f.write_str("NodeSpecificData::ColorInput"),
             SpecialElementData::Select(_) => f.write_str("NodeSpecificData::Select"),
             #[cfg(feature = "file-input")]

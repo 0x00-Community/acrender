@@ -1068,7 +1068,7 @@ impl ElementCx<'_, '_> {
             }
             self.draw_gauge(scene);
             self.draw_select(scene);
-            self.draw_text_input_text(scene, content_position);
+            self.draw_text_field(scene, content_position);
         }
         // the marker comes before the lines in the tree
         if shown {

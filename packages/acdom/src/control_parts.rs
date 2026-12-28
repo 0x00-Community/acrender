@@ -4,6 +4,9 @@
 //!
 //! Most of these controls are drawn natively and need none: one gets a tree when a style sheet names a
 //! part of its kind, or when it has `appearance: none`, with which its parts are what is seen of it.
+//!
+//! `<input type=number>` and `<input type=search>` always have one: the button beside their text is in it
+//! (field_button.rs).
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -11,9 +14,14 @@ use std::fmt::Write as _;
 use kurbo::Rect;
 use markup5ever::{LocalName, QualName, local_name, ns};
 
-use crate::node::{Gauge, GaugeRegion, Node};
+use crate::node::{Gauge, GaugeRegion, Node, SpecialElementData};
 use crate::traits::node_id::NodeId;
 use crate::{Attribute, BaseDocument, qual_name};
+
+mod field_button;
+
+pub use field_button::FieldButton;
+use field_button::FieldButtons;
 
 /// The key of `STYLE` among the constructed sheets, away from those of the embedder
 const SHEET: u32 = u32::MAX - 3;
@@ -31,6 +39,9 @@ const METER_VALUES: [&str; 3] = [
     "::-webkit-meter-suboptimum-value",
     "::-webkit-meter-even-less-good-value",
 ];
+const FIELD: &str = "::-webkit-textfield-decoration-container";
+const SPIN: &str = "::-webkit-inner-spin-button";
+const CANCEL: &str = "::-webkit-search-cancel-button";
 
 /// The slider asks for the 129px its theme has and takes what it is given; its thumb is between two
 /// boxes that share the rest of the track as the value says. In a native slider the thumb is the
@@ -87,7 +98,29 @@ const STYLE: &str = "
 }
 .native [part='::-webkit-meter-even-less-good-value'] {
   background: light-dark(rgb(216 59 1), rgb(233 143 109));
+}
+[part='::-webkit-textfield-decoration-container'] {
+  display: flex !important; align-items: center; pointer-events: none;
+}
+[part='::-webkit-textfield-decoration-container'] > :first-child { flex: 1; min-inline-size: 0 }
+[part='::-webkit-inner-spin-button'] {
+  appearance: auto; display: inline-block; flex: none; align-self: stretch;
+  cursor: default; opacity: 0; pointer-events: none;
+}
+[part='::-webkit-search-cancel-button'] {
+  appearance: auto; display: block; flex: none; margin-inline: 1px 3px;
+  cursor: default; opacity: 0; pointer-events: none; user-select: none !important;
+}
+:host(:enabled:read-write:is(:focus, :hover)) [part='::-webkit-inner-spin-button'],
+:host(:enabled:read-write:is(:focus, :hover)) [part='::-webkit-search-cancel-button'] {
+  opacity: 1; pointer-events: auto;
+}
+.empty > [part='::-webkit-search-cancel-button'] {
+  opacity: 0 !important; pointer-events: none !important;
 }";
+
+/// How wide the theme's spin button is
+const SPIN_WIDTH: f32 = 11.0;
 
 /// When to look again for controls that are gone among those that wait
 const LEAST_TO_SWEEP: usize = 256;
@@ -97,9 +130,17 @@ enum Kind {
     Range,
     Progress,
     Meter,
+    Number,
+    Search,
 }
 
-const KINDS: [Kind; 3] = [Kind::Range, Kind::Progress, Kind::Meter];
+const KINDS: [Kind; 5] = [
+    Kind::Range,
+    Kind::Progress,
+    Kind::Meter,
+    Kind::Number,
+    Kind::Search,
+];
 
 impl Kind {
     /// What the names of its parts start with
@@ -108,7 +149,14 @@ impl Kind {
             Self::Range => "::-webkit-slider",
             Self::Progress => "::-webkit-progress",
             Self::Meter => "::-webkit-meter",
+            Self::Number => SPIN,
+            Self::Search => CANCEL,
         }
+    }
+
+    /// Whether this is a text field with a button beside its text
+    fn is_field(self) -> bool {
+        matches!(self, Self::Number | Self::Search)
     }
 
     /// The part all others are in
@@ -117,6 +165,7 @@ impl Kind {
             Self::Range => CONTAINER,
             Self::Progress => PROGRESS,
             Self::Meter => METER,
+            Self::Number | Self::Search => FIELD,
         }
     }
 }
@@ -128,6 +177,7 @@ pub(crate) struct ControlParts {
     /// The ones that have no tree as nothing asks for it yet
     waiting: HashSet<NodeId>,
     sweep_at: usize,
+    buttons: FieldButtons,
 }
 
 /// Where the track and the thumb of a slider are, from the corner of its border box, in CSS pixels
@@ -150,8 +200,14 @@ impl Node {
             local_name!("progress") => Some(Kind::Progress),
             local_name!("meter") => Some(Kind::Meter),
             local_name!("input") => {
-                let is_range = |t: &str| t.eq_ignore_ascii_case("range");
-                (element.attr(local_name!("type")).is_some_and(is_range)).then_some(Kind::Range)
+                let input_type = element.attr(local_name!("type"))?;
+                let types = [
+                    ("range", Kind::Range),
+                    ("number", Kind::Number),
+                    ("search", Kind::Search),
+                ];
+                let of_type = |(name, _): &(&str, Kind)| input_type.eq_ignore_ascii_case(name);
+                types.into_iter().find(of_type).map(|(_, kind)| kind)
             }
             _ => None,
         }
@@ -165,10 +221,39 @@ impl Node {
             .find(|&id| self.with(id).attr(local_name!("part")) == Some(kind.outermost()))
     }
 
+    /// What the tree of this `<input>` was made for, whose type may be another by now
+    fn made_kind(&self) -> Option<(Kind, NodeId)> {
+        let kinds = [Kind::Range, Kind::Number, Kind::Search];
+        kinds.into_iter().find_map(|kind| {
+            let outermost = self.outermost_part(kind)?;
+            let inside = self.with(outermost).dom_children().get(1);
+            let button = inside.and_then(|&id| self.with(id).attr(local_name!("part")));
+            (!kind.is_field() || button == Some(kind.parts())).then_some((kind, outermost))
+        })
+    }
+
+    /// In a text field with a button beside its text: the box that holds both
+    pub(crate) fn field_container(&self) -> Option<NodeId> {
+        let kind = self.control_kind().filter(|kind| kind.is_field())?;
+        self.outermost_part(kind)
+    }
+
+    /// The text field this is the button beside the text of, and whether that is its spin button
+    pub fn field_of_button(&self) -> Option<(&Node, bool)> {
+        let spins = match self.attr(local_name!("part"))? {
+            SPIN => true,
+            CANCEL => false,
+            _ => return None,
+        };
+        let field = self.with(self.with(self.parent?).parent?);
+        let kind = field.control_kind()?;
+        (kind.is_field() && (kind == Kind::Number) == spins).then_some((field, spins))
+    }
+
     /// Whether the boxes of this control are those of its parts
     pub fn shows_parts(&self) -> bool {
         self.shadow_root().is_some()
-            && self.control_kind().is_some_and(|kind| {
+            && (self.control_kind().filter(|kind| !kind.is_field())).is_some_and(|kind| {
                 // (a native progress bar shows none, as in Chrome)
                 (kind != Kind::Progress || !self.has_native_appearance())
                     && self.outermost_part(kind).is_some()
@@ -190,9 +275,10 @@ impl BaseDocument {
     /// `node` has another style or attribute than before: its parts may have to follow
     pub(crate) fn note_control_parts(&mut self, node: NodeId) {
         let node = &self.nodes[node];
-        let was_range = || node.outermost_part(Kind::Range).is_some();
-        if node.control_kind().is_some() || was_range() {
+        if node.control_kind().is_some() || node.made_kind().is_some() {
             self.control_parts.pending.insert(node.id);
+        } else if let Some((field, _)) = node.field_of_button() {
+            self.control_parts.pending.insert(field.id);
         }
     }
 
@@ -250,15 +336,19 @@ impl BaseDocument {
             let Some(node) = self.nodes.get(id) else {
                 continue;
             };
-            let Some(kind) = node.control_kind() else {
-                if let Some(container) = node.outermost_part(Kind::Range) {
-                    self.mutate().remove_and_drop_node(container);
-                    changed = true;
-                }
+            let kind = node.control_kind();
+            let made = node.made_kind().filter(|&(made, _)| kind != Some(made));
+            if let Some((_, outermost)) = made {
+                self.mutate().remove_and_drop_node(outermost);
+                changed = true;
+            }
+            let Some(kind) = kind else {
                 continue;
             };
+            let node = &self.nodes[id];
             if node.outermost_part(kind).is_none() {
-                if node.style().is_none() || (!is_styled(kind) && node.has_native_appearance()) {
+                let native = !is_styled(kind) && !kind.is_field() && node.has_native_appearance();
+                if node.style().is_none() || native {
                     self.control_parts.waiting.insert(id);
                     continue;
                 }
@@ -298,7 +388,8 @@ impl BaseDocument {
             mutator.append_children(made, inside);
             made
         };
-        let inside = match kind {
+        let mut inside = Vec::new();
+        inside.push(match kind {
             Kind::Range => {
                 let parts = [make(None, &[]), make(Some(THUMB), &[]), make(None, &[])];
                 make(Some(TRACK), &parts)
@@ -311,10 +402,18 @@ impl BaseDocument {
                 let value = make(None, &[]);
                 make(Some(METER_BAR), &[value])
             }
-        };
-        let outermost = make(Some(kind.outermost()), &[inside]);
+            Kind::Number | Kind::Search => make(None, &[]),
+        });
+        let text = inside.first().copied().filter(|_| kind.is_field());
+        if kind.is_field() {
+            inside.push(make(Some(kind.parts()), &[]));
+        }
+        let outermost = make(Some(kind.outermost()), &inside);
         mutator.append_children(root, &[outermost]);
         drop(mutator);
+        if let Some(element) = text.and_then(|id| self.nodes[id].element_data_mut()) {
+            element.special_data = SpecialElementData::FieldText;
+        }
         self.set_constructed_sheet(SHEET, STYLE, "", false, None);
         self.set_adopted_sheets(Some(node), &[SHEET]);
     }
@@ -327,6 +426,9 @@ impl BaseDocument {
     }
 
     fn show_control_state(&mut self, node: NodeId, kind: Kind) -> bool {
+        if kind.is_field() {
+            return self.show_field_button(node, kind);
+        }
         let Some((_, inside)) = self.control_bar(node, kind) else {
             return false;
         };
@@ -365,6 +467,38 @@ impl BaseDocument {
             },
             _ => false,
         }
+    }
+
+    /// Sizes the button of a text field as the theme does, whatever the page says of its size, unless
+    /// the page draws it; one to clear a field that is empty is not seen
+    fn show_field_button(&mut self, field: NodeId, kind: Kind) -> bool {
+        let Some(container) = self.nodes[field].outermost_part(kind) else {
+            return false;
+        };
+        let Some(&button) = self.nodes[container].dom_children().get(1) else {
+            return false;
+        };
+        let native = self.nodes[button].has_native_appearance();
+        let size = match (native, kind) {
+            (false, _) => String::new(),
+            (true, Kind::Number) => format!("inline-size: {SPIN_WIDTH}px !important"),
+            (true, _) => {
+                let style = self.nodes[field].style();
+                let font = style.map_or(13.0, |style| style.groups.font_size().px);
+                let size = (font * 9.0 / 13.0).round().clamp(5.0, 21.0);
+                format!("inline-size: {size}px !important; block-size: {size}px !important")
+            }
+        };
+        let changed = self.set_part(button, &qual_name!("style"), &size);
+        let element = self.nodes[field].element_data();
+        let input = element.and_then(|element| element.text_input_data());
+        // (its text is that of its `value` until its box is made)
+        let is_empty = match input {
+            Some(input) => input.editor.raw_text().is_empty(),
+            None => (element.and_then(|e| e.attr(local_name!("value")))).is_none_or(str::is_empty),
+        };
+        let class = if is_empty { "empty" } else { "" };
+        self.set_part(container, &qual_name!("class"), class) | changed
     }
 
     /// Tells the parts whether their control is native

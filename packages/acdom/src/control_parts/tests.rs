@@ -184,3 +184,153 @@ fn a_control_that_goes_takes_its_parts_along() {
     doc.resolve(0.0);
     assert!(part(&doc, super::THUMB).is_none());
 }
+
+/// The box of the part `name` from the corner of its field
+fn button(doc: &BaseDocument, name: &str) -> Option<(f32, f32, f32, f32)> {
+    let mut nodes = doc.tree().iter();
+    let (id, part) = nodes.find(|(_, node)| node.attr(local_name!("part")) == Some(name))?;
+    let field = part.field_of_button()?.0.id;
+    let at = |id: NodeId| doc.get_node(id).unwrap().absolute_position(0.0, 0.0);
+    let size = part.final_layout().size;
+    let (own, outer) = (at(id), at(field));
+    Some((own.x - outer.x, own.y - outer.y, size.width, size.height))
+}
+
+const PLAIN: &str =
+    "input { margin: 0; border: 0; padding: 0; width: 100px; font: 13px sans-serif }";
+
+fn field(css: &str, html: &str) -> BaseDocument {
+    let mut doc = page(&format!("{PLAIN} {css}"), html);
+    doc.resolve(0.0);
+    doc
+}
+
+#[test]
+fn a_button_takes_room_from_the_text_of_its_field() {
+    let doc = field("", "<input type=number value=1 style='height: 40px'>");
+    let node = doc.get_node(control(&doc)).unwrap();
+    let line = node.element_data().unwrap().text_input_data().unwrap();
+    let line = line.line_height;
+    let top = (40.0 - line) / 2.0;
+    let near = |a: f32, b: f32| (a - b).abs() <= 0.51;
+    let (x, y, width, height) = button(&doc, super::SPIN).unwrap();
+    assert_eq!((x, width), (89.0, 11.0));
+    assert!(near(y, top) && near(height, line), "{y} {height} {line}");
+    assert_eq!(node.text_field_box(), (0.0, 89.0));
+
+    let doc = field("", "<input type=search value=1 style='height: 40px'>");
+    let node = doc.get_node(control(&doc)).unwrap();
+    let (x, y, width, height) = button(&doc, super::CANCEL).unwrap();
+    assert_eq!((x, width, height), (88.0, 9.0, 9.0));
+    assert!(near(y, 15.5), "{y}");
+    assert_eq!(node.text_field_box(), (0.0, 87.0));
+
+    let doc = field("", "<input type=search value=1 dir=rtl>");
+    let node = doc.get_node(control(&doc)).unwrap();
+    assert_eq!(button(&doc, super::CANCEL).unwrap().0, 3.0);
+    assert_eq!(node.text_field_box(), (13.0, 87.0));
+}
+
+#[test]
+fn a_page_sizes_only_the_buttons_it_draws() {
+    let sized = "{ width: 30px; height: 25px; margin: 0 }";
+    let search = "<input type=search value=1>";
+    let doc = field(
+        &format!("input::-webkit-search-cancel-button {sized}"),
+        search,
+    );
+    assert_eq!(part(&doc, super::CANCEL), Some((9.0, 9.0)));
+    let own = "{ appearance: none; width: 30px; height: 25px; margin: 0 }";
+    let doc = field(
+        &format!("input::-webkit-search-cancel-button {own}"),
+        search,
+    );
+    assert_eq!(part(&doc, super::CANCEL), Some((30.0, 25.0)));
+    let node = doc.get_node(control(&doc)).unwrap();
+    assert_eq!(node.final_layout().size.height, 25.0);
+    assert_eq!(node.text_field_box(), (0.0, 70.0));
+    // what pages write to have no spin button
+    let none = "input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0 }";
+    let doc = field(none, "<input type=number value=1>");
+    let node = doc.get_node(control(&doc)).unwrap();
+    assert_eq!(node.text_field_box(), (0.0, 100.0));
+}
+
+#[test]
+fn a_field_has_the_button_of_its_type() {
+    let mut doc = field("", "<input type=number value=1>");
+    let id = control(&doc);
+    for (input_type, spins, clears) in [
+        ("search", false, true),
+        ("text", false, false),
+        ("range", false, false),
+        ("NUMBER", true, false),
+    ] {
+        doc.mutate()
+            .set_attribute(id, qual_name!("type"), input_type);
+        doc.resolve(0.0);
+        let has = |name: &str| part(&doc, name).is_some();
+        let found = (has(super::SPIN), has(super::CANCEL));
+        assert_eq!(found, (spins, clears), "{input_type}");
+    }
+}
+
+/// Tells the document what its embedder knows of the field
+fn changeable(doc: &mut BaseDocument) {
+    use crate::ElementState as State;
+    let field = control(doc);
+    doc.change_state(field, |node| {
+        let element = node.element_data_mut().unwrap();
+        let has = |name| element.attr(name).is_some();
+        let state = match (has(local_name!("disabled")), has(local_name!("readonly"))) {
+            (true, _) => State::DISABLED,
+            (_, true) => State::ENABLED,
+            _ => State::ENABLED | State::READWRITE,
+        };
+        element.element_state.insert(state);
+    });
+}
+
+#[test]
+fn a_button_is_there_for_the_pointer_when_its_field_can_be_changed() {
+    let at = |css: &str, html: &str, x: f32, y: f32| {
+        let mut doc = field(css, html);
+        changeable(&mut doc);
+        doc.set_hover_to(5.0, 5.0);
+        doc.resolve(0.0);
+        doc.field_button_at(x, y).map(|(_, does)| does)
+    };
+    use super::FieldButton::{Clear, Down, Up};
+    let number = "<input type=number value=1 style='height: 40px'>";
+    assert_eq!(at("", number, 95.0, 16.0), Some(Up));
+    assert_eq!(at("", number, 95.0, 24.0), Some(Down));
+    assert_eq!(at("", number, 85.0, 24.0), None);
+    for state in ["disabled", "readonly"] {
+        let html = format!("<input type=number value=1 {state}>");
+        assert_eq!(at("", &html, 95.0, 5.0), None, "{state}");
+    }
+    let search = "<input type=search value=1 style='height: 40px'>";
+    assert_eq!(at("", search, 92.0, 20.0), Some(Clear));
+    assert_eq!(at("", &search.replace("=1", ""), 92.0, 20.0), None);
+}
+
+#[test]
+fn the_half_under_the_pointer_and_the_one_held_down_are_known() {
+    use super::FieldButton::{Down, Up};
+    let mut doc = field("", "<input type=number value=1 style='height: 40px'>");
+    let id = control(&doc);
+    changeable(&mut doc);
+    doc.set_hover_to(5.0, 5.0);
+    doc.resolve(0.0);
+    let is_spin = |(_, node): &(NodeId, &crate::Node)| node.field_of_button().is_some();
+    let spin = doc.tree().iter().find(is_spin).unwrap().0;
+    assert_eq!(doc.field_button_state(spin), (None, None));
+    doc.set_hover_to(95.0, 16.0);
+    doc.hold_field_button(Some((id, Up)));
+    assert_eq!(doc.field_button_state(spin), (Some(Up), Some(Up)));
+    doc.set_hover_to(95.0, 24.0);
+    assert_eq!(doc.field_button_state(spin), (Some(Down), Some(Up)));
+    doc.hold_field_button(None);
+    doc.clear_hover();
+    assert_eq!(doc.field_button_state(spin), (None, None));
+}

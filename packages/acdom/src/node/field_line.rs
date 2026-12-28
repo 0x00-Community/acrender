@@ -15,6 +15,7 @@ impl Node {
         let Some(style) = self.style().filter(|_| self.is_one_line_field()) else {
             return 0.0;
         };
+        let (beside_button, _) = self.text_field_box();
         let room = self.text_field_room().width;
         let free = (room - text.full_width() / text.scale()).max(0.0);
         let indent = if text.is_rtl() {
@@ -22,10 +23,11 @@ impl Node {
         } else {
             self.text_indent()
         };
-        f64::from(indent + free * share_before(style, text.is_rtl()))
+        f64::from(beside_button + indent + free * share_before(style, text.is_rtl()))
     }
 
-    /// The size of the content box of this text field, less the indent of its text, in CSS px
+    /// The size of the content box of this text field, less its button and the indent of its text, in
+    /// CSS px
     pub(crate) fn text_field_room(&self) -> taffy::Size<f32> {
         let content = self.final_layout().content_box_size();
         let indent = if self.is_one_line_field() {
@@ -34,7 +36,7 @@ impl Node {
             0.0
         };
         taffy::Size {
-            width: content.width - indent,
+            width: self.text_field_box().1 - indent,
             height: content.height,
         }
     }

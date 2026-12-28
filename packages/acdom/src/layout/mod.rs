@@ -552,6 +552,20 @@ impl LayoutPassState<'_> {
                 // })
             }
             NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
+                // acrender: the room of the text of a field is as high as a line of its font
+                if matches!(
+                    element_data.special_data,
+                    crate::node::SpecialElementData::FieldText
+                ) {
+                    let node = &self.doc.nodes[dom_node_id(node_id)];
+                    let field = node.parent.and_then(|id| node.with(id).parent);
+                    let height = field.map_or(0.0, |id| line_height_of_field(node.with(id)));
+                    let style = self.layout_style_of(node);
+                    return compute_leaf_layout(inputs, &style, resolve_calc_value, |_, _| {
+                        taffy::Size { width: 0.0, height }
+                    });
+                }
+
                 // TODO: deduplicate with single-line text input
                 if *element_data.name.local == *"textarea" {
                     let rows = element_data
@@ -750,8 +764,13 @@ impl LayoutPassState<'_> {
                                 .and_then(select::parse_non_negative_integer)
                                 .filter(|&n| n > 0)
                                 .unwrap_or(20);
+                            // acrender: one with a button beside its text is as high as the higher
+                            let container = self.doc.nodes[dom_node_id(node_id)].field_container();
+                            let least = container.map_or(0.0, |id| self.height_of_field(id));
                             let node = &self.doc.nodes[dom_node_id(node_id)];
                             let input = node.element_data().and_then(|e| e.text_input_data());
+                            // acrender: a line of a field is never lower than its font's, as in Chrome
+                            let line = control_line_height(input).max(line_height_of_field(node));
                             let (char_width, extra_width) = input
                                 .map(|i| (i.char_width, i.extra_width))
                                 .filter(|(w, _)| *w > 0.0)
@@ -768,7 +787,7 @@ impl LayoutPassState<'_> {
                                         }
                                         None => (count as f32 * char_width + extra_width).ceil(),
                                     },
-                                    height: control_line_height(input),
+                                    height: line.max(least),
                                 },
                             );
                             let edges = style
@@ -794,6 +813,20 @@ impl LayoutPassState<'_> {
                                 first: baseline,
                                 last: baseline,
                             };
+                            if let Some(container) =
+                                container.filter(|_| inputs.run_mode == RunMode::PerformLayout)
+                            {
+                                let corner = taffy::Point {
+                                    x: edges.left,
+                                    y: edges.top,
+                                };
+                                let content = taffy::Size {
+                                    width: output.size.width - edges.horizontal_axis_sum(),
+                                    height: output.size.height - edges.vertical_axis_sum(),
+                                };
+                                let content = content.map(|size| size.max(0.0));
+                                self.place_field(container, corner, content, line, &mut output);
+                            }
                             return output;
                         }
                         _ => {}
@@ -1400,6 +1433,13 @@ fn textarea_scrollbar_gutter(node: &Node) -> f32 {
         _ => THICKNESS[0],
     };
     thickness * style.effective_zoom()
+}
+
+/// acrender: how high a line of the font of the text field `node` is, in CSS px
+fn line_height_of_field(node: &crate::Node) -> f32 {
+    let element = node.element_data();
+    let input = element.and_then(|element| element.text_input_data());
+    input.map_or(0.0, |input| input.line_height)
 }
 
 /// acrender: the first baseline of a text field or a drop-down box: that of the first line of `text`,

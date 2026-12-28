@@ -1248,7 +1248,9 @@ impl<'doc> DocumentMutator<'doc> {
                 SpecialElementData::TableRoot(_) => {}
                 SpecialElementData::TextInput(_) => {}
                 SpecialElementData::CheckboxInput(_) => {}
-                SpecialElementData::RangeInput(_) | SpecialElementData::ColorInput(_) => {}
+                SpecialElementData::RangeInput(_)
+                | SpecialElementData::ColorInput(_)
+                | SpecialElementData::FieldText => {}
                 SpecialElementData::Select(_) => {}
                 #[cfg(feature = "file-input")]
                 SpecialElementData::FileInput(_) => {}

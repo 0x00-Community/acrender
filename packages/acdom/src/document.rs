@@ -2681,6 +2681,7 @@ impl BaseDocument {
         };
         let hovered_scrollbar = hovered_scrollbar.filter(|bar| self.takes_pointer(bar));
         self.hovered_resizer = hovered_resizer;
+        self.hover_field_button(hit.as_ref()); // acrender
         // Scrollbar-thumb hover is part of hover state: track it here so a
         // pointer crossing a thumb restyles it even when the hit node (the
         // content under the overlay thumb) is unchanged.
@@ -2729,6 +2730,7 @@ impl BaseDocument {
         self.last_client_pointer_position = None;
         self.hover_hit_node_id = None;
         self.hovered_resizer = None;
+        self.hover_field_button(None); // acrender
 
         if self.hover_node_id.take().is_none() {
             return false;
@@ -3428,6 +3430,10 @@ impl BaseDocument {
     /// acrender: the text of the field `node_id` changed, which one with `field-sizing: content` is
     /// as large as
     pub fn field_text_changed(&mut self, node_id: NodeId) {
+        if !self.nodes.contains_key(node_id) {
+            return;
+        }
+        self.note_control_parts(node_id);
         let Some(node) = self.nodes.get_mut(node_id) else {
             return;
         };
