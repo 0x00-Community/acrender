@@ -4,6 +4,7 @@ use acss::properties::keywords::{Float, LineBreak, Position as PositionProperty,
 use acss::values::text::OverflowSide;
 use markup5ever::local_name;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use parley::{
     FloatedBox, FontContext, InlineBox, LayoutContext, TextWrapMode, TreeBuilder,
@@ -394,7 +395,7 @@ fn build_with_marks(
     // holds the font context until it is built)
     let mut scripts = crate::fonts::TextScripts::default();
     let root_wraps = root_node_style.is_none_or(|style| wraps(style));
-    let (without_text, mixed) = add_text_scripts(
+    let (without_text, on_middle, mixed) = add_text_scripts(
         nodes,
         (inline_context_root_node_id, root_wraps),
         true,
@@ -405,6 +406,7 @@ fn build_with_marks(
         unwrapped(&mut parley_style);
     }
     scripts.seed(&mut font_ctx.collection);
+    text_layout.on_middle = half_x_heights(nodes, inline_context_root_node_id, on_middle, font_ctx);
     text_layout.fonts_without_text = (without_text.into_iter())
         .filter_map(|id| {
             let line = crate::font_metrics::text_line(font_ctx, nodes[id].style()?, scale);
@@ -508,7 +510,7 @@ fn build_with_marks(
         nodes,
         content,
         inline_context_root_node_id,
-        scale,
+        (scale, &text_layout.on_middle),
     );
     if overridden {
         bidi.close(&mut builder, &mut breaks);
@@ -629,16 +631,17 @@ fn build_with_marks(
     /// contents`, not into inline boxes (their own contexts). In document order, with a stack of
     /// its own rather than recursively, as inline content can nest deeper than a thread's stack
     /// holds frames. The document's faces it would be shown in are asked for. Gives the inline
-    /// elements without text right in them whose font is not the root's, and whether some of the text
-    /// wraps and some does not
+    /// elements without text right in them whose font is not the root's, the boxes that have their
+    /// middle on that of an `x`, and whether some of the text wraps and some does not
     fn add_text_scripts(
         nodes: &crate::NodeTree,
         (node_id, root_wraps): (NodeId, bool),
         root: bool,
         scripts: &mut crate::fonts::TextScripts,
         font_ctx: &mut FontContext,
-    ) -> (Vec<NodeId>, bool) {
+    ) -> (Vec<NodeId>, Vec<NodeId>, bool) {
         let mut mixed = false;
+        let mut on_middle = Vec::new();
         let inline_root = node_id;
         let root_style = nodes[inline_root].style();
         let mut without_text = Vec::new();
@@ -670,6 +673,11 @@ fn build_with_marks(
                             _ => false,
                         };
                         if !descends {
+                            if (node.style())
+                                .is_some_and(|style| acss_to_parley::is_on_middle(style))
+                            {
+                                on_middle.push(node_id);
+                            }
                             continue;
                         }
                         mixed |= node.style().is_some_and(|style| wraps(style) != root_wraps)
@@ -702,7 +710,7 @@ fn build_with_marks(
                 NodeData::Comment { .. } | NodeData::Document(_) => {}
             }
         }
-        (without_text, mixed)
+        (without_text, on_middle, mixed)
     }
 
     /// acrender: adds `content` and what is in it to `builder` in document order, with a stack of
@@ -728,18 +736,24 @@ fn build_with_marks(
         nodes: &crate::NodeTree,
         content: Vec<NodeId>,
         root: NodeId,
-        scale: f32,
+        (scale, on_middle): (f32, &HashMap<NodeId, f32>),
     ) {
         // acrender: where in the text the last atomic box was added
         let mut last_box = None;
         // acrender: `vertical-align` of a box in the line, against its parent box's font
         let vertical_align =
             |styles: Styles<'_>, node: &crate::Node, style: &acss::ComputedStyle| {
-                acss_to_parley::vertical_align_in(
-                    style,
-                    parent_box_font_size(styles, node, root),
-                    scale,
-                )
+                let size = parent_box_style(styles, node, root).map_or_else(
+                    || parley::TextStyle::<TextBrush>::default().font_size,
+                    acss_to_parley::font_size,
+                );
+                let mut align = acss_to_parley::vertical_align_in(style, size, scale);
+                // (Parley takes whole pixels for the height of an `x`; the middle of the box is what
+                // stands on the baseline, see `size_inline_boxes`)
+                if on_middle.contains_key(&node.id) {
+                    align.alignment = parley::AlignmentBaseline::Baseline;
+                }
+                align
             };
         let of_contents = |id: NodeId| {
             let node = &nodes[id];
@@ -1207,7 +1221,11 @@ fn build_with_marks(
 /// acrender: the used font size (px) of the box a box in an inline root's lines is aligned in: the
 /// nearest element above it with a box (`display: contents` makes none), as Blink takes its
 /// parent in the stack of inline boxes
-fn parent_box_font_size(styles: Styles<'_>, node: &crate::Node, root: NodeId) -> f32 {
+fn parent_box_style<'a>(
+    styles: Styles<'a>,
+    node: &crate::Node,
+    root: NodeId,
+) -> Option<&'a acss::ComputedStyle> {
     let nodes = styles.nodes;
     let mut at = node.parent;
     while let Some(id) = at {
@@ -1220,9 +1238,31 @@ fn parent_box_font_size(styles: Styles<'_>, node: &crate::Node, root: NodeId) ->
             (display.outside(), display.inside()) == (DisplayOutside::None, DisplayInside::Contents)
         });
         if !contents && let Some(style) = styles.of(parent) {
-            return acss_to_parley::font_size(style);
+            return Some(style);
         }
         at = parent.parent;
     }
-    parley::TextStyle::<TextBrush>::default().font_size
+    None
+}
+
+/// acrender: half the height of an `x` of what each of `boxes` is in (px), which its middle is that far
+/// over the baseline of
+fn half_x_heights(
+    nodes: &crate::NodeTree,
+    root: NodeId,
+    boxes: Vec<NodeId>,
+    font_ctx: &mut FontContext,
+) -> HashMap<NodeId, f32> {
+    let first_line = false;
+    let mut last: Option<(&acss::ComputedStyle, f32)> = None;
+    let of = |id| {
+        let around = parent_box_style(Styles { nodes, first_line }, &nodes[id], root)?;
+        let half = match last {
+            Some((style, half)) if std::ptr::eq(style, around) => half,
+            _ => crate::font_metrics::text_edges(font_ctx, around, 1.0).x_height / 2.0,
+        };
+        last = Some((around, half));
+        Some((id, half))
+    };
+    boxes.into_iter().filter_map(of).collect()
 }

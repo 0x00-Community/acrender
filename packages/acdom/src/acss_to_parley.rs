@@ -452,7 +452,7 @@ pub(crate) fn font_size(style: &ComputedStyle) -> f32 {
 pub(crate) fn vertical_align(style: &ComputedStyle) -> parley::VerticalAlign {
     use keywords::AlignmentBaseline as A;
     let alignment = match style.groups.alignment_baseline() {
-        // (what an atomic box with `-webkit-baseline-middle` has on the baseline is its middle, see
+        // (what an atomic box with it or with `middle` has on the baseline is its middle, see
         // `size_inline_boxes`)
         A::Baseline | A::Alphabetic | A::Mathematical | A::WebkitBaselineMiddle => {
             parley::AlignmentBaseline::Baseline
@@ -505,6 +505,13 @@ pub(crate) fn vertical_align_in(
         align.alignment,
         parley::BaselineShift::Length(sign * device / scale),
     )
+}
+
+/// Whether a box in a line has its middle half the height of an `x` over the baseline of what it is in
+pub(crate) fn is_on_middle(style: &ComputedStyle) -> bool {
+    let align = vertical_align(style);
+    align.alignment == parley::AlignmentBaseline::Middle
+        && matches!(align.shift, parley::BaselineShift::Length(_))
 }
 
 /// A length-percentage's used px: percentages of `basis` (already used px), lengths zoomed

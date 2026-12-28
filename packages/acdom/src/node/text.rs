@@ -87,6 +87,9 @@ pub struct TextLayout {
     /// acrender: the ascent and descent (layout units) of the first available fonts of the inline
     /// elements that have no text of their own to tell them, where that is not the root's font
     pub(crate) fonts_without_text: std::collections::HashMap<NodeId, (f32, f32)>,
+    /// acrender: the atomic boxes with `vertical-align: middle`, with how far over the baseline of what
+    /// they are in their middle is (CSS px): half the height of an `x`
+    pub(crate) on_middle: std::collections::HashMap<NodeId, f32>,
     /// acrender: the floated and out-of-flow boxes with no text between them and an atomic box
     /// before them
     pub(crate) after_boxes: std::collections::HashSet<NodeId>,

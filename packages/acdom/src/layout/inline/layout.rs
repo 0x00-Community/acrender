@@ -348,7 +348,11 @@ impl LayoutPassState<'_> {
         };
         self.size_inline_boxes(
             &mut inline_layout.layout,
-            (inline_layout.rtl_edges.as_deref(), &inline_layout.rubies),
+            (
+                inline_layout.rtl_edges.as_deref(),
+                &inline_layout.rubies,
+                &inline_layout.on_middle,
+            ),
             first_inputs,
             scale,
         );
@@ -565,7 +569,11 @@ impl LayoutPassState<'_> {
             child_inputs.available_space.width = AvailableSpace::Definite(content_width);
             self.size_inline_boxes(
                 &mut inline_layout.layout,
-                (inline_layout.rtl_edges.as_deref(), &inline_layout.rubies),
+                (
+                    inline_layout.rtl_edges.as_deref(),
+                    &inline_layout.rubies,
+                    &inline_layout.on_middle,
+                ),
                 child_inputs,
                 scale,
             );

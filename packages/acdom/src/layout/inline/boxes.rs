@@ -537,7 +537,11 @@ impl LayoutPassState<'_> {
     pub(super) fn size_inline_boxes(
         &mut self,
         layout: &mut parley::Layout<TextBrush>,
-        (rtl_edges, rubies): (Option<&[u64]>, &crate::node::Rubies),
+        (rtl_edges, rubies, on_middle): (
+            Option<&[u64]>,
+            &crate::node::Rubies,
+            &HashMap<NodeId, f32>,
+        ),
         child_inputs: LayoutInput,
         scale: f32,
     ) {
@@ -653,8 +657,13 @@ impl LayoutPassState<'_> {
                     });
                 let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
                 let is_replaced = style.is_replaced();
-                let on_its_middle = *box_style.alignment_baseline()
-                    == acss::properties::keywords::AlignmentBaseline::WebkitBaselineMiddle;
+                // how far over the baseline the middle of the box is, where it has a place
+                let middle = match *box_style.alignment_baseline() {
+                    acss::properties::keywords::AlignmentBaseline::WebkitBaselineMiddle => {
+                        Some(0.0)
+                    }
+                    _ => on_middle.get(&NodeId::from_u64(ibox.id)).copied(),
+                };
                 drop(style);
                 let holds_blocks = (self.nodes[NodeId::from_u64(ibox.id)].layout_children)
                     .borrow()
@@ -705,8 +714,9 @@ impl LayoutPassState<'_> {
                     // the line breaker's `f32::MAX` height limit, and it then yields
                     // `MaxHeightExceeded` for this box forever without advancing.
                     let margin_box_height = margin.top + margin.bottom + output.size.height;
-                    if on_its_middle {
-                        ibox.baseline = Some(margin_box_height / 2.0 * scale);
+                    if let Some(over) = middle {
+                        let half = acss_taffy::in_layout_units(margin_box_height / 2.0);
+                        ibox.baseline = Some((half + over) * scale);
                     }
                     ibox.height = if ibox.baseline.is_some() {
                         (margin_box_height * scale).min(f32::MAX)
