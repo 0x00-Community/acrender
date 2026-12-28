@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use acss::values::text::OverflowSide;
 
-use crate::layout::text_transform::masked; // acrender
+use crate::layout::text_transform::CaseTransform; // acrender
 use crate::traits::node_id::NodeId;
 use parley::{ContentWidths, FontContext, LayoutContext};
 
@@ -452,8 +452,10 @@ pub struct TextInputData {
     /// acrender: one line of the field's text (CSS px), from its font's metrics when
     /// `line-height` is `normal`
     pub line_height: f32,
-    /// acrender: the character `-webkit-text-security` shows for each of the text's, and the text
-    secret: Option<(char, String)>,
+    /// acrender: the style of `::placeholder`, which the placeholder is laid out and painted with
+    pub placeholder_style: Option<std::sync::Arc<acss::ComputedStyle>>,
+    /// acrender: how `-webkit-text-security` and `text-transform` show the text, and the text
+    changed: Option<(CaseTransform, String)>,
 }
 
 // FIXME: Implement Clone for PlainEditor
@@ -474,13 +476,14 @@ impl TextInputData {
             char_width: 0.0,
             extra_width: 0.0,
             line_height: 0.0,
-            secret: None,
+            placeholder_style: None,
+            changed: None,
         }
     }
 
     /// acrender: the text of the field, whatever is shown for it
     pub fn value(&self) -> &str {
-        match &self.secret {
+        match &self.changed {
             Some((_, value)) => value,
             None => self.editor.raw_text(),
         }
@@ -492,20 +495,21 @@ impl TextInputData {
         if self.value() == value {
             return false;
         }
-        match &mut self.secret {
-            Some((mask, text)) => {
+        match &mut self.changed {
+            Some((transform, text)) => {
                 value.clone_into(text);
-                self.editor.set_text(&masked(value, *mask));
+                self.editor.set_text(&transform.in_place(value));
             }
             None => self.editor.set_text(value),
         }
         true
     }
 
-    /// acrender: shows `mask` for each character of the text, or the text. What it returns is to be
-    /// selected once that is laid out: the characters that are selected now
-    pub(crate) fn set_mask(&mut self, mask: Option<char>) -> Option<Range<usize>> {
-        if mask == self.secret.as_ref().map(|(mask, _)| *mask) {
+    /// acrender: shows the text as `transform` makes it. What it returns is to be selected once that
+    /// is laid out: the characters that are selected now
+    pub(crate) fn set_transform(&mut self, transform: CaseTransform) -> Option<Range<usize>> {
+        let transform = Some(transform).filter(|transform| !transform.is_none());
+        if transform.as_ref() == self.changed.as_ref().map(|(transform, _)| transform) {
             return None;
         }
         let selected = self.editor.raw_selection();
@@ -514,14 +518,14 @@ impl TextInputData {
             before.map_or(0, |text| text.encode_utf16().count())
         });
         let value = self.value().to_owned();
-        match mask {
-            Some(mask) => {
-                self.editor.set_text(&masked(&value, mask));
-                self.secret = Some((mask, value));
+        match transform {
+            Some(transform) => {
+                self.editor.set_text(&transform.in_place(&value));
+                self.changed = Some((transform, value));
             }
             None => {
                 self.editor.set_text(&value);
-                self.secret = None;
+                self.changed = None;
             }
         }
         let shown = self.editor.raw_text();
@@ -728,8 +732,12 @@ pub(crate) mod shift_work {
 }
 
 #[cfg(test)]
-mod secret_tests {
-    use super::TextInputData;
+mod changed_text_tests {
+    use super::{CaseTransform, TextInputData};
+
+    fn mask(mask: char) -> CaseTransform {
+        CaseTransform::of_mask(Some(mask))
+    }
 
     /// Chrome 159: a field whose text becomes secret, or is no more, has the same characters
     /// selected
@@ -737,12 +745,12 @@ mod secret_tests {
     fn a_mask_keeps_the_value_and_the_selected_characters() {
         let mut field = TextInputData::new(false);
         assert!(field.set_value("a\u{1f600}bc"));
-        assert_eq!(field.set_mask(Some('*')), Some(0..0));
+        assert_eq!(field.set_transform(mask('*')), Some(0..0));
         assert_eq!(
             (field.editor.raw_text(), field.value()),
             ("*****", "a\u{1f600}bc")
         );
-        assert_eq!(field.set_mask(Some('*')), None);
+        assert_eq!(field.set_transform(mask('*')), None);
         assert!(!field.set_value("a\u{1f600}bc"));
 
         let mut fonts = parley::FontContext::new();
@@ -750,13 +758,13 @@ mod secret_tests {
         let mut driver = field.editor.driver(&mut fonts, &mut layouts);
         driver.select_byte_range(4, 3);
         assert_eq!(
-            field.set_mask(Some('\u{2022}')),
+            field.set_transform(mask('\u{2022}')),
             Some(std::ops::Range { start: 12, end: 9 })
         );
         let mut driver = field.editor.driver(&mut fonts, &mut layouts);
         driver.select_byte_range(12, 9);
         assert_eq!(
-            field.set_mask(None),
+            field.set_transform(CaseTransform::NONE),
             Some(std::ops::Range { start: 6, end: 5 })
         );
         assert_eq!(field.editor.raw_text(), "a\u{1f600}bc");

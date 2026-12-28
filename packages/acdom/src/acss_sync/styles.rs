@@ -359,6 +359,38 @@ impl BaseDocument {
         self.file_inputs = inputs;
     }
 
+    /// The same for `::placeholder` (`input:focus::placeholder`) in the text fields that have one
+    pub(super) fn acss_refresh_placeholders(&mut self) {
+        let mut fields = std::mem::take(&mut self.placeholders);
+        fields.retain(|&field| {
+            let style =
+                |data: &crate::ElementData| data.text_input_data()?.placeholder_style.clone();
+            let old = (self.nodes.get(field).and_then(Node::element_data)).and_then(style);
+            let Some(old) = old else {
+                return false;
+            };
+            let Some(new) = self.placeholder_style(field) else {
+                return true;
+            };
+            if old.same_with(&new, &mut |_, _| true) {
+                return true;
+            }
+            let impact = old.groups.max_affects(&new.groups);
+            let damage = style_damage(Some(&old), Some(&new), impact, false);
+            let node = &mut self.nodes[field];
+            let data = node.element_data_mut().and_then(|data| {
+                data.repaint();
+                data.text_input_data_mut()
+            });
+            if let Some(input) = data {
+                input.placeholder_style = Some(new);
+            }
+            node.insert_damage(damage);
+            true
+        });
+        self.placeholders = fields;
+    }
+
     /// `root` lost its style or became `display: none`: acss keeps no styles below it, so neither do
     /// its descendants' boxes (children, `::before` / `::after` boxes, anonymous blocks)
     fn acss_clear_styles_below(&mut self, root: NodeId) {

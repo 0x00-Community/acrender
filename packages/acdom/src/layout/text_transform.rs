@@ -129,8 +129,41 @@ impl CaseTransform {
         }
     }
 
-    fn is_none(&self) -> bool {
+    /// acrender: `mask` for each UTF-16 unit
+    #[cfg(test)]
+    pub(crate) fn of_mask(mask: Option<char>) -> Self {
+        Self { mask, ..Self::NONE }
+    }
+
+    pub(crate) fn is_none(&self) -> bool {
         self.text_transform.is_empty() && self.mask.is_none()
+    }
+
+    /// acrender: `text`, that of a text field, as this shows it, each character in the place of the
+    /// one it is of: the caret and the selection are told by UTF-16 units. A character that others
+    /// or a longer one would stand for (`ß` in capitals) is shown as it is
+    pub(crate) fn in_place(&self, text: &str) -> String {
+        let is_in_place = |from: &str, to: &str| {
+            let units = |text: &str| text.chars().map(char::len_utf16).collect::<Vec<_>>();
+            let is_ascii = from.is_ascii() && to.is_ascii();
+            (is_ascii && from.len() == to.len()) || units(from) == units(to)
+        };
+        let mut transformer = TextTransformer::default();
+        let whole = transformer.transform_after(text, self, "");
+        if self.mask.is_some() || is_in_place(text, whole) {
+            return whole.to_owned();
+        }
+        let mut shown = String::with_capacity(text.len());
+        for (at, c) in text.char_indices() {
+            let c = &text[at..at + c.len_utf8()];
+            let changed = transformer.transform_after(c, self, &shown);
+            let changed = match is_in_place(c, changed) {
+                true => changed,
+                false => c,
+            };
+            shown.push_str(changed);
+        }
+        shown
     }
 
     /// Whether the language has case mappings for ASCII characters that differ from the
@@ -153,7 +186,7 @@ pub fn security_mask(style: &acss::ComputedStyle) -> Option<char> {
 }
 
 /// acrender: `text` with `mask` in the place of each UTF-16 unit of it
-pub(crate) fn masked(text: &str, mask: char) -> String {
+fn masked(text: &str, mask: char) -> String {
     text.encode_utf16().map(|_| mask).collect()
 }
 

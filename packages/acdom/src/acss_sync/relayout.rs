@@ -41,6 +41,7 @@ impl BaseDocument {
         }
         self.acss_store_styles(&changes, complete);
         self.acss_refresh_file_buttons();
+        self.acss_refresh_placeholders();
         self.acss_settle_top_layer();
         self.acss_refresh_backdrops();
         #[cfg(feature = "svg")]

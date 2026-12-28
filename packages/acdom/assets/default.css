@@ -115,6 +115,7 @@ input {
    input, see blitz-paint draw_text_input_text) */
 ::placeholder {
     color: color-mix(in srgb, currentcolor 54%, transparent);
+    -webkit-text-security: none;
 }
 
 /* https://html.spec.whatwg.org/#hidden-elements */

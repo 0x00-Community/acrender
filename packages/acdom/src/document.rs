@@ -434,6 +434,9 @@ pub struct BaseDocument {
     /// acrender: the file inputs that have a box for their button, whose style acss computes on
     /// demand (`acss_refresh_file_buttons`)
     pub(crate) file_inputs: std::collections::BTreeSet<NodeId>,
+    /// acrender: the text fields with a placeholder, whose style acss computes on demand
+    /// (`acss_refresh_placeholders`)
+    pub(crate) placeholders: std::collections::BTreeSet<NodeId>,
 
     /// acrender: the elements in the top layer, in the order they were shown (`layout::top_layer`)
     pub(crate) top_layer: Vec<NodeId>,
@@ -622,6 +625,7 @@ impl BaseDocument {
             control_parts: Default::default(),
             generated: Default::default(),
             file_inputs: Default::default(),
+            placeholders: Default::default(),
             top_layer: Vec::new(),
             pending_critical_resources: HashSet::new(),
             links_block_rendering: true,

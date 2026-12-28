@@ -429,13 +429,10 @@ impl ElementCx<'_, '_> {
                 (scroll_offset, 0.0)
             };
 
-            // acrender: with `text` as far in as the alignment and the indent have it
-            let placed = |text| {
-                let start = self.node.text_field_start(text);
-                let x = (pos.x + start) * self.scale - scroll_x;
-                self.transform * Affine::translate((x, pos.y * self.scale - scroll_y))
-            };
-            let transform = placed(input_data.editor.try_layout().unwrap());
+            // acrender: with the text as far in as the alignment and the indent have it
+            let start = (self.node).text_field_start(input_data.editor.try_layout().unwrap());
+            let at = Vec2::new(pos.x + start, pos.y) * self.scale - Vec2::new(scroll_x, scroll_y);
+            let transform = self.transform * Affine::translate(at);
 
             let mut repainted = None;
             if self.node.is_focussed() {
@@ -480,15 +477,17 @@ impl ElementCx<'_, '_> {
                 .filter(|_| input_data.editor.raw_text().is_empty())
                 .and_then(|p| Some((p.try_layout()?, p.raw_text())));
             if let Some((layout, placeholder_text)) = placeholder {
-                let style = self.context.dom.placeholder_style(self.node.id);
-                let color = values::current_color(style.as_deref().unwrap_or(&self.style));
+                let style = input_data.placeholder_style.as_ref();
+                let color = values::current_color(style.map_or(&*self.style, |style| &**style));
                 let opacity = style.as_ref().map_or(1.0, |s| s.groups.opacity().0);
                 draw_text_context.color = Some(color.multiply_alpha(opacity));
+                let (across, down) = self.node.placeholder_place(layout);
+                let at = Vec2::new(pos.x + across, pos.y + down) * self.scale;
                 crate::text::stroke_text(
                     scene,
                     layout.lines(),
                     self.context.dom,
-                    placed(layout),
+                    self.transform * Affine::translate(at - Vec2::new(scroll_x, scroll_y)),
                     self.scale,
                     self.node.id,
                     None,

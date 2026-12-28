@@ -12,9 +12,32 @@ impl Node {
     /// How far in from the left of its content box this text field has `text` (the field's own, or its
     /// placeholder) as long as it is not scrolled, in CSS px; 0 in a field of more lines
     pub fn text_field_start(&self, text: &Layout<TextBrush>) -> f64 {
-        let Some(style) = self.style().filter(|_| self.is_one_line_field()) else {
-            return 0.0;
+        self.style()
+            .map_or(0.0, |style| self.start_of_text(text, style))
+    }
+
+    /// Where this empty text field has its placeholder, laid out as `text`, from where its text would
+    /// be, in CSS px: how far in, and in a field of one line how far down, so that they share the
+    /// baseline
+    pub fn placeholder_place(&self, text: &Layout<TextBrush>) -> (f64, f64) {
+        let input = (self.element_data()).and_then(|element| element.text_input_data());
+        let Some((input, style)) = input.zip(self.style()) else {
+            return (0.0, 0.0);
         };
+        let start = self.start_of_text(text, input.placeholder_style.as_ref().unwrap_or(style));
+        let baseline = |text: &Layout<TextBrush>| {
+            let line = text.get(0)?;
+            Some(line.metrics().baseline / text.scale())
+        };
+        let own = (input.editor.try_layout().filter(|_| !input.is_multiline)).and_then(baseline);
+        let down = own.zip(baseline(text)).map_or(0.0, |(own, of)| own - of);
+        (start, f64::from(down))
+    }
+
+    fn start_of_text(&self, text: &Layout<TextBrush>, style: &ComputedStyle) -> f64 {
+        if !self.is_one_line_field() {
+            return 0.0;
+        }
         let (beside_button, _) = self.text_field_box();
         let room = self.text_field_room().width;
         let free = (room - text.full_width() / text.scale()).max(0.0);

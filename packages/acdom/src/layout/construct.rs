@@ -1,5 +1,6 @@
 use crate::generated::GeneratedImage;
 use crate::layout::editable::holds_line_when_empty;
+use crate::layout::text_transform::CaseTransform;
 use crate::traits::node_id::NodeId;
 use core::str;
 use std::sync::Arc;
@@ -1226,22 +1227,44 @@ fn is_number(text: &str) -> bool {
     whole && scaled && text.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
+/// acrender: how the text of a text field, or its placeholder, is laid out
+struct FieldLook {
+    style: parley::TextStyle<'static, 'static, TextBrush>,
+    alignment: parley::layout::Alignment,
+    base_direction: parley::BaseDirection,
+    transform: CaseTransform,
+}
+
 fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multiline: bool) {
     let web_fonts = doc.nodes.web_fonts.clone();
+    // acrender: the placeholder has a style of its own
+    let placeholder_style = doc.nodes[input_element_id]
+        .attr(local_name!("placeholder"))
+        .is_some()
+        .then(|| doc.placeholder_style(input_element_id))
+        .flatten();
+    if placeholder_style.is_some() {
+        doc.placeholders.insert(input_element_id);
+    }
     let node = &mut doc.nodes[input_element_id];
     let style = node.style().cloned();
-    let parley_style = node
-        .style()
-        .map(|s| acss_to_parley::style(node.id, s, node.language()))
-        .unwrap_or_default();
-    let alignment = node
-        .style()
-        .map(|s| acss_to_parley::text_align(s))
-        .unwrap_or(parley::layout::Alignment::Start);
-    let base_direction = node
-        .style()
-        .map(|s| acss_to_parley::base_direction(s))
-        .unwrap_or(parley::BaseDirection::Auto);
+    let language = node.language();
+    let look = |style: Option<&std::sync::Arc<acss::ComputedStyle>>| FieldLook {
+        style: style
+            .map(|s| acss_to_parley::style(node.id, s, language))
+            .unwrap_or_default(),
+        alignment: style
+            .map(|s| acss_to_parley::text_align(s))
+            .unwrap_or(parley::layout::Alignment::Start),
+        base_direction: style
+            .map(|s| acss_to_parley::base_direction(s))
+            .unwrap_or(parley::BaseDirection::Auto),
+        transform: style.map_or(CaseTransform::NONE, |s| {
+            CaseTransform::from_style(s, language)
+        }),
+    };
+    let own = look(style.as_ref());
+    let of_placeholder = look(placeholder_style.as_ref().or(style.as_ref()));
 
     let initial_text = if is_multiline {
         node.text_content()
@@ -1271,13 +1294,11 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     };
 
     // acrender: what is shown for the text is of the style
-    let mask = style
-        .as_ref()
-        .and_then(|s| super::text_transform::security_mask(s));
-    let selected = text_input_data.set_mask(mask);
+    let selected = text_input_data.set_transform(own.transform.clone());
 
     let scale = doc.viewport.scale_f64() as f32;
-    let configure = |editor: &mut parley::PlainEditor<TextBrush>| {
+    let configure = |editor: &mut parley::PlainEditor<TextBrush>, look: &FieldLook| {
+        let parley_style = look.style.clone();
         editor.set_scale(scale);
         editor.set_width(None);
 
@@ -1306,15 +1327,14 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         styles.insert(StyleProperty::Brush(parley_style.brush));
         // acrender: the language picks CJK fallback variants (zh-Hans puts a full-width colon at the left)
         styles.insert(StyleProperty::Locale(parley_style.locale));
-        editor.set_alignment(alignment);
-        editor.set_base_direction(base_direction);
+        editor.set_alignment(look.alignment);
+        editor.set_base_direction(look.base_direction);
     };
-    configure(&mut text_input_data.editor);
-    // acrender: the placeholder is laid out like the value (its colour comes from `::placeholder` at paint time)
+    configure(&mut text_input_data.editor, &own);
     text_input_data.placeholder = placeholder.map(|text| {
         let mut editor = Box::new(parley::PlainEditor::new(16.0));
-        editor.set_text(&text);
-        configure(&mut editor);
+        editor.set_text(&of_placeholder.transform.in_place(&text));
+        configure(&mut editor, &of_placeholder);
         editor
     });
 
@@ -1324,12 +1344,21 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         if text_input_data.editor.raw_text().is_empty() {
             web_fonts.want_styled(font_ctx, style, " ");
         }
-        for editor in std::iter::once(&text_input_data.editor).chain(&text_input_data.placeholder) {
-            for piece in editor.text() {
-                web_fonts.want_styled(font_ctx, style, piece);
-            }
+        for piece in text_input_data.editor.text() {
+            web_fonts.want_styled(font_ctx, style, piece);
         }
     }
+    let placeholder = text_input_data.placeholder.as_ref();
+    if let Some((style, editor)) = placeholder_style
+        .as_ref()
+        .or(style.as_ref())
+        .zip(placeholder)
+    {
+        for piece in editor.text() {
+            web_fonts.want_styled(font_ctx, style, piece);
+        }
+    }
+    text_input_data.placeholder_style = placeholder_style;
     // acrender: the fallbacks of the value's and the placeholder's scripts, before they are shaped
     for editor in std::iter::once(&text_input_data.editor).chain(&text_input_data.placeholder) {
         for piece in editor.text() {
@@ -1347,7 +1376,8 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     // acrender: the field's average and widest character widths size it by its `size` / `cols`
     let mut zero = parley::PlainEditor::new(16.0);
     zero.set_text("0");
-    configure(&mut zero);
+    configure(&mut zero, &own);
+    let parley_style = own.style;
     zero.refresh_layout(font_ctx, layout_ctx);
     // acrender: Blink checks the first family the page names; a generic family is never one it
     // distrusts
@@ -1712,6 +1742,80 @@ mod tests {
         let area = shown(&format!("<textarea id=a {text}></textarea>"));
         assert_eq!(area.unwrap(), "a\nb\n\nc");
         assert_eq!(shown("<input id=a placeholder='&#10;'>"), None);
+    }
+
+    /// Chrome 159 (but `ß` is `SS` there: here the caret counts the characters shown)
+    #[test]
+    fn a_field_shows_its_text_as_text_transform_has_it() {
+        for (field, shown) in [
+            (
+                "<input style='text-transform: uppercase' value='abc stra\u{df}e'>",
+                "ABC STRA\u{df}E",
+            ),
+            (
+                "<input style='text-transform: capitalize' value='abc stra\u{df}e'>",
+                "Abc Stra\u{df}e",
+            ),
+            (
+                "<input style='text-transform: lowercase' value='AB \u{c9}'>",
+                "ab \u{e9}",
+            ),
+            (
+                "<textarea style='text-transform: uppercase'>a\nb</textarea>",
+                "A\nB",
+            ),
+            (
+                "<div style='text-transform: uppercase'><input value=abc></div>",
+                "abc",
+            ),
+            (
+                "<input type=password style='text-transform: uppercase' value=ab>",
+                "\u{2022}\u{2022}",
+            ),
+        ] {
+            let html = field.replacen("<input", "<input id=a", 1);
+            let doc = load(&html.replacen("<textarea", "<textarea id=a", 1));
+            let node = &doc.nodes[by_id(&doc, "a")];
+            let text = node.element_data().unwrap().text_input_data().unwrap();
+            assert_eq!(text.editor.raw_text(), shown, "{field}");
+            assert_ne!(text.value(), "", "{field}");
+        }
+    }
+
+    /// Chrome 159: a placeholder has the font, the case and the alignment of `::placeholder`, and
+    /// in a field of one line the baseline of the text
+    #[test]
+    fn a_placeholder_is_laid_out_as_its_own_style_has_it() {
+        let html = "<style>input { width: 200px; font-size: 20px; padding: 0 }\
+            input::placeholder { font-size: 10px; text-transform: uppercase; text-align: right }\
+            .big::placeholder { font-size: 40px; text-transform: none }</style>\
+            <input id=a placeholder=hint><input id=b placeholder=hint style='text-align: center'>";
+        let mut doc = load(html);
+        let look = |doc: &BaseDocument, id: &str| {
+            let node = &doc.nodes[by_id(doc, id)];
+            let input = node.element_data().unwrap().text_input_data().unwrap();
+            let placeholder = input.placeholder.as_ref().unwrap();
+            let layout = placeholder.try_layout().unwrap();
+            let baseline = |layout: &parley::Layout<crate::node::TextBrush>| {
+                f64::from(layout.get(0).unwrap().metrics().baseline)
+            };
+            let (across, down) = node.placeholder_place(layout);
+            let own = baseline(input.editor.try_layout().unwrap());
+            assert!((down + baseline(layout) - own).abs() < 0.01, "{id}");
+            assert!((across + f64::from(layout.full_width()) - 200.0).abs() < 0.01);
+            (placeholder.raw_text().to_owned(), layout.full_width())
+        };
+        let (text, small) = look(&doc, "a");
+        assert_eq!(text, "HINT");
+        assert_eq!(look(&doc, "b"), (text, small));
+
+        let field = by_id(&doc, "a");
+        let class = crate::qual_name!("class");
+        doc.mutate().set_attribute(field, class, "big");
+        doc.resolve(0.0);
+        let (text, big) = look(&doc, "a");
+        assert_eq!(text, "hint");
+        assert!(big > small * 2.5, "{big} {small}");
     }
 
     #[test]
