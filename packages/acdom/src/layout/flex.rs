@@ -357,7 +357,11 @@ impl LayoutPassState<'_> {
         {
             return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
         }
-        compute_grid_layout(self, node_id, inputs)
+        let mut output = compute_grid_layout(self, node_id, inputs);
+        if inputs.run_mode == RunMode::PerformLayout {
+            self.add_tracks_to_overflow(node_id, inputs, &mut output);
+        }
+        output
     }
 
     /// How wide the container `node_id` is (its border box), if that depends on its contents

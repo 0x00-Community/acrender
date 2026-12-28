@@ -231,9 +231,17 @@ impl BaseDocument {
         if node.layout_data().writing_mode.is_vertical() {
             return false;
         }
+        // (a table holds its cells and nothing else, and does not scroll)
+        if matches!(node.element_data(), Some(element) if matches!(element.special_data, SpecialElementData::TableRoot(_)))
+        {
+            return !node.clips_overflow();
+        }
         let ordinary = matches!(
             node.taffy_display(),
-            taffy::Display::Block | taffy::Display::Flex | taffy::Display::FlowRoot
+            taffy::Display::Block
+                | taffy::Display::Flex
+                | taffy::Display::FlowRoot
+                | taffy::Display::Grid
         );
         ordinary
             && node.layout_data().columns.is_none()
@@ -301,6 +309,18 @@ impl BaseDocument {
                     y + child.size.height + child.margin.bottom,
                 );
             }
+        }
+        if scrolls
+            && node.taffy_display() == taffy::Display::Grid
+            && let Some(tracks) = node.grid_tracks()
+        {
+            let (x, y) = (border.left, border.top);
+            take(
+                tracks.left - x,
+                tracks.top - y,
+                tracks.right - x,
+                tracks.bottom - y,
+            );
         }
         Some(flow)
     }
@@ -370,6 +390,31 @@ mod tests {
         assert_eq!(range_of("direction: rtl", &left), (30.0, 40.0));
         let absolute = boxed("position: absolute; transform: translateX(80px)", "");
         assert_eq!(range_of("position: relative", &absolute).0, 30.0);
+        // what is centered at the end of a box is not past it
+        let centered = "position: absolute; left: 100%; transform: translateX(-100%)";
+        for display in ["block", "flex", "grid"] {
+            let around = format!("position: relative; display: {display}");
+            let within = |scrolls: &str| {
+                let css = format!("{around}; width: 100px; height: 60px; {scrolls}");
+                format!("<div style='{css}'>{}</div>", boxed(centered, ""))
+            };
+            assert_eq!(range_of(&around, &boxed(centered, "")).0, 0.0, "{display}");
+            let outer = format!("display: {display}");
+            assert_eq!(range_of(&outer, &within("")).0, 0.0, "{display}");
+            assert_eq!(range_of(&outer, &within("overflow: auto")).0, 0.0);
+        }
+        let area = "display: grid; grid-template: 150px / 160px";
+        let gone = boxed("transform: translate(-90px, -90px)", "");
+        assert_eq!(range_of(area, &gone), (60.0, 50.0));
+        // a grid scrolls over its tracks, with an item in them or not
+        assert_eq!(range_of(area, ""), (60.0, 50.0));
+        let padded = format!("{area}; padding: 10px");
+        assert_eq!(range_of(&padded, ""), (60.0, 50.0));
+        assert_eq!(range_of(&format!("{area}; direction: rtl"), "").1, 50.0);
+        assert_eq!(
+            range_of(&format!("{area}; overflow: visible"), ""),
+            (0.0, 0.0)
+        );
         assert_eq!(range_of("", &absolute).0, 0.0);
     }
 

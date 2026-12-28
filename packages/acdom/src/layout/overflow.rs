@@ -188,7 +188,63 @@ impl LayoutPassState<'_> {
     }
 }
 
+impl Node {
+    /// What the tracks of a grid container take, those without an item too, from its border box
+    pub(super) fn grid_tracks(&self) -> Option<taffy::Rect<f32>> {
+        let taffy::DetailedLayoutInfo::Grid(grid) = &self.element_data()?.detailed_layout_info
+        else {
+            return None;
+        };
+        let across = |tracks: &taffy::DetailedGridTracksInfo| {
+            let ends = tracks.positions.iter();
+            let ends = ends.map(|track| (track.start.min(track.end), track.start.max(track.end)));
+            ends.reduce(|all, track| (all.0.min(track.0), all.1.max(track.1)))
+        };
+        let (left, right) = across(&grid.columns)?;
+        let (top, bottom) = across(&grid.rows)?;
+        Some(taffy::Rect {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+}
+
 impl LayoutPassState<'_> {
+    /// A grid that scrolls scrolls over all of its tracks and the padding around them, as in Chrome
+    /// (css-grid-2 §5.3): taffy counts the items in them. `output` is that of `scroller`, just laid
+    /// out
+    pub(super) fn add_tracks_to_overflow(
+        &self,
+        scroller: taffy::NodeId,
+        inputs: taffy::LayoutInput,
+        output: &mut taffy::LayoutOutput,
+    ) {
+        let style = self.get_core_container_style(scroller);
+        let overflow = style.overflow();
+        if !overflow.x.is_scroll_container() && !overflow.y.is_scroll_container() {
+            return;
+        }
+        let Some(tracks) = self.nodes[dom_node_id(scroller)].grid_tracks() else {
+            return;
+        };
+        let basis = inputs.parent_size.width;
+        let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
+        let border = style.border().resolve_or_zero(basis, resolve_calc_value);
+        let reversed = output.scrollable_overflow_rect.is_reversed();
+        let mut rect = output.scrollable_overflow_rect.rect();
+        match reversed.x {
+            true => rect.left = rect.left.min(tracks.left - border.left - padding.left),
+            false => rect.right = (rect.right).max(tracks.right - border.left + padding.right),
+        }
+        match reversed.y {
+            true => rect.top = rect.top.min(tracks.top - border.top - padding.top),
+            false => rect.bottom = (rect.bottom).max(tracks.bottom - border.top + padding.bottom),
+        }
+        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, reversed);
+    }
+
     /// What the flow of the scroll container `scroller` takes with its padding, its padding box at
     /// least: the containing block of the boxes that are placed all over what it scrolls
     /// (css-position-4 "scrollable containing block"). From its border box, in the axes of its
@@ -228,7 +284,6 @@ impl LayoutPassState<'_> {
             take(x, y, x + width, y + height);
             return flow;
         }
-        use taffy::LayoutContainingBlock as _;
         let id = crate::taffy_node_id(scroller);
         for child in self.child_ids(id) {
             let style = self.get_block_child_style(child);
@@ -248,24 +303,8 @@ impl LayoutPassState<'_> {
                 bottom + margin.bottom,
             );
         }
-        if let taffy::DetailedLayoutInfo::Grid(grid) = self.get_detailed_layout_info(id) {
-            for (columns, rows) in [(true, false), (false, true)] {
-                let tracks = if columns { &grid.columns } else { &grid.rows };
-                let ends = tracks.positions.iter();
-                let (start, end) = ends.fold((f32::MAX, f32::MIN), |(start, end), track| {
-                    (
-                        start.min(track.start.min(track.end)),
-                        end.max(track.end.max(track.start)),
-                    )
-                });
-                if start < end {
-                    let (x, y) = content;
-                    match rows {
-                        true => take(x, start, x, end),
-                        false => take(start, y, end, y),
-                    }
-                }
-            }
+        if let Some(tracks) = node.grid_tracks() {
+            take(tracks.left, tracks.top, tracks.right, tracks.bottom);
         }
         flow
     }
