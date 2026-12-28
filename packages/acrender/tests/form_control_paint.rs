@@ -352,6 +352,29 @@ const RED: [u8; 4] = [255, 0, 0, 255];
 const YELLOW: [u8; 4] = [255, 255, 0, 255];
 const GREEN: [u8; 4] = [0, 128, 0, 255];
 
+/// They used to be a pixel smaller where the pixels their edges round to are fewer
+#[test]
+fn a_checkbox_between_two_pixels_is_as_large_as_one_on_them() {
+    let of = |tops: [f64; 2]| {
+        let [a, b] = tops.map(|top| format!("top: {top}px"));
+        let marks = marks(
+            &format!(
+                "<style>input {{ position: absolute; margin: 0; left: 5px; width: 13.4px; height: 9.6px }}</style>\
+                 <input type=checkbox style='{a}'><input type=radio style='{b}'>"
+            ),
+            None,
+        );
+        marks.iter().map(|mark| mark.bounds).collect::<Vec<_>>()
+    };
+    for (between, on) in [(0.2, 0.0), (0.4, 0.0), (0.6, 1.0), (0.8, 1.0)] {
+        assert_eq!(
+            of([10.0 + between, 30.0 + between]),
+            of([10.0 + on, 30.0 + on]),
+            "{between}"
+        );
+    }
+}
+
 #[test]
 fn native_checkboxes_and_radios_have_no_padding_or_border() {
     // Chrome 159: its theme resets a native checkbox's or radio button's padding and border, and

@@ -243,6 +243,9 @@ impl Node {
             if el.is_button_input() {
                 flags |= acss_taffy::StyleFlags::IS_BUTTON_INPUT;
             }
+            if el.is_date_or_time_input() {
+                flags |= acss_taffy::StyleFlags::CENTERS_CONTENTS;
+            }
             // acrender: a fieldset and its rendered legend establish new block formatting contexts
             if self.is_fieldset_or_legend() {
                 flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;

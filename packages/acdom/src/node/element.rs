@@ -1057,6 +1057,16 @@ impl ElementData {
         }
     }
 
+    /// acrender: whether this is an `<input>` for a date or a time, whose fields are in the shadow tree
+    /// that the embedder gives it
+    pub(crate) fn is_date_or_time_input(&self) -> bool {
+        let kinds = ["date", "month", "week", "time", "datetime-local"];
+        self.name.local == local_name!("input")
+            && self
+                .attr(local_name!("type"))
+                .is_some_and(|kind| kinds.iter().any(|of| kind.eq_ignore_ascii_case(of)))
+    }
+
     pub(crate) fn is_button_input(&self) -> bool {
         self.button_input_label().is_some()
     }

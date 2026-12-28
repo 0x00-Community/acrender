@@ -87,6 +87,8 @@ bitflags! {
         /// The node is as large as its contents whatever `width`, `height` and `aspect-ratio` say, but
         /// keeps to its limits: an `<img>` in a line that has no picture to show, which is as text
         const HAS_NO_SIZE = 1 << 24;
+        /// The node is a control that has what is in it halfway down (a date or a time)
+        const CENTERS_CONTENTS = 1 << 25;
     }
 }
 
@@ -894,6 +896,8 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockContainerStyle for TaffyAcssS
             )
         {
             taffy::AlignContent::SAFE_CENTER
+        } else if normal && self.flags.contains(StyleFlags::CENTERS_CONTENTS) {
+            taffy::AlignContent::CENTER
         } else if normal && display == Display::Internal(Internal::TableCell) {
             convert::table_cell_vertical_align(&self.style).unwrap_or(align_content)
         } else {

@@ -418,8 +418,12 @@ impl ElementCx<'_, '_> {
         let Some(checked) = checked else {
             return;
         };
-        // acrender: as Chrome, the widget is the largest square centred in the border box
-        let border_box = self.frame.border_box;
+        // acrender: as Chrome, the widget is the largest square centred in the border box, which is as many
+        // pixels large wherever between them it is
+        let layout = self.node.unrounded_layout();
+        let side = |size: f32| (f64::from(size) * self.scale).round();
+        let size = (side(layout.size.width), side(layout.size.height));
+        let border_box = Rect::from_origin_size(self.frame.border_box.origin(), size);
         let size = border_box.width().min(border_box.height());
         let square = Rect::from_center_size(border_box.center(), (size, size));
         match self.node.attr(local_name!("type")) {
