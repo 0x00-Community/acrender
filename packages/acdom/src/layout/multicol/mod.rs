@@ -1631,9 +1631,11 @@ impl LayoutPassState<'_> {
         for line in text.layout.lines().take(lines.at.len()) {
             let line = line.metrics();
             let start = padding + line.inline_min_coord / scale;
+            // (the white space at the end of a line is nothing to scroll to)
+            let end = line.offset + line.advance - line.hanging_advance;
             let own = Rect {
                 left: start,
-                right: start + (line.offset + line.advance) / scale,
+                right: start + end / scale,
                 top: top + line.block_min_coord / scale,
                 bottom: top + line.block_max_coord / scale,
             };

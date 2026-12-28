@@ -613,3 +613,20 @@ fn a_range_of_text_is_where_parley_has_it() {
         assert_eq!(ours, theirs, "{from}..{to}");
     }
 }
+
+/// Chrome 159
+#[test]
+fn white_space_at_the_end_of_a_line_is_nothing_to_scroll_to() {
+    let config = DocumentConfig {
+        viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+        font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+        ..Default::default()
+    };
+    let html = "<div id=m style=\"columns:1;width:50px;font:20px 'Go Mono'\"><p id=p>abcd abcd abcd</p></div>";
+    let mut doc = crate::test_html::load(html, config);
+    doc.resolve(0.0);
+    for id in ["m", "p"] {
+        let node = &doc.nodes[doc.get_element_by_id(id).unwrap()];
+        assert_eq!(node.unrounded_layout().scroll_width(), 0.0, "{id}");
+    }
+}
