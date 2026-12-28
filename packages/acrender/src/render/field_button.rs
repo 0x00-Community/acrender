@@ -39,13 +39,20 @@ const CROSS: [Color; 3] = [
 const ARM_END: f64 = 0.0955;
 const ARM_HALF: f64 = 0.165;
 
-/// The device rows of the arrow in half a spin button of `width` by `height` CSS px, each from where to
-/// where and how far down, in CSS px at `scale` device px each. Chrome does not smooth them
-fn arrow(width: i32, height: i32, up: bool, scale: f64) -> Vec<Rect> {
+/// How many device rows of an arrow are drawn one by one: a page can make the button as large as it
+/// likes, and no steps are seen on the sides of an arrow this high
+const MOST_ROWS: f64 = 256.0;
+/// The largest sides (CSS px) of a button an arrow is worked out for
+const LARGEST: i32 = 1 << 24;
+
+/// The arrow in half a spin button of `width` by `height` CSS px, at `scale` device px each: its device
+/// rows, which Chrome does not smooth
+fn arrow(width: i32, height: i32, up: bool, scale: f64) -> BezPath {
+    let (width, height) = (width.min(LARGEST), height.min(LARGEST));
     let longer = width.max(height);
     let side = width.min(longer - 2 * (longer + 3).div_euclid(4));
     if side <= 0 {
-        return Vec::new();
+        return BezPath::new();
     }
     let (x, y) = ((width - side + 1) / 2, (height - side + 1).div_euclid(2));
     let tall = side / 2 + 1;
@@ -61,6 +68,17 @@ fn arrow(width: i32, height: i32, up: bool, scale: f64) -> Vec<Rect> {
     } else {
         (base, base + tall)
     };
+    if tall > MOST_ROWS {
+        let half = f64::from(side) * scale / 2.0;
+        let (base, tip) = if up { (to, from) } else { (from, to) };
+        let corners = [(middle - half, base), (middle, tip), (middle + half, base)];
+        let [first, rest @ ..] = corners.map(|(x, y)| Point::new(x / scale, y / scale));
+        let mut whole = BezPath::new();
+        whole.move_to(first);
+        rest.into_iter().for_each(|corner| whole.line_to(corner));
+        whole.close_path();
+        return whole;
+    }
     let rows = from.floor() as i32..to.ceil() as i32;
     let row = |row: i32| {
         let at = f64::from(row) + 0.5;
@@ -70,7 +88,11 @@ fn arrow(width: i32, height: i32, up: bool, scale: f64) -> Vec<Rect> {
         let row = Rect::new(x0, f64::from(row), x1, f64::from(row + 1));
         (along > 0.0 && along < tall && x1 > x0).then(|| row.scale_from_origin(1.0 / scale))
     };
-    rows.filter_map(row).collect()
+    let mut path = BezPath::new();
+    for row in rows.filter_map(row) {
+        path.extend(row.path_elements(0.1));
+    }
+    path
 }
 
 /// A cross in the square `place`
@@ -140,11 +162,8 @@ impl ElementCx<'_, '_> {
                 None,
                 &area.scale_from_origin(scale),
             );
-            let mut rows = BezPath::new();
-            for row in arrow(width, half, does == FieldButton::Up, device) {
-                rows.extend(row.scale_from_origin(scale).path_elements(0.1));
-            }
-            scene.fill(Fill::NonZero, at, ink, None, &rows);
+            let arrow = Affine::scale(scale) * arrow(width, half, does == FieldButton::Up, device);
+            scene.fill(Fill::NonZero, at, ink, None, &arrow);
         }
     }
 
@@ -171,12 +190,36 @@ mod tests {
 
     /// From where each row of an arrow is and how many pixels, as measured in Chrome 159
     fn rows(height: i32, up: bool, scale: f64) -> Vec<(i32, i32, i32)> {
-        let row = |row: kurbo::Rect| {
-            let row = row.scale_from_origin(scale);
+        let row = |row: kurbo::BezPath| {
+            let row = kurbo::Shape::bounding_box(&row).scale_from_origin(scale);
             let (x, width) = (row.x0.round() as i32, row.width().round() as i32);
             (row.y0.round() as i32, x, width)
         };
-        arrow(11, height, up, scale).into_iter().map(row).collect()
+        let arrow = arrow(11, height, up, scale);
+        let rows = arrow.elements().chunk_by(|_, next| !is_start(next));
+        rows.map(|rows| row(rows.iter().copied().collect()))
+            .collect()
+    }
+
+    fn is_start(element: &kurbo::PathEl) -> bool {
+        matches!(element, kurbo::PathEl::MoveTo(_))
+    }
+
+    #[test]
+    fn a_huge_arrow_is_one_triangle() {
+        for (width, height) in [
+            (3000, 3000),
+            (i32::MAX, i32::MAX),
+            (11, i32::MAX),
+            (i32::MAX, 5),
+        ] {
+            for up in [true, false] {
+                let arrow = arrow(width, height, up, 3.0);
+                assert!(arrow.elements().len() <= 6 * 257, "{width} {height}");
+            }
+        }
+        let up = kurbo::Shape::bounding_box(&arrow(3000, 3000, true, 1.0));
+        assert_eq!((up.width(), up.height()), (1500.0, 751.0));
     }
 
     #[test]
