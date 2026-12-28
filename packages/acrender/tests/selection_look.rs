@@ -442,3 +442,29 @@ fn what_is_behind_a_selection_ends_at_whole_pixels() {
         assert!(!edges.iter().any(uneven), "{edges:?}");
     }
 }
+
+#[test]
+fn a_selected_line_break_is_as_wide_as_a_space_and_at_the_end_of_its_text() {
+    let across = |css: &str| {
+        let css = format!("p {{ font-family: monospace; white-space: pre; width: 200px; {css} }}");
+        let mut doc = page(&css, "<p id=t>ab\n\nc</p>");
+        let node = support::by_id(&doc, "t");
+        doc.set_text_selection(node, 0, node, 5);
+        let letter = doc.zero_advance(node);
+        let fills = commands(&mut doc)
+            .into_iter()
+            .filter_map(|command| match command {
+                RenderCommand::Fill(fill) if fill.shape.bounding_box().width() < 150.0 => {
+                    let bounds = fill.shape.bounding_box();
+                    Some([bounds.x0 / letter, bounds.x1 / letter].map(|x| (x * 10.0).round()))
+                }
+                _ => None,
+            });
+        fills.collect::<Vec<_>>()
+    };
+    assert_eq!(across(""), [[0.0, 30.0], [0.0, 10.0], [0.0, 10.0]]);
+    let right = across("direction: rtl");
+    let widths: Vec<_> = right.iter().map(|[x0, x1]| x1 - x0).collect();
+    assert_eq!(widths, [30.0, 10.0, 10.0]);
+    assert!(right.iter().all(|x| x[1] == right[0][1]), "{right:?}");
+}

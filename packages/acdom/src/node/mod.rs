@@ -51,4 +51,4 @@ pub(crate) use text::is_right_side;
 pub(crate) use text::shift_work;
 pub(crate) use text::{LinePiece, SpanStart};
 pub use text::{SpanLayers, TextBrush, TextInputData, TextLayout};
-pub use text_range::{caret_beside, text_range_geometry, width_of_line_break}; // acrender
+pub use text_range::{caret_beside, line_break_place, space_advance, text_range_geometry}; // acrender

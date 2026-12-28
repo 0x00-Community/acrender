@@ -566,7 +566,8 @@ fn text_is_found_in_its_column() {
     assert_eq!(columns.into_iter().collect::<Vec<_>>(), [0, 110, 220]);
 }
 
-/// In lines that are one under the other, `text_range_geometry` is Parley's
+/// In lines that are one under the other, `text_range_geometry` is Parley's, but for how wide a line
+/// break is
 #[test]
 fn a_range_of_text_is_where_parley_has_it() {
     let doc = load(
@@ -579,7 +580,13 @@ fn a_range_of_text_is_where_parley_has_it() {
     for (from, to) in (0..=end).flat_map(|from| (from + 1..=end).map(move |to| (from, to))) {
         let at =
             |index| parley::Cursor::from_byte_index(layout, index, parley::Affinity::Downstream);
-        let theirs = parley::Selection::new(at(from), at(to)).geometry(layout);
+        let mut theirs = parley::Selection::new(at(from), at(to)).geometry(layout);
+        for (at, index) in &mut theirs {
+            let line = layout.get(*index).unwrap();
+            if let Some((end, wide)) = crate::node::line_break_place(layout, &line, &(from..to)) {
+                at.x1 = end + wide;
+            }
+        }
         let mut ours = Vec::new();
         crate::node::text_range_geometry(layout, from..to, |at, line| ours.push((at, line)));
         assert_eq!(ours, theirs, "{from}..{to}");

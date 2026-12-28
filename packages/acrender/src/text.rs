@@ -8,7 +8,7 @@ use acdom::acss::values::length::ComputedMargin;
 use acdom::fonts::Synthetic;
 use acdom::{
     BaseDocument, NodeId,
-    node::{TextBrush, text_range_geometry},
+    node::{TextBrush, space_advance, text_range_geometry},
 };
 use kurbo::{Affine, Rect, Vec2};
 use parley::{Layout, Line, PositionedLayoutItem};
@@ -2096,24 +2096,6 @@ fn space_after(layout: &Layout<TextBrush>) -> Option<(usize, f64, f64)> {
             space,
         ),
     })
-}
-
-/// acrender: how wide a space is in the font of `run`
-fn space_advance(run: &parley::Run<'_, TextBrush>) -> Option<f64> {
-    use skrifa::MetadataProvider as _;
-    let font = run.font();
-    let face = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
-    let coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
-    let coords: Vec<_> = coords
-        .iter()
-        .map(|c| skrifa::raw::types::F2Dot14::from_bits(*c))
-        .collect();
-    let metrics = face.glyph_metrics(
-        skrifa::instance::Size::new(run.font_size()),
-        skrifa::instance::LocationRef::new(&coords),
-    );
-    let space = metrics.advance_width(face.charmap().map(' ')?)?;
-    Some(f64::from(space))
 }
 
 /// acrender: whether a box's own painting shows (`visibility: visible`)
