@@ -372,7 +372,9 @@ impl LinesBesideFloats {
             !self.wraps
                 || slot.segment_id.is_none()
                 || self.initial.is_some()
-                || width <= slot.width.max(0.0) * self.scale + 2.0 * SLACK
+                // (floats without a width: there is no more room below them)
+                || slot.width * self.scale >= self.width - super::slack(self.scale)
+                || width <= slot.width.max(0.0) * self.scale + super::slack(self.scale) + SLACK
         };
         let mut slot = self.slot;
         if fits(&slot) {
@@ -404,8 +406,8 @@ impl LinesBesideFloats {
     pub fn all_room(&self) -> f32 {
         match (self.letter, self.room(&self.slot)) {
             (Some(_), _) => f32::INFINITY,
-            (None, Some((_, width))) => width * self.scale + SLACK,
-            (None, None) => self.width + SLACK,
+            (None, Some((_, width))) => width * self.scale + super::slack(self.scale),
+            (None, None) => self.width + super::slack(self.scale),
         }
     }
 
@@ -419,10 +421,15 @@ impl LinesBesideFloats {
             state.set_layout_max_advance(f32::INFINITY);
             state.set_line_max_advance(f32::INFINITY);
         } else if let Some((x, width)) = room {
-            let room = width * self.scale + SLACK;
-            (self.edges).give(state, x * self.scale, room, self.width + SLACK);
+            let room = width * self.scale + super::slack(self.scale);
+            (self.edges).give(
+                state,
+                x * self.scale,
+                room,
+                self.width + super::slack(self.scale),
+            );
         } else {
-            let room = self.width + SLACK;
+            let room = self.width + super::slack(self.scale);
             self.edges.give(state, 0.0, room, room);
         }
         let top = f64::from(self.top() * self.scale);

@@ -34,6 +34,12 @@ pub(crate) use ruby::is_ruby; // acrender
 pub(crate) use spacing::Spacing; // acrender
 pub(crate) use tabs::Tab;
 
+/// acrender: how much longer than its room a line may be (in device pixels, `scale` of which are a CSS
+/// one), as in Chrome: rooms are cut to a whole 1/64 px, and a box of `3ch` has three digits on a line
+pub(super) fn slack(scale: f32) -> f32 {
+    scale / 64.0
+}
+
 /// acrender: whether a line ends after `c`, whatever its room is, as Parley has it (one of the two
 /// that end a line together is not in the text of a document)
 pub(crate) fn ends_line(c: char) -> bool {
@@ -1211,6 +1217,42 @@ mod tests {
             [b.x, b.y, b.width, b.height].map(|v| (v as f32).round())
         });
         (bounds.collect(), scrolled)
+    }
+
+    /// Chrome 159: a width of `ch` is cut to whole 1/64 px, which the digits are longer than
+    #[test]
+    fn as_many_digits_as_a_box_is_wide_are_on_one_line() {
+        for count in [1, 3, 10, 32] {
+            let width = (count as f32 * 20.0 * 1229.0 / 2048.0 * 64.0).floor() / 64.0;
+            for css in ["", "text-wrap:balance", "display:inline-block"] {
+                let style = format!("width:{width}px;line-height:20px;word-break:break-all;{css}");
+                let digits = "0".repeat(count);
+                let float = "<i style='float:left;height:9px'></i>";
+                for content in [digits.clone(), format!("{float}{digits}")] {
+                    let (at, _) = bounds(&format!("<div id=a style='{style}'>{content}</div>"));
+                    assert_eq!(at[0][3], 20.0, "{count} {css} {content}");
+                }
+            }
+        }
+    }
+
+    /// Chrome 159
+    #[test]
+    fn a_pseudo_element_without_content_has_no_box() {
+        for before in ["display:block", "display:table", ""] {
+            let css = format!(
+                "<style>.n::before {{content:'';{before}}} .n::before {{content:none}}</style>"
+            );
+            let (at, _) = bounds(&format!(
+                "{css}<div class=n style='display:flex;width:300px;justify-content:space-between'><b id=a style='width:9px'></b><b id=b style='width:9px'></b></div>\
+                 <div class=n id=c style='margin-top:20px'><p style='margin:37px 0;height:9px'></p></div>"
+            ));
+            assert_eq!(
+                [at[0][0], at[1][0], at[2][1], at[2][3]],
+                [0.0, 291.0, 37.0, 9.0],
+                "{before}"
+            );
+        }
     }
 
     /// Chrome 159: how far a box without a height is scrolled to see the lines in it, and that if it

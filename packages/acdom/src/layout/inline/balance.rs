@@ -218,6 +218,7 @@ pub(super) fn balanced_lines(
     [narrowest, width]: [f32; 2],
     precision: f32,
 ) -> Balanced {
+    let rounding = super::slack(inline.layout.scale());
     // the room beside a float is known for the lines there were when it was placed
     let is_float = |id| crate::node::InlineEdge::of(id).is_none();
     let beside = |float: &parley::FloatedBox| float.index > 0 && is_float(float.id);
@@ -257,16 +258,16 @@ pub(super) fn balanced_lines(
     let mut clones = super::clones::Lines::new((&inline.clones, &inline.text), &inline.layout);
     let is_plain = hyphens.is_none() && clones.is_none();
     let mut breaker = inline.layout.break_lines();
-    breaker.state_mut().set_layout_max_advance(width + ROUNDING);
+    breaker.state_mut().set_layout_max_advance(width + rounding);
     // Breaks the lines of one paragraph, each in `less` than the room it has; whether that was all of it
     let mut fill = |breaker: &mut parley::BreakLines<'_, _>,
                     clones: &mut Option<super::clones::Lines<'_>>,
                     lines: &[Line],
                     less: f32| {
         for line in lines {
-            let room = line.room - less + ROUNDING;
+            let room = line.room - less + rounding;
             let edges = (clones.as_ref()).map_or_else(Default::default, |clones| clones.taken());
-            edges.give(breaker.state_mut(), 0.0, room, width + ROUNDING);
+            edges.give(breaker.state_mut(), 0.0, room, width + rounding);
             if let Some(clones) = clones {
                 clones.start(breaker);
             }
@@ -291,7 +292,7 @@ pub(super) fn balanced_lines(
                         if let Some(clones) = clones {
                             if clones.refuses(breaker, &line, room) {
                                 let edges = clones.taken();
-                                edges.give(breaker.state_mut(), 0.0, room, width + ROUNDING);
+                                edges.give(breaker.state_mut(), 0.0, room, width + rounding);
                                 if let Some(hyphens) = &mut hyphens {
                                     hyphens.start(breaker);
                                 }
@@ -327,7 +328,7 @@ pub(super) fn balanced_lines(
             let advances = advances.get(range.start..).unwrap_or_default();
             let even = Even {
                 lines: shown,
-                width: width + ROUNDING,
+                width: width + rounding,
                 tries: 0,
                 found: HashMap::default(),
                 end: Some(End {
@@ -350,7 +351,7 @@ pub(super) fn balanced_lines(
         }
         let even = Even {
             lines: paragraph,
-            width: width + ROUNDING,
+            width: width + rounding,
             tries: 0,
             found: HashMap::default(),
             end: None,
@@ -376,8 +377,8 @@ pub(super) fn balanced_lines(
         super::clones::Taken::default().give(
             breaker.state_mut(),
             0.0,
-            width + ROUNDING,
-            width + ROUNDING,
+            width + rounding,
+            width + rounding,
         );
         while breaker.break_next().is_some() {}
     }

@@ -612,7 +612,7 @@ impl LayoutPassState<'_> {
         let known = (text.rtl_edges.as_deref(), &text.rubies, &text.on_middle);
         self.size_inline_boxes(&mut text.layout, known, inputs, scale);
         hide(text);
-        self.settle_tabs(node_id, text, Some(width + 0.01), indent);
+        self.settle_tabs(node_id, text, Some(width + super::slack(scale)), indent);
         Some(forced)
     }
 }

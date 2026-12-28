@@ -602,7 +602,12 @@ impl LayoutPassState<'_> {
         };
         // (the same tolerance as below)
         let indent = (resolved_text_indent * scale, indent_options);
-        self.settle_tabs(node_id, &mut inline_layout, Some(width + 0.01), indent);
+        self.settle_tabs(
+            node_id,
+            &mut inline_layout,
+            Some(width + super::slack(scale)),
+            indent,
+        );
         if is_annotation {
             self.spread_annotation(node_id, &mut inline_layout, width);
         }
@@ -717,8 +722,8 @@ impl LayoutPassState<'_> {
             let mut spacing = super::spacing::Lines::new(&inline_layout.spacing, text, trims_ends);
             let mut breaker = inline_layout.layout.break_lines();
             let state = breaker.state_mut();
-            state.set_layout_max_advance(width + 0.01);
-            state.set_line_max_advance(width + 0.01);
+            state.set_layout_max_advance(width + super::slack(scale));
+            state.set_line_max_advance(width + super::slack(scale));
             // acrender: where the line starts, and how long it can be
             let take = |breaker: &mut parley::layout::BreakLines<'_, crate::node::TextBrush>,
                         clones: &Option<super::clones::Lines<'_>>,
@@ -726,7 +731,12 @@ impl LayoutPassState<'_> {
                         (clamping, line): (&super::clamp::Clamping, usize)| {
                 let edges = super::clones::taken(clones.as_ref(), spacing.as_ref());
                 let edges = clamping.taken(line, edges);
-                edges.give(breaker.state_mut(), 0.0, width + 0.01, width + 0.01);
+                edges.give(
+                    breaker.state_mut(),
+                    0.0,
+                    width + super::slack(scale),
+                    width + super::slack(scale),
+                );
             };
             let mut lines_done = 0;
             if clamping.has_mark(0) {
@@ -789,7 +799,9 @@ impl LayoutPassState<'_> {
                     {
                         continue;
                     }
-                    breaker.state_mut().set_line_max_advance(width + 0.01);
+                    breaker
+                        .state_mut()
+                        .set_line_max_advance(width + super::slack(scale));
                 }
                 if let Some(lines) = &mut clones {
                     let taken = spacing.as_ref().map_or(0.0, |spacing| spacing.taken());
@@ -797,7 +809,7 @@ impl LayoutPassState<'_> {
                         .taken(lines_done, super::clones::Taken::of(taken))
                         .taken;
                     if let Some(line) = &broken
-                        && lines.refuses(&mut breaker, line, width + 0.01 - taken)
+                        && lines.refuses(&mut breaker, line, width + super::slack(scale) - taken)
                     {
                         take(&mut breaker, &clones, &spacing, (&clamping, lines_done));
                         if let Some(hyphens) = &mut hyphens {
@@ -939,7 +951,9 @@ impl LayoutPassState<'_> {
             let mut spacing = super::spacing::Lines::new(&inline_layout.spacing, text, trims_ends);
             let mut clearing = ClearingBreaks::of(self, &inline_layout.breaks);
             let mut breaker = inline_layout.layout.break_lines();
-            breaker.state_mut().set_layout_max_advance(width + 0.01);
+            breaker
+                .state_mut()
+                .set_layout_max_advance(width + super::slack(scale));
             lines.edges = clamping.taken(0, lines.edges);
             lines.start(&mut breaker, &block_ctx, taffy::Clear::None);
             if let Some(top) = first_top
@@ -2091,12 +2105,14 @@ fn place_as(
 ) {
     let forced = std::mem::take(&mut inline.forced_lines);
     let mut breaker = inline.layout.break_lines();
-    breaker.state_mut().set_layout_max_advance(width + 0.01);
+    breaker
+        .state_mut()
+        .set_layout_max_advance(width + super::slack(scale));
     'lines: for (index, (start, advance, top)) in lines.into_iter().enumerate() {
         let moved = moved.get(index).copied().unwrap_or(Point::ZERO);
         let state = breaker.state_mut();
         state.set_line_x(start + moved.x * scale);
-        state.set_layout_max_advance((width + 0.01).max(advance));
+        state.set_layout_max_advance((width + super::slack(scale)).max(advance));
         state.set_line_max_advance(advance);
         state.set_line_y(f64::from(top + moved.y * scale));
         if let Some(chars) = forced_line(&forced, index) {
