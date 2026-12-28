@@ -581,7 +581,8 @@ impl Node {
     /// acrender: the kind of this node in a flex or grid container, where a line break is among the
     /// text that anonymous items hold
     pub(crate) fn kind_among_items(&self) -> NodeKind {
-        match self.is_line_break() {
+        let is_shown = |display: Display| !display.is_none() && !display.is_contents();
+        match self.is_line_break() && self.display_style().is_none_or(is_shown) {
             true => NodeKind::Text,
             false => self.data.kind(),
         }

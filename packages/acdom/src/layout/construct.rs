@@ -1708,6 +1708,29 @@ mod tests {
     }
 
     #[test]
+    fn a_line_break_without_a_box_is_no_part_of_the_text() {
+        let height = |doc: &BaseDocument| doc.nodes[by_id(doc, "x")].final_layout().size.height;
+        for tag in ["br", "wbr"] {
+            for hidden in ["hidden", "style='display: contents'"] {
+                for around in ["block", "flex", "grid", "table", "inline-block"] {
+                    let gone = format!("<{tag} {hidden}>");
+                    let alone = load(&format!("<div id=x style='display: {around}'>{gone}</div>"));
+                    assert_eq!(height(&alone), 0.0, "{gone} in {around}");
+                    let style = format!("line-height: 20px; display: {around}");
+                    let html = format!("<div id=x style='{style}'>one{gone}two</div>");
+                    assert_eq!(height(&load(&html)), 20.0, "{gone} in {around}");
+                }
+            }
+        }
+        let mut doc = load("<div id=x style='line-height: 20px'><br id=b>");
+        let line = by_id(&doc, "b");
+        assert_eq!(height(&doc), 20.0);
+        (doc.mutate()).set_attribute(line, crate::qual_name!("hidden"), "");
+        doc.resolve(0.0);
+        assert_eq!(height(&doc), 0.0);
+    }
+
+    #[test]
     fn a_field_shows_a_value_of_its_type() {
         for (field, shown) in [
             ("value='a&#10;b'", "ab"),
