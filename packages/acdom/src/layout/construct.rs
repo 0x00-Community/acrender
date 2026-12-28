@@ -307,7 +307,7 @@ fn push_hoisted_child(
     }
     let child = &doc.nodes[child_id];
     if let Some(wrap_ctx) = wrap {
-        let child_node_kind = child.data.kind();
+        let child_node_kind = child.kind_among_items();
         let contains_block = child.is_or_contains_block();
         if contains_block
             && wraps_inline_boxes(wrap_ctx.needs_wrap)
@@ -713,7 +713,7 @@ fn collect_layout_children_with_wrap(
                 .map(|child_id| &doc.nodes[child_id])
                 .any(|child| {
                     let display = child.display_style().unwrap_or(Display::inline());
-                    let node_kind = child.data.kind();
+                    let node_kind = child.kind_among_items();
                     display.inside() == DisplayInside::Contents || node_kind == NodeKind::Text
                 });
 
@@ -1111,7 +1111,7 @@ fn collect_complex_layout_children(
             return;
         }
         // Get node kind (text, element, comment, etc)
-        let child_node_kind = doc.nodes[child_id].data.kind();
+        let child_node_kind = doc.nodes[child_id].kind_among_items();
 
         // Get Display style. Default to inline because nodes without styles are probably text nodes
         let contains_block = doc.nodes[child_id].is_or_contains_block();

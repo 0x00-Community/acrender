@@ -19,7 +19,7 @@ use acss::values::transform::{ComputedRotate, ComputedScale, ComputedTranslate};
 use bitflags::bitflags;
 use keyboard_types::Modifiers;
 use kurbo::{Affine, Rect as KurboRect};
-use markup5ever::{LocalName, local_name};
+use markup5ever::{LocalName, local_name, ns};
 use parley::{Cluster, ClusterSide};
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
@@ -553,8 +553,30 @@ impl Node {
             Some(element) if display.is_of_table() && element.is_never_of_table() => {
                 Display::INLINE
             }
+            // acrender: a line break is text, whatever box its style asks for
+            Some(_) if self.is_line_break() && !display.is_none() && !display.is_contents() => {
+                Display::INLINE
+            }
             _ => display,
         })
+    }
+
+    /// acrender: whether this is a `<br>` or a `<wbr>`, which is a part of the text around it like a
+    /// character, whatever its `display` and `content` are (Chrome 159)
+    pub(crate) fn is_line_break(&self) -> bool {
+        self.element_data().is_some_and(|element| {
+            let name = &element.name;
+            matches!(name.local, local_name!("br") | local_name!("wbr")) && name.ns == ns!(html)
+        })
+    }
+
+    /// acrender: the kind of this node in a flex or grid container, where a line break is among the
+    /// text that anonymous items hold
+    pub(crate) fn kind_among_items(&self) -> NodeKind {
+        match self.is_line_break() {
+            true => NodeKind::Text,
+            false => self.data.kind(),
+        }
     }
 
     /// acrender: the descendants are gone through with a stack of their own rather than
