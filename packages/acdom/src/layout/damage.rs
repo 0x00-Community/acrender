@@ -689,7 +689,8 @@ pub(crate) fn style_damage(
             Affects::Rebuild => ALL_DAMAGE,
             _ if box_tree_needs_rebuild() || text_shaping_needs_recollect() => ALL_DAMAGE,
             Affects::Layout
-                if o.order() != n.order()
+                if (o.order() != n.order()
+                    || o._webkit_box_ordinal_group() != n._webkit_box_ordinal_group())
                     && !matches!(n.position(), Position::Absolute | Position::Fixed) =>
             {
                 RestyleDamage::RELAYOUT | REORDER_CHILDREN
@@ -748,12 +749,16 @@ fn transform_changed(o: &acss::properties::Groups, n: &acss::properties::Groups)
 /// default `order` (0).
 pub(crate) fn sort_layout_children_by_order(
     nodes: &NodeTree,
+    container: NodeId,
     layout_children: &mut ThinVec<NodeId>,
 ) {
-    if layout_children.iter().all(|id| nodes[*id].order() == 0) {
+    let style = nodes[container].style();
+    let is_legacy = style.is_some_and(|style| acss_taffy::convert::is_legacy_box(style));
+    let order = |id: &NodeId| nodes[*id].order(is_legacy);
+    if layout_children.iter().all(|id| order(id) == 0) {
         return;
     }
-    layout_children.sort_by_cached_key(|id| nodes[*id].order());
+    layout_children.sort_by_cached_key(order);
 }
 
 impl BaseDocument {

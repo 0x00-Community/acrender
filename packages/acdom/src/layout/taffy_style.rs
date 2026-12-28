@@ -177,6 +177,20 @@ impl Node {
         }
     }
 
+    /// Whether the box is an item of a legacy flex container (`display: -webkit-box`), and whether of
+    /// a horizontal one
+    pub(crate) fn is_in_legacy_box(&self) -> Option<bool> {
+        use acss_taffy::convert::{is_legacy_box, used_flex_direction};
+        let around = self.tree().get(self.layout_parent.get()?)?.style()?;
+        is_legacy_box(around).then(|| {
+            matches!(
+                used_flex_direction(around),
+                acss::properties::keywords::FlexDirection::Row
+                    | acss::properties::keywords::FlexDirection::RowReverse
+            )
+        })
+    }
+
     /// acrender: the node-derived flags its Taffy style carries (replaced element, button, button
     /// input, fieldset, SVG foreignObject, the element whose overflow the viewport takes)
     pub fn layout_flags(&self) -> acss_taffy::StyleFlags {
@@ -196,6 +210,10 @@ impl Node {
         }
         if self.is_multicol() {
             flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
+        }
+        if let Some(is_row) = self.is_in_legacy_box() {
+            flags |= acss_taffy::StyleFlags::IN_LEGACY_BOX;
+            flags.set(acss_taffy::StyleFlags::IN_LEGACY_ROW, is_row);
         }
         if let Some(el) = self.data.downcast_element() {
             if crate::layout::replaced::is_replaced_element(el) {

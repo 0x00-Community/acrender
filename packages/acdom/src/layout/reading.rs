@@ -121,7 +121,7 @@ impl BaseDocument {
         let Some(style) = container.style() else {
             return items;
         };
-        let direction = *style.groups.flex_direction();
+        let direction = acss_taffy::convert::used_flex_direction(style);
         let wrap = *style.groups.flex_wrap();
         let has_lines = wrap.wrap.is_some() || wrap.balance;
         let is_column = matches!(

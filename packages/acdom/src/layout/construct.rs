@@ -733,7 +733,7 @@ fn collect_layout_children_with_wrap(
             }
 
             // Flex/grid items are laid out in order-modified document order.
-            sort_layout_children_by_order(&doc.nodes, &mut out.children);
+            sort_layout_children_by_order(&doc.nodes, container_node_id, &mut out.children);
         }
 
         DisplayInside::Table => {

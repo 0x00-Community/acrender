@@ -789,24 +789,88 @@ pub fn flex_basis(input: &FlexBasisOf<Size>, used: Used<'_>) -> taffy::Dimension
     }
 }
 
-/// The direction a flex container lays its items out in: `flex-direction`, or for the legacy
-/// `display: -webkit-box` (laid out as flexbox, like Chrome) its `-webkit-box-orient`
+/// Whether the box is a legacy flex container (`display: -webkit-box`), which Chrome lays out as
+/// flexbox, with the `-webkit-box-*` properties for those of flexbox
 #[inline]
-pub fn used_flex_direction(style: &ComputedStyle) -> keywords::FlexDirection {
-    let g = &style.groups;
-    match *g.display() {
+pub fn is_legacy_box(style: &ComputedStyle) -> bool {
+    let display = *style.groups.display();
+    matches!(
+        display,
         Display::Pair {
             inside: Inside::WebkitBox,
             ..
-        } => match g._webkit_box_orient() {
-            keywords::WebkitBoxOrient::Vertical | keywords::WebkitBoxOrient::BlockAxis => {
-                keywords::FlexDirection::Column
-            }
-            keywords::WebkitBoxOrient::Horizontal | keywords::WebkitBoxOrient::InlineAxis => {
-                keywords::FlexDirection::Row
-            }
-        },
-        _ => *g.flex_direction(),
+        }
+    )
+}
+
+/// The direction a flex container lays its items out in: `flex-direction`, or that of a legacy box
+#[inline]
+pub fn used_flex_direction(style: &ComputedStyle) -> keywords::FlexDirection {
+    use keywords::{WebkitBoxDirection, WebkitBoxOrient};
+    let g = &style.groups;
+    if !is_legacy_box(style) {
+        return *g.flex_direction();
+    }
+    let is_column = matches!(
+        g._webkit_box_orient(),
+        WebkitBoxOrient::Vertical | WebkitBoxOrient::BlockAxis
+    );
+    match (is_column, g._webkit_box_direction()) {
+        (true, WebkitBoxDirection::Normal) => keywords::FlexDirection::Column,
+        (true, WebkitBoxDirection::Reverse) => keywords::FlexDirection::ColumnReverse,
+        (false, WebkitBoxDirection::Normal) => keywords::FlexDirection::Row,
+        (false, WebkitBoxDirection::Reverse) => keywords::FlexDirection::RowReverse,
+    }
+}
+
+/// `justify-content` of a container, or what that of a legacy box is
+#[inline]
+pub fn used_justify_content(style: &ComputedStyle) -> AlignValue {
+    use keywords::WebkitBoxPack;
+    let g = &style.groups;
+    if !is_legacy_box(style) {
+        return *g.justify_content();
+    }
+    let value = match g._webkit_box_pack() {
+        WebkitBoxPack::Start => "flow-start",
+        WebkitBoxPack::Center => "center",
+        WebkitBoxPack::End => "flow-end",
+        WebkitBoxPack::Justify => "space-between",
+    };
+    AlignValue {
+        overflow: None,
+        value,
+    }
+}
+
+/// `align-items` of a container, or what that of a legacy box is
+#[inline]
+pub fn used_align_items(style: &ComputedStyle) -> AlignValue {
+    use keywords::WebkitBoxAlign;
+    let g = &style.groups;
+    if !is_legacy_box(style) {
+        return *g.align_items();
+    }
+    let value = match g._webkit_box_align() {
+        WebkitBoxAlign::Stretch => "stretch",
+        WebkitBoxAlign::Start => "flow-start",
+        WebkitBoxAlign::Center => "center",
+        WebkitBoxAlign::End => "flow-end",
+        WebkitBoxAlign::Baseline => "baseline",
+    };
+    AlignValue {
+        overflow: None,
+        value,
+    }
+}
+
+/// `flex-wrap` of a container: a legacy box has one line
+#[inline]
+#[cfg(feature = "flexbox")]
+pub fn used_flex_wrap(style: &ComputedStyle) -> taffy::FlexWrap {
+    match is_legacy_box(style) {
+        true => taffy::FlexWrap::NoWrap,
+        false => flex_wrap(*style.groups.flex_wrap()),
     }
 }
 
@@ -1155,13 +1219,13 @@ pub fn to_taffy_style(
         align_content: self::content_alignment(*g.align_content(), display),
         #[cfg(any(feature = "flexbox", feature = "grid"))]
         justify_content: self::justify_content(
-            *g.justify_content(),
+            used_justify_content(style),
             used_flex_direction(style),
             *g.direction(),
             display,
         ),
         #[cfg(any(feature = "flexbox", feature = "grid"))]
-        align_items: self::default_item_alignment(*g.align_items(), false),
+        align_items: self::default_item_alignment(used_align_items(style), false),
         #[cfg(any(feature = "flexbox", feature = "grid"))]
         align_self: self::item_alignment(*g.align_self(), false),
         #[cfg(feature = "grid")]
@@ -1180,7 +1244,7 @@ pub fn to_taffy_style(
         #[cfg(feature = "flexbox")]
         flex_direction: self::flex_direction(used_flex_direction(style)),
         #[cfg(feature = "flexbox")]
-        flex_wrap: self::flex_wrap(*g.flex_wrap()),
+        flex_wrap: used_flex_wrap(style),
         #[cfg(feature = "flexbox")]
         flex_line_count: self::flex_line_count(g.flex_line_count().0),
         #[cfg(feature = "flexbox")]

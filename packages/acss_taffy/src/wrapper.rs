@@ -16,7 +16,7 @@ use acss::values::grid::{ComputedTrackSize, GridTemplateAreas, RepeatCount, Trac
 bitflags! {
     /// Style information Taffy needs that is not part of the acss [`ComputedStyle`]
     #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-    pub struct StyleFlags: u16 {
+    pub struct StyleFlags: u32 {
         /// The node is a replaced element (an image or a form control)
         const IS_REPLACED = 1 << 0;
         /// The node (an SVG foreignObject) is a containing block for `position: absolute` boxes
@@ -59,6 +59,11 @@ bitflags! {
         /// `width` and `height`, their limits, its `overflow` and its margins above and below are not
         /// for it (CSS2 §10.2, §8.3)
         const IS_SPLIT_INLINE = 1 << 14;
+        /// The node is an item of a legacy flex container (`display: -webkit-box`):
+        /// `-webkit-box-flex` is how it grows and shrinks, and it has no automatic minimum size
+        const IN_LEGACY_BOX = 1 << 15;
+        /// That container lays its items out in a row
+        const IN_LEGACY_ROW = 1 << 16;
     }
 }
 
@@ -381,6 +386,16 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
         }
     }
 
+    /// How much the item flexes, which by the properties of flexbox is `own`
+    #[inline]
+    #[cfg(feature = "flexbox")]
+    fn flexes(&self, own: f32) -> f32 {
+        match self.flags.contains(StyleFlags::IN_LEGACY_BOX) {
+            true => self.style.groups._webkit_box_flex().0,
+            false => own,
+        }
+    }
+
     #[inline]
     fn justify_content_value(&self) -> taffy::AlignContent {
         let g = &self.style.groups;
@@ -389,7 +404,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             keywords::FlexDirection::Row | keywords::FlexDirection::RowReverse
         );
         convert::justify_content_in(
-            *g.justify_content(),
+            convert::used_justify_content(&self.style),
             self.content_left_is_end(main_is_inline),
             *g.display(),
         )
@@ -541,10 +556,15 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         if let Some(band) = self.content_box_band() {
             height = band.shrink_limit(height);
         }
-        self.with_limit_of_basis(self.size_in(taffy::Size {
+        let mut min = taffy::Size {
             width: min.width,
             height,
-        }))
+        };
+        if self.flags.contains(StyleFlags::IN_LEGACY_BOX) {
+            let zero = taffy::LengthPercentageAuto::length(0.0);
+            min = min.map(|min| if min.is_auto() { zero } else { min });
+        }
+        self.with_limit_of_basis(self.size_in(min))
     }
 
     #[inline]
@@ -790,7 +810,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxContainerStyle for TaffyAcs
 
     #[inline]
     fn flex_wrap(&self) -> taffy::FlexWrap {
-        convert::flex_wrap(*self.style.groups.flex_wrap())
+        convert::used_flex_wrap(&self.style)
     }
 
     #[inline]
@@ -817,7 +837,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxContainerStyle for TaffyAcs
 
     #[inline]
     fn align_items(&self) -> taffy::AlignItems {
-        convert::default_item_alignment(*self.style.groups.align_items(), false)
+        convert::default_item_alignment(convert::used_align_items(&self.style), false)
     }
 
     #[inline]
@@ -833,23 +853,34 @@ impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxItemStyle for TaffyAcssStyl
         if let Some(basis) = self.content_limits.basis {
             return taffy::Dimension::length(basis);
         }
-        convert::flex_basis(self.style.groups.flex_basis(), self.used())
+        let basis = convert::flex_basis(self.style.groups.flex_basis(), self.used());
+        // its contents are no wider than the container where they need not be
+        let is_as_contents = basis.is_auto()
+            && self.flags.contains(StyleFlags::IN_LEGACY_ROW)
+            && convert::dimension(self.style.groups.width(), self.used()).is_auto();
+        match is_as_contents {
+            true => taffy::Dimension::fit_content(),
+            false => basis,
+        }
     }
 
     #[inline]
     fn flex_grow(&self) -> f32 {
-        self.style.groups.flex_grow().0
+        self.flexes(self.style.groups.flex_grow().0)
     }
 
     #[inline]
     fn flex_shrink(&self) -> f32 {
-        self.style.groups.flex_shrink().0
+        self.flexes(self.style.groups.flex_shrink().0)
     }
 
     #[inline]
     fn align_self(&self) -> Option<taffy::AlignSelf> {
         if self.too_large_across.is_some() {
             return Some(taffy::AlignSelf::START);
+        }
+        if self.flags.contains(StyleFlags::IN_LEGACY_BOX) {
+            return None;
         }
         self.self_alignment(
             *self.style.groups.align_self(),
@@ -1191,7 +1222,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::GridContainerStyle for TaffyAcssSt
 
     #[inline]
     fn align_items(&self) -> taffy::AlignItems {
-        convert::default_item_alignment(*self.style.groups.align_items(), false)
+        convert::default_item_alignment(convert::used_align_items(&self.style), false)
     }
 
     #[inline]

@@ -303,4 +303,69 @@ mod tests {
         assert_eq!(at("h2"), (100.0, 0.0));
         assert_eq!(at("v2"), (0.0, 20.0));
     }
+
+    /// It lays out by the properties it has of its own, not by those of flexbox (Chrome 159)
+    #[test]
+    fn webkit_box_has_its_own_properties() {
+        use crate::traits::shell::{ColorScheme, Viewport};
+        let boxes = |css: &str, items: [&str; 2]| {
+            let html = format!(
+                "<style>body {{ margin: 0 }} #b {{ display: -webkit-box; width: 300px; height: 60px }}
+                #b > div {{ width: 40px }}</style>
+                <div id=b style='{css}'><div style='{}'></div><div style='{}'></div></div>",
+                items[0], items[1]
+            );
+            let config = crate::DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                ..crate::DocumentConfig::default()
+            };
+            let mut doc: crate::BaseDocument = crate::test_html::load(&html, config);
+            doc.resolve(0.0);
+            let around = doc.get_element_by_id("b").unwrap();
+            let children = doc.nodes[around].children.clone();
+            let layouts = children.iter().map(|&id| doc.nodes[id].final_layout());
+            let rects = layouts.map(|l| [l.location.x, l.location.y, l.size.width, l.size.height]);
+            rects.map(|r| r.map(|v| v as i32)).collect::<Vec<_>>()
+        };
+        let plain = [[0, 0, 40, 60], [40, 0, 40, 60]];
+        let flexbox = "align-items: center; justify-content: center; flex-flow: column wrap";
+        assert_eq!(boxes(flexbox, ["", ""]), plain);
+        assert_eq!(boxes("", ["align-self: center; order: 1", ""]), plain);
+        assert_eq!(
+            boxes(
+                "-webkit-box-pack: end; -webkit-box-align: center",
+                ["height: 20px", "height: 10px"]
+            ),
+            [[220, 20, 40, 20], [260, 25, 40, 10]]
+        );
+        assert_eq!(
+            boxes(
+                "-webkit-box-pack: justify; -webkit-box-align: end",
+                ["height: 20px", ""]
+            ),
+            [[0, 40, 40, 20], [260, 60, 40, 0]]
+        );
+        assert_eq!(
+            boxes("-webkit-box-direction: reverse", ["", "width: 20px"]),
+            [[260, 0, 40, 60], [240, 0, 20, 60]]
+        );
+        assert_eq!(
+            boxes("", ["-webkit-box-ordinal-group: 2", "width: 20px"]),
+            [[20, 0, 40, 60], [0, 0, 20, 60]]
+        );
+        assert_eq!(
+            boxes("", ["-webkit-box-flex: 1; flex: 5", "-webkit-box-flex: 2"]),
+            [[0, 0, 87, 60], [87, 0, 213, 60]]
+        );
+        // they shrink by it too, and below their contents
+        let wide = "width: 200px";
+        assert_eq!(
+            boxes("", [wide, wide]),
+            [[0, 0, 200, 60], [200, 0, 200, 60]]
+        );
+        assert_eq!(
+            boxes("", ["width: 200px; -webkit-box-flex: 1", wide]),
+            [[0, 0, 100, 60], [100, 0, 200, 60]]
+        );
+    }
 }

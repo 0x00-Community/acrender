@@ -1423,10 +1423,15 @@ impl Node {
     /// sit first/last in the constructed list, and the sort is stable, so
     /// ties keep ::before first and ::after last. Out-of-flow children are
     /// not flex/grid items, so they key as 0 and keep source order.
-    pub fn order(&self) -> i32 {
+    ///
+    /// In a legacy flex container (`display: -webkit-box`) it is by `-webkit-box-ordinal-group`.
+    pub fn order(&self, in_legacy_box: bool) -> i32 {
         self.style()
             .filter(|s| !matches!(s.groups.position(), Position::Absolute | Position::Fixed))
-            .map(|s| s.groups.order().0)
+            .map(|s| match in_legacy_box {
+                true => s.groups._webkit_box_ordinal_group().0 - 1,
+                false => s.groups.order().0,
+            })
             .unwrap_or(0)
     }
 
