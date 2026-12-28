@@ -185,6 +185,61 @@ impl LayoutPassState<'_> {
         })
     }
 
+    /// Whether the size of the flex item `child` across its container is a keyword other than `stretch`,
+    /// and it would be stretched if it were `auto`
+    pub(super) fn is_sized_across(
+        &self,
+        child: &crate::Node,
+        style: &super::taffy_style::LayoutStyle<'_>,
+    ) -> bool {
+        let size = style.size();
+        let is_keyword = |size: taffy::Dimension| size.is_sizing_keyword() && !size.is_stretch();
+        if !is_keyword(size.width) && !is_keyword(size.height) {
+            return false;
+        }
+        let Some(parent) = child.layout_parent.get() else {
+            return false;
+        };
+        let across = match self.is_column(taffy_node_id(parent)) {
+            true => size.width,
+            false => size.height,
+        };
+        let align = taffy::FlexboxItemStyle::align_self(style).unwrap_or_else(|| {
+            self.get_core_container_style(taffy_node_id(parent))
+                .align_items()
+        });
+        use taffy::AlignItemsKeyword::{Normal, Stretch};
+        is_keyword(across) && matches!(align.keyword, Normal | Stretch)
+    }
+
+    /// The `inputs` a picture is measured with to find its size along the wrapping flex container it
+    /// is in. Taffy already gives it the room across the container, but how high or wide its line
+    /// is, which a stretched item fills, is only known later and does not go through its ratio.
+    pub(super) fn before_lines_are_known(
+        &self,
+        node: &crate::Node,
+        style: &super::taffy_style::LayoutStyle<'_>,
+        mut inputs: LayoutInput,
+    ) -> LayoutInput {
+        let Some(parent) = node.layout_parent.get().map(taffy_node_id) else {
+            return inputs;
+        };
+        if inputs.run_mode != taffy::RunMode::ComputeSize
+            || inputs.sizing_mode != taffy::SizingMode::ContentSize
+            || self.nodes[dom_node_id(parent)].taffy_display() != taffy::Display::Flex
+            || self.get_core_container_style(parent).flex_wrap() == FlexWrap::NoWrap
+        {
+            return inputs;
+        }
+        let (size, known) = (style.size(), &mut inputs.known_dimensions);
+        match self.is_column(parent) {
+            true if known.height.is_none() && size.width.is_auto() => known.width = None,
+            false if known.width.is_none() && size.height.is_auto() => known.height = None,
+            _ => {}
+        }
+        inputs
+    }
+
     /// Whether the height of the flex container `node_id` depends on its contents
     pub(super) fn is_flex_of_unknown_height(&self, node_id: NodeId, inputs: LayoutInput) -> bool {
         self.nodes[dom_node_id(node_id)].taffy_display() == taffy::Display::Flex
@@ -930,5 +985,38 @@ mod tests {
              <div id=i style='writing-mode: horizontal-tb; padding-right: 10%'>
              <div style='width: 100px; height: 100px'></div></div></div></div>";
         assert_eq!(sizes(flex), [(115.0, 100.0), (110.0, 100.0)]);
+    }
+
+    /// Chrome 159; the picture was as wide as its line
+    #[test]
+    fn an_item_with_a_keyword_for_its_size_across_is_not_stretched() {
+        for keyword in ["min-content", "max-content", "fit-content"] {
+            let picture = |container: &str, side: &str| {
+                sizes(&format!(
+                    "<div style='display: flex; {container}'><canvas id=c width=60 height=30 style='{side}: {keyword}'></canvas></div>"
+                ))
+            };
+            assert_eq!(picture("flex-direction: column", "width"), [(60.0, 30.0)]);
+            assert_eq!(picture("height: 80px", "height"), [(60.0, 30.0)]);
+            let stretched = picture("flex-direction: column; width: 120px", "min-width");
+            assert_eq!(stretched, [(120.0, 60.0)]);
+        }
+    }
+
+    /// Chrome 159; it was as high as its ratio makes a picture as wide as the container
+    #[test]
+    fn a_picture_stretched_in_a_line_that_may_wrap_keeps_its_own_size_along_it() {
+        let picture = |container: &str| {
+            sizes(&format!(
+                "<div style='display: flex; {container}'><canvas id=c width=60 height=30></canvas></div>"
+            ))
+        };
+        let column = "flex-direction: column; width: 120px";
+        assert_eq!(picture(column), [(120.0, 60.0)]);
+        assert_eq!(
+            picture(&format!("{column}; flex-wrap: wrap")),
+            [(120.0, 30.0)]
+        );
+        assert_eq!(picture("height: 80px; flex-wrap: wrap"), [(60.0, 80.0)]);
     }
 }

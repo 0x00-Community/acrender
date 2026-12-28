@@ -946,6 +946,7 @@ impl LayoutPassState<'_> {
 
                     let mut style = self.layout_style_of(node);
                     style.set_percent_basis(orthogonal_percent_basis);
+                    let inputs = self.before_lines_are_known(node, &style, inputs);
                     let output = compute_replaced_layout(
                         inputs,
                         &style,
@@ -1413,7 +1414,14 @@ impl taffy::LayoutFlexboxContainer for LayoutPassState<'_> {
     }
 
     fn get_flexbox_child_style(&self, child_node_id: NodeId) -> Self::FlexboxItemStyle<'_> {
-        self.child_layout_style(self.node_from_id(child_node_id))
+        let child = self.node_from_id(child_node_id);
+        let mut style = self.child_layout_style(child);
+        // acrender: Taffy finds the flex base size of what is stretched from the size of the line, also
+        // where the size across is a keyword, which keeps it from being stretched
+        if self.is_sized_across(child, &style) {
+            style.flags |= acss_taffy::StyleFlags::SIZED_ACROSS;
+        }
+        style
     }
 }
 

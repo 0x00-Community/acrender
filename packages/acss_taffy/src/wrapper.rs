@@ -77,6 +77,9 @@ bitflags! {
         const OF_NO_WIDTH = 1 << 20;
         /// The same for what the node lays out, while its own width is found
         const FINDS_WIDTH = 1 << 21;
+        /// The node is as large across its flex container as a keyword (`fit-content`) says: it is at
+        /// the start of its line where it would be stretched, were that size `auto`
+        const SIZED_ACROSS = 1 << 22;
     }
 }
 
@@ -1013,6 +1016,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxItemStyle for TaffyAcssStyl
     fn align_self(&self) -> Option<taffy::AlignSelf> {
         if self.too_large_across.is_some() {
             return Some(taffy::AlignSelf::START);
+        }
+        if self.flags.contains(StyleFlags::SIZED_ACROSS) {
+            return Some(taffy::AlignSelf::FLEX_START);
         }
         if self.flags.contains(StyleFlags::IN_LEGACY_BOX) {
             return None;
