@@ -922,4 +922,13 @@ mod tests {
         assert_eq!(table(200), [(120.0, 20.0)]);
         assert_eq!(table(199), [(119.0, 40.0)]);
     }
+
+    #[test]
+    #[cfg(feature = "writing-mode")]
+    fn an_item_written_across_its_flex_container_has_percentages_of_that() {
+        let flex = "<div style='writing-mode: vertical-rl; width: 101px'><div id=f style='display: flex; padding-right: 5%'>
+             <div id=i style='writing-mode: horizontal-tb; padding-right: 10%'>
+             <div style='width: 100px; height: 100px'></div></div></div></div>";
+        assert_eq!(sizes(flex), [(115.0, 100.0), (110.0, 100.0)]);
+    }
 }

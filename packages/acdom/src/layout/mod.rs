@@ -308,7 +308,11 @@ impl LayoutPassState<'_> {
         if self.is_flex_of_unknown_height(node_id, inputs) {
             of_contents |= acss_taffy::StyleFlags::HEIGHT_OF_CONTENTS;
         }
-        if inputs.parent_size.width.is_none() {
+        // (the basis of an orthogonal flow is not in its own axes)
+        let is_orthogonal = self
+            .orthogonal_percent_basis_of(dom_node_id(node_id))
+            .is_some();
+        if inputs.parent_size.width.is_none() && !is_orthogonal {
             of_contents |= acss_taffy::StyleFlags::OF_NO_WIDTH;
         }
         let of_contents = (dom_node_id(node_id), of_contents);
