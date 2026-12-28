@@ -575,6 +575,23 @@ mod tests {
     }
 
     #[test]
+    fn a_line_break_next_to_a_zero_width_space_is_removed() {
+        for (content, expected) in [
+            ("ab\u{200B}\ncd", "ab\u{200B}|cd"),
+            ("ab \n \u{200B}cd", "ab\u{200B}|cd"),
+            ("ab\u{200B}<b>\n cd</b>", "ab\u{200B}|cd"),
+            ("ab<wbr>\n<b>cd</b>", "ab|cd"),
+            ("<b>ab<wbr></b>\ncd", "ab|cd"),
+            // white space without a line break is a space there too
+            ("ab\u{200B} cd", "ab\u{200B} |cd"),
+            ("ab<wbr> cd", "ab |cd"),
+            ("ab\ncd", "ab |cd"),
+        ] {
+            assert_eq!(lines("en", content), expected, "{content:?}");
+        }
+    }
+
+    #[test]
     fn lines_break_around_quotes_among_ideographs() {
         // (what Chrome 159 does)
         for (lang, content, expected) in [

@@ -903,6 +903,7 @@ fn build_with_marks(
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                                 if *tag_name == local_name!("wbr") {
                                     breaks.chance(len_with_space(builder));
+                                    line_ends.added_break_opportunity();
                                 }
                                 let inside = || nodes.inline_content(root, node).into_iter();
                                 let (starts, ends) = nodes.inline_ends(root, node_id);
@@ -1039,6 +1040,8 @@ fn build_with_marks(
                         }
                         None => text,
                     };
+                    let text = line_ends.without_breaks(nodes, node, text);
+                    let text = &*text;
                     let len = text.len();
                     let text = text_transformer.transform(text, transform, builder);
                     // acrender: a space that collapses with the one before still lets a line end there

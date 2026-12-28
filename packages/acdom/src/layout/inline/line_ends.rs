@@ -14,6 +14,10 @@ use crate::node::InlineEdge;
 use crate::{Node, NodeData, NodeId, NodeTree, acss_to_parley};
 use acss::properties::keywords::Float;
 use parley::WhiteSpaceCollapse;
+use std::borrow::Cow;
+
+/// White space of no width, where a line may end
+const ZERO_WIDTH_SPACE: char = '\u{200B}';
 
 /// Where a line that is built has come to
 pub(super) struct LineEnds {
@@ -23,6 +27,8 @@ pub(super) struct LineEnds {
     after_space: bool,
     /// Whether something else follows on the line, once that is known
     goes_on: Option<bool>,
+    /// What is last on it but for edges is a zero width space or a `<wbr>`
+    after_zero_width: bool,
 }
 
 /// What an element or a text does to the line it is on
@@ -114,7 +120,56 @@ impl LineEnds {
             at_start: text.is_empty() || text.ends_with(is_break),
             after_space: false,
             goes_on: None,
+            after_zero_width: text.ends_with(ZERO_WIDTH_SPACE),
         }
+    }
+
+    /// A `<wbr>` was met
+    pub(super) fn added_break_opportunity(&mut self) {
+        self.after_zero_width = !self.after_space;
+    }
+
+    /// `text`, that of `node`, without the line breaks next to a zero width space, with the white
+    /// space around them (css-text-3 §4.1.3): others become a space
+    pub(super) fn without_breaks<'t>(
+        &mut self,
+        nodes: &NodeTree,
+        node: &Node,
+        text: &'t str,
+    ) -> Cow<'t, str> {
+        let after = std::mem::take(&mut self.after_zero_width);
+        self.after_zero_width = match text.is_empty() {
+            true => after,
+            false => text.ends_with(ZERO_WIDTH_SPACE),
+        };
+        if !(after || text.contains(ZERO_WIDTH_SPACE))
+            || !text.contains('\n')
+            || collapse_of(nodes, node) != WhiteSpaceCollapse::Collapse
+        {
+            return Cow::Borrowed(text);
+        }
+        let collapsible = is_collapsible(WhiteSpaceCollapse::Collapse);
+        let mut kept = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find(collapsible) {
+            let (before, white) = rest.split_at(start);
+            kept.push_str(before);
+            rest = white.trim_start_matches(collapsible);
+            let white = &white[..white.len() - rest.len()];
+            let is_after = match kept.is_empty() {
+                true => after,
+                false => kept.ends_with(ZERO_WIDTH_SPACE),
+            };
+            let is_removed =
+                white.contains('\n') && (is_after || rest.starts_with(ZERO_WIDTH_SPACE));
+            if !is_removed {
+                kept.push_str(white);
+            } else if rest.is_empty() {
+                self.after_zero_width = true;
+            }
+        }
+        kept.push_str(rest);
+        Cow::Owned(kept)
     }
 
     pub(super) fn is_after_space(&self) -> bool {
