@@ -17,7 +17,7 @@
 //! Not done: vertical writing modes (the legend is laid out as ordinary content there), the legend
 //! staying out of the fieldset's overflow clip, and the legacy `align` attribute.
 
-use acss::properties::keywords::{Float, Position};
+use acss::properties::keywords::{Direction, Float, Position};
 use markup5ever::local_name;
 
 use crate::layout::display::{DisplayInside, DisplayOutside};
@@ -112,6 +112,33 @@ impl LayoutPassState<'_> {
             .rev()
             .find(|f| f.fieldset == node)
             .copied()
+    }
+
+    fn is_rtl(&self, node: crate::NodeId) -> bool {
+        self.nodes[node]
+            .style()
+            .is_some_and(|s| *s.groups.direction() == Direction::Rtl)
+    }
+
+    /// The part of the free room that is on the left of a legend without `auto` margins: what its
+    /// `justify-self` says, else the room is at the end of the line
+    fn legend_shift(&self, fieldset: crate::NodeId, legend: crate::NodeId) -> f32 {
+        let align = self.nodes[legend]
+            .style()
+            .map_or("auto", |s| s.groups.justify_self().value);
+        let on_the_right = match align {
+            "center" | "anchor-center" | "legacy center" => return 0.5,
+            "left" | "legacy left" => false,
+            "right" | "legacy right" => true,
+            "end" | "flex-end" | "last baseline" => !self.is_rtl(fieldset),
+            "self-start" => self.is_rtl(legend),
+            "self-end" => !self.is_rtl(legend),
+            _ => self.is_rtl(fieldset),
+        };
+        match on_the_right {
+            true => 1.0,
+            false => 0.0,
+        }
     }
 
     /// Lays out a fieldset that has a rendered legend: the legend first (its size decides the
@@ -209,12 +236,14 @@ impl LayoutPassState<'_> {
 
         let content_width = (output.size.width - inline_inset).max(0.0);
         let free = content_width - size.width - margin_sum(margin.left, margin.right);
+        let free = free.max(0.0);
         let x = border.left
             + padding.left
             + match (margin.left, margin.right) {
-                (None, None) => free.max(0.0) / 2.0,
-                (None, Some(right)) => free.max(0.0) + right,
-                (Some(left), _) => left,
+                (None, None) => free / 2.0,
+                (None, Some(_)) => free,
+                (Some(left), None) => left,
+                (Some(left), Some(_)) => left + free * self.legend_shift(fieldset, legend),
             };
         let centre = match margin_box >= border.top {
             true => margin_top + size.height / 2.0,
@@ -225,7 +254,11 @@ impl LayoutPassState<'_> {
             .is_some_and(|s| *s.groups.position() == Position::Relative);
         let shift = match relative {
             true => Point {
-                x: inset.left.or(inset.right.map(|r| -r)).unwrap_or(0.0),
+                x: match self.is_rtl(fieldset) {
+                    true => inset.right.map(|r| -r).or(inset.left),
+                    false => inset.left.or(inset.right.map(|r| -r)),
+                }
+                .unwrap_or(0.0),
                 y: inset.top.or(inset.bottom.map(|b| -b)).unwrap_or(0.0),
             },
             false => Point::ZERO,
@@ -283,5 +316,69 @@ impl LayoutPassState<'_> {
             output.oof_candidates.append(&mut placed.oof_candidates);
         }
         output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::traits::shell::{ColorScheme, Viewport};
+    use crate::{DocumentConfig, test_html};
+
+    /// Where a legend 100px wide starts in a fieldset 200px wide, with what is given of both
+    fn legend_x(fieldset: &str, legend: &str) -> f32 {
+        let html = format!(
+            "<style>body {{ margin: 0 }} fieldset {{ margin: 0; width: 200px; padding: 0 10px; border: 2px solid }}\
+             legend {{ width: 100px; height: 10px; padding: 0 }}</style>\
+             <fieldset {fieldset}><legend id=legend {legend}></legend></fieldset>"
+        );
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        };
+        let mut doc = test_html::load(&html, config);
+        doc.resolve(0.0);
+        let legend = doc.get_element_by_id("legend").unwrap();
+        doc.get_client_bounding_rect(legend).unwrap().x as f32
+    }
+
+    /// As Chrome 159 places it, and by `justify-self` as Chrome 162 does
+    #[test]
+    fn a_legend_goes_where_its_margins_align_and_direction_say() {
+        let (left, middle, right) = (12.0, 62.0, 112.0);
+        for (fieldset, legend, x) in [
+            ("", "", left),
+            ("dir=rtl", "", right),
+            ("dir=rtl", "dir=ltr", right),
+            ("", "align=RIGHT", right),
+            ("dir=rtl", "align=left", left),
+            ("", "align=center", middle),
+            ("", "align=justify", left),
+            ("", "style='justify-self: end'", right),
+            ("dir=rtl", "style='justify-self: end'", left),
+            ("", "dir=rtl style='justify-self: self-start'", right),
+            ("", "style='margin: 0 auto; justify-self: end'", middle),
+            ("", "style='margin-left: auto'", right),
+            ("", "style='margin: 0 20px 0 auto'", right - 20.0),
+            ("dir=rtl", "style='margin: 0 auto 0 20px'", left + 20.0),
+            ("dir=rtl", "style='margin: 0 10px 0 20px'", right - 10.0),
+            ("", "align=right style='width: 300px'", left),
+            ("dir=rtl", "style='width: 300px'", left),
+            (
+                "",
+                "style='position: relative; left: 5px; right: 9px'",
+                left + 5.0,
+            ),
+            (
+                "dir=rtl",
+                "style='position: relative; left: 5px; right: 9px'",
+                right - 9.0,
+            ),
+        ] {
+            assert_eq!(
+                legend_x(fieldset, legend),
+                x,
+                "<fieldset {fieldset}><legend {legend}>"
+            );
+        }
     }
 }
