@@ -778,7 +778,6 @@ impl<'p> Painter<'_, 'p> {
         let outlines = Outlines::of(size, face.is_smoothed, bold, color)
             .over(scale)
             .in_style(&style);
-        let baseline = run.glyphs.first().map_or(0.0, |glyph| f64::from(glyph.y));
         self.scene.draw_glyphs(
             &face.font,
             face.size,
@@ -788,8 +787,8 @@ impl<'p> Painter<'_, 'p> {
             style,
             color,
             1.0,
-            outlines.placed(at, baseline),
-            face.skew,
+            at,
+            outlines.of_glyphs(face.skew),
             run.glyphs.iter().copied(),
         );
     }
