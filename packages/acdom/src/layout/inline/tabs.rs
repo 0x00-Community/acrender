@@ -68,7 +68,8 @@ impl Tabs {
             builder.push_text(&rest[..first]);
             rest = &rest[first..];
             let run = rest.len() - rest.trim_start_matches('\t').len();
-            let start = builder.text().len();
+            // (behind a collapsible space that waits for it)
+            let start = super::build::len_with_space(builder);
             let mut done = 0;
             while done < run {
                 let known = self.before.get(self.now.len()..).unwrap_or_default();
@@ -135,13 +136,15 @@ impl LayoutPassState<'_> {
         }
     }
 
-    /// The advance of a space in the font of an inline root, and with the spacing around it (px)
+    /// The least a tab reaches in the font of an inline root, half of a `0`, and the advance of a space
+    /// with the spacing around it (px)
     fn space_of(&self, node_id: NodeId) -> Option<(f32, f32)> {
         let node = &self.nodes[node_id];
         let style = node.style().or_else(|| self.nodes[node.parent?].style())?;
         let advance = crate::font_metrics::space_advance(&self.font_ctx, style);
         let spacing = acss_to_parley::letter_spacing(style) + acss_to_parley::word_spacing(style);
-        Some((advance, advance + spacing))
+        let zero = crate::font_metrics::zero_advance(&self.font_ctx, style) as f32;
+        Some((zero * 0.5, advance + spacing))
     }
 
     /// Works out the letter spacing that lets each tab of `text` reach to its tab stop. Whether that
@@ -204,8 +207,8 @@ impl LayoutPassState<'_> {
 }
 
 /// How far a tab at `x` of its line reaches (px), as in Blink: to the next tab stop, or to the one
-/// after it where that is less than half a space away. `None` without tab stops (`tab-size: 0`)
-fn tab_reach(style: &acss::ComputedStyle, x: f32, (space, spaced): (f32, f32)) -> Option<f32> {
+/// after it where that is less than `least` away. `None` without tab stops (`tab-size: 0`)
+fn tab_reach(style: &acss::ComputedStyle, x: f32, (least, spaced): (f32, f32)) -> Option<f32> {
     let interval = match style.groups.tab_size() {
         TabSizeOf::Number(count) => count * spaced,
         TabSizeOf::Length(length) => acss_to_parley::used_lp(length, 0.0, style.effective_zoom()),
@@ -214,7 +217,7 @@ fn tab_reach(style: &acss::ComputedStyle, x: f32, (space, spaced): (f32, f32)) -
         return None;
     }
     let rest = interval - x.rem_euclid(interval);
-    Some(match rest < space / 2.0 {
+    Some(match rest < least {
         true => rest + interval,
         false => rest,
     })
@@ -288,6 +291,22 @@ mod tests {
         ));
         let atom = doc.query_selector("b").unwrap().unwrap();
         assert_eq!(doc.nodes[atom].absolute_position(0.0, 0.0).x, 96.0);
+    }
+
+    #[test]
+    fn a_tab_among_text_that_wraps_reaches_from_its_line() {
+        let css = "white-space: normal; width: 60px";
+        let tab = |text: &str| {
+            let doc = page(&format!("<p style='{css}'>{text}</p>"));
+            let found = doc.query_selector("b").unwrap().unwrap();
+            let rects = doc.node_client_rects(found);
+            let rects = rects.iter().map(|r| (r.x, r.y, r.width));
+            rects.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tab("a <b style='white-space: pre'>\t</b> a"),
+            [(0.0, 18.0, 96.015625)]
+        );
     }
 
     #[test]
