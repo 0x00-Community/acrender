@@ -12,21 +12,49 @@ use crate::{
     render::{ElementCx, MOST_DASHES},
     values,
 };
+use acdom::acss::ComputedStyle;
 use acdom::acss::properties::PhysicalSide;
 use acdom::acss::properties::keywords::BorderStyle;
+use acdom::acss::values::color::ComputedColor;
+use acdom::acss::values::display::{Display, Inside, Internal};
 use acdom::acss::values::outline::{AutoOr, ComputedOutlineOffset};
 
 /// acrender: the dark and light shades of an `inset`, `outset`, `groove` or `ridge` border in
 /// `color`, as Chrome 159 picks them: Blink's `Color::Dark` and `Color::Light` of it, or, for a
 /// colour no brighter than rgb(32, 32, 32) (whose dark shade would hardly show), its light shade
-/// and that one's light shade
+/// and that one's light shade; one brighter than rgb(235, 235, 235) is its own light shade
 fn bevel_shades(color: Color) -> (Color, Color) {
     let darkest = crate::color::luminance(Color::from_rgb8(32, 32, 32));
     if crate::color::luminance(color) <= darkest {
         let light = blink_light(color);
         return (light, blink_light(light));
     }
+    let brightest = crate::color::luminance(Color::from_rgb8(235, 235, 235));
+    if crate::color::luminance(color) > brightest {
+        return (blink_dark(color), color);
+    }
     (blink_dark(color), blink_light(color))
+}
+
+/// acrender: the colour of a side of a box's border that is `color` in the style: Chrome shades the
+/// sides that look raised or sunk of a border in the text's colour from #eee, but for tables and
+/// their cells
+fn side_color(style: &ComputedStyle, line: BorderStyle, color: &ComputedColor) -> Color {
+    let shaded = matches!(
+        line,
+        BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Groove | BorderStyle::Ridge
+    );
+    let in_table = matches!(
+        *style.groups.display(),
+        Display::Pair {
+            inside: Inside::Table,
+            ..
+        } | Display::Internal(Internal::TableCell)
+    );
+    match (shaded && !in_table, color) {
+        (true, ComputedColor::CurrentColor) => Color::from_rgb8(0xee, 0xee, 0xee),
+        _ => values::color(style, color),
+    }
 }
 
 /// The colour of a single edge of an `inset`/`outset` border: an `outset` border is raised, its
@@ -397,7 +425,7 @@ impl ElementCx<'_, '_> {
                 (*g.border_bottom_style(), g.border_bottom_color()),
                 (*g.border_left_style(), g.border_left_color()),
             ]
-            .map(|(line, color)| (line, values::color(style, color))),
+            .map(|(line, color)| (line, side_color(style, line, color))),
         );
     }
 
@@ -603,7 +631,7 @@ impl ElementCx<'_, '_> {
             (*g.border_bottom_style(), g.border_bottom_color()),
             (*g.border_left_style(), g.border_left_color()),
         ];
-        self.border_of(sides.map(|(line, color)| (line, values::color(style, color))))
+        self.border_of(sides.map(|(line, color)| (line, side_color(style, line, color))))
     }
 
     /// The border of the frame, its sides (top, right, bottom, left) in these styles and colours

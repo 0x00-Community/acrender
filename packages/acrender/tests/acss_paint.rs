@@ -620,6 +620,16 @@ fn bevelled_borders_take_chrome_s_dark_and_light_shades() {
         shades("6px outset rgb(40, 160, 40)"),
         [[19, 76, 19], [61, 245, 61]]
     );
+    // One brighter than rgb(235, 235, 235) is its own light shade, and the text's colour is #eee
+    assert_eq!(shades("6px outset #eee"), [grey(154), grey(238)]);
+    assert_eq!(shades("6px outset"), [grey(154), grey(238)]);
+    assert_eq!(shades("6px inset; color: red"), [grey(154), grey(238)]);
+    // but for tables and their cells
+    let teal = [[0, 44, 44], [0, 212, 212]];
+    for display in ["table", "table-cell"] {
+        let border = format!("6px inset; color: teal; display: {display}");
+        assert_eq!(shades(&border), teal, "{display}");
+    }
 }
 
 #[test]
