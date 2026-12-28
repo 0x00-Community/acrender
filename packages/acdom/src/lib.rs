@@ -54,6 +54,7 @@ mod animation_events; // acrender
 mod base;
 mod base_select; // acrender
 mod config;
+mod control_parts; // acrender
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
 mod details; // acrender
@@ -136,6 +137,7 @@ pub use acss_sync::StandaloneStyle; // acrender
 pub use acss_sync::acss_audit_totals; // acrender
 pub use animation_events::{AnimationEvent, AnimationEventKind}; // acrender
 pub use config::{DocumentConfig, MediaType, Printing};
+pub use control_parts::Slider; // acrender
 pub use document::{
     BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, MemoryStats, PlainDocument,
 };

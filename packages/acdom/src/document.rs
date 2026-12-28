@@ -414,6 +414,8 @@ pub struct BaseDocument {
     pub(crate) pending_content_images: Vec<NodeId>,
     /// acrender: selects with base appearance (base_select.rs)
     pub(crate) base_selects: crate::base_select::BaseSelects,
+    /// acrender: sliders, progress bars and meters made of parts (control_parts.rs)
+    pub(crate) control_parts: crate::control_parts::ControlParts,
 
     /// acrender: the values of counters and quotes
     pub(crate) generated: crate::generated::Generated,
@@ -606,6 +608,7 @@ impl BaseDocument {
             pending_style_image_nodes: Vec::new(),
             pending_content_images: Vec::new(),
             base_selects: Default::default(),
+            control_parts: Default::default(),
             generated: Default::default(),
             file_inputs: Default::default(),
             top_layer: Vec::new(),

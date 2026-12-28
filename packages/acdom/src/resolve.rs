@@ -104,8 +104,8 @@ impl BaseDocument {
             self.acss_restyle(current_time_for_animations);
             self.acss_take_damage();
             // acrender: a select that has base appearance now is made of other elements, which
-            // need styles, and may have others in it
-            while self.attach_select_trees() {
+            // need styles, and may have others in it; so are sliders and gauges with styled parts
+            while self.attach_select_trees() | self.update_control_parts() {
                 self.acss_restyle(current_time_for_animations);
                 self.acss_take_damage();
             }

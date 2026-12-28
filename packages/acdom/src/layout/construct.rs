@@ -629,8 +629,9 @@ fn collect_layout_children_with_wrap(
         // Handle text inputs
         let tag_name = el.name.local.as_ref();
         // acrender: a <progress> / <meter> draws its gauge (render::form_controls); its children are
-        // fallback content for browsers without one and are never rendered
-        if el.gauge().is_some() {
+        // fallback content for browsers without one and are never rendered. One made of parts has them
+        // in place of those (control_parts.rs)
+        if el.gauge().is_some() && !doc.nodes[container_node_id].shows_parts() {
             return;
         }
         // acrender: `content` put an image in place of what is in it

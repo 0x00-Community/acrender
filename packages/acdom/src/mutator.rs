@@ -328,6 +328,9 @@ impl DocumentMutator<'_> {
         self.label_attribute_changed(node_id, &changed);
         self.image_attribute_changed(node_id, &changed, before);
         self.doc.acss_attribute_changed(node_id, &changed);
+        if BaseDocument::feeds_control_parts(&changed.local) {
+            self.doc.note_control_parts(node_id);
+        }
     }
 
     /// acrender: a button input's label follows its `value`, and what an input draws in itself its
@@ -569,6 +572,9 @@ impl DocumentMutator<'_> {
         self.label_attribute_changed(node_id, &changed);
         self.image_attribute_changed(node_id, &changed, before);
         self.doc.acss_attribute_changed(node_id, &changed);
+        if BaseDocument::feeds_control_parts(&changed.local) {
+            self.doc.note_control_parts(node_id);
+        }
     }
 
     fn clear_attribute_inner(&mut self, node_id: NodeId, name: QualName) {

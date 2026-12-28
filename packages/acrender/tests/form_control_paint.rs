@@ -7,7 +7,6 @@
 mod support;
 
 use acde_scene::{Paint, RenderCommand, Scene};
-use acdom::node::SpecialElementData;
 use acdom::traits::shell::ColorScheme;
 use acdom::{BaseDocument, local_name};
 use kurbo::{Cap, Join, Rect, Shape};
@@ -109,8 +108,7 @@ fn scene_at(
         })
         .collect();
     for (id, fraction) in ranges {
-        let element = doc.get_node_mut(id).unwrap().element_data_mut().unwrap();
-        element.special_data = SpecialElementData::RangeInput(fraction);
+        doc.set_range_fraction(id, fraction);
     }
     doc.resolve(0.0);
     let mut scene = Scene::new();
@@ -757,4 +755,128 @@ fn tabs_draw_no_glyph() {
         .collect();
     assert!(runs.len() >= 2);
     assert!(runs.into_iter().flatten().all(|id| id != 0));
+}
+
+#[test]
+fn accent_color_colours_what_is_on_and_picks_a_scheme_it_is_seen_in() {
+    const DARK: [u8; 4] = [59, 59, 59, 255];
+    const TRACK: [u8; 4] = [239, 239, 239, 255];
+    // the accent as it is drawn, the tick, the track beside it: of Chrome 159
+    let cases = [
+        ("light", "red", RED, WHITE, TRACK),
+        ("light", "yellow", [255, 255, 0, 255], DARK, DARK),
+        (
+            "light",
+            "rgb(0 128 0 / .5)",
+            [128, 192, 128, 255],
+            DARK,
+            DARK,
+        ),
+        ("dark", "red", RED, WHITE, TRACK),
+        ("dark", "yellow", [255, 255, 0, 255], DARK, DARK),
+        ("dark", "rgb(0 128 0 / .5)", [9, 73, 9, 255], WHITE, TRACK),
+    ];
+    for (scheme, accent, drawn, tick, track) in cases {
+        let marks = marks(
+            &format!(
+                "<style>body {{ margin: 0 }} body * {{ position: absolute; top: 10px; margin: 0; \
+                 color-scheme: {scheme}; accent-color: {accent} }}</style>\
+                 <input type=checkbox checked style='left: 10px'>\
+                 <input type=checkbox style='left: 40px'>\
+                 <progress value=0.5 style='left: 100px; width: 60px; height: 20px'></progress>\
+                 <input type=checkbox checked disabled style='left: 200px'>"
+            ),
+            None,
+        );
+        let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
+        let of = |x| within(&marks, Rect::new(x - 1.0, 9.0, x + 62.0, 31.0));
+        let on = within(&marks, square(10.0));
+        assert!(near(on[0].rgba, drawn), "{scheme} {accent}: {:?}", on[0]);
+        assert_eq!(on[1].rgba, tick, "{scheme} {accent}");
+        let bar = of(100.0);
+        assert_eq!(bar[0].rgba, track, "{scheme} {accent}");
+        assert!(near(bar[1].rgba, drawn), "{scheme} {accent}: {:?}", bar[1]);
+        let face = if scheme == "dark" { DARK } else { WHITE };
+        let off = within(&marks, Rect::new(39.0, 9.0, 54.0, 24.0));
+        assert_eq!(off[0].rgba, face, "one that is off keeps its scheme");
+        let disabled = within(&marks, Rect::new(199.0, 9.0, 214.0, 24.0));
+        assert!(!near(disabled[0].rgba, drawn), "{:?}", disabled[0]);
+    }
+}
+
+#[test]
+fn a_styled_slider_shows_the_boxes_of_its_parts() {
+    let css = "body { margin: 0 } input { position: absolute; left: 10px; margin: 0; width: 100px } \
+         ::-webkit-slider-thumb { width: 20px; height: 20px; background: red } \
+         .own::-webkit-slider-thumb { appearance: none } \
+         .bare { appearance: none } \
+         .bare::-webkit-slider-runnable-track { height: 20px; background: yellow }";
+    let (doc, marks) = painted(
+        &format!(
+            "<style>{css}</style>\
+             <input class='own bare' id=a type=range value=25 style='top: 10px'>\
+             <input class='own' id=b type=range value=25 style='top: 50px'>\
+             <input class='own bare' id=c dir=rtl type=range value=25 style='top: 90px'>\
+             <input class='bare' id=d type=range value=25 style='top: 130px'>"
+        ),
+        None,
+    );
+    let drawn = |id| within(&marks, box_of(&doc, id));
+    let a = drawn("a");
+    assert_eq!(a.len(), 2, "{a:?}");
+    assert_fill(a[0], Rect::new(10.0, 10.0, 110.0, 30.0), YELLOW, "track");
+    assert_fill(a[1], Rect::new(30.0, 10.0, 50.0, 30.0), RED, "thumb");
+    let c = drawn("c");
+    assert_fill(
+        c[1],
+        Rect::new(70.0, 90.0, 90.0, 110.0),
+        RED,
+        "from the right",
+    );
+    // a native slider has the thumb of the theme, as one whose thumb is native has
+    let b = drawn("b");
+    assert!(b.iter().all(|mark| mark.rgba != RED), "{b:?}");
+    assert_eq!(b.last().unwrap().rgba, ACCENT);
+    assert_eq!(b.last().unwrap().bounds.width(), 15.0);
+    let d = drawn("d");
+    assert_eq!(d.last().unwrap().rgba, ACCENT);
+    assert!(d.iter().all(|mark| mark.rgba != RED), "{d:?}");
+}
+
+#[test]
+fn styled_progress_bars_and_meters_show_the_boxes_of_their_parts() {
+    let (_, marks) = painted(
+        "<style>body { margin: 0 } body * { position: absolute; left: 0; width: 100px; height: 10px; \
+         appearance: none; background: none } \
+         ::-webkit-progress-bar, ::-webkit-meter-bar { background: yellow } \
+         ::-webkit-progress-value, ::-webkit-meter-optimum-value { background: red }</style>\
+         <progress value=.3 style='top: 0'></progress><meter value=.4 style='top: 20px'></meter>\
+         <progress value=.3 dir=rtl style='top: 40px'></progress>",
+        None,
+    );
+    // (the bar of a meter is half as high as the meter)
+    let bars = [
+        (Rect::new(0.0, 0.0, 30.0, 10.0), 0.0),
+        (Rect::new(0.0, 23.0, 40.0, 28.0), 20.0),
+        (Rect::new(70.0, 40.0, 100.0, 50.0), 40.0),
+    ];
+    for (value, y) in bars {
+        let drawn = within(&marks, Rect::new(0.0, y, 100.0, y + 10.0));
+        assert_eq!(drawn.len(), 2, "{drawn:?}");
+        assert_eq!(drawn[0].rgba, YELLOW);
+        assert_fill(drawn[1], value, RED, "value");
+    }
+}
+
+#[test]
+fn native_gauges_fill_from_the_right_in_right_to_left_text() {
+    let (_, marks) = painted(
+        "<style>body { margin: 0 } body * { position: absolute; left: 0; width: 102px; height: 20px }\
+         </style><progress dir=rtl value=.25 style='top: 0'></progress>\
+         <meter dir=rtl value=.25 style='top: 40px'></meter>",
+        None,
+    );
+    let row = |y: f64| within(&marks, Rect::new(0.0, y, 102.0, y + 20.0));
+    assert_eq!(row(0.0)[1].bounds, Rect::new(76.5, 5.0, 102.0, 15.0));
+    assert_eq!(row(40.0)[1].bounds, Rect::new(76.0, 45.0, 102.0, 55.0));
 }

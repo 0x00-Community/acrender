@@ -488,7 +488,10 @@ impl LayoutPassState<'_> {
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
         let node = &mut self.nodes[dom_node_id(node_id)];
         let native_appearance = node.has_native_appearance(); // acrender
-        let has_shadow_tree = node.shadow_root().is_some(); // acrender
+        // acrender
+        let has_shadow_tree =
+            (node.shadow_root()).is_some_and(|root| !node.with(root).dom_children().is_empty());
+        let shows_parts = has_shadow_tree && node.shows_parts();
 
         let font_styles = node.style().map(|style| {
             use acss::values::font::ComputedLineHeight;
@@ -729,6 +732,12 @@ impl LayoutPassState<'_> {
                                 baseline -= edges.bottom + 4.0 * zoom;
                             }
                             output.baselines.first = Some(baseline);
+                            return output;
+                        }
+                        // acrender: a slider made of parts sits on the baseline as a native one
+                        _ if shows_parts => {
+                            let mut output = self.compute_blocks(node_id, inputs, None);
+                            output.baselines.first = Some(output.size.height);
                             return output;
                         }
                         t if construct::is_text_field_type(t) => {

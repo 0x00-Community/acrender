@@ -2,7 +2,8 @@ use super::ElementCx;
 use crate::color::{Color, contrast_ratio};
 use crate::values;
 use acde_scene::PaintScene;
-use acdom::acss::properties::keywords::Appearance;
+use acdom::acss::properties::keywords::{Appearance, Direction};
+use acdom::acss::values::outline::AutoOr;
 use acdom::local_name;
 use acdom::node::{Gauge, GaugeRegion};
 use acdom::traits::shell::ColorScheme;
@@ -81,8 +82,30 @@ const DARK: Palette = Palette {
     ],
 };
 
-/// acrender: the tick Chrome draws on an accent that white has less than 3:1 contrast with
-const DARK_MARK: Color = Color::from_rgb8(59, 59, 59);
+/// acrender: a page's accent takes the colours round it from the other scheme when it has less
+/// contrast than this with the face of its own
+const LEAST_CONTRAST: f32 = 3.0;
+
+/// acrender: what a translucent accent is seen on, in a light and in a dark scheme
+const CANVAS: [Color; 2] = [Color::WHITE, Color::from_rgb8(18, 18, 18)];
+
+/// The palette an accent is drawn with: that of the scheme (`dark`) unless only the other one lets
+/// it be seen
+fn palette_for(accent: Option<Color>, dark: bool) -> &'static Palette {
+    let seen = |palette: &Palette| {
+        accent.is_none_or(|accent| contrast_ratio(accent, palette.face) >= LEAST_CONTRAST)
+    };
+    let (own, other) = if dark {
+        (&DARK, &LIGHT)
+    } else {
+        (&LIGHT, &DARK)
+    };
+    if !seen(own) && seen(other) {
+        other
+    } else {
+        own
+    }
+}
 
 /// acrender: the colours a checkbox, radio button or range input is drawn in
 #[derive(Clone, Copy)]
@@ -102,8 +125,7 @@ struct ControlColors {
 
 impl ControlColors {
     /// The colours of a control in `palette` with the accent `accent` (the palette's own when
-    /// `None`), enabled or not: the tick is white unless it would have less than 3:1 contrast with
-    /// the accent (Chrome draws a dark one on a light accent, as its dark scheme's)
+    /// `None`), enabled or not
     fn new(palette: &Palette, accent: Option<Color>, disabled: bool) -> Self {
         if disabled {
             return Self {
@@ -117,15 +139,11 @@ impl ControlColors {
             };
         }
         let accent = accent.unwrap_or(palette.accent);
-        let mark = match contrast_ratio(accent, Color::WHITE) < 3.0 {
-            true => DARK_MARK,
-            false => Color::WHITE,
-        };
         Self {
             accent,
             edge: palette.edge,
             face: palette.face,
-            mark,
+            mark: palette.face,
             track: palette.track,
             track_edge: palette.track_edge,
             thumb: accent,
@@ -222,11 +240,26 @@ const THEME_BOXES: [[ThemeBox; 5]; 2] = {
 };
 
 impl ElementCx<'_, '_> {
-    /// The host's accent, when it sets one (the same colour `AccentColor` takes); otherwise the
-    /// controls take their palette's (acss has no `accent-color` yet, so an author's is not used)
-    fn host_accent(&self) -> Option<Color> {
+    /// The page's `accent-color`, or the host's accent when it sets one (the same colour
+    /// `AccentColor` takes); otherwise the controls take their palette's
+    fn accent(&self) -> Option<Color> {
+        if let AutoOr::Color(color) = self.style.groups.accent_color() {
+            let canvas = CANVAS[usize::from(self.dark_scheme())];
+            let color = values::color(&self.style, color);
+            return Some(over(color, canvas));
+        }
         let [r, g, b] = self.context.dom.viewport().accent?;
         Some(Color::from_rgb8(r, g, b))
+    }
+
+    /// The colours of a control that has the accent, enabled or not
+    fn accented(&self, disabled: bool) -> ControlColors {
+        let accent = self.accent();
+        let palette = match disabled {
+            true => self.palette(),
+            false => palette_for(accent, self.dark_scheme()),
+        };
+        ControlColors::new(palette, accent, disabled)
     }
 
     /// Whether the control's used colour scheme is dark: its `color-scheme` allows dark and the
@@ -254,10 +287,11 @@ impl ElementCx<'_, '_> {
     /// appearance. As in Chrome, whose theme painter then skips them, its background and border are
     /// not drawn (its shadows and outline are)
     pub(super) fn theme_draws_box(&self) -> bool {
-        self.element.name.local == local_name!("input")
-            && (self.element.checkbox_input_checked().is_some()
-                || self.element.range_input_fraction().is_some())
-            && self.has_native_appearance()
+        self.has_native_appearance()
+            && ((self.element.name.local == local_name!("input")
+                && (self.element.checkbox_input_checked().is_some()
+                    || self.element.range_input_fraction().is_some()))
+                || self.node.slider_of_thumb().is_some())
     }
 
     /// acrender: the face and frame Chrome's theme draws a native button, colour well, text field
@@ -358,6 +392,15 @@ impl ElementCx<'_, '_> {
     }
 
     pub(super) fn draw_input(&self, scene: &mut impl PaintScene) {
+        if let Some(slider) = self.node.slider_of_thumb() {
+            if self.has_native_appearance() {
+                let disabled = (slider.element_state()).contains(acdom::ElementState::DISABLED);
+                let colors = self.accented(disabled);
+                let content = self.frame.border_box;
+                draw_thumb(scene, content, self.transform, colors);
+            }
+            return;
+        }
         if self.element.name.local != local_name!("input") {
             return;
         }
@@ -380,17 +423,38 @@ impl ElementCx<'_, '_> {
             .node
             .element_state()
             .contains(acdom::ElementState::DISABLED);
-        let colors = ControlColors::new(self.palette(), self.host_accent(), disabled);
+        let checked = self.element.checkbox_input_checked();
+        // (only what has the accent takes the palette that goes with it)
+        let colors = match checked {
+            Some(false) => ControlColors::new(self.palette(), None, disabled),
+            _ => self.accented(disabled),
+        };
         // acrender: a range input is a track, its filled part and a thumb
         if let Some(fraction) = self.element.range_input_fraction() {
             let (border_box, content) = (self.frame.border_box, self.frame.content_box);
             let transform = self.transform;
-            draw_range(
-                scene, fraction, border_box, content, transform, colors, self.scale,
+            let slider = self.context.dom.slider(self.node.id);
+            let thumb = match &slider {
+                Some(slider) => {
+                    let thumb = slider.thumb.scale_from_origin(self.scale);
+                    thumb + border_box.origin().to_vec2()
+                }
+                None => {
+                    let from_right = *self.style.groups.direction() == Direction::Rtl;
+                    let fraction = if from_right { 1.0 - fraction } else { fraction };
+                    native_thumb(content, fraction, self.scale)
+                }
+            };
+            let from_right = *self.style.groups.direction() == Direction::Rtl;
+            draw_track(
+                scene, thumb, from_right, border_box, transform, colors, self.scale,
             );
+            if slider.is_none() {
+                draw_thumb(scene, thumb, transform, colors);
+            }
             return;
         }
-        let Some(checked) = self.element.checkbox_input_checked() else {
+        let Some(checked) = checked else {
             return;
         };
         // acrender: as Chrome, the widget is the largest square centred in the border box
@@ -412,23 +476,27 @@ impl ElementCx<'_, '_> {
     // to its position is filled (https://html.spec.whatwg.org/#the-progress-element-2,
     // https://html.spec.whatwg.org/#the-meter-element-2). Chrome's light colours: the progress value in its default
     // accent with a half-transparent grey edge over the whole bar, the meter value in its region's colour inside an
-    // opaque grey edge. An indeterminate progress bar is its empty track (Chrome animates a moving segment). Chrome
+    // opaque grey edge. In a progress bar without a value a fifth of it moves there and back. Chrome
     // places a meter's bar, and its value's end inside the 1px edge, on whole device pixels of the page (each edge
-    // rounded half up); a progress bar stays where it falls
+    // rounded half up); a progress bar stays where it falls. From right to left both fill from the right
     pub(super) fn draw_gauge(&self, scene: &mut impl PaintScene) {
         let Some(gauge) = self.element.gauge() else {
             return;
         };
+        if self.node.shows_parts() {
+            return;
+        }
         if !self.has_native_appearance() {
             return;
         }
-        let palette = self.palette();
+        let mut palette = self.palette();
         let (fraction, value, edge) = match gauge {
-            Gauge::Progress(fraction) => (
-                fraction,
-                self.host_accent().unwrap_or(palette.accent),
-                palette.progress_edge,
-            ),
+            Gauge::Progress(fraction) => {
+                let accent = self.accent();
+                palette = palette_for(accent, self.dark_scheme());
+                let value = accent.unwrap_or(palette.accent);
+                (fraction, value, palette.progress_edge)
+            }
             Gauge::Meter(fraction, region) => {
                 let [optimum, suboptimal, even_less_good] = palette.meter_values;
                 let value = match region {
@@ -458,6 +526,7 @@ impl ElementCx<'_, '_> {
                 return;
             }
         }
+        let from_right = *self.style.groups.direction() == Direction::Rtl;
         let height = bar.height();
         let radius = (height / 2.0).min(bar.width() / 2.0);
         let track = bar.to_rounded_rect(radius);
@@ -468,19 +537,30 @@ impl ElementCx<'_, '_> {
             None,
             &track,
         );
+        if fraction.is_none() {
+            let width = bar.width() / 5.0;
+            let at = self.context.dom.moving_bar_position();
+            let at = if from_right { 1.0 - at } else { at };
+            let x = bar.x0 + (bar.width() - width) * at;
+            let part = Rect::new(x, bar.y0, x + width, bar.y1);
+            let part = part.to_rounded_rect(radius.min(width / 2.0));
+            scene.fill(Fill::NonZero, self.transform, value, None, &part);
+        }
         if let Some(fraction) = fraction.filter(|fraction| *fraction > 0.0) {
-            let end = match meter {
-                true => {
-                    let inner = (bar.width() - 2.0 * self.scale).max(0.0);
-                    snap_to_device_px(
-                        self.transform,
-                        bar.x0 + self.scale + inner * fraction.min(1.0),
-                        0,
-                    )
-                }
-                false => bar.x0 + bar.width() * fraction.min(1.0),
+            let filled = if meter { bar.inset(-self.scale) } else { bar };
+            let filled_width = filled.width().max(0.0) * fraction.min(1.0);
+            let end = match from_right {
+                true => filled.x1 - filled_width,
+                false => filled.x0 + filled_width,
             };
-            let done = Rect::new(bar.x0, bar.y0, end, bar.y1);
+            let end = match meter {
+                true => snap_to_device_px(self.transform, end, 0),
+                false => end,
+            };
+            let done = match from_right {
+                true => Rect::new(end, bar.y0, bar.x1, bar.y1),
+                false => Rect::new(bar.x0, bar.y0, end, bar.y1),
+            };
             scene.push_clip_layer(Fill::NonZero, self.transform, &track);
             scene.fill(Fill::NonZero, self.transform, value, None, &done);
             scene.pop_layer();
@@ -504,6 +584,13 @@ fn snap_to_device_px(transform: Affine, v: f64, axis: usize) -> f64 {
         false => 0.0,
     };
     (v + offset + 0.5).floor() - offset
+}
+
+/// `color` painted on the opaque `canvas`
+fn over(color: Color, canvas: Color) -> Color {
+    let ([r, g, b, a], [x, y, z, _]) = (color.components, canvas.components);
+    let mix = |top: f32, under: f32| top * a + under * (1.0 - a);
+    Color::new([mix(r, x), mix(g, y), mix(b, z), 1.0])
 }
 
 fn draw_color_swatch(
@@ -533,22 +620,42 @@ fn draw_color_swatch(
 // edge; the thumb is a disc in the accent one device pixel narrower than the 16px square it is centred
 // in, which moves from one end of the content box to the other in whole device pixels (Chrome's slider
 // container is the content box, its track is painted on the whole box)
-fn draw_range(
+fn native_thumb(content: Rect, fraction: f64, scale: f64) -> Rect {
+    let size = (16.0 * scale).min(content.width()).min(content.height());
+    let travel = content.width() - size;
+    let left = content.x0 + travel * fraction.clamp(0.0, 1.0);
+    let top = content.center().y - size / 2.0;
+    Rect::from_origin_size((left, top), (size.max(0.0), size.max(0.0)))
+}
+
+/// Where the middle of `thumb` is drawn
+fn thumb_middle(thumb: Rect, transform: Affine) -> f64 {
+    snap_to_device_px(transform, thumb.x0, 0) + thumb.width() / 2.0
+}
+
+fn draw_thumb(scene: &mut impl PaintScene, thumb: Rect, transform: Affine, colors: ControlColors) {
+    let size = thumb.width().min(thumb.height());
+    if size <= 0.0 {
+        return;
+    }
+    let center = Point::new(thumb_middle(thumb, transform), thumb.center().y);
+    let disc = Circle::new(center, (size - 1.0).max(0.0) / 2.0);
+    scene.fill(Fill::NonZero, transform, colors.thumb, None, &disc);
+}
+
+fn draw_track(
     scene: &mut impl PaintScene,
-    fraction: f64,
-    border_box: kurbo::Rect,
-    content: kurbo::Rect,
+    thumb: Rect,
+    from_right: bool,
+    border_box: Rect,
     transform: Affine,
     colors: ControlColors,
     scale: f64,
 ) {
-    let thumb_size = (16.0 * scale).min(content.width()).min(content.height());
-    if thumb_size <= 0.0 {
+    if thumb.width() <= 0.0 {
         return;
     }
-    let travel = content.width() - thumb_size;
-    let left = snap_to_device_px(transform, content.x0 + travel * fraction.clamp(0.0, 1.0), 0);
-    let x = left + thumb_size / 2.0;
+    let x = thumb_middle(thumb, transform);
     let cy = border_box.center().y;
     let height = (8.0 * scale).min(border_box.height());
     let track = Rect::new(
@@ -558,7 +665,7 @@ fn draw_range(
         cy + height / 2.0,
     );
     let radius = height / 2.0;
-    let (fill, edge, value, thumb) = (colors.track, colors.track_edge, colors.thumb, colors.thumb);
+    let (fill, edge, value) = (colors.track, colors.track_edge, colors.thumb);
     scene.fill(
         Fill::NonZero,
         transform,
@@ -566,8 +673,11 @@ fn draw_range(
         None,
         &track.to_rounded_rect(radius),
     );
-    if x > track.x0 {
-        let filled = Rect::new(track.x0, track.y0, x.min(track.x1), track.y1);
+    let filled = match from_right {
+        true => Rect::new(x.max(track.x0), track.y0, track.x1, track.y1),
+        false => Rect::new(track.x0, track.y0, x.min(track.x1), track.y1),
+    };
+    if filled.width() > 0.0 {
         scene.fill(
             Fill::NonZero,
             transform,
@@ -581,9 +691,6 @@ fn draw_range(
         .inset(-line / 2.0)
         .to_rounded_rect((radius - line / 2.0).max(0.0));
     scene.stroke(&Stroke::new(line), transform, edge, None, &outline);
-    let thumb_center = Point::new(x, content.center().y);
-    let disc = Circle::new(thumb_center, (thumb_size - 1.0).max(0.0) / 2.0);
-    scene.fill(Fill::NonZero, transform, thumb, None, &disc);
 }
 
 // acrender: Chrome's checkbox: a square with 2px corners and a 1px edge; checked, it is filled with the accent and
