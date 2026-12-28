@@ -14,6 +14,7 @@ use super::super::Shape;
 use super::super::build::{Builder, Cx};
 use super::super::shape::order;
 use super::{Laid, Paints};
+use crate::layout::decoration::decorates;
 
 /// acss's `text-decoration-line` bits
 const UNDERLINE: u8 = 1;
@@ -47,7 +48,7 @@ pub(in super::super) fn with_lines<T>(
     cx: &Cx<'_>,
     within: impl FnOnce(&Cx<'_>) -> T,
 ) -> T {
-    if *style.groups.text_decoration_line() == DecorationLine::Lines(0) {
+    if !decorates(style) {
         return within(cx);
     }
     let own = Decorating {
@@ -80,6 +81,9 @@ impl<'d> Builder<'d> {
             let DecorationLine::Lines(lines) = groups.text_decoration_line() else {
                 continue;
             };
+            if !decorates(style) {
+                continue;
+            }
             // as thick as the text is large, and where its font says, not that of what decorates it
             let size = f64::from(laid.style(index).font_size());
             let metrics = laid.lines[index].0;

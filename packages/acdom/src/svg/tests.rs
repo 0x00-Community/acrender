@@ -251,6 +251,17 @@ fn decorations_are_painted_as_what_decorates() {
 }
 
 #[test]
+fn an_element_without_a_box_decorates_nothing() {
+    for svg in [
+        "<text><tspan text-decoration=underline display=contents>a</tspan></text>",
+        "<g text-decoration=underline display=contents><text>a</text></g>",
+    ] {
+        let tree = tree(svg);
+        assert_eq!(texts(&tree)[0].under.len(), 0, "{svg}");
+    }
+}
+
+#[test]
 fn a_shadow_widens_what_text_may_paint() {
     let of = |style: &str| tree(&format!("<text style='{style}'>a</text>")).items[0].ink;
     let (plain, shadowed) = (

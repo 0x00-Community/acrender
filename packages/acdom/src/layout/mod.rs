@@ -24,7 +24,7 @@ pub(crate) mod columns; // acrender
 pub(crate) mod construct;
 pub(crate) mod content_image; // acrender
 pub(crate) mod damage;
-mod decoration; // acrender
+pub(crate) mod decoration; // acrender
 pub mod display; // acrender
 pub(crate) mod editable; // acrender
 pub(crate) mod fieldset;
