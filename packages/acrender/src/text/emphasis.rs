@@ -10,7 +10,6 @@ use parley::PositionedLayoutItem;
 use peniko::Fill;
 
 use super::line_run::LineRun;
-use crate::FONT_EMBOLDEN_ENABLED;
 use crate::color::Color;
 
 /// The marks of a run of glyphs
@@ -92,16 +91,17 @@ impl<'a> Marks<'a> {
                         y: glyph.y + y,
                     })
             });
+            let outlines = super::outlines(run.font_size(), scale, synthetic, color);
             scene.draw_glyphs(
                 run.font(),
                 run.font_size(),
-                !FONT_EMBOLDEN_ENABLED,
+                outlines.hint,
                 bytemuck::cast_slice(run.normalized_coords()),
-                super::embolden(run.font_size(), scale, synthetic.bold),
+                outlines.grown,
                 Fill::NonZero,
                 &acde_scene::Paint::from(color),
                 1.0,
-                transform,
+                transform.pre_translate(outlines.moved),
                 synthetic.slant,
                 glyphs,
             );

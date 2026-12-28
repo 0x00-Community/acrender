@@ -13,8 +13,6 @@ rust-version.workspace = true
 default = ["svg"]
 tracing = ["dep:tracing"]
 svg = ["acdom/svg"]
-font-embolden = []
-apple-font-embolden = []
 # Paint overlay scrollbar thumbs on scroll containers, and enable their
 # drag/hover interaction in acdom (off by default while the feature
 # matures).

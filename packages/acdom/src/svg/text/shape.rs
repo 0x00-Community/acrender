@@ -32,6 +32,8 @@ pub struct Face {
     pub embolden: bool,
     /// it is slanted, having no italic face: of the font's coordinates, whose y axis points up
     pub skew: Option<Affine>,
+    /// the system may make it bolder
+    pub is_smoothed: bool,
     /// what any of its glyphs may cover, from its origin
     pub(super) reach: kurbo::Rect,
 }
@@ -224,6 +226,7 @@ impl Builder<'_> {
                     coords: coords.collect(),
                     embolden: synthetic.bold,
                     skew: synthetic.slant,
+                    is_smoothed: synthetic.is_smoothed,
                     reach: font
                         .ok()
                         .map_or(kurbo::Rect::ZERO, |font| reach(&font, size)),

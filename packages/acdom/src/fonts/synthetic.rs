@@ -2,7 +2,7 @@
 //! it: strokes made wider, and a slope of one in four whatever the angle asked for, from 14 degrees on.
 
 use acss::ComputedStyle;
-use acss::properties::keywords::{FontSynthesisStyle, FontSynthesisWeight};
+use acss::properties::keywords::{FontSynthesisStyle, FontSynthesisWeight, WebkitFontSmoothing};
 use kurbo::Affine;
 
 use crate::node::TextBrush;
@@ -17,6 +17,8 @@ pub struct Synthetic {
     pub bold: bool,
     /// How its glyphs are slanted: of the font's coordinates, whose y axis points up
     pub slant: Option<Affine>,
+    /// The system may make them bolder (`-webkit-font-smoothing`)
+    pub is_smoothed: bool,
 }
 
 impl Synthetic {
@@ -38,6 +40,13 @@ impl Synthetic {
                 .skew()
                 .filter(|angle| *angle >= LEAST && may_slant)
                 .map(|_| Affine::skew(SLOPE, 0.0)),
+            is_smoothed: groups.is_none_or(|g| {
+                use WebkitFontSmoothing::{Antialiased, Auto, None, SubpixelAntialiased};
+                match *g._webkit_font_smoothing() {
+                    Auto | SubpixelAntialiased => true,
+                    Antialiased | None => false,
+                }
+            }),
         }
     }
 }

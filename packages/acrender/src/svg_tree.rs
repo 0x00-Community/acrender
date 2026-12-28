@@ -18,6 +18,7 @@ use peniko::{BlendMode, Color, Compose, Fill, Mix, StyleRef};
 
 use crate::layers;
 use crate::render::{ALMOST_OPAQUE, ShownSvg, draw_svg_image, to_image_quality, to_peniko_image};
+use crate::text::smoothing::Outlines;
 use crate::tiles::{Allowance, Budget, span};
 
 /// Pattern tiles and filter images are painted inside others at most this deep
@@ -767,16 +768,24 @@ impl<'p> Painter<'_, 'p> {
             true => acdom::svg::synthetic_bold(f64::from(face.size)) / 2.0,
             false => 0.0,
         };
+        let at = at * run.transform;
+        let scale = at.determinant().abs().sqrt();
+        if !scale.is_normal() {
+            return;
+        }
+        let size = f64::from(face.size) * scale;
+        let bold = kurbo::Vec2::new(bold, bold) * scale;
+        let outlines = Outlines::of(size, face.is_smoothed, bold, color).in_style(&style);
         self.scene.draw_glyphs(
             &face.font,
             face.size,
-            true,
+            outlines.hint,
             &face.coords,
-            kurbo::Vec2::new(bold, bold),
+            outlines.grown / scale,
             style,
             color,
             1.0,
-            at * run.transform,
+            at.pre_translate(outlines.moved / scale),
             face.skew,
             run.glyphs.iter().copied(),
         );

@@ -15,8 +15,8 @@ use skrifa::raw::TableProvider as _;
 
 use super::line_run::LineRun;
 use super::shadow::{draw_text_shadows, text_shadows};
+use super::smoothing::Outlines;
 use super::{decoration, emphasis, highlight_pieces, snap_to_device};
-use crate::FONT_EMBOLDEN_ENABLED;
 use crate::color::Color;
 use crate::selection::{Behind, Look, OnLine};
 
@@ -25,7 +25,7 @@ pub(super) struct PaintedRun<'a> {
     /// The style of its text; `None` in a layout that is of no element
     pub(super) style: Option<&'a ComputedStyle>,
     pub(super) synthetic: Synthetic,
-    pub(super) embolden: kurbo::Vec2,
+    pub(super) outlines: Outlines,
     pub(super) color: Color,
     /// The pen its outlines are drawn with and its colour (`-webkit-text-stroke`), and whether that is under the
     /// text (`paint-order`)
@@ -195,16 +195,17 @@ impl PaintedRun<'_> {
             let clip = self.reach();
             scene.push_layer(Fill::NonZero, Mix::Normal, alpha, at, &clip, None, None);
         }
+        let outlines = self.outlines.in_style(&style);
         scene.draw_glyphs(
             run.font(),
             run.font_size(),
-            !FONT_EMBOLDEN_ENABLED, // hint
+            outlines.hint,
             bytemuck::cast_slice(run.normalized_coords()),
-            self.embolden,
+            outlines.grown,
             style,
             &acde_scene::Paint::from(paint),
             1.0, // alpha
-            at,
+            at.pre_translate(outlines.moved),
             self.synthetic.slant,
             self.glyphs(chosen),
         );

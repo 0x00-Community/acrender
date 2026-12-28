@@ -159,7 +159,7 @@ fn starts(doc: &mut acdom::BaseDocument, scale: f64) -> Vec<(f64, f64)> {
 /// down on whole pixels
 #[test]
 fn text_is_painted_at_the_fraction_of_its_box() {
-    let page = "<style>body { margin: 0; font: 16px/20px monospace }\
+    let page = "<style>body { margin: 0; font: 16px/20px monospace; -webkit-font-smoothing: antialiased }\
          div { position: absolute; top: 10px }</style>\
          <div id=a style='left: 10.25px'>a</div>\
          <div style='left: 40.75px'>a</div>\
@@ -190,4 +190,27 @@ fn text_is_painted_at_the_fraction_of_a_device_pixel() {
          <div style='position: absolute; left: 10.125px'>a</div>";
     let mut doc = support::load(page, support::config(800, 600, 2.0, None));
     assert_eq!(starts(&mut doc, 2.0)[0].0, 20.25);
+}
+
+/// `-webkit-font-smoothing`: on macOS text is bolder than its outlines unless the page says otherwise,
+/// and light text more so than dark text; elsewhere it is as its outlines
+#[test]
+fn text_is_as_bold_as_the_system_has_it() {
+    let grown = |css: &str| {
+        let page = format!("<div style='font: 20px/30px monospace; {css}'>a</div>");
+        let scene = scene(&page, support::config(400, 300, 1.0, None));
+        let run = scene.commands.iter().find_map(|command| match command {
+            RenderCommand::GlyphRun(run) => Some((run.hint, run.embolden.x)),
+            _ => None,
+        });
+        run.expect("a glyph run")
+    };
+    let is_mac = cfg!(target_os = "macos");
+    let plain = "-webkit-font-smoothing: antialiased";
+    assert_eq!(grown(plain), (!is_mac, 0.0));
+    let (dark, light) = (grown("color: black").1, grown("color: white").1);
+    assert_eq!(
+        (dark > 0.0, light > dark, light < 0.5),
+        (is_mac, is_mac, true)
+    );
 }

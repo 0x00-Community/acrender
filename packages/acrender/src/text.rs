@@ -16,7 +16,6 @@ use peniko::Fill;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::FONT_EMBOLDEN_ENABLED;
 use crate::color::Color;
 use crate::selection::{Behind, OnLine, Repainted, Selected};
 use crate::values;
@@ -29,6 +28,7 @@ mod order; // acrender
 mod painted; // acrender
 mod pieces;
 mod shadow;
+pub(crate) mod smoothing; // acrender
 #[cfg(test)]
 mod tests;
 use decoration::{
@@ -1219,22 +1219,23 @@ impl Kept {
     }
 }
 
-/// Synthetic emboldening for a run of `font_size` (physical px), when enabled.
-/// acrender: and the synthetic bold a run gets when its font has no face as heavy as asked for (`synthetic`, from
+/// acrender: how the outlines of a run of `font_size` (physical px) in `color` are drawn
+fn outlines(font_size: f32, scale: f64, synthetic: Synthetic, color: Color) -> smoothing::Outlines {
+    let bold = synthetic_bold(font_size, scale, synthetic.bold);
+    smoothing::Outlines::of(font_size as f64, synthetic.is_smoothed, bold, color)
+}
+
+/// acrender: the synthetic bold a run gets when its font has no face as heavy as asked for (`synthetic`, from
 /// fontique's synthesis), as Skia (Chrome) makes it: the outline grows by 1/24 of the size at 9 px or less, 1/32 at
 /// 36 px or more and in between linearly (SkScalerContext's fake-bold keys), half of that on each side.
-fn embolden(font_size: f32, scale: f64, synthetic: bool) -> kurbo::Vec2 {
-    let fs = font_size as f64 / scale;
-    let mut amount = match FONT_EMBOLDEN_ENABLED {
-        true => kurbo::Vec2::new((0.015125 * fs).min(0.3), (0.0121 * fs).min(0.3)),
-        false => kurbo::Vec2::default(),
-    };
-    if synthetic {
-        let ratio = 1.0 / 24.0 + (fs.clamp(9.0, 36.0) - 9.0) / 27.0 * (1.0 / 32.0 - 1.0 / 24.0);
-        let each = font_size as f64 * ratio / 2.0;
-        amount += kurbo::Vec2::new(each, each);
+fn synthetic_bold(font_size: f32, scale: f64, synthetic: bool) -> kurbo::Vec2 {
+    if !synthetic {
+        return kurbo::Vec2::ZERO;
     }
-    amount
+    let fs = font_size as f64 / scale;
+    let ratio = 1.0 / 24.0 + (fs.clamp(9.0, 36.0) - 9.0) / 27.0 * (1.0 / 32.0 - 1.0 / 24.0);
+    let each = font_size as f64 * ratio / 2.0;
+    kurbo::Vec2::new(each, each)
 }
 
 /// acrender: the text `glyph_run`'s first `count` glyphs (in visual order) show, taken from `source`, the text its
@@ -1326,18 +1327,18 @@ fn draw_ellipsis_marker(
         };
         let run = glyphs.run();
         let synthetic = Synthetic::of(run, style.map(|style| &**style));
-        let embolden = embolden(run.font_size(), scale, synthetic.bold);
+        let outlines = outlines(run.font_size(), scale, synthetic, color);
         let dy = baseline - glyphs.baseline();
         scene.draw_glyphs(
             run.font(),
             run.font_size(),
-            !FONT_EMBOLDEN_ENABLED,
+            outlines.hint,
             bytemuck::cast_slice(run.normalized_coords()),
-            embolden,
+            outlines.grown,
             Fill::NonZero,
             &acde_scene::Paint::from(color),
             1.0,
-            transform,
+            transform.pre_translate(outlines.moved),
             synthetic.slant,
             glyphs.positioned_glyphs().map(|glyph| acde_scene::Glyph {
                 id: glyph.id as _,
@@ -1590,7 +1591,7 @@ pub(crate) fn stroke_text<'a>(
                     .or(stack.last().map(|e| e.text_color))
                     .unwrap_or(Color::BLACK);
 
-                let embolden = embolden(font_size, scale, synthetic.bold);
+                let outlines = outlines(font_size, scale, synthetic, text_color);
 
                 // (what is kept, and where the mark starts) when this run is where the line gets cut
                 let (run_x0, run_x1) =
@@ -1639,7 +1640,7 @@ pub(crate) fn stroke_text<'a>(
                 runs.push(PaintedRun {
                     style: own,
                     synthetic,
-                    embolden,
+                    outlines,
                     color: text_color,
                     stroke: own.and_then(|own| painted::stroke_of(own, scale)),
                     stroke_first: own.is_some_and(painted::is_stroked_first),
@@ -1701,7 +1702,7 @@ pub(crate) fn stroke_text<'a>(
                         inks.push(InkRun {
                             run: glyph_run.clone(),
                             synthetic,
-                            embolden,
+                            embolden: synthetic_bold(font_size, scale, synthetic.bold),
                             kept: cut_here.map(|(kept, _)| kept),
                             through: all_text
                                 .filter(|_| {
@@ -1853,13 +1854,13 @@ pub(crate) fn stroke_text<'a>(
                     Some(text) => scene.draw_glyph_run(acde_scene::GlyphRunCommand {
                         font_data: run.font().clone(),
                         font_size: run.font_size(),
-                        hint: !FONT_EMBOLDEN_ENABLED,
+                        hint: painted.outlines.hint,
                         normalized_coords: bytemuck::cast_slice(run.normalized_coords()).to_vec(),
-                        embolden: painted.embolden,
+                        embolden: painted.outlines.grown,
                         style: Fill::NonZero.into(),
                         brush: acde_scene::Paint::from(painted.color),
                         brush_alpha: 1.0,
-                        transform: at,
+                        transform: at.pre_translate(painted.outlines.moved),
                         glyph_transform: painted.synthetic.slant,
                         glyphs: painted.glyphs(Which::All).collect(),
                         text: Some(text),

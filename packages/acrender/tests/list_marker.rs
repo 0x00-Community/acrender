@@ -61,7 +61,7 @@ fn an_outside_marker_is_on_the_items_first_line() {
 fn a_tall_marker_takes_the_text_down() {
     let page = |size: &str| {
         format!(
-            "<style>body {{ margin: 0; font: 10px/20px monospace }} \
+            "<style>body {{ margin: 0; font: 10px/20px monospace; -webkit-font-smoothing: antialiased }} \
              ul {{ margin: 0; padding-left: 80px; list-style-type: decimal }} \
              ::marker {{ font-size: {size} }}</style><ul><li><p id=p style='margin: 0'>x</p></li></ul>"
         )
