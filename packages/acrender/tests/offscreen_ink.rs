@@ -151,3 +151,24 @@ fn what_no_shadow_brings_into_view_is_not_painted() {
         assert_eq!(fills.count(), 0, "{which}: {commands:?}");
     }
 }
+
+/// A layer that its clips hide says nothing about the layers after it, which are in none of them:
+/// a tree of rows after the hidden one that measures them had no text
+#[test]
+fn a_layer_hidden_by_its_clip_hides_no_other_layer() {
+    let hidden = "<div style='position: absolute; height: 0; overflow: hidden'>\
+        <div style='position: relative; height: 100%; display: inline-block'></div></div>";
+    let scrolled = "<div style='position: absolute; width: 50px; height: 50px; overflow: hidden'>\
+        <div style='position: relative; top: 80px; height: 10px; background: red'></div></div>";
+    let row = "<div style='position: relative; height: 50px; background: rgb(0, 0, 255)'></div>";
+    for before in [hidden, scrolled] {
+        let html = format!("<!doctype html><style>body {{ margin: 0 }}</style>{before}{row}{row}");
+        for commands in paint(&html) {
+            let is_row = |command: &&RenderCommand| match command {
+                RenderCommand::Fill(fill) => rgb(&fill.brush) == Some([0, 0, 255]),
+                _ => false,
+            };
+            assert_eq!(commands.iter().filter(is_row).count(), 2, "{before}");
+        }
+    }
+}

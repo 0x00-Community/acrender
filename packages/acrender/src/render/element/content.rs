@@ -791,8 +791,9 @@ impl ElementCx<'_, '_> {
                         let chain = child.clips(tree, self.node.id);
                         let chain =
                             Ref::map(chain, |chain| chain.get(clipped..).unwrap_or_default());
-                        if *chain != *clips.open {
+                        if *chain != *clips.chain {
                             clips.close(scene);
+                            clips.chain.extend_from_slice(&chain);
                             visible = clip_rect;
                             for clip in chain.iter() {
                                 visible = visible
@@ -800,11 +801,10 @@ impl ElementCx<'_, '_> {
                             }
                         }
                         if !self.layer_culled(node, at, visible) {
-                            if *chain != *clips.open {
+                            if !std::mem::replace(&mut clips.is_open, true) {
                                 for clip in chain.iter() {
                                     clips.pushed += self.push_layer_clip(scene, clip, transform);
                                 }
-                                clips.open.extend_from_slice(&chain);
                             }
                             drop(chain);
                             let cull = if self.context.scrollport_cull {
@@ -1684,7 +1684,10 @@ struct Layers<'s> {
 /// clips they share)
 #[derive(Default)]
 struct LayerClips {
-    open: Vec<acdom::LayerClip>,
+    /// The clips of the last entry, painted or culled
+    chain: Vec<acdom::LayerClip>,
+    /// Whether their layers are open (an entry that is culled opens none)
+    is_open: bool,
     pushed: usize,
 }
 
@@ -1694,7 +1697,8 @@ impl LayerClips {
             scene.pop_layer();
         }
         self.pushed = 0;
-        self.open.clear();
+        self.is_open = false;
+        self.chain.clear();
     }
 }
 
