@@ -773,7 +773,7 @@ impl LayoutPassState<'_> {
                             .or_else(|| select.options().next().map(|(i, _)| i));
                         let scale = self.doc.viewport.scale();
                         let baseline = label.and_then(|i| select.items.get(i)).and_then(|item| {
-                            centred_baseline(&item.layout, scale, output.size.height, edges, false)
+                            centred_baseline(&item.layout, scale, output.size.height, edges, true)
                         });
                         output.baselines = taffy::Baselines {
                             first: baseline,
@@ -901,7 +901,7 @@ impl LayoutPassState<'_> {
                             });
                             let scale = self.doc.viewport.scale();
                             let baseline = text.and_then(|t| {
-                                centred_baseline(t, scale, output.size.height, edges, true)
+                                centred_baseline(t, scale, output.size.height, edges, false)
                             });
                             output.baselines = taffy::Baselines {
                                 first: baseline,
@@ -1589,8 +1589,8 @@ fn line_height_of_field(node: &crate::Node) -> f32 {
 }
 
 /// acrender: the first baseline of a text field or a drop-down box: that of the first line of `text`,
-/// drawn vertically centred in the content box as paint draws it (a field never above the content
-/// box's top, `clamp`), in the box's coordinates (CSS px)
+/// drawn vertically centred in the content box as paint draws it (that of a drop-down box never above
+/// the content box's top, `clamp`), in the box's coordinates (CSS px)
 fn centred_baseline(
     text: &parley::Layout<crate::node::TextBrush>,
     scale: f32,
@@ -1701,6 +1701,27 @@ mod form_control_tests {
             "{} vs {big}",
             text_baseline(&doc, "i2")
         );
+    }
+
+    /// Chrome 159: the middle of its text is in the middle of a field, and a drop-down box starts with it
+    #[test]
+    fn a_control_lower_than_its_text_is_level_with_the_line() {
+        let tops = |tag: &str| {
+            let style = "width: 50px; font: inherit; border: 0; padding: 0; appearance: none";
+            let control = |id: &str, height: &str| match tag {
+                "select" => format!("<select id={id} style='{style}; {height}'><option>x</select>"),
+                _ => format!("<input id={id} value=x style='{style}; {height}'>"),
+            };
+            let (whole, low) = (control("a", ""), control("b", "height: 10px"));
+            let doc = load(&format!(
+                "<div style='font-size: 40px; line-height: 90px'>x{whole}{low}</div>"
+            ));
+            let (whole, low) = (rect(&doc, "a"), rect(&doc, "b"));
+            (low.1 - whole.1, (whole.3 - low.3) / 2.0)
+        };
+        let (below, middle) = tops("input");
+        assert!((below - middle).abs() <= 1.0, "{below} {middle}");
+        assert_eq!(tops("select").0, 0.0);
     }
 
     /// acrender: a text field is `size` average characters wide plus what its font's widest

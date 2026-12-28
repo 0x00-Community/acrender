@@ -821,7 +821,8 @@ impl ElementCx<'_, '_> {
             let sizes = (layout.width().into(), label.width(), 0.0);
             let start = start + SelectItem::label_start(&self.style, sizes, self.scale);
             scene.push_clip_layer(Fill::NonZero, self.transform, &label);
-            let y = content.y0 + (content.height() - layout.height() as f64) / 2.0;
+            // acrender: a box too low for it shows its top, and a text field its middle, as in Chrome
+            let y = content.y0 + ((content.height() - layout.height() as f64) / 2.0).max(0.0);
             text.color = Some(color);
             crate::text::stroke_text(
                 scene,
