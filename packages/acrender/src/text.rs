@@ -1,8 +1,6 @@
 use acde_scene::PaintScene;
 use acdom::acss::ComputedStyle;
-use acdom::acss::properties::keywords::{
-    BorderStyle, OutlineStyle, TextDecorationSkipInk, Visibility,
-};
+use acdom::acss::properties::keywords::{BorderStyle, TextDecorationSkipInk, Visibility};
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::image::ImageOf;
@@ -42,8 +40,8 @@ use painted::PaintedRun;
 
 pub(crate) use shadow::{TextShadow, text_shadows};
 
-/// The pieces of the inline elements with a focus ring (border boxes, device px)
-type FocusRings = Vec<(NodeId, Vec<Rect>)>;
+/// The pieces of the inline elements with an outline (border boxes, device px)
+type OutlinedPieces = Vec<(NodeId, Vec<Rect>)>;
 
 /// acrender: how far relative positioning moves what an inline element or text draws in the
 /// lines of an inline root (the offsets of the relatively positioned spans it is in, and its own),
@@ -466,8 +464,8 @@ fn draw_inline_pieces<'dom>(
         l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right
     });
     let root = doc.get_node(inline_root_id);
-    // acrender: the pieces of the elements with a focus ring, in the order they are first met
-    let mut rings: FocusRings = Vec::new();
+    // acrender: the pieces of the elements with an outline, in the order they are first met
+    let mut outlined: OutlinedPieces = Vec::new();
     if first_line && part.is_lines() && what == InlinePaint::Backgrounds {
         draw_first_line_background(scene, painter, (layout, transform, inline_root_id), &own);
     }
@@ -516,12 +514,12 @@ fn draw_inline_pieces<'dom>(
             painter,
             (layout, transform, inline_root_id),
             (piece, strip.map(Vec::as_slice), moved),
-            (what, line_style, &mut rings, kept),
+            (what, line_style, &mut outlined, kept),
         );
     }
-    for (node, pieces) in rings {
+    for (node, pieces) in outlined {
         if let Some(node) = doc.get_node(node) {
-            painter.draw_inline_focus_ring(scene, node, transform, &pieces);
+            painter.draw_inline_outline(scene, node, transform, &pieces);
         }
     }
 }
@@ -855,8 +853,8 @@ impl InlineFragment {
     /// Draws the piece with the border box and edges of `edges`; `strip`: the width of each piece of
     /// the element, by the line it is on, when it has images and is in more than one; acrender:
     /// `moved`, how far relative positioning moves the element (its text clip moves its runs itself);
-    /// a piece of a focus ring (`outline-style: auto`) is added to `rings`, to be ringed with the
-    /// element's others, not drawn, and that of a mask to `kept`; `line_style`: the element's on that
+    /// a piece with an outline is added to `outlined`, to be outlined with the element's others, not
+    /// drawn, and that of a mask to `kept`; `line_style`: the element's on that
     /// line
     fn draw<'dom>(
         &self,
@@ -864,10 +862,10 @@ impl InlineFragment {
         painter: &'dom crate::render::DocumentPainter<'dom, '_>,
         (layout, transform, inline_root): (&'dom Layout<TextBrush>, Affine, NodeId),
         (edges, strip, moved): (Edges<'dom>, Option<&[(usize, f64)]>, Vec2),
-        (what, line_style, rings, kept): (
+        (what, line_style, outlined, kept): (
             InlinePaint,
             Option<&Arc<values::ComputedStyle>>,
-            &mut FocusRings,
+            &mut OutlinedPieces,
             &mut Vec<InlinePiece>,
         ),
     ) {
@@ -893,13 +891,13 @@ impl InlineFragment {
         let zoom = style.effective_zoom();
         let g = &style.groups;
         let (at_start, at_end) = (self.start.is_some(), self.end.is_some());
-        // acrender: a focus ring goes round all the element's pieces at once, those that touch
-        // as one (`draw_inline_focus_ring`); the piece, where the unmoved lines are
-        if what == InlinePaint::Outlines && *g.outline_style() == OutlineStyle::Auto {
+        // acrender: an outline goes round all the element's pieces at once, those that touch
+        // as one (`draw_inline_outline`); the piece, where the unmoved lines are
+        if what == InlinePaint::Outlines {
             let piece = Rect::new(x0, y0, x1, y1) + moved;
-            match rings.iter_mut().find(|(node, _)| *node == self.node) {
+            match outlined.iter_mut().find(|(node, _)| *node == self.node) {
                 Some((_, pieces)) => pieces.push(piece),
-                None => rings.push((self.node, vec![piece])),
+                None => outlined.push((self.node, vec![piece])),
             }
             return;
         }
@@ -916,10 +914,6 @@ impl InlineFragment {
             top_right: radius(g.border_top_right_radius(), at_end),
             bottom_right: radius(g.border_bottom_right_radius(), at_end),
             bottom_left: radius(g.border_bottom_left_radius(), at_start),
-        };
-        let outline_width = match what {
-            InlinePaint::Outlines => values::zoomed(style, g.outline_width().0) as f64 * scale,
-            InlinePaint::Backgrounds | InlinePaint::Masks => 0.0,
         };
         // acrender: a piece cut where the element wraps draws its box shadows as the whole box's,
         // cut there (`box-decoration-break: slice`, as Chrome): none along a cut side, and those
@@ -957,13 +951,7 @@ impl InlineFragment {
                 );
                 (grown, clip)
             });
-        let frame = CssBox::new(
-            Rect::new(0.0, 0.0, w, h),
-            border,
-            padding,
-            outline_width,
-            radii,
-        );
+        let frame = CssBox::new(Rect::new(0.0, 0.0, w, h), border, padding, 0.0, radii);
         let strip = strip.map(|pieces| {
             use acdom::acss::properties::keywords::Direction;
             let is_rtl = *g.direction() == Direction::Rtl;

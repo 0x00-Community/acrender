@@ -157,17 +157,22 @@ impl BorderEdge {
     /// `groove` or `ridge` thinner than 2 are painted solid
     pub(super) fn new(style: BorderStyle, color: Color, width: f64) -> Self {
         let width = whole(width);
-        let style = match style {
-            BorderStyle::Double if width < 3.0 => BorderStyle::Solid,
-            BorderStyle::Groove | BorderStyle::Ridge if width <= 1.0 => BorderStyle::Solid,
-            style => style,
-        };
+        let style = Self::drawn_style(style, width);
         let present = !matches!(style, BorderStyle::None | BorderStyle::Hidden);
         Self {
             style,
             color,
             width,
             present,
+        }
+    }
+
+    /// The style a side in `style` is painted in, `width` device pixels wide
+    pub(super) fn drawn_style(style: BorderStyle, width: f64) -> BorderStyle {
+        match style {
+            BorderStyle::Double if whole(width) < 3.0 => BorderStyle::Solid,
+            BorderStyle::Groove | BorderStyle::Ridge if whole(width) <= 1.0 => BorderStyle::Solid,
+            style => style,
         }
     }
 
@@ -1159,7 +1164,9 @@ impl ElementCx<'_, '_> {
             style,
             ..line
         };
-        let (mid_y, mid_x) = (idiv(y1 + y2 + 1.0, 2.0), idiv(x1 + x2 + 1.0, 2.0));
+        // (an outline's sides are before the origin of the box: not towards zero)
+        let middle = |a: f64, b: f64| ((a + b + 1.0) / 2.0).floor();
+        let (mid_y, mid_x) = (middle(y1, y2), middle(x1, x2));
         let (first, second) = match side {
             Edge::Top => (
                 half(x1 + half_of(-width1), y1, x2 - half_of(-width2), mid_y, s1),

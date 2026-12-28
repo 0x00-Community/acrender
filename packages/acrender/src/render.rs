@@ -7,9 +7,10 @@ mod clip_path;
 mod columns; // acrender
 mod element;
 mod flatten; // acrender
-mod focus_ring; // acrender
+mod focus_ring;
 pub(crate) mod form_controls;
 mod mask;
+mod outline; // acrender
 mod picture; // acrender
 mod table_parts; // acrender
 

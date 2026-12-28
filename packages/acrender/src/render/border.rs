@@ -13,7 +13,7 @@ use crate::{
     values,
 };
 use acdom::acss::properties::PhysicalSide;
-use acdom::acss::properties::keywords::{BorderStyle, OutlineStyle};
+use acdom::acss::properties::keywords::BorderStyle;
 use acdom::acss::values::outline::{AutoOr, ComputedOutlineOffset};
 
 /// acrender: the dark and light shades of an `inset`, `outset`, `groove` or `ridge` border in
@@ -74,7 +74,7 @@ pub(super) fn groove_split(width: f64, edge: Edge) -> f64 {
 /// while thinner borders use longer dashes and gaps (3:2) so they still read as
 /// dashes rather than dots or a solid line. `thickness` and `scale` are in device
 /// pixels; the 3px threshold is applied in CSS pixels.
-fn dashed_ratios(thickness: f64, scale: f64) -> (f64, f64) {
+pub(super) fn dashed_ratios(thickness: f64, scale: f64) -> (f64, f64) {
     if thickness >= 3.0 * scale {
         (2.0, 1.0)
     } else {
@@ -148,7 +148,7 @@ fn dot_offsets(length: f64, thickness: f64, (lo, hi): (f64, f64)) -> Option<Vec<
 /// acrender: only those in `visible`, so that what shows of a very long border is all that
 /// costs (the stretches of the path outside it are skipped whole). Callers draw the path solid
 /// instead when `count` is over [`MOST_DASHES`], as Chrome does
-fn sample_points_along_path(
+pub(super) fn sample_points_along_path(
     path: &BezPath,
     spacing: f64,
     count: usize,
@@ -388,12 +388,31 @@ impl ElementCx<'_, '_> {
         if self.draw_border_image(scene) {
             return;
         }
+        let (style, g) = (&*self.style, &self.style.groups);
+        self.draw_sides(
+            scene,
+            [
+                (*g.border_top_style(), g.border_top_color()),
+                (*g.border_right_style(), g.border_right_color()),
+                (*g.border_bottom_style(), g.border_bottom_color()),
+                (*g.border_left_style(), g.border_left_color()),
+            ]
+            .map(|(line, color)| (line, values::color(style, color))),
+        );
+    }
+
+    /// The border of the frame, its sides (top, right, bottom, left) in these styles and colours
+    pub(super) fn draw_sides(&self, scene: &mut impl PaintScene, sides: [(BorderStyle, Color); 4]) {
+        // acrender: a side too thin for the lines or halves of its style is solid
+        let edges = [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left];
+        let mut sides = sides;
+        for (side, edge) in sides.iter_mut().zip(edges) {
+            side.0 = BorderEdge::drawn_style(side.0, self.edge_width(edge));
+        }
         // acrender: sides that differ are painted side by side as Blink does (box_border.rs)
-        if self.frame.has_round_corners() && self.paint_box_border(scene, &self.box_border()) {
+        if self.frame.has_round_corners() && self.paint_box_border(scene, &self.border_of(sides)) {
             return;
         }
-        let style = &*self.style;
-        let g = &style.groups;
 
         // Fast path: a uniform-width, single-color solid border whose corners are
         // all circular arcs (equal x and y radius — sharp rectangles, ordinary
@@ -406,19 +425,9 @@ impl ElementCx<'_, '_> {
         // A full ellipse (`border-radius: 50%` on a non-square box) has the same
         // seam problem but no rounded-rect representation, so it is stroked as an
         // ellipse.
-        let all_solid = *g.border_top_style() == BorderStyle::Solid
-            && *g.border_right_style() == BorderStyle::Solid
-            && *g.border_bottom_style() == BorderStyle::Solid
-            && *g.border_left_style() == BorderStyle::Solid;
-        if all_solid {
-            let color = values::color(style, g.border_top_color());
-            let same_color = [
-                g.border_right_color(),
-                g.border_bottom_color(),
-                g.border_left_color(),
-            ]
-            .iter()
-            .all(|c| values::color(style, c) == color);
+        let color = sides[0].1;
+        if sides.iter().all(|side| side.0 == BorderStyle::Solid) {
+            let same_color = sides.iter().all(|side| side.1 == color);
             let bw = self.frame.border_width;
             let uniform_width = bw.x0 == bw.y0 && bw.x0 == bw.x1 && bw.x0 == bw.y1 && bw.x0 > 0.0;
             // acrender: the stroked shortcuts draw elliptical corners only; other shapes take the per-edge fill
@@ -480,15 +489,7 @@ impl ElementCx<'_, '_> {
         // and inner halves of a `groove`/`ridge`).
         let mut borders: SmallVec<[(Color, BezPath); 8]> = SmallVec::new();
 
-        for &edge in &[Edge::Top, Edge::Right, Edge::Bottom, Edge::Left] {
-            let (color, edge_style) = match edge {
-                Edge::Top => (g.border_top_color(), *g.border_top_style()),
-                Edge::Right => (g.border_right_color(), *g.border_right_style()),
-                Edge::Bottom => (g.border_bottom_color(), *g.border_bottom_style()),
-                Edge::Left => (g.border_left_color(), *g.border_left_style()),
-            };
-            let color = values::color(style, color);
-
+        for (edge, (edge_style, color)) in edges.into_iter().zip(sides) {
             if color.components[3] <= 0.0 || self.edge_width(edge) <= 0.0 {
                 continue;
             }
@@ -595,20 +596,24 @@ impl ElementCx<'_, '_> {
 
     /// acrender: the four sides of the box's border, as Blink's `BoxBorderPainter` takes them
     pub(super) fn box_border(&self) -> BoxBorder {
-        let style = &*self.style;
-        let g = &style.groups;
-        let side = |edge: Edge, style_of: BorderStyle, color| {
-            BorderEdge::new(style_of, values::color(style, color), self.edge_width(edge))
-        };
+        let (style, g) = (&*self.style, &self.style.groups);
+        let sides = [
+            (*g.border_top_style(), g.border_top_color()),
+            (*g.border_right_style(), g.border_right_color()),
+            (*g.border_bottom_style(), g.border_bottom_color()),
+            (*g.border_left_style(), g.border_left_color()),
+        ];
+        self.border_of(sides.map(|(line, color)| (line, values::color(style, color))))
+    }
+
+    /// The border of the frame, its sides (top, right, bottom, left) in these styles and colours
+    fn border_of(&self, [top, right, bottom, left]: [(BorderStyle, Color); 4]) -> BoxBorder {
+        let side = |edge: Edge, (line, color)| BorderEdge::new(line, color, self.edge_width(edge));
         BoxBorder::new([
-            side(Edge::Top, *g.border_top_style(), g.border_top_color()),
-            side(Edge::Right, *g.border_right_style(), g.border_right_color()),
-            side(
-                Edge::Bottom,
-                *g.border_bottom_style(),
-                g.border_bottom_color(),
-            ),
-            side(Edge::Left, *g.border_left_style(), g.border_left_color()),
+            side(Edge::Top, top),
+            side(Edge::Right, right),
+            side(Edge::Bottom, bottom),
+            side(Edge::Left, left),
         ])
     }
 
@@ -1092,104 +1097,6 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    /// ❌ dotted - Defines a dotted border
-    /// ❌ dashed - Defines a dashed border
-    /// ✅ solid - Defines a solid border
-    /// ❌ double - Defines a double border
-    /// ❌ groove - Defines a 3D grooved border. The effect depends on the border-color value
-    /// ❌ ridge - Defines a 3D ridged border. The effect depends on the border-color value
-    /// ❌ inset - Defines a 3D inset border. The effect depends on the border-color value
-    /// ❌ outset - Defines a 3D outset border. The effect depends on the border-color value
-    /// ✅ none - Defines no border
-    /// ✅ hidden - Defines a hidden border
-    pub(crate) fn draw_outline(&self, scene: &mut impl PaintScene) {
-        let g = &self.style.groups;
-        let color = self.outline_color();
-
-        let style = match *g.outline_style() {
-            OutlineStyle::Auto => {
-                let (pieces, radii) = ([self.frame.border_box], &self.frame.border_radii);
-                return self.draw_focus_ring(scene, (color, 1.0), &pieces, radii);
-            }
-            OutlineStyle::None => BorderStyle::None,
-            OutlineStyle::Dotted => BorderStyle::Dotted,
-            OutlineStyle::Dashed => BorderStyle::Dashed,
-            OutlineStyle::Solid => BorderStyle::Solid,
-            OutlineStyle::Double => BorderStyle::Double,
-            OutlineStyle::Groove => BorderStyle::Groove,
-            OutlineStyle::Ridge => BorderStyle::Ridge,
-            OutlineStyle::Inset => BorderStyle::Inset,
-            OutlineStyle::Outset => BorderStyle::Outset,
-        };
-
-        // acrender: stroke the outline's centre line, honouring `outline-offset` (upstream always drew
-        // it just outside the border box, so a negative offset inside a clipping ancestor vanished)
-        // and drawing `dashed`/`dotted` as such (upstream: solid). Corners follow border-radius
-        // grown by the offset, like Firefox.
-        if matches!(style, BorderStyle::None | BorderStyle::Hidden)
-            || self.frame.outline_width <= 0.0
-        {
-            return;
-        }
-        let width = self.frame.outline_width;
-        // `outline-offset: inset` puts the outline just inside the border box
-        let offset = match *g.outline_offset() {
-            ComputedOutlineOffset::Px(px) => values::zoomed(&self.style, px) as f64 * self.scale,
-            ComputedOutlineOffset::Inset => -width,
-        };
-        let grow = offset + width / 2.0;
-        let radii = &self.frame.border_radii;
-        let corner = |r: Vec2| {
-            if r.x.max(r.y) > 0.0 {
-                ((r.x + r.y) / 2.0 + grow).max(0.0)
-            } else {
-                0.0
-            }
-        };
-        // acrender: corner shapes other than round follow the element's corners (CSS Borders 4)
-        let outer = self.frame.border_box.inflate(grow, grow);
-        let centerline = match self.frame.has_round_corners() {
-            true => outer
-                .to_rounded_rect((
-                    corner(radii.top_left),
-                    corner(radii.top_right),
-                    corner(radii.bottom_right),
-                    corner(radii.bottom_left),
-                ))
-                .to_path(0.1),
-            false => {
-                let grown = |r: Vec2| Vec2::new(corner(r), corner(r));
-                let radii = crate::kurbo_css::NonUniformRoundedRectRadii {
-                    top_left: grown(radii.top_left),
-                    top_right: grown(radii.top_right),
-                    bottom_right: grown(radii.bottom_right),
-                    bottom_left: grown(radii.bottom_left),
-                };
-                crate::kurbo_css::CssBox::new(outer, Insets::ZERO, Insets::ZERO, 0.0, radii)
-                    .with_corner_shapes(self.frame.corner_shapes)
-                    .border_box_path()
-            }
-        };
-        let (dash, gap) = match style {
-            BorderStyle::Dashed => dashed_ratios(width, self.scale),
-            BorderStyle::Dotted => (1.0, 1.0),
-            _ => {
-                let stroke = Stroke::new(width).with_join(Join::Miter);
-                scene.stroke(&stroke, self.transform, color, None, &centerline);
-                return;
-            }
-        };
-        // a whole number of dash periods around the perimeter, so the pattern closes cleanly
-        let perimeter = centerline.perimeter(0.1);
-        let period0 = (dash + gap) * width;
-        let period = perimeter / (perimeter / period0).round().max(1.0);
-        let stroke = Stroke::new(width).with_caps(Cap::Butt).with_dashes(
-            0.0,
-            [period * dash / (dash + gap), period * gap / (dash + gap)],
-        );
-        scene.stroke(&stroke, self.transform, color, None, &centerline);
-    }
-
     /// The outline's colour: `outline-color: auto` (acss's initial value) is the text colour (as
     /// Stylo's initial currentcolor; Chrome 159 rings a focus ring in it too)
     pub(crate) fn outline_color(&self) -> Color {
@@ -1335,7 +1242,7 @@ impl ElementCx<'_, '_> {
                     for contour in contours {
                         path.extend(match uniform {
                             true => focus_ring::corner_effect(contour, corners.top_left.x),
-                            false => focus_ring::baked_radii(contour, &corners),
+                            false => focus_ring::baked_radii(contour, &corners, &corners),
                         });
                     }
                 }

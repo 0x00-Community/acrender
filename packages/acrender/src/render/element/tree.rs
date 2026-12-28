@@ -850,16 +850,15 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 shadows(&mut cx, scene, whole.as_ref(), true);
                 cx.draw_border(scene);
             }
-            crate::text::InlinePaint::Outlines => cx.draw_outline(scene),
-            // (they are painted apart: `draw_span_masks`)
-            crate::text::InlinePaint::Masks => {}
+            // (they are painted apart: `draw_inline_outline`, `draw_span_masks`)
+            crate::text::InlinePaint::Outlines | crate::text::InlinePaint::Masks => {}
         }
     }
 
-    /// acrender: the focus ring (`outline-style: auto`) of the inline element `node` round its
+    /// acrender: the outline of the inline element `node` round its
     /// pieces of the lines (border boxes, device px, placed by `transform`): its corner radii are
     /// of its first piece, as Blink's are of its first outline rect
-    pub(crate) fn draw_inline_focus_ring(
+    pub(crate) fn draw_inline_outline(
         &'dom self,
         scene: &mut impl PaintScene,
         node: &'dom Node,
@@ -887,7 +886,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             bottom_right: radius(g.border_bottom_right_radius()),
             bottom_left: radius(g.border_bottom_left_radius()),
         };
-        cx.draw_focus_ring(scene, (cx.outline_color(), 1.0), pieces, &radii);
+        cx.draw_outline_of_pieces(scene, pieces, &radii);
     }
 
     pub(in crate::render) fn element_cx(

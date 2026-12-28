@@ -335,13 +335,21 @@ pub(super) fn corner_effect(contour: &[Point], radius: f64) -> BezPath {
 }
 
 /// `contour` (corners, closed, clockwise) with each corner rounded by its radii as Blink's
-/// `AddCornerRadiiToPath` rounds it (convex and concave corners alike, by the corner of `radii`
-/// the turn makes): each side shortened by the corners at its ends (scaled down to fit, in whole
+/// `AddCornerRadiiToPath` rounds it (by the corner of `radii` the turn makes, of `concave` where the
+/// contour turns the other way): each side shortened by the corners at its ends (scaled down to fit, in whole
 /// pixels), and a quarter ellipse between
-pub(super) fn baked_radii(contour: &[Point], radii: &NonUniformRoundedRectRadii) -> BezPath {
+pub(super) fn baked_radii(
+    contour: &[Point],
+    radii: &NonUniformRoundedRectRadii,
+    concave: &NonUniformRoundedRectRadii,
+) -> BezPath {
     let n = contour.len();
     // the radii (along x, along y) of the corner `b` coming from `a` and going to `c`
     let corner = |a: Point, b: Point, c: Point| -> Vec2 {
+        let radii = match (b - a).cross(c - b) < 0.0 {
+            true => concave,
+            false => radii,
+        };
         if a.x == b.x {
             if a.y == b.y || b.x == c.x {
                 return Vec2::ZERO;
@@ -506,7 +514,7 @@ mod tests {
             bottom_right: Vec2::new(3.0, 3.0),
             bottom_left: Vec2::new(3.0, 3.0),
         };
-        let path = baked_radii(&contour, &radii);
+        let path = baked_radii(&contour, &radii, &radii);
         assert_eq!(path.bounding_box(), Rect::new(0.0, 0.0, 100.0, 34.0));
         // the top side runs from the top left corner's radius to the top right's
         let lines: Vec<Point> = path
