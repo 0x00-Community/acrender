@@ -900,24 +900,34 @@ impl BaseDocument {
             ImageLayerKind::Background => &style.groups.background_image().0[..],
             ImageLayerKind::Mask => &style.groups.mask_image().0[..],
             ImageLayerKind::Border => match style.groups.border_image_source() {
-                image @ (ImageOf::Url(_) | ImageOf::Set(_)) => std::slice::from_ref(image),
-                _ => &[],
+                ImageOf::None | ImageOf::Gradient(_) | ImageOf::Solid(_) => &[],
+                image => std::slice::from_ref(image),
             },
             ImageLayerKind::FirstLine => (first_line.as_ref())
                 .map(|style| &style.groups.background_image().0[..])
                 .unwrap_or_default(),
         };
-        let len = if no_images { 0 } else { style_images.len() };
+        // one for each layer, and then those in the cross-fades
+        let urls = (style_images.iter()).filter(|_| !no_images).map(|image| {
+            match crate::preload::used_image(&viewport, image).0 {
+                ImageOf::Url(url) | ImageOf::Src(url) => Some(url),
+                _ => None,
+            }
+        });
+        let faded = (style_images.iter())
+            .filter(|_| !no_images)
+            .flat_map(|image| crate::preload::faded_parts(&viewport, image));
+        let urls: Vec<_> = urls.chain(faded.map(Some)).collect();
         let elem_images = elem.image_layers_mut(kind);
-        elem_images.resize(len, None);
+        elem_images.resize(urls.len(), None);
         // the layers that show another image now, and which
         let mut others = Vec::new();
-        for (idx, image) in style_images.iter().take(len).enumerate() {
-            let url = match crate::preload::used_image(&viewport, image).0 {
+        for (idx, url) in urls.into_iter().enumerate() {
+            let url = match url {
                 #[cfg(feature = "svg")]
-                ImageOf::Url(url) if is_svg_mask && crate::svg::refers(&url.href) => None,
-                ImageOf::Url(url) => url::Url::parse(&url.href).ok(),
-                _ => None,
+                Some(url) if is_svg_mask && crate::svg::refers(&url.href) => None,
+                Some(url) => url::Url::parse(&url.href).ok(),
+                None => None,
             };
             let before = elem_images[idx].as_ref().map(|data| &*data.url);
             if url.is_none() || url.as_ref() != before {

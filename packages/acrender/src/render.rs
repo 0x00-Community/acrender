@@ -10,6 +10,7 @@ mod flatten; // acrender
 mod focus_ring; // acrender
 pub(crate) mod form_controls;
 mod mask;
+mod picture; // acrender
 mod table_parts; // acrender
 
 use std::cell::RefCell;

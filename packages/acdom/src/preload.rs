@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use crate::traits::node_id::NodeId;
 use crate::traits::shell::Viewport;
-use acss::values::image::ComputedImage;
+use acss::values::image::{ComputedImage, CrossFadeSource, ImageOf, Url as ImageUrl};
 use markup5ever::{LocalName, local_name};
 use url::Url;
 
@@ -57,6 +57,30 @@ pub(crate) fn used_image<'i>(
     image: &'i ComputedImage,
 ) -> (&'i ComputedImage, f32) {
     image.used(viewport.scale(), |mime| type_supported("image", mime))
+}
+
+/// The images from URLs in the `cross-fade()` that `image` is, in the order they are drawn; none when
+/// it is another image
+pub(crate) fn faded_parts<'i>(viewport: &Viewport, image: &'i ComputedImage) -> Vec<&'i ImageUrl> {
+    let image = used_image(viewport, image).0;
+    if !matches!(image, ImageOf::CrossFade(_)) {
+        return Vec::new();
+    }
+    let mut open = vec![image];
+    let mut parts = Vec::new();
+    while let Some(image) = open.pop() {
+        match used_image(viewport, image).0 {
+            ImageOf::Url(url) | ImageOf::Src(url) => parts.push(url),
+            ImageOf::CrossFade(items) => {
+                open.extend(items.iter().rev().filter_map(|item| match &item.source {
+                    CrossFadeSource::Image(image) => Some(&**image),
+                    CrossFadeSource::Color(_) => None,
+                }));
+            }
+            _ => {}
+        }
+    }
+    parts
 }
 
 /// Whether a link's `type` names a type the resource of `destination` may have here: a type that

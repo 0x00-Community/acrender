@@ -2,6 +2,7 @@
 //! image is cut in nine by `border-image-slice`, its corners fill those of the border image area,
 //! and its edges and middle are stretched or tiled between them
 use super::background::default_sizing;
+use super::picture::Picture as Drawn;
 use super::{ElementCx, to_image_quality, to_peniko_image};
 use crate::gradient::to_peniko_gradient;
 use crate::values;
@@ -9,7 +10,7 @@ use acde_scene::{PaintScene, Scene};
 use acdom::acss::values::border_image::{ComputedBorderImageSides, SideOf};
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::image::ImageOf;
-use acdom::node::{ImageData, RasterImageData, Status};
+use acdom::node::{RasterImageData, Status};
 use kurbo::{Affine, Rect, Shape as _, Size, Vec2};
 use peniko::Fill;
 
@@ -26,8 +27,7 @@ struct Picture {
 enum Source {
     Raster(RasterImageData, peniko::ImageQuality),
     Gradient(peniko::Gradient, Option<Affine>),
-    #[cfg(feature = "svg")]
-    Svg(Scene),
+    Scene(Scene),
 }
 
 impl Picture {
@@ -44,8 +44,7 @@ impl Picture {
                 (Cut::Raster(brush), part.origin().to_vec2())
             }
             Source::Gradient(gradient, own) => (Cut::Gradient(gradient, *own), Vec2::ZERO),
-            #[cfg(feature = "svg")]
-            Source::Svg(picture) => (Cut::Svg(picture), Vec2::ZERO),
+            Source::Scene(picture) => (Cut::Scene(picture), Vec2::ZERO),
         }
     }
 }
@@ -53,8 +52,7 @@ impl Picture {
 enum Cut<'a> {
     Raster(peniko::ImageBrush),
     Gradient(&'a peniko::Gradient, Option<Affine>),
-    #[cfg(feature = "svg")]
-    Svg(&'a Scene),
+    Scene(&'a Scene),
 }
 
 impl Cut<'_> {
@@ -66,8 +64,7 @@ impl Cut<'_> {
                 let brush = acde_scene::Paint::Gradient(*gradient);
                 scene.fill(Fill::NonZero, at, brush, *own, &part);
             }
-            #[cfg(feature = "svg")]
-            Cut::Svg(picture) => {
+            Cut::Scene(picture) => {
                 scene.push_clip_layer(Fill::NonZero, at, &part.to_path(0.1));
                 scene.append_scene((*picture).clone(), at);
                 scene.pop_layer();
@@ -283,8 +280,7 @@ impl ElementCx<'_, '_> {
     ) {
         let count = across.count.saturating_mul(down.count);
         let one = match &picture.source {
-            #[cfg(feature = "svg")]
-            Source::Svg(picture) => picture,
+            Source::Scene(picture) => picture,
             _ => &Scene::new(),
         };
         if count > 1 && !budget.spend("border image", count, one) {
@@ -342,67 +338,50 @@ impl ElementCx<'_, '_> {
         let number = self.scale_of_images();
         let source = self.style.groups.border_image_source();
         let (source, density) = self.context.dom.used_image(source);
-        let image = match source {
-            ImageOf::Gradient(gradient) => {
-                let (gradient, own) =
-                    to_peniko_gradient(&self.style, gradient, area.to_rect(), self.scale);
-                return Some(Picture {
-                    size: area,
-                    number,
-                    device: 1.0,
-                    source: Source::Gradient(gradient, own),
-                });
-            }
-            ImageOf::Url(_) => &self.element.border_images.first()?.as_ref()?.image,
-            _ => return None,
-        };
-        match image {
-            ImageData::Raster(raster) => {
-                let raster = raster.oriented(&self.style);
-                let quality = to_image_quality(*self.style.groups.image_rendering());
-                Some(Picture {
-                    size: Size::new(raster.width.into(), raster.height.into()),
-                    number: density.into(),
-                    device: number,
-                    source: Source::Raster(raster.clone(), quality),
-                })
-            }
-            #[cfg(feature = "svg")]
-            ImageData::Svg(svg) => {
-                if svg.intrinsic_dimensions.degenerate_view_box {
-                    return None;
-                }
-                let positive = |side: Option<f32>| side.filter(|side| *side > 0.0);
-                let (width, height) = (
-                    positive(svg.intrinsic_width()),
-                    positive(svg.intrinsic_height()),
-                );
-                let ratio = match width.zip(height) {
-                    Some((width, height)) => Some(width / height),
-                    None => positive(svg.viewbox_aspect_ratio()),
-                };
-                let room = area / number;
-                let (width, height) =
-                    default_sizing(width, height, ratio, room.width as f32, room.height as f32);
-                let size = Size::new(width.into(), height.into()) * number;
-                let shown = super::ShownSvg {
-                    size: (size.width as f32, size.height as f32),
-                    px: (width, height),
-                    dark: self.images_are_dark(),
-                    fitted: false,
-                };
-                let mut picture = Scene::new();
-                let again = &self.context.again;
-                super::draw_svg_image(&mut picture, svg, shown, Affine::IDENTITY, again);
-                Some(Picture {
-                    size,
-                    number,
-                    device: 1.0,
-                    source: Source::Svg(picture),
-                })
-            }
-            ImageData::None => None,
+        if let ImageOf::Gradient(gradient) = source {
+            let (gradient, own) =
+                to_peniko_gradient(&self.style, gradient, area.to_rect(), self.scale);
+            return Some(Picture {
+                size: area,
+                number,
+                device: 1.0,
+                source: Source::Gradient(gradient, own),
+            });
         }
+        let images = &self.element.border_images[..];
+        let mut parts = match source {
+            // (those in it are behind the one of the border itself)
+            ImageOf::CrossFade(_) => images.get(1..)?.iter(),
+            _ => images.iter(),
+        };
+        let image = self.picture((source, density), &mut parts)?;
+        if let Drawn::Raster(raster, _) = image {
+            let quality = to_image_quality(*self.style.groups.image_rendering());
+            return Some(Picture {
+                size: Size::new(raster.width.into(), raster.height.into()),
+                number: density.into(),
+                device: number,
+                source: Source::Raster(raster.clone(), quality),
+            });
+        }
+        let natural = image.natural();
+        let room = area / number;
+        let (width, height) = default_sizing(
+            natural.width,
+            natural.height,
+            natural.ratio,
+            room.width as f32,
+            room.height as f32,
+        );
+        let size = Size::new(width.into(), height.into()) * number;
+        let mut picture = Scene::new();
+        self.draw_picture(&mut picture, &image, size);
+        Some(Picture {
+            size,
+            number,
+            device: 1.0,
+            source: Source::Scene(picture),
+        })
     }
 }
 

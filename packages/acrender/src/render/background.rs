@@ -9,16 +9,12 @@ use acdom::acss::values::background::{
     Attachment, BlendMode as BackgroundMode, Clip, ComputedPosition, ComputedSize, Repeat,
     RepeatKeyword, SizeLength, SizeOf, VisualBox,
 };
-use acdom::acss::values::gradient::ComputedGradient;
 use acdom::acss::values::image::{ComputedImage, ImageOf};
 use acdom::acss::values::mask::{CoordBox, MaskClip};
-use acdom::node::{ImageData, ImageResourceData};
+use acdom::node::{ImageData, ImageResourceData, RasterImageData};
 use kurbo::{self, Affine, BezPath, Point, Rect, Shape, Size, Vec2};
 use peniko::{self, Fill};
 use std::ops::Range;
-
-#[cfg(feature = "tracing")]
-use tracing::warn;
 
 /// acrender: tiles that are painted one by one wherever they are
 const MOST_TILES: u64 = 500;
@@ -107,7 +103,9 @@ pub(super) struct ImageLayerStyles<'a> {
     /// acrender: how many px of it a CSS px has
     pub density: f64,
     /// The loaded image resource if `image` is a `url()` image
-    pub image_data: Option<&'a ImageResourceData>,
+    pub image_data: &'a Option<ImageResourceData>,
+    /// acrender: those of the images in `image` if it is a `cross-fade()`
+    pub faded: &'a [Option<ImageResourceData>],
     pub position_x: &'a ComputedPosition,
     pub position_y: &'a ComputedPosition,
     pub repeat: Repeat,
@@ -115,6 +113,19 @@ pub(super) struct ImageLayerStyles<'a> {
     pub clip: BoxModelBox,
     pub origin: BoxModelBox,
     pub attachment: Attachment,
+}
+
+/// acrender: the pictures in `image`, the layer `idx` of `images`, when it is a `cross-fade()`
+fn faded<'a>(
+    doc: &BaseDocument,
+    image: &ComputedImage,
+    (images, idx): (&[ComputedImage], usize),
+    data: &'a [Option<ImageResourceData>],
+) -> &'a [Option<ImageResourceData>] {
+    match image {
+        ImageOf::CrossFade(_) => data.get(doc.faded_slots(images, idx)).unwrap_or_default(),
+        _ => &[],
+    }
 }
 
 impl<'a> ImageLayerStyles<'a> {
@@ -125,12 +136,14 @@ impl<'a> ImageLayerStyles<'a> {
         doc: &BaseDocument,
     ) -> Self {
         let g = &style.groups;
-        let (image, density) = doc.used_image(&g.background_image().0[idx]);
+        let images = &g.background_image().0;
+        let (image, density) = doc.used_image(&images[idx]);
         Self {
             style,
             image,
             density: density.into(),
-            image_data: image_data.get(idx).and_then(Option::as_ref),
+            image_data: image_data.get(idx).unwrap_or(&None),
+            faded: faded(doc, image, (images, idx), image_data),
             position_x: get_cyclic(&g.background_position_x().0, idx),
             position_y: get_cyclic(&g.background_position_y().0, idx),
             repeat: *get_cyclic(&g.background_repeat().0, idx),
@@ -148,12 +161,14 @@ impl<'a> ImageLayerStyles<'a> {
         doc: &BaseDocument,
     ) -> Self {
         let g = &style.groups;
-        let (image, density) = doc.used_image(&g.mask_image().0[idx]);
+        let images = &g.mask_image().0;
+        let (image, density) = doc.used_image(&images[idx]);
         Self {
             style,
             image,
             density: density.into(),
-            image_data: image_data.get(idx).and_then(Option::as_ref),
+            image_data: image_data.get(idx).unwrap_or(&None),
+            faded: faded(doc, image, (images, idx), image_data),
             position_x: get_cyclic(&g._webkit_mask_position_x().0, idx),
             position_y: get_cyclic(&g._webkit_mask_position_y().0, idx),
             repeat: *get_cyclic(&g.mask_repeat().0, idx),
@@ -427,26 +442,24 @@ impl ElementCx<'_, '_> {
             ImageOf::None => {
                 // Do nothing
             }
-            ImageOf::Gradient(gradient) => self.draw_gradient_layer(scene, gradient, layer),
-            ImageOf::Url(_) => {
-                self.draw_raster_image_layer(scene, layer);
-                #[cfg(feature = "svg")]
-                self.draw_svg_image_layer(scene, layer);
+            ImageOf::Gradient(gradient) => self.draw_gradient_layer(scene, layer, |rect| {
+                to_peniko_gradient(&self.style, gradient, rect, self.scale)
+            }),
+            ImageOf::Solid(color) => {
+                let color = values::color(&self.style, color);
+                self.draw_gradient_layer(scene, layer, |_| (crate::gradient::uniform(color), None));
             }
-            ImageOf::LightDark(..) => {
-                #[cfg(feature = "tracing")]
-                warn!("Implement image layer drawing for light-dark()")
-            }
-            ImageOf::CrossFade(_) => {
-                #[cfg(feature = "tracing")]
-                warn!("Implement image layer drawing for cross-fade()")
-            }
-            ImageOf::Src(_) | ImageOf::Solid(_) => {
-                #[cfg(feature = "tracing")]
-                warn!("Implement image layer drawing for image()")
-            }
-            // (`BaseDocument::used_image` gives what is in one)
-            ImageOf::Set(_) => {}
+            ImageOf::Url(_) | ImageOf::Src(_) => match layer.image_data {
+                Some(ImageResourceData {
+                    image: ImageData::Raster(raster),
+                    ..
+                }) => self.draw_raster_image_layer(scene, layer, raster),
+                _ => self.draw_picture_layer(scene, layer),
+            },
+            ImageOf::CrossFade(_) => self.draw_picture_layer(scene, layer),
+            // (`BaseDocument::used_image` gives what is in an `image-set()`, and the computed value
+            // what is in a `light-dark()`)
+            ImageOf::Set(_) | ImageOf::LightDark(..) => {}
         }
     }
 
@@ -509,23 +522,20 @@ impl ElementCx<'_, '_> {
         false
     }
 
-    /// acrender: an SVG layer is tiled like a gradient (explicit tiles over the clip box, see
-    /// `gradient_axis_tiling`): it has no raster to repeat with the image brush. The picture is
-    /// recorded once, each tile clipped to its own rectangle (an image paints nothing outside its
-    /// concrete object size), and replayed per tile, within the work bound of `crate::tiles`.
-    #[cfg(feature = "svg")]
-    fn draw_svg_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
-        let Some(bg_image) = layer.image_data else {
+    /// acrender: an image drawn from others (an SVG one, a `cross-fade()`) is tiled like a gradient
+    /// (explicit tiles over the clip box, see `gradient_axis_tiling`): it has no raster to repeat
+    /// with the image brush. The picture is recorded once, each tile clipped to its own rectangle
+    /// (an image paints nothing outside its concrete object size), and replayed per tile, within
+    /// the work bound of `crate::tiles`.
+    fn draw_picture_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
+        let mut parts = match layer.image {
+            ImageOf::CrossFade(_) => layer.faded.iter(),
+            _ => std::slice::from_ref(layer.image_data).iter(),
+        };
+        let image = (layer.image, layer.density as f32);
+        let Some(picture) = self.picture(image, &mut parts) else {
             return;
         };
-        let ImageData::Svg(svg) = &bg_image.image else {
-            return;
-        };
-
-        // A zero-sized `viewBox` disables rendering of the SVG
-        if svg.intrinsic_dimensions.degenerate_view_box {
-            return;
-        }
 
         let (origin_rect, base_transform, clip_rect) = if self.layer_is_fixed(layer) {
             let (viewport_rect, transform) = self.fixed_positioning_area();
@@ -538,30 +548,19 @@ impl ElementCx<'_, '_> {
             )
         };
 
-        // Size the SVG per the CSS default sizing algorithm
-        // (https://drafts.csswg.org/css-images/#default-sizing). An SVG image
-        // may lack an intrinsic width, height, and/or aspect ratio, so each is
-        // passed separately.
-        let sized = |side: Option<f32>| {
-            let side = side.map(|side| side / layer.density as f32);
-            side.filter(|side| side.is_finite() && *side > 0.0)
-        };
-        let intrinsic_width = sized(svg.intrinsic_width());
-        let intrinsic_height = sized(svg.intrinsic_height());
-        let aspect_ratio = match (intrinsic_width, intrinsic_height) {
-            (Some(w), Some(h)) => Some(w / h),
-            _ => svg.viewbox_aspect_ratio(),
-        }
-        .filter(|r| r.is_finite() && *r > 0.0);
+        // Size the picture per the CSS default sizing algorithm
+        // (https://drafts.csswg.org/css-images/#default-sizing). It may lack an
+        // intrinsic width, height, and/or aspect ratio, so each is passed separately.
+        let natural = picture.natural().zoomed(self.style.effective_zoom());
 
         let (bg_pos, bg_size) = compute_layer_position_and_size(
             layer,
             origin_rect.width() / self.scale,
             origin_rect.height() / self.scale,
             BackgroundSizeComputeMode::Intrinsic {
-                width: intrinsic_width,
-                height: intrinsic_height,
-                ratio: aspect_ratio,
+                width: natural.width,
+                height: natural.height,
+                ratio: natural.ratio,
             },
         );
         if !(bg_size.width > 0.0 && bg_size.height > 0.0) {
@@ -592,15 +591,8 @@ impl ElementCx<'_, '_> {
             bg_pos.y,
             bg_size.height,
         );
-        let px = bg_size / self.scale_of_images();
-        let shown = super::ShownSvg {
-            size: (bg_size.width as f32, bg_size.height as f32),
-            px: (px.width as f32, px.height as f32),
-            dark: self.images_are_dark(),
-            fitted: false,
-        };
         let mut tile = acde_scene::Scene::new();
-        super::draw_svg_image(&mut tile, svg, shown, Affine::IDENTITY, &self.context.again);
+        self.draw_picture(&mut tile, &picture, bg_size);
         if tile.commands.is_empty() {
             return;
         }
@@ -610,11 +602,8 @@ impl ElementCx<'_, '_> {
         });
         let (columns, rows) = self.showing(&x, &y, transform);
         let tiles = columns.len() as u64 * rows.len() as u64;
-        if !crate::tiles::Budget::new(self.context.again.clone()).spend(
-            "SVG image layer",
-            tiles,
-            &tile,
-        ) {
+        if !crate::tiles::Budget::new(self.context.again.clone()).spend("image layer", tiles, &tile)
+        {
             return;
         }
 
@@ -629,13 +618,12 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_raster_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
-        let Some(bg_image) = layer.image_data else {
-            return;
-        };
-        let ImageData::Raster(image_data) = &bg_image.image else {
-            return;
-        };
+    fn draw_raster_image_layer(
+        &self,
+        scene: &mut impl PaintScene,
+        layer: &ImageLayerStyles,
+        image_data: &RasterImageData,
+    ) {
         let image_data = image_data.oriented(&self.style);
 
         let quality = to_image_quality(*self.style.groups.image_rendering());
@@ -646,6 +634,7 @@ impl ElementCx<'_, '_> {
             (self.origin_rect(layer.origin), self.transform)
         };
 
+        let density = layer.density / f64::from(self.style.effective_zoom());
         let image_width = image_data.width as f64;
         let image_height = image_data.height as f64;
 
@@ -654,8 +643,8 @@ impl ElementCx<'_, '_> {
             origin_rect.width() / self.scale,
             origin_rect.height() / self.scale,
             BackgroundSizeComputeMode::Size(
-                (image_width / layer.density) as f32,
-                (image_height / layer.density) as f32,
+                (image_width / density) as f32,
+                (image_height / density) as f32,
             ),
         );
 
@@ -750,8 +739,8 @@ impl ElementCx<'_, '_> {
     fn draw_gradient_layer(
         &self,
         scene: &mut impl PaintScene,
-        gradient: &ComputedGradient,
         layer: &ImageLayerStyles,
+        gradient: impl FnOnce(Rect) -> (peniko::Gradient, Option<Affine>),
     ) {
         // For a fixed layer the positioning area (the viewport) already covers
         // everything visible, so it also serves as the clip rect (no extension
@@ -803,8 +792,7 @@ impl ElementCx<'_, '_> {
 
         let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
 
-        let (gradient, gradient_transform) =
-            to_peniko_gradient(&self.style, gradient, tile_rect, self.scale);
+        let (gradient, gradient_transform) = gradient(tile_rect);
         let brush = acde_scene::Paint::Gradient(&gradient);
 
         // acrender: tile offsets in the element's space, as for raster layers
@@ -1216,7 +1204,7 @@ fn compute_space_count_and_stride(bg_size: f64, size: f64) -> (u32, f64) {
 fn layer_paints_nothing(layer: &ImageLayerStyles) -> bool {
     match layer.image {
         ImageOf::None => true,
-        ImageOf::Url(_) => layer.image_data.is_none(),
+        ImageOf::Url(_) | ImageOf::Src(_) => layer.image_data.is_none(),
         _ => false,
     }
 }

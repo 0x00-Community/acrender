@@ -2890,6 +2890,19 @@ impl BaseDocument {
         crate::preload::used_image(&self.viewport, image)
     }
 
+    /// acrender: where in the pictures of an element (`background_images` and the like) those in the
+    /// `cross-fade()` are that the layer `idx` of `images` is: they are behind those of the layers
+    pub fn faded_slots(
+        &self,
+        images: &[acss::values::image::ComputedImage],
+        idx: usize,
+    ) -> std::ops::Range<usize> {
+        let count = |image| crate::preload::faded_parts(&self.viewport, image).len();
+        let before = images.iter().take(idx).map(count).sum::<usize>();
+        let start = images.len() + before;
+        start..start + images.get(idx).map_or(0, count)
+    }
+
     /// acrender: the screen has another density, which `image-set()`s may have another image for
     fn choose_from_image_sets(&mut self) {
         use acss::values::content::{ContentOf, ItemOf};
@@ -2901,8 +2914,9 @@ impl BaseDocument {
             let layers = (groups.background_image().0.iter())
                 .chain(&groups.mask_image().0)
                 .chain([groups.border_image_source()]);
-            let is_set =
-                |image: &acss::values::image::ComputedImage| matches!(image, ImageOf::Set(_));
+            let is_set = |image: &acss::values::image::ComputedImage| {
+                matches!(image, ImageOf::Set(_) | ImageOf::CrossFade(_))
+            };
             if layers.into_iter().any(is_set) || self.nodes.first_line_style(id).is_some() {
                 self.pending_style_image_nodes.push(id);
             }
