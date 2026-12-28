@@ -199,3 +199,45 @@ fn a_gradient_with_no_way_to_go_is_its_last_color() {
         );
     }
 }
+
+#[test]
+fn a_gradient_of_old_starts_at_the_side_it_names() {
+    let old = |rest: &str| line(&format!("-webkit-linear-gradient({rest}, red, blue)"));
+    assert_eq!(old("top"), [50.0, 0.0, 50.0, 50.0]);
+    assert_eq!(old("right"), [100.0, 25.0, 0.0, 25.0]);
+    // from corner to corner
+    assert_eq!(old("left top"), [0.0, 0.0, 100.0, 50.0]);
+    // counted from three o'clock to the left
+    assert_eq!(old("0"), [0.0, 25.0, 100.0, 25.0]);
+    assert_eq!(old("90deg"), [50.0, 50.0, 50.0, 0.0]);
+    assert_eq!(
+        line("-webkit-gradient(linear, 10 20%, right bottom, from(red), to(blue))"),
+        [10.0, 10.0, 100.0, 50.0]
+    );
+}
+
+#[test]
+fn a_gradient_between_points_sorts_its_stops() {
+    let stops = "color-stop(.8, blue), color-stop(.2, red)";
+    let (sorted, _) = gradient(
+        &format!("-webkit-gradient(linear, 0 0, 10 0, {stops})"),
+        1.0,
+    );
+    let colors = [0.1, 0.5, 0.9].map(|at| color(&sorted, at));
+    assert_eq!(colors, [[255, 0, 0], [128, 0, 128], [0, 0, 255]]);
+    let (flat, _) = gradient(&format!("-webkit-gradient(linear, 5 5, 5 5, {stops})"), 1.0);
+    assert_eq!(color(&flat, 0.0), [0, 0, 255]);
+}
+
+#[test]
+fn a_gradient_between_circles_has_both() {
+    let css = "-webkit-gradient(radial, 10 20, 5, center center, 30, from(red), to(blue))";
+    let (circles, own) = gradient(css, 2.0);
+    let GradientKind::Radial(circle) = circles.kind else {
+        panic!("not radial");
+    };
+    assert_eq!(own, kurbo::Affine::IDENTITY);
+    assert_eq!(circle.start_center, (20.0, 40.0).into());
+    assert_eq!(circle.end_center, (100.0, 50.0).into());
+    assert_eq!((circle.start_radius, circle.end_radius), (10.0, 60.0));
+}

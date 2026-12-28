@@ -12,10 +12,11 @@ use acdom::acss::values::gradient::{
 };
 use acdom::ramp::Mixing;
 use color::{ColorSpaceTag, DynamicColor, HueDirection, Srgb};
-use kurbo::{Affine, Point, Rect, Vec2};
+use kurbo::{Affine, Line, Point, Rect, Vec2};
 use peniko::{ColorStop, Extend, Gradient, InterpolationAlphaSpace};
 use std::f32::consts::TAU;
 
+mod legacy;
 mod tile;
 pub(crate) use tile::{ends_between_pixels, repeated};
 
@@ -32,6 +33,11 @@ pub(crate) fn to_peniko_gradient(
     match &gradient.kind {
         Kind::Linear(direction) => (linear(style, direction, gradient, rect, scale), None),
         Kind::Radial {
+            shape,
+            size,
+            position,
+        }
+        | Kind::WebkitRadial {
             shape,
             size,
             position,
@@ -54,6 +60,14 @@ pub(crate) fn to_peniko_gradient(
             let own = Affine::scale_non_uniform(radii.x, radii.y);
             let stops = stops(style, gradient, radii.x / scale);
             (radial(stops, gradient.repeating), Some(place * own))
+        }
+        Kind::WebkitLinear(direction) => {
+            let along = legacy::line(direction, rect);
+            (on_line(style, gradient, along, scale), None)
+        }
+        Kind::Webkit { from, to, radii } => {
+            let ends = [from, to].map(|end| legacy::point(end, style, rect, scale));
+            legacy::between(style, gradient, ends, *radii, scale)
         }
         Kind::Conic { from, position } => {
             let center = center(style, position, rect, scale);
@@ -92,9 +106,19 @@ fn linear(
         None => Vec2::new(0.0, 1.0),
     };
     let length = (w * along.x).abs() + (h * along.y).abs();
-    let start = rect.center() - along * (length / 2.0);
-    let at = |offset: f32| start + along * (length * f64::from(offset));
-    let stops = stops(style, gradient, length / scale);
+    let half = along * (length / 2.0);
+    let line = Line::new(rect.center() - half, rect.center() + half);
+    on_line(style, gradient, line, scale)
+}
+
+/// The gradient whose line goes from one end of `line` to the other (device px)
+fn on_line(style: &ComputedStyle, gradient: &ComputedGradient, line: Line, scale: f64) -> Gradient {
+    let along = line.p1 - line.p0;
+    if along == Vec2::ZERO {
+        return solid(&stops(style, gradient, 1.0));
+    }
+    let at = |offset: f32| line.p0 + along * f64::from(offset);
+    let stops = stops(style, gradient, along.hypot() / scale);
     let Some((first, last)) = ends(&stops) else {
         return solid(&stops);
     };
