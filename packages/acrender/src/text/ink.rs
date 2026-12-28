@@ -139,8 +139,7 @@ impl InkRun<'_> {
 }
 
 /// `whole` without the stretches `gaps` (in any order)
-pub(super) fn without(whole: &[(f64, f64)], gaps: &mut [(f64, f64)]) -> Vec<(f64, f64)> {
-    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+pub(super) fn without(whole: &[(f64, f64)], gaps: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let mut kept = Vec::new();
     for &(x0, x1) in whole {
         let mut from = x0;

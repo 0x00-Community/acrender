@@ -149,3 +149,59 @@ fn the_line_under_a_ruby_base_is_as_wide_as_its_annotation() {
     let (x0, x1) = across("<ruby><u>H</u><rt>HHHHHHHH</rt></ruby>");
     near((x0, x1), (four * 0.375, four * 0.625));
 }
+
+/// How much shorter each line in the page is at its left and its right end with `inset` than without
+fn insets(inset: &str, css: &str, content: &str) -> Vec<(i32, i32)> {
+    let of = |inset: &str| {
+        let css = format!(
+            "width: 200px; text-decoration-skip-ink: none; {css}; --in: {inset}; \
+             text-decoration-line: underline; text-decoration-inset: var(--in)"
+        );
+        lines(&css, content).0
+    };
+    let (plain, with) = (of("0px"), of(inset));
+    assert_eq!(plain.len(), with.len());
+    let pairs = plain.iter().zip(&with);
+    let by = pairs.map(|(a, b)| ((b.0 - a.0).round() as i32, (a.1 - b.1).round() as i32));
+    by.collect()
+}
+
+#[test]
+fn insets_are_at_the_ends_of_the_box() {
+    let two = "HHHH HHHH";
+    assert_eq!(insets("10px 30px", "", "HH"), [(10, 30)]);
+    assert_eq!(insets("10px 30px", "", two), [(10, 0), (0, 30)]);
+    assert_eq!(insets("-10px -30px", "", two), [(-10, 0), (0, -30)]);
+    assert_eq!(
+        insets("10px 30px", "direction: rtl", two),
+        [(0, 10), (30, 0)]
+    );
+    let clone = "box-decoration-break: clone";
+    assert_eq!(insets("10px 30px", clone, two), [(10, 30), (10, 30)]);
+    // of all the lines
+    let whole: f64 = (lines("width: 200px; text-decoration: underline", two)
+        .0
+        .iter())
+    .map(|line| line.1 - line.0)
+    .sum();
+    let tenth = (whole / 10.0).round() as i32;
+    assert_eq!(insets("10%", "", two), [(tenth, 0), (0, tenth)]);
+    assert_eq!(insets("auto", "", two), [(1, 0), (0, 1)]);
+    // of each element by itself
+    let inner = "<u style='text-decoration-inset: var(--in)'>HH</u>";
+    let own = format!("{inner}<b style='text-decoration: none'>H</b>{inner}");
+    assert_eq!(
+        insets("10px", "text-decoration: none !important", &own),
+        [(10, 10), (10, 10)]
+    );
+}
+
+#[test]
+fn lines_go_on_in_a_box_that_is_none() {
+    let floats = "<b style='display: contents; float: left'>HH</b>";
+    assert_eq!(lines("text-decoration: underline", floats).0.len(), 1);
+    let out = "<b style='display: contents; position: absolute'>HH</b>";
+    assert_eq!(lines("text-decoration: underline", out).0.len(), 1);
+    let float = "<b style='float: left'>HH</b>";
+    assert_eq!(lines("text-decoration: underline", float).0, []);
+}

@@ -1,13 +1,16 @@
 use acde_scene::PaintScene;
-use acdom::acss::properties::keywords::TextDecorationStyle;
+use acdom::acss::properties::keywords::{BoxDecorationBreak, Direction, TextDecorationStyle};
 use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::{ComputedThickness, DecorationLine, ThicknessOf};
 use acdom::acss::values::display::Display;
 use acdom::acss::values::length::ComputedMargin;
 use acdom::acss::values::text::{ComputedTextDecorationInset, TextDecorationInsetOf};
+use acdom::node::TextLayout;
 use acdom::{BaseDocument, NodeId};
 use kurbo::{Affine, BezPath, Cap, Circle, Rect, Shape, Stroke};
+use parley::PositionedLayoutItem;
 use peniko::Fill;
+use std::collections::HashMap;
 
 use super::ink::{self, InkCache, InkRun};
 use super::{WinAscentCache, snap_to_device, win_ascent};
@@ -60,8 +63,12 @@ pub(super) struct ResolvedDecoration {
     pub(super) underline_under: bool,
     /// Whether `text-underline-position: from-font` is in effect.
     pub(super) underline_from_font: bool,
-    /// `text-decoration-inset`. Resolved per run.
+    /// `text-decoration-inset`. Resolved per line.
     pub(super) inset: ComputedTextDecorationInset,
+    /// Whether each line has both insets (`box-decoration-break: clone`)
+    pub(super) cloned: bool,
+    /// Whether the start of the box is on the right
+    pub(super) rtl: bool,
 }
 
 /// acss's `text-decoration-line` bits (`underline overline line-through blink`)
@@ -140,6 +147,8 @@ pub(super) fn resolve_decoration_entry(
             underline_under: position.line == Some(true),
             underline_from_font: position.line == Some(false),
             inset: g.text_decoration_inset().clone(),
+            cloned: *g.box_decoration_break() == BoxDecorationBreak::Clone,
+            rtl: *g.direction() == Direction::Rtl,
         }
     });
 
@@ -180,6 +189,8 @@ const BESIDE: f64 = 0.5;
 /// spanning the box rather than one segment per run.
 pub(super) struct LineDecoration {
     pub(super) node_id: NodeId,
+    /// acrender: whether it is of the box as `::first-line` has it
+    pub(super) first_line: bool,
     /// acrender: how far the relatively positioned spans of the runs it is drawn under move them
     /// (device px)
     pub(super) shift: kurbo::Vec2,
@@ -228,13 +239,121 @@ impl LineDecoration {
             return vec![(color, all)];
         }
         let mut selected: Vec<_> = self.selected.iter().map(|&(x0, x1, _)| (x0, x1)).collect();
-        let mut parts = vec![(color, ink::without(&all, &mut selected))];
+        selected.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut parts = vec![(color, ink::without(&all, &selected))];
         parts.extend(
             self.selected
                 .iter()
                 .map(|&(x0, x1, color)| (color, vec![(x0, x1)])),
         );
         parts
+    }
+}
+
+/// acrender: the lines of the text that a decorating box draws under, and how wide it is on all of them
+/// together (device px)
+pub(super) struct Across {
+    first: usize,
+    last: usize,
+    width: f64,
+}
+
+impl Across {
+    /// Those of the text of `node`, the inline root of `text` or a box in it or around it
+    pub(super) fn of(doc: &BaseDocument, text: &TextLayout, node: NodeId) -> Self {
+        let rtl = text.layout.is_rtl();
+        let mut found: Option<Self> = None;
+        let mut known: HashMap<NodeId, bool> = HashMap::new();
+        for (index, line) in text.layout.lines().enumerate() {
+            let strip = acdom::node::hanging_white_space(&line, rtl);
+            let mut ends: Option<(f32, f32)> = None;
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(run) = item else {
+                    continue;
+                };
+                let id = run.style().brush.id;
+                let is_under = *known.entry(id).or_insert_with(|| {
+                    let boxes = std::iter::successors(doc.get_node(id), |at| at.decorated_around());
+                    boxes.into_iter().any(|at| at.id == node)
+                });
+                let whole = (run.offset(), run.offset() + run.advance());
+                if is_under && let Some((x0, x1)) = without_hanging(doc, id, whole, strip) {
+                    ends = Some(ends.map_or((x0, x1), |(a, b)| (a.min(x0), b.max(x1))));
+                }
+            }
+            let Some((x0, x1)) = ends else {
+                continue;
+            };
+            let found = found.get_or_insert(Self {
+                first: index,
+                last: index,
+                width: 0.0,
+            });
+            found.last = index;
+            found.width += f64::from(x1 - x0);
+        }
+        found.unwrap_or(Self {
+            first: 0,
+            last: 0,
+            width: 0.0,
+        })
+    }
+}
+
+/// acrender: the part of a run of the text of `node`, from `x0` to `x1`, that lines are drawn under: not the
+/// white space (`strip`) the line ends with, unless it is kept
+pub(super) fn without_hanging(
+    doc: &BaseDocument,
+    node: NodeId,
+    (x0, x1): (f32, f32),
+    strip: Option<(f32, f32)>,
+) -> Option<(f32, f32)> {
+    let keeps = (doc.get_node(node)).is_some_and(|node| node.preserves_white_space());
+    match keeps {
+        true => Some((x0, x1)),
+        false => acdom::node::outside_hanging(x0, x1, strip),
+    }
+}
+
+impl ResolvedDecoration {
+    /// acrender: how much shorter the line is at its left and its right end on the line `index`, where it
+    /// is `width` wide (device px), as in Chrome 159: the insets are at the start of the first line of the
+    /// box and at the end of the last one, and percentages are of all its lines
+    fn insets(
+        &self,
+        index: usize,
+        width: f64,
+        scale: f64,
+        across: impl FnOnce() -> Option<Across>,
+    ) -> [f64; 2] {
+        let none = |inset: &ComputedLp| {
+            [0.0, 100.0].map(|all| values::resolve(inset, all, self.zoom)) == [0.0; 2]
+        };
+        let sides = match &self.inset {
+            TextDecorationInsetOf::Auto => [None; 2],
+            TextDecorationInsetOf::Sides(start, end) if none(start) && none(end) => {
+                return [0.0; 2];
+            }
+            TextDecorationInsetOf::Sides(start, end) => [Some(start), Some(end)],
+        };
+        let across = (!self.cloned).then(across).flatten().unwrap_or(Across {
+            first: index,
+            last: index,
+            width,
+        });
+        let of = |side: usize, at: usize| match sides[side] {
+            _ if at != index => 0.0,
+            Some(inset) => {
+                let all = (across.width / scale) as f32;
+                values::resolve(inset, all, self.zoom) as f64 * scale
+            }
+            None => scale,
+        };
+        let [start, end] = [of(0, across.first), of(1, across.last)];
+        match self.rtl {
+            true => [end, start],
+            false => [start, end],
+        }
     }
 }
 
@@ -492,25 +611,154 @@ impl Wave {
     }
 }
 
-/// Paint the decorations accumulated for one line, one line per decorating box.
+/// acrender: the lines of one decorating box on a line of text, where they are
+pub(super) struct Lines<'a> {
+    /// What moves them: the relatively positioned spans of the runs they are drawn under
+    pub(super) shift: kurbo::Vec2,
+    style: TextDecorationStyle,
+    /// The stretches they are drawn on, in order, and the ends of the text there
+    covered: Vec<(f64, f64)>,
+    ends: (f64, f64),
+    strokes: Vec<OneLine>,
+    /// The stretches in each colour: that of the box, and those of selected text
+    parts: Vec<(Color, Vec<(f64, f64)>)>,
+    screen: &'a crate::render::Screen<'a>,
+}
+
+/// One of them: under the text, over it or through it
+struct OneLine {
+    through: bool,
+    /// Its upper edge
+    y: f64,
+    size: f64,
+    away: f64,
+    /// What is left out around the glyphs that cross it
+    gaps: Vec<(f64, f64)>,
+}
+
+impl OneLine {
+    /// Where the second line of a `double` one is from the first: that through the text has it below
+    fn double_dir(&self) -> f64 {
+        if self.away < 0.0 { -1.0 } else { 1.0 }
+    }
+
+    /// From where to where a line of `style` is whose upper edge is at `top`
+    fn band(&self, style: TextDecorationStyle, top: f64) -> (f64, f64) {
+        let second = self.size + 1.0;
+        match style {
+            TextDecorationStyle::Double if self.double_dir() < 0.0 => {
+                (top - second, top + self.size)
+            }
+            TextDecorationStyle::Double => (top, top + second + self.size),
+            TextDecorationStyle::Wavy => {
+                let wave = Wave::of(self.size);
+                let axis = wave.axis(top, self.away);
+                (axis - wave.reach, axis + wave.reach)
+            }
+            _ => (top, top + self.size),
+        }
+    }
+}
+
+impl Lines<'_> {
+    /// Draws those that are (or are not) through the text, or all; `over` is the shadow of the text there:
+    /// its colour, and from where to where that is
+    pub(super) fn paint(
+        &self,
+        scene: &mut impl PaintScene,
+        transform: Affine,
+        through: Option<bool>,
+        over: Option<(Color, (f64, f64))>,
+    ) {
+        let shadow = over.map(|(color, (x0, x1))| {
+            // (the ends of the lines may be past those of the text)
+            let x0 = if x0 <= self.ends.0 + BESIDE {
+                f64::NEG_INFINITY
+            } else {
+                x0
+            };
+            let x1 = if x1 >= self.ends.1 - BESIDE {
+                f64::INFINITY
+            } else {
+                x1
+            };
+            [(color, vec![(x0, x1)])]
+        });
+        let parts = shadow
+            .as_ref()
+            .map_or(&self.parts[..], |shadow| &shadow[..]);
+        for line in &self.strokes {
+            if through.is_some_and(|through| through != line.through) {
+                continue;
+            }
+            let top = snap_to_device(transform, [0.0, line.y, 0.0, 0.0])[1];
+            let away = match self.style {
+                TextDecorationStyle::Wavy => line.away,
+                _ => line.double_dir(),
+            };
+            for (color, stretches) in parts {
+                let stretches = ink::without(stretches, &line.gaps);
+                for &(x0, x1) in &self.covered {
+                    let from = stretches.partition_point(|stretch| stretch.1 <= x0);
+                    let to = stretches.partition_point(|stretch| stretch.0 < x1);
+                    draw_decoration_line(
+                        scene,
+                        transform,
+                        (x0, x1),
+                        (top, line.size),
+                        &stretches[from..to.max(from)],
+                        &acde_scene::Paint::from(*color),
+                        away,
+                        self.style,
+                        self.screen,
+                    );
+                }
+            }
+        }
+    }
+
+    /// What they take of the line between two places
+    pub(super) fn bounds(&self, (x0, x1): (f64, f64)) -> Rect {
+        let ends = (self.covered.first().zip(self.covered.last()))
+            .map_or((x0, x1), |(first, last)| (first.0.min(x0), last.1.max(x1)));
+        let bands = (self.strokes.iter()).map(|line| line.band(self.style, line.y));
+        let (top, bottom) = bands.fold((f64::INFINITY, f64::NEG_INFINITY), |all, band| {
+            (all.0.min(band.0), all.1.max(band.1))
+        });
+        match top <= bottom {
+            true => Rect::new(ends.0, top - 1.0, ends.1, bottom + 1.0),
+            false => Rect::new(x0, 0.0, x0, 0.0),
+        }
+    }
+}
+
+/// acrender: where the lines of the decorations gathered for a line of text are, for each decorating box
 #[allow(clippy::too_many_arguments)]
-pub(super) fn flush_line_decorations(
-    scene: &mut impl PaintScene,
+pub(super) fn lines_of<'a>(
     transform: Affine,
     scale: f64,
     deco_boxes: &[LineDecoration],
     win_ascent_ratios: &mut WinAscentCache,
-    of_the_line: impl Fn(NodeId) -> bool,
-    line_baseline: f32,
+    doc: &BaseDocument,
+    text: Option<&TextLayout>,
+    (index, line_baseline): (usize, f32),
     masked: bool,
-    screen: &crate::render::Screen<'_>,
+    screen: &'a crate::render::Screen<'a>,
     (inks, ink_cache): (&[InkRun<'_>], &mut InkCache),
-) {
-    // Draw innermost boxes first so ancestors' decorations paint on top, matching the
-    // per-run drawing order this replaced (`stack.iter().rev()`).
-    for acc in deco_boxes.iter().rev() {
+) -> Vec<Lines<'a>> {
+    let mut all = Vec::with_capacity(deco_boxes.len());
+    for acc in deco_boxes {
         let transform = transform * Affine::translate(acc.shift);
         let deco = &acc.deco;
+        let mut lines = Lines {
+            shift: acc.shift,
+            style: deco.style,
+            covered: Vec::new(),
+            ends: (0.0, 0.0),
+            strokes: Vec::new(),
+            parts: Vec::new(),
+            screen,
+        };
         // Prefer the decorating box's own font; fall back to the first run it covers.
         let geom = match (&acc.own, &acc.first) {
             (Some(own), _) => own.clone(),
@@ -519,46 +767,42 @@ pub(super) fn flush_line_decorations(
                 // A descendant run's baseline may be shifted by `vertical-align`, but the
                 // decoration is positioned from the decorating box's own baseline. For the
                 // inline root and the blocks around it that is the line's baseline.
-                if of_the_line(acc.node_id) {
+                if doc
+                    .get_node(acc.node_id)
+                    .is_none_or(|node| !node.is_non_atomic_inline())
+                {
                     geom.baseline = line_baseline;
                 }
                 geom
             }
-            (None, None) => continue,
+            (None, None) => {
+                all.push(lines);
+                continue;
+            }
         };
         let geom = &geom;
         let covered = acc.stretches();
         let (Some(first), Some(last)) = (covered.first(), covered.last()) else {
+            all.push(lines);
             continue;
         };
         let (min_x, max_x) = (first.0, last.1);
         let width = max_x - min_x;
         if width <= 0.0 {
+            all.push(lines);
             continue;
         }
         let color = if masked { Color::BLACK } else { deco.color };
-        let parts = acc.parts(color);
+        lines.parts = acc.parts(color);
+        lines.ends = (min_x, max_x);
 
-        // `text-decoration-inset` shortens (or, when negative, extends) the line from the
-        // inline-start/end edges. Percentages resolve against the decoration line length
-        // (the box's total advance on this line); `auto` is no inset.
-        let (inset_start, inset_end) = match &deco.inset {
-            TextDecorationInsetOf::Sides(start, end) => {
-                // The extent is in device pixels; convert to CSS pixels so the resolved
-                // result can be scaled back.
-                let line_length = (width / scale) as f32;
-                (
-                    values::resolve(start, line_length, deco.zoom) as f64 * scale,
-                    values::resolve(end, line_length, deco.zoom) as f64 * scale,
-                )
-            }
-            TextDecorationInsetOf::Auto => (0.0, 0.0),
-        };
-
-        // (the insets are from the box's start/end edges, assuming LTR: start is the left edge; negative
-        // ones extend the line past the text)
-        let (start, end) = (min_x + inset_start, max_x - inset_end);
-        let covered: Vec<(f64, f64)> = (covered.iter())
+        // `text-decoration-inset` shortens the line, or extends it past the text where it is negative
+        let [left, right] = deco.insets(index, width, scale, || {
+            text.filter(|_| !acc.first_line)
+                .map(|text| Across::of(doc, text, acc.node_id))
+        });
+        let (start, end) = (min_x + left, max_x - right);
+        lines.covered = (covered.iter())
             .map(|&(x0, x1)| {
                 (
                     if x0 == min_x { start } else { x0.max(start) },
@@ -568,52 +812,26 @@ pub(super) fn flush_line_decorations(
             .filter(|(x0, x1)| x1 > x0)
             .collect();
 
-        // acrender: one line of it, `below` the baseline (its upper edge, in whole device pixels);
+        // One line of it, `below` the baseline (its upper edge, in whole device pixels);
         // under- and overlines are left out around the glyphs that cross them
-        let mut draw = |below: f64, size: f64, away: f64, skips: bool| {
-            // the second line of a `double` line through the text is under the first
-            let double_dir = if away < 0.0 { -1.0 } else { 1.0 };
-            let top = snap_to_device(transform, [0.0, geom.baseline as f64 + below, 0.0, 0.0])[1];
-            let mut gaps = Vec::new();
-            if skips && !acc.runs.is_empty() {
-                let second = size + 1.0;
-                let band = match deco.style {
-                    TextDecorationStyle::Double if double_dir < 0.0 => (top - second, top + size),
-                    TextDecorationStyle::Double => (top, top + second + size),
-                    TextDecorationStyle::Wavy => {
-                        let wave = Wave::of(size);
-                        let axis = wave.axis(top, away);
-                        (axis - wave.reach, axis + wave.reach)
-                    }
-                    _ => (top, top + size),
-                };
+        let mut draw = |below: f64, size: f64, away: f64, through: bool| {
+            let mut line = OneLine {
+                through,
+                y: geom.baseline as f64 + below,
+                size,
+                away,
+                gaps: Vec::new(),
+            };
+            if !through && !acc.runs.is_empty() {
+                let top = snap_to_device(transform, [0.0, line.y, 0.0, 0.0])[1];
+                let band = line.band(deco.style, top);
                 let reach = size.min(MOST_REACH * scale);
                 for &run in &acc.runs {
-                    inks[run].crossings(ink_cache, band, reach, &mut gaps);
+                    inks[run].crossings(ink_cache, band, reach, &mut line.gaps);
                 }
+                line.gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
             }
-            for (color, stretches) in &parts {
-                let stretches = ink::without(stretches, &mut gaps);
-                let away = match deco.style {
-                    TextDecorationStyle::Wavy => away,
-                    _ => double_dir,
-                };
-                for &(x0, x1) in &covered {
-                    let from = stretches.partition_point(|stretch| stretch.1 <= x0);
-                    let to = stretches.partition_point(|stretch| stretch.0 < x1);
-                    draw_decoration_line(
-                        scene,
-                        transform,
-                        (x0, x1),
-                        (top, size),
-                        &stretches[from..to.max(from)],
-                        &acde_scene::Paint::from(*color),
-                        away,
-                        deco.style,
-                        screen,
-                    );
-                }
-            }
+            lines.strokes.push(line);
         };
 
         if deco.line & UNDERLINE != 0 {
@@ -647,7 +865,7 @@ pub(super) fn flush_line_decorations(
             };
 
             // A `double` underline extends downward, away from the text.
-            draw(below, size, 1.0, true);
+            draw(below, size, 1.0, false);
         }
         if deco.line & OVERLINE != 0 {
             // Fonts don't provide a dedicated overline metric, so reuse the underline
@@ -670,7 +888,7 @@ pub(super) fn flush_line_decorations(
                 win_ascent(win_ascent_ratios, &geom.font, geom.font_size).unwrap_or(geom.ascent);
 
             // A `double` overline extends upward, away from the text.
-            draw(-(ascent as f64).round() - size, size, -1.0, true);
+            draw(-(ascent as f64).round() - size, size, -1.0, false);
         }
         if deco.line & LINE_THROUGH != 0 {
             let (thickness, size) = decoration_size(
@@ -691,9 +909,11 @@ pub(super) fn flush_line_decorations(
             let above = (ascent as f64).round() / 3.0 + thickness / 2.0;
 
             // acrender: to the nearest pixel, the lower of two (Chrome 159)
-            draw(-(above - 0.5).ceil(), size, 0.0, false);
+            draw(-(above - 0.5).ceil(), size, 0.0, true);
         }
+        all.push(lines);
     }
+    all
 }
 
 /// acrender: the most a line stops short of a glyph, in CSS pixels (its thickness otherwise)

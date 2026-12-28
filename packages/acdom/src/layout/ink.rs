@@ -16,6 +16,7 @@ use acss::values::effects::ComputedFilterFunction;
 use acss::values::image::ImageOf;
 use acss::values::length::ComputedMargin;
 use acss::values::outline::ComputedOutlineOffset;
+use acss::values::text::TextDecorationInsetOf;
 use kurbo::Rect;
 
 use crate::node::TextLayout;
@@ -198,10 +199,16 @@ pub(crate) struct TextInk {
     pub outlines: bool,
 }
 
+/// How wide the outlines of the glyphs are drawn, half of it inside them (CSS px)
+fn text_stroke_width(style: &ComputedStyle) -> f32 {
+    style.groups._webkit_text_stroke_width().0 * style.effective_zoom()
+}
+
 /// How far the ink of a run of text in `style` reaches past its piece of the line (its advance,
 /// the line box): its glyphs and decorations within one em, more for an explicit underline offset
-/// or thickness, and its text shadows (offset, and blur as far as acrender draws it)
-pub fn text_outsets(style: &ComputedStyle) -> Outsets {
+/// or thickness, and its text shadows (offset, and blur as far as acrender draws it). `along` is how long
+/// all the lines are together, for a decoration line that is longer than its text by a part of that
+pub fn text_outsets(style: &ComputedStyle, along: f64) -> Outsets {
     let g = &style.groups;
     let zoom = style.effective_zoom();
     let em = (g.font_size().px * zoom) as f64;
@@ -216,6 +223,16 @@ pub fn text_outsets(style: &ComputedStyle) -> Outsets {
     };
     glyphs.top += offset + thickness;
     glyphs.bottom += offset + thickness;
+    if let TextDecorationInsetOf::Sides(start, end) = g.text_decoration_inset() {
+        let beyond = [start, end]
+            .map(|inset| -inset.zoomed(zoom).resolve(along as f32))
+            .into_iter()
+            .fold(0.0, f32::max) as f64;
+        glyphs.left += beyond;
+        glyphs.right += beyond;
+    }
+    // (its corners reach as far as its width twice over: they are cut off at a miter of 4)
+    glyphs = glyphs.add(Outsets::all(f64::from(text_stroke_width(style)) * 2.0));
     let mut outsets = glyphs;
     for shadow in g.text_shadow().0.iter() {
         let reach = shadow.blur as f64 * zoom as f64 * 1.5;
@@ -259,7 +276,10 @@ pub(crate) fn text_ink(
     // (an element's reach, shift and layer are the same for each of its items, and the rects below
     // move monotonically with an item's bounds, so a piece's rects are the bounds of its items')
     let root = nodes.get(root_id);
-    let lines_around = root.and_then(|root| root.outsets_of_decorations_around());
+    // (how long all the lines are together, for lines that are longer than their text by a part of that)
+    let lengths = text.layout.lines().map(|line| line.metrics().advance);
+    let along = f64::from(lengths.sum::<f32>()) / scale;
+    let lines_around = root.and_then(|root| root.outsets_of_decorations_around(along));
     for piece in &text.pieces {
         let Some(style) = nodes.get(piece.node).and_then(|node| node.style()) else {
             continue;
@@ -272,7 +292,7 @@ pub(crate) fn text_ink(
             &mut outlines,
         );
         if piece.run {
-            reach = reach.max(text_outsets(style));
+            reach = reach.max(text_outsets(style, along));
             reach = lines_around.map_or(reach, |lines| reach.max(lines));
         }
         let (layer, shift) = text.placement(root_id, piece);

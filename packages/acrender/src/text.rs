@@ -28,16 +28,17 @@ mod emphasis; // acrender
 mod ink;
 mod line_run; // acrender
 mod order; // acrender
+mod painted; // acrender
 mod pieces;
 mod shadow;
 #[cfg(test)]
 mod tests;
 use decoration::{
-    DecorationRunGeometry, DecorationStackEntry, LineDecoration, flush_line_decorations,
-    resolve_decoration_entry,
+    DecorationRunGeometry, DecorationStackEntry, LineDecoration, lines_of, resolve_decoration_entry,
 };
 use ink::{InkCache, InkRun, east_asian_glyphs};
 use line_run::LineRun;
+use painted::PaintedRun;
 
 pub(crate) use shadow::{TextShadow, text_shadows};
 
@@ -1402,6 +1403,7 @@ pub(crate) fn stroke_text<'a>(
         deco_at.clear();
         // acrender: the runs its decoration lines are left out around
         let mut inks: Vec<InkRun<'_>> = Vec::new();
+        let mut runs: Vec<PaintedRun<'_>> = Vec::new();
         // acrender: the rooms beside the bases of ruby annotations on this line
         let mut rooms: Vec<(NodeId, f64, f64)> = Vec::new();
 
@@ -1468,9 +1470,7 @@ pub(crate) fn stroke_text<'a>(
                     continue;
                 }
                 let run = glyph_run.run();
-                let font = run.font();
                 let font_size = run.font_size();
-                let metrics = run.font_metrics();
                 let style = glyph_run.style();
                 if let Some(only) = mask.and_then(|m| m.only) {
                     if !inside(doc, style.brush.id, only) {
@@ -1482,10 +1482,6 @@ pub(crate) fn stroke_text<'a>(
                 }
                 let run_style = doc.text_style(style.brush);
                 let synthetic = Synthetic::of(run, run_style.map(|style| &**style));
-                let glyph_xform = synthetic.slant;
-
-                let css_font_size = font_size as f64 / scale;
-
                 // Reconcile the stack with this run's ancestor path (inline root -> run
                 // node): keep what the stack shares of it, pop the rest, and resolve styles
                 // only for the newly-descended nodes. acrender: the walk up from the run stops
@@ -1556,7 +1552,6 @@ pub(crate) fn stroke_text<'a>(
                     cut = Some(f32::NAN);
                 }
 
-                let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
                 let blank = typed
                     .filter(|_| !glyph_run.hyphen)
                     .map_or(Vec::new(), |text| tab_glyphs(&glyph_run, text));
@@ -1567,157 +1562,44 @@ pub(crate) fn stroke_text<'a>(
                     .and_then(|s| s.look(style.brush.id))
                     .map(|look| (look, selected_glyphs(&glyph_run, selected_here)))
                     .filter(|(_, chosen)| chosen.contains(&true));
-                let is_selected =
-                    |index: usize| look.as_ref().is_some_and(|(_, chosen)| chosen[index]);
-                let glyphs = |chosen: Option<bool>| {
-                    glyph_run
-                        .positioned_glyphs()
-                        .enumerate()
-                        .filter(|(index, _)| !blank.contains(index))
-                        .filter(move |(index, _)| chosen.is_none_or(|c| is_selected(*index) == c))
-                        .map(|(_, glyph)| glyph)
-                        .take_while(|g| cut_here.is_none_or(|(limit, _)| g.x + g.advance <= limit))
-                        .map(|glyph| acde_scene::Glyph {
-                            id: glyph.id as _,
-                            x: glyph.x,
-                            y: glyph.y,
-                        })
-                };
-                // acrender: moved with the relatively positioned spans it is in
-                let moved = moves.of(style.brush.id);
-                let line_transform = transform;
-                let transform = transform * Affine::translate(moved);
-                let count = |c: bool| match &look {
-                    Some((_, chosen)) => chosen.iter().filter(|is| **is == c).count(),
-                    None => usize::from(!c),
-                };
-                let paint_glyphs =
-                    |scene: &mut _, paint: Color, at: Affine, chosen: Option<bool>| {
-                        if chosen.is_some_and(|c| count(c) == 0) {
-                            return;
-                        }
-                        PaintScene::draw_glyphs(
-                            scene,
-                            font,
-                            font_size,
-                            !FONT_EMBOLDEN_ENABLED, // hint
-                            normalized_coords,
-                            embolden,
-                            Fill::NonZero,
-                            &acde_scene::Paint::from(paint),
-                            1.0, // alpha
-                            at,
-                            glyph_xform,
-                            glyphs(chosen),
-                        )
-                    };
                 let marks = emphasis::Marks::of(doc, &glyph_run, root_text);
-                let marks = marks.map(|marks| marks.up_to(cut_here.map(|(limit, _)| limit)));
-                let rest = look.as_ref().map(|_| false);
+                let own = run_style.map(|style| &**style);
                 // acrender: the text of a box with `visibility: hidden` is not painted; decorations its
                 // ancestors propagate are still drawn under the visible text around it
-                let own = doc.text_style(style.brush);
-                if own.is_some_and(|own| !shown(own)) {
-                    if let (Some((_, x)), Some((_, marker))) = (cut_here, &ellipsis) {
-                        let root_color = color_of_root();
-                        draw_ellipsis_marker(
-                            scene,
-                            marker,
-                            root_style,
-                            (x, glyph_run.baseline()),
-                            root_color,
-                            line_transform,
-                            scale,
-                        );
-                    }
-                    continue;
-                }
-                if mask.is_none() {
-                    if let Some(own) = own {
-                        let x0 = glyph_run.offset() as f64;
-                        let baseline = glyph_run.baseline() as f64;
-                        let bounds = Rect::new(
-                            x0,
-                            baseline - metrics.ascent as f64,
-                            x0 + glyph_run.advance() as f64,
-                            baseline + metrics.descent as f64,
-                        );
-                        // acrender: the selected glyphs keep the text's own shadows only under
-                        // the default highlight
-                        shadow::draw_text_shadows(
-                            scene,
-                            text_shadows(own),
-                            scale,
-                            transform,
-                            bounds,
-                            |scene: &mut _, paint, at| {
-                                paint_glyphs(scene, paint, at, rest);
-                                if let Some(marks) = &marks {
-                                    marks.paint(scene, scale, paint, at);
-                                }
-                            },
-                        );
-                        let shadows = look.as_ref().and_then(|(l, _)| l.shadows.as_deref());
-                        shadow::draw_text_shadows(
-                            scene,
-                            shadows.unwrap_or_default().iter().copied(),
-                            scale,
-                            transform,
-                            bounds,
-                            |scene: &mut _, paint, at| paint_glyphs(scene, paint, at, Some(true)),
-                        );
-                    }
-                }
-                let shown = glyphs(None).count();
-                let source =
-                    source.filter(|_| blank.is_empty() && look.is_none() && !glyph_run.hyphen);
-                match source.and_then(|source| glyph_text(&glyph_run, source, shown)) {
-                    Some(text) => scene.draw_glyph_run(acde_scene::GlyphRunCommand {
-                        font_data: font.clone(),
-                        font_size,
-                        hint: !FONT_EMBOLDEN_ENABLED,
-                        normalized_coords: normalized_coords.to_vec(),
-                        embolden,
-                        style: Fill::NonZero.into(),
-                        brush: acde_scene::Paint::from(text_color),
-                        brush_alpha: 1.0,
-                        transform,
-                        glyph_transform: glyph_xform,
-                        glyphs: glyphs(None).collect(),
-                        text: Some(text),
-                    }),
-                    None => paint_glyphs(scene, text_color, transform, rest),
-                }
-                if let Some((look, _)) = &look {
-                    let color = look.color.unwrap_or(text_color);
-                    paint_glyphs(scene, color, transform, Some(true));
-                }
-                if let (Some(marks), Some(own)) = (&marks, own) {
-                    let color = color.unwrap_or_else(|| emphasis::color(own));
-                    marks.paint(scene, scale, color, transform);
-                }
-                // "…" in the box's own font and colour
-                if let (Some((_, x)), Some((_, marker))) = (cut_here, &ellipsis) {
-                    let root_color = color_of_root();
-                    draw_ellipsis_marker(
-                        scene,
-                        marker,
-                        root_style,
-                        (x, glyph_run.baseline()),
-                        root_color,
-                        line_transform,
-                        scale,
-                    );
-                }
-
+                let shown = run_style.is_none_or(|own| self::shown(own));
+                // acrender: moved with the relatively positioned spans it is in
+                let moved = moves.of(style.brush.id);
+                let x0 = glyph_run.offset();
+                runs.push(PaintedRun {
+                    style: own,
+                    synthetic,
+                    embolden,
+                    color: text_color,
+                    stroke: own.and_then(|own| painted::stroke_of(own, scale)),
+                    stroke_first: own.is_some_and(painted::is_stroked_first),
+                    shown,
+                    moved,
+                    cut: cut_here,
+                    blank,
+                    look,
+                    marks: marks.map(|marks| marks.up_to(cut_here.map(|(limit, _)| limit))),
+                    decorations: Vec::new(),
+                    across: (x0.into(), (x0 + glyph_run.advance()).into()),
+                    run: glyph_run,
+                });
                 // Accumulate this run's contribution to each decorating box on its ancestor
-                // path. The decoration is drawn once per box after the whole line has been
-                // walked (see `flush_line_decorations`), so mixed font sizes within a box
-                // produce a single straight line rather than one stepped segment per run.
+                // path. The decoration is drawn once per box for the whole line, so mixed font
+                // sizes within a box produce a single straight line rather than one stepped
+                // segment per run.
                 // acrender: only when some box on the path has a decoration
-                if decorated.is_empty() {
+                let Some(painted) = runs.last_mut().filter(|_| shown && !decorated.is_empty())
+                else {
                     continue;
-                }
+                };
+                let glyph_run = &painted.run;
+                let run = glyph_run.run();
+                let (font, metrics) = (run.font(), run.font_metrics());
+                let (style, css_font_size) = (glyph_run.style(), font_size as f64 / scale);
                 let geometry = DecorationRunGeometry {
                     baseline: glyph_run.baseline(),
                     ascent: metrics.ascent,
@@ -1735,17 +1617,12 @@ pub(crate) fn stroke_text<'a>(
                     (Some((_, x)), Some((_, marker))) => x + marker.advance(),
                     _ => run_x0 + glyph_run.advance(),
                 };
-                let kept = match doc
-                    .get_node(run_node_id)
-                    .is_some_and(|node| node.preserves_white_space())
-                {
-                    true => Some((run_x0, run_x1)),
-                    false => acdom::node::outside_hanging(run_x0, run_x1, strip),
-                };
+                let kept = decoration::without_hanging(doc, run_node_id, (run_x0, run_x1), strip);
                 let Some((run_x0, run_x1)) = kept else {
                     continue;
                 };
                 let (run_x0, run_x1) = (run_x0 as f64, run_x1 as f64);
+                painted.across = (run_x0, run_x1);
 
                 let skips = own.map(|own| *own.groups.text_decoration_skip_ink());
                 let ink_run = match skips {
@@ -1760,7 +1637,7 @@ pub(crate) fn stroke_text<'a>(
                                 .filter(|_| {
                                     skips == TextDecorationSkipInk::Auto && !glyph_run.hyphen
                                 })
-                                .map_or(Vec::new(), |text| east_asian_glyphs(&glyph_run, text)),
+                                .map_or(Vec::new(), |text| east_asian_glyphs(glyph_run, text)),
                         });
                         Some(inks.len() - 1)
                     }
@@ -1774,6 +1651,7 @@ pub(crate) fn stroke_text<'a>(
                     let idx = *deco_at.entry(key).or_insert_with(|| {
                         deco_boxes.push(LineDecoration {
                             node_id: entry.node_id,
+                            first_line: entry.first_line,
                             shift: moved,
                             deco: entry.decoration.clone().unwrap(),
                             covered: Vec::new(),
@@ -1784,10 +1662,11 @@ pub(crate) fn stroke_text<'a>(
                         });
                         deco_boxes.len() - 1
                     });
+                    painted.decorations.push(idx);
                     let acc = &mut deco_boxes[idx];
                     acc.cover(run_x0, run_x1);
                     acc.runs.extend(ink_run);
-                    if let Some(color) = look.as_ref().and_then(|(look, _)| look.color) {
+                    if let Some(color) = painted.look.as_ref().and_then(|(look, _)| look.color) {
                         let pieces = selected_here
                             .iter()
                             .map(|&(_, x0, x1)| (x0.max(run_x0), x1.min(run_x1), color));
@@ -1803,16 +1682,6 @@ pub(crate) fn stroke_text<'a>(
                     }
                 }
             }
-        }
-
-        // acrender: a line `-webkit-line-clamp` ends on that fits whole: "…" goes after it
-        if let (true, Some(limit), Some((_, marker))) = (clamped, cut, &ellipsis)
-            && !limit.is_nan()
-            && part.is_lines()
-        {
-            let color = color_of_root();
-            let at = (line_end, line.metrics().baseline);
-            draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
         }
 
         // acrender: a line under a base goes on under the rooms beside it, and
@@ -1835,18 +1704,89 @@ pub(crate) fn stroke_text<'a>(
             }
         }
 
-        flush_line_decorations(
-            scene,
-            transform,
-            scale,
-            deco_boxes,
-            win_ascent_ratios,
-            |id| (doc.get_node(id)).is_none_or(|node| !node.is_non_atomic_inline()),
-            line.metrics().baseline,
-            mask.is_some(),
-            screen,
-            (&inks, ink),
-        );
+        let decorations = match deco_boxes.is_empty() {
+            true => Vec::new(),
+            false => lines_of(
+                transform,
+                scale,
+                deco_boxes,
+                win_ascent_ratios,
+                doc,
+                root_text,
+                (index, line.metrics().baseline),
+                mask.is_some(),
+                screen,
+                (&inks, ink),
+            ),
+        };
+        if mask.is_none() {
+            painted::paint_shadows(scene, &runs, &decorations, transform, scale);
+        }
+        // (innermost boxes first: those around them are drawn over them)
+        let decorate = |scene: &mut _, through: bool| {
+            for lines in decorations.iter().rev() {
+                let at = transform * Affine::translate(lines.shift);
+                lines.paint(scene, at, Some(through), None);
+            }
+        };
+        decorate(scene, false);
+        for painted in &runs {
+            let at = transform * Affine::translate(painted.moved);
+            if painted.shown {
+                let stroke = painted.stroke.as_ref().map(|(_, stroke)| *stroke);
+                let stroke = color.or(stroke).unwrap_or(painted.color);
+                let count = painted.glyphs(None).count();
+                let source = source.filter(|_| {
+                    painted.blank.is_empty()
+                        && painted.look.is_none()
+                        && painted.stroke.is_none()
+                        && !painted.run.hyphen
+                });
+                let run = painted.run.run();
+                match source.and_then(|source| glyph_text(&painted.run, source, count)) {
+                    Some(text) => scene.draw_glyph_run(acde_scene::GlyphRunCommand {
+                        font_data: run.font().clone(),
+                        font_size: run.font_size(),
+                        hint: !FONT_EMBOLDEN_ENABLED,
+                        normalized_coords: bytemuck::cast_slice(run.normalized_coords()).to_vec(),
+                        embolden: painted.embolden,
+                        style: Fill::NonZero.into(),
+                        brush: acde_scene::Paint::from(painted.color),
+                        brush_alpha: 1.0,
+                        transform: at,
+                        glyph_transform: painted.synthetic.slant,
+                        glyphs: painted.glyphs(None).collect(),
+                        text: Some(text),
+                    }),
+                    None => painted.paint(scene, (painted.color, stroke), at, painted.rest()),
+                }
+                if let Some((look, _)) = &painted.look {
+                    let color = look.color.unwrap_or(painted.color);
+                    painted.paint(scene, (color, stroke), at, Some(true));
+                }
+                if let (Some(marks), Some(own)) = (&painted.marks, painted.style) {
+                    let color = color.unwrap_or_else(|| emphasis::color(own));
+                    marks.paint(scene, scale, color, at);
+                }
+            }
+            // "…" in the box's own font and colour
+            if let (Some((_, x)), Some((_, marker))) = (painted.cut, &ellipsis) {
+                let at = (x, painted.run.baseline());
+                let color = color_of_root();
+                draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
+            }
+        }
+        decorate(scene, true);
+
+        // acrender: a line `-webkit-line-clamp` ends on that fits whole: "…" goes after it
+        if let (true, Some(limit), Some((_, marker))) = (clamped, cut, &ellipsis)
+            && !limit.is_nan()
+            && part.is_lines()
+        {
+            let color = color_of_root();
+            let at = (line_end, line.metrics().baseline);
+            draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
+        }
     }
 }
 

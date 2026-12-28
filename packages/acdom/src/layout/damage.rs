@@ -723,6 +723,8 @@ fn ink_changed(o: &acss::properties::Groups, n: &acss::properties::Groups) -> bo
         || o.outline_width() != n.outline_width()
         || o.outline_offset() != n.outline_offset()
         || o.text_underline_offset() != n.text_underline_offset()
+        || o._webkit_text_stroke_width() != n._webkit_text_stroke_width()
+        || o.text_decoration_inset() != n.text_decoration_inset()
         || o.text_decoration_thickness() != n.text_decoration_thickness()
         || (o.filter() != n.filter()
             && (ink::refers_to_filter(o)

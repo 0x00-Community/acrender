@@ -29,12 +29,15 @@ impl Node {
         if self.element_data().is_none() {
             return true;
         }
-        if self.is_in_top_layer() || self.is_out_of_flow() {
-            return false;
-        }
         let Some(style) = self.style() else {
             return true;
         };
+        if Display::from_acss(*style.groups.display()).is_contents() {
+            return true;
+        }
+        if self.is_in_top_layer() || self.is_out_of_flow() {
+            return false;
+        }
         if *style.groups.float() != Float::None || is_ruby_text(&style.groups) {
             return false;
         }
@@ -58,12 +61,12 @@ impl Node {
     }
 
     /// How far decorations of the boxes around this one, an inline root, reach past the text more than its
-    /// own do (CSS px)
-    pub(crate) fn outsets_of_decorations_around(&self) -> Option<Outsets> {
+    /// own do (CSS px); its lines are `along` long, all of them together
+    pub(crate) fn outsets_of_decorations_around(&self, along: f64) -> Option<Outsets> {
         let around = std::iter::successors(self.decorated_around(), |node| node.decorated_around());
         around
             .filter_map(|node| node.style().filter(|style| decorates(style)))
-            .map(|style| ink::text_outsets(style))
+            .map(|style| ink::text_outsets(style, along))
             .reduce(Outsets::max)
     }
 }
