@@ -4,9 +4,9 @@ use crate::values;
 use acde_scene::PaintScene;
 use acdom::acss::properties::keywords::{Appearance, Direction};
 use acdom::acss::values::outline::AutoOr;
-use acdom::local_name;
 use acdom::node::{Gauge, GaugeRegion, SelectItem};
 use acdom::traits::shell::ColorScheme;
+use acdom::{local_name, ns};
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Stroke};
 use peniko::Fill;
 
@@ -282,7 +282,7 @@ impl ElementCx<'_, '_> {
     /// value, rounded corners, or a text field's box shadow leave the CSS boxes
     pub(super) fn native_box(&self) -> Option<NativeBox> {
         use acdom::acss::values::image::ImageOf;
-        if !self.has_native_appearance() {
+        if !self.has_native_appearance() || self.element.name.ns != ns!(html) {
             return None;
         }
         let name = &self.element.name.local;
