@@ -7,6 +7,7 @@ use crate::traits::node_id::NodeId;
 use acss::ComputedStyle;
 use acss::properties::{PropertyId, keywords};
 use acss::values::background::ComputedPosition;
+use acss::values::calc::ComputedLp;
 use acss::values::display::{Display, Inside, Outside};
 use acss::values::grid::{GridTemplateAreas, GridTemplateOf};
 use acss::values::length::{ComputedMargin, SizeOf};
@@ -292,6 +293,27 @@ impl AcssInputs<'_> {
             ComputedMargin::Auto => None,
             ComputedMargin::Lp(lp) => Some(self.zoomed(lp, basis)),
         }
+    }
+
+    /// The margin (`margin`) or the padding on `side` is a length alone, which layout has nothing to add to
+    pub(crate) fn is_fixed_side(&self, margin: bool, side: InsetSide) -> bool {
+        let g = &self.style.groups;
+        if margin {
+            let margin = match side {
+                InsetSide::Top => g.margin_top(),
+                InsetSide::Right => g.margin_right(),
+                InsetSide::Bottom => g.margin_bottom(),
+                InsetSide::Left => g.margin_left(),
+            };
+            return matches!(margin, ComputedMargin::Lp(ComputedLp::Px(_)));
+        }
+        let padding = match side {
+            InsetSide::Top => g.padding_top(),
+            InsetSide::Right => g.padding_right(),
+            InsetSide::Bottom => g.padding_bottom(),
+            InsetSide::Left => g.padding_left(),
+        };
+        matches!(padding, ComputedLp::Px(_))
     }
 
     /// `min-width` (`width`) or `min-height` is `auto`

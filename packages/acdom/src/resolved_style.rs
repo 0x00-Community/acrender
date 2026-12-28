@@ -48,6 +48,16 @@ pub fn resolved_style_property_names() -> &'static [&'static str] {
     })
 }
 
+/// The side that the name of a margin or a padding ends with
+fn side_of(property_name: &str) -> InsetSide {
+    match property_name.rsplit('-').next() {
+        Some("top") => InsetSide::Top,
+        Some("right") => InsetSide::Right,
+        Some("bottom") => InsetSide::Bottom,
+        _ => InsetSide::Left,
+    }
+}
+
 impl BaseDocument {
     /// Evaluate a `@supports` condition (e.g. `(display: grid)`,
     /// `selector(:hover)`) or a bare declaration (e.g. `display: grid`), as
@@ -277,9 +287,12 @@ impl BaseDocument {
                 };
                 return format_used_px(in_layout_units(size.max(0.0)));
             }
-            "margin-top" | "margin-right" | "margin-bottom" | "margin-left" if has_layout_box => {
+            "margin-top" | "margin-right" | "margin-bottom" | "margin-left"
+                if has_layout_box && !inputs.is_fixed_side(true, side_of(property_name)) =>
+            {
                 // Used value: the margin resolved by layout (percentages and
-                // `auto` margins resolved to lengths)
+                // `auto` margins resolved to lengths; a length is as it was computed, without the
+                // rounding of layout, as in Chrome)
                 let layout = node.final_layout();
                 let margin = match property_name {
                     "margin-top" => layout.margin.top,
@@ -291,7 +304,7 @@ impl BaseDocument {
                 return format_used_px(margin);
             }
             "padding-top" | "padding-right" | "padding-bottom" | "padding-left"
-                if has_layout_box =>
+                if has_layout_box && !inputs.is_fixed_side(false, side_of(property_name)) =>
             {
                 // Used value: the padding resolved by layout (percentages
                 // resolved to lengths)
