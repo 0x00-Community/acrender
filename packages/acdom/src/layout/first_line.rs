@@ -399,7 +399,8 @@ fn source_len(
         loop {
             let at = rest.clone();
             let Some(next) = rest.next() else { break };
-            if next == c || c == ' ' && next.is_ascii_whitespace() {
+            let is_capital = || next.to_uppercase().next() == Some(c);
+            if next == c || c == ' ' && next.is_ascii_whitespace() || is_capital() {
                 break;
             }
             if !next.is_ascii_whitespace() {

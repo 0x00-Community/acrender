@@ -46,6 +46,8 @@ pub(super) struct PaintedRun<'a> {
     pub(super) decorations: Vec<usize>,
     /// From where to where lines and highlights go under it: not under white space that the line ends with
     pub(super) across: (f64, f64),
+    /// The ascent and descent of the font of its element
+    pub(super) font_height: (f32, f32),
 }
 
 /// The glyphs of a run that are in the same highlights
@@ -439,12 +441,9 @@ pub(super) fn paint_behind(
             if looks.is_empty() {
                 continue;
             }
-            let font = run.run.span_metrics();
+            let (ascent, descent) = run.font_height;
             let baseline = f64::from(run.run.baseline());
-            let (top, bottom) = (
-                baseline - f64::from(font.ascent),
-                baseline + f64::from(font.descent),
-            );
+            let (top, bottom) = (baseline - f64::from(ascent), baseline + f64::from(descent));
             let transform = transform * Affine::translate(run.moved);
             for (x0, x1, look) in looks {
                 let Some(color) = look.highlight() else {

@@ -2988,6 +2988,7 @@ impl Node {
         let layout = &text.layout;
         let style = self.style()?;
         let of = |m: parley::SpanMetrics| (m.ascent, m.descent);
+        let font_of = |run: &parley::GlyphRun<'_, _>| text.font_height(run);
         let mut alike = None;
         for line in layout.lines() {
             for item in line.items() {
@@ -2996,7 +2997,7 @@ impl Node {
                 };
                 let id = glyph_run.style().brush.id;
                 if id == self.id {
-                    return Some(of(glyph_run.span_metrics()));
+                    return Some(font_of(&glyph_run));
                 }
                 if alike.is_none()
                     && self.holds(id)
@@ -3005,7 +3006,7 @@ impl Node {
                         .style()
                         .is_some_and(|s| same_first_font(style, s))
                 {
-                    alike = Some(of(glyph_run.span_metrics()));
+                    alike = Some(font_of(&glyph_run));
                 }
             }
         }
@@ -3029,13 +3030,16 @@ impl Node {
         let own = lines.find_map(|line| {
             line.items().find_map(|item| match item {
                 parley::PositionedLayoutItem::GlyphRun(run) if run.style().brush.id == self.id => {
-                    Some(run.span_metrics())
+                    Some(text.font_height(&run))
                 }
                 _ => None,
             })
         });
-        let metrics = own.or_else(|| text.layout.root_span_metrics());
-        metrics.map_or((0.0, 0.0), |m| (m.ascent, m.descent))
+        own.or_else(|| {
+            let root = text.layout.root_span_metrics()?;
+            Some((root.ascent, root.descent))
+        })
+        .unwrap_or_default()
     }
 
     /// acrender: the content area `(ascent, descent)` (layout units) of this inline element with what

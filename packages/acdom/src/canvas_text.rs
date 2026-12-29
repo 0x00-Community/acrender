@@ -18,6 +18,7 @@ use crate::acss_to_parley;
 use crate::font_metrics::{BaseLines, acss_font_metrics, base_lines};
 use crate::fonts::{seed_fallbacks, seed_language};
 use crate::node::TextBrush;
+use crate::small_caps::{self, Caps};
 use crate::web_fonts::WebFonts;
 use crate::{BaseDocument, NodeId};
 
@@ -310,13 +311,30 @@ fn layout(
     } else {
         BaseLines::default()
     };
-    let mut parley_style = acss_to_parley::style(brush.id, style, lang);
+    let caps = Caps::of(fonts, style);
+    let mut parley_style = caps.styled(acss_to_parley::style(brush.id, style, lang), style);
     parley_style.brush = brush;
     let mut builder = layout_ctx.style_run_builder(fonts, 1.0, true);
     builder.set_base_direction(acss_to_parley::base_direction(style));
+    let small = parley::TextStyle {
+        font_size: small_caps::small(style, 1.0).0,
+        ..parley_style.clone()
+    };
     let index = builder.push_style(parley_style, None);
-    builder.push_style_run(index, 0..text.len());
-    let mut layout = builder.build(&text);
+    let mut shown = String::with_capacity(text.len());
+    let mut sizes = [Some(index), None];
+    for piece in caps.pieces(&text, lang) {
+        let start = shown.len();
+        shown.push_str(&piece.text);
+        let index = *sizes[usize::from(piece.is_small)]
+            .get_or_insert_with(|| builder.push_style(small.clone(), None));
+        builder.push_style_run(index, start..shown.len());
+        builder.push_shaping_split(shown.len());
+    }
+    if shown.is_empty() {
+        builder.push_style_run(index, 0..0);
+    }
+    let mut layout = builder.build(&shown);
     layout.break_all_lines(None);
     CanvasLine {
         layout,

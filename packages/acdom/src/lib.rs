@@ -99,6 +99,7 @@ mod scrolling;
 mod selection;
 mod shadow; // acrender
 mod sheets; // acrender
+mod small_caps; // acrender
 mod styled_bars; // acrender
 #[cfg(feature = "svg")]
 pub mod svg; // acrender

@@ -5,6 +5,7 @@
 use crate::font_metrics::FontLines;
 use crate::layout::text_transform::{CaseTransform, TextTransformer};
 use crate::node::ElementState;
+use crate::small_caps::Caps;
 use crate::traits::node_id::NodeId;
 use markup5ever::local_name;
 
@@ -134,6 +135,9 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
                 .want_styled(&mut font_ctx, &styles, &row.text);
         }
         scripts.seed(&mut font_ctx.collection);
+        let caps = Caps::of(&mut font_ctx, &styles);
+        let of_text = (&*styles, lang.as_deref(), scale);
+        parley_style = caps.styled(parley_style, &styles);
         for row in rows {
             let mut style = parley_style.clone();
             if row.kind == SelectItemKind::Group {
@@ -143,7 +147,10 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
                 .layout_ctx
                 .tree_builder(&mut font_ctx, scale, true, &style);
             text_transformer.word_break(&builder);
-            builder.push_text(text_transformer.transform(&row.text, &text_transform, &builder));
+            let text = text_transformer.transform(&row.text, &text_transform, &builder);
+            caps.push(&mut builder, text, of_text, |builder, text| {
+                builder.push_text(text)
+            });
             let mut layout = builder.build().0;
             layout.break_all_lines(None);
             items.push(SelectItem {
@@ -161,7 +168,10 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
             let mut builder =
                 doc.layout_ctx
                     .tree_builder(&mut font_ctx, scale, true, &parley_style);
-            builder.push_text(&several_selected(selected));
+            let text = several_selected(selected);
+            caps.push(&mut builder, &text, of_text, |builder, text| {
+                builder.push_text(text)
+            });
             let mut layout = builder.build().0;
             layout.break_all_lines(None);
             summary = Some(layout);

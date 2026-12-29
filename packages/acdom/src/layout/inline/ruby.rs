@@ -289,8 +289,8 @@ impl Building {
             self.next += spread[self.next..].partition_point(|(place, _)| *place < at);
             let more = spread.get(self.next).filter(|(place, _)| *place == at);
             if let Some((_, more)) = more {
-                builder
-                    .push_style_modification_span(&[StyleProperty::LetterSpacing(spacing + more)]);
+                let more = [StyleProperty::LetterSpacing(spacing + more)];
+                super::build::push_part(builder, &more);
             }
             builder.push_text(&text[start..end]);
             if more.is_some() {
@@ -521,15 +521,15 @@ fn parts(text: &TextLayout) -> Vec<Part> {
     let boxed = parts.len();
     for line in text.layout.lines() {
         for run in line.runs() {
-            let size = Some(run.font_size());
             for cluster in run.clusters() {
                 let at = cluster.text_range().start;
                 if (parts[..boxed].binary_search_by_key(&at, |part| part.at)).is_err() {
+                    let brush = cluster.style().brush;
                     parts.push(Part {
                         at,
                         width: cluster.advance(),
-                        of: Some(cluster.style().brush.id),
-                        size,
+                        of: Some(brush.id),
+                        size: Some(text.caps.font_size(brush, run.font_size())),
                     });
                 }
             }

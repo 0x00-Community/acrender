@@ -77,7 +77,7 @@ impl Tabs {
                 let same = known.iter().take_while(|tab| tab.spacing == spacing);
                 let count = same.count().clamp(1, run - done);
                 if let Some(spacing) = spacing {
-                    builder.push_style_modification_span(&[StyleProperty::LetterSpacing(spacing)]);
+                    super::build::push_part(builder, &[StyleProperty::LetterSpacing(spacing)]);
                 }
                 // (as many bytes: the text gets its tabs back once it is built)
                 builder.push_text(&" ".repeat(count));

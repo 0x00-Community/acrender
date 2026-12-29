@@ -184,7 +184,10 @@ pub(crate) struct LineMetrics {
 }
 
 /// acrender: the fonts of text styled `style`, the first available one first
-fn query_for<'a>(font_ctx: &'a mut FontContext, style: &acss::ComputedStyle) -> Query<'a> {
+pub(crate) fn query_for<'a>(
+    font_ctx: &'a mut FontContext,
+    style: &acss::ComputedStyle,
+) -> Query<'a> {
     use crate::acss_to_parley as convert;
     let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
     let families = &style.groups.font_family().0;

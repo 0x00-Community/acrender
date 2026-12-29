@@ -16,6 +16,7 @@ use super::super::build::Builder;
 use super::chars::{Content, base_direction};
 use crate::acss_to_parley;
 use crate::fonts::Synthetic;
+use crate::small_caps::{self, Caps};
 
 /// The most styles Parley takes in one text
 const MAX_STYLES: usize = 1 << 15;
@@ -170,14 +171,19 @@ impl Builder<'_> {
             doc.nodes.web_fonts.want_styled(fonts, &span.style, shown);
         }
         crate::fonts::seed_fallbacks(&mut fonts.collection, &written);
+        let caps: Vec<Caps> = (spans.iter())
+            .map(|span| Caps::of(fonts, &span.style))
+            .collect();
         let context = self.text.get_or_insert_with(Default::default);
         let mut builder = context.style_run_builder(fonts, 1.0, false);
         builder.set_base_direction(base_direction(root));
-        // each span's style, and the one for its upright characters
-        let mut styles = vec![[None::<u16>; 2]; spans.len()];
+        // each span's style, and the ones for its upright characters and its smaller capitals
+        let mut styles = vec![[None::<u16>; 4]; spans.len()];
         let mut count = 0;
-        let mut push = |builder: &mut parley::StyleRunBuilder<'_, _>, span: usize, upright| {
-            if let Some(known) = styles[span][usize::from(upright)] {
+        let mut push = |builder: &mut parley::StyleRunBuilder<'_, _>, kind: (usize, bool, bool)| {
+            let (span, upright, small) = kind;
+            let kind = usize::from(upright) + 2 * usize::from(small);
+            if let Some(known) = styles[span][kind] {
                 return known;
             }
             if count >= MAX_STYLES {
@@ -186,19 +192,21 @@ impl Builder<'_> {
             count += 1;
             let span_of = &spans[span];
             let lang = doc.nodes[span_of.node].language();
-            let index = builder.push_style(parley_style(&span_of.style, lang, upright), None);
-            styles[span][usize::from(upright)] = Some(index);
+            let style = parley_style((&span_of.style, caps[span]), lang, (upright, small));
+            let index = builder.push_style(style, None);
+            styles[span][kind] = Some(index);
             index
         };
-        push(&mut builder, 0, false);
+        push(&mut builder, (0, false, false));
         let mut at = 0;
         while at < chars.len() {
-            let kind = (chars[at].span, upright[at]);
+            let kind_of = |at: usize| (chars[at].span, upright[at], chars[at].is_small);
+            let kind = kind_of(at);
             let mut end = at + 1;
-            while end < chars.len() && (chars[end].span, upright[end]) == kind {
+            while end < chars.len() && kind_of(end) == kind {
                 end += 1;
             }
-            let style = push(&mut builder, kind.0, kind.1);
+            let style = push(&mut builder, kind);
             let bytes = chars[at].at..chars.get(end).map_or(text.len(), |c| c.at);
             builder.push_style_run(style, bytes);
             at = end;
@@ -288,13 +296,17 @@ impl Builder<'_> {
 }
 
 fn parley_style(
-    style: &ComputedStyle,
+    (style, caps): (&ComputedStyle, Caps),
     lang: Option<&str>,
-    upright: bool,
+    (upright, small): (bool, bool),
 ) -> parley::TextStyle<'static, 'static, crate::node::TextBrush> {
     // the tree is in unzoomed px, and has the zoom in its transform
     let zoom = style.effective_zoom();
-    let mut out = acss_to_parley::style(crate::NodeId::default(), style, lang);
+    let own = acss_to_parley::style(crate::NodeId::default(), style, lang);
+    let mut out = caps.styled(own, style);
+    if small {
+        out.font_size = small_caps::small(style, 1.0).0;
+    }
     out.font_size /= zoom;
     out.letter_spacing /= zoom;
     out.word_spacing /= zoom;

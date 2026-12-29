@@ -13,6 +13,7 @@ use super::super::units::Length;
 use super::shape::Flow;
 use crate::layout::text_transform::{CaseTransform, TextTransformer};
 use crate::node::{ElementData, NodeData};
+use crate::small_caps::Caps;
 use crate::{NodeId, acss_to_parley};
 
 /// A `<text>`, or a `<tspan>`, `<textPath>` or `<a>` in it
@@ -48,6 +49,8 @@ pub(super) struct Char {
     /// the author wrote it, so positions are counted for it; a bidi control `unicode-bidi` stands
     /// for is not
     pub counts: bool,
+    /// it is in a capital made smaller (`small_caps`)
+    pub is_small: bool,
 }
 
 /// The text of a `<text>`
@@ -70,11 +73,12 @@ impl Content<'_> {
         std::iter::successors(Some(index), |&at| self.spans[at].parent)
     }
 
-    fn push(&mut self, c: char, span: usize, counts: bool) {
+    fn push(&mut self, c: char, span: usize, counts: bool, is_small: bool) {
         self.chars.push(Char {
             at: self.text.len(),
             span,
             counts,
+            is_small,
         });
         self.text.push(c);
     }
@@ -204,7 +208,7 @@ impl<'d> Builder<'d> {
         if let Some(parent) = parent {
             out.spans[parent].parts.push(Part::Span(index));
         }
-        open.chars().for_each(|c| out.push(c, index, false));
+        open.chars().for_each(|c| out.push(c, index, false, false));
         let is_path = out.spans[index].is_path();
         collector.chunks.apart |= is_path;
         collector.chunks.open.push(Open {
@@ -218,7 +222,12 @@ impl<'d> Builder<'d> {
                 NodeData::Text(text) => {
                     let from = out.chars.len();
                     let lang = doc.nodes[node].language();
-                    collector.add(&text.content, &style, lang, index, out);
+                    let caps = {
+                        let fonts = self.page.font_ctx.lock();
+                        let mut fonts = fonts.unwrap_or_else(std::sync::PoisonError::into_inner);
+                        Caps::of(&mut fonts, &style)
+                    };
+                    collector.add(&text.content, (&style, caps, lang), index, out);
                     if out.chars.len() > from {
                         let range = from..out.chars.len();
                         out.spans[index].parts.push(Part::Chars(range));
@@ -233,7 +242,7 @@ impl<'d> Builder<'d> {
                 _ => {}
             }
         }
-        close.chars().for_each(|c| out.push(c, index, false));
+        close.chars().for_each(|c| out.push(c, index, false, false));
         collector.chunks.open.pop();
         collector.chunks.apart |= is_path;
         out.spans[index].chars.end = out.chars.len();
@@ -266,8 +275,7 @@ impl Collector {
     fn add(
         &mut self,
         text: &str,
-        style: &ComputedStyle,
-        lang: Option<&str>,
+        (style, caps, lang): (&ComputedStyle, Caps, Option<&str>),
         span: usize,
         out: &mut Content<'_>,
     ) {
@@ -282,7 +290,12 @@ impl Collector {
                 | WhiteSpaceCollapse::Discard
                 | WhiteSpaceCollapse::PreserveBreaks
         );
-        for c in text.chars() {
+        let pieces = caps.pieces(text, lang);
+        let chars = pieces.flat_map(|piece| {
+            let chars: Vec<char> = piece.text.chars().collect();
+            chars.into_iter().map(move |c| (c, piece.is_small))
+        });
+        for (c, is_small) in chars {
             // there is one line: a break that is kept is a space (SVG 2 §11.7.2)
             let blank = matches!(
                 c,
@@ -292,7 +305,7 @@ impl Collector {
                 if !self.after_space {
                     self.chunks.start(' ', span, out);
                     self.space = Some(out.chars.len());
-                    out.push(' ', span, true);
+                    out.push(' ', span, true, is_small);
                     self.after_space = true;
                 }
                 continue;
@@ -300,7 +313,7 @@ impl Collector {
             self.after_space = false;
             self.space = None;
             self.chunks.start(c, span, out);
-            out.push(if blank { ' ' } else { c }, span, true);
+            out.push(if blank { ' ' } else { c }, span, true, is_small);
         }
     }
 }
@@ -326,7 +339,9 @@ impl Chunks {
         let open = self.open.iter().map(|open| open.controls.0);
         let from = out.chars.len();
         for controls in close.chain([end, self.isolate]).chain(open) {
-            controls.chars().for_each(|c| out.push(c, span, false));
+            controls
+                .chars()
+                .for_each(|c| out.push(c, span, false, false));
         }
         self.controls += out.chars.len() - from;
         self.isolated = true;

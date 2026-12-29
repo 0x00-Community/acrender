@@ -1,6 +1,6 @@
 use crate::layout::editable::holds_line_when_empty;
 use crate::traits::node_id::NodeId;
-use acss::properties::keywords::{LineBreak, WordBreak};
+use acss::properties::keywords::{FontVariantCaps, LineBreak, WordBreak};
 use acss::values::text::OverflowSide;
 use markup5ever::local_name;
 use std::borrow::Cow;
@@ -24,8 +24,9 @@ use crate::{
     layout::first_line::Styles,
     layout::list::marker_style,
     layout::replaced::is_inline_box_element,
-    layout::text_transform::{CaseTransform, TextTransformer},
+    layout::text_transform::{CaseTransform, TextTransformer, upper_case},
     node::{ListItemLayout, ListItemLayoutPosition, Marker, TextBrush, TextLayout},
+    small_caps::{Caps, CapsOfText},
 };
 
 /// acrender: one step of [`build_inline_layout_into`]: a node to add, with the element whose style its
@@ -94,10 +95,29 @@ type Marked<'a> = (
 
 const IDEOGRAPHIC_SPACE: char = '\u{3000}';
 
+/// acrender: whether `font-variant-caps` asks for anything in text of `node`
+fn has_caps(nodes: &crate::NodeTree, node: &crate::Node) -> bool {
+    let first = nodes.first_line_style(node.id);
+    let styles = first.into_iter().chain(node.style());
+    styles
+        .into_iter()
+        .any(|style| *style.groups.font_variant_caps() != FontVariantCaps::Normal)
+}
+
 /// acrender: whether text in this style may break between any two characters
 fn breaks_anywhere(style: &acss::ComputedStyle) -> bool {
     *style.groups.word_break() == WordBreak::BreakAll
         || *style.groups.line_break() == LineBreak::Anywhere
+}
+
+/// acrender: starts a part of the text of an element whose style has other `properties`. It is on the
+/// baseline of the element, which is moved by itself
+pub(crate) fn push_part(
+    builder: &mut TreeBuilder<TextBrush>,
+    properties: &[parley::StyleProperty<'_, TextBrush>],
+) {
+    let on_baseline = parley::StyleProperty::VerticalAlign(Default::default());
+    builder.push_style_modification_span(properties.iter().chain([&on_baseline]));
 }
 
 /// acrender: adds `item` where the letters are `spacing` apart, which is none of its own: Parley has
@@ -296,7 +316,7 @@ fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
 fn push_inside_marker(
     builder: &mut TreeBuilder<TextBrush>,
     (breaks, bidi): (&mut Sources<NodeId>, &mut Bidi),
-    (nodes, widened): (&crate::NodeTree, &super::justify::Widened),
+    (nodes, widened, caps): (&crate::NodeTree, &super::justify::Widened, &CapsOfText),
     item: &crate::Node,
 ) {
     let Some(ListItemLayout {
@@ -318,7 +338,10 @@ fn push_inside_marker(
     let Some(style) = nodes[*node].style().or(item.style()) else {
         return;
     };
-    builder.push_style_span(marker_style(item.id, *node, style, item.language()));
+    let own = marker_style(item.id, *node, style, item.language());
+    let scale = caps.scale;
+    let caps = caps.of(TextBrush::from_id(*node));
+    builder.push_style_span(caps.styled(own, style));
     match marker {
         Marker::String(text) => {
             let apart = bidi.isolate(text, *style.groups.direction(), builder, breaks);
@@ -329,8 +352,11 @@ fn push_inside_marker(
                 features: &[],
                 mark: |_: &mut TreeBuilder<TextBrush>| {},
             };
-            widened.push(builder, text, spacing, behind, |builder, text| {
-                builder.push_text(text);
+            let of_text = (&**style, item.language(), scale);
+            caps.push(builder, text, of_text, |builder, text| {
+                widened.push(builder, text, spacing, behind, |builder, text| {
+                    builder.push_text(text);
+                });
             });
             breaks.text(
                 start..builder.text().len(),
@@ -412,7 +438,7 @@ fn build_with_marks(
     // holds the font context until it is built)
     let mut scripts = crate::fonts::TextScripts::default();
     let root_wraps = root_node_style.is_none_or(|style| wraps(style));
-    let (without_text, on_middle, mixed) = add_text_scripts(
+    let (without_text, on_middle, capped, mixed) = add_text_scripts(
         nodes,
         (inline_context_root_node_id, root_wraps),
         true,
@@ -423,6 +449,7 @@ fn build_with_marks(
         unwrapped(&mut parley_style);
     }
     scripts.seed(&mut font_ctx.collection);
+    let caps = CapsOfText::find(nodes, capped, font_ctx, scale);
     text_layout.on_middle = half_x_heights(nodes, inline_context_root_node_id, on_middle, font_ctx);
     text_layout.fonts_without_text = (without_text.into_iter())
         .filter_map(|id| {
@@ -431,22 +458,29 @@ fn build_with_marks(
         })
         .collect();
 
+    let own_brush = TextBrush::from_id(inline_context_root_node_id);
+    if let Some(style) = root_node_style {
+        parley_style = caps.of(own_brush).styled(parley_style, style);
+    }
+
     // acrender: the first line, when it has styles of its own. Parley makes all lines at least as high
     // as the one style of the root: that is the one of the other lines where the first is higher both
     // ways, and none where it is not, as the text of the root itself makes its lines as high too
     let first_line_style = nodes.first_line_style(inline_context_root_node_id);
     let first_line = first_line_style.map(|style| {
         let normal = &parley_style;
+        let brush = TextBrush {
+            first_line: true,
+            ..own_brush
+        };
+        let own = acss_to_parley::style(inline_context_root_node_id, style, root_lang);
         parley::TextStyle {
-            brush: TextBrush {
-                id: inline_context_root_node_id,
-                first_line: true,
-            },
+            brush,
             vertical_align: Default::default(),
             white_space_collapse: normal.white_space_collapse,
             text_wrap_mode: normal.text_wrap_mode,
             overflow_wrap: normal.overflow_wrap,
-            ..acss_to_parley::style(inline_context_root_node_id, style, root_lang)
+            ..caps.of(brush).styled(own, style)
         }
     });
     let strut = first_line_style
@@ -485,7 +519,7 @@ fn build_with_marks(
     text_layout.unfitted = None; // acrender: of text that was another one
     // (its lines are known, and end after so many characters)
     let has_lines = !spacing.widened.is_empty() || text_layout.hyphens.is_settled();
-    let own = (nodes, &spacing.widened);
+    let own = (nodes, &spacing.widened, &caps);
     let mut bidi = Bidi::with(marks, base_direction);
     push_inside_marker(&mut builder, (&mut breaks, &mut bidi), own, root_node);
     // The marker is a separate box, so words in the content don't continue from it.
@@ -513,7 +547,7 @@ fn build_with_marks(
         })
         .is_some_and(|controls| bidi.open(controls, &mut builder, &mut breaks));
     let own = (first_line, old_end);
-    let mut spans = OpenSpans::new((nodes, mixed), &mut builder, &parley_style, own);
+    let mut spans = OpenSpans::new((nodes, &caps, mixed), &mut builder, &parley_style, own);
     build_inline_layout_recursive(
         &mut builder,
         (
@@ -527,7 +561,7 @@ fn build_with_marks(
         nodes,
         content,
         inline_context_root_node_id,
-        (scale, &text_layout.on_middle),
+        (scale, &text_layout.on_middle, &caps),
     );
     if overridden {
         bidi.close(&mut builder, &mut breaks);
@@ -565,6 +599,7 @@ fn build_with_marks(
     text_layout.generation = nodes.next_text_generation(); // acrender
     text_layout.pieces.clear(); // acrender: of lines no longer there
     text_layout.empty_spans = empty_spans; // acrender
+    text_layout.caps = caps; // acrender
     text_layout.after_boxes = after_boxes; // acrender
     text_layout.breaks = numbered(line_breaks, &text_layout.text); // acrender
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
@@ -656,8 +691,9 @@ fn build_with_marks(
         root: bool,
         scripts: &mut crate::fonts::TextScripts,
         font_ctx: &mut FontContext,
-    ) -> (Vec<NodeId>, Vec<NodeId>, bool) {
+    ) -> (Vec<NodeId>, Vec<NodeId>, Vec<NodeId>, bool) {
         let mut mixed = false;
+        let mut capped = Vec::new();
         let mut on_middle = Vec::new();
         let inline_root = node_id;
         let root_style = nodes[inline_root].style();
@@ -677,7 +713,12 @@ fn build_with_marks(
             let node = &nodes[node_id];
             match &node.data {
                 NodeData::Text(data) => {
-                    add(&data.content, node.parent.and_then(|id| nodes.get(id)));
+                    let parent = node.parent.and_then(|id| nodes.get(id));
+                    add(&data.content, parent);
+                    if let Some(parent) = parent.filter(|parent| has_caps(nodes, parent)) {
+                        add(&upper_case(&data.content, parent.language()), Some(parent));
+                        capped.push(parent.id);
+                    }
                 }
                 NodeData::Element(element) | NodeData::AnonymousBlock(element) => {
                     if !root {
@@ -702,13 +743,22 @@ fn build_with_marks(
                     }
                     // a line is as high as the first font of the elements in it, text or not
                     add(" ", Some(node));
+                    if has_caps(nodes, node) {
+                        capped.push(node.id);
+                    }
                     if let Some(ListItemLayout {
                         marker: Marker::String(marker),
                         node: drawn,
                         ..
                     }) = element.list_item_data.as_deref()
                     {
-                        add(marker, nodes.get(*drawn));
+                        let drawn = nodes.get(*drawn);
+                        add(marker, drawn);
+                        capped.extend(
+                            drawn
+                                .filter(|drawn| has_caps(nodes, drawn))
+                                .map(|drawn| drawn.id),
+                        );
                     }
                     let inside = nodes.inline_content(inline_root, node);
                     let has_text = |id: &NodeId| {
@@ -727,7 +777,7 @@ fn build_with_marks(
                 NodeData::Comment { .. } | NodeData::Document(_) => {}
             }
         }
-        (without_text, on_middle, mixed)
+        (without_text, on_middle, capped, mixed)
     }
 
     /// acrender: adds `content` and what is in it to `builder` in document order, with a stack of
@@ -753,7 +803,7 @@ fn build_with_marks(
         nodes: &crate::NodeTree,
         content: Vec<NodeId>,
         root: NodeId,
-        (scale, on_middle): (f32, &HashMap<NodeId, f32>),
+        (scale, on_middle, caps): (f32, &HashMap<NodeId, f32>, &CapsOfText),
     ) {
         // acrender: where in the text the last atomic box was added
         let mut last_box = None;
@@ -1040,7 +1090,7 @@ fn build_with_marks(
                                     ),
                                 });
                                 if starts {
-                                    let own = (nodes, &spacing.widened);
+                                    let own = (nodes, &spacing.widened, caps);
                                     push_inside_marker(builder, (breaks, bidi), own, node);
                                 }
                                 let inside: Vec<NodeId> = inside().collect();
@@ -1176,11 +1226,12 @@ fn build_with_marks(
                     let style = nodes[parent].style().filter(|_| soft);
                     let hyphenated = style.is_some_and(|style| Hyphenation::applies(style));
                     let unhyphenated = style.is_some_and(|style| hyphens::are_off(style));
+                    let own_caps = caps.of(brush);
                     let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str| {
                         spacing.push(
                             builder,
                             text,
-                            (&nodes[parent], letter_spacing_of(styles, styled)),
+                            (&nodes[parent], letter_spacing_of(styles, styled), own_caps),
                             |builder, text| match keeps_tabs {
                                 true => tabs.push(builder, text, parent),
                                 false => {
@@ -1190,6 +1241,16 @@ fn build_with_marks(
                                 }
                             },
                         );
+                    };
+                    let of_text = styles
+                        .of(&nodes[styled])
+                        .map(|style| (&**style, nodes[styled].language(), caps.scale));
+                    let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str| match of_text
+                    {
+                        Some(of_text) if own_caps != Caps::Own => {
+                            own_caps.push(builder, text, of_text, &mut push);
+                        }
+                        _ => push(builder, text),
                     };
                     // acrender: a line may end before text that does not wrap to fit it, like one
                     // after it, where the element around both has words break
@@ -1205,9 +1266,10 @@ fn build_with_marks(
                         let text = match first.take().zip(text.chars().next()) {
                             Some((overflow_wrap, c)) => {
                                 let (c, rest) = text.split_at(c.len_utf8());
-                                builder.push_style_modification_span(&[
-                                    parley::StyleProperty::OverflowWrap(overflow_wrap),
-                                ]);
+                                push_part(
+                                    builder,
+                                    &[parley::StyleProperty::OverflowWrap(overflow_wrap)],
+                                );
                                 push(builder, c);
                                 builder.pop_style_span();
                                 rest

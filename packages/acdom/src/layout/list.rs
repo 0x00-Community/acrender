@@ -13,6 +13,7 @@ use crate::generated::GeneratedImage;
 use crate::layout::construct::{create_generated, generated_image};
 use crate::layout::display::Display;
 use crate::layout::text_transform::{CaseTransform, TextTransformer};
+use crate::small_caps::Caps;
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::{Direction, ListStylePosition, WritingMode};
 use acss::values::content::ContentOf;
@@ -233,14 +234,18 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
     let mut font_ctx = doc.font_ctx.lock().unwrap();
     crate::fonts::seed_fallbacks(&mut font_ctx.collection, text);
     (doc.nodes.web_fonts).want_styled(&mut font_ctx, &style, text);
-    let mut parley_style = marker_style(item, node, &style, lang.as_deref());
+    let caps = Caps::of(&mut font_ctx, &style);
+    let mut parley_style = caps.styled(marker_style(item, node, &style, lang.as_deref()), &style);
     // the space of a suffix ("1. ") sets the marker off from the item
     parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
     parley_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
-    let mut builder =
-        (doc.layout_ctx).tree_builder(&mut font_ctx, doc.viewport.scale(), true, &parley_style);
+    let scale = doc.viewport.scale();
+    let mut builder = (doc.layout_ctx).tree_builder(&mut font_ctx, scale, true, &parley_style);
     builder.set_base_direction(acss_to_parley::base_direction(&style));
-    builder.push_text(text);
+    let of_text = (&*style, lang.as_deref(), scale);
+    caps.push(&mut builder, text, of_text, |builder, text| {
+        builder.push_text(text)
+    });
     let mut layout = builder.build().0;
     layout.break_all_lines(None);
     drop(font_ctx);

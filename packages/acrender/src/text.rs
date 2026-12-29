@@ -371,8 +371,8 @@ fn draw_inline_pieces<'dom>(
                     let node_id = glyph_run.style().brush.id;
                     let run_place = chains.place(node_id);
                     own.entry(glyph_run.style().brush).or_insert_with(|| {
-                        let m = glyph_run.span_metrics();
-                        (m.ascent as f64, m.descent as f64)
+                        let (ascent, descent) = font_height(text, &glyph_run);
+                        (ascent as f64, descent as f64)
                     });
                     let cover = Cover::run(
                         x0,
@@ -1219,6 +1219,19 @@ impl Kept {
     }
 }
 
+/// acrender: the ascent and descent (physical px) of the font of the element whose text `run` is, in
+/// the lines of `text`
+fn font_height(
+    text: Option<&acdom::node::TextLayout>,
+    run: &parley::GlyphRun<'_, TextBrush>,
+) -> (f32, f32) {
+    let of_run = || {
+        let font = run.span_metrics();
+        (font.ascent, font.descent)
+    };
+    text.map_or_else(of_run, |text| text.font_height(run))
+}
+
 /// acrender: how the outlines of a run of `font_size` (physical px) in `color` are drawn
 fn outlines(font_size: f32, scale: f64, synthetic: Synthetic, color: Color) -> smoothing::Outlines {
     let bold = synthetic_bold(font_size, scale, synthetic.bold);
@@ -1655,6 +1668,7 @@ pub(crate) fn stroke_text<'a>(
                     marks: marks.map(|marks| marks.only(cut_here.map(|(kept, _)| kept))),
                     decorations: Vec::new(),
                     across: (across.0.into(), across.1.into()),
+                    font_height: font_height(root_text, &glyph_run),
                     run: glyph_run,
                 });
                 // Accumulate this run's contribution to each decorating box on its ancestor
@@ -1670,16 +1684,19 @@ pub(crate) fn stroke_text<'a>(
                 let glyph_run = &painted.run;
                 let run = glyph_run.run();
                 let (font, metrics) = (run.font(), run.font_metrics());
-                let (style, css_font_size) = (glyph_run.style(), font_size as f64 / scale);
+                // (of the element's text, also where that is in capitals made smaller)
+                let own_size = root_text.map_or(font_size, |text| text.font_size(glyph_run));
+                let of_own = own_size / font_size;
+                let (style, css_font_size) = (glyph_run.style(), own_size as f64 / scale);
                 let geometry = DecorationRunGeometry {
                     baseline: glyph_run.baseline(),
-                    ascent: metrics.ascent,
-                    descent: metrics.descent,
-                    underline_offset: metrics.underline_offset,
-                    underline_size: metrics.underline_size,
-                    strikethrough_size: metrics.strikethrough_size,
+                    ascent: metrics.ascent * of_own,
+                    descent: metrics.descent * of_own,
+                    underline_offset: metrics.underline_offset * of_own,
+                    underline_size: metrics.underline_size * of_own,
+                    strikethrough_size: metrics.strikethrough_size * of_own,
                     font: font.clone(),
-                    font_size,
+                    font_size: own_size,
                     css_font_size,
                 };
                 let run_node_id = style.brush.id;

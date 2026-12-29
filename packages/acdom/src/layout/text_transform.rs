@@ -185,6 +185,22 @@ pub fn security_mask(style: &acss::ComputedStyle) -> Option<char> {
     }
 }
 
+/// acrender: `text`, in language `lang`, in capitals
+pub(crate) fn upper_case(text: &str, lang: Option<&str>) -> String {
+    let lang = lang
+        .and_then(|lang| LanguageIdentifier::try_from_str(lang).ok())
+        .map_or(LanguageIdentifier::UNKNOWN, casing_language);
+    let mut buffer = String::new();
+    let mut output = OutputSink::new(text, &mut buffer);
+    uppercase(text, &lang, &mut output);
+    output.finish().to_owned()
+}
+
+/// acrender: whether `c` is written on what comes before it
+pub(crate) fn is_mark(c: char) -> bool {
+    !c.is_ascii() && GeneralCategoryGroup::Mark.contains(GENERAL_CATEGORY.get(c))
+}
+
 /// acrender: `text` with `mask` in the place of each UTF-16 unit of it
 fn masked(text: &str, mask: char) -> String {
     text.encode_utf16().map(|_| mask).collect()

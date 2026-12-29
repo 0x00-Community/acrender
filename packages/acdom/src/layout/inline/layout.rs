@@ -1485,7 +1485,12 @@ impl LayoutPassState<'_> {
                         let is_in_line = !floats && !node.is_out_of_flow();
                         node.parent.filter(|&at| is_in_line && at != node_id)
                     };
-                    crate::node::LinePiece::add(&mut pieces, (index, &line), &item, parent);
+                    crate::node::LinePiece::add(
+                        (&mut pieces, &inline_layout.caps),
+                        (index, &line),
+                        &item,
+                        parent,
+                    );
                 }
                 clones.add_pieces(&mut pieces, (index, &line), true);
             }

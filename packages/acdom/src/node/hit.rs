@@ -272,9 +272,9 @@ impl Node {
                 if text.layer_of(id) != layer_id || self.with(id).lets_hits_through() {
                     continue;
                 }
-                let font = run.span_metrics();
+                let (ascent, descent) = text.font_height(run);
                 let baseline = dy + run.baseline();
-                let (top, bottom) = (baseline - font.ascent, baseline + font.descent);
+                let (top, bottom) = (baseline - ascent, baseline + descent);
                 let hangs = || {
                     let strip = hanging_white_space(&line, layout.is_rtl());
                     let (x0, x1) = (run.offset(), run.offset() + run.advance());

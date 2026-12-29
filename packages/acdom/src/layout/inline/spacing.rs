@@ -32,6 +32,7 @@ use super::justify::{Behind, Widened};
 use crate::acss_to_parley;
 use crate::layout::LayoutPassState;
 use crate::node::{InlineEdge, TextBrush, TextLayout};
+use crate::small_caps::Caps;
 use crate::traits::node_id::NodeId;
 
 /// Lengths of lines that are as close (layout units) are the same
@@ -128,7 +129,7 @@ fn trim_of(style: &acss::ComputedStyle) -> Option<TextSpacingTrim> {
         (features.iter())
             .any(|feature| feature.value != 0 && own.contains(&&feature.tag.to_bytes()))
     };
-    (trim != TextSpacingTrim::SpaceAll && !given(&acss_to_parley::font_features(style)))
+    (trim != TextSpacingTrim::SpaceAll && !given(&acss_to_parley::font_features(style, Caps::Own)))
         .then_some(trim)
 }
 
@@ -313,12 +314,13 @@ impl Building {
         }
     }
 
-    /// Adds `text`, in the style of `source` with its letters `spacing` apart, with `push`
+    /// Adds `text`, in the style of `source` with its letters `spacing` apart and with `caps`, with
+    /// `push`
     pub(super) fn push(
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         text: &str,
-        (source, spacing): (&crate::Node, f32),
+        (source, spacing, caps): (&crate::Node, f32, Caps),
         mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) {
         let own = source.style();
@@ -335,7 +337,7 @@ impl Building {
         };
         let features = own.filter(|_| !self.gaps.is_empty()).map(|style| {
             let joined = [b"liga", b"clig"].map(|tag| acss_to_parley::feature(tag, 1));
-            let own = acss_to_parley::font_features(style);
+            let own = acss_to_parley::font_features(style, caps);
             joined.into_iter().chain(own).collect::<Vec<_>>()
         });
         let gaps = std::mem::take(&mut self.gaps);
@@ -348,7 +350,7 @@ impl Building {
             rooms.push(builder, text, spacing, &mut behind, &mut push);
         };
         let start = builder.text().len();
-        self.push_places(builder, text, (source, &mark), &mut push);
+        self.push_places(builder, text, (source, caps, &mark), &mut push);
         self.gaps = gaps;
         if let Some(around) = own.and_then(|style| Around::of(style)) {
             self.sources.push((start..builder.text().len(), around));
@@ -360,7 +362,7 @@ impl Building {
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         text: &str,
-        (source, mark): (&crate::Node, &PutMark<'_>),
+        (source, caps, mark): (&crate::Node, Caps, &PutMark<'_>),
         push: &mut impl FnMut(&mut TreeBuilder<TextBrush>, &str, &Widened),
     ) {
         // (quotation marks among letters are as narrow as these)
@@ -408,11 +410,10 @@ impl Building {
                 mark(builder, false);
             }
             if built.narrow {
-                let mut features = acss_to_parley::font_features(style);
+                let mut features = acss_to_parley::font_features(style, caps);
                 features.push(acss_to_parley::feature(b"halt", 1));
-                builder.push_style_modification_span(&[StyleProperty::FontFeatures(
-                    FontFeatures::List(Cow::Owned(features)),
-                )]);
+                let features = FontFeatures::List(Cow::Owned(features));
+                super::build::push_part(builder, &[StyleProperty::FontFeatures(features)]);
             }
             self.add(builder, &text[at..end], push);
             if built.narrow {

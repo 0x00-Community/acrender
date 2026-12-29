@@ -129,10 +129,11 @@ impl Widened {
                         ))),
                     ];
                     let is_joined = spacing == 0.0 && gap.is_some_and(|gap| gap.start <= at);
-                    builder.push_style_modification_span(match is_joined {
-                        true => &spaced,
+                    let spaced = match is_joined {
+                        true => &spaced[..],
                         false => &spaced[..1],
-                    });
+                    };
+                    super::build::push_part(builder, spaced);
                 }
                 push(builder, now);
                 if more.is_some() {

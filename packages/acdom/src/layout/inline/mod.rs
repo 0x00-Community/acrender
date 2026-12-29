@@ -21,7 +21,7 @@ mod spans; // acrender
 mod tabs; // acrender
 
 pub(crate) use boxes::{Scrolls, overflow_reach}; // acrender
-pub(crate) use build::build_inline_layout_into;
+pub(crate) use build::{build_inline_layout_into, push_part};
 pub(crate) use clamp::Asked; // acrender
 pub use clones::{CloneSide, Clones, repeats_edges}; // acrender
 pub use emphasis::{Emphasis, EmphasisMark, takes_mark}; // acrender

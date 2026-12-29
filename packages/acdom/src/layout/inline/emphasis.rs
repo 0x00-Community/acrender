@@ -199,7 +199,10 @@ impl EmphasisMark {
                 PositionedLayoutItem::GlyphRun(run) => Some(run),
                 PositionedLayoutItem::InlineBox(_) => None,
             })?;
-            (middle_of(&run)?, em_of(run.run(), em_over(run.run())))
+            (
+                middle_of(&run)?,
+                em_of(run.run().font_size(), em_over(run.run())),
+            )
         };
         Some(Self {
             layout,
@@ -211,9 +214,10 @@ impl EmphasisMark {
     }
 }
 
-/// The em box of `run`, `part` of which is over the baseline, as text is drawn: in whole pixels
-fn em_of(run: &parley::Run<'_, TextBrush>, part: f32) -> [f32; 2] {
-    [part, 1.0 - part].map(|part| (part * run.font_size()).round())
+/// The em box of text of `size`, `part` of which is over the baseline, as text is drawn: in whole
+/// pixels
+fn em_of(size: f32, part: f32) -> [f32; 2] {
+    [part, 1.0 - part].map(|part| (part * size).round())
 }
 
 /// Notes where the text with marks is in the lines of `text`
@@ -241,7 +245,8 @@ pub(super) fn place(text: &mut TextLayout) {
             }
             let font = run.run().font();
             let part = ems.entry((font.data.id(), font.index));
-            let em = em_of(run.run(), *part.or_insert_with(|| em_over(run.run())));
+            let part = *part.or_insert_with(|| em_over(run.run()));
+            let em = em_of(text.font_size(&run), part);
             let (start, end) = (run.offset(), run.offset() + run.advance());
             match stretches.last_mut() {
                 Some(last) if goes_on && last.brush == brush && last.baseline == baseline => {

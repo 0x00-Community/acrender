@@ -16,6 +16,7 @@ use acss::values::svg::BaselineShiftOf;
 use acss::values::text::SpacingOf;
 
 use crate::node::TextBrush;
+use crate::small_caps::Caps;
 
 /// The Parley types the conversions produce
 pub(crate) mod parley {
@@ -223,18 +224,12 @@ fn font_variant_ligatures(input: &FontVariantLigatures, out: &mut Vec<parley::Fo
 }
 
 /// css-fonts-4 `font-variant-caps`: the OpenType features each value turns on
-fn font_variant_caps(input: keywords::FontVariantCaps, out: &mut Vec<parley::FontFeature>) {
-    use keywords::FontVariantCaps as C;
-    let tags: &[&[u8; 4]] = match input {
-        C::Normal => &[],
-        C::SmallCaps => &[b"smcp"],
-        C::AllSmallCaps => &[b"c2sc", b"smcp"],
-        C::PetiteCaps => &[b"pcap"],
-        C::AllPetiteCaps => &[b"c2pc", b"pcap"],
-        C::Unicase => &[b"unic"],
-        C::TitlingCaps => &[b"titl"],
-    };
-    out.extend(tags.iter().map(|t| feature(t, 1)));
+fn font_variant_caps(
+    input: keywords::FontVariantCaps,
+    caps: Caps,
+    out: &mut Vec<parley::FontFeature>,
+) {
+    out.extend(caps.features(input).iter().map(|t| feature(t, 1)));
 }
 
 fn font_variant_position(input: keywords::FontVariantPosition, out: &mut Vec<parley::FontFeature>) {
@@ -300,14 +295,14 @@ fn text_rendering(input: keywords::TextRendering, out: &mut Vec<parley::FontFeat
 /// The full list of OpenType font features for a computed font style. css-fonts-4 feature
 /// precedence: the `font-variant-*` features first, `font-feature-settings` last so it wins. The
 /// list is sorted by tag keeping, for a tag given more than once, the last (highest precedence)
-/// value.
-pub(crate) fn font_features(style: &ComputedStyle) -> Vec<parley::FontFeature> {
+/// value. `caps` is how the font has the capitals of `font-variant-caps`
+pub(crate) fn font_features(style: &ComputedStyle, caps: Caps) -> Vec<parley::FontFeature> {
     let mut features = Vec::new();
     let groups = &style.groups;
     text_rendering(*groups.text_rendering(), &mut features);
     font_kerning(*groups.font_kerning(), &mut features);
     font_variant_ligatures(groups.font_variant_ligatures(), &mut features);
-    font_variant_caps(*groups.font_variant_caps(), &mut features);
+    font_variant_caps(*groups.font_variant_caps(), caps, &mut features);
     font_variant_numeric(style, &mut features);
     font_variant_east_asian(groups.font_variant_east_asian(), &mut features);
     font_variant_position(*groups.font_variant_position(), &mut features);
@@ -610,7 +605,7 @@ pub(crate) fn style(
         font_style: font_style(style),
         font_weight: font_weight(style),
         font_variations: parley::FontVariations::List(Cow::Owned(font_variations(style))),
-        font_features: parley::FontFeatures::List(Cow::Owned(font_features(style))),
+        font_features: parley::FontFeatures::List(Cow::Owned(font_features(style, Caps::Own))),
         locale: language,
         line_height,
         vertical_align: vertical_align(style),
