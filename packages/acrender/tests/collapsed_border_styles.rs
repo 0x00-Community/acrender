@@ -3,6 +3,8 @@
 //! (device px from the table's corner) are Chrome 158's, read off its screenshots of the same
 //! tables.
 
+#[path = "support/raster.rs"]
+mod raster;
 mod support;
 
 use acde_scene::{Paint, RenderCommand, Scene};
@@ -183,4 +185,120 @@ fn an_outset_collapsed_border_is_a_groove_its_odd_pixel_outside() {
         light.iter().all(|p| p.width().min(p.height()) == 2.0),
         "{light:?}"
     );
+}
+
+/// What is seen of a table of two rows of two 15 x 15 cells, in some rows of pixels: how many of which
+/// border there are. `borders` are the one after its first cell (`u`), that after the one below (`d`) and
+/// those under the first (`l`) and the second (`r`). Expected is what Chrome 159 has there
+fn corner(writing_mode: &str, borders: [&str; 4]) -> String {
+    let [u, d, l, r] = borders;
+    let html = format!(
+        "<style>body {{ margin: 0 }} td {{ width: 15px; height: 15px; padding: 0 }}</style>\
+         <table style='border-collapse: collapse; writing-mode: {writing_mode}'>\
+         <tr><td style='border-right: {u} #f00; border-bottom: {l} #00f'>\
+         <td style='border-bottom: {r} #f0f'>\
+         <tr><td style='border-right: {d} #0a0'><td></table>"
+    );
+    let mut doc = support::load(&html, support::config(100, 100, 1.0, None));
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 100, 100, 0, 0);
+    let picture = raster::rasterize(&scene, (100, 100)).on_white();
+    let pixels = picture.rgba.as_chunks::<4>().0;
+    let of = |x: usize, y: usize| match pixels[y * 100 + x] {
+        [r, g, b, _] if r.min(g).min(b) > 200 => '.',
+        [r, _, b, _] if r > 60 && b > 60 => 'r',
+        [r, _, _, _] if r > 60 => 'u',
+        [_, _, b, _] if b > 60 => 'l',
+        _ => 'd',
+    };
+    let row = |y: usize| {
+        let shown = (0..48).map(|x| of(x, y)).collect::<String>();
+        let shown = shown.trim_end_matches('.').chars().collect::<Vec<_>>();
+        let runs = shown.chunk_by(|a, b| a == b);
+        let runs = runs.map(|run| format!("{}{}", run.len(), run[0]));
+        runs.collect::<Vec<_>>().join(" ")
+    };
+    [3, 15, 17, 19, 21, 23, 30].map(row).join(" / ")
+}
+
+#[test]
+fn a_corner_is_of_the_strongest_border_there() {
+    let cases = [
+        (
+            ["9px double", "9px double", "9px double", "9px double"],
+            "15. 3u 3. 3u / 24l 15r / 24l 15r / 15. 3u 3. 3u / 24l 15r / 24l 15r / 15. 3d 3. 3d",
+        ),
+        (
+            ["9px double", "9px double", "6px dashed", "6px dashed"],
+            "15. 3u 3. 3u / 15l 3u 3. 3u 15r / 15l 3u 3. 3u 15r / 15l 3u 3. 3u 15r / 15. 3d 3. 3d / 15. 3d 3. 3d / 15. 3d 3. 3d",
+        ),
+        (
+            ["6px double", "9px solid", "9px double", "9px dashed"],
+            "17. 2u 2. 2u / 24l 15r / 24l 15r / 24. 15r / 24l 15r / 24l 15r / 15. 9d",
+        ),
+        (
+            ["6px dashed", "0px none", "6px double", "9px solid"],
+            "15. 6u / 15. 21r / 15l 21r / 15. 21r / 15l 21r / 15. 21r / ",
+        ),
+        (
+            ["9px dashed", "9px ridge", "9px dashed", "6px dashed"],
+            "15. 9u / 24l / 24l 15r / 24l 15r / 24l 15r / 24l / 15. 9d",
+        ),
+        (
+            ["9px double", "6px solid", "9px double", "0px none"],
+            "15. 3u 3. 3u / 24l / 24l / 15. 3u 3. 3u / 24l / 24l / 17. 6d",
+        ),
+        (
+            ["9px double", "9px solid", "0px none", "6px solid"],
+            "15. 3u 3. 3u / 15. 3u 3. 3u 15r / 15. 3u 3. 3u 15r / 15. 3u 3. 3u 15r / 15. 9d / 15. 9d / 15. 9d",
+        ),
+    ];
+    for (borders, expected) in cases {
+        assert_eq!(corner("horizontal-tb", borders), expected, "{borders:?}");
+    }
+}
+
+#[cfg(feature = "writing-mode")]
+#[test]
+fn the_borders_of_a_vertical_table_are_where_its_cells_are() {
+    let cases = [
+        (
+            ["9px double", "9px double", "9px solid", "9px solid"],
+            "15. 3d 3. 3d 15. 3u 3. 3u / 15. 3d 3. 3d 15l 3u 3. 3u / 15. 3d 3. 3d 15l 3u 3. 3u / 15. 3d 3. 3d 15l 3u 3. 3u / 15. 3d 3. 3d 15l 3u 3. 3u / 15. 3d 3. 3d 15l 3u 3. 3u / ",
+        ),
+        (
+            ["6px dashed", "0px none", "6px double", "9px solid"],
+            "30. 6u / 15. 21l /  / 15. 21l /  /  / ",
+        ),
+        (
+            ["9px double", "9px solid", "0px none", "6px solid"],
+            "15. 9d 15. 3u 3. 3u /  /  /  /  /  / 20. 24r",
+        ),
+    ];
+    for (borders, expected) in cases {
+        assert_eq!(corner("vertical-rl", borders), expected, "{borders:?}");
+    }
+}
+
+#[cfg(feature = "writing-mode")]
+#[test]
+fn the_borders_of_a_table_whose_lines_go_up_are_where_its_cells_are() {
+    let cases = [
+        (
+            ["9px double", "9px double", "6px dashed", "6px dashed"],
+            " / 15r 3u 3. 3u / 15r 3u 3. 3u / 15r 3u 3. 3u 15. 3d 3. 3d / 15. 3u 3. 3u 15. 3d 3. 3d / 15. 3u 3. 3u 15. 3d 3. 3d / 15. 3u 3. 3u 15. 3d 3. 3d",
+        ),
+        (
+            ["6px dashed", "0px none", "6px double", "9px solid"],
+            " / 21r / 21r / 21r / 21r / 21r / 15. 6u",
+        ),
+        (
+            ["9px double", "6px solid", "9px double", "0px none"],
+            " / 15. 3u 3. 3u 15. 6d / 15. 3u 3. 3u 15. 6d / 15. 3u 3. 3u 15. 6d / 15. 3u 3. 3u 15. 6d / 15. 3u 3. 3u 15. 6d / 15l 3u 3l 3u 15. 6d",
+        ),
+    ];
+    for (borders, expected) in cases {
+        assert_eq!(corner("sideways-lr", borders), expected, "{borders:?}");
+    }
 }

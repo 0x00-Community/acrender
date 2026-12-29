@@ -122,7 +122,7 @@ pub mod util;
 mod web_fonts;
 
 pub use crate::framed::FrameOwner; // acrender
-pub use crate::layout::collapsed_borders::{CollapsedBorders, CollapsedEdge}; // acrender
+pub use crate::layout::collapsed_borders::{CollapsedBorders, CollapsedEdge, CollapsedRun}; // acrender
 pub use crate::layout::display::{Display as BoxDisplay, DisplayInside, DisplayOutside}; // acrender
 pub use crate::layout::ink::{draws_outline, text_outsets}; // acrender
 pub use crate::layout::multicol::{ColumnRule, Columns, Part}; // acrender

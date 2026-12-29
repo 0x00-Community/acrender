@@ -1,6 +1,6 @@
 use acde_scene::PaintScene;
-use acdom::CollapsedEdge;
 use acdom::node::SpecialElementData;
+use acdom::{CollapsedEdge, CollapsedRun};
 use kurbo::{BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _, Stroke, Vec2};
 use peniko::{Color, Fill};
 use smallvec::SmallVec;
@@ -261,20 +261,75 @@ fn grid_line(
     Some(f64::from(if at_end { end } else { start }))
 }
 
-/// acrender: whether a cell edge of a collapsed border covers the corners at its start and at its
-/// end, given the edges `before` and `after` it on the same line: a corner goes to the stronger
-/// edge, to the one before it on a tie (as Chrome paints them)
-fn owns_corners(
-    edge: &CollapsedEdge,
-    before: Option<CollapsedEdge>,
-    after: Option<CollapsedEdge>,
-) -> (bool, bool) {
-    let strength = edge.strength();
-    let strength_of = |other: Option<CollapsedEdge>| other.map(|other| other.strength());
-    (
-        strength_of(before).is_none_or(|before| strength > before),
-        strength_of(after).is_none_or(|after| strength >= after),
-    )
+/// acrender: the edges of a collapsed border that meet at a corner of the grid, in the axes of its table
+struct Corner {
+    above: Option<CollapsedEdge>,
+    below: Option<CollapsedEdge>,
+    left: Option<CollapsedEdge>,
+    right: Option<CollapsedEdge>,
+}
+
+impl Corner {
+    fn strength(edge: &Option<CollapsedEdge>) -> (f32, u8) {
+        edge.as_ref().map_or((0.0, 0), CollapsedEdge::strength)
+    }
+
+    /// How strong the strongest edge there is
+    fn strongest(&self) -> (f32, u8) {
+        [&self.above, &self.below, &self.left, &self.right]
+            .map(Self::strength)
+            .into_iter()
+            .fold((0.0, 0), |a, b| if b > a { b } else { a })
+    }
+
+    /// Whether the edge above covers the corner: the strongest one does, and of equal ones that above and
+    /// that to the left (as in Chrome, where the latter is painted over the former)
+    fn is_of_above(&self) -> bool {
+        Self::strength(&self.above) >= self.strongest()
+    }
+
+    fn is_of_left(&self) -> bool {
+        Self::strength(&self.left) >= self.strongest()
+    }
+
+    fn is_of_right(&self) -> bool {
+        Self::strength(&self.right) >= self.strongest() && !self.is_of_above() && !self.is_of_left()
+    }
+
+    fn is_of_below(&self) -> bool {
+        Self::strength(&self.below) >= self.strongest()
+            && !self.is_of_above()
+            && !self.is_of_left()
+            && !self.is_of_right()
+    }
+
+    /// Half the widths of the widest edge across the columns there and of the widest along them
+    fn reach(&self) -> (f64, f64) {
+        let half = |a: &Option<CollapsedEdge>, b: &Option<CollapsedEdge>| {
+            f64::from(Self::strength(a).0.max(Self::strength(b).0)) / 2.0
+        };
+        (
+            half(&self.above, &self.below),
+            half(&self.left, &self.right),
+        )
+    }
+}
+
+/// acrender: the stretches of `run` that are drawn at once: it goes on where it `is_whole`
+fn stretches(
+    run: &CollapsedRun,
+    is_whole: impl Fn(usize) -> bool,
+) -> impl Iterator<Item = (usize, usize)> {
+    let end = run.end as usize;
+    let mut next = run.start as usize;
+    std::iter::from_fn(move || {
+        let start = next;
+        if start >= end {
+            return None;
+        }
+        next = (start + 1..end).find(|&at| !is_whole(at)).unwrap_or(end);
+        Some((start, next))
+    })
 }
 
 /// acrender: a straight piece of a collapsed table border, or a rule between columns (CSS px,
@@ -288,6 +343,37 @@ pub(super) struct BorderPiece {
 }
 
 impl BorderPiece {
+    /// The piece `width` thick with its sides on whole device pixels, as Chrome has the borders of tables:
+    /// those thinner than the widest one on their line are in the middle of it
+    fn on_pixels(self, width: f64, scale: f64) -> Self {
+        let on_pixel = |at: f64| (at * scale).round() / scale;
+        Self {
+            horizontal: self.horizontal,
+            start: on_pixel(self.start),
+            end: on_pixel(self.end),
+            at: on_pixel(self.at - width / 2.0) + width / 2.0,
+        }
+    }
+
+    /// The piece, one of a table whose rows are beside each other, where it is in the page: from the left,
+    /// or from the right of a box as wide as `from_right` says
+    fn turned(self, from_right: Option<f64>) -> Self {
+        let mirrored = |x: f64| from_right.map_or(x, |width| width - x);
+        let (start, end) = match self.horizontal {
+            true => (self.start, self.end),
+            false => (mirrored(self.start), mirrored(self.end)),
+        };
+        Self {
+            horizontal: !self.horizontal,
+            start: start.min(end),
+            end: start.max(end),
+            at: match self.horizontal {
+                true => mirrored(self.at),
+                false => self.at,
+            },
+        }
+    }
+
     /// The shape of the piece `width` (CSS px) thick drawn in `style`, in device px: dashes
     /// (`chrome_dash_gap`) or dots fitted from end to end, or for `double` two lines with a gap
     /// between them, the gap a third of the border rounded to whole CSS px and the lines sharing
@@ -880,12 +966,11 @@ impl ElementCx<'_, '_> {
 
         // acrender: the collapsed borders (`TableContext::collapsed`), each centred on its grid
         // line: a cell and the table hold half of those around them. A border across a row spans
-        // the row's track; one along a column spans the column's track and reaches over the
-        // corners to the middle of the widest borders across it there. Solid borders are drawn
-        // run by run. Dashed, dotted and double ones are drawn cell edge by cell edge, as in
-        // Chrome: each covers the corner at either end unless the edge beyond it on the line is
-        // stronger (or as strong, at its start), and fits its pattern from end to end. Stronger
-        // borders are drawn over weaker ones, one fill per colour in turn.
+        // the row's track; one along a column spans the column's track, and either reaches over the
+        // corners at its ends that are its own (`Corner`) and stops short of the others. Solid borders
+        // are drawn run by run, but for the corners that one with gaps in it has. Dashed, dotted and
+        // double ones are drawn cell edge by cell edge, as in Chrome, each with its pattern from end
+        // to end. Stronger borders are drawn over weaker ones, one fill per colour in turn.
         let (row_count, column_count) = collapsed.size();
         if row_count == 0 || column_count == 0 {
             return;
@@ -916,6 +1001,10 @@ impl ElementCx<'_, '_> {
 
         let scale = self.scale;
         let visible = self.visible_part(self.frame.border_box, 0.0);
+        let axes = self.node.writing_mode();
+        let is_turned = axes.swaps_axes();
+        let width = self.frame.border_box.width() / scale;
+        let from_right = (!axes.is_vertical_lr()).then_some(width);
         // acrender: (strength, paint order among equally strong edges, colour, shape)
         let mut segments: Vec<((f32, u8), usize, Color, BezPath)> = Vec::new();
         let mut add = |edge: CollapsedEdge, piece: BorderPiece, order: usize| {
@@ -942,6 +1031,11 @@ impl ElementCx<'_, '_> {
             let width = f64::from(edge.width);
             // acrender: in the collapsing model `inset` is drawn as `ridge` and `outset` as
             // `groove` (CSS 2.1 17.6.2.1), each piece shaded as the top or left side of a box
+            let piece = match is_turned {
+                true => piece.turned(from_right),
+                false => piece,
+            };
+            let piece = piece.on_pixels(width, scale);
             let ridge = match edge.style {
                 BorderStyle::Ridge | BorderStyle::Inset => true,
                 BorderStyle::Groove | BorderStyle::Outset => false,
@@ -980,121 +1074,87 @@ impl ElementCx<'_, '_> {
             ) || bevelled(edge)
         };
 
-        let across_rows = |row_line: usize, column_line: usize| -> f64 {
-            [
-                column_line.checked_sub(1),
-                Some(column_line).filter(|c| *c < column_count),
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(|column| collapsed.horizontal_edge(row_line, column))
-            .map(|edge| f64::from(edge.width) / 2.0)
-            .fold(0.0, f64::max)
+        let corner = |row_line: usize, column_line: usize| {
+            let (above, before) = (row_line.checked_sub(1), column_line.checked_sub(1));
+            let before = before.and_then(|column| collapsed.horizontal_edge(row_line, column));
+            let after = collapsed.horizontal_edge(row_line, column_line);
+            let (left, right) = match collapsed.rtl {
+                true => (after, before),
+                false => (before, after),
+            };
+            Corner {
+                above: above.and_then(|row| collapsed.vertical_edge(column_line, row)),
+                below: collapsed.vertical_edge(column_line, row_line),
+                left,
+                right,
+            }
         };
-        for run in collapsed.vertical_runs() {
+        let (vertical, horizontal) = (collapsed.vertical_runs(), collapsed.horizontal_runs());
+        let has_gaps = (vertical.iter().chain(horizontal)).any(|run| styled(&run.edge));
+        for run in vertical {
             let line = run.line as usize;
             let Some(x) = column_line(line) else {
                 continue;
             };
-            if !styled(&run.edge) {
-                let (Some(y0), Some(y1)) =
-                    (row_line(run.start as usize), row_line(run.end as usize))
-                else {
+            let is_whole =
+                |row: usize| !styled(&run.edge) && (!has_gaps || corner(row, line).is_of_above());
+            for (start, end) in stretches(run, is_whole) {
+                let (Some(y0), Some(y1)) = (row_line(start), row_line(end)) else {
                     continue;
                 };
+                let (from, to) = (corner(start, line), corner(end, line));
+                let ((_, reach0), (_, reach1)) = (from.reach(), to.reach());
                 let piece = BorderPiece {
                     horizontal: false,
-                    start: y0.min(y1),
-                    end: y0.max(y1),
-                    at: x,
-                };
-                add(run.edge, piece, 0);
-                continue;
-            }
-            for row in run.start as usize..run.end as usize {
-                let (Some(y0), Some(y1)) = (row_line(row), row_line(row + 1)) else {
-                    continue;
-                };
-                let before = row
-                    .checked_sub(1)
-                    .and_then(|r| collapsed.vertical_edge(line, r));
-                let after = collapsed.vertical_edge(line, row + 1);
-                let (own0, own1) = owns_corners(&run.edge, before, after);
-                let (reach0, reach1) = (across_rows(row, line), across_rows(row + 1, line));
-                let piece = BorderPiece {
-                    horizontal: false,
-                    start: if own0 { y0 - reach0 } else { y0 + reach0 },
-                    end: if own1 { y1 + reach1 } else { y1 - reach1 },
+                    start: match from.is_of_below() {
+                        true => y0 - reach0,
+                        false => y0 + reach0,
+                    },
+                    end: match to.is_of_above() {
+                        true => y1 + reach1,
+                        false => y1 - reach1,
+                    },
                     at: x,
                 };
                 let order = match bevelled(&run.edge) {
-                    true => vertical_order(row, line),
+                    true => vertical_order(start, line),
                     false => 0,
                 };
                 add(run.edge, piece, order);
             }
         }
-        let corner = |row_line: usize, column_line: usize| -> f64 {
-            [
-                row_line.checked_sub(1),
-                Some(row_line).filter(|r| *r < row_count),
-            ]
-            .into_iter()
-            .flatten()
-            .map(|row| f64::from(collapsed.vertical_width(column_line, row)) / 2.0)
-            .fold(0.0, f64::max)
-        };
-        for run in collapsed.horizontal_runs() {
-            let Some(y) = row_line(run.line as usize) else {
+        for run in horizontal {
+            let line = run.line as usize;
+            let Some(y) = row_line(line) else {
                 continue;
             };
-            let line = run.line as usize;
-            if !styled(&run.edge) {
-                let (start, end) = (run.start as usize, run.end as usize);
+            let is_whole = |column: usize| {
+                !styled(&run.edge) && (!has_gaps || corner(line, column).is_of_left())
+            };
+            for (start, end) in stretches(run, is_whole) {
                 let (Some(a), Some(b)) = (column_line(start), column_line(end)) else {
                     continue;
                 };
-                let (a, b) = ((a, corner(line, start)), (b, corner(line, end)));
-                let ((x0, reach0), (x1, reach1)) = if a.0 <= b.0 { (a, b) } else { (b, a) };
-                let piece = BorderPiece {
-                    horizontal: true,
-                    start: x0 - reach0,
-                    end: x1 + reach1,
-                    at: y,
-                };
-                add(run.edge, piece, 0);
-                continue;
-            }
-            for column in run.start as usize..run.end as usize {
-                let (Some(a), Some(b)) = (column_line(column), column_line(column + 1)) else {
-                    continue;
-                };
-                let before = column
-                    .checked_sub(1)
-                    .and_then(|c| collapsed.horizontal_edge(line, c));
-                let after = collapsed.horizontal_edge(line, column + 1);
-                let (own0, own1) = owns_corners(&run.edge, before, after);
-                let (reach0, reach1) = (corner(line, column), corner(line, column + 1));
-                // acrender: in the direction the columns run (right to left with `rtl`)
-                let sign = if b >= a { 1.0 } else { -1.0 };
-                let start = if own0 {
-                    a - sign * reach0
-                } else {
-                    a + sign * reach0
-                };
-                let end = if own1 {
-                    b + sign * reach1
-                } else {
-                    b - sign * reach1
+                let (from, to) = (corner(line, start), corner(line, end));
+                let ((reach0, _), (reach1, _)) = (from.reach(), to.reach());
+                let (from, to) = match collapsed.rtl {
+                    true => ((b, reach1, to), (a, reach0, from)),
+                    false => ((a, reach0, from), (b, reach1, to)),
                 };
                 let piece = BorderPiece {
                     horizontal: true,
-                    start: start.min(end),
-                    end: start.max(end),
+                    start: match from.2.is_of_right() {
+                        true => from.0 - from.1,
+                        false => from.0 + from.1,
+                    },
+                    end: match to.2.is_of_left() {
+                        true => to.0 + to.1,
+                        false => to.0 - to.1,
+                    },
                     at: y,
                 };
                 let order = match bevelled(&run.edge) {
-                    true => horizontal_order(line, column),
+                    true => horizontal_order(line, start),
                     false => 0,
                 };
                 add(run.edge, piece, order);
