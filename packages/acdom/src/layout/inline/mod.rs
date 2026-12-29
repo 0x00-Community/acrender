@@ -38,8 +38,9 @@ pub(crate) use ruby::is_ruby; // acrender
 pub(crate) use shapes::FloatShapes; // acrender
 pub(crate) use spacing::{Spacing, narrow_form}; // acrender
 pub(crate) use tabs::Tab;
-pub(crate) use vertical::{Middles, with_vertical_forms};
-pub use vertical::{Upright, stands_on_middles}; // acrender
+pub(crate) use vertical::combines; // acrender
+pub use vertical::{InSquare, Upright, stands_on_middles};
+pub(crate) use vertical::{Middles, with_vertical_forms}; // acrender
 
 /// acrender: how much longer than its room a line may be (in device pixels, `scale` of which are a CSS
 /// one), as in Chrome: rooms are cut to a whole 1/64 px, and a box of `3ch` has three digits on a line

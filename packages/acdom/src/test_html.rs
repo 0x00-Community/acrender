@@ -147,6 +147,12 @@ pub(crate) fn go_mono_and_cjk_font_ctx() -> parley::FontContext {
 }
 
 const GO_MONO: &[u8] = include_bytes!("../assets/test-fonts/go-mono.ttf");
+/// A font made for the tests: `a` and `b` are as wide as an em, half (`hwid`) and a third (`twid`) of it
+pub(crate) fn narrow_forms_font_ctx() -> parley::FontContext {
+    font_ctx_of(&[NARROW_FORMS])
+}
+
+const NARROW_FORMS: &[u8] = include_bytes!("../assets/test-fonts/narrow-forms.ttf");
 const PUNCTUATION: &[u8] = include_bytes!("../assets/test-fonts/noto-sans-cjk-punctuation.otf");
 
 fn font_ctx_of(fonts: &[&'static [u8]]) -> parley::FontContext {

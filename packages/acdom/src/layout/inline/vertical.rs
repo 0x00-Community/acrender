@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use acss::ComputedStyle;
 use acss::properties::keywords::{TextOrientation, WritingMode};
+use acss::values::misc::ComputedTextCombineUpright;
 use icu_properties::CodePointMapData;
 use icu_properties::props::VerticalOrientation;
 use parley::{
@@ -170,15 +171,127 @@ impl Middles {
     }
 }
 
+/// Whether each text styled `style` stands in a square of a vertical line, its letters beside each other there
+/// (`text-combine-upright: all`)
+pub(crate) fn combines(style: &ComputedStyle) -> bool {
+    cfg!(feature = "writing-mode")
+        && matches!(
+            style.groups.writing_mode(),
+            WritingMode::VerticalRl | WritingMode::VerticalLr
+        )
+        && matches!(
+            style.groups.text_combine_upright(),
+            ComputedTextCombineUpright::All
+        )
+}
+
+/// A text that stands in one square of a vertical line
+#[derive(Clone, Debug)]
+struct Combined {
+    range: Range<usize>,
+    /// The element it is in
+    node: NodeId,
+    /// Whether white space at its ends is kept, and has the room it takes
+    keeps_space: bool,
+    /// The spacing its letters would have (CSS px), which they have none of
+    spacing: f32,
+    /// How wide its letters are together (device px)
+    width: f32,
+    /// How large the square is
+    em: f32,
+    /// How wide they would be in each of the [`NARROW`] forms of the font
+    narrow: [f32; NARROW.len()],
+    /// The first that is no space, which has the square of the line
+    first: Option<usize>,
+    /// Where each cluster starts in the text, how far from its first letter it is, and how wide
+    places: Vec<(usize, f32, f32)>,
+}
+
+/// The forms that letters which are too wide for their square are in where the font has them: of half, a third and a
+/// quarter of an em
+const NARROW: [[u8; 4]; 3] = [*b"hwid", *b"twid", *b"qwid"];
+
+impl Combined {
+    /// How much narrower its letters are drawn: a text that is too wide for its square is as wide as that and a
+    /// tenth
+    fn scale(&self) -> f32 {
+        match self.width > self.room() {
+            true => self.room() / self.width,
+            false => 1.0,
+        }
+    }
+
+    fn room(&self) -> f32 {
+        self.em * 1.1
+    }
+
+    /// From where to where its letters in `part` are, from the middle of the line
+    fn across(&self, part: &Range<usize>) -> Option<(f32, f32)> {
+        let within = |(start, ..): &&(usize, f32, f32)| part.contains(start);
+        let mut letters = self.places.iter().filter(within);
+        let &(_, left, wide) = letters.next()?;
+        let right = letters
+            .next_back()
+            .map_or(left + wide, |(_, left, wide)| left + wide);
+        let across = |x: f32| (x - self.width / 2.0) * self.scale();
+        Some((across(left), across(right)))
+    }
+}
+
+/// Where letters beside each other in one square of a vertical line are (device px)
+#[derive(Clone, Copy, Debug)]
+pub struct InSquare {
+    /// From the middle of the line to the first of them in the run, were they not made narrower
+    pub left: f32,
+    /// How much narrower they are
+    pub scale: f32,
+    /// How wide all in the square are, made narrower
+    pub wide: f32,
+    /// From the pen at the start of the run to the top of the square
+    pub top: f32,
+    /// How large the square is
+    pub em: f32,
+}
+
+/// Along its line a part of the letters has as much of the square as it has of their width: the places of
+/// highlights on a line are told that way, whatever way the letters go
+impl InSquare {
+    /// Where on the line what is `x` from its middle (before the letters are made narrower) is taken to be. The pen
+    /// is at `pen` at the start of the run
+    pub fn along(&self, pen: f32, x: f32) -> f32 {
+        pen + self.top + (x * self.scale / self.wide + 0.5) * self.em
+    }
+
+    /// The sides (left, top, right, bottom in the space of the lines) of what is from `from` to `to` that way.
+    /// `middle` is where that of the line is
+    pub fn stretch(&self, pen: f32, middle: f32, (from, to): (f64, f64)) -> [f64; 4] {
+        let (start, em) = (f64::from(pen + self.top), f64::from(self.em));
+        let part = |x: f64| ((x - start) / em).clamp(0.0, 1.0) - 0.5;
+        // (the page's right is up in the space of the lines)
+        let up = |x: f64| f64::from(middle) - part(x) * f64::from(self.wide);
+        [start, up(to), start + em, up(from)]
+    }
+}
+
+/// How much more or less of the line than they are wide some texts take, and the spaces of elements (CSS px)
+type Found<'a> = (
+    &'a mut Vec<(Range<usize>, f32)>,
+    &'a mut HashMap<NodeId, f32>,
+);
+
 /// The text that stands upright, as it is added to lines
 #[derive(Clone, Debug, Default)]
 pub struct Upright {
+    /// The texts that stand in squares, in order
+    combined: Vec<Combined>,
     /// In bytes, in order, and whether the style asks for the narrow forms of punctuation in it
     ranges: Vec<(Range<usize>, bool)>,
     /// How much more of the line its characters take than they are wide
     pub(super) heights: Widened,
     /// The same for the spaces of each element (CSS px)
     spaces: HashMap<NodeId, f32>,
+    /// The form of the letters of the squares that are too wide in their own, by where the text of each starts
+    widths: HashMap<usize, [u8; 4]>,
 }
 
 impl Upright {
@@ -189,6 +302,77 @@ impl Upright {
 
     pub(crate) fn clear(&mut self) {
         self.ranges.clear();
+        self.combined.clear();
+    }
+
+    /// Has all letters in their own forms, for a text that is another one
+    pub(crate) fn forget_widths(&mut self) {
+        self.widths.clear();
+    }
+
+    pub(crate) fn has_squares(&self) -> bool {
+        !self.combined.is_empty()
+    }
+
+    /// The text in one square that the one at `byte` is in
+    fn combined_at(&self, byte: usize) -> Option<&Combined> {
+        let after = (self.combined).partition_point(|text| text.range.end <= byte);
+        (self.combined.get(after)).filter(|text| text.range.contains(&byte))
+    }
+
+    /// Where the letters of `run` are if they are beside each other in one square of the line
+    pub fn in_square(&self, run: &Run<'_, TextBrush>) -> Option<InSquare> {
+        let start = run.text_range().start;
+        let text = self.combined_at(start)?;
+        let at = text.places.iter().find(|(byte, ..)| *byte >= start)?.1;
+        Some(InSquare {
+            left: at - text.width / 2.0,
+            scale: text.scale(),
+            wide: text.width * text.scale(),
+            top: if text.first.is_some_and(|first| first < start) {
+                -text.em
+            } else {
+                0.0
+            },
+            em: text.em,
+        })
+    }
+
+    /// Where `part` of the text is if its letters are beside each other in one square of the line: all of the
+    /// text there, and from where to where they are across the line, from its middle (device px)
+    pub fn across_square(&self, part: Range<usize>) -> Option<(Range<usize>, (f32, f32))> {
+        let text = self.combined_at(part.start)?;
+        Some((text.range.clone(), text.across(&part)?))
+    }
+
+    /// The texts in squares that `range` has some of, and which part of the width of the letters that is
+    pub(crate) fn squares_in(
+        &self,
+        range: &Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, Option<(f64, f64)>)> {
+        let (from, to) = (range.start, range.end);
+        let first = (self.combined).partition_point(|text| text.range.end <= from);
+        let texts = self.combined[first..].iter();
+        let texts = texts.take_while(move |text| text.range.start < to);
+        texts.map(move |text| {
+            let of = |x: f32| f64::from(x / (text.width * text.scale()) + 0.5);
+            let part = text.range.start.max(from)..text.range.end.min(to);
+            let across = text.across(&part).filter(|_| text.width > 0.0);
+            (text.range.clone(), across.map(|(a, b)| (of(a), of(b))))
+        })
+    }
+
+    /// The letter in the square the text at `byte` is in that is nearest to what is `x` to the right of the middle
+    /// of the line, and whether that is on its left half
+    pub(crate) fn letter_across(&self, byte: usize, x: f32) -> Option<(Range<usize>, bool)> {
+        let text = self.combined_at(byte)?;
+        let x = x / text.scale() + text.width / 2.0;
+        let is_before = |&(_, left, wide): &(usize, f32, f32)| left + wide <= x;
+        let at = text.places.iter().take_while(|place| is_before(place));
+        let at = at.count().min(text.places.len().checked_sub(1)?);
+        let (start, left, wide) = text.places[at];
+        let end = (text.places.get(at + 1)).map_or(text.range.end, |next| next.0);
+        Some((start..end, x < left + wide / 2.0))
     }
 
     /// That of `text`, of a control styled `style`, which is laid out as one of letters on their side: what
@@ -225,7 +409,7 @@ impl Upright {
         text: &str,
         taken: impl Fn(usize) -> f32,
     ) -> bool {
-        if self.ranges.is_empty() {
+        if self.ranges.is_empty() && self.combined.is_empty() {
             self.spaces.clear();
             return !std::mem::take(&mut self.heights).is_empty();
         }
@@ -233,6 +417,8 @@ impl Upright {
         layout.break_all_lines(None);
         let mut found: Vec<(Range<usize>, f32)> = Vec::new();
         let mut spaces = HashMap::new();
+        let forms = self.widths.len();
+        self.measure_combined(layout, text, (&mut found, &mut spaces));
         for run in layout.lines().flat_map(|line| line.runs()) {
             let Some(&(_, is_narrow)) = self.range_at(run.text_range().start) else {
                 continue;
@@ -265,10 +451,106 @@ impl Upright {
         for (range, more) in found {
             heights.add(range, more);
         }
-        let differs = heights != self.heights || spaces != self.spaces;
+        let differs =
+            self.widths.len() != forms || heights != self.heights || spaces != self.spaces;
         self.heights = heights;
         self.spaces = spaces;
         differs
+    }
+
+    /// Finds how wide the letters are that are beside each other in squares, and adds how much more or less of
+    /// the line than that each takes to `found`, or to `spaces`: the first of a text all of the square
+    fn measure_combined(
+        &mut self,
+        layout: &Layout<TextBrush>,
+        text: &str,
+        (found, spaces): Found<'_>,
+    ) {
+        if self.combined.is_empty() {
+            return;
+        }
+        // (white space the text ends with may be out of it)
+        self.combined.retain_mut(|own| {
+            own.range.end = own.range.end.min(text.len());
+            !own.range.is_empty()
+        });
+        // the clusters: in which text, where, how wide in each form, and how much more of the line they have
+        let mut all: Vec<(usize, Range<usize>, [f32; NARROW.len() + 1], f32)> = Vec::new();
+        for run in layout.lines().flat_map(|line| line.runs()) {
+            let start = run.text_range().start;
+            let Some((of, combined)) = (self.combined.iter_mut())
+                .enumerate()
+                .find(|(_, text)| text.range.contains(&start))
+            else {
+                continue;
+            };
+            let Some(font) = UprightFont::of(&run) else {
+                continue;
+            };
+            let own = &text[combined.range.clone()];
+            // (white space at its ends that is not kept has no room, but alone it has the square)
+            let is_blank = |c: char| matches!(c, ' ' | '\t' | '\n');
+            let is_all_blank = own.chars().all(is_blank);
+            let from = own.len() - own.trim_start_matches(is_blank).len();
+            let to = own.trim_end_matches(is_blank).len();
+            let within = match is_all_blank || combined.keeps_space {
+                true => combined.range.clone(),
+                false => combined.range.start + from..combined.range.start + to,
+            };
+            let is_space = |c: char| matches!(c, ' ' | '\u{a0}');
+            let first = own.find(|c| !is_space(c));
+            combined.first = first.map(|at| combined.range.start + at);
+            combined.em = run.font_size();
+            let em = combined.em / layout.scale();
+            for cluster in run.clusters() {
+                let range = cluster.text_range();
+                let wide: f32 = cluster.glyphs().map(|glyph| font.width(glyph.id)).sum();
+                let mut widths = [wide; NARROW.len() + 1];
+                for (wide, form) in widths[1..].iter_mut().zip(NARROW) {
+                    let other = |glyph: u32| font.replaced(glyph, form).unwrap_or(glyph);
+                    let glyphs = cluster.glyphs().map(|glyph| font.width(other(glyph.id)));
+                    *wide = glyphs.sum();
+                }
+                let more = match combined.first {
+                    Some(first) if first == range.start => em,
+                    Some(_) => 0.0,
+                    None => em / own.chars().count() as f32,
+                };
+                if within.contains(&range.start) {
+                    (combined.places).push((range.start, combined.width, wide));
+                    combined.width += wide;
+                    for (sum, wide) in combined.narrow.iter_mut().zip(&widths[1..]) {
+                        *sum += wide;
+                    }
+                }
+                all.push((of, range, widths, more - combined.spacing));
+            }
+        }
+        let forms = self.narrower_forms();
+        for (of, range, widths, more) in all {
+            let takes = more - widths[forms[of]] / layout.scale();
+            match text[range.clone()].starts_with([' ', '\u{a0}']) {
+                true => drop(spaces.insert(self.combined[of].node, takes)),
+                false => found.push((range, takes)),
+            }
+        }
+    }
+
+    /// Finds in which other form of the font the letters of each text are to be: 0 for that they are in, or the place
+    /// of the first in [`NARROW`], from 1, that they are not too wide for their square in where they are
+    fn narrower_forms(&mut self) -> Vec<usize> {
+        let mut forms = Vec::new();
+        for text in &self.combined {
+            let fits = |sum: &f32| *sum <= text.room();
+            let form = (text.width > text.room())
+                .then(|| text.narrow.iter().position(fits))
+                .flatten();
+            forms.push(form.map_or(0, |form| form + 1));
+            if let Some(form) = form {
+                self.widths.insert(text.range.start, NARROW[form]);
+            }
+        }
+        forms
     }
 
     /// Lays out `text` that is by itself, as that of a marker beside the lines, in the style `of` and in that
@@ -327,6 +609,9 @@ impl Upright {
         (node, style, caps): (NodeId, &ComputedStyle, Caps),
         mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) {
+        if combines(style) {
+            return self.push_combined(builder, text, (node, style, caps), push);
+        }
         let Some(stand) = Stand::of(style) else {
             return push(builder, text);
         };
@@ -366,6 +651,58 @@ impl Upright {
             if end > start {
                 self.ranges.push((start..end, is_narrow));
             }
+        }
+    }
+}
+
+impl Upright {
+    /// Adds `text`, which stands in one square with the text before it that is of the same element
+    fn push_combined(
+        &mut self,
+        builder: &mut TreeBuilder<TextBrush>,
+        text: &str,
+        (node, style, caps): (NodeId, &ComputedStyle, Caps),
+        mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
+    ) {
+        let start = len_with_space(builder);
+        let goes_on = |last: &&Combined| last.node == node && last.range.end == start;
+        let of = (self.combined.last().filter(goes_on)).map_or(start, |last| last.range.start);
+        let mut features = acss_to_parley::font_features(style, caps);
+        let narrow = self.widths.get(&of);
+        features.extend(narrow.map(|form| acss_to_parley::feature(form, 1)));
+        let features = Cow::Owned(features);
+        let space = self.spaces.get(&node).copied().unwrap_or_default();
+        builder.push_shaping_split();
+        push_part(
+            builder,
+            &[
+                StyleProperty::FontFeatures(FontFeatures::List(features)),
+                StyleProperty::WordSpacing(space),
+            ],
+        );
+        // (a line does not end in the square)
+        match text.contains('\n') {
+            true => push(builder, &text.replace('\n', " ")),
+            false => push(builder, text),
+        }
+        builder.pop_style_span();
+        builder.push_shaping_split();
+        let end = len_with_space(builder);
+        match self.combined.last_mut() {
+            _ if end <= start => {}
+            Some(last) if last.node == node && last.range.end == start => last.range.end = end,
+            _ => self.combined.push(Combined {
+                range: start..end,
+                node,
+                keeps_space: acss_to_parley::white_space_collapse(style)
+                    == parley::WhiteSpaceCollapse::Preserve,
+                spacing: acss_to_parley::letter_spacing(style),
+                width: 0.0,
+                em: 0.0,
+                narrow: [0.0; NARROW.len()],
+                first: None,
+                places: Vec::new(),
+            }),
         }
     }
 }

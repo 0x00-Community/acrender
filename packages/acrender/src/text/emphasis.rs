@@ -47,6 +47,11 @@ impl<'a> Marks<'a> {
                 places.push((start, width));
             }
         }
+        // (what stands in one square has one)
+        if let Some(square) = text.in_square(whole) {
+            places.clear();
+            places.extend((square.top == 0.0).then_some((from, square.em)));
+        }
         // (beyond the ruby annotation there, if there is one)
         let middle = (from + to) / 2.0;
         let (baseline, under) = text.emphasis.place(brush, run.baseline(), middle)?;

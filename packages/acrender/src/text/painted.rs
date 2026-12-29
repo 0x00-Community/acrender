@@ -8,6 +8,7 @@ use acdom::acss::ComputedStyle;
 use acdom::acss::values::color::AbsoluteColor;
 use acdom::acss::values::svg::{PaintLayer, PaintOrder};
 use acdom::fonts::{Synthetic, UprightFont};
+use acdom::node::InSquare;
 use kurbo::{Affine, Cap, Join, Rect, Stroke};
 use parley::FontData;
 use peniko::{Compose, Fill, Mix, StyleRef};
@@ -35,6 +36,8 @@ pub(super) struct PaintedRun<'a> {
     pub(super) shown: bool,
     /// Whether its glyphs stand upright in a vertical line
     pub(super) upright: bool,
+    /// Where they are if they are beside each other in one square of it
+    pub(super) in_square: Option<InSquare>,
     /// How far the spans it is in are moved
     pub(super) moved: kurbo::Vec2,
     /// Which of its glyphs are kept, and where the mark is then (`text-overflow`)
@@ -150,6 +153,9 @@ impl PaintedRun<'_> {
     /// The glyphs of [`Self::glyphs`] in the space they stand in, and where that is: that of the line, at `at`,
     /// or that of the page where they stand upright in vertical lines, each in the middle of these
     pub(super) fn placed(&self, at: Affine, which: Which) -> (Affine, Vec<acde_scene::Glyph>) {
+        if let Some(square) = self.in_square {
+            return self.placed_in_square(at, which, square);
+        }
         let mut glyphs: Vec<_> = self.glyphs(which).collect();
         let font = (self.upright.then(|| UprightFont::of(self.run.run()))).flatten();
         let Some(font) = font else {
@@ -174,6 +180,38 @@ impl PaintedRun<'_> {
             (glyph.x, glyph.y) = (left + glyph.x - x, down + glyph.y - line);
         }
         (at * Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0]), glyphs)
+    }
+
+    /// Those of letters that are beside each other in one square of a vertical line
+    fn placed_in_square(
+        &self,
+        at: Affine,
+        which: Which,
+        square: InSquare,
+    ) -> (Affine, Vec<acde_scene::Glyph>) {
+        let Some(font) = UprightFont::of(self.run.run()) else {
+            return (at, self.glyphs(which).collect());
+        };
+        let line = self.run.baseline();
+        let down = self.run.offset() + square.top + font.baseline_in_square(square.em);
+        let mut left = square.left;
+        let glyphs = self.run.positioned_glyphs().enumerate();
+        let placed = glyphs.filter_map(|(index, glyph)| {
+            let x = left;
+            left += font.width(glyph.id);
+            let shows = !self.blank.contains(&index) && self.is(index, which);
+            shows.then_some(acde_scene::Glyph {
+                id: glyph.id as _,
+                x,
+                y: down + glyph.y - line,
+            })
+        });
+        let glyphs = placed.collect();
+        let middle = f64::from(line - font.middle());
+        let turned = at * Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0]);
+        let narrower = Affine::scale_non_uniform(f64::from(square.scale), 1.0);
+        let at = turned * Affine::translate((-middle, 0.0)) * narrower;
+        (at, glyphs)
     }
 
     /// Paints them in the colour `paint`, with their outlines in `stroke`
@@ -423,8 +461,7 @@ fn paint_behind_selection(
 ) {
     let transform = transform * Affine::translate(piece.shift);
     let mut fill = |x0: f64, x1: f64, color: Color| {
-        let (y0, y1) = (piece.rect.y0, piece.rect.y1);
-        let [x0, y0, x1, y1] = snap_to_device(transform, [x0, y0, x1, y1]);
+        let [x0, y0, x1, y1] = snap_to_device(transform, piece.part((x0, x1)));
         let rect = Rect::new(x0, y0, x1, y1);
         scene.fill(Fill::NonZero, transform, color, None, &rect);
     };
@@ -477,11 +514,19 @@ pub(super) fn paint_behind(
             let baseline = f64::from(run.run.baseline());
             let (top, bottom) = (baseline - f64::from(ascent), baseline + f64::from(descent));
             let transform = transform * Affine::translate(run.moved);
+            let square = (run.in_square).and_then(|square| {
+                let font = UprightFont::of(run.run.run())?;
+                Some((square, run.run.baseline() - font.middle()))
+            });
             for (x0, x1, look) in looks {
                 let Some(color) = look.highlight() else {
                     continue;
                 };
-                let [x0, y0, x1, y1] = snap_to_device(transform, [x0, top, x1, bottom]);
+                let part = match &square {
+                    Some((square, middle)) => square.stretch(run.run.offset(), *middle, (x0, x1)),
+                    None => [x0, top, x1, bottom],
+                };
+                let [x0, y0, x1, y1] = snap_to_device(transform, part);
                 let rect = Rect::new(x0, y0, x1, y1);
                 scene.fill(Fill::NonZero, transform, color, None, &rect);
             }

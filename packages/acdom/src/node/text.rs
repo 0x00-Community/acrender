@@ -3,6 +3,7 @@ use std::ops::Range;
 use acss::values::text::OverflowSide;
 
 use super::LineSpace; // acrender
+use crate::layout::inline::InSquare;
 use crate::layout::text_transform::CaseTransform; // acrender
 use crate::traits::node_id::NodeId;
 use parley::{ContentWidths, FontContext, LayoutContext};
@@ -415,6 +416,77 @@ impl TextLayout {
     /// where it is painted
     pub fn is_upright(&self, run: &parley::Run<'_, TextBrush>) -> bool {
         self.upright.has_run(run)
+    }
+
+    /// acrender: where the letters of `run` are if they are beside each other in one square of a line that
+    /// goes down the page (`text-combine-upright`)
+    pub fn in_square(&self, run: &parley::Run<'_, TextBrush>) -> Option<InSquare> {
+        self.upright.in_square(run)
+    }
+
+    /// acrender: where `part` of the text is if it is of those: all of the text in that square, and from where
+    /// to where the letters are across the line, from its middle (device px)
+    pub fn across_square(&self, part: Range<usize>) -> Option<(Range<usize>, (f32, f32))> {
+        self.upright.across_square(part)
+    }
+
+    /// acrender: whether some of its text is in such squares
+    pub fn has_squares(&self) -> bool {
+        self.upright.has_squares()
+    }
+
+    /// acrender: the letter of those that a point at `y` in the space of the lines is on where `cluster` is found, and
+    /// whether that is on its left half
+    pub fn letter_across(
+        &self,
+        cluster: &parley::Cluster<'_, TextBrush>,
+        y: f32,
+    ) -> Option<(Range<usize>, bool)> {
+        let start = cluster.text_range().start;
+        let middle = || {
+            let font = crate::fonts::UprightFont::of(&cluster.run())?;
+            let line = cluster.line();
+            let baseline = line.items().find_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) => {
+                    (run.run().text_range().contains(&start)).then(|| run.baseline())
+                }
+                parley::PositionedLayoutItem::InlineBox(_) => None,
+            });
+            Some(baseline? - font.middle())
+        };
+        // (the page's right is up in the space of the lines)
+        self.upright
+            .letter_across(start, 0.0)
+            .and_then(|_| self.upright.letter_across(start, middle()? - y))
+    }
+
+    /// acrender: the place in the text for a caret there
+    pub fn caret_across(&self, cluster: &parley::Cluster<'_, TextBrush>, y: f32) -> Option<usize> {
+        let (letter, is_before) = self.letter_across(cluster, y)?;
+        Some(if is_before { letter.start } else { letter.end })
+    }
+
+    /// acrender: [`text_range_geometry`](super::text_range_geometry) for highlights: along the line a part of the
+    /// letters in one square is told as [`InSquare`] has it
+    pub fn highlight_geometry(
+        &self,
+        range: Range<usize>,
+        mut f: impl FnMut(parley::BoundingBox, usize),
+    ) {
+        let mut from = range.start;
+        for (square, part) in self.upright.squares_in(&range) {
+            super::text_range_geometry(&self.layout, from..square.start.max(from), &mut f);
+            from = square.end;
+            let Some((left, right)) = part else { continue };
+            super::text_range_geometry(&self.layout, square, |all, line| {
+                let wide = all.x1 - all.x0;
+                let (x0, x1) = (all.x0 + left * wide, all.x0 + right * wide);
+                if wide > 0.0 {
+                    f(parley::BoundingBox::new(x0, all.y0, x1, all.y1), line);
+                }
+            });
+        }
+        super::text_range_geometry(&self.layout, from..range.end, f);
     }
 
     /// acrender: the corner of the content box, from that of the border box, as `content_size` was

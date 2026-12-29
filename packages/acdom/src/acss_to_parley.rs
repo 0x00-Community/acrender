@@ -411,6 +411,10 @@ pub(crate) fn overflow_wrap(style: &ComputedStyle) -> parley::OverflowWrap {
 }
 
 pub(crate) fn text_wrap_mode(style: &ComputedStyle) -> parley::TextWrapMode {
+    // acrender: what stands in one square of a vertical line is not broken
+    if crate::layout::inline::combines(style) {
+        return parley::TextWrapMode::NoWrap;
+    }
     match style.groups.text_wrap_mode() {
         keywords::TextWrapMode::Wrap => parley::TextWrapMode::Wrap,
         keywords::TextWrapMode::Nowrap => parley::TextWrapMode::NoWrap,

@@ -1017,6 +1017,97 @@ fn cells_with_other_lines_are_as_high_as_their_row() {
 }
 
 #[test]
+fn letters_stand_beside_each_other_in_one_square() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<i>国</i><i style=\"text-combine-upright: all\">ab</i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 20, 174 40 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>国</i><i style=\"text-combine-upright: all; font-size: 40px\">abc</i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 162 20 46 40, 174 60 23 20",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>国</i><i style=\"text-combine-upright: all\">ab</i><i>国</i>",
+            "0 0 200 90, 4 0 23 20, 4 20 23 20, 4 40 23 20",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>国</i><i style=\"text-combine-upright: all; font-size: 40px\">abc</i><i>国</i>",
+            "0 0 200 90, 4 0 23 20, -8 20 46 40, 4 60 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl; text-orientation: sideways",
+            "<i>国</i><i style=\"text-combine-upright: all\">ab</i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 20, 174 40 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl; text-orientation: sideways",
+            "<i>国</i><i style=\"text-combine-upright: all; font-size: 40px\">abc</i><i>国</i>",
+            "0 0 200 90, 166 0 23 20, 162 20 46 40, 166 60 23 20",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>国</i><i style=\"text-combine-upright: all\">ab</i><i>国</i>",
+            "0 0 200 90, 3 70 23 20, 3 46 23 24, 3 26 23 20",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>国</i><i style=\"text-combine-upright: all; font-size: 40px\">abc</i><i>国</i>",
+            "0 0 200 90, 3 70 23 20, 22 18 46 72, 71 70 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl; letter-spacing: 5px",
+            "<i>国</i><i style=\"text-combine-upright: all\">ab</i><i>国</i>",
+            "0 0 200 90, 174 0 23 25, 174 25 23 20, 174 45 23 25",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>国</i><i style=\"text-combine-upright: all\"> a b </i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 20, 174 40 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl; height: 50px",
+            "<i>国</i><i>国</i><i style=\"text-combine-upright: all\">国 国</i><i>国</i>",
+            "0 0 200 50, 174 0 23 20, 174 20 23 20, 144 0 23 20, 144 20 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>国</i><i style=\"text-combine-upright: all\">a<b>c</b>d</i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 60, 174 40 23 20, 144 0 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>国</i><i style=\"text-combine-upright: all\"> </i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 20, 174 40 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>国</i><i style=\"text-combine-upright: all\">&nbsp;</i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 20, 174 40 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>国</i><i style=\"text-combine-upright: all; white-space: pre\">a\nb</i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 20, 174 40 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>国</i><i style=\"text-combine-upright: all; white-space: pre\">  </i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 20, 174 40 23 20",
+        ),
+        (
+            "",
+            "<i>国</i><i style=\"text-combine-upright: all\">ab</i><i>国</i>",
+            "0 0 200 90, 0 3 20 23, 20 3 24 23, 44 3 20 23",
+        ),
+    ]);
+}
+
+#[test]
 fn collapsed_borders_of_vertical_tables() {
     check(&[
         (
@@ -1148,4 +1239,44 @@ fn long_lines_in_a_container_without_a_height_are_as_long_as_the_page() {
             "0 0 300 469, 0 0 150 469",
         ),
     ]);
+}
+
+/// How much narrower than they are in the font the letters of `text` are, where that is 20px large
+fn made_narrower(text: &str) -> Vec<f32> {
+    let config = DocumentConfig {
+        viewport: Some(Viewport::new(756, 469, 1.0, ColorScheme::Light)),
+        font_ctx: Some(crate::test_html::narrow_forms_font_ctx()),
+        ..DocumentConfig::default()
+    };
+    let style = "writing-mode: vertical-rl; text-combine-upright: all; font: 20px monospace";
+    let html = format!("<!DOCTYPE html><p id=p style='{style}'>{text}</p>");
+    let mut doc = crate::test_html::load(&html, config);
+    doc.resolve(0.0);
+    let node = &doc.nodes[doc.query_selector("#p").unwrap().unwrap()];
+    let text = node
+        .element_data()
+        .and_then(|e| e.inline_layout_data.as_deref())
+        .unwrap();
+    let runs = text
+        .layout
+        .lines()
+        .flat_map(|line| line.runs().collect::<Vec<_>>());
+    runs.map(|run| text.in_square(&run).unwrap().scale)
+        .collect()
+}
+
+#[test]
+fn letters_too_wide_for_their_square_are_in_the_narrower_forms_of_the_font() {
+    let is = |text, scale: f32| {
+        let made = made_narrower(text);
+        assert!(
+            made.iter().all(|own| (own - scale).abs() < 0.01),
+            "{text} {made:?}"
+        );
+    };
+    is("a", 1.0);
+    // half of an em each, a third of it, and none is narrow enough
+    is("ab", 1.0);
+    is("aba", 1.0);
+    is("abab", 1.1 / 4.0);
 }

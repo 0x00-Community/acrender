@@ -5,10 +5,10 @@ use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::length::ComputedMargin;
-use acdom::fonts::Synthetic;
+use acdom::fonts::{Synthetic, UprightFont};
 use acdom::{
     BaseDocument, NodeId,
-    node::{TextBrush, space_advance, text_range_geometry},
+    node::{InSquare, TextBrush, TextLayout, space_advance},
 };
 use kurbo::{Affine, Rect, Vec2};
 use parley::{Layout, Line, PositionedLayoutItem};
@@ -1668,12 +1668,17 @@ pub(crate) fn stroke_text<'a>(
                 let blank = typed
                     .filter(|_| !glyph_run.hyphen)
                     .map_or(Vec::new(), |text| tab_glyphs(&glyph_run, text));
+                let in_square = (root_text.filter(|_| apart.is_none() && !glyph_run.hyphen))
+                    .and_then(|text| text.in_square(glyph_run.run()));
                 // acrender: how the highlights on this run look, and which of its glyphs each is on
                 let (looks, chosen): (Vec<_>, Vec<_>) = highlights
                     .iter()
                     .filter_map(|on| {
                         let look = on.look(style.brush.id)?;
-                        Some((look, selected_glyphs(&glyph_run, on.places)))
+                        Some((
+                            look,
+                            selected_glyphs(&glyph_run, in_square.as_ref(), on.places),
+                        ))
                     })
                     .unzip();
                 let is_lined = looks.iter().any(|look| look.decoration.is_some());
@@ -1703,6 +1708,7 @@ pub(crate) fn stroke_text<'a>(
                         None if glyph_run.hyphen => glyph_run.upright,
                         None => (root_text).is_some_and(|text| text.is_upright(glyph_run.run())),
                     },
+                    in_square,
                     moved,
                     cut: cut_here,
                     blank,
@@ -1765,7 +1771,7 @@ pub(crate) fn stroke_text<'a>(
                             synthetic,
                             embolden: synthetic_bold(font_size, scale, synthetic.bold),
                             kept: cut_here.map(|(kept, _)| kept),
-                            through: match painted.upright {
+                            through: match painted.upright || painted.in_square.is_some() {
                                 true => vec![true; glyph_run.glyphs().count()],
                                 false => all_text
                                     .filter(|_| {
@@ -2030,19 +2036,27 @@ impl ShownLines {
 
 /// acrender: which glyphs of a run are selected: those with their middle in one of the selected
 /// stretches of the line; a glyph without an advance (a combining mark) goes with its base
-fn selected_glyphs(run: &LineRun<'_>, places: &[(usize, f64, f64)]) -> Vec<bool> {
+fn selected_glyphs(
+    run: &LineRun<'_>,
+    square: Option<&InSquare>,
+    places: &[(usize, f64, f64)],
+) -> Vec<bool> {
+    let font = square.and_then(|_| UprightFont::of(run.run()));
+    let start = square.map_or(run.offset(), |square| square.left);
     let mut chosen: Vec<Option<bool>> = run
         .positioned_glyphs()
-        .scan(run.offset(), |x, glyph| {
-            let from = *x;
-            *x += glyph.advance;
-            let middle = (from + glyph.advance / 2.0) as f64;
+        .scan(start, |x, glyph| {
+            let wide = (font.as_ref()).map_or(glyph.advance, |font| font.width(glyph.id));
+            let middle = *x + wide / 2.0;
+            *x += wide;
+            let middle = square.map_or(middle, |square| square.along(run.offset(), middle));
+            let middle = f64::from(middle);
             let inside = || {
                 places
                     .iter()
                     .any(|&(_, x0, x1)| x0 <= middle && middle < x1)
             };
-            Some((glyph.advance != 0.0).then(inside))
+            Some((wide != 0.0).then(inside))
         })
         .collect();
     let mut last = None;
@@ -2107,8 +2121,8 @@ fn highlight_colors(
 pub(crate) fn draw_behind(scene: &mut impl PaintScene, transform: Affine, behind: &[Behind]) {
     for piece in behind {
         let at = transform * Affine::translate(piece.shift);
-        let Rect { x0, y0, x1, y1 } = piece.rect;
-        let [x0, y0, x1, y1] = snap_to_device(at, [x0, y0, x1, y1]);
+        let part = piece.part((piece.rect.x0, piece.rect.x1));
+        let [x0, y0, x1, y1] = snap_to_device(at, part);
         let rect = Rect::new(x0, y0, x1, y1);
         scene.fill(Fill::NonZero, at, piece.color, None, &rect);
     }
@@ -2119,19 +2133,20 @@ pub(crate) fn draw_behind(scene: &mut impl PaintScene, transform: Affine, behind
 /// acrender: each run's piece in the highlight of the element its text is in, moved with the
 /// relatively positioned spans that move it (`moves`); what is between the runs has the root's
 pub(crate) fn behind_selection(
-    layout: &Layout<TextBrush>,
+    text: &TextLayout,
     root: NodeId,
     selected: &Selected,
     moves: &Moves<'_>,
     shown: &ShownLines,
 ) -> Vec<Behind> {
+    let layout = &text.layout;
     let mut behind = Vec::new();
     let of_root = selected.highlight(root);
     let space = selected.goes_on.then(|| space_after(layout)).flatten();
     let Some((start, end)) = shown.cut(layout)(selected.range) else {
         return behind;
     };
-    text_range_geometry(layout, start..end, |rect, line_idx| {
+    text.highlight_geometry(start..end, |rect, line_idx| {
         let mut rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
         // where the last run's piece goes on with the space after the text
         let mut after = (f64::NEG_INFINITY, f64::INFINITY);
@@ -2146,18 +2161,19 @@ pub(crate) fn behind_selection(
                 after.1 = end;
             }
         }
-        let mut fill = |node, shift: Vec2, (x0, x1): (f64, f64), color: Option<Color>| {
+        let mut fill = |node, shift: Vec2, (x0, x1), square, color: Option<Color>| {
             behind.extend(color.map(|color| Behind {
                 line: line_idx,
                 node,
                 shift,
                 rect: Rect::new(x0, rect.y0, x1, rect.y1),
+                square,
                 color,
             }));
         };
         // acrender: the pieces of the highlight that are not the root's, or are moved
         let mut own: Vec<(f64, f64)> = Vec::new();
-        if (moves.text.is_some() || selected.styled())
+        if (moves.text.is_some() || selected.styled() || text.has_squares())
             && let Some(line) = layout.get(line_idx)
         {
             for item in line.items() {
@@ -2178,13 +2194,18 @@ pub(crate) fn behind_selection(
                 } else {
                     x1.min(rect.x1)
                 };
+                let square = text.in_square(run.run()).and_then(|square| {
+                    let middle = run.baseline() - UprightFont::of(run.run())?.middle();
+                    Some((square, run.offset(), middle))
+                });
                 let relative = selected
                     .look(id)
                     .is_some_and(crate::selection::Look::is_relative);
-                if (shift == kurbo::Vec2::ZERO && color == of_root && !relative) || x1 <= x0 {
+                let is_as_root = shift == kurbo::Vec2::ZERO && color == of_root && !relative;
+                if is_as_root && square.is_none() || x1 <= x0 {
                     continue;
                 }
-                fill(id, shift, (x0, x1), color);
+                fill(id, shift, (x0, x1), square, color);
                 own.push((x0, x1));
             }
         }
@@ -2192,7 +2213,7 @@ pub(crate) fn behind_selection(
         let mut from = rect.x0;
         for (x0, x1) in own.into_iter().chain([(rect.x1, rect.x1)]) {
             if x0 > from {
-                fill(root, Vec2::ZERO, (from, x0), of_root);
+                fill(root, Vec2::ZERO, (from, x0), None, of_root);
             }
             from = from.max(x1);
         }

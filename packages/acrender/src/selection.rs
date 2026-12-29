@@ -15,10 +15,9 @@ use std::sync::Arc;
 
 use acdom::acss::values::color::{AbsoluteColor, ComputedColor};
 use acdom::acss::{ComputedStyle, Highlight, HighlightOf};
-use acdom::node::{TextBrush, text_range_geometry};
+use acdom::node::{InSquare, TextLayout};
 use acdom::{BaseDocument, NodeId};
 use kurbo::{Rect, Vec2};
-use parley::Layout;
 
 use crate::SELECTION_COLOR;
 use crate::caret::CaretLook;
@@ -193,15 +192,15 @@ impl Selected {
     /// is still to be painted behind the selection; the lines that do not show are left out
     pub(crate) fn repainted(
         &self,
-        layout: &Layout<TextBrush>,
+        text: &TextLayout,
         behind: Vec<Behind>,
         shown: &ShownLines,
     ) -> Option<Repainted> {
-        let cut = shown.cut(layout);
+        let cut = shown.cut(&text.layout);
         let places = |ranges: &[(usize, usize)]| {
             let mut places = Vec::new();
             for (start, end) in ranges.iter().filter_map(|&range| cut(range)) {
-                text_range_geometry(layout, start..end, |rect, line| {
+                text.highlight_geometry(start..end, |rect, line| {
                     places.push((line, rect.x0, rect.x1));
                 });
             }
@@ -258,7 +257,20 @@ pub(crate) struct Behind {
     /// How far the spans it is in move it
     pub(crate) shift: Vec2,
     pub(crate) rect: Rect,
+    /// The square of a vertical line that the letters it is behind are in, with where the pen and the middle of the
+    /// line are
+    pub(crate) square: Option<(InSquare, f32, f32)>,
     pub(crate) color: Color,
+}
+
+impl Behind {
+    /// Where the part of it from `x0` to `x1` is
+    pub(crate) fn part(&self, (x0, x1): (f64, f64)) -> [f64; 4] {
+        match &self.square {
+            Some((square, pen, middle)) => square.stretch(*pen, *middle, (x0, x1)),
+            None => [x0, self.rect.y0, x1, self.rect.y1],
+        }
+    }
 }
 
 /// The highlights whose glyphs `stroke_text` draws in the colours of their looks

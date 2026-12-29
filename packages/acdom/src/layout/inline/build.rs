@@ -519,9 +519,13 @@ fn build_with_marks(
     // Render position-inside list items
     let mut breaks = Sources::new(mixed); // acrender
     let before = std::mem::take(&mut text_layout.spacing);
+    let is_first = narrow.is_none();
     let mut spacing = super::spacing::Building::new(before, narrow); // acrender
     let mut upright = std::mem::take(&mut text_layout.upright); // acrender
     upright.clear();
+    if is_first {
+        upright.forget_widths();
+    }
     spacing.stand(&upright.heights);
     text_layout.unfitted = None; // acrender: of text that was another one
     // (its lines are known, and end after so many characters)

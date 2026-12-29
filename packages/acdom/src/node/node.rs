@@ -2118,10 +2118,16 @@ impl Node {
 
         // Use Parley's cluster hit testing (from_point is more forgiving than from_point_exact)
         // acrender: text a relatively positioned span moves is found where it is drawn first
-        let (cluster, side) = match self.moved_cluster_at(inline_layout, x, y) {
-            Some((cluster, side, _)) => (cluster, side),
-            None => inline_layout.cluster_near(x * scale, y * scale)?,
+        let (cluster, side, under) = match self.moved_cluster_at(inline_layout, x, y) {
+            Some((cluster, side, shift)) => (cluster, side, shift.y),
+            None => {
+                let (cluster, side) = inline_layout.cluster_near(x * scale, y * scale)?;
+                (cluster, side, 0.0)
+            }
         };
+        if let Some(offset) = inline_layout.caret_across(&cluster, (y - under) * scale) {
+            return Some(offset);
+        }
 
         // acrender: collapsible white space a line ends with is out of the line (Chrome): a caret
         // over it, or past the line's end, goes before it

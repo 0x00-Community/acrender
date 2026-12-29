@@ -12,7 +12,7 @@ const SIDE: u32 = 200;
 fn picture(css: &str, html: &str) -> Picture {
     let html = format!(
         "<meta charset=utf-8><style>body {{ margin: 0; -webkit-font-smoothing: antialiased }} \
-         #t {{ margin: 20px; width: 160px; height: 160px; font: 24px/40px monospace; {css} }}</style>\
+         #t {{ display: flow-root; margin: 20px; width: 160px; height: 160px; font: 24px/40px monospace; {css} }}</style>\
          <div id=t>{html}</div>"
     );
     let mut doc = support::load(&html, support::config(SIDE, SIDE, 1.0, None));
@@ -186,4 +186,60 @@ fn upright_letters_are_in_the_middle_of_their_line() {
         let (_, two, _) = ink(&picture(css, &letter.repeat(2)));
         assert!(two.0 == size.0 && two.1 > size.1 + 20, "{letter} {two:?}");
     }
+}
+
+/// Letters combined into one square stand beside each other, not turned, and are narrowed when they are
+/// wider than it
+#[test]
+fn combined_letters_are_beside_each_other_in_one_square() {
+    let css = "writing-mode: vertical-rl; text-combine-upright: all";
+    let (_, one, _) = ink(&picture("", "x"));
+    for text in ["xx", "xxxx"] {
+        let (at, size, _) = ink(&picture(css, text));
+        // (an em is 24px, and at most a tenth more is taken)
+        assert!(size.0 > one.0 + 4 && size.0 <= 27, "{text} {size:?}");
+        assert!(size.1.abs_diff(one.1) <= 1, "{text} {size:?} {one:?}");
+        let middle = at.0 as f32 + size.0 as f32 / 2.0;
+        assert!((middle - 160.0).abs() <= 1.0, "{text} {middle}");
+    }
+}
+
+/// What is behind selected letters in such a square is as wide as they are, and as high as the square
+#[test]
+fn a_selected_letter_of_a_square_has_its_own_part_behind_it() {
+    let html = "<meta charset=utf-8><style>body { margin: 0; -webkit-font-smoothing: antialiased } \
+         #t { margin: 20px; width: 160px; height: 160px; font: 24px/40px monospace; writing-mode: vertical-rl; \
+         text-combine-upright: all } ::selection { background: rgb(0, 255, 0); color: rgb(0, 255, 0) }</style>\
+         <div id=t>xo</div>";
+    let green = |from: usize, to: usize| {
+        let mut doc = support::load(html, support::config(SIDE, SIDE, 1.0, None));
+        doc.resolve(0.0);
+        let node = support::by_id(&doc, "t");
+        doc.set_text_selection(node, from, node, to);
+        let mut scene = acde_scene::Scene::new();
+        acrender::paint_scene(&mut scene, &mut doc, 1.0, SIDE, SIDE, 0, 0);
+        let picture = rasterize(&scene, (SIDE, SIDE)).on_white();
+        let is_green = |at: usize| picture.rgba[at * 4..at * 4 + 3] == [0, 255, 0];
+        let is_black = |at: usize| picture.rgba[at * 4 + 1] < 60;
+        let side = SIDE as usize;
+        let all: Vec<_> = (0..side * side).filter(|&at| is_green(at)).collect();
+        let across: Vec<_> = all.iter().map(|at| at % side).collect();
+        let down: Vec<_> = all.iter().map(|at| at / side).collect();
+        let of = |v: &[usize]| (*v.iter().min().unwrap(), v.iter().max().unwrap() + 1);
+        let others = (0..side * side).filter(|&at| is_black(at)).count();
+        (of(&across), of(&down), others)
+    };
+    let (one, two, both) = (green(0, 1), green(1, 2), green(0, 2));
+    // (the first line's middle is at 160px)
+    assert!(one.0.0 >= 146 && one.0.1.abs_diff(160) <= 1, "{one:?}");
+    assert!(two.0.1 <= 174 && two.0.0.abs_diff(160) <= 1, "{two:?}");
+    assert_eq!((both.0.0, both.0.1), (one.0.0, two.0.1));
+    for (_, down, _) in [one, two, both] {
+        assert_eq!(down, (20, 44));
+    }
+    // the text in the colour of the selection is the letters that are selected
+    assert!(
+        one.2 > 0 && two.2 > 0 && both.2 == 0,
+        "{one:?} {two:?} {both:?}"
+    );
 }
