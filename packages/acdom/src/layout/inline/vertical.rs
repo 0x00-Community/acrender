@@ -22,7 +22,7 @@ use crate::fonts::UprightFont;
 use crate::layout::LayoutPassState;
 use crate::layout::first_line::Styles;
 use crate::layout::text_transform::is_mark;
-use crate::node::TextBrush;
+use crate::node::{LineSpace, TextBrush};
 use crate::small_caps::Caps;
 use crate::traits::node_id::NodeId;
 
@@ -189,6 +189,26 @@ impl Upright {
 
     pub(crate) fn clear(&mut self) {
         self.ranges.clear();
+    }
+
+    /// That of `text`, of a control styled `style`, which is laid out as one of letters on their side: what
+    /// takes as much of the line either way
+    pub fn of_control(style: &ComputedStyle, text: &str) -> Self {
+        let mut upright = Self::default();
+        if Stand::of(style).is_none() {
+            return upright;
+        }
+        for (start, c) in text.char_indices() {
+            let end = start + c.len_utf8();
+            match upright.ranges.last_mut() {
+                Some((last, _)) if last.end == start && (Stand::Mixed.has_upright(c)) => {
+                    last.end = end;
+                }
+                _ if Stand::Mixed.has_upright(c) => upright.ranges.push((start..end, false)),
+                _ => {}
+            }
+        }
+        upright
     }
 
     /// The one the text at `byte` is in
@@ -371,6 +391,18 @@ pub(super) fn vertical_features(style: &ComputedStyle, caps: Caps) -> Vec<FontFe
     features
 }
 
+/// `features` of the text of a control styled `style`, and the forms its characters have where they stand
+/// upright (see [`Upright::of_control`])
+pub(crate) fn with_vertical_forms(style: &ComputedStyle, features: &mut FontFeatures<'_>) {
+    let vert = acss_to_parley::feature(b"vert", 1);
+    let FontFeatures::List(list) = features else {
+        return;
+    };
+    if Stand::of(style).is_some() && !list.iter().any(|own| own.tag == vert.tag) {
+        list.to_mut().push(vert);
+    }
+}
+
 impl LayoutPassState<'_> {
     /// How far the baseline that the inline root `node` has for the boxes around it is over that of
     /// its letters (device px)
@@ -380,6 +412,50 @@ impl LayoutPassState<'_> {
         };
         let mut fonts = (self.font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         middle(&mut fonts, style, self.viewport.scale())
+    }
+
+    /// Gives the item `node` of a flex or grid container the baseline it has in the lines of that where
+    /// nothing in it has one: its middle, where the letters around it stand on theirs
+    pub(in crate::layout) fn stand_on_middle(
+        &self,
+        node: NodeId,
+        output: &mut taffy::LayoutOutput,
+    ) {
+        if output.baselines.first.is_some() || !self.frame().is_vertical() {
+            return;
+        }
+        let container = self.nodes[node].layout_parent.get();
+        let container = container.map(|id| &self.nodes[id]).filter(|container| {
+            container.table_context().is_none()
+                && matches!(
+                    container.taffy_display(),
+                    taffy::Display::Flex | taffy::Display::Grid
+                )
+        });
+        let is_central =
+            |container: &crate::Node| container.style().is_some_and(|s| Stand::of(s).is_some());
+        if container.is_some_and(is_central) {
+            let middle = Some(output.size.height / 2.0);
+            output.baselines = taffy::Baselines {
+                first: middle,
+                last: output.baselines.last.or(middle),
+            };
+        }
+    }
+
+    /// What the control `node` has for a baseline, from where its block axis starts, when that of its letters
+    /// is `under` its side that their tops are at, and it is `height` high (CSS px)
+    pub(in crate::layout) fn baseline_of_control(
+        &self,
+        node: NodeId,
+        height: f32,
+        under: f32,
+    ) -> f32 {
+        let under = under - self.central_baseline_of(node) / self.viewport.scale();
+        match LineSpace::is_upside_down(self.nodes[node].writing_mode()) {
+            true => height - under,
+            false => under,
+        }
     }
 }
 

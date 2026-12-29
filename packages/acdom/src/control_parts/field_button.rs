@@ -44,7 +44,11 @@ impl BaseDocument {
         let button = self.nearest_non_anonymous_ancestor(hit.node_id)?;
         let node = self.get_node(button)?;
         let (_, spins) = node.field_of_button()?;
-        let is_upper = hit.y < node.final_layout().size.height / 2.0;
+        let place = node
+            .border_box_space()
+            .from_box(Point { x: hit.x, y: hit.y });
+        let size = node.writing_mode().logical_size(node.final_layout().size);
+        let is_upper = place.y < size.height / 2.0;
         let does = match (spins, is_upper) {
             (false, _) => FieldButton::Clear,
             (true, true) => FieldButton::Up,
@@ -97,18 +101,27 @@ impl BaseDocument {
 }
 
 impl Node {
-    /// Where the text of this text field may be, beside its button: how far in from the left of its
-    /// content box that room is, and how wide, in CSS px
+    /// Where the text of this text field may be, beside its button: how far in from where the lines of
+    /// its content box start (on their left) that room is, and how long, in CSS px
     pub fn text_field_box(&self) -> (f32, f32) {
-        let content = self.final_layout().content_box_size().width;
         let beside_button = || {
             let container = self.with(self.field_container()?);
             let text = self.with(*container.dom_children().first()?);
-            let edge = self.final_layout().padding.left + self.final_layout().border.left;
-            let x = container.final_layout().location.x + text.final_layout().location.x - edge;
-            Some((x, text.final_layout().size.width))
+            let edge = self.final_layout().padding + self.final_layout().border;
+            let (around, own) = (container.final_layout().location, text.final_layout());
+            let (x, y) = (
+                around.x + own.location.x - edge.left,
+                around.y + own.location.y - edge.top,
+            );
+            let room = self.field_box_space().rect_from_box(taffy::Rect {
+                left: x,
+                right: x + own.size.width,
+                top: y,
+                bottom: y + own.size.height,
+            });
+            Some((room.left, room.right - room.left))
         };
-        beside_button().unwrap_or((0.0, content))
+        beside_button().unwrap_or((0.0, self.length_of_lines()))
     }
 }
 

@@ -104,3 +104,32 @@ fn text_ends_at_the_button() {
     assert!((0..69).any(|x| inked(x) && x > 60));
     assert!(!(70..100).any(inked));
 }
+
+/// In vertical text the button is at the end of the line there, and steps up on the side that the tops
+/// of the letters are at
+#[cfg(feature = "writing-mode")]
+#[test]
+fn a_vertical_field_has_its_button_at_the_end_of_its_line() {
+    use FieldButton::{Down, Up};
+    for (mode, y, [left, right]) in [
+        ("vertical-rl", 55.0, [Down, Up]),
+        ("vertical-lr", 55.0, [Down, Up]),
+        ("sideways-lr", 4.0, [Up, Down]),
+    ] {
+        let style = format!("display: block; writing-mode: {mode}; width: 40px; height: 60px");
+        let mut doc = page(&format!(
+            "<style>input::-webkit-inner-spin-button {{ width: 20px; height: auto }}</style>
+             <input id=f type=number value=1 style='{style}'>"
+        ));
+        doc.set_hover_to(20.0, 30.0);
+        doc.resolve(0.0);
+        let does = |doc: &BaseDocument, x| doc.field_button_at(x, y).map(|(_, does)| does);
+        assert_eq!(does(&doc, 15.0), Some(left), "{mode}");
+        assert_eq!(does(&doc, 25.0), Some(right), "{mode}");
+        assert_eq!(doc.field_button_at(20.0, 30.0), None, "{mode}");
+        doc.set_hover_to(25.0, y);
+        let at = shot(&mut doc);
+        let y = if y < 30.0 { 1 } else { 59 };
+        assert_eq!([at(11, y), at(28, y)], [FACE, [0xd2; 3]], "{mode}");
+    }
+}

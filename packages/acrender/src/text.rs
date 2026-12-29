@@ -1182,6 +1182,9 @@ pub(crate) struct DrawTextContext {
     /// acrender: the next stroke_text draws a line that is not one of the element's text (that of its
     /// marker), of which this stands upright
     pub(crate) apart: Option<acdom::node::Upright>,
+    /// acrender: how far under where they were laid out the next stroke_text draws its lines, for those that
+    /// are not
+    pub(crate) moved_lines: Vec<f32>,
     /// acrender: the backgrounds the next stroke_text draws before the text of their lines
     pub(crate) late: LateBackgrounds,
 }
@@ -1419,9 +1422,11 @@ pub(crate) fn stroke_text<'a>(
         layer,
         selected,
         apart,
+        moved_lines,
         late,
     } = context;
     let apart = apart.take();
+    let moved_lines = std::mem::take(moved_lines);
     let mut late = std::mem::take(late).into_iter().peekable();
     let selected = selected.take();
     let mask = mask.take();
@@ -1493,7 +1498,9 @@ pub(crate) fn stroke_text<'a>(
         if part.skips_line(index) {
             continue;
         }
-        if !shown_lines.has(&line) {
+        let under = moved_lines.get(index).copied().unwrap_or_default();
+        let transform = transform * Affine::translate((0.0, under.into()));
+        if !shown_lines.has_at(&line, under) {
             screen.cut_short();
             continue;
         }
@@ -1993,9 +2000,14 @@ impl ShownLines {
     }
 
     fn has(&self, line: &Line<'_, TextBrush>) -> bool {
+        self.has_at(line, 0.0)
+    }
+
+    /// Whether `line` shows, drawn `under` where it was laid out
+    fn has_at(&self, line: &Line<'_, TextBrush>, under: f32) -> bool {
         let metrics = line.metrics();
-        let top = metrics.block_min_coord.min(metrics.content_block_min_coord);
-        let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord);
+        let top = metrics.block_min_coord.min(metrics.content_block_min_coord) + under;
+        let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord) + under;
         f64::from(bottom) >= self.rows.0 && f64::from(top) <= self.rows.1
     }
 

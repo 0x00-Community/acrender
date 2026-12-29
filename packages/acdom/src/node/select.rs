@@ -188,6 +188,12 @@ impl SelectData {
         SelectRows { edges }
     }
 
+    /// The option whose label that is, when it is of one
+    pub fn shown_option(&self) -> Option<crate::NodeId> {
+        let shown = self.shown.filter(|_| self.summary.is_none())?;
+        self.items.get(shown).map(|item| item.node)
+    }
+
     /// What a drop-down box shows
     pub fn label(&self) -> Option<&parley::Layout<TextBrush>> {
         let shown = || Some(&self.items.get(self.shown?)?.layout);

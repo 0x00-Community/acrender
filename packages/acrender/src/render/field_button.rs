@@ -139,6 +139,11 @@ impl ElementCx<'_, '_> {
         // (in whole CSS px, as the theme is asked to)
         let scale = self.scale * f64::from(self.style.effective_zoom());
         let size = place.size() / scale;
+        let space = self.node.border_box_space();
+        let size = match space.is_turned() {
+            true => Size::new(size.height, size.width),
+            false => size,
+        };
         let (width, half) = (size.width.round() as i32, (size.height / 2.0 + 1e-3) as i32);
         let colors = if self.dark_scheme() { DARK } else { LIGHT };
         let device = self.context.dom.viewport().scale_f64();
@@ -152,8 +157,10 @@ impl ElementCx<'_, '_> {
             };
             let (face, ink) = colors[look];
             let top = f64::from(index as i32 * half) * scale;
-            let at =
-                self.transform * Affine::translate(place.origin().to_vec2() + Vec2::new(0.0, top));
+            let at = self.transform
+                * Affine::translate(place.origin().to_vec2())
+                * space.transform(self.scale)
+                * Affine::translate((0.0, top));
             let area = Size::new(f64::from(width), f64::from(half)).to_rect();
             scene.fill(
                 Fill::NonZero,

@@ -2,7 +2,7 @@ use std::cell::Ref;
 use std::ops::Range;
 
 use acde_scene::corner::LayerShape;
-use acdom::node::{MissingImage, TextInputData};
+use acdom::node::{MissingImage, TextBrush, TextInputData, Upright};
 use kurbo::{BezPath, Shape as _};
 
 use crate::caret::{CaretLook, CaretShape};
@@ -398,18 +398,25 @@ impl ElementCx<'_, '_> {
             return;
         };
         let content = self.frame.content_box;
+        let space = self.node.field_space();
+        let transform = self.transform * Affine::translate(pos.to_vec2() * self.scale);
         let (x, room) = self.node.text_field_box();
         let (x, room) = (f64::from(x) * self.scale, f64::from(room) * self.scale);
+        let (length, height) = match space.is_turned() {
+            true => (content.height(), content.width()),
+            false => (content.width(), content.height()),
+        };
         let texts = std::iter::once(&input.editor).chain(&input.placeholder);
         let mut texts = texts.filter_map(|text| text.try_layout());
-        let is_beside = room < content.width() - 0.01;
+        let is_beside = room < length - 0.01;
         let is_cut = is_beside && texts.any(|text| f64::from(text.full_width()) > room);
         if is_cut {
-            let x0 = content.x0 + x;
-            let shown = Rect::new(x0, content.y0, x0 + room, content.y1);
-            scene.push_clip_layer(Fill::NonZero, self.transform, &shown);
+            // (past its lines on both sides, where the box ends)
+            let shown = Rect::new(x, -height, x + room, height * 2.0);
+            let lines = transform * space.transform(self.scale);
+            scene.push_clip_layer(Fill::NonZero, lines, &shown);
         }
-        self.draw_text_input_text(scene, pos);
+        self.draw_text_input_text(scene, transform);
         if is_cut {
             scene.pop_layer();
         }
@@ -426,26 +433,29 @@ impl ElementCx<'_, '_> {
         })
     }
 
-    fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
+    /// Draws the text of a text field whose content box `content` places
+    fn draw_text_input_text(&self, scene: &mut impl PaintScene, content: Affine) {
         // Render the text in text inputs
         if let Some(input_data) = self.text_input {
-            // For single-line inputs, add an offset to vertically center the text input layout
-            // within the content box of it's node.
-            let y_offset = self.node.text_input_v_centering_offset(self.scale);
-            let pos = Point {
-                x: pos.x,
-                y: pos.y + y_offset,
+            // acrender: with the text as far in as the alignment and the indent have it, and scrolled so that
+            // the caret stays visible
+            let layout = input_data.editor.try_layout().unwrap();
+            let lines = self.node.field_space().transform(self.scale);
+            let place = |start: f64, down: f64| {
+                let shift = self.node.field_shift(start) * self.scale;
+                let down = Affine::translate((0.0, down * self.scale));
+                content * Affine::translate(shift) * lines * down
             };
-
-            // Apply the scroll offset (stored in CSS pixels, scaled here to device pixels) so
-            // that the caret stays visible.
-            let scrolled = input_data.scroll_offset;
-            let scrolled = Vec2::new(scrolled.x, scrolled.y) * self.scale;
-
-            // acrender: with the text as far in as the alignment and the indent have it
-            let start = (self.node).text_field_start(input_data.editor.try_layout().unwrap());
-            let at = Vec2::new(pos.x + start, pos.y) * self.scale - scrolled;
-            let transform = self.transform * Affine::translate(at);
+            let transform = place(self.node.text_field_start(layout), 0.0);
+            let moved_lines = |text: &parley::Layout<TextBrush>| -> Vec<f32> {
+                let middle = |line: parley::Line<'_, TextBrush>| {
+                    let metrics = line.metrics();
+                    (metrics.block_min_coord + metrics.block_max_coord) / 2.0
+                };
+                let moved = |line| self.node.field_line_shift(text, middle(line));
+                text.lines().map(moved).collect()
+            };
+            let own_moved = moved_lines(layout);
 
             let mut repainted = None;
             if self.node.is_focussed() {
@@ -455,6 +465,8 @@ impl ElementCx<'_, '_> {
                     .selections
                     .get(self.node.id)
                     .unwrap_or_default();
+                let under =
+                    |line: usize| f64::from(own_moved.get(line).copied().unwrap_or_default());
                 let places = input_data.editor.selection_geometry();
                 let color = selected.highlight(self.node.id);
                 let pieces = places.iter().flat_map(|(rect, line)| {
@@ -468,10 +480,17 @@ impl ElementCx<'_, '_> {
                 });
                 let mut behind: Vec<_> = pieces.collect();
                 if !selected.is_painted_with_text() {
-                    crate::text::draw_behind(scene, transform, &std::mem::take(&mut behind));
+                    let mut behind = std::mem::take(&mut behind);
+                    for piece in &mut behind {
+                        piece.rect = piece.rect + Vec2::new(0.0, under(piece.line));
+                    }
+                    crate::text::draw_behind(scene, transform, &behind);
                 }
                 let caret = input_data.editor.cursor_geometry(1.5).and_then(|bar| {
                     let look = CaretLook::of(&self.style);
+                    let middle = f64::midpoint(bar.y0, bar.y1) as f32;
+                    let under = self.node.field_line_shift(layout, middle);
+                    let transform = transform * Affine::translate((0.0, under.into()));
                     let (rect, on) =
                         self.field_caret(input_data, convert_rect(&bar), look, transform);
                     scene.fill(Fill::NonZero, transform, look.color, None, &rect);
@@ -494,13 +513,14 @@ impl ElementCx<'_, '_> {
                 let color = values::current_color(style.map_or(&*self.style, |style| &**style));
                 let opacity = style.as_ref().map_or(1.0, |s| s.groups.opacity().0);
                 draw_text_context.color = Some(color.multiply_alpha(opacity));
-                let (across, down) = self.node.placeholder_place(layout);
-                let at = Vec2::new(pos.x + across, pos.y + down) * self.scale;
+                let (along, down) = self.node.placeholder_place(layout);
+                draw_text_context.apart = Some(Upright::of_control(&self.style, placeholder_text));
+                draw_text_context.moved_lines = moved_lines(layout);
                 crate::text::stroke_text(
                     scene,
                     layout.lines(),
                     self.context.dom,
-                    self.transform * Affine::translate(at - scrolled),
+                    place(along, down),
                     self.scale,
                     self.node.id,
                     self.mark_of_field(true),
@@ -511,15 +531,18 @@ impl ElementCx<'_, '_> {
                 return;
             }
             draw_text_context.selected = repainted;
+            let text = input_data.editor.raw_text();
+            draw_text_context.apart = Some(Upright::of_control(&self.style, text));
+            draw_text_context.moved_lines = own_moved;
             crate::text::stroke_text(
                 scene,
-                input_data.editor.try_layout().unwrap().lines(),
+                layout.lines(),
                 self.context.dom,
                 transform,
                 self.scale,
                 self.node.id,
                 self.mark_of_field(false),
-                Some(input_data.editor.raw_text()),
+                Some(text),
                 &mut draw_text_context,
                 &self.screen(),
             );

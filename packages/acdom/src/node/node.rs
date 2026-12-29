@@ -983,24 +983,6 @@ impl Node {
     pub fn subdoc_mut(&mut self) -> Option<&mut dyn Document> {
         self.element_data_mut().and_then(|el| el.sub_doc_data_mut())
     }
-
-    pub fn text_input_v_centering_offset(&self, scale: f64) -> f64 {
-        // For single-line inputs, add an offset to vertically center the text input layout
-        // within the content box of it's node.
-        if let Some(input_data) = self
-            .data
-            .downcast_element()
-            .and_then(|el| el.text_input_data())
-        {
-            if !input_data.is_multiline {
-                let content_box_height = self.final_layout().content_box_height();
-                let input_height = input_data.editor.try_layout().unwrap().height() / scale as f32;
-                return ((content_box_height - input_height) / 2.0) as f64;
-            }
-        }
-
-        0.0
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1395,6 +1377,16 @@ impl Node {
         self.style()
             .map(|s| acss_taffy::Frame(s.axes))
             .unwrap_or_default()
+    }
+
+    /// acrender: how the bar of a control goes, with the text around it: whether down or up the page, and
+    /// whether from the bottom or the right
+    pub fn bar_direction(&self) -> (bool, bool) {
+        let frame = self.writing_mode();
+        (
+            frame.swaps_axes(),
+            frame.direction() == taffy::Direction::Rtl,
+        )
     }
 
     /// The node's `display` as a [`taffy::Display`]. Returns [`taffy::Display::Block`]

@@ -168,8 +168,8 @@ progress {
     appearance: auto;
     box-sizing: border-box;
     display: inline-block;
-    width: 10em;
-    height: 1em;
+    inline-size: 10em;
+    block-size: 1em;
     vertical-align: -0.2em;
 }
 
@@ -177,8 +177,8 @@ meter {
     appearance: auto;
     box-sizing: border-box;
     display: inline-block;
-    width: 5em;
-    height: 1em;
+    inline-size: 5em;
+    block-size: 1em;
     vertical-align: -0.2em;
 }
 
@@ -205,7 +205,8 @@ button {
    (render::border). Colours follow the control's colour scheme, as in Chrome's html.css */
 input {
     border: 2px inset light-dark(#767676, #858585);
-    padding: 1px 2px;
+    padding-block: 1px;
+    padding-inline: 2px;
     background-color: Field;
 }
 
@@ -461,8 +462,8 @@ select:enabled optgroup:disabled > legend:-acss-base-select {
 /* acrender: like Chrome: a colour input is a small button showing its colour (blitz-paint form_controls.rs) */
 input[type="color" i] {
     box-sizing: border-box;
-    width: 50px;
-    height: 27px;
+    inline-size: 50px;
+    block-size: 27px;
     padding: 1px 2px;
     border: 1px solid ButtonBorder;
     background-color: ButtonFace;
@@ -489,7 +490,8 @@ input[type="reset" i],
 input[type="button" i] {
     box-sizing: border-box;
     border: 2px outset ButtonBorder;
-    padding: 1px 6px;
+    padding-block: 1px;
+    padding-inline: 6px;
     color: ButtonText;
     background-color: ButtonFace;
     text-align: center;

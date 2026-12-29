@@ -4,7 +4,7 @@ use crate::values;
 use acde_scene::PaintScene;
 use acdom::acss::properties::keywords::{Appearance, Direction};
 use acdom::acss::values::outline::AutoOr;
-use acdom::node::{Gauge, GaugeRegion, SelectItem};
+use acdom::node::{Gauge, GaugeRegion, SelectItem, Upright};
 use acdom::traits::shell::ColorScheme;
 use acdom::{local_name, ns};
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Stroke};
@@ -351,8 +351,9 @@ impl ElementCx<'_, '_> {
             if self.has_native_appearance() {
                 let disabled = (slider.element_state()).contains(acdom::ElementState::DISABLED);
                 let colors = self.accented(disabled);
-                let content = self.frame.border_box;
-                draw_thumb(scene, content, self.transform, colors);
+                let turn = turn_of(slider.bar_direction().0);
+                let content = turn.transform_rect_bbox(self.frame.border_box);
+                draw_thumb(scene, content, self.transform * turn, colors);
             }
             return;
         }
@@ -394,6 +395,9 @@ impl ElementCx<'_, '_> {
         if let Some(fraction) = self.element.range_input_fraction() {
             let (border_box, content) = (self.frame.border_box, self.frame.content_box);
             let transform = self.transform;
+            let (is_vertical, from_end) = self.node.bar_direction();
+            let turn = turn_of(is_vertical);
+            let turned = |rect: Rect| turn.transform_rect_bbox(rect);
             let slider = self.context.dom.slider(self.node.id);
             let thumb = match &slider {
                 Some(slider) => {
@@ -401,17 +405,22 @@ impl ElementCx<'_, '_> {
                     thumb + border_box.origin().to_vec2()
                 }
                 None => {
-                    let from_right = *self.style.groups.direction() == Direction::Rtl;
-                    let fraction = if from_right { 1.0 - fraction } else { fraction };
-                    native_thumb(content, fraction, self.scale)
+                    let fraction = if from_end { 1.0 - fraction } else { fraction };
+                    turned(native_thumb(turned(content), fraction, self.scale))
                 }
             };
-            let from_right = *self.style.groups.direction() == Direction::Rtl;
+            let along = transform * turn;
             draw_track(
-                scene, thumb, from_right, border_box, transform, colors, self.scale,
+                scene,
+                turned(thumb),
+                from_end,
+                turned(border_box),
+                along,
+                colors,
+                self.scale,
             );
             if slider.is_none() {
-                draw_thumb(scene, thumb, transform, colors);
+                draw_thumb(scene, turned(thumb), along, colors);
             }
             return;
         }
@@ -443,7 +452,8 @@ impl ElementCx<'_, '_> {
     // accent with a half-transparent grey edge over the whole bar, the meter value in its region's colour inside an
     // opaque grey edge. In a progress bar without a value a fifth of it moves there and back. Chrome
     // places a meter's bar, and its value's end inside the 1px edge, on whole device pixels of the page (each edge
-    // rounded half up); a progress bar stays where it falls. From right to left both fill from the right
+    // rounded half up); a progress bar stays where it falls. From right to left both fill from the right;
+    // in vertical text they go down the page, or up
     pub(super) fn draw_gauge(&self, scene: &mut impl PaintScene) {
         let Some(gauge) = self.element.gauge() else {
             return;
@@ -473,7 +483,10 @@ impl ElementCx<'_, '_> {
             }
         };
         let meter = matches!(gauge, Gauge::Meter(..));
-        let content = self.frame.content_box;
+        let (is_vertical, from_end) = self.node.bar_direction();
+        let turn = turn_of(is_vertical);
+        let transform = self.transform * turn;
+        let content = turn.transform_rect_bbox(self.frame.content_box);
         let height = content.height() / 2.0;
         if content.width() <= 0.0 || height <= 0.0 {
             return;
@@ -482,59 +495,61 @@ impl ElementCx<'_, '_> {
         let mut bar = Rect::new(content.x0, top, content.x1, top + height);
         if meter {
             bar = Rect::new(
-                snap_to_device_px(self.transform, bar.x0, 0),
-                snap_to_device_px(self.transform, bar.y0, 1),
-                snap_to_device_px(self.transform, bar.x1, 0),
-                snap_to_device_px(self.transform, bar.y1, 1),
+                snap_to_device_px(transform, bar.x0, 0),
+                snap_to_device_px(transform, bar.y0, 1),
+                snap_to_device_px(transform, bar.x1, 0),
+                snap_to_device_px(transform, bar.y1, 1),
             );
             if bar.width() <= 0.0 || bar.height() <= 0.0 {
                 return;
             }
         }
-        let from_right = *self.style.groups.direction() == Direction::Rtl;
         let height = bar.height();
         let radius = (height / 2.0).min(bar.width() / 2.0);
         let track = bar.to_rounded_rect(radius);
-        scene.fill(
-            Fill::NonZero,
-            self.transform,
-            palette.gauge_track,
-            None,
-            &track,
-        );
+        scene.fill(Fill::NonZero, transform, palette.gauge_track, None, &track);
         if fraction.is_none() {
             let width = bar.width() / 5.0;
             let at = self.context.dom.moving_bar_position();
-            let at = if from_right { 1.0 - at } else { at };
+            let at = if from_end { 1.0 - at } else { at };
             let x = bar.x0 + (bar.width() - width) * at;
             let part = Rect::new(x, bar.y0, x + width, bar.y1);
             let part = part.to_rounded_rect(radius.min(width / 2.0));
-            scene.fill(Fill::NonZero, self.transform, value, None, &part);
+            scene.fill(Fill::NonZero, transform, value, None, &part);
         }
         if let Some(fraction) = fraction.filter(|fraction| *fraction > 0.0) {
             let filled = if meter { bar.inset(-self.scale) } else { bar };
             let filled_width = filled.width().max(0.0) * fraction.min(1.0);
-            let end = match from_right {
+            let end = match from_end {
                 true => filled.x1 - filled_width,
                 false => filled.x0 + filled_width,
             };
             let end = match meter {
-                true => snap_to_device_px(self.transform, end, 0),
+                true => snap_to_device_px(transform, end, 0),
                 false => end,
             };
-            let done = match from_right {
+            let done = match from_end {
                 true => Rect::new(end, bar.y0, bar.x1, bar.y1),
                 false => Rect::new(bar.x0, bar.y0, end, bar.y1),
             };
-            scene.push_clip_layer(Fill::NonZero, self.transform, &track);
-            scene.fill(Fill::NonZero, self.transform, value, None, &done);
+            scene.push_clip_layer(Fill::NonZero, transform, &track);
+            scene.fill(Fill::NonZero, transform, value, None, &done);
             scene.pop_layer();
         }
         let line = self.scale.min(height / 2.0);
         let outline = bar
             .inset(-line / 2.0)
             .to_rounded_rect((radius - line / 2.0).max(0.0));
-        scene.stroke(&Stroke::new(line), self.transform, edge, None, &outline);
+        scene.stroke(&Stroke::new(line), transform, edge, None, &outline);
+    }
+}
+
+/// acrender: what turns the axes of a control's bar into those of the page, and back: a bar that `is_vertical`
+/// has its x axis down the page and its y axis from the left
+fn turn_of(is_vertical: bool) -> Affine {
+    match is_vertical {
+        true => Affine::new([0.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
+        false => Affine::IDENTITY,
     }
 }
 
@@ -544,9 +559,11 @@ impl ElementCx<'_, '_> {
 /// box's own
 fn snap_to_device_px(transform: Affine, v: f64, axis: usize) -> f64 {
     let [a, b, c, d, e, f] = transform.as_coeffs();
-    let offset = match [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] {
-        true => [e, f][axis],
-        false => 0.0,
+    let offset = match [a, b, c, d] {
+        [1.0, 0.0, 0.0, 1.0] => [e, f][axis],
+        // (see `turn_of`)
+        [0.0, 1.0, 1.0, 0.0] => [f, e][axis],
+        _ => 0.0,
     };
     (v + offset + 0.5).floor() - offset
 }
@@ -741,21 +758,36 @@ impl ElementCx<'_, '_> {
             return;
         };
         let color = values::current_color(&self.style);
-        let content = self.frame.content_box;
+        // (all in the space of the lines of text, from the corner of the content box they start in)
+        let space = self.node.field_box_space();
+        let corner = Affine::translate(self.frame.content_box.origin().to_vec2());
+        let turn = corner * space.transform(self.scale);
+        let transform = self.transform * turn;
+        let in_lines = |rect: Rect| turn.inverse().transform_rect_bbox(rect);
+        let content = in_lines(self.frame.content_box);
         let doc = self.context.dom;
         let mut text = self.context.draw_text_context.borrow_mut();
+        let upright_in = |option: acdom::NodeId| {
+            let text = space.is_turned().then(|| doc.label_of_option(option))?;
+            Some(Upright::of_control(&self.style, &text))
+        };
         if select.list_box {
             let row = select.row_height as f64 * self.scale;
             if row <= 0.0 {
                 return;
             }
-            let scroll = self.node.scroll_offset().y * self.scale;
+            let scroll = *self.node.scroll_offset();
+            let scroll = taffy::Point {
+                x: scroll.x as f32,
+                y: scroll.y as f32,
+            };
+            let scroll = f64::from(space.shift(scroll).y) * self.scale;
             let rows = select.rows();
-            let seen = scroll..scroll + self.frame.padding_box.height();
+            let seen = scroll..scroll + in_lines(self.frame.padding_box).height();
             let focused = self.node.is_focussed();
             let indent = select.indent as f64 * self.scale;
             for (i, item) in select.items.iter().enumerate() {
-                let (top, bottom) = rows.row(i);
+                let (top, bottom) = space.down_the_lines(rows.row(i));
                 let (top, bottom) = (top * self.scale, bottom * self.scale);
                 let separates = item.kind == acdom::node::SelectItemKind::Separator;
                 if bottom <= seen.start || top > seen.end || top == bottom || separates {
@@ -767,7 +799,7 @@ impl ElementCx<'_, '_> {
                     let band = kurbo::Rect::new(content.x0, y, content.x1, y + row);
                     scene.fill(
                         Fill::NonZero,
-                        self.transform,
+                        transform,
                         if focused {
                             SELECTED_FOCUSED
                         } else {
@@ -789,11 +821,12 @@ impl ElementCx<'_, '_> {
                 let x = content.x0 + inset + SelectItem::label_start(style, sizes, self.scale);
                 let y = y + (row - item.layout.height() as f64) / 2.0;
                 text.color = Some(fg);
+                text.apart = upright_in(item.node);
                 crate::text::stroke_text(
                     scene,
                     item.layout.lines(),
                     doc,
-                    self.transform * Affine::translate((x, y)),
+                    transform * Affine::translate((x, y)),
                     self.scale,
                     self.node.id,
                     None,
@@ -819,17 +852,18 @@ impl ElementCx<'_, '_> {
             let label = Rect::new(start, content.y0, end, content.y1);
             let sizes = (layout.width().into(), label.width(), 0.0);
             let start = start + SelectItem::label_start(&self.style, sizes, self.scale);
-            scene.push_clip_layer(Fill::NonZero, self.transform, &label);
+            scene.push_clip_layer(Fill::NonZero, transform, &label);
             let first = layout.lines().next();
             let baseline = select.label_baseline((content.height() / self.scale) as f32);
             let y = content.y0 + f64::from(baseline) * self.scale
                 - first.map_or(0.0, |line| f64::from(line.metrics().baseline));
             text.color = Some(color);
+            text.apart = select.shown_option().and_then(upright_in);
             crate::text::stroke_text(
                 scene,
                 layout.lines(),
                 doc,
-                self.transform * Affine::translate((start, y)),
+                transform * Affine::translate((start, y)),
                 self.scale,
                 self.node.id,
                 None,
@@ -849,24 +883,28 @@ impl ElementCx<'_, '_> {
         // padding), as high up as the middle of the box (`ThemePainterDefault::SetupMenuListArrow`)
         let zoom = f64::from(self.style.effective_zoom()) * self.scale;
         let (width, height) = (8.0 * zoom, 4.0 * zoom);
-        let frame = self.frame.border_box;
-        let inside = self.frame.padding_box;
+        let frame = in_lines(self.frame.border_box);
+        let inside = in_lines(self.frame.padding_box);
         let beside = (arrow - zoom - width) / 2.0;
         let x = match rtl {
             true => inside.x0 + beside,
             false => inside.x1 - beside - width,
         };
         let y = frame.center().y - height / 2.0;
+        let (ends, tip) = match space.goes_up() {
+            true => (y + height, y),
+            false => (y, y + height),
+        };
         let mut chevron = BezPath::new();
-        chevron.move_to((x, y));
-        chevron.line_to((x + width / 2.0, y + height));
-        chevron.line_to((x + width, y));
+        chevron.move_to((x, ends));
+        chevron.line_to((x + width / 2.0, tip));
+        chevron.line_to((x + width, ends));
         let stroke = Stroke::new(self.scale).with_caps(Cap::Butt);
         let is_cut = x < frame.x0 || x + width > frame.x1 || height > frame.height();
         if is_cut {
-            scene.push_clip_layer(Fill::NonZero, self.transform, &frame);
+            scene.push_clip_layer(Fill::NonZero, transform, &frame);
         }
-        scene.stroke(&stroke, self.transform, color, None, &chevron);
+        scene.stroke(&stroke, transform, color, None, &chevron);
         if is_cut {
             scene.pop_layer();
         }

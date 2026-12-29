@@ -5,6 +5,8 @@
 //! `sideways-rl`, and the other way for `sideways-lr`. In `vertical-lr` that has the last line first,
 //! which inline layout puts there (`layout::inline`), so that one turn is that of all the lines.
 
+use std::ops::Neg;
+
 use acss_taffy::Frame;
 use kurbo::Affine;
 use taffy::{Point, Rect, Size};
@@ -36,6 +38,20 @@ impl LineSpace {
     /// Whether the last line is the first in the space of the lines in `frame`
     pub(crate) fn is_upside_down(frame: Frame) -> bool {
         frame.swaps_axes() && frame.is_vertical_lr() && !frame.line_left_is_bottom()
+    }
+
+    /// From where to where down the lines is what goes from `from` to `to` in the block axis, from where that
+    /// starts in the box (CSS px)
+    pub fn down_the_lines(self, (from, to): (f64, f64)) -> (f64, f64) {
+        match Self::is_upside_down(self.frame) {
+            true => (f64::from(self.height) - to, f64::from(self.height) - from),
+            false => (from, to),
+        }
+    }
+
+    /// Whether what comes later in the block axis is over what is there before
+    pub fn goes_up(self) -> bool {
+        Self::is_upside_down(self.frame)
     }
 
     /// How far across the box, from its left (its top, for horizontal text), the space starts
@@ -144,6 +160,24 @@ impl LineSpace {
         }
     }
 
+    /// The part of the lines that `rect` of the content box is
+    pub(crate) fn rect_from_box(self, rect: Rect<f32>) -> Rect<f32> {
+        let from = self.from_box(Point {
+            x: rect.left,
+            y: rect.top,
+        });
+        let to = self.from_box(Point {
+            x: rect.right,
+            y: rect.bottom,
+        });
+        Rect {
+            left: from.x.min(to.x),
+            right: from.x.max(to.x),
+            top: from.y.min(to.y),
+            bottom: from.y.max(to.y),
+        }
+    }
+
     /// The part of the content box that `rect` of the lines is
     pub fn kurbo_rect_to_box(self, rect: kurbo::Rect) -> kurbo::Rect {
         self.transform(1.0).transform_rect_bbox(rect)
@@ -178,7 +212,7 @@ impl LineSpace {
 }
 
 /// How far `moved` of the page moves what is in lines of `frame`
-pub(crate) fn line_shift(frame: Frame, moved: Point<f32>) -> Point<f32> {
+pub(crate) fn line_shift<T: Neg<Output = T>>(frame: Frame, moved: Point<T>) -> Point<T> {
     match (frame.swaps_axes(), frame.line_left_is_bottom()) {
         (false, _) => moved,
         (true, false) => Point {
@@ -188,6 +222,21 @@ pub(crate) fn line_shift(frame: Frame, moved: Point<f32>) -> Point<f32> {
         (true, true) => Point {
             x: -moved.y,
             y: moved.x,
+        },
+    }
+}
+
+/// How far what moves by `moved` in lines of `frame` does on the page, the other way round of [`line_shift`]
+pub(crate) fn page_shift<T: Neg<Output = T>>(frame: Frame, moved: Point<T>) -> Point<T> {
+    match (frame.swaps_axes(), frame.line_left_is_bottom()) {
+        (false, _) => moved,
+        (true, false) => Point {
+            x: -moved.y,
+            y: moved.x,
+        },
+        (true, true) => Point {
+            x: moved.y,
+            y: -moved.x,
         },
     }
 }

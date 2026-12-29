@@ -48,6 +48,13 @@ pub(crate) fn label(doc: &BaseDocument, id: NodeId) -> String {
         .join(" ")
 }
 
+impl BaseDocument {
+    /// The text that stands for the option `option`
+    pub fn label_of_option(&self, option: NodeId) -> String {
+        label(self, option)
+    }
+}
+
 struct Row {
     node: NodeId,
     kind: SelectItemKind,
@@ -116,6 +123,7 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
     let mut parley_style = acss_to_parley::style(select, &styles, lang.as_deref());
     parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
     parley_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
+    super::inline::with_vertical_forms(&styles, &mut parley_style.font_features);
     let text_transform = CaseTransform::from_style(&styles, lang.as_deref());
     let mut text_transformer = TextTransformer::default();
 

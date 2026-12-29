@@ -8,7 +8,8 @@ const STYLE: &str = "body { margin: 0; font: 20px/30px monospace } \
                      b { font-weight: normal } \
                      .k { display: inline-block; width: 12px; height: 24px } \
                      .t { display: inline-block; line-height: 20px } \
-                     .p { position: absolute; width: 8px; height: 5px }";
+                     .p { position: absolute; width: 8px; height: 5px } \
+                     .c { margin: 0; font: inherit }";
 
 /// Where the block, the inline elements and the boxes of `html` are, in whole pixels, when its block has
 /// the style `css`
@@ -21,7 +22,7 @@ fn rects(css: &str, html: &str) -> String {
     let html = format!("<!DOCTYPE html><style>{STYLE}</style><div id=v style='{css}'>{html}</div>");
     let mut doc = crate::test_html::load(&html, config);
     doc.resolve(0.0);
-    let found = doc.query_selector_all("#v, i, b, rt").unwrap();
+    let found = doc.query_selector_all("#v, i, b, rt, .c").unwrap();
     let of_node = |id: &crate::NodeId| {
         let rects = doc.node_client_rects(*id);
         let shown = rects.iter().map(|rect| {
@@ -646,6 +647,203 @@ fn hyphens_stand_upright_in_upright_lines() {
             "writing-mode: vertical-rl; height: 110px",
             "<i style=\"position: relative\">ab&shy;cd&shy;egab</i>",
             "0 0 200 110, 174 0 23 96",
+        ),
+    ]);
+}
+
+#[test]
+fn controls_stand_as_their_lines_do() {
+    check(&[
+        (
+            "writing-mode: vertical-rl; height: 400px",
+            "<i>a</i><input class=c type=checkbox><i>b</i>",
+            "0 0 200 400, 174 0 23 12, 179 12 13 13, 174 25 23 12",
+        ),
+        (
+            "writing-mode: vertical-rl; height: 400px",
+            "<i>a</i><input class=c type=range><i>b</i>",
+            "0 0 200 400, 174 0 23 12, 177 12 16 129, 174 141 23 12",
+        ),
+        (
+            "writing-mode: vertical-rl; height: 400px",
+            "<i>a</i><progress class=c value=\".5\"></progress><i>b</i>",
+            "0 0 200 400, 174 0 23 12, 171 12 20 200, 174 212 23 12",
+        ),
+        (
+            "writing-mode: vertical-rl; height: 400px",
+            "<i>a</i><meter class=c value=\".5\"></meter><i>b</i>",
+            "0 0 200 400, 174 0 23 12, 171 12 20 100, 174 112 23 12",
+        ),
+        (
+            "writing-mode: vertical-rl; height: 400px",
+            "<i>a</i><input class=c type=color><i>b</i>",
+            "0 0 200 400, 174 0 23 12, 172 12 27 50, 174 62 23 12",
+        ),
+        (
+            "writing-mode: vertical-rl; height: 400px",
+            "<i>a</i><button class=c>ab</button><button class=c style=\"height: 40px; width: 50px\"></button><i>b</i>",
+            "0 0 200 400, 164 0 23 12, 157 12 36 40, 150 52 50 40, 164 92 23 12",
+        ),
+        (
+            "writing-mode: vertical-rl; height: 400px",
+            "<i>a</i><input class=c size=4 value=ab><textarea class=c rows=2 cols=3></textarea><i>b</i>",
+            "0 0 200 400, 156 0 23 12, 149 12 36 64, 134 76 66 59, 156 135 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; height: 400px",
+            "<i>a</i><input class=c type=checkbox><i>b</i>",
+            "0 0 200 400, 4 0 23 12, 9 12 13 13, 4 25 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; height: 400px",
+            "<i>a</i><input class=c type=range><i>b</i>",
+            "0 0 200 400, 4 0 23 12, 7 12 16 129, 4 141 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; height: 400px",
+            "<i>a</i><progress class=c value=\".5\"></progress><i>b</i>",
+            "0 0 200 400, 4 0 23 12, 1 12 20 200, 4 212 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; height: 400px",
+            "<i>a</i><meter class=c value=\".5\"></meter><i>b</i>",
+            "0 0 200 400, 4 0 23 12, 1 12 20 100, 4 112 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; height: 400px",
+            "<i>a</i><input class=c type=color><i>b</i>",
+            "0 0 200 400, 4 0 23 12, 2 12 27 50, 4 62 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; height: 400px",
+            "<i>a</i><button class=c>ab</button><button class=c style=\"height: 40px; width: 50px\"></button><i>b</i>",
+            "0 0 200 400, 14 0 23 12, 7 12 36 40, 0 52 50 40, 14 92 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; height: 400px",
+            "<i>a</i><input class=c size=4 value=ab><textarea class=c rows=2 cols=3></textarea><i>b</i>",
+            "0 0 200 400, 22 0 23 12, 15 12 36 64, 0 76 66 59, 22 135 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr; height: 400px",
+            "<i>a</i><input class=c type=checkbox><i>b</i>",
+            "0 0 200 400, 3 388 23 12, 9 375 13 13, 3 363 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr; height: 400px",
+            "<i>a</i><input class=c type=range><i>b</i>",
+            "0 0 200 400, 3 388 23 12, 6 259 16 129, 3 247 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr; height: 400px",
+            "<i>a</i><progress class=c value=\".5\"></progress><i>b</i>",
+            "0 0 200 400, 3 388 23 12, 6 188 20 200, 3 176 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr; height: 400px",
+            "<i>a</i><meter class=c value=\".5\"></meter><i>b</i>",
+            "0 0 200 400, 3 388 23 12, 6 288 20 100, 3 276 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr; height: 400px",
+            "<i>a</i><input class=c type=color><i>b</i>",
+            "0 0 200 400, 3 388 23 12, 0 338 27 50, 3 326 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr; height: 400px",
+            "<i>a</i><button class=c>ab</button><button class=c style=\"height: 40px; width: 50px\"></button><i>b</i>",
+            "0 0 200 400, 28 388 23 12, 22 348 36 40, 0 308 50 40, 28 296 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr; height: 400px",
+            "<i>a</i><input class=c size=4 value=ab><textarea class=c rows=2 cols=3></textarea><i>b</i>",
+            "0 0 200 400, 47 388 23 12, 41 324 36 64, 0 265 66 59, 47 253 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; direction: rtl; height: 400px",
+            "<i>a</i><input class=c type=checkbox><i>b</i>",
+            "0 0 200 400, 4 363 23 12, 9 375 13 13, 4 388 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; direction: rtl; height: 400px",
+            "<i>a</i><input class=c type=range><i>b</i>",
+            "0 0 200 400, 4 247 23 12, 7 259 16 129, 4 388 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; direction: rtl; height: 400px",
+            "<i>a</i><progress class=c value=\".5\"></progress><i>b</i>",
+            "0 0 200 400, 4 176 23 12, 1 188 20 200, 4 388 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; direction: rtl; height: 400px",
+            "<i>a</i><meter class=c value=\".5\"></meter><i>b</i>",
+            "0 0 200 400, 4 276 23 12, 1 288 20 100, 4 388 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; direction: rtl; height: 400px",
+            "<i>a</i><input class=c type=color><i>b</i>",
+            "0 0 200 400, 4 326 23 12, 2 338 27 50, 4 388 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; direction: rtl; height: 400px",
+            "<i>a</i><button class=c>ab</button><button class=c style=\"height: 40px; width: 50px\"></button><i>b</i>",
+            "0 0 200 400, 14 296 23 12, 7 308 36 40, 0 348 50 40, 14 388 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; direction: rtl; height: 400px",
+            "<i>a</i><input class=c size=4 value=ab><textarea class=c rows=2 cols=3></textarea><i>b</i>",
+            "0 0 200 400, 22 253 23 12, 15 265 36 64, 0 329 66 59, 22 388 23 12",
+        ),
+    ]);
+}
+
+#[test]
+fn items_without_letters_are_on_the_middle() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<i>a</i><b style=\"display: inline-flex\"><b class=k style=\"display: block; margin: 0 3px 0 9px\"></b></b><i>b</i>",
+            "0 0 200 90, 174 0 23 12, 170 12 24 24, 179 12 12 24, 174 36 23 12",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>a</i><b style=\"display: inline-grid\"><b class=k style=\"display: block; margin: 0 3px 0 9px\"></b></b><i>b</i>",
+            "0 0 200 90, 174 0 23 12, 170 12 24 24, 179 12 12 24, 174 36 23 12",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>a</i><b style=\"display: inline-block\"><b class=k style=\"display: block; margin: 0 3px 0 9px\"></b></b><i>b</i>",
+            "0 0 200 90, 174 0 23 12, 173 12 24 24, 182 12 12 24, 174 36 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>a</i><b style=\"display: inline-flex\"><b class=k style=\"display: block; margin: 0 3px 0 9px\"></b></b><i>b</i>",
+            "0 0 200 90, 4 0 23 12, 0 12 24 24, 9 12 12 24, 4 36 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>a</i><b style=\"display: inline-grid\"><b class=k style=\"display: block; margin: 0 3px 0 9px\"></b></b><i>b</i>",
+            "0 0 200 90, 4 0 23 12, 0 12 24 24, 9 12 12 24, 4 36 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>a</i><b style=\"display: inline-block\"><b class=k style=\"display: block; margin: 0 3px 0 9px\"></b></b><i>b</i>",
+            "0 0 200 90, 4 0 23 12, 3 12 24 24, 12 12 12 24, 4 36 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>a</i><b style=\"display: inline-flex\"><b class=k style=\"display: block; margin: 0 3px 0 9px\"></b></b><i>b</i>",
+            "0 0 200 90, 3 78 23 12, 1 54 24 24, 10 54 12 24, 3 42 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>a</i><b style=\"display: inline-grid\"><b class=k style=\"display: block; margin: 0 3px 0 9px\"></b></b><i>b</i>",
+            "0 0 200 90, 3 78 23 12, 1 54 24 24, 10 54 12 24, 3 42 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>a</i><b style=\"display: inline-block\"><b class=k style=\"display: block; margin: 0 3px 0 9px\"></b></b><i>b</i>",
+            "0 0 200 90, 5 78 23 12, 0 54 24 24, 9 54 12 24, 5 42 23 12",
         ),
     ]);
 }

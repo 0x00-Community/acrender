@@ -1254,7 +1254,11 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     let language = node.language();
     let look = |style: Option<&std::sync::Arc<acss::ComputedStyle>>| FieldLook {
         style: style
-            .map(|s| acss_to_parley::style(node.id, s, language))
+            .map(|s| {
+                let mut look = acss_to_parley::style(node.id, s, language);
+                super::inline::with_vertical_forms(s, &mut look.font_features);
+                look
+            })
             .unwrap_or_default(),
         alignment: style
             .map(|s| acss_to_parley::text_align(s))

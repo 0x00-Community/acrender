@@ -724,6 +724,7 @@ impl LayoutPassState<'_> {
                         .unwrap_or(font_size.unwrap_or(16.0) * 0.6);
                     // (the bars that the page styles are in that room)
                     let bars = node.room_of_bars().unwrap_or(taffy::Size::ZERO);
+                    let bars = node.writing_mode().logical_size(bars);
                     let gutter = (textarea_scrollbar_gutter(node) - bars.width).max(0.0);
                     let style = self.layout_style_of(node);
                     let mut output = compute_leaf_layout(
@@ -809,7 +810,12 @@ impl LayoutPassState<'_> {
                                 .border()
                                 .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
                         let height = output.size.height - edges.vertical_axis_sum();
-                        let baseline = Some(edges.top + select.label_baseline(height));
+                        let over = over_edge(node, edges);
+                        let baseline = Some(self.baseline_of_control(
+                            node.id,
+                            output.size.height,
+                            over + select.label_baseline(height),
+                        ));
                         output.baselines = taffy::Baselines {
                             first: baseline,
                             last: baseline,
@@ -866,7 +872,7 @@ impl LayoutPassState<'_> {
                             // baseline by its border box's bottom, its bottom margin below
                             // (Chrome's `LayoutTheme::BaselinePosition`); a colour well by the
                             // bottom of its swatch, which Chrome's swatch wrapper pads 4px above
-                            // the content box's bottom
+                            // the content box's bottom, and 2px to its sides
                             let mut baseline = output.size.height;
                             if color {
                                 let edges = style
@@ -876,9 +882,19 @@ impl LayoutPassState<'_> {
                                         inputs.parent_size.width,
                                         resolve_calc_value,
                                     );
-                                baseline -= edges.bottom + 4.0 * zoom;
+                                let around = if self.frame().swaps_axes() { 2.0 } else { 4.0 };
+                                baseline -= edges.bottom + around * zoom;
                             }
-                            output.baselines.first = Some(baseline);
+                            // (in lines whose boxes are on their middles, the middle of the box is on
+                            // that of the line, for one that takes a mark without its margins)
+                            let on_middles = node
+                                .style()
+                                .is_some_and(|style| inline::stands_on_middles(style));
+                            output.baselines.first = match on_middles {
+                                false => Some(baseline),
+                                true if color || range => None,
+                                true => Some(output.size.height / 2.0),
+                            };
                             // (there is nothing in it, however small it is made)
                             output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
                                 taffy::Rect::ZERO,
@@ -945,7 +961,11 @@ impl LayoutPassState<'_> {
                             });
                             let scale = self.doc.viewport.scale();
                             let baseline = text.and_then(|t| {
-                                centred_baseline(t, scale, output.size.height, edges)
+                                let height = output.size.height;
+                                let content = height - edges.vertical_axis_sum();
+                                let under = centred_baseline(t, scale, content)?;
+                                let under = over_edge(node, edges) + under;
+                                Some(self.baseline_of_control(node.id, height, under))
                             });
                             output.baselines = taffy::Baselines {
                                 first: baseline,
@@ -1259,7 +1279,9 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         let inputs = self.with_basis_of_height(node_id, inputs); // acrender
         let inputs = self.with_width_of_flex(node_id, inputs); // acrender
         let output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
-            tree.compute_child_layout_internal(node_id, inputs, None)
+            let mut output = tree.compute_child_layout_internal(node_id, inputs, None);
+            tree.stand_on_middle(dom_node_id(node_id), &mut output); // acrender
+            output
         });
         #[cfg(feature = "floats")]
         self.note_float(dom_node_id(node_id), inputs, output.size); // acrender
@@ -1661,18 +1683,24 @@ fn line_height_of_field(node: &crate::Node) -> f32 {
     input.map_or(0.0, |input| input.line_height)
 }
 
-/// acrender: the first baseline of a text field: that of the first line of `text`, drawn vertically
-/// centred in the content box as paint draws it, in the box's coordinates (CSS px)
+/// acrender: the first baseline of a text field: that of the first line of `text`, drawn in the middle
+/// of the `height` of the content box as paint draws it, from the top of that (CSS px)
 fn centred_baseline(
     text: &parley::Layout<crate::node::TextBrush>,
     scale: f32,
     height: f32,
-    edges: taffy::Rect<f32>,
 ) -> Option<f32> {
     let line = text.lines().next()?;
-    let content = height - edges.top - edges.bottom;
-    let offset = (content - text.height() / scale) / 2.0;
-    Some(edges.top + offset + line.metrics().baseline / scale)
+    Some((height - text.height() / scale) / 2.0 + line.metrics().baseline / scale)
+}
+
+/// acrender: of `edges`, in the axes `node` is laid out in, the one at the side that the tops of its letters
+/// are at
+fn over_edge(node: &Node, edges: taffy::Rect<f32>) -> f32 {
+    match crate::node::LineSpace::is_upside_down(node.writing_mode()) {
+        true => edges.bottom,
+        false => edges.top,
+    }
 }
 
 #[cfg(test)]

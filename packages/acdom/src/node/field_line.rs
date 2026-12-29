@@ -2,6 +2,7 @@
 //! editor lays that of a field out as wide as it is, so that it can be scrolled; the alignment and the indent of
 //! the field place it in the field's content box.
 
+use super::line_space::{LineSpace, line_shift, page_shift};
 use super::{Node, TextBrush, TextInputData};
 use crate::scrolling::ScrollRange;
 use crate::{BaseDocument, NodeId, Point, acss_to_parley};
@@ -11,7 +12,68 @@ use kurbo::Rect;
 use parley::{Alignment, Layout};
 
 impl Node {
-    /// How far in from the left of its content box this text field has `text` (the field's own, or its
+    /// How long the lines of text in this box may be, in CSS px
+    pub(crate) fn length_of_lines(&self) -> f32 {
+        let content = self.final_layout().content_box_size();
+        self.writing_mode().logical_size(content).width
+    }
+
+    /// Where the lines of a control are that take all of its content box
+    pub fn field_box_space(&self) -> LineSpace {
+        let frame = self.writing_mode();
+        let content = frame.logical_size(self.final_layout().content_box_size());
+        LineSpace::new(frame, content, (0.0, content.height))
+    }
+
+    /// The border box of this control as its lines go
+    pub fn border_box_space(&self) -> LineSpace {
+        let frame = self.writing_mode();
+        let size = frame.logical_size(self.final_layout().size);
+        LineSpace::new(frame, size, (0.0, size.height))
+    }
+
+    /// Where the lines of this text field are in its content box, as long as it is not scrolled: in the middle in
+    /// a field of one line
+    pub fn field_space(&self) -> LineSpace {
+        let frame = self.writing_mode();
+        let content = frame.logical_size(self.final_layout().content_box_size());
+        let input = (self.element_data()).and_then(|element| element.text_input_data());
+        let text = input.and_then(|input| input.editor.try_layout());
+        let height = text.map_or(0.0, |text| text.height() / text.scale());
+        let over = match self.is_one_line_field() {
+            true => (content.height - height) / 2.0,
+            false => 0.0,
+        };
+        LineSpace::new(frame, content, (over, height))
+    }
+
+    /// How far (CSS px of the page) the text of this field is from there with the field scrolled, when it starts
+    /// `start` from where the lines do
+    pub fn field_shift(&self, start: f64) -> kurbo::Vec2 {
+        let start = page_shift(self.writing_mode(), taffy::Point { x: start, y: 0.0 });
+        let input = (self.element_data()).and_then(|element| element.text_input_data());
+        let scrolled = input.map_or(Point::ZERO, |input| input.scroll_offset);
+        kurbo::Vec2::new(start.x, start.y) - kurbo::Vec2::new(scrolled.x, scrolled.y)
+    }
+
+    /// How far under where `text`, that of this field, has the line at `y` the space of the lines has it (device
+    /// px): in `vertical-lr` that has the last one first
+    pub fn field_line_shift(&self, text: &Layout<TextBrush>, y: f32) -> f32 {
+        if !LineSpace::is_upside_down(self.writing_mode()) {
+            return 0.0;
+        }
+        let edges = |line: &parley::Line<'_, TextBrush>| {
+            let metrics = line.metrics();
+            (metrics.block_min_coord, metrics.block_max_coord)
+        };
+        let of_line = text.lines().find(|line| y < edges(line).1);
+        of_line.or_else(|| text.lines().last()).map_or(0.0, |line| {
+            let (top, bottom) = edges(&line);
+            text.height() - bottom - top
+        })
+    }
+
+    /// How far in from where the lines of its content box start this text field has `text` (the field's own, or its
     /// placeholder) as long as it is not scrolled, in CSS px; 0 in a field of more lines
     pub fn text_field_start(&self, text: &Layout<TextBrush>) -> f64 {
         self.style()
@@ -80,7 +142,9 @@ impl Node {
         // its end shows in the padding there, as in Chrome, which has the offsets be whole px)
         let (width, height, beside) = match input.is_multiline {
             true => {
-                let padding = self.final_layout().padding;
+                let padding = self
+                    .field_box_space()
+                    .sides_of_lines(self.final_layout().padding);
                 let beside = if text.is_rtl() {
                     padding.left
                 } else {
@@ -91,31 +155,77 @@ impl Node {
             false => (text.full_width(), 0.0, 0.0),
         };
         let beyond = |extent: f32| f64::from(extent.max(0.0).round());
-        let extent = Point {
-            x: beyond(width / text.scale() - room.width - beside),
-            y: beyond(height - room.height),
+        let along = beyond(width / text.scale() - room.width - beside);
+        let along = match text.is_rtl() {
+            true => (-along, 0.0),
+            false => (0.0, along),
         };
-        let reversed = taffy::Point {
-            x: text.is_rtl(),
-            y: false,
+        Some(self.range_of_lines(along, beyond(height - room.height)))
+    }
+
+    /// The offsets of the page for this field to be scrolled by from `along.0` to `along.1` along its lines, and
+    /// over as many as are `across` high
+    fn range_of_lines(&self, along: (f64, f64), across: f64) -> ScrollRange {
+        let one = self.offset_of_lines((along.0, 0.0));
+        let other = self.offset_of_lines((along.1, across));
+        ScrollRange {
+            min: Point {
+                x: one.x.min(other.x),
+                y: one.y.min(other.y),
+            },
+            max: Point {
+                x: one.x.max(other.x),
+                y: one.y.max(other.y),
+            },
+        }
+    }
+
+    /// The offset of the page that has this field scrolled that far along its lines and over them
+    fn offset_of_lines(&self, (along, over): (f64, f64)) -> Point<f64> {
+        let frame = self.writing_mode();
+        let over = match LineSpace::is_upside_down(frame) {
+            true => -over,
+            false => over,
         };
-        Some(ScrollRange::new(extent, reversed))
+        let moved = page_shift(frame, taffy::Point { x: along, y: over });
+        // (no `-0`, which pages would see)
+        Point {
+            x: moved.x + 0.0,
+            y: moved.y + 0.0,
+        }
+    }
+
+    /// How far along its lines and over them this field is scrolled with the offset `at` of the page
+    fn lines_scrolled(&self, at: Point<f64>) -> (f64, f64) {
+        let frame = self.writing_mode();
+        let moved = line_shift(frame, taffy::Point { x: at.x, y: at.y });
+        let over = match LineSpace::is_upside_down(frame) {
+            true => -moved.y,
+            false => moved.y,
+        };
+        (moved.x, over)
     }
 
     /// [`Self::text_field_range`], or somewhat more where the caret at the end of the text is seen
     pub(crate) fn text_field_range_with_caret(&self) -> Option<ScrollRange> {
-        let mut range = self.text_field_range()?;
+        let range = self.text_field_range()?;
         let Some((input, text, caret)) = self.field_caret() else {
             return Some(range);
         };
         let room = self.text_field_room();
-        if !text.is_rtl() && (!input.is_multiline || range.max.x > 0.0) {
-            range.max.x = range.max.x.max(caret.x1 - f64::from(room.width));
+        let (one, other) = (
+            self.lines_scrolled(range.min),
+            self.lines_scrolled(range.max),
+        );
+        let (from, mut to) = (one.0.min(other.0), one.0.max(other.0));
+        let mut over = one.1.max(other.1);
+        if !text.is_rtl() && (!input.is_multiline || to > 0.0) {
+            to = to.max(caret.x1 - f64::from(room.width));
         }
         if input.is_multiline {
-            range.max.y = range.max.y.max(caret.y1 - f64::from(room.height));
+            over = over.max(caret.y1 - f64::from(room.height));
         }
-        Some(range)
+        Some(self.range_of_lines((from, to), over))
     }
 
     /// Where this text field is to be scrolled to for its caret to be seen
@@ -131,14 +241,14 @@ impl Node {
         };
         let reveal =
             |at: f64, from: f64, to: f64, room: f32| at.max(to - f64::from(room)).min(from);
-        let at = input.scroll_offset;
-        let to = Point {
-            x: reveal(at.x, caret.x0 + shift, caret.x1 + shift, room.width),
-            y: match input.is_multiline {
-                true => reveal(at.y, caret.y0, caret.y1, room.height),
+        let (along, over) = self.lines_scrolled(input.scroll_offset);
+        let to = self.offset_of_lines((
+            reveal(along, caret.x0 + shift, caret.x1 + shift, room.width),
+            match input.is_multiline {
+                true => reveal(over, caret.y0, caret.y1, room.height),
                 false => 0.0,
             },
-        };
+        ));
         Some(self.text_field_range_with_caret()?.clamp(to))
     }
 
@@ -181,17 +291,12 @@ impl Node {
         }
     }
 
-    /// The size of the content box of this text field, less its button and the indent of its text, in
-    /// CSS px
+    /// The size of the content box of this text field, along its lines and across them, less its button and
+    /// the indent of its text, in CSS px
     fn text_field_room(&self) -> taffy::Size<f32> {
         // (the lines of one of more lines are as wide as layout has the box, before that is rounded)
-        let content = match self.is_one_line_field() {
-            true => self.final_layout().content_box_size(),
-            false => taffy::Size {
-                width: self.unrounded_layout().content_box_size().width,
-                height: self.final_layout().content_box_size().height,
-            },
-        };
+        let content = self.final_layout().content_box_size();
+        let height = self.writing_mode().logical_size(content).height;
         let indent = if self.is_one_line_field() {
             self.text_indent()
         } else {
@@ -199,7 +304,7 @@ impl Node {
         };
         taffy::Size {
             width: self.text_field_box().1 - indent,
-            height: content.height,
+            height,
         }
     }
 
@@ -209,7 +314,7 @@ impl Node {
             return 0.0;
         };
         let zoom = style.effective_zoom();
-        let content = self.final_layout().content_box_size().width.max(0.0);
+        let content = self.length_of_lines().max(0.0);
         style.groups.text_indent().length.resolve(content / zoom) * zoom
     }
 

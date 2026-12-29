@@ -695,6 +695,9 @@ impl LayoutPassState<'_> {
                         );
                     }
                     ibox.width = (margin.left + margin.right + output.size.width) * scale;
+                    let around = middles.around(NodeId::from_u64(ibox.id));
+                    let synthesized_baseline_inset =
+                        synthesized_baseline_inset.filter(|_| around.is_none());
                     ibox.baseline = if exports_baseline {
                         let baseline = match (uses_last_baseline, is_flow) {
                             (true, true) if holds_blocks => output.baselines.last,
@@ -728,7 +731,6 @@ impl LayoutPassState<'_> {
                     }
                     // (what stands on the middle of the line has its own there: that of its font, which its
                     // baseline is then, or half its height)
-                    let around = middles.around(NodeId::from_u64(ibox.id));
                     let half = acss_taffy::in_layout_units(margin_box_height / 2.0);
                     if let Some(around) = around {
                         ibox.baseline = Some(ibox.baseline.unwrap_or(half * scale) + around);

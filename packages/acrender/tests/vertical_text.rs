@@ -108,6 +108,37 @@ fn sideways_text_is_horizontal_text_turned() {
     }
 }
 
+const CONTROLS: [&str; 11] = [
+    "<progress value=.3></progress>",
+    "<meter value=.3></meter>",
+    "<meter value=.9 low=.5 high=.8 optimum=.1 dir=rtl></meter>",
+    "<input type=range value=30>",
+    "<input type=range value=30 dir=rtl>",
+    "<input value='abc defg'>",
+    "<input placeholder='abc'>",
+    "<textarea>abc defg hijk</textarea>",
+    "<select><option>abc</select>",
+    "<select size=3><option>abc<option selected>def</select>",
+    "<button>abc</button>",
+];
+
+#[test]
+fn sideways_controls_are_horizontal_ones_turned() {
+    let css = "<style>input, select, textarea, button, progress, meter { display: block; margin: 0 }
+         :is(input, textarea, select, button) { font: 13px/20px monospace; border: 2px solid; border-radius: 0 }
+         [value='abc defg'], textarea { inline-size: 100px; padding: 0; resize: none }</style>";
+    for control in CONTROLS {
+        let html = format!("{css}{control}");
+        let horizontal = picture("", &html);
+        for (mode, clockwise) in [("sideways-rl", true), ("sideways-lr", false)] {
+            let vertical = picture(&format!("writing-mode: {mode}"), &html);
+            let expected = turned(&horizontal, clockwise);
+            let what = format!("{mode} {control}");
+            same(&vertical.rgba, &expected.rgba, &what);
+        }
+    }
+}
+
 /// (what is on the lines' left is on the right of vertical-rl lines and of vertical-lr ones)
 #[test]
 fn lines_from_the_left_look_like_those_from_the_right() {
