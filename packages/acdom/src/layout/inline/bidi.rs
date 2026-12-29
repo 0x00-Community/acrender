@@ -341,8 +341,9 @@ impl Levels {
     /// What the edges in `boxes` need to stand on the outside of what is in their elements. An edge is
     /// a neutral character to the algorithm: it goes with what is around it, or with the paragraph
     /// where that differs on its two sides, and its element would be drawn around other text then.
-    /// It is on the outside at the lowest level there is in the element. `controls` is where the text
-    /// has controls
+    /// It is on the outside at the lowest level there is in the element, and where both edges are at one
+    /// under that: a mark there would only give the numbers after it a direction. `controls` is where the
+    /// text has controls
     pub(super) fn marks(
         &self,
         boxes: impl Iterator<Item = (u64, usize)>,
@@ -382,9 +383,10 @@ impl Levels {
             if let Some((_, outer)) = around.last_mut() {
                 *outer = lower(*outer, lowest);
             }
-            let Some(rtl) = lowest.map(|level| level % 2 == 1) else {
+            let Some(lowest) = lowest.filter(|lowest| start != level || start >= *lowest) else {
                 continue;
             };
+            let rtl = lowest % 2 == 1;
             let mark = if rtl { '\u{200f}' } else { '\u{200e}' };
             for (end, level) in [(false, start), (true, level)] {
                 if (level % 2 == 1) != rtl {
@@ -496,6 +498,31 @@ mod tests {
             let near = |a: f32, b: f32| (a - b).abs() < 0.01;
             assert!(near(inside[0].left - boxed[0].left, left), "{html}");
             assert!(near(boxed[0].right - inside[0].right, right), "{html}");
+        }
+    }
+
+    /// Numbers after an element that has edges go on from right to left, as those after others do (Chrome 159)
+    #[test]
+    fn edges_give_the_numbers_after_them_no_direction() {
+        let css = ".e { padding: 0 7px; background: red }";
+        for (html, lines) in [
+            ("<b class=e>123</b>-456", &["456-123"][..]),
+            ("<b class=e>123</b>-456 \u{5d0}", &["\u{5d0} 456-123"]),
+            ("123-<b class=e>456</b>", &["456-123"]),
+            (
+                "<i class=e><b class=e>123</b>-<b class=e>456</b></i>-<b class=e>7<br>ab</b>",
+                &["7-456-123", "ab"],
+            ),
+            ("<b class=e>ab</b> cd", &["ab cd"]),
+        ] {
+            let doc = load(&format!(
+                "<style>{css}</style><div id=d dir=rtl>{html}</div>"
+            ));
+            let seen = seen(&doc, "#d");
+            let seen: Vec<_> = (seen.iter())
+                .map(|line| line.replace('\u{fffc}', "").trim().to_owned())
+                .collect();
+            assert_eq!(seen, lines, "{html}");
         }
     }
 
