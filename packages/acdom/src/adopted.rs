@@ -54,6 +54,8 @@ pub(crate) struct AdoptedSheets {
     order: Vec<acss::SheetId>,
     /// The nodes whose sheets scripts have keys of
     pub(crate) node_keys: HashMap<u32, NodeId>,
+    /// The styles of caption files, by the name of their track
+    captions: HashMap<Box<str>, Vec<acss::SheetId>>,
     last_key: u32,
     shelf: RefCell<Shelf>,
     pub(crate) quirks: bool,
@@ -380,6 +382,22 @@ impl BaseDocument {
         }
         self.stylesheet_generation += 1;
         self.font_faces_changed();
+    }
+
+    /// The `STYLE` blocks of the caption file whose cues have `track` in their `part`, each a sheet of its own
+    pub fn set_caption_styles(&mut self, track: &str, blocks: &[String]) {
+        let engine = self.acss.engine.get_mut();
+        for old in self.adopted.captions.remove(track).unwrap_or_default() {
+            engine.remove_sheet(old);
+        }
+        let new: Vec<_> = blocks
+            .iter()
+            .filter_map(|text| engine.add_captions_sheet(text, track))
+            .collect();
+        if !new.is_empty() {
+            self.adopted.captions.insert(track.into(), new);
+        }
+        self.stylesheet_generation += 1;
     }
 
     /// The keys `tree` adopts, in order

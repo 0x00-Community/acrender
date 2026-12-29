@@ -186,7 +186,8 @@ fn state(s: ElementState) -> acss::State {
 /// `:read-write` (as in Chrome, other elements match neither)
 fn element_state(data: &ElementData) -> acss::State {
     if data.name.ns != ns!(html) {
-        return state(data.element_state.difference(ElementState::READWRITE));
+        let s = state(data.element_state.difference(ElementState::READWRITE));
+        return s.union(cue_state(data).unwrap_or_default());
     }
     let mut s = state(data.element_state);
     if !data.element_state.contains(ElementState::READWRITE) {
@@ -205,6 +206,22 @@ fn element_state(data: &ElementData) -> acss::State {
         }
     }
     s
+}
+
+/// Whether what `data` marks in a caption (`part="::cue()"` and no namespace, in the tree of a video) was said or is still to be: the
+/// embedder writes it as `when="past"` or `when="future"`
+fn cue_state(data: &ElementData) -> Option<acss::State> {
+    if !data.name.ns.is_empty() {
+        return None;
+    }
+    let when = data.attr(markup5ever::LocalName::from("when"))?;
+    let part = data.attr(local_name!("part"))?;
+    match when {
+        _ if !part.split_ascii_whitespace().any(|name| name == "::cue()") => None,
+        "past" => Some(acss::State::PAST),
+        "future" => Some(acss::State::FUTURE),
+        _ => None,
+    }
 }
 
 /// What part of an HTML table an element is, for the table attributes that map to its cells
@@ -1591,6 +1608,54 @@ mod tests {
         doc.mutate().set_attribute(details, qual_name!("open"), "");
         doc.resolve(0.0);
         assert_eq!(z(&doc, details).as_deref(), Some("7"));
+        clean(&doc);
+    }
+
+    #[test]
+    fn what_a_caption_marks_matches_past_or_future() {
+        let css = "video::cue(b:past) { opacity: .5 } video::cue(:future) { opacity: .25 } :future { opacity: .75 }";
+        let html = format!("<style>{css}</style><video id=v></video><b id=out when=future></b>");
+        let mut doc = crate::test_html::load(&html, Default::default());
+        let video = doc.query_selector("#v").unwrap().unwrap();
+        let bold = {
+            let mut m = doc.mutate();
+            let root = m.attach_shadow(video, false);
+            let bold = m.create_element(
+                QualName::new(None, "".into(), "b".into()),
+                vec![attr("part", "::cue()"), attr("when", "past")],
+            );
+            m.append_children(root, &[bold]);
+            bold
+        };
+        let opacity = |doc: &mut BaseDocument, node: NodeId| {
+            doc.resolve(0.0);
+            doc.resolved_style_value(node, "opacity")
+        };
+        let out = doc.query_selector("#out").unwrap().unwrap();
+        assert_eq!(opacity(&mut doc, bold), "0.5");
+        assert_eq!(
+            opacity(&mut doc, out),
+            "1",
+            "a page's own attribute says nothing"
+        );
+        doc.mutate()
+            .set_attribute(bold, qual_name!("when"), "future");
+        assert_eq!(opacity(&mut doc, bold), "0.25");
+        doc.mutate().clear_attribute(bold, qual_name!("when"));
+        assert_eq!(opacity(&mut doc, bold), "1");
+        doc.set_caption_styles(
+            "::track-1",
+            &[
+                "::cue(b) { opacity: .125".into(),
+                "::cue(b) { z-index: 1 }".into(),
+            ],
+        );
+        assert_eq!(opacity(&mut doc, bold), "1", "the cue of another track");
+        doc.mutate()
+            .set_attribute(bold, qual_name!("part"), "::cue() ::track-1");
+        assert_eq!(opacity(&mut doc, bold), "0.125");
+        doc.set_caption_styles("::track-1", &[]);
+        assert_eq!(opacity(&mut doc, bold), "1");
         clean(&doc);
     }
 

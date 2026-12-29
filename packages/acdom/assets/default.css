@@ -1352,28 +1352,6 @@ audio {
     height: 54px;
 }
 
-video>.caption-box {
-    width: 100%;
-    height: 100%;
-    position: relative;
-}
-
-/**
- * The pseudo element won't inherit CSS styles from its direct parent, `::cue`
- * would actually inherit styles from video because it's video's pseudo element.
- * Therefore, we have to explicitly set some styles which are already defined
- * in its parent element in vtt.jsm.
- */
-::cue {
-    color: rgba(255, 255, 255, 1);
-    white-space: pre-line;
-    background-color: rgba(0, 0, 0, 0.8);
-    font: 10px sans-serif;
-    overflow-wrap: break-word;
-    /* TODO : enable unicode-bidi, right now enable it would cause incorrect
-            display direction, maybe related with bug 1558431. */
-}
-
 /* <dialog> element styles */
 
 dialog {
