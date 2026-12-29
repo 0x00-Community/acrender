@@ -175,6 +175,10 @@ fn state(s: ElementState) -> acss::State {
         (ElementState::OUTOFRANGE, A::OUT_OF_RANGE),
         (ElementState::USER_VALID, A::USER_VALID),
         (ElementState::USER_INVALID, A::USER_INVALID),
+        (ElementState::PLAYING, A::PLAYING),
+        (ElementState::SEEKING, A::SEEKING),
+        (ElementState::BUFFERING, A::BUFFERING),
+        (ElementState::MUTED, A::MUTED),
     ];
     MAP.iter()
         .filter(|(b, _)| s.contains(*b))
@@ -182,7 +186,7 @@ fn state(s: ElementState) -> acss::State {
 }
 
 /// acrender: the state acss sees for an element: its `ElementState` plus `:open` of `<details open>` and
-/// `<dialog open>`, which come from the attribute, and `:read-only` of an HTML element that is not
+/// `<dialog open>`, which come from the attribute, what a media element does, and `:read-only` of an HTML element that is not
 /// `:read-write` (as in Chrome, other elements match neither)
 fn element_state(data: &ElementData) -> acss::State {
     if data.name.ns != ns!(html) {
@@ -196,6 +200,15 @@ fn element_state(data: &ElementData) -> acss::State {
     if matches!(&*data.name.local, "details" | "dialog") && data.attr(local_name!("open")).is_some()
     {
         s = s.union(acss::State::OPEN);
+    }
+    if matches!(&*data.name.local, "audio" | "video") {
+        let said = data.element_state;
+        if !said.contains(ElementState::PLAYING) {
+            s = s.union(acss::State::PAUSED);
+        }
+        if !said.contains(ElementState::AUDIBLE) && data.attr(local_name!("muted")).is_some() {
+            s = s.union(acss::State::MUTED);
+        }
     }
     if data.name.local == local_name!("select") {
         let multiple = data.attr(local_name!("multiple")).is_some();
@@ -793,7 +806,7 @@ impl acss::Host for Facts<'_> {
     fn font_metrics(&self, face: &acss::FontFace, size: f32) -> Option<acss::FontMetrics> {
         crate::font_metrics::acss_font_metrics(
             &self.0.font_ctx,
-            &self.0.nodes.web_fonts,
+            Some(&self.0.nodes.web_fonts),
             face,
             (size, self.0.viewport.scale()),
         )
@@ -1609,6 +1622,35 @@ mod tests {
         doc.resolve(0.0);
         assert_eq!(z(&doc, details).as_deref(), Some("7"));
         clean(&doc);
+    }
+
+    #[test]
+    fn a_media_element_is_paused_until_it_plays_and_muted_by_its_attribute_until_it_is_told() {
+        let css = ":paused { opacity: .5 } :playing { opacity: .25 } :muted { order: 1 }";
+        let html = format!("<style>{css}</style><video id=v muted></video><b id=out muted></b>");
+        let mut doc = crate::test_html::load(&html, Default::default());
+        let video = doc.query_selector("#v").unwrap().unwrap();
+        let out = doc.query_selector("#out").unwrap().unwrap();
+        let seen = |doc: &mut BaseDocument, node: NodeId| {
+            doc.resolve(0.0);
+            ["opacity", "order"].map(|name| doc.resolved_style_value(node, name))
+        };
+        let put = |doc: &mut BaseDocument, state: crate::ElementState| {
+            doc.change_state(video, |node| {
+                node.element_data_mut().unwrap().element_state = state;
+            });
+        };
+        assert_eq!(seen(&mut doc, out), ["1", "0"]);
+        assert_eq!(seen(&mut doc, video), ["0.5", "1"]);
+        put(&mut doc, crate::ElementState::PLAYING);
+        assert_eq!(seen(&mut doc, video), ["0.25", "1"]);
+        put(&mut doc, crate::ElementState::AUDIBLE);
+        assert_eq!(seen(&mut doc, video), ["0.5", "0"]);
+        put(&mut doc, crate::ElementState::empty());
+        doc.mutate().clear_attribute(video, qual_name!("muted"));
+        assert_eq!(seen(&mut doc, video), ["0.5", "0"]);
+        put(&mut doc, crate::ElementState::MUTED);
+        assert_eq!(seen(&mut doc, video), ["0.5", "1"]);
     }
 
     #[test]

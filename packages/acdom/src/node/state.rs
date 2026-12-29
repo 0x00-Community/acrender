@@ -36,6 +36,14 @@ bitflags::bitflags! {
         const POPOVER_OPEN = 1 << 28;
         const OPEN = 1 << 29;
         const AUTOFILL = 1 << 30;
+        /// What a media element does, as its embedder says; one that is not playing is paused, and one that is
+        /// neither MUTED nor AUDIBLE goes by its `muted` attribute
+        const PLAYING = 1 << 31;
+        const SEEKING = 1 << 32;
+        const BUFFERING = 1 << 33;
+        const MUTED = 1 << 34;
+        const AUDIBLE = 1 << 35;
+        const MEDIA = Self::PLAYING.bits() | Self::SEEKING.bits() | Self::BUFFERING.bits() | Self::MUTED.bits() | Self::AUDIBLE.bits();
         /// An element with one of these is in the top layer
         const TOP_LAYER = Self::FULLSCREEN.bits() | Self::MODAL.bits() | Self::POPOVER_OPEN.bits();
     }
