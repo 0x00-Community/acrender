@@ -249,7 +249,7 @@ impl Builder<'_> {
                     .ok()
                     .map(|font| Vertical::new(font, size, &run));
                 let face = Arc::new(Face {
-                    font: run.font().clone(),
+                    font: doc.font_in_palette(run.font(), Some(style)).into_owned(),
                     size,
                     coords: coords.collect(),
                     embolden: synthetic.bold,

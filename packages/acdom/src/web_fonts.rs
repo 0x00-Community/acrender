@@ -159,6 +159,7 @@ pub(crate) struct WebFonts {
     any_apart: AtomicBool,
     /// The rules of the page about fonts, which text layout asks for as well
     rules: Mutex<Arc<acss::FontRules>>,
+    pub(crate) palettes: crate::font_palette::Copies,
 }
 
 impl Face {
@@ -459,6 +460,12 @@ impl WebFonts {
         let is_other = !Arc::ptr_eq(&own, &rules) && *own != rules;
         *own = rules;
         is_other
+    }
+
+    /// The family of the face whose font has the number `font`
+    pub(crate) fn family_of(&self, font: u64) -> Option<String> {
+        let faces = self.faces();
+        faces.shows(font).map(|face| face.name.clone())
     }
 
     pub(crate) fn has_settings(&self) -> bool {

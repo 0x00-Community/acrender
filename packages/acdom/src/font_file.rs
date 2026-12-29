@@ -95,6 +95,25 @@ impl<'a> Tables<'a> {
         }
     }
 
+    /// Gives the font `colors`, blue, green, red and alpha each, as its one palette
+    /// (<https://learn.microsoft.com/en-us/typography/opentype/spec/cpal>)
+    fn set_palette(&mut self, colors: &[[u8; 4]]) -> Option<()> {
+        let count = u16::try_from(colors.len()).ok()?;
+        let mut tables = self.0.iter_mut();
+        let (_, data) = tables.find(|(tag, _)| *tag == Tag::new(b"CPAL"))?;
+        // the version, the colours of a palette, the palettes, the colours of all
+        let mut palette: Vec<u8> = [0, count, 1, count]
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        // where those are, and the first of the palette
+        palette.extend(14_u32.to_be_bytes());
+        palette.extend(0_u16.to_be_bytes());
+        palette.extend(colors.as_flattened());
+        *data = Cow::Owned(palette);
+        Some(())
+    }
+
     /// <https://learn.microsoft.com/en-us/typography/opentype/spec/otff#organization-of-an-opentype-font>;
     /// nothing here reads the checksums, which stay 0
     fn file(&self, version: u32) -> Option<Vec<u8>> {
@@ -142,6 +161,19 @@ pub(crate) fn font_with(
         Some(Blob::new(Arc::new(file) as _))
     };
     changed().or_else(|| is_alone.then(|| file.clone()))
+}
+
+/// The font at `index` of `file` with `colors` as its palette
+pub(crate) fn font_with_palette(
+    file: &Blob<u8>,
+    index: u32,
+    colors: &[[u8; 4]],
+) -> Option<Blob<u8>> {
+    let font = FontRef::from_index(file.as_ref(), index).ok()?;
+    let mut tables = Tables::of(&font, file.len())?;
+    tables.set_palette(colors)?;
+    let file = tables.file(font.table_directory().sfnt_version())?;
+    Some(Blob::new(Arc::new(file) as _))
 }
 
 /// A name without what a family's name and a PostScript name write differently
@@ -200,7 +232,7 @@ pub(crate) fn local_font(fonts: &mut FontContext, name: &str) -> Option<(Blob<u8
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const REGULAR: &[u8] = include_bytes!("../assets/test-fonts/go-regular.ttf");
@@ -232,6 +264,47 @@ mod tests {
             let (was, is) = (old.table_data(tag).unwrap(), new.table_data(tag).unwrap());
             assert_eq!(was.len(), is.len(), "{tag}");
         }
+    }
+
+    /// Go Regular with two palettes of two colours
+    pub(crate) fn colored() -> Vec<u8> {
+        let font = FontRef::new(REGULAR).unwrap();
+        let mut tables = Tables::of(&font, REGULAR.len()).unwrap();
+        let head = [0_u16, 2, 2, 4, 0, 16, 0, 2].map(u16::to_be_bytes);
+        let colors = [
+            [0, 0, 255, 255],
+            [0, 255, 0, 255],
+            [255, 0, 0, 255],
+            [9, 9, 9, 128],
+        ];
+        let palettes = [head.as_flattened(), colors.as_flattened()].concat();
+        tables.0.push((Tag::new(b"CPAL"), Cow::Owned(palettes)));
+        tables.0.sort_by_key(|(tag, _)| *tag);
+        tables.file(font.table_directory().sfnt_version()).unwrap()
+    }
+
+    #[test]
+    fn a_font_is_made_with_other_colors() {
+        use skrifa::MetadataProvider as _;
+        let colors = |file: &[u8]| {
+            let font = FontRef::new(file).unwrap();
+            let palettes = font.color_palettes();
+            let color = |of: &skrifa::color::Color| [of.red(), of.green(), of.blue(), of.alpha()];
+            (0..palettes.len())
+                .map(|at| Vec::from_iter(palettes.get(at).unwrap().colors().iter().map(color)))
+                .collect::<Vec<_>>()
+        };
+        let file = blob(colored());
+        assert_eq!(
+            colors(file.as_ref()),
+            [
+                [[255, 0, 0, 255], [0, 255, 0, 255]],
+                [[0, 0, 255, 255], [9, 9, 9, 128]]
+            ]
+        );
+        let made = font_with_palette(&file, 0, &[[1, 2, 3, 4], [5, 6, 7, 8]]).unwrap();
+        assert_eq!(colors(made.as_ref()), [[[3, 2, 1, 4], [7, 6, 5, 8]]]);
+        assert!(font_with_palette(&blob(REGULAR.to_vec()), 0, &[[0; 4]]).is_none());
     }
 
     #[test]

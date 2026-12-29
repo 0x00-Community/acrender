@@ -1696,6 +1696,9 @@ pub(crate) fn stroke_text<'a>(
                 };
                 let across = across.unwrap_or((glyph_run.offset(), glyph_run.offset()));
                 runs.push(PaintedRun {
+                    font: doc
+                        .font_in_palette(glyph_run.run().font(), own)
+                        .into_owned(),
                     style: own,
                     synthetic,
                     outlines,
@@ -1922,7 +1925,7 @@ pub(crate) fn stroke_text<'a>(
                 let printed = source.map(|_| painted.placed(at, Which::All));
                 match source.and_then(|source| glyph_text(&painted.run, source, count)) {
                     Some(text) => scene.draw_glyph_run(acde_scene::GlyphRunCommand {
-                        font_data: run.font().clone(),
+                        font_data: painted.font.clone(),
                         font_size: run.font_size(),
                         hint: painted.outlines.hint,
                         normalized_coords: bytemuck::cast_slice(run.normalized_coords()).to_vec(),

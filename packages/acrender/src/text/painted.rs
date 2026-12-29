@@ -23,6 +23,8 @@ use crate::selection::{Behind, Look, OnLine};
 
 pub(super) struct PaintedRun<'a> {
     pub(super) run: LineRun<'a>,
+    /// Its font, with the colours it has here
+    pub(super) font: FontData,
     /// The style of its text; `None` in a layout that is of no element
     pub(super) style: Option<&'a ComputedStyle>,
     pub(super) synthetic: Synthetic,
@@ -254,7 +256,7 @@ impl PaintedRun<'_> {
         let run = self.run.run();
         // (glyphs with colours of their own take only its opacity)
         let alpha = color.components[3];
-        let own = alpha < 1.0 && has_colors(run.font());
+        let own = alpha < 1.0 && has_colors(&self.font);
         if own && alpha == 0.0 {
             return;
         }
@@ -269,7 +271,7 @@ impl PaintedRun<'_> {
         let outlines = self.outlines.in_style(&style);
         let (at, glyphs) = self.placed(at, chosen);
         scene.draw_glyphs(
-            run.font(),
+            &self.font,
             run.font_size(),
             outlines.hint,
             bytemuck::cast_slice(run.normalized_coords()),
@@ -288,7 +290,7 @@ impl PaintedRun<'_> {
 
     /// Paints all of what they cover in `color`, as their shadow is, also where they have colours of their own
     fn paint_shape(&self, scene: &mut impl PaintScene, color: Color, at: Affine, chosen: Which) {
-        if !has_colors(self.run.run().font()) {
+        if !has_colors(&self.font) {
             return self.paint(scene, (color, color), at, chosen);
         }
         let (clip, normal) = (self.reach(), Mix::Normal);

@@ -63,6 +63,7 @@ mod device; // acrender
 mod font_file;
 mod font_matching;
 mod font_metrics;
+mod font_palette;
 pub mod fonts;
 mod generated; // acrender
 pub mod image_request;
