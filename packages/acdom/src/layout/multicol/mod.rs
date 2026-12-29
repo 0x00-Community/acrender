@@ -553,11 +553,13 @@ impl LayoutPassState<'_> {
         columns.count = count.min(most);
         // (columns that are only as many as have room are not missed)
         let asked = style.count.map_or(1, |_| columns.count);
-        let widest = columns.bands.iter().map(|band| match band.kind {
-            BandKind::Columns(count) => count,
-            BandKind::Spanner | BandKind::Gap => 1,
-        });
-        columns.all = widest.fold(asked, usize::max).min(most);
+        columns.all = asked;
+        for band in &mut columns.bands {
+            if let BandKind::Columns(count) = &mut band.kind {
+                *count = (*count).min(most);
+                columns.all = columns.all.max(*count);
+            }
+        }
         for band in &mut columns.bands {
             (band.top, band.end) = (band.top + from, band.end + from);
         }

@@ -172,6 +172,12 @@ fn rules_beside_columns_that_are_not_there_have_an_end() {
     let style = "column-count:1000000000;column-height:1px;rule-visibility-items:all";
     let [columns, _] = rules(style, &["display:block;height:3000px"]);
     assert!(columns.len() <= 400_000);
+
+    // (what spans the columns leaves next to nothing of a line)
+    let style = "column-count:1000000000;column-height:20px;gap:0";
+    let spanner = "display:block;column-span:all;height:19.95px";
+    let [columns, _] = rules(style, &[spanner, "display:block;height:900000px"]);
+    assert!(columns.len() <= 20_000, "{}", columns.len());
 }
 
 #[test]

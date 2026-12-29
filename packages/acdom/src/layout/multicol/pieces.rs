@@ -20,6 +20,9 @@ pub(super) const MOST_ROWS: usize = 1000;
 /// About how many columns of a row are filled at most
 const MOST_COLUMNS: usize = 10_000;
 
+/// Lines of no more columns than these have as little room as is left for them
+const FEW_COLUMNS: usize = 100;
+
 /// The last column of a row that is told from the ones after it, whatever the content is
 const LAST_COLUMN: usize = 1 << 20;
 
@@ -700,6 +703,11 @@ fn fill_lines(root: &mut Piece, wanted: &Wanted, grid: &Grid, before: &Before<'_
     let whole = (limit.unwrap_or(ENDLESS))
         .min(grid.height)
         .clamp(least, ENDLESS);
+    // (the room left in a line can be next to nothing, which many columns would take a lot of)
+    let lowest = match grid.wraps && wanted.count <= FEW_COLUMNS {
+        true => SLACK,
+        false => least,
+    };
     let apart = (grid.height + grid.gap).max(1.0);
     let from_of = |at: f64| ((at + SLACK) / apart).floor() * apart;
     // Where the columns are that go on `at`, and how high
@@ -708,7 +716,7 @@ fn fill_lines(root: &mut Piece, wanted: &Wanted, grid: &Grid, before: &Before<'_
         let below = at - from;
         let (top, from, height) = match below + SLACK < grid.height {
             _ if below <= SLACK => (at, from, whole),
-            true => (at, from, (grid.height - below).min(whole)),
+            true => (at, from, (grid.height - below).min(whole).max(lowest)),
             false if grid.wraps => (from + apart, from + apart, whole),
             false => (at, from, least),
         };
