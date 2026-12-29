@@ -32,6 +32,7 @@ pub(crate) mod fieldset;
 pub(crate) mod first_letter; // acrender
 pub(crate) mod first_line; // acrender
 pub(crate) mod flex; // acrender
+pub(crate) mod gaps; // acrender
 pub(crate) mod ink; // acrender
 pub(crate) mod inline;
 mod last_baseline; // acrender

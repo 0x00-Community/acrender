@@ -22,12 +22,13 @@ mod pieces;
 #[cfg(test)]
 mod tests;
 
+use super::gaps::{GapEnd, GapRule, Join};
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
 use acss::properties::keywords::{
     BoxDecorationBreak, BreakAfter, BreakBefore, BreakInside, Clear, ColumnFill, ColumnSpan, Float,
-    Overflow,
+    Overflow, RuleVisibilityItems,
 };
 use acss::values::scroll::AutoOrOf;
 use taffy::{
@@ -177,28 +178,17 @@ pub struct Columns {
 struct ColumnRow {
     top: f32,
     height: f32,
-    /// How many of them hold content
+    /// How many of them have rules between them
     count: usize,
-}
-
-/// Where a rule between two columns is, in physical coordinates from the container's border box
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ColumnRule {
-    /// Whether it runs along the x axis (the columns are under each other)
-    pub horizontal: bool,
-    /// Its middle across, and its ends
-    pub at: f32,
-    pub start: f32,
-    pub end: f32,
-    /// Which gap of its row it is in, of how many
-    pub index: usize,
-    pub count: usize,
 }
 
 impl Node {
     /// Where the rules between the columns of the box are, if it has columns: between those that
     /// hold content
-    pub fn column_rules(&self) -> impl Iterator<Item = ColumnRule> + '_ {
+    pub(super) fn column_rules(
+        &self,
+        inset: impl Fn(GapEnd, GapEnd) -> (f32, f32) + Copy,
+    ) -> impl Iterator<Item = GapRule> {
         let data = self.layout_data();
         #[cfg(feature = "writing-mode")]
         let mode = data.writing_mode;
@@ -206,19 +196,29 @@ impl Node {
         let mode = acss_taffy::Frame::default();
         let width = data.final_layout.size.width;
         data.columns.iter().flat_map(move |columns| {
-            columns.rows.iter().flat_map(move |row| {
+            let rows = columns.rows.len();
+            (columns.rows.iter().enumerate()).flat_map(move |(place, row)| {
                 let count = row.count.saturating_sub(1);
-                (0..count).map(move |index| {
-                    let (start, end) = (row.top, row.top + row.height);
-                    let flipped = mode.is_vertical() && !mode.is_vertical_lr();
-                    ColumnRule {
-                        horizontal: mode.is_vertical(),
-                        at: columns.first + index as f32 * columns.step,
-                        start: if flipped { width - end } else { start },
-                        end: if flipped { width - start } else { end },
-                        index,
-                        count,
-                    }
+                let flipped = mode.is_vertical() && !mode.is_vertical_lr();
+                // (the rows are apart by what spans all columns, which is no gap)
+                let end = |at: f32, is_edge: bool| GapEnd {
+                    at: if flipped { width - at } else { at },
+                    crossing: (!is_edge).then_some(0.0),
+                    join: match is_edge {
+                        true => Join::None,
+                        false => Join::Across,
+                    },
+                };
+                let start = end(row.top, place == 0);
+                let end = end(row.top + row.height, place + 1 == rows);
+                let (start, end) = inset(start, end);
+                (0..count).map(move |index| GapRule {
+                    horizontal: mode.is_vertical(),
+                    at: columns.first + index as f32 * columns.step,
+                    start,
+                    end,
+                    index,
+                    count,
                 })
             })
         })
@@ -294,6 +294,8 @@ struct Style {
     /// The width of the `normal` gap
     em: f32,
     in_order: bool,
+    /// Whether rules are beside columns without content too
+    rules_all: bool,
 }
 
 impl Style {
@@ -369,6 +371,7 @@ impl Node {
             gap: None,
             em: crate::acss_to_parley::font_size(style),
             in_order: *style.groups.column_fill() == ColumnFill::Auto,
+            rules_all: *style.groups.column_rule_visibility_items() == RuleVisibilityItems::All,
         })
     }
 }
@@ -466,6 +469,7 @@ impl LayoutPassState<'_> {
 
         let room = width - edges.width;
         let (count, column, gap) = style.columns_in(room);
+        let least_ruled = if style.rules_all { count } else { 0 };
         let inner = |height: f32| f64::from((height - edges.height).max(0.0));
         let height = known.height.map(inner);
         let limit = height.or(frame.max.height.map(inner));
@@ -528,13 +532,14 @@ impl LayoutPassState<'_> {
                 step: if frame.rtl { -step } else { step },
             });
             let fill = met.filled();
-            if !spans && met.ends.len() > 1 {
+            let ruled = met.ends.len().max(least_ruled);
+            if !spans && ruled > 1 {
                 // (the rules of the last row go down to the end of a box with a height of its own)
                 let rest = height.filter(|_| index + 1 == trace.rows.len());
                 columns.rows.push(ColumnRow {
                     top: top as f32,
                     height: rest.map_or(fill, |height| fill.max(height - used)) as f32,
-                    count: met.ends.len(),
+                    count: ruled,
                 });
             }
             used += fill;

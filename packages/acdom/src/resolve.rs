@@ -504,6 +504,15 @@ impl BaseDocument {
         let mut ink = node.style().map_or(border_box, |style| {
             crate::layout::ink::box_outsets(style).grow(border_box, scale)
         });
+        if let Some(area) = self.ink_of_gap_rules(node) {
+            let area = Rect::new(
+                area.left.into(),
+                area.top.into(),
+                area.right.into(),
+                area.bottom.into(),
+            );
+            ink = ink.union(area.scale_from_origin(scale));
+        }
         if let Some(area) = node.outside_marker_area() {
             let em = f64::from(node.style().map_or(0.0, |style| style.font_size()));
             let area = Rect::new(

@@ -19,6 +19,10 @@ const PAGE: &str = "<!doctype html><style>
     #late { width: 200px; height: 10px; background: rgb(204, 204, 0); }
     </style><div id=m><div id=a></div><div id=b></div></div><div id=late></div>";
 
+const RED: [u8; 3] = [204, 0, 0];
+const GREEN: [u8; 3] = [0, 204, 0];
+const BLUE: [u8; 3] = [0, 0, 204];
+
 type Shown = Vec<([u8; 3], [f64; 4])>;
 
 /// What shows of each plain fill: its box cut by the clips it is painted in, in the order of
@@ -76,9 +80,6 @@ fn painted_cached(doc: &mut BaseDocument, cache: &mut acrender::PaintCache) -> S
 
 #[test]
 fn boxes_and_rules_are_painted_in_their_columns() {
-    const RED: [u8; 3] = [204, 0, 0];
-    const GREEN: [u8; 3] = [0, 204, 0];
-    const BLUE: [u8; 3] = [0, 0, 204];
     const YELLOW: [u8; 3] = [204, 204, 0];
     let mut doc = support::load(PAGE, support::config(400, 300, 1.0, None));
     let mut cache = acrender::PaintCache::default();
@@ -140,4 +141,36 @@ fn boxes_and_rules_are_painted_in_their_columns() {
         let cached = painted_cached(&mut doc, &mut cache);
         assert_eq!(cached, expected, "through the cache, {id}: {style:?}");
     }
+}
+
+#[test]
+fn rules_in_the_gaps_of_a_grid_are_under_its_items_and_past_its_box() {
+    let html = "<!doctype html><style>html, body { margin: 0; background: #fff }
+        #g { display: grid; grid-template: 20px 20px / 30px 30px; gap: 10px; width: 50px;
+             height: 30px; column-rule: 4px solid rgb(0, 0, 204); row-rule: 2px solid rgb(204, 0, 0) }
+        i { position: relative; z-index: 0; background: rgb(0, 204, 0) }
+        </style><div id=g><i></i><i style='margin-right: -10px'></i></div>";
+    let mut doc = support::load(html, support::config(400, 300, 1.0, None));
+    doc.resolve(0.0);
+    let of_columns = (BLUE, [33.0, 0.0, 37.0, 50.0]);
+    let of_rows = (RED, [0.0, 24.0, 70.0, 26.0]);
+    let mut expected = vec![
+        (GREEN, [0.0, 0.0, 30.0, 20.0]),
+        (GREEN, [40.0, 0.0, 80.0, 20.0]),
+        of_columns,
+        of_rows,
+    ];
+    expected.sort_by_key(|(color, rect)| (*color, rect.map(|v| v as i64)));
+    assert_eq!(painted_whole(&mut doc), expected);
+
+    let id = doc.query_selector("#g").unwrap().unwrap();
+    let attribute = acdom::qual_name!("style");
+    (doc.mutate()).set_attribute(
+        id,
+        attribute,
+        "column-rule-style: none; rule-visibility-items: between",
+    );
+    doc.resolve(0.0);
+    expected.retain(|(color, _)| *color == GREEN);
+    assert_eq!(painted_whole(&mut doc), expected);
 }

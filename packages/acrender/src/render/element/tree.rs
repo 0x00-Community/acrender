@@ -379,7 +379,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             let unscrolled_transform = cx.transform;
             if phase == Phase::Foreground
                 || has_children
-                || (phase == Phase::Background && node.layout_data().columns.is_some())
+                || (phase == Phase::Background && acdom::draws_gap_rules(&cx.style) != [false; 2])
                 || (phase == Phase::Outline && has_inline_outlines(node))
             {
                 let clip = should_clip.then(|| cx.clip_of_parts(is_text_input));
@@ -394,7 +394,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         y: -node.scroll_offset().y * self.scale,
                     });
                     if phase == Phase::Background {
-                        cx.draw_column_rules(scene);
+                        cx.draw_gap_rules(scene);
                     }
                     if phase == Phase::Foreground {
                         cx.draw_own_content(scene, shown, content_position, child_clip_rect);
@@ -657,7 +657,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                             x: -node.scroll_offset().x * self.scale,
                                             y: -node.scroll_offset().y * self.scale,
                                         });
-                                        cx.draw_column_rules(scene);
+                                        cx.draw_gap_rules(scene);
                                         cx.draw_negative_z_children(
                                             scene,
                                             cx.transform,

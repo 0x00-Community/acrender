@@ -6,9 +6,8 @@ use crate::color::Color;
 use crate::kurbo_css::{CssBox, Edge, NonUniformRoundedRectRadii};
 use crate::{layers, values};
 use acde_scene::PaintScene;
-use acdom::Part;
-use acdom::acss::properties::keywords::BorderStyle;
-use acdom::acss::values::gaps::{Count, GapItem, GapList, RepeatCount};
+use acdom::acss::properties::keywords::{BorderStyle, RuleOverlap};
+use acdom::{Part, value_of_gap};
 use kurbo::{Affine, BezPath, Insets, PathEl, Point, Rect, Shape as _, Vec2};
 use peniko::Fill;
 
@@ -20,38 +19,6 @@ fn placed(part: &Part, scale: f64) -> (Rect, Vec2) {
         Rect::new(area.left, area.top, area.right, area.bottom),
         moved,
     )
-}
-
-/// The value for the gap `index` of `count`: the list over and over, or once with its `auto`
-/// repetition filling the gaps the rest leaves
-fn value_at<T>(list: &GapList<T, Count>, index: usize, count: usize) -> Option<&T> {
-    let length = |item: &GapItem<T, Count>| match item {
-        GapItem::Value(_) => 1,
-        GapItem::Repeat(RepeatCount::Times(times), values) => {
-            usize::try_from(times.0).unwrap_or(0) * values.len()
-        }
-        GapItem::Repeat(RepeatCount::Auto, _) => 0,
-    };
-    let fixed: usize = list.0.iter().map(length).sum();
-    let has_auto =
-        (list.0.iter()).any(|item| matches!(item, GapItem::Repeat(RepeatCount::Auto, _)));
-    let mut index = match has_auto {
-        true => index,
-        false => index.checked_rem(fixed)?,
-    };
-    let auto = count.saturating_sub(fixed);
-    for item in &list.0 {
-        let (length, values) = match item {
-            GapItem::Value(value) => (1, std::slice::from_ref(value)),
-            GapItem::Repeat(RepeatCount::Auto, values) => (auto, values.as_slice()),
-            GapItem::Repeat(_, values) => (length(item), values.as_slice()),
-        };
-        if index < length {
-            return values.get(index.checked_rem(values.len())?);
-        }
-        index -= length;
-    }
-    None
 }
 
 impl ElementCx<'_, '_> {
@@ -203,20 +170,42 @@ impl ElementCx<'_, '_> {
         all
     }
 
-    /// The rules between the columns of the box, over its background and under what is in it
-    pub(super) fn draw_column_rules(&self, scene: &mut impl PaintScene) {
+    /// The rules in the gaps of the box, over its background and under what is in it
+    pub(super) fn draw_gap_rules(&self, scene: &mut impl PaintScene) {
         let g = &self.style.groups;
-        let scale = self.scale;
-        let snap = |v: f32| (f64::from(v) * scale).round() / scale;
-        let mut visible = None;
+        let [columns, rows] = acdom::draws_gap_rules(&self.style);
         if self.node.hides_contents() {
             return;
         }
-        for rule in self.node.column_rules() {
+        let order = match g.rule_overlap() {
+            RuleOverlap::RowOverColumn => [false, true],
+            RuleOverlap::ColumnOverRow => [true, false],
+        };
+        for of_rows in order {
+            if if of_rows { rows } else { columns } {
+                self.draw_rules(scene, of_rows);
+            }
+        }
+    }
+
+    fn draw_rules(&self, scene: &mut impl PaintScene, of_rows: bool) {
+        let g = &self.style.groups;
+        let scale = self.scale;
+        let snap = |v: f32| (f64::from(v) * scale).round() / scale;
+        let (styles, widths, colors) = match of_rows {
+            true => (g.row_rule_style(), g.row_rule_width(), g.row_rule_color()),
+            false => (
+                g.column_rule_style(),
+                g.column_rule_width(),
+                g.column_rule_color(),
+            ),
+        };
+        let mut visible = None;
+        for rule in self.context.dom.gap_rules(self.node, of_rows) {
             let (index, count) = (rule.index, rule.count);
-            let style = value_at(g.column_rule_style(), index, count).copied();
-            let width = value_at(g.column_rule_width(), index, count);
-            let color = value_at(g.column_rule_color(), index, count);
+            let style = value_of_gap(styles, index, count).copied();
+            let width = value_of_gap(widths, index, count);
+            let color = value_of_gap(colors, index, count);
             let (Some(style), Some(width), Some(color)) = (style, width, color) else {
                 continue;
             };
