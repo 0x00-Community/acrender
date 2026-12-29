@@ -27,7 +27,7 @@ fn picture() -> Scene {
 fn colors(css: &str, places: &[(u32, u32)]) -> Vec<[u8; 3]> {
     let html = format!(
         "<!DOCTYPE html><style>body {{ margin: 0 }} canvas {{ display: block; {css} }}</style>\
-         <canvas id=c width=2 height=1></canvas>"
+         <canvas id=c width='2px' height=1></canvas>"
     );
     let base = Some("http://page.invalid/".to_owned());
     let mut doc = support::load(&html, support::config(100, 100, 1.0, base));

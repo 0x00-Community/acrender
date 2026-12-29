@@ -1580,7 +1580,7 @@ impl ElementCx<'_, '_> {
         let attr = |name, default: f32| {
             self.node
                 .attr(name)
-                .and_then(|v| v.trim().parse::<u32>().ok())
+                .and_then(acdom::parse_non_negative_integer)
                 .map_or(default, |v| v as f32)
         };
         // acrender: a <video>'s picture is its current frame, in the frame's pixels
