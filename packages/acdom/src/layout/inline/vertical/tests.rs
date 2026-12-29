@@ -686,8 +686,8 @@ fn controls_stand_as_their_lines_do() {
         ),
         (
             "writing-mode: vertical-rl; height: 400px",
-            "<i>a</i><input class=c size=4 value=ab><textarea class=c rows=2 cols=3></textarea><i>b</i>",
-            "0 0 200 400, 156 0 23 12, 149 12 36 64, 134 76 66 59, 156 135 23 12",
+            "<i>a</i><input class=c style=\"inline-size: 50px\" value=ab><textarea class=c rows=2 style=\"inline-size: 60px\"></textarea><i>b</i>",
+            "0 0 200 400, 156 0 23 12, 149 12 36 58, 134 70 66 66, 156 136 23 12",
         ),
         (
             "writing-mode: vertical-lr; height: 400px",
@@ -721,8 +721,8 @@ fn controls_stand_as_their_lines_do() {
         ),
         (
             "writing-mode: vertical-lr; height: 400px",
-            "<i>a</i><input class=c size=4 value=ab><textarea class=c rows=2 cols=3></textarea><i>b</i>",
-            "0 0 200 400, 22 0 23 12, 15 12 36 64, 0 76 66 59, 22 135 23 12",
+            "<i>a</i><input class=c style=\"inline-size: 50px\" value=ab><textarea class=c rows=2 style=\"inline-size: 60px\"></textarea><i>b</i>",
+            "0 0 200 400, 22 0 23 12, 15 12 36 58, 0 70 66 66, 22 136 23 12",
         ),
         (
             "writing-mode: sideways-lr; height: 400px",
@@ -756,8 +756,8 @@ fn controls_stand_as_their_lines_do() {
         ),
         (
             "writing-mode: sideways-lr; height: 400px",
-            "<i>a</i><input class=c size=4 value=ab><textarea class=c rows=2 cols=3></textarea><i>b</i>",
-            "0 0 200 400, 47 388 23 12, 41 324 36 64, 0 265 66 59, 47 253 23 12",
+            "<i>a</i><input class=c style=\"inline-size: 50px\" value=ab><textarea class=c rows=2 style=\"inline-size: 60px\"></textarea><i>b</i>",
+            "0 0 200 400, 47 388 23 12, 41 330 36 58, 0 264 66 66, 47 252 23 12",
         ),
         (
             "writing-mode: vertical-lr; direction: rtl; height: 400px",
@@ -791,8 +791,8 @@ fn controls_stand_as_their_lines_do() {
         ),
         (
             "writing-mode: vertical-lr; direction: rtl; height: 400px",
-            "<i>a</i><input class=c size=4 value=ab><textarea class=c rows=2 cols=3></textarea><i>b</i>",
-            "0 0 200 400, 22 253 23 12, 15 265 36 64, 0 329 66 59, 22 388 23 12",
+            "<i>a</i><input class=c style=\"inline-size: 50px\" value=ab><textarea class=c rows=2 style=\"inline-size: 60px\"></textarea><i>b</i>",
+            "0 0 200 400, 22 252 23 12, 15 264 36 58, 0 322 66 66, 22 388 23 12",
         ),
     ]);
 }
