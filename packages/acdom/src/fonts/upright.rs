@@ -63,6 +63,12 @@ impl<'a> UprightFont<'a> {
         })
     }
 
+    /// How much less that is with the narrow form of punctuation (`vhal`)
+    pub(crate) fn narrowed(&self, glyph: u32) -> f32 {
+        let narrow = crate::layout::inline::narrow_form(&self.font, GlyphId::new(glyph), true);
+        narrow.map_or(0.0, |narrow| narrow * self.unit)
+    }
+
     /// How far under the top of its box the glyph's origin is
     pub fn origin(&self, glyph: u32) -> f32 {
         let glyph = GlyphId::new(glyph);

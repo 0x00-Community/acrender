@@ -13,6 +13,8 @@ pub(super) struct LineRun<'a> {
     by: (f32, f32),
     /// Whether it is no text of the line's layout
     pub hyphen: bool,
+    /// Whether that stands upright in a vertical line
+    pub upright: bool,
 }
 
 impl<'a> LineRun<'a> {
@@ -25,7 +27,7 @@ impl<'a> LineRun<'a> {
             PositionedLayoutItem::GlyphRun(run) => (Some(run), None),
             PositionedLayoutItem::InlineBox(ibox) if ibox.width > 0.0 => {
                 let mark = hyphens.and_then(|hyphens| hyphens.mark(ibox.id));
-                (None, mark.map(|mark| (mark, ibox.x, ibox.y)))
+                (None, mark.map(|(mark, upright)| (mark, upright, ibox)))
             }
             PositionedLayoutItem::InlineBox(_) => (None, None),
         };
@@ -33,13 +35,15 @@ impl<'a> LineRun<'a> {
             run,
             by: (0.0, 0.0),
             hyphen: false,
+            upright: false,
         });
-        let mark = mark.into_iter().flat_map(|(mark, x, y)| {
+        let mark = mark.into_iter().flat_map(|(mark, upright, ibox)| {
             let line = mark.lines().next();
             let runs = line.into_iter().flat_map(|line| line.items());
             runs.filter_map(move |item| match item {
                 PositionedLayoutItem::GlyphRun(run) => Some(Self {
-                    by: (x, y - run.baseline()),
+                    by: (ibox.x, ibox.y - run.baseline()),
+                    upright: upright.has_run(run.run()),
                     run,
                     hyphen: true,
                 }),

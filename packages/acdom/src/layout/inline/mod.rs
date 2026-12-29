@@ -36,7 +36,7 @@ pub use ruby::Rubies; // acrender
 pub(crate) use ruby::is_ruby; // acrender
 #[cfg(feature = "floats")]
 pub(crate) use shapes::FloatShapes; // acrender
-pub(crate) use spacing::Spacing; // acrender
+pub(crate) use spacing::{Spacing, narrow_form}; // acrender
 pub(crate) use tabs::Tab;
 pub(crate) use vertical::Middles;
 pub use vertical::{Upright, stands_on_middles}; // acrender

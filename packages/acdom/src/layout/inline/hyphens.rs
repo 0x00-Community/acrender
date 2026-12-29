@@ -21,9 +21,11 @@ use parley::{BreakReason, ContentWidths, FloatedBox, FontContext, InlineBox, Lay
 use parley::{LayoutContext, TextWrapMode, TreeBuilder};
 
 use super::breaks::{Object, Sources};
+use super::vertical::Upright;
 use crate::acss_to_parley;
 use crate::layout::LayoutPassState;
 use crate::node::{InlineEdge, TextBrush, TextLayout};
+use crate::small_caps::Caps;
 use crate::traits::node_id::NodeId;
 
 pub(super) const SOFT_HYPHEN: char = '\u{AD}';
@@ -59,13 +61,16 @@ struct Place {
 #[derive(Clone)]
 struct Mark {
     layout: Layout<TextBrush>,
+    /// What of it stands upright in a vertical line
+    upright: Upright,
     width: f32,
 }
 
 impl SoftHyphens {
     /// The hyphen that is drawn for the inline box `id`, if it is one for that
-    pub fn mark(&self, id: u64) -> Option<&Layout<TextBrush>> {
-        Some(&self.marks.get(&InlineEdge::hyphen_of(id)?)?.layout)
+    pub fn mark(&self, id: u64) -> Option<(&Layout<TextBrush>, &Upright)> {
+        let mark = self.marks.get(&InlineEdge::hyphen_of(id)?)?;
+        Some((&mark.layout, &mark.upright))
     }
 
     /// Whether the text has only those of the hyphens that its lines ended with
@@ -402,19 +407,26 @@ fn shape(
     };
     crate::fonts::seed_fallbacks(&mut font_ctx.collection, text);
     nodes.web_fonts.want_styled(font_ctx, style, text);
-    let style = parley::TextStyle {
+    let look = parley::TextStyle {
         letter_spacing: 0.0,
         word_spacing: 0.0,
         text_wrap_mode: TextWrapMode::NoWrap,
         vertical_align: Default::default(),
         ..acss_to_parley::style(id, style, node.language())
     };
-    let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &style);
-    builder.push_text(text);
-    let mut layout = builder.build().0;
-    layout.break_all_lines(None);
+    let (layout, upright) = Upright::lay_out_apart(
+        (layout_ctx, font_ctx, scale),
+        &look,
+        text,
+        (id, style, Caps::Own),
+        |builder, text| builder.push_text(text),
+    );
     let width = layout.full_width();
-    Some(Mark { layout, width })
+    Some(Mark {
+        layout,
+        upright,
+        width,
+    })
 }
 
 /// The widths of `inline` by its content: a line of the narrowest may end at each soft hyphen

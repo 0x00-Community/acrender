@@ -657,7 +657,7 @@ fn measure_with(
                 let coords: Vec<NormalizedCoord> = (run.normalized_coords().iter())
                     .map(|coord| NormalizedCoord::from_bits(coord.to_bits()))
                     .collect();
-                let shape = |font| match &standing {
+                let shape = |font: skrifa::FontRef<'_>| match &standing {
                     Some(standing) => {
                         let em = run.font_size();
                         let of_box = (
@@ -670,13 +670,24 @@ fn measure_with(
                 };
                 skrifa::FontRef::from_index(font.data.as_ref(), font.index)
                     .ok()
-                    .and_then(shape)
+                    .and_then(|font| {
+                        let unturned = standing.is_some() && is_unturned_colon(&font, c, glyph.id);
+                        let (class, narrow) = shape(font)?;
+                        Some((if unturned { Class::Other } else { class }, narrow))
+                    })
                     .unwrap_or((Class::guess(c), 0.0))
             });
             place.class = class;
             place.shrink = shrink * run.font_size();
         }
     }
+}
+
+/// Whether `c` is a colon or a semicolon that `font` draws in a vertical line as in a horizontal one, not turned:
+/// the space around it is beside it then
+fn is_unturned_colon(font: &skrifa::FontRef<'_>, c: char, glyph: u32) -> bool {
+    matches!(c, '\u{FF1A}' | '\u{FF1B}')
+        && (font.charmap().map(c)).is_some_and(|flat| flat.to_u32() == glyph)
 }
 
 /// What the character is that `font` draws with `glyph`, and how much shorter its narrow form is (em). One
@@ -729,7 +740,11 @@ fn shape_of(
 }
 
 /// How much shorter `halt` makes `glyph`, or `vhal` one that is `upright` in a vertical line (font units)
-fn narrow_form(font: &skrifa::FontRef<'_>, glyph: skrifa::GlyphId, upright: bool) -> Option<f32> {
+pub(crate) fn narrow_form(
+    font: &skrifa::FontRef<'_>,
+    glyph: skrifa::GlyphId,
+    upright: bool,
+) -> Option<f32> {
     let gpos = font.gpos().ok()?;
     let features = gpos.feature_list().ok()?;
     let lookups = gpos.lookup_list().ok()?;

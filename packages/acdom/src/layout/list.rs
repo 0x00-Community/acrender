@@ -242,27 +242,17 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
     parley_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
     let scale = doc.viewport.scale();
     let of_text = (&*style, lang.as_deref(), scale);
-    let mut upright = Upright::default();
-    let mut build = || {
-        let mut builder = (doc.layout_ctx).tree_builder(&mut font_ctx, scale, true, &parley_style);
-        builder.set_base_direction(acss_to_parley::base_direction(&style));
-        upright.clear();
-        upright.push_apart(&mut builder, text, (node, &style, caps), |builder, text| {
+    let (layout, upright) = Upright::lay_out_apart(
+        (&mut doc.layout_ctx, &mut font_ctx, scale),
+        &parley_style,
+        text,
+        (node, &style, caps),
+        |builder, text| {
             caps.push(builder, text, of_text, |builder, text| {
                 builder.push_text(text)
             });
-        });
-        let mut layout = builder.build().0;
-        let differs = upright.measure(&mut layout, text, |_| 0.0);
-        (layout, differs)
-    };
-    // (how high it is, where it stands upright, is known once it is there)
-    let layout = match build() {
-        (_, true) => build().0,
-        (layout, false) => layout,
-    };
-    let mut layout = layout;
-    layout.break_all_lines(None);
+        },
+    );
     drop(font_ctx);
 
     let marker = match marker {

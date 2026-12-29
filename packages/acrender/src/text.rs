@@ -1693,9 +1693,8 @@ pub(crate) fn stroke_text<'a>(
                     shown,
                     upright: match &apart {
                         Some(upright) => upright.has_run(glyph_run.run()),
-                        None => root_text.is_some_and(|text| {
-                            !glyph_run.hyphen && text.is_upright(glyph_run.run())
-                        }),
+                        None if glyph_run.hyphen => glyph_run.upright,
+                        None => (root_text).is_some_and(|text| text.is_upright(glyph_run.run())),
                     },
                     moved,
                     cut: cut_here,

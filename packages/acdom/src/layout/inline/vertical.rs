@@ -10,7 +10,9 @@ use acss::ComputedStyle;
 use acss::properties::keywords::{TextOrientation, WritingMode};
 use icu_properties::CodePointMapData;
 use icu_properties::props::VerticalOrientation;
-use parley::{FontContext, FontFeature, FontFeatures, Layout, Run, StyleProperty, TreeBuilder};
+use parley::{
+    FontContext, FontFeature, FontFeatures, Layout, LayoutContext, Run, StyleProperty, TreeBuilder,
+};
 
 use super::build::{len_with_space, parent_box_style, push_part};
 use super::justify::{Behind, Widened};
@@ -171,8 +173,8 @@ impl Middles {
 /// The text that stands upright, as it is added to lines
 #[derive(Clone, Debug, Default)]
 pub struct Upright {
-    /// In bytes, in order
-    ranges: Vec<Range<usize>>,
+    /// In bytes, in order, and whether the style asks for the narrow forms of punctuation in it
+    ranges: Vec<(Range<usize>, bool)>,
     /// How much more of the line its characters take than they are wide
     pub(super) heights: Widened,
     /// The same for the spaces of each element (CSS px)
@@ -182,19 +184,17 @@ pub struct Upright {
 impl Upright {
     /// Whether `run` is to be turned back where it is painted
     pub fn has_run(&self, run: &Run<'_, TextBrush>) -> bool {
-        self.has(run.text_range().start)
+        self.range_at(run.text_range().start).is_some()
     }
 
     pub(crate) fn clear(&mut self) {
         self.ranges.clear();
     }
 
-    /// Whether the text at `byte` is upright
-    fn has(&self, byte: usize) -> bool {
-        let after = self.ranges.partition_point(|range| range.end <= byte);
-        self.ranges
-            .get(after)
-            .is_some_and(|range| range.contains(&byte))
+    /// The one the text at `byte` is in
+    fn range_at(&self, byte: usize) -> Option<&(Range<usize>, bool)> {
+        let after = (self.ranges).partition_point(|(range, _)| range.end <= byte);
+        (self.ranges.get(after)).filter(|(range, _)| range.contains(&byte))
     }
 
     /// Finds how high its characters are in `layout`, built of `text`, and says whether they were otherwise
@@ -214,9 +214,9 @@ impl Upright {
         let mut found: Vec<(Range<usize>, f32)> = Vec::new();
         let mut spaces = HashMap::new();
         for run in layout.lines().flat_map(|line| line.runs()) {
-            if !self.has_run(&run) {
+            let Some(&(_, is_narrow)) = self.range_at(run.text_range().start) else {
                 continue;
-            }
+            };
             let Some(font) = UprightFont::of(&run) else {
                 continue;
             };
@@ -226,7 +226,12 @@ impl Upright {
                 let Some(glyph) = glyph else {
                     continue;
                 };
-                let height = font.height(glyph.id) - taken(range.start);
+                let narrow = if is_narrow {
+                    font.narrowed(glyph.id)
+                } else {
+                    0.0
+                };
+                let height = font.height(glyph.id) - narrow - taken(range.start);
                 let more = (height - font.width(glyph.id)) / layout.scale();
                 if text[range.clone()].starts_with([' ', '\u{a0}']) {
                     spaces.insert(cluster.style().brush.id, more);
@@ -246,8 +251,36 @@ impl Upright {
         differs
     }
 
-    /// Adds `text` that is by itself, as that of a marker beside the lines, as high as it was found to be
-    pub(crate) fn push_apart(
+    /// Lays out `text` that is by itself, as that of a marker beside the lines, in the style `of` and in that
+    /// for the builder, which `push` adds it to
+    pub(crate) fn lay_out_apart(
+        (layout_ctx, font_ctx, scale): (&mut LayoutContext<TextBrush>, &mut FontContext, f32),
+        look: &parley::TextStyle<'_, '_, TextBrush>,
+        text: &str,
+        of: (NodeId, &ComputedStyle, Caps),
+        mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
+    ) -> (Layout<TextBrush>, Self) {
+        let mut upright = Self::default();
+        let mut build = || {
+            let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, look);
+            builder.set_base_direction(acss_to_parley::base_direction(of.1));
+            upright.clear();
+            upright.push_apart(&mut builder, text, of, &mut push);
+            let mut layout = builder.build().0;
+            let differs = upright.measure(&mut layout, text, |_| 0.0);
+            (layout, differs)
+        };
+        // (how high it is, where it stands upright, is known once it is there)
+        let mut layout = match build() {
+            (_, true) => build().0,
+            (layout, false) => layout,
+        };
+        layout.break_all_lines(None);
+        (layout, upright)
+    }
+
+    /// Adds `text` that is by itself, as high as it was found to be
+    fn push_apart(
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         text: &str,
@@ -292,7 +325,10 @@ impl Upright {
                 continue;
             }
             let start = len_with_space(builder);
-            let features = Cow::Owned(vertical_features(style, caps));
+            let features = vertical_features(style, caps);
+            let vhal = acss_to_parley::feature(b"vhal", 1).tag;
+            let is_narrow = features.iter().any(|f| f.tag == vhal && f.value != 0);
+            let features = Cow::Owned(features);
             let space = self.spaces.get(&node).copied().unwrap_or_default();
             let space = acss_to_parley::word_spacing(style) + space;
             builder.push_shaping_split();
@@ -308,7 +344,7 @@ impl Upright {
             builder.push_shaping_split();
             let end = builder.text().len();
             if end > start {
-                self.ranges.push(start..end);
+                self.ranges.push((start..end, is_narrow));
             }
         }
     }
