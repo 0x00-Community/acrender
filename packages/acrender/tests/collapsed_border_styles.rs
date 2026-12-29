@@ -97,10 +97,11 @@ fn a_dotted_collapsed_border_puts_a_dot_in_each_corner_it_covers() {
         .into_iter()
         .map(|(x0, x1)| round((x0 + x1) / 2.0))
         .collect();
-    // acrender: Chrome has 10px dots, 18px apart over the first edge, 20px over the next ones
-    let mut expected = vec![5.0, 23.0, 41.0, 59.0, 77.0, 95.0];
-    expected.extend([105.0, 125.0, 145.0, 165.0, 185.0]);
-    expected.extend([195.0, 215.0, 235.0, 255.0, 275.0]);
+    // acrender: Chrome has 10px dots, 18px apart over the first edge, 20px over the next ones, less
+    // the hundredth of a pixel it moves each by. (Those at the end are of the edges down from there)
+    let mut expected = vec![5.0, 22.99, 40.98, 58.97, 76.96, 94.95, 95.0];
+    expected.extend([105.0, 124.99, 144.98, 164.97, 184.96, 185.0]);
+    expected.extend([195.0, 214.99, 234.98, 254.97, 274.96, 275.0]);
     assert_eq!(centres, expected);
 }
 
@@ -119,7 +120,7 @@ fn a_double_collapsed_border_is_two_lines_with_a_third_between_them() {
         bands
     };
     // acrender: Chrome has a 2px gap (a third, rounded) and 2.5px lines, in CSS px at either scale
-    assert_eq!(bands(1.0), [(0.0, 2.5), (4.5, 7.0)]);
+    assert_eq!(bands(1.0), [(0.0, 2.0), (5.0, 7.0)]);
     assert_eq!(bands(2.0), [(0.0, 5.0), (9.0, 14.0)]);
 }
 
@@ -301,4 +302,64 @@ fn the_borders_of_a_table_whose_lines_go_up_are_where_its_cells_are() {
     for (borders, expected) in cases {
         assert_eq!(corner("sideways-lr", borders), expected, "{borders:?}");
     }
+}
+
+/// Which device px of `points` are not white in the table `html` at the page's corner
+fn painted(html: &str, points: &[(usize, usize)]) -> Vec<[u8; 3]> {
+    let html = format!(
+        "<!doctype html><style>body {{ margin: 0; background: white }} table {{ border-collapse: collapse }} \
+         td {{ width: 20px; height: 20px; padding: 0 }}</style>{html}"
+    );
+    let mut doc = support::load(&html, support::config(100, 100, 1.0, None));
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 100, 100, 0, 0);
+    let picture = raster::rasterize(&scene, (100, 100)).on_white();
+    let of = |&(x, y): &(usize, usize)| {
+        let at = (y * picture.width as usize + x) * 4;
+        [0, 1, 2].map(|channel| picture.rgba[at + channel])
+    };
+    points.iter().map(of).collect()
+}
+
+const WHITE: [u8; 3] = [255; 3];
+const BLACK: [u8; 3] = [0; 3];
+
+#[test]
+fn equal_borders_of_one_cell_all_cover_its_corners() {
+    let table = "<table><td style='border: 6px double black'></table>";
+    // (the lines are 2px thick, 2px apart: they cross at the corner, with a hole between them)
+    let at_corner = [(3, 1), (1, 3), (5, 3), (3, 5), (3, 3)];
+    let expected = [BLACK, BLACK, BLACK, BLACK, WHITE];
+    assert_eq!(painted(table, &at_corner), expected);
+    let far = at_corner.map(|(x, y)| (31 - x, 31 - y));
+    assert_eq!(painted(table, &far), expected);
+}
+
+#[test]
+fn where_borders_of_one_cell_cross_the_later_one_shows() {
+    let table = "<table><td style='border: 6px solid; \
+                 border-color: rgb(255, 0, 0) rgb(0, 255, 0) rgb(0, 0, 255) black'></table>";
+    let corners = [(2, 2), (29, 2), (29, 29), (2, 29)];
+    let (red, green, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
+    assert_eq!(painted(table, &corners), [red, green, blue, blue]);
+}
+
+#[test]
+fn where_equal_borders_of_two_cells_meet_the_first_cell_has_the_corner() {
+    let table = "<table><tr><td style='border-bottom: 6px solid rgb(255, 0, 0)'>\
+                 <td style='border-left: 6px solid rgb(0, 0, 255)'><tr><td><td></table>";
+    assert_eq!(painted(table, &[(22, 22)]), [[255, 0, 0]]);
+}
+
+#[test]
+fn thin_dots_are_squares_on_whole_pixels() {
+    let table = "<table><td style='border-top: 2px dotted black'></table>";
+    let row: Vec<(usize, usize)> = (0..20).map(|x| (x, 0)).collect();
+    let is_dot = painted(table, &row).into_iter().map(|pixel| match pixel {
+        BLACK => '#',
+        WHITE => '.',
+        _ => '?',
+    });
+    assert_eq!(is_dot.collect::<String>(), "##.##..##.##..##..##");
 }

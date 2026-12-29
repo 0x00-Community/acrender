@@ -124,18 +124,34 @@ fn fitted_dashes(length: f64, thickness: f64, scale: f64) -> (f64, f64) {
     (r * gap, gap)
 }
 
-/// acrender: the gap between the dashes of a dashed straight piece of a table border `length`
-/// long, as Chrome picks it: dashes keep their length, a dash at each end, and of the two counts of
-/// dashes around the natural one the gap closest to `gap` wins (the larger count on a tie); `None`
-/// when not even one gap fits, the piece being drawn solid
-fn chrome_dash_gap(length: f64, dash: f64, gap: f64) -> Option<f64> {
-    let fewer = ((length + gap) / (dash + gap)).floor();
-    let more = fewer + 1.0;
-    let gap_for = |count: f64| (count > 1.0).then(|| (length - count * dash) / (count - 1.0));
-    match (gap_for(fewer), gap_for(more).filter(|gap| *gap > 0.0)) {
-        (Some(a), Some(b)) if (a - gap).abs() < (b - gap).abs() => Some(a),
-        (_, Some(b)) => Some(b),
-        (a, None) => a,
+/// acrender: the thickest line (device px) whose dots Chrome draws as squares
+const THICKEST_SQUARE_DOTS: f64 = 3.0;
+
+/// acrender: the lengths of the dashes and of the gaps between them of a straight piece `length` long
+/// of a table border or of a rule in a gap, as Chrome picks them: a dash at each end, and in a piece
+/// too short for its two dashes and the gap all three shrunk alike; `None` when two dashes leave no
+/// gap, the piece being drawn solid
+fn piece_dashes(length: f64, dash: f64, gap: f64) -> Option<(f64, f64)> {
+    let two = 2.0 * dash + gap;
+    if length <= 2.0 * dash {
+        return None;
+    }
+    match length <= two {
+        true => Some((dash * length / two, gap * length / two)),
+        false => Some((dash, best_gap(length, dash, gap))),
+    }
+}
+
+/// acrender: the gap between dashes that keep their length, for a piece with room for two and `gap`: of
+/// the two counts of dashes around the natural one that with the gap closest to it (the larger count
+/// on a tie)
+fn best_gap(length: f64, dash: f64, gap: f64) -> f64 {
+    let fewer = ((length + gap) / (dash + gap)).floor().max(2.0);
+    let gap_for = |count: f64| (length - count * dash) / (count - 1.0);
+    let (a, b) = (gap_for(fewer), gap_for(fewer + 1.0));
+    match b <= 0.0 || (a - gap).abs() < (b - gap).abs() {
+        true => a,
+        false => b,
     }
 }
 
@@ -145,7 +161,6 @@ fn chrome_dash_gap(length: f64, dash: f64, gap: f64) -> Option<f64> {
 /// those from `lo` to `hi` along it, so that what shows of a very long edge is all that costs;
 /// none when more than [`MOST_DASHES`] show, the edge being drawn solid as in Chrome
 fn dot_offsets(length: f64, thickness: f64, (lo, hi): (f64, f64)) -> Option<Vec<f64>> {
-    let radius = thickness / 2.0;
     let span = length - thickness;
     if span <= 0.0 {
         let middle = length / 2.0;
@@ -155,7 +170,23 @@ fn dot_offsets(length: f64, thickness: f64, (lo, hi): (f64, f64)) -> Option<Vec<
         });
     }
     let gaps = (span / (2.0 * thickness)).round().max(1.0);
-    let spacing = span / gaps;
+    spread_dots(length, thickness, span / gaps, (lo, hi))
+}
+
+/// acrender: how much closer (device px) than evenly Chrome has the dots of a line, so that rounding
+/// never leaves the last of them out
+const CLOSER_DOTS: f64 = 0.01;
+
+/// acrender: the centres from `lo` to `hi` of dots `spacing` apart, as many as `length` has room for
+fn spread_dots(
+    length: f64,
+    thickness: f64,
+    spacing: f64,
+    (lo, hi): (f64, f64),
+) -> Option<Vec<f64>> {
+    let radius = thickness / 2.0;
+    let gaps = ((length - thickness) / spacing).round();
+    let spacing = spacing - CLOSER_DOTS;
     let first = ((lo - radius) / spacing).ceil().max(0.0);
     let last = ((hi - radius) / spacing).floor().min(gaps);
     if first.is_nan() || last.is_nan() || first > last {
@@ -270,43 +301,40 @@ struct Corner {
 }
 
 impl Corner {
-    fn strength(edge: &Option<CollapsedEdge>) -> (f32, u8) {
-        edge.as_ref().map_or((0.0, 0), CollapsedEdge::strength)
+    /// Whether `edge` covers the corner: the strongest one does, and all of a box that are equally strong
+    fn is_of(&self, edge: &Option<CollapsedEdge>) -> bool {
+        let edges = [&self.above, &self.below, &self.left, &self.right];
+        edge.as_ref()
+            .is_some_and(|edge| edges.into_iter().flatten().all(|other| edge.covers(other)))
     }
 
-    /// How strong the strongest edge there is
-    fn strongest(&self) -> (f32, u8) {
-        [&self.above, &self.below, &self.left, &self.right]
-            .map(Self::strength)
-            .into_iter()
-            .fold((0.0, 0), |a, b| if b > a { b } else { a })
+    /// Whether two edges cover it
+    fn is_shared(&self) -> bool {
+        let edges = [&self.above, &self.below, &self.left, &self.right];
+        edges.into_iter().filter(|edge| self.is_of(edge)).count() > 1
     }
 
-    /// Whether the edge above covers the corner: the strongest one does, and of equal ones that above and
-    /// that to the left (as in Chrome, where the latter is painted over the former)
     fn is_of_above(&self) -> bool {
-        Self::strength(&self.above) >= self.strongest()
+        self.is_of(&self.above)
     }
 
     fn is_of_left(&self) -> bool {
-        Self::strength(&self.left) >= self.strongest()
+        self.is_of(&self.left)
     }
 
     fn is_of_right(&self) -> bool {
-        Self::strength(&self.right) >= self.strongest() && !self.is_of_above() && !self.is_of_left()
+        self.is_of(&self.right)
     }
 
     fn is_of_below(&self) -> bool {
-        Self::strength(&self.below) >= self.strongest()
-            && !self.is_of_above()
-            && !self.is_of_left()
-            && !self.is_of_right()
+        self.is_of(&self.below)
     }
 
     /// Half the widths of the widest edge across the columns there and of the widest along them
     fn reach(&self) -> (f64, f64) {
         let half = |a: &Option<CollapsedEdge>, b: &Option<CollapsedEdge>| {
-            f64::from(Self::strength(a).0.max(Self::strength(b).0)) / 2.0
+            let width = |edge: &Option<CollapsedEdge>| edge.map_or(0.0, |edge| edge.width);
+            f64::from(width(a).max(width(b))) / 2.0
         };
         (
             half(&self.above, &self.below),
@@ -375,9 +403,8 @@ impl BorderPiece {
     }
 
     /// The shape of the piece `width` (CSS px) thick drawn in `style`, in device px: dashes
-    /// (`chrome_dash_gap`) or dots fitted from end to end, or for `double` two lines with a gap
-    /// between them, the gap a third of the border rounded to whole CSS px and the lines sharing
-    /// the rest, as in Chrome (solid when that leaves no gap); any other style is solid. Dashes
+    /// (`piece_dashes`) or dots fitted from end to end, or for `double` two lines at its edges,
+    /// as in Chrome (solid when they leave no gap); any other style is solid. Dashes
     /// and dots are made only where they reach into `visible` (`ElementCx::visible_part`)
     pub(super) fn path(
         &self,
@@ -408,12 +435,23 @@ impl BorderPiece {
         let mut path = BezPath::new();
         match style {
             BorderStyle::Dashed | BorderStyle::Dotted if !shows => {}
-            BorderStyle::Dashed => {
-                let (dash_ratio, gap_ratio) = dashed_ratios(thickness, scale);
+            // acrender: thin dots are squares, laid out as dashes are
+            BorderStyle::Dashed | BorderStyle::Dotted
+                if style == BorderStyle::Dashed || thickness <= THICKEST_SQUARE_DOTS =>
+            {
+                let (dash_ratio, gap_ratio) = match style {
+                    BorderStyle::Dashed => dashed_ratios(thickness, scale),
+                    _ => (1.0, 1.0),
+                };
                 let dash = dash_ratio * thickness;
-                let Some(gap) = chrome_dash_gap(length, dash, gap_ratio * thickness) else {
+                let Some((dash, gap)) = piece_dashes(length, dash, gap_ratio * thickness) else {
                     path.extend(rect(start, end, near, far).path_elements(0.1));
                     return path;
+                };
+                // acrender: squares are put on whole pixels, or most of them would be blurred
+                let placed = |along: f64| match style {
+                    BorderStyle::Dotted => (along + 0.01).floor(),
+                    _ => along,
                 };
                 let first = ((lo - start - dash) / (dash + gap)).floor().max(0.0);
                 let mut along = start + first * (dash + gap);
@@ -423,11 +461,27 @@ impl BorderPiece {
                 }
                 while along < end - 0.01 && along <= hi {
                     let to = (along + dash).min(end);
-                    path.extend(rect(along, to, near, far).path_elements(0.1));
-                    along = to + gap;
+                    let (from, to) = (placed(along), placed(to));
+                    path.extend(rect(from, to, near, far).path_elements(0.1));
+                    along += dash + gap;
                 }
             }
-            BorderStyle::Dotted => match dot_offsets(length, thickness, (lo - start, hi - start)) {
+            // acrender: with no room for two dots one is at the start, and with just that they touch
+            // and are drawn as one
+            BorderStyle::Dotted if length < 2.0 * thickness + 0.01 => {
+                let to = match length < 2.0 * thickness - 0.01 {
+                    true => start + thickness,
+                    false => end,
+                };
+                let dots = rect(start, to, near, far);
+                path.extend(dots.to_rounded_rect(thickness / 2.0).path_elements(0.1));
+            }
+            BorderStyle::Dotted => match spread_dots(
+                length,
+                thickness,
+                thickness + best_gap(length, thickness, thickness),
+                (lo - start, hi - start),
+            ) {
                 Some(offsets) => {
                     for offset in offsets {
                         let center = match self.horizontal {
@@ -439,8 +493,10 @@ impl BorderPiece {
                 }
                 None => path.extend(rect(start, end, near, far).path_elements(0.1)),
             },
-            BorderStyle::Double if (width / 3.0).round() > 0.0 => {
-                let band = (width - (width / 3.0).round()) / 2.0 * scale;
+            // acrender: each line is a third of the thickness, in whole device pixels, unless that leaves
+            // nothing between them
+            BorderStyle::Double if thickness - 2.0 * (thickness / 3.0).round().max(1.0) > 0.0 => {
+                let band = (thickness / 3.0).round().max(1.0);
                 path.extend(rect(start, end, near, near + band).path_elements(0.1));
                 path.extend(rect(start, end, far - band, far).path_elements(0.1));
             }
@@ -1056,22 +1112,16 @@ impl ElementCx<'_, '_> {
         };
         // acrender: Chrome paints the edges of a collapsed table row by row, each cell's left edge
         // and then its top one, the table's right edge last in the row and its bottom edges after
-        // the last row; where equally strong `inset`, `outset`, `groove` or `ridge` edges both
-        // cover a corner (`owns_corners`), the later one shows there
-        let bevelled = |edge: &CollapsedEdge| {
-            matches!(
-                edge.style,
-                BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Groove | BorderStyle::Ridge
-            )
-        };
+        // the last row; where two edges of one box both cover a corner, the later one shows there. The
+        // order of the others is no matter, and leaves those of a colour together
         let per_row = 2 * (column_count + 1);
         let vertical_order = |row: usize, line: usize| 1 + row * per_row + 2 * line;
         let horizontal_order = |line: usize, column: usize| 2 + line * per_row + 2 * column;
         let styled = |edge: &CollapsedEdge| {
-            matches!(
+            !matches!(
                 edge.style,
-                BorderStyle::Dashed | BorderStyle::Dotted | BorderStyle::Double
-            ) || bevelled(edge)
+                BorderStyle::None | BorderStyle::Hidden | BorderStyle::Solid
+            )
         };
 
         let corner = |row_line: usize, column_line: usize| {
@@ -1103,6 +1153,7 @@ impl ElementCx<'_, '_> {
                     continue;
                 };
                 let (from, to) = (corner(start, line), corner(end, line));
+                let is_shared = from.is_shared() || to.is_shared();
                 let ((_, reach0), (_, reach1)) = (from.reach(), to.reach());
                 let piece = BorderPiece {
                     horizontal: false,
@@ -1116,7 +1167,7 @@ impl ElementCx<'_, '_> {
                     },
                     at: x,
                 };
-                let order = match bevelled(&run.edge) {
+                let order = match is_shared {
                     true => vertical_order(start, line),
                     false => 0,
                 };
@@ -1136,6 +1187,7 @@ impl ElementCx<'_, '_> {
                     continue;
                 };
                 let (from, to) = (corner(line, start), corner(line, end));
+                let is_shared = from.is_shared() || to.is_shared();
                 let ((reach0, _), (reach1, _)) = (from.reach(), to.reach());
                 let (from, to) = match collapsed.rtl {
                     true => ((b, reach1, to), (a, reach0, from)),
@@ -1153,7 +1205,7 @@ impl ElementCx<'_, '_> {
                     },
                     at: y,
                 };
-                let order = match bevelled(&run.edge) {
+                let order = match is_shared {
                     true => horizontal_order(line, start),
                     false => 0,
                 };

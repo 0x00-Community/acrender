@@ -23,6 +23,8 @@ pub struct CollapsedEdge {
     pub style: BorderStyle,
     /// The box whose border won and its physical side, which give the border its colour
     pub source: Option<(NodeId, PhysicalSide)>,
+    /// Which of the boxes of the table that one is: the kind of box, then which of those
+    order: (Origin, u32),
 }
 
 impl CollapsedEdge {
@@ -30,6 +32,7 @@ impl CollapsedEdge {
         width: 0.0,
         style: BorderStyle::None,
         source: None,
+        order: (Origin::Cell, 0),
     };
 
     /// Whether the border is drawn
@@ -41,6 +44,13 @@ impl CollapsedEdge {
     /// so the stronger one is drawn over a corner they share
     pub fn strength(&self) -> (f32, u8) {
         (self.width, style_rank(self.style))
+    }
+
+    /// Whether the border covers a corner that `other` meets it in: of equally strong ones that of the
+    /// earlier box does, and all of the same box do (as in Chrome)
+    pub fn covers(&self, other: &Self) -> bool {
+        let (own, others) = (self.strength(), other.strength());
+        own > others || (own == others && self.order <= other.order)
     }
 }
 
@@ -284,18 +294,33 @@ impl CollapsedBorders {
         let mut by_end = by_start.clone();
         by_end.sort_by_key(|&p| (placed[p].r1, placed[p].c0));
 
-        let candidate = |node: NodeId, side: PhysicalSide, origin: Origin| -> Option<Candidate> {
-            let style = doc.nodes[node].style()?;
-            let (width, style) = self::side(style, side);
-            Some(Candidate {
-                edge: CollapsedEdge {
-                    width,
-                    style,
-                    source: Some((node, side)),
-                },
-                origin,
-            })
+        let first_of = |boxes: &mut dyn Iterator<Item = Option<NodeId>>| {
+            let (mut first, mut last) = (0, None);
+            let firsts = boxes.enumerate().map(|(index, node)| {
+                if node != last {
+                    (first, last) = (index, node);
+                }
+                first
+            });
+            firsts.collect::<Vec<usize>>()
         };
+        let row_groups = first_of(&mut rows.iter().map(|row| row.group));
+        let column_nodes = first_of(&mut column_boxes.iter().map(|column| Some(column.node_id)));
+        let column_groups = first_of(&mut column_boxes.iter().map(|column| column.group));
+        let candidate =
+            |node: NodeId, side: PhysicalSide, origin: Origin, at: usize| -> Option<Candidate> {
+                let style = doc.nodes[node].style()?;
+                let (width, style) = self::side(style, side);
+                Some(Candidate {
+                    edge: CollapsedEdge {
+                        width,
+                        style,
+                        source: Some((node, side)),
+                        order: (origin, at as u32),
+                    },
+                    origin,
+                })
+            };
         let column_box = |column: usize| column_boxes.get(column).filter(|_| column < columns);
         let mut list: Vec<Candidate> = Vec::new();
 
@@ -304,10 +329,15 @@ impl CollapsedBorders {
                 list.clear();
                 let mut add = |c: Option<Candidate>| list.extend(c);
                 if let Some(cell) = left {
-                    add(candidate(placed[cell].node, sides.end, Origin::Cell));
+                    add(candidate(placed[cell].node, sides.end, Origin::Cell, cell));
                 }
                 if let Some(cell) = right {
-                    add(candidate(placed[cell].node, sides.start, Origin::Cell));
+                    add(candidate(
+                        placed[cell].node,
+                        sides.start,
+                        Origin::Cell,
+                        cell,
+                    ));
                 }
                 let outer = match line {
                     0 => Some(sides.start),
@@ -315,36 +345,56 @@ impl CollapsedBorders {
                     _ => None,
                 };
                 if let Some(side) = outer {
-                    add(candidate(rows[row].node_id, side, Origin::Row));
+                    add(candidate(rows[row].node_id, side, Origin::Row, row));
                     if let Some(group) = rows[row].group {
-                        add(candidate(group, side, Origin::RowGroup));
+                        add(candidate(group, side, Origin::RowGroup, row_groups[row]));
                     }
                 }
                 let (before, after) = (line.checked_sub(1).and_then(column_box), column_box(line));
                 if let Some(before) = before {
                     if after.is_none_or(|after| after.node_id != before.node_id) {
-                        add(candidate(before.node_id, sides.end, Origin::Column));
+                        add(candidate(
+                            before.node_id,
+                            sides.end,
+                            Origin::Column,
+                            column_nodes[line - 1],
+                        ));
                     }
                     if let Some(group) = before
                         .group
                         .filter(|g| after.is_none_or(|a| a.group != Some(*g)))
                     {
-                        add(candidate(group, sides.end, Origin::ColumnGroup));
+                        add(candidate(
+                            group,
+                            sides.end,
+                            Origin::ColumnGroup,
+                            column_groups[line - 1],
+                        ));
                     }
                 }
                 if let Some(after) = after {
                     if before.is_none_or(|before| before.node_id != after.node_id) {
-                        add(candidate(after.node_id, sides.start, Origin::Column));
+                        add(candidate(
+                            after.node_id,
+                            sides.start,
+                            Origin::Column,
+                            column_nodes[line],
+                        ));
                     }
                     if let Some(group) = after
                         .group
                         .filter(|g| before.is_none_or(|b| b.group != Some(*g)))
                     {
-                        add(candidate(group, sides.start, Origin::ColumnGroup));
+                        add(candidate(
+                            group,
+                            sides.start,
+                            Origin::ColumnGroup,
+                            column_groups[line],
+                        ));
                     }
                 }
                 if let Some(side) = outer {
-                    add(candidate(table, side, Origin::Table));
+                    add(candidate(table, side, Origin::Table, 0));
                 }
                 resolve(&list)
             };
@@ -528,38 +578,63 @@ impl CollapsedBorders {
                 list.clear();
                 let mut add = |c: Option<Candidate>| list.extend(c);
                 if let Some(cell) = over {
-                    add(candidate(placed[cell].node, sides.bottom, Origin::Cell));
+                    add(candidate(
+                        placed[cell].node,
+                        sides.bottom,
+                        Origin::Cell,
+                        cell,
+                    ));
                 }
                 if let Some(cell) = under {
-                    add(candidate(placed[cell].node, sides.top, Origin::Cell));
+                    add(candidate(placed[cell].node, sides.top, Origin::Cell, cell));
                 }
                 if let Some(up) = up {
-                    add(candidate(up.node_id, sides.bottom, Origin::Row));
+                    add(candidate(up.node_id, sides.bottom, Origin::Row, line - 1));
                 }
                 if let Some(down) = down {
-                    add(candidate(down.node_id, sides.top, Origin::Row));
+                    add(candidate(down.node_id, sides.top, Origin::Row, line));
                 }
                 if let Some(group) = up
                     .and_then(|up| up.group)
                     .filter(|g| down.is_none_or(|d| d.group != Some(*g)))
                 {
-                    add(candidate(group, sides.bottom, Origin::RowGroup));
+                    add(candidate(
+                        group,
+                        sides.bottom,
+                        Origin::RowGroup,
+                        row_groups[line - 1],
+                    ));
                 }
                 if let Some(group) = down
                     .and_then(|down| down.group)
                     .filter(|g| up.is_none_or(|u| u.group != Some(*g)))
                 {
-                    add(candidate(group, sides.top, Origin::RowGroup));
+                    add(candidate(
+                        group,
+                        sides.top,
+                        Origin::RowGroup,
+                        row_groups[line],
+                    ));
                 }
                 if is_outer {
                     let side = if line == 0 { sides.top } else { sides.bottom };
                     if let Some(column) = column_box(from) {
-                        add(candidate(column.node_id, side, Origin::Column));
+                        add(candidate(
+                            column.node_id,
+                            side,
+                            Origin::Column,
+                            column_nodes[from],
+                        ));
                         if let Some(group) = column.group {
-                            add(candidate(group, side, Origin::ColumnGroup));
+                            add(candidate(
+                                group,
+                                side,
+                                Origin::ColumnGroup,
+                                column_groups[from],
+                            ));
                         }
                     }
-                    add(candidate(table, side, Origin::Table));
+                    add(candidate(table, side, Origin::Table, 0));
                 }
                 let edge = resolve(&list);
                 if let Some((run, o, u)) = &mut pending
