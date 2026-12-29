@@ -137,6 +137,8 @@ pub(crate) struct LayoutPassState<'doc> {
     /// acrender: the flex container that lays out its items, with the width of its content box
     /// where that is not of its contents (`ReplacedContext::flex_room`)
     flex_room: Option<(crate::NodeId, f32)>,
+    /// acrender: the box about to be laid out in the width its contents were just found to have
+    measured: Option<crate::NodeId>,
     /// acrender: the lanes whose algorithm runs, where they are laid out turned over
     mirrored: Option<(crate::NodeId, acss_taffy::Mirror)>,
     /// acrender: the multi-column containers whose content is being laid out in one column
@@ -198,6 +200,7 @@ impl<'doc> LayoutPassState<'doc> {
             cell_of_height: None,
             in_least_width: None,
             flex_room: None,
+            measured: None,
             mirrored: None,
             column_flows: Vec::new(),
             clamp_flows: Vec::new(),
@@ -328,7 +331,10 @@ impl LayoutPassState<'_> {
         let by_ratio = self.inputs_by_ratio(node_id, inputs); // acrender
         let of_ratio = self.height_of_ratio(node_id, inputs, by_ratio); // acrender
         let inputs = self.size_contained_inputs(node_id, by_ratio);
+        let is_wide = inputs.known_dimensions.width.is_some(); // acrender
         let inputs = self.with_width_of_contents(node_id, inputs); // acrender
+        let is_measured = !is_wide && inputs.known_dimensions.width.is_some(); // acrender
+        self.measured = is_measured.then_some(dom_node_id(node_id)); // acrender
         self.measure_content_limits(node_id, inputs); // acrender
         let least = inputs.known_dimensions.width.is_none()
             && inputs.available_space.width == AvailableSpace::MinContent;

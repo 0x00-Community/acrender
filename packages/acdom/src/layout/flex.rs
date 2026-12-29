@@ -358,11 +358,69 @@ impl LayoutPassState<'_> {
         {
             return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
         }
+        let is_measured = self.measured.take() == Some(dom_node_id(node_id));
         let mut output = self.lay_out_tracks(node_id, inputs);
+        if is_measured && let Some(width) = self.width_with_rows(node_id, inputs) {
+            output = self.lay_out_tracks(node_id, with_width(inputs, width));
+        }
         if inputs.run_mode == RunMode::PerformLayout {
             self.add_tracks_to_overflow(node_id, inputs, &mut output);
         }
         output
+    }
+
+    /// The width of the contents of the grid `node_id`, just laid out in the one they were measured to
+    /// have, where that is another: items as wide as their height makes them (pictures with a height
+    /// in percent, vertical text) are only so once the rows are known
+    fn width_with_rows(&mut self, node_id: NodeId, inputs: LayoutInput) -> Option<f32> {
+        if inputs.run_mode != RunMode::PerformLayout || !self.has_items_by_height(node_id) {
+            return None;
+        }
+        let width = inputs.known_dimensions.width?;
+        let mut unknown = inputs;
+        unknown.known_dimensions.width = None;
+        let container = self.by_contents(node_id, unknown)?;
+        let room = inputs.available_space.width;
+        if room.is_definite() {
+            unknown.available_space.width = AvailableSpace::MaxContent;
+        }
+        let needed = self.lay_out_tracks(node_id, unknown).size.width;
+        let needed = match room {
+            AvailableSpace::Definite(room) => needed.min(room.max(width)),
+            _ => needed,
+        };
+        let (min, max) = container.limits;
+        Some(needed.maybe_clamp(min, max))
+    }
+
+    /// Whether an item of the grid `node_id` may be as wide as its height makes it
+    fn has_items_by_height(&self, node_id: NodeId) -> bool {
+        let grid = &self.nodes[dom_node_id(node_id)];
+        let children = grid.layout_children.borrow();
+        children.iter().flatten().any(|&child| {
+            let child = &self.nodes[child];
+            if child.is_out_of_flow() {
+                return false;
+            }
+            let style = self.child_layout_style(child);
+            if !style.size().width.is_auto() {
+                return false;
+            }
+            #[cfg(feature = "writing-mode")]
+            if child.writing_mode().swaps_axes() != self.layout_wm.swaps_axes() {
+                return true;
+            }
+            let element = child.data.downcast_element();
+            let has_ratio =
+                style.aspect_ratio().is_some() || element.is_some_and(is_replaced_element);
+            has_ratio
+                && style
+                    .size()
+                    .height
+                    .maybe_resolve(None, resolve_calc_value)
+                    .is_none()
+                && !style.size().height.is_auto()
+        })
     }
 
     fn lay_out_tracks(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
@@ -619,6 +677,37 @@ mod tests {
         assert_eq!(widths("0", "50%"), [80.0, 130.0]);
         assert_eq!(widths("auto", "20%"), [80.0, 100.0]);
         assert_eq!(widths("min-content", "20%"), [50.0, 70.0]);
+    }
+
+    #[test]
+    fn a_grid_is_as_wide_as_items_that_follow_their_height() {
+        let grid = |style: &str, items: &str| {
+            let html = format!(
+                "<body style='margin: 0; width: 400px'><div id=a style='display: inline-grid; {style}'>{items}</div>"
+            );
+            let mut doc = test_html::load(&html, DocumentConfig::default());
+            doc.resolve(0.0);
+            let id = doc.get_element_by_id("a").unwrap();
+            doc.nodes[id].final_layout().size.width
+        };
+        let picture = "<canvas width=60 height=60 style='height: 100%'></canvas>";
+        assert_eq!(grid("height: 100px", picture), 100.0);
+        assert_eq!(
+            grid("height: 100px; width: min-content; gap: 5px", picture),
+            100.0
+        );
+        assert_eq!(grid("height: 100px; max-width: 80px", picture), 80.0);
+        assert_eq!(grid("height: 100px; width: 70px", picture), 70.0);
+        assert_eq!(grid("height: 1000px", picture), 400.0);
+        #[cfg(feature = "writing-mode")]
+        {
+            let words =
+                "<i style='display: inline-block; height: 20px; width: 10px'></i>".repeat(3);
+            let vertical =
+                format!("<div style='writing-mode: vertical-rl; line-height: 0'>{words}</div>");
+            assert_eq!(grid("grid-template-rows: 100px", &vertical), 10.0);
+            assert_eq!(grid("grid-template-rows: 40px", &vertical), 20.0);
+        }
     }
 
     /// As high as the same line in a block, which is laid out without being measured before
