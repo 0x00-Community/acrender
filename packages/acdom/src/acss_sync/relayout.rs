@@ -192,6 +192,25 @@ mod tests {
     }
 
     #[test]
+    fn each_size_free_calculation_is_its_own() {
+        let html = r#"<style>
+            body { margin: 0 }
+            #p { width: 200px }
+            #p div { height: 10px }
+        </style>
+        <div id=p>
+            <div id=a style="width: calc-size(any, 10px + 10%)"></div>
+            <div id=b style="width: calc-size(any, 10px + 20%)"></div>
+            <div id=c style="width: calc-size(any, 10px + 30%)"></div>
+        </div>"#;
+        let doc = load(html);
+        assert_eq!(
+            ["a", "b", "c"].map(|name| width(&doc, name)),
+            [30.0, 50.0, 70.0]
+        );
+    }
+
+    #[test]
     fn container_queries_size_boxes_after_layout() {
         let html = r#"<style>
             body { margin: 0 }

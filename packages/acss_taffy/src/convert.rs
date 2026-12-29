@@ -116,7 +116,12 @@ impl CalcHandles {
     }
 
     fn handle(&self, val: &ComputedLp, zoom: f32) -> taffy::style::CalcHandle {
-        let key = (val as *const ComputedLp as usize, zoom.to_bits());
+        self.handle_at(std::ptr::from_ref(val).addr(), val, zoom)
+    }
+
+    /// The handle to `val`, which is known by `place`, that of the value in the style
+    fn handle_at(&self, place: usize, val: &ComputedLp, zoom: f32) -> taffy::style::CalcHandle {
+        let key = (place, zoom.to_bits());
         let mut map = self.0.borrow_mut();
         if let Some(copy) = map.get(&key) {
             return calc_handle(copy);
@@ -240,9 +245,25 @@ pub fn length_percentage(val: &ComputedLp, used: Used<'_>) -> taffy::LengthPerce
     }
 }
 
+/// `val`, made of `calc` just now: a handle to it goes by where `calc` is, as another value is soon
+/// where this one was
+fn length_percentage_of(
+    calc: &CalcSize,
+    val: &ComputedLp,
+    used: Used<'_>,
+) -> taffy::LengthPercentage {
+    match val {
+        ComputedLp::Px(_) | ComputedLp::Percent(_) => length_percentage(val, used),
+        ComputedLp::Mixed { .. } | ComputedLp::Tree(..) => {
+            let place = std::ptr::from_ref(calc).addr();
+            taffy::LengthPercentage::calc(used.calcs.handle_at(place, val, used.zoom))
+        }
+    }
+}
+
 /// What a `calc-size()` stands for in layout: its basis (acss `docs/host-interface.md`,
-/// 「计算值的类型归谁」). Taffy cannot resolve the calculation, so a keyword basis is that keyword
-/// and any other basis is `auto`.
+/// 「计算值的类型归谁」): a keyword basis is that keyword and any other basis is `auto`. Taffy cannot
+/// resolve the calculation: the host does once it knows what the basis comes to.
 fn calc_size_basis(basis: &Basis) -> Option<SizeKeyword> {
     match basis {
         Basis::Keyword(k) => Some(*k),
@@ -280,7 +301,7 @@ pub fn dimension(val: &Size, used: Used<'_>) -> taffy::Dimension {
         },
         SizeOf::Stretch => taffy::Dimension::stretch(),
         SizeOf::CalcSize(calc) => match size_free(calc) {
-            Some(lp) => length_percentage(&lp, used).into(),
+            Some(lp) => length_percentage_of(calc, &lp, used).into(),
             None => keyword_dimension(calc_size_basis(&calc.basis)),
         },
     }
@@ -300,7 +321,7 @@ pub fn min_size(val: &Size, used: Used<'_>) -> taffy::LengthPercentageAuto {
     match val {
         SizeOf::Lp(lp) => length_percentage(lp, used).into(),
         SizeOf::CalcSize(calc) => match size_free(calc) {
-            Some(lp) => length_percentage(&lp, used).into(),
+            Some(lp) => length_percentage_of(calc, &lp, used).into(),
             None => taffy::LengthPercentageAuto::AUTO,
         },
         _ => taffy::LengthPercentageAuto::AUTO,
