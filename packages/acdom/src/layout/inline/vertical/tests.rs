@@ -847,3 +847,217 @@ fn items_without_letters_are_on_the_middle() {
         ),
     ]);
 }
+
+#[test]
+fn inline_boxes_have_margins_along_their_lines() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<i>a</i><i style=\"margin: -5px 0 0\">b</i><i>c</i>",
+            "0 0 200 90, 174 0 23 12, 174 7 23 12, 174 19 23 12",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>a</i><i style=\"margin: 10px 0 -5px\">b</i><i>c</i>",
+            "0 0 200 90, 174 0 23 12, 174 22 23 12, 174 29 23 12",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<i>a</i><i style=\"margin: 0 0 7px\">b</i><i>c</i>",
+            "0 0 200 90, 174 0 23 12, 174 12 23 12, 174 31 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>a</i><i style=\"margin: -5px 0 0\">b</i><i>c</i>",
+            "0 0 200 90, 4 0 23 12, 4 7 23 12, 4 19 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>a</i><i style=\"margin: 10px 0 -5px\">b</i><i>c</i>",
+            "0 0 200 90, 4 0 23 12, 4 22 23 12, 4 29 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>a</i><i style=\"margin: 0 0 7px\">b</i><i>c</i>",
+            "0 0 200 90, 4 0 23 12, 4 12 23 12, 4 31 23 12",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<i>a</i><i style=\"margin: -5px 0 0\">b</i><i>c</i>",
+            "0 0 200 90, 174 0 23 12, 174 7 23 12, 174 19 23 12",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<i>a</i><i style=\"margin: 10px 0 -5px\">b</i><i>c</i>",
+            "0 0 200 90, 174 0 23 12, 174 22 23 12, 174 29 23 12",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<i>a</i><i style=\"margin: 0 0 7px\">b</i><i>c</i>",
+            "0 0 200 90, 174 0 23 12, 174 12 23 12, 174 31 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>a</i><i style=\"margin: -5px 0 0\">b</i><i>c</i>",
+            "0 0 200 90, 3 78 23 12, 3 66 23 12, 3 59 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>a</i><i style=\"margin: 10px 0 -5px\">b</i><i>c</i>",
+            "0 0 200 90, 3 78 23 12, 3 71 23 12, 3 49 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>a</i><i style=\"margin: 0 0 7px\">b</i><i>c</i>",
+            "0 0 200 90, 3 78 23 12, 3 59 23 12, 3 47 23 12",
+        ),
+    ]);
+}
+
+#[test]
+fn cells_with_other_lines_are_as_long_as_they_say() {
+    check(&[
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: vertical-rl; height: 100px\">abcd abcd abcd abcd</table>",
+            "0 0 200 90, 0 0 120 100",
+        ),
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: vertical-rl; max-height: 100px\">abcd abcd abcd abcd</table>",
+            "0 0 200 90, 0 0 120 100",
+        ),
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: vertical-rl; min-height: 300px\">abcd abcd abcd abcd</table>",
+            "0 0 200 90, 0 0 30 300",
+        ),
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: vertical-rl; height: 100px; padding: 10px\">abcd abcd abcd abcd</table>",
+            "0 0 200 90, 0 0 140 120",
+        ),
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: vertical-rl; height: 100px; padding: 10px; box-sizing: border-box\">abcd abcd abcd abcd</table>",
+            "0 0 200 90, 0 0 140 100",
+        ),
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: sideways-lr; height: 100px\">abcd abcd abcd abcd</table>",
+            "0 0 200 90, 0 0 120 100",
+        ),
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: sideways-lr; max-height: 100px\">abcd abcd abcd abcd</table>",
+            "0 0 200 90, 0 0 120 100",
+        ),
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: sideways-lr; min-height: 300px\">abcd abcd abcd abcd</table>",
+            "0 0 200 90, 0 0 30 300",
+        ),
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: sideways-lr; height: 100px; padding: 10px\">abcd abcd abcd abcd</table>",
+            "0 0 200 90, 0 0 140 120",
+        ),
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: sideways-lr; height: 100px; padding: 10px; box-sizing: border-box\">abcd abcd abcd abcd</table>",
+            "0 0 200 90, 0 0 140 100",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: horizontal-tb; width: 100px\">abcd abcd abcd abcd<td class=c style=\"padding: 0\">a</table>",
+            "0 0 200 90, 100 0 100 120, 100 120 100 12",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; writing-mode: horizontal-tb; max-width: 100px\">abcd abcd abcd abcd<td class=c style=\"padding: 0\">a</table>",
+            "0 0 200 90, 100 0 100 120, 100 120 100 12",
+        ),
+        (
+            "",
+            "<div class=c style=\"display: table-cell; writing-mode: vertical-lr; height: 100px\">abcd abcd abcd abcd</div>",
+            "0 0 200 90, 0 0 120 100",
+        ),
+        (
+            "",
+            "<table style=\"border-spacing: 0\"><tr><td class=c style=\"padding: 0; height: 100px\">ab<div class=c style=\"writing-mode: vertical-rl\">abcd abcd abcd abcd</div></table>",
+            "0 0 200 90, 0 0 120 130, 0 30 120 100",
+        ),
+    ]);
+}
+
+#[test]
+fn cells_with_other_lines_are_as_high_as_their_row() {
+    check(&[
+        (
+            "height: 200px",
+            "<table style=\"border-spacing: 0; height: 120px\"><tr><td style=\"padding: 0; writing-mode: vertical-rl; height: 60px\"><i>ab</i>cd <i>ab</i>cd</table>",
+            "0 0 200 200, 19 0 23 24, 19 60 23 24",
+        ),
+        (
+            "height: 200px",
+            "<table style=\"border-spacing: 0; height: 120px\"><tr><td style=\"padding: 0; writing-mode: vertical-rl; max-height: 60px\"><i>ab</i>cd <i>ab</i>cd</table>",
+            "0 0 200 200, 19 0 23 24, 19 60 23 24",
+        ),
+        (
+            "height: 200px",
+            "<table style=\"border-spacing: 0; height: 120px\"><tr><td style=\"padding: 0; writing-mode: sideways-lr; height: 60px\"><i>ab</i>cd <i>ab</i>cd</table>",
+            "0 0 200 200, 18 96 23 24, 18 36 23 24",
+        ),
+        (
+            "height: 200px",
+            "<table style=\"border-spacing: 0; height: 120px\"><tr><td style=\"padding: 0; writing-mode: sideways-lr; max-height: 60px\"><i>ab</i>cd <i>ab</i>cd</table>",
+            "0 0 200 200, 18 96 23 24, 18 36 23 24",
+        ),
+    ]);
+}
+
+#[test]
+fn collapsed_borders_of_vertical_tables() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<table class=c style=\"border-collapse: collapse; \"><tr><td class=c style=\"padding: 0; border: solid; border-width: 2px 4px 6px 8px; width: 20px; height: 30px\"><td class=c style=\"padding: 0; border-top: 10px solid; width: 20px; height: 30px\"></table>",
+            "0 0 200 90, 168 0 32 72, 172 1 26 36, 172 37 26 35",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<table class=c style=\"border-collapse: collapse; border: solid; border-width: 20px 0 0 30px\"><tr><td class=c style=\"padding: 0; border: solid; border-width: 2px 4px 6px 8px; width: 20px; height: 30px\"><td class=c style=\"padding: 0; border-top: 10px solid; width: 20px; height: 30px\"></table>",
+            "0 0 200 90, 146 0 54 90, 161 10 37 45, 161 55 37 35",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<table class=c style=\"border-collapse: collapse; \"><tr><td class=c style=\"padding: 0; border: solid; border-width: 2px 4px 6px 8px; width: 20px; height: 30px\"><td class=c style=\"padding: 0; border-top: 10px solid; width: 20px; height: 30px\"></table>",
+            "0 0 200 90, 0 0 32 72, 4 1 26 36, 4 37 26 35",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<table class=c style=\"border-collapse: collapse; border: solid; border-width: 20px 0 0 30px\"><tr><td class=c style=\"padding: 0; border: solid; border-width: 2px 4px 6px 8px; width: 20px; height: 30px\"><td class=c style=\"padding: 0; border-top: 10px solid; width: 20px; height: 30px\"></table>",
+            "0 0 200 90, 0 0 54 90, 15 10 37 45, 15 55 37 35",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<table class=c style=\"border-collapse: collapse; \"><tr><td class=c style=\"padding: 0; border: solid; border-width: 2px 4px 6px 8px; width: 20px; height: 30px\"><td class=c style=\"padding: 0; border-top: 10px solid; width: 20px; height: 30px\"></table>",
+            "0 0 200 90, 168 0 32 72, 172 1 26 36, 172 37 26 35",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<table class=c style=\"border-collapse: collapse; border: solid; border-width: 20px 0 0 30px\"><tr><td class=c style=\"padding: 0; border: solid; border-width: 2px 4px 6px 8px; width: 20px; height: 30px\"><td class=c style=\"padding: 0; border-top: 10px solid; width: 20px; height: 30px\"></table>",
+            "0 0 200 90, 146 0 54 90, 161 10 37 45, 161 55 37 35",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<table class=c style=\"border-collapse: collapse; \"><tr><td class=c style=\"padding: 0; border: solid; border-width: 2px 4px 6px 8px; width: 20px; height: 30px\"><td class=c style=\"padding: 0; border-top: 10px solid; width: 20px; height: 30px\"></table>",
+            "0 0 200 90, 0 12 32 78, 4 53 26 34, 4 17 26 36",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<table class=c style=\"border-collapse: collapse; border: solid; border-width: 20px 0 0 30px\"><tr><td class=c style=\"padding: 0; border: solid; border-width: 2px 4px 6px 8px; width: 20px; height: 30px\"><td class=c style=\"padding: 0; border-top: 10px solid; width: 20px; height: 30px\"></table>",
+            "0 0 200 90, 0 2 54 88, 15 53 37 34, 15 12 37 41",
+        ),
+    ]);
+}

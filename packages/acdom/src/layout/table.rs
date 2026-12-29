@@ -711,7 +711,7 @@ pub struct TableRow {
 /// must be treated as zero-width.
 /// The writing mode the table's grid runs in (the table's own)
 #[cfg_attr(not(feature = "writing-mode"), allow(unused_variables))]
-fn table_wm(doc: &BaseDocument, table_root_node_id: NodeId) -> WritingMode {
+pub(super) fn table_wm(doc: &BaseDocument, table_root_node_id: NodeId) -> WritingMode {
     #[cfg(feature = "writing-mode")]
     {
         if doc.try_root_element().map(|root| root.id) == Some(table_root_node_id) {

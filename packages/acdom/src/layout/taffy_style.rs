@@ -8,7 +8,9 @@ use acss::ComputedStyle;
 use markup5ever::local_name;
 
 use crate::layout::display::{DisplayInside, DisplayOutside};
+use crate::layout::table::{TableContext, table_wm};
 use crate::node::{MissingImage, Node, NodeData};
+use crate::traits::node_id::NodeId;
 
 /// A node's layout style
 pub(crate) type LayoutStyle<'a> = acss_taffy::TaffyAcssStyle<'a, Arc<ComputedStyle>>;
@@ -38,6 +40,10 @@ impl crate::BaseDocument {
         let mut flags = node.layout_flags();
         if self.is_image_as_text(node, &style) {
             flags |= acss_taffy::StyleFlags::HAS_NO_SIZE;
+        }
+        #[cfg(feature = "writing-mode")]
+        if self.is_in_vertical_table(node, flags) {
+            flags |= acss_taffy::StyleFlags::IN_VERTICAL_TABLE;
         }
         #[cfg(feature = "writing-mode")]
         let mut layout_style =
@@ -86,20 +92,45 @@ impl crate::BaseDocument {
     }
 
     /// acrender: the border of a table with collapsed borders, or of one of its cells: half of
-    /// the collapsed borders around it (`TableContext::collapsed`)
+    /// the collapsed borders around it (`TableContext::collapsed`, which has them in the axes of
+    /// the table)
     fn collapsed_border(
         &self,
         node: &Node,
         flags: acss_taffy::StyleFlags,
     ) -> Option<taffy::Rect<f32>> {
         if !flags.contains(acss_taffy::StyleFlags::COLLAPSED_BORDERS) {
-            return Some(node.table_context()?.collapsed.as_ref()?.table);
+            let border = node.table_context()?.collapsed.as_ref()?.table;
+            return Some(table_wm(self, node.id).physical_rect(border));
         }
-        std::iter::successors(node.parent, |&id| self.nodes[id].parent)
-            .find_map(|id| self.nodes[id].table_context())?
-            .collapsed
-            .as_ref()?
-            .cell(node.id)
+        let (table, context) = self.table_around(node)?;
+        let border = context.collapsed.as_ref()?.cell(node.id)?;
+        Some(table_wm(self, table).physical_rect(border))
+    }
+
+    /// acrender: the table that `node` is a part of, which may be an anonymous one
+    fn table_around(&self, node: &Node) -> Option<(NodeId, &TableContext)> {
+        let above = |node: &Node| node.layout_parent.get().or(node.parent);
+        std::iter::successors(above(node), |&id| above(&self.nodes[id]))
+            .find_map(|id| Some((id, self.nodes[id].table_context()?)))
+    }
+
+    /// acrender: whether `node` is a cell of a table whose rows are beside each other
+    #[cfg(feature = "writing-mode")]
+    fn is_in_vertical_table(&self, node: &Node, flags: acss_taffy::StyleFlags) -> bool {
+        flags.contains(acss_taffy::StyleFlags::IS_TABLE_CELL)
+            && self
+                .table_around(node)
+                .is_some_and(|(table, _)| table_wm(self, table).swaps_axes())
+    }
+
+    /// acrender: whether `cell` has a writing mode orthogonal to that of its table
+    #[cfg(feature = "writing-mode")]
+    pub(super) fn is_orthogonal_cell(&self, cell: NodeId) -> bool {
+        let cell = &self.nodes[cell];
+        self.table_around(cell).is_some_and(|(table, _)| {
+            table_wm(self, table).swaps_axes() != cell.writing_mode().swaps_axes()
+        })
     }
 }
 

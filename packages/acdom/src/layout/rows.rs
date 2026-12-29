@@ -373,7 +373,22 @@ impl LayoutPassState<'_> {
         let node = crate::taffy_node_id(cell.node_id);
         let outer = self.cell_of_height;
         self.cell_of_height = cell.height_is_definite.then_some(cell.node_id);
-        let contents = self.measure_contents(node, inputs).height;
+        #[cfg(feature = "writing-mode")]
+        let is_orthogonal = self.is_orthogonal_cell(cell.node_id);
+        #[cfg(not(feature = "writing-mode"))]
+        let is_orthogonal = false;
+        let contents = match is_orthogonal {
+            // Its lines are as long as its size says
+            true => {
+                let sizing_mode = SizingMode::InherentSize;
+                let inputs = LayoutInput {
+                    sizing_mode,
+                    ..inputs
+                };
+                self.compute_child_layout(node, inputs).size.height
+            }
+            false => self.measure_contents(node, inputs).height,
+        };
         self.cell_of_height = outer;
         let frame = self.layout_frame();
         let shift = frame.logical_rect(self.nodes[cell.node_id].baseline_shift());

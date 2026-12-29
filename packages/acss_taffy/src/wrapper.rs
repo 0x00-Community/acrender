@@ -35,7 +35,8 @@ bitflags! {
         /// `border-*` but half of the borders around it (`collapsed_border`; none without it)
         const COLLAPSED_BORDERS = 1 << 6;
         /// The node is a table cell: its `height` is a minimum, `min-height` and `max-height` do
-        /// not apply to it, and its `width` is its table's to use (it sizes the columns)
+        /// not apply to it, and its `width` is its table's to use (it sizes the columns). In a
+        /// vertical table (`IN_VERTICAL_TABLE`) the two are the other way round
         const IS_TABLE_CELL = 1 << 7;
         /// The node has no padding or border whatever its style says: a checkbox or radio button
         /// drawn as a native widget, whose padding and border Chrome's theme resets
@@ -89,6 +90,8 @@ bitflags! {
         const HAS_NO_SIZE = 1 << 24;
         /// The node is a control that has what is in it halfway down (a date or a time)
         const CENTERS_CONTENTS = 1 << 25;
+        /// The node is a cell of a table whose rows are beside each other
+        const IN_VERTICAL_TABLE = 1 << 26;
     }
 }
 
@@ -415,10 +418,35 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
         }
     }
 
-    /// A table cell's `width` is not its own: the table layout sizes the columns from it, and
-    /// the cell is as wide as its columns (its content sizes are measured without it)
-    fn width_is_tables(&self) -> bool {
-        self.flags.contains(StyleFlags::IS_TABLE_CELL)
+    /// The physical axes in which the size of a table cell is not its own. Along the rows the table
+    /// layout sizes the columns from it, and the cell is as wide as its columns (its content sizes
+    /// are measured without it)
+    fn sizes_of_table(&self) -> taffy::Size<bool> {
+        let is_cell = self.flags.contains(StyleFlags::IS_TABLE_CELL);
+        let across = self.limits_of_table();
+        match self.flags.contains(StyleFlags::IN_VERTICAL_TABLE) {
+            true => taffy::Size {
+                height: is_cell,
+                ..across
+            },
+            false => taffy::Size {
+                width: is_cell,
+                ..across
+            },
+        }
+    }
+
+    /// The physical axes in which a table cell has no limits. Across the rows it is as high as they
+    /// are and its size only a minimum for them, unless its lines go that way (a cell with a writing
+    /// mode orthogonal to that of its table), which are as long as it says
+    fn limits_of_table(&self) -> taffy::Size<bool> {
+        let is_vertical = self.flags.contains(StyleFlags::IN_VERTICAL_TABLE);
+        let across = self.flags.contains(StyleFlags::IS_TABLE_CELL)
+            && Frame(self.style.axes).swaps_axes() == is_vertical;
+        taffy::Size {
+            width: across && is_vertical,
+            height: across && !is_vertical,
+        }
     }
 
     #[inline(always)]
@@ -631,15 +659,15 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             return taffy::Size::auto();
         }
         let g = &self.style.groups;
-        // A cell is as high as its rows
-        let mut height = match self.flags.contains(StyleFlags::IS_TABLE_CELL) {
+        let of_table = self.sizes_of_table();
+        let mut height = match of_table.height {
             true => taffy::Dimension::auto(),
             false => convert::dimension(g.height(), self.used()),
         };
         if let Some(band) = self.content_box_band() {
             height = band.shrink_dimension(height);
         }
-        let width = match self.width_is_tables() {
+        let width = match of_table.width {
             true => taffy::Dimension::auto(),
             false => convert::dimension(g.width(), self.used()),
         };
@@ -679,7 +707,8 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         }
         let min = convert::used_min_size(&self.style, self.used(), self.flags);
         let min = ContentLimits::over(self.content_limits.min, min);
-        let mut height = match self.flags.contains(StyleFlags::IS_TABLE_CELL) {
+        let of_table = self.limits_of_table();
+        let mut height = match of_table.height {
             true => taffy::LengthPercentageAuto::auto(),
             false => min.height,
         };
@@ -687,7 +716,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             height = band.shrink_limit(height);
         }
         let mut min = taffy::Size {
-            width: min.width,
+            width: match of_table.width {
+                true => taffy::LengthPercentageAuto::auto(),
+                false => min.width,
+            },
             height,
         };
         if self.flags.contains(StyleFlags::IN_LEGACY_BOX) {
@@ -706,12 +738,16 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             return taffy::Size::auto();
         }
         let g = &self.style.groups;
-        let mut height = match self.flags.contains(StyleFlags::IS_TABLE_CELL) {
+        let of_table = self.limits_of_table();
+        let mut height = match of_table.height {
             true => taffy::LengthPercentageAuto::auto(),
             false => convert::max_size(g.max_height(), self.used()),
         };
         let max = taffy::Size {
-            width: convert::max_size(g.max_width(), self.used()),
+            width: match of_table.width {
+                true => taffy::LengthPercentageAuto::auto(),
+                false => convert::max_size(g.max_width(), self.used()),
+            },
             height,
         };
         let max = ContentLimits::over(self.content_limits.max, max);

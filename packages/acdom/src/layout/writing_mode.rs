@@ -101,6 +101,30 @@ impl LayoutPassState<'_> {
         output
     }
 
+    /// How high the table cell around the orthogonal box `node_id` says it is, whatever its rows make of it:
+    /// the room for its lines
+    fn room_in_cell(&self, node_id: crate::NodeId) -> Option<f32> {
+        let parent = &self.nodes[self.nodes[node_id].layout_parent.get()?];
+        if !parent.is_table_cell() || self.is_orthogonal_cell(parent.id) {
+            return None;
+        }
+        let mut style = self.doc.layout_style_of(parent);
+        style.flags -= acss_taffy::StyleFlags::IS_TABLE_CELL;
+        let height = taffy::CoreStyle::size(&style).height;
+        let height = height.maybe_resolve(None, resolve_calc_value)?;
+        let around = match taffy::CoreStyle::box_sizing(&style) {
+            taffy::BoxSizing::ContentBox => 0.0,
+            taffy::BoxSizing::BorderBox => {
+                let padding = taffy::CoreStyle::padding(&style);
+                let border = taffy::CoreStyle::border(&style);
+                let padding = padding.resolve_or_zero(None, resolve_calc_value);
+                let border = border.resolve_or_zero(None, resolve_calc_value);
+                (padding + border).vertical_axis_sum()
+            }
+        };
+        Some((height - around).max(0.0))
+    }
+
     /// The room for the lines of the orthogonal box `node_id` where its containing block has no size in that
     /// axis yet: as much as that may have, and no more than the page (nearest fixed-size scroll container
     /// not implemented)
@@ -152,13 +176,21 @@ impl LayoutPassState<'_> {
 
         let own_inline_basis = inputs.parent_size.width;
         let mut inputs = inputs.transpose();
-        let room = match inputs.parent_size.width {
+        let of_cell = self.room_in_cell(dom_node_id(node_id));
+        let room = match of_cell.or(inputs.parent_size.width) {
             Some(size) => size,
             None => self.room_without_a_size(dom_node_id(node_id), parent_wm),
         };
         // (its percentages are of the same)
         if inputs.run_mode != RunMode::PerformHiddenLayout {
             inputs.parent_size.width = Some(room);
+        }
+
+        // A table cell is as large as its rows and columns make it, whatever it says itself
+        let is_cell = self.nodes[dom_node_id(node_id)].is_table_cell();
+        let known = inputs.known_dimensions;
+        if is_cell && known.width.is_some() && known.height.is_some() {
+            inputs.sizing_mode = taffy::SizingMode::ContentSize;
         }
 
         // A block container stretches its in-flow children's inline size and passes it as a known

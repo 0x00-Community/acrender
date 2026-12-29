@@ -110,16 +110,14 @@ impl InlineEdge {
         })
     }
 
-    /// Whether an inline element needs edges: horizontal padding / margin, any border, or a background
-    /// with rounded corners
+    /// Whether an inline element needs edges: padding or a margin along the line, any border, or a
+    /// background with rounded corners
     pub fn needed(style: &acss::ComputedStyle) -> bool {
         use acss::properties::keywords::BorderStyle;
         use acss::values::calc::ComputedLp;
-        use acss::values::length::ComputedMargin;
         let g = &style.groups;
         let zero =
             |lp: &ComputedLp| matches!(lp, ComputedLp::Px(v) | ComputedLp::Percent(v) if *v == 0.0);
-        let margin = |m: &ComputedMargin| matches!(m, ComputedMargin::Lp(l) if !zero(l));
         let border = [
             (g.border_top_width().0, *g.border_top_style()),
             (g.border_right_width().0, *g.border_right_style()),
@@ -137,12 +135,7 @@ impl InlineEdge {
         .iter()
         .any(|r| !zero(&r.horizontal) || !zero(&r.vertical));
         let background = g.background_color().resolve(g.color()).alpha > 0.0;
-        !zero(g.padding_left())
-            || !zero(g.padding_right())
-            || margin(g.margin_left())
-            || margin(g.margin_right())
-            || border
-            || (radius && background)
+        border || (radius && background) || Self::beside(style)
     }
 
     /// Whether a span with this style has padding, a border or a margin before or after its content
@@ -164,7 +157,9 @@ impl InlineEdge {
         let border = |width: f32, style: BorderStyle| {
             !matches!(style, BorderStyle::None | BorderStyle::Hidden) && width > 0.0
         };
-        let (first, last) = match style.axes.vertical {
+        let axes = style.axes;
+        let is_vertical = cfg!(feature = "writing-mode") && axes.vertical;
+        let (first, last) = match is_vertical {
             true => (
                 !zero(g.padding_top())
                     || margin(g.margin_top())
@@ -182,9 +177,11 @@ impl InlineEdge {
                     || border(g.border_right_width().0, *g.border_right_style()),
             ),
         };
-        match g.direction() {
-            Direction::Rtl => (last, first),
-            Direction::Ltr => (first, last),
+        // The lines of `sideways-lr` go up
+        let goes_up = is_vertical && axes.sideways_lr;
+        match (*g.direction() == Direction::Rtl) != goes_up {
+            true => (last, first),
+            false => (first, last),
         }
     }
 }
