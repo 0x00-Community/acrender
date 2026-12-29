@@ -476,33 +476,6 @@ impl WebFonts {
         }
     }
 
-    /// [`Self::want`] for `text` drawn on a canvas in `font`
-    pub(crate) fn want_canvas(
-        &self,
-        fonts: &mut FontContext,
-        font: &crate::CanvasFont<'_>,
-        text: &str,
-    ) {
-        if !self.any_unloaded.load(Ordering::Relaxed) {
-            return;
-        }
-        let asked = FaceQuery {
-            weight: FontWeight::new(font.weight),
-            style: if font.italic {
-                FontStyle::Italic
-            } else {
-                FontStyle::Normal
-            },
-            width: FontWidth::NORMAL,
-        };
-        let families = crate::acss_to_parley::canvas_families(font.family);
-        let query = families.iter().map(|family| match family {
-            parley::FontFamilyName::Named(name) => QueryFamily::Named(name),
-            parley::FontFamilyName::Generic(generic) => QueryFamily::Generic(*generic),
-        });
-        self.want(fonts, query, asked, text);
-    }
-
     /// [`Self::want`] for the text of an element styled `style`
     pub(crate) fn want_styled(
         &self,
@@ -1409,7 +1382,12 @@ mod tests {
         settle(&mut doc);
         assert_eq!(net.asked(), ["regular.ttf"]);
         let (mut doc, net) = styled(css, "");
-        doc.layout_canvas_text("text", "B, A", 20.0, 400.0, false, 0.0, 0.0);
+        let font = crate::CanvasFont {
+            css: "font: 20px B, A",
+            lang: None,
+            rtl: false,
+        };
+        doc.layout_canvas_text("text", &font);
         settle(&mut doc);
         assert_eq!(net.asked(), ["regular.ttf"]);
     }

@@ -1331,8 +1331,13 @@ mod tests {
         };
         let (ui, missing) = (element("ui"), element("missing"));
         let mut canvas = |family: &str| {
-            doc.layout_canvas_text(text, family, 15.0, 400.0, false, 0.0, 0.0)
-                .width()
+            let css = &format!("font: 15px {family}");
+            let font = crate::CanvasFont {
+                css,
+                lang: None,
+                rtl: false,
+            };
+            doc.layout_canvas_text(text, &font).unwrap().layout.width()
         };
         // an inline-block is as wide as its text, rounded up to Blink's LayoutUnit (1/64px)
         let layout_unit = |width: f32| crate::layout::inline::ceil_to_layout_unit(width, 1.0);

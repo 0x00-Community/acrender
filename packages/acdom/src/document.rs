@@ -237,6 +237,8 @@ pub struct BaseDocument {
     // Parley contexts
     /// A Parley font context
     pub(crate) font_ctx: Arc<Mutex<parley::FontContext>>,
+    /// acrender: the styles of the text of its canvases
+    pub(crate) canvas_styles: crate::canvas_text::CanvasStyles,
     /// A Parley layout context
     pub(crate) layout_ctx: parley::LayoutContext<TextBrush>,
 
@@ -570,6 +572,7 @@ impl BaseDocument {
             stylesheet_generation: 0,
             rule_edits: 0,
             font_ctx,
+            canvas_styles: Default::default(),
             layout_ctx: parley::LayoutContext::new(),
 
             hover_node_id: None,
@@ -1716,45 +1719,6 @@ impl BaseDocument {
     pub fn video_size(&self, node_id: NodeId) -> Option<(f32, f32)> {
         let sizes = self.content_sizes.get(&node_id)?;
         sizes.width.zip(sizes.height)
-    }
-
-    /// acrender: one line of text for a 2D canvas (`fillText` / `measureText`), with the document's fonts.
-    /// `family` is a CSS family list; sizes, `letter_spacing` and `word_spacing` in canvas pixels
-    #[allow(clippy::too_many_arguments)] // public API that libacde's canvas calls
-    pub fn layout_canvas_text(
-        &mut self,
-        text: &str,
-        family: &str,
-        size: f32,
-        weight: f32,
-        italic: bool,
-        letter_spacing: f32,
-        word_spacing: f32,
-    ) -> parley::Layout<crate::node::TextBrush> {
-        let font = crate::CanvasFont {
-            family,
-            size,
-            weight,
-            italic,
-            letter_spacing,
-            word_spacing,
-        };
-        let lang = self
-            .nodes
-            .default_lang
-            .as_deref()
-            .and_then(|l| parley::Language::parse(l).ok());
-        let brush = TextBrush::from_id(self.root_node().id);
-        let mut font_ctx = self.font_ctx.lock().unwrap();
-        self.nodes.web_fonts.want_canvas(&mut font_ctx, &font, text);
-        crate::fonts::layout_canvas_line(
-            &mut font_ctx,
-            &mut self.layout_ctx,
-            lang,
-            brush,
-            text,
-            &font,
-        )
     }
 
     /// acrender: whether pictures of backgrounds, masks or borders are on their way

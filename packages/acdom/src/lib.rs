@@ -53,6 +53,7 @@ mod adopted; // acrender
 mod animation_events; // acrender
 mod base;
 mod base_select; // acrender
+mod canvas_text; // acrender
 mod config;
 mod control_parts; // acrender
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
@@ -143,13 +144,13 @@ pub use acss_sync::InlineEdit; // acrender
 pub use acss_sync::StandaloneStyle; // acrender
 pub use acss_sync::acss_audit_totals; // acrender
 pub use animation_events::{AnimationEvent, AnimationEventKind}; // acrender
+pub use canvas_text::{CanvasFont, CanvasLine, CanvasTextShaper, FilterValue, FontValue}; // acrender
 pub use config::{DocumentConfig, MediaType, Printing};
 pub use control_parts::{FieldButton, Slider}; // acrender
 pub use document::{
     BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, MemoryStats, PlainDocument,
 };
 pub use fonts::{BULLET_FONT, decode_font_bytes, seed_text_fallbacks, system_font_ctx}; // acrender
-pub use fonts::{CanvasFont, CanvasTextShaper}; // acrender
 pub use highlights::{TextCaret, TextHighlight}; // acrender
 pub use markup5ever::{
     LocalName, Namespace, NamespaceStaticSet, Prefix, PrefixStaticSet, QualName, local_name,

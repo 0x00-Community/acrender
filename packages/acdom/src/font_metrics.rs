@@ -113,7 +113,7 @@ fn measure(
 /// asked for, as if text used it. `scale`: the device pixels of a px.
 pub(crate) fn acss_font_metrics(
     font_ctx: &Mutex<FontContext>,
-    web_fonts: &crate::web_fonts::WebFonts,
+    web_fonts: Option<&crate::web_fonts::WebFonts>,
     face: &acss::FontFace,
     (font_size, scale): (f32, f32),
 ) -> Option<acss::FontMetrics> {
@@ -144,7 +144,9 @@ pub(crate) fn acss_font_metrics(
         style: asked.style,
         width: asked.width,
     };
-    web_fonts.want(font_ctx, families.clone(), face_query, " ");
+    if let Some(web_fonts) = web_fonts {
+        web_fonts.want(font_ctx, families.clone(), face_query, " ");
+    }
     let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
     query.set_families(families);
     query.set_attributes(asked);
@@ -449,6 +451,55 @@ pub(crate) fn primary_em_over(font_ctx: &mut FontContext, style: &acss::Computed
         Some(em_over(&font, (metrics.ascent, -metrics.descent)))
     })
     .unwrap_or(0.8)
+}
+
+/// acrender: the lines of a font that text on a canvas is aligned with, in px over the baseline
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BaseLines {
+    /// Whole px, as in a line of a page
+    pub ascent: f32,
+    /// Under the baseline
+    pub descent: f32,
+    /// The em box; it is one em high
+    pub em_over: f32,
+    pub hanging: f32,
+    pub ideographic: f32,
+}
+
+/// acrender: those of the first available font of text styled `style`
+pub(crate) fn base_lines(font_ctx: &mut FontContext, style: &acss::ComputedStyle) -> BaseLines {
+    let em = crate::acss_to_parley::font_size(style);
+    let variations = crate::acss_to_parley::font_variations(style);
+    let font = query_for(font_ctx, style).first_available_font();
+    let lines = font.and_then(|font| {
+        let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+        let location = font.axes().location(
+            variations
+                .iter()
+                .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
+        );
+        let metrics = Metrics::new(&font, Size::new(em), &location);
+        let unit = em / f32::from(metrics.units_per_em.max(1));
+        let line = |tag: &[u8; 4]| Some(f32::from(base_line(&font, tag)?) * unit);
+        let (ascent, descent) = (metrics.ascent.round(), (-metrics.descent).round());
+        Some(BaseLines {
+            ascent,
+            descent,
+            em_over: em_over(&font, (metrics.ascent, -metrics.descent)) * em,
+            hanging: line(b"hang").unwrap_or(ascent * 0.8),
+            ideographic: line(b"ideo").unwrap_or(-descent),
+        })
+    });
+    lines.unwrap_or_else(|| {
+        let (ascent, descent) = ((em * 0.8).round(), (em * 0.2).round());
+        BaseLines {
+            ascent,
+            descent,
+            em_over: em * 0.8,
+            hanging: ascent * 0.8,
+            ideographic: -descent,
+        }
+    })
 }
 
 /// acrender: see `rounded_font_lines` (CSS px)
