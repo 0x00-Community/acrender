@@ -40,6 +40,19 @@ pub(super) fn slack(scale: f32) -> f32 {
     scale / 64.0
 }
 
+/// acrender: where lines start that are aligned in a room longer by [`slack`], for what is aligned to
+/// its other end or its middle to be where it is in the room itself, in device pixels
+pub(super) fn before_slack(alignment: parley::Alignment, is_rtl: bool, scale: f32) -> f32 {
+    use parley::Alignment;
+    match alignment {
+        Alignment::Center => -slack(scale) / 2.0,
+        Alignment::Right => -slack(scale),
+        Alignment::Start if is_rtl => -slack(scale),
+        Alignment::End if !is_rtl => -slack(scale),
+        Alignment::Start | Alignment::End | Alignment::Left | Alignment::Justify => 0.0,
+    }
+}
+
 /// acrender: whether a line ends after `c`, whatever its room is, as Parley has it (one of the two
 /// that end a line together is not in the text of a document)
 pub(crate) fn ends_line(c: char) -> bool {
@@ -1196,6 +1209,13 @@ mod tests {
     /// The bounds of the elements with an `id` in `body`, and what the first of them scrolls
     /// (its scrolled width and height)
     fn bounds(body: &str) -> (Vec<[f32; 4]>, (f32, f32)) {
+        let (exact, scrolled) = exact_bounds(body);
+        let whole = exact.iter().map(|sides| sides.map(f32::round));
+        (whole.collect(), scrolled)
+    }
+
+    /// The same, not rounded to whole pixels
+    fn exact_bounds(body: &str) -> (Vec<[f32; 4]>, (f32, f32)) {
         let config = DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
             font_ctx: Some(crate::test_html::go_mono_font_ctx()),
@@ -1214,7 +1234,7 @@ mod tests {
         let scrolled = (first.scroll_width(), first.scroll_height());
         let bounds = found.iter().map(|&id| {
             let b = doc.get_client_bounding_rect(id).unwrap();
-            [b.x, b.y, b.width, b.height].map(|v| (v as f32).round())
+            [b.x, b.y, b.width, b.height].map(|v| v as f32)
         });
         (bounds.collect(), scrolled)
     }
@@ -1232,6 +1252,44 @@ mod tests {
                     let (at, _) = bounds(&format!("<div id=a style='{style}'>{content}</div>"));
                     assert_eq!(at[0][3], 20.0, "{count} {css} {content}");
                 }
+            }
+        }
+    }
+
+    /// The room is the box's, however much longer a line may be
+    #[test]
+    fn lines_are_aligned_in_the_room_of_the_box() {
+        let two = "<b id=a></b> <b id=b></b> <b id=c></b>";
+        for (css, expected) in [
+            ("text-align:right", [40.0, 120.0, 120.0]),
+            ("text-align:center", [20.0, 100.0, 60.0]),
+            ("direction:rtl", [120.0, 40.0, 120.0]),
+            ("text-align:justify", [0.0, 120.0, 0.0]),
+            ("text-align:justify;direction:rtl", [120.0, 0.0, 120.0]),
+            (
+                "text-align:justify;text-align-last:end",
+                [0.0, 120.0, 120.0],
+            ),
+            (
+                "text-align:right;text-align-last:center",
+                [40.0, 120.0, 60.0],
+            ),
+            ("text-align:left;text-align-last:right", [0.0, 80.0, 120.0]),
+        ] {
+            for float in ["", "<i style='float:left;height:9px'></i>"] {
+                let (at, _) = exact_bounds(&format!(
+                    "<style>b {{display:inline-block;width:80px;height:10px}}</style>\
+                     <div style='width:200px;font-size:0;{css}'>{float}{two}</div>"
+                ));
+                let found = [0, 1, 2].map(|index: usize| at[index][0]);
+                // (stretched lines reach to the end of the longer room)
+                let is_stretched = css.starts_with("text-align:justify");
+                let near = |index: usize| match is_stretched && index < 2 {
+                    true => 1.1 / 64.0,
+                    false => 1e-3,
+                };
+                let is_near = |i: usize| (found[i] - expected[i]).abs() < near(i);
+                assert!((0..3).all(is_near), "{css} {float}: {found:?}");
             }
         }
     }

@@ -630,6 +630,20 @@ impl LayoutPassState<'_> {
             parley::Alignment::Justify if !is_stretched => parley::Alignment::Start,
             _ => alignment,
         });
+        // (last lines, and the others)
+        let starts = [
+            last_line_alignment.unwrap_or(match alignment {
+                parley::Alignment::Justify => parley::Alignment::Start,
+                _ => alignment,
+            }),
+            alignment,
+        ]
+        .map(|how| super::before_slack(how, inline_layout.layout.is_rtl(), scale));
+        let before = if starts[0] == starts[1] {
+            starts[0]
+        } else {
+            0.0
+        };
         let set_lines = |layout: &mut parley::Layout<crate::node::TextBrush>| {
             layout.set_text_indent(resolved_text_indent * scale, indent_options);
             layout.set_alignment(
@@ -713,6 +727,7 @@ impl LayoutPassState<'_> {
             let mut spacing = super::spacing::Lines::new(&inline_layout.spacing, text, trims_ends);
             let mut breaker = inline_layout.layout.break_lines();
             let state = breaker.state_mut();
+            state.set_line_x(before);
             state.set_layout_max_advance(width + super::slack(scale));
             state.set_line_max_advance(width + super::slack(scale));
             // acrender: where the line starts, and how long it can be
@@ -724,7 +739,7 @@ impl LayoutPassState<'_> {
                 let edges = clamping.taken(line, edges);
                 edges.give(
                     breaker.state_mut(),
-                    0.0,
+                    before,
                     width + super::slack(scale),
                     width + super::slack(scale),
                 );
@@ -932,6 +947,8 @@ impl LayoutPassState<'_> {
                 None => cut_of_strut,
             };
             let mut lines = LinesBesideFloats::new(width, scale, wraps, first_cut);
+            lines.before = before;
+            lines.is_rtl = rtl;
             lines.letter = ink.map(|ink| if rtl { 0.0 } else { letter_indent } - ink.left);
             let mut hyphens = super::hyphens::Lines::new(&inline_layout.hyphens);
             let mut clones = super::clones::Lines::new(
@@ -1244,6 +1261,22 @@ impl LayoutPassState<'_> {
             inline_layout.forced_lines = forced_lines;
             if hyphenated {
                 place_lines(&mut inline_layout, &[], width, scale);
+            }
+            if starts[0] != starts[1] {
+                let lines = inline_layout.layout.lines();
+                let moved = lines.map(|line| {
+                    let reason = line.break_reason();
+                    let goes_on = matches!(
+                        reason,
+                        parley::BreakReason::Regular | parley::BreakReason::Emergency
+                    );
+                    Point {
+                        x: starts[usize::from(goes_on)] / scale,
+                        y: 0.0,
+                    }
+                });
+                let moved: Vec<_> = moved.collect();
+                place_lines(&mut inline_layout, &moved, width, scale);
             }
             // acrender: justified lines are stretched between ideographs too
             let justified = super::justify::Justified {

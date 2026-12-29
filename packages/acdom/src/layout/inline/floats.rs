@@ -86,6 +86,10 @@ pub(super) struct LinesBesideFloats {
     pub cleared: f32,
     /// How many of the root's floats (in tree order) are placed.
     pub placed: usize,
+    /// The lines start at the right.
+    pub is_rtl: bool,
+    /// See [`super::before_slack`].
+    pub before: f32,
     /// Where the line of an initial letter starts, which nothing is beside, in device pixels.
     pub letter: Option<f32>,
     /// The initial letter the line starts with.
@@ -177,6 +181,8 @@ impl LinesBesideFloats {
             skipped: 0.0,
             cleared: f32::NEG_INFINITY,
             placed: 0,
+            is_rtl: false,
+            before: 0.0,
             letter: None,
             initial: None,
             above_floats: None,
@@ -326,7 +332,7 @@ impl LinesBesideFloats {
     /// Where the line starts in `slot` and how wide it can be; `None` for all of the root's width.
     fn room(&self, slot: &ContentSlot) -> Option<(f32, f32)> {
         let (start, end) = match slot.segment_id {
-            Some(_) => (slot.x, slot.x + slot.width.max(0.0)),
+            Some(_) => (slot.x, slot.x + slot.width),
             None => (0.0, self.width / self.scale),
         };
         let (start, end) = match &self.initial {
@@ -348,6 +354,8 @@ impl LinesBesideFloats {
                 (start, if own { letter.edge } else { end })
             }
         };
+        // (without any, the line goes out of it from the side it starts at)
+        let start = if self.is_rtl { start.min(end) } else { start };
         Some((start, (end - start).max(0.0)))
     }
 
@@ -424,13 +432,13 @@ impl LinesBesideFloats {
             let room = width * self.scale + super::slack(self.scale);
             (self.edges).give(
                 state,
-                x * self.scale,
+                x * self.scale + self.before,
                 room,
                 self.width + super::slack(self.scale),
             );
         } else {
             let room = self.width + super::slack(self.scale);
-            self.edges.give(state, 0.0, room, room);
+            self.edges.give(state, self.before, room, room);
         }
         let top = f64::from(self.top() * self.scale);
         if top > state.line_y() + f64::from(SLACK) {
@@ -844,7 +852,7 @@ mod tests {
             ),
             (
                 format!("{both}<div dir=rtl><i></i><br style='clear: inline-end'><i></i></div>"),
-                "110.015625 0, 110.015625 50, 70",
+                "110 0, 110 50, 70",
             ),
             // (with nothing after it, it ends under them)
             (format!("{LEFT}<i></i><br clear=all>"), "30 0, 50"),
