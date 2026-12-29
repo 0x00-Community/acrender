@@ -327,6 +327,10 @@ impl ResourceHandler<ImportHandler> {
 }
 
 impl NetHandler for ResourceHandler<ImportHandler> {
+    fn asked_by_styles(&self) -> bool {
+        true
+    }
+
     fn destination(&self) -> &'static str {
         "style"
     }
@@ -406,6 +410,10 @@ struct FontHandler {
 }
 
 impl NetHandler for ResourceHandler<FontHandler> {
+    fn asked_by_styles(&self) -> bool {
+        true
+    }
+
     fn destination(&self) -> &'static str {
         "font"
     }
@@ -480,6 +488,11 @@ impl SvgFileHandler {
 
 #[cfg(feature = "svg")]
 impl NetHandler for ResourceHandler<SvgFileHandler> {
+    /// (or an element does, a `<use>`: there is no telling them apart here)
+    fn asked_by_styles(&self) -> bool {
+        true
+    }
+
     fn destination(&self) -> &'static str {
         "image"
     }
@@ -509,6 +522,8 @@ pub struct ImageHandler {
     key: ImageKey,
     /// acrender: see NetHandler::opaque
     opaque: bool,
+    /// acrender: see NetHandler::asked_by_styles
+    by_styles: bool,
     /// acrender: the fragment of the image's URL, percent-decoded, which says what an SVG shows
     #[cfg(feature = "svg")]
     fragment: Option<String>,
@@ -524,6 +539,7 @@ impl ImageHandler {
         Self {
             key: ImageKey::new(url.as_str(), cors),
             opaque: false,
+            by_styles: false,
             #[cfg(feature = "svg")]
             fragment: (url.fragment().filter(|fragment| !fragment.is_empty())).map(|fragment| {
                 let decoded = percent_encoding::percent_decode_str(fragment);
@@ -541,6 +557,14 @@ impl ImageHandler {
         Self {
             #[cfg(feature = "svg")]
             images,
+            ..self
+        }
+    }
+
+    /// acrender: a property names the image
+    pub(crate) fn of_styles(self) -> Self {
+        Self {
+            by_styles: true,
             ..self
         }
     }
@@ -570,6 +594,10 @@ impl NetHandler for ResourceHandler<ImageHandler> {
     // acrender: see ImageKey
     fn cors(&self) -> &'static str {
         self.data.key.cors
+    }
+
+    fn asked_by_styles(&self) -> bool {
+        self.data.by_styles
     }
 
     // acrender: see NetHandler::opaque; the decoded image is not origin-clean

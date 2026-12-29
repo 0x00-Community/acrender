@@ -729,6 +729,45 @@ mod tests {
     }
 
     #[test]
+    fn a_request_says_whether_the_styles_ask_for_it() {
+        #[derive(Default)]
+        struct Asked(Mutex<Vec<(String, bool)>>);
+        impl NetProvider for Asked {
+            fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+                let asked = (request.url.path().to_owned(), handler.asked_by_styles());
+                self.0.lock().unwrap().push(asked);
+                if request.url.path() == "/a.css" {
+                    let text = "@import 'b.css'; @font-face { font-family: f; src: url(f.woff) } \
+                                div { background: url(c.png); font-family: f }";
+                    handler.bytes(request.url.to_string(), Bytes::from_static(text.as_bytes()));
+                }
+            }
+        }
+        let net = Arc::new(Asked::default());
+        let config = DocumentConfig {
+            net_provider: Some(net.clone()),
+            base_url: Some("https://page.example/".into()),
+            ..Default::default()
+        };
+        let html = "<link rel=stylesheet href=a.css><img src=d.png><div>text</div>";
+        let mut doc = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let mut asked = net.0.lock().unwrap().clone();
+        asked.sort();
+        let asked: Vec<_> = asked.iter().map(|(url, of)| (url.as_str(), *of)).collect();
+        assert_eq!(
+            asked,
+            [
+                ("/a.css", false),
+                ("/b.css", true),
+                ("/c.png", true),
+                ("/d.png", false),
+                ("/f.woff", true)
+            ]
+        );
+    }
+
+    #[test]
     fn a_lazy_image_waits_until_it_is_asked_for() {
         #[derive(Default)]
         struct Asked(Mutex<Vec<String>>);

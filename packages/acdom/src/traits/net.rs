@@ -62,6 +62,13 @@ pub trait NetHandler: Send + Sync + 'static {
         false
     }
 
+    /// acrender: the document's styles ask for it (an `@import`, a font, an image a property names)
+    /// and not an element, so a provider that tells the page of its loads can say so, and can leave
+    /// out those of styles the page may not read (see `opaque`)
+    fn asked_by_styles(&self) -> bool {
+        false
+    }
+
     /// acrender: the request has no usable response (not found, refused, a status or type its
     /// destination does not take). A handler for which no bytes and no response are the same
     /// thing leaves this as it is; a stylesheet overrides it, an empty sheet being a loaded one

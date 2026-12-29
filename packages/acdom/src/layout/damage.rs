@@ -861,7 +861,7 @@ impl BaseDocument {
                 self.tx.clone(),
                 None, // Don't pass node_id, we'll handle via pending_images
                 self.shell_provider.clone(),
-                ImageHandler::new(&url, "").parsing_into(self.svg_images()), // acrender
+                (ImageHandler::new(&url, "").of_styles()).parsing_into(self.svg_images()), // acrender
             ),
         );
         ImageResourceData::new(url)
