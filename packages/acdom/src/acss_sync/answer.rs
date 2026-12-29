@@ -256,7 +256,7 @@ impl AcssInputs<'_> {
             grid: matches!(
                 display,
                 Display::Pair {
-                    inside: Inside::Grid,
+                    inside: Inside::Grid | Inside::GridLanes,
                     ..
                 }
             ),
@@ -345,7 +345,7 @@ impl AcssInputs<'_> {
                     return matches!(
                         display,
                         Display::Pair {
-                            inside: Inside::Flex | Inside::Grid,
+                            inside: Inside::Flex | Inside::Grid | Inside::GridLanes,
                             ..
                         }
                     );

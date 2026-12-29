@@ -10,6 +10,7 @@
 //! Three sizes Taffy asks for before that are measured by the box around it, as limits of
 //! `min-content` are (`layout::limits`): `flex-basis`, `min-width` and the like, and both sizes of
 //! a positioned box.
+use crate::layout::display::LaysOut as _;
 use acss::values::calc::{ComputedLp, Node};
 use acss::values::calc_size::{Basis, CalcSize, SizeKeyword};
 use acss::values::flex::FlexBasisOf;
@@ -471,8 +472,7 @@ impl LayoutPassState<'_> {
             return;
         }
         let parent = self.nodes[dom_node_id(node_id)].layout_parent.get();
-        let in_grid =
-            parent.is_some_and(|parent| self.nodes[parent].taffy_display() == taffy::Display::Grid);
+        let in_grid = parent.is_some_and(|parent| self.nodes[parent].taffy_display().is_grid());
         self.sized_by_calc =
             (in_grid && self.calc_sizes(node_id, inputs).is_some()).then_some((node_id, size));
     }

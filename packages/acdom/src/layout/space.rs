@@ -27,7 +27,6 @@ use acss::values::transform::{
 use acss::values::ui::{ViewTransitionName, WillChange};
 use kurbo::{Affine, Point, Rect};
 
-use crate::layout::display::DisplayInside;
 use crate::traits::node_id::NodeId;
 use crate::{BaseDocument, Node};
 
@@ -204,9 +203,8 @@ impl Node {
 
     /// Whether its children are flex or grid items
     fn lays_out_items(&self) -> bool {
-        self.display_style().is_some_and(|display| {
-            matches!(display.inside(), DisplayInside::Flex | DisplayInside::Grid)
-        })
+        self.display_style()
+            .is_some_and(|display| display.inside().holds_items())
     }
 
     /// Whether a transform is given to it, even one that leaves it where it is, or `will-change`

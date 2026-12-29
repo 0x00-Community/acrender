@@ -1,5 +1,6 @@
 //! acrender: the widths of the columns of a table (CSS 2 §17.5.2, as Chrome does it), from the
 //! widths of its `<col>`s and cells and, unless its layout is fixed, from the contents of the cells
+use crate::layout::display::LaysOut as _;
 use taffy::{
     LayoutInput, MaybeMath as _, MaybeResolve as _, ResolveOrZero as _, RunMode, SizingMode,
     prelude::*,
@@ -551,10 +552,7 @@ impl LayoutPassState<'_> {
                 let node = &self.nodes[id];
                 node.table_context().is_some()
                     || node.is_table_cell()
-                    || matches!(
-                        node.taffy_display(),
-                        taffy::Display::Flex | taffy::Display::Grid
-                    )
+                    || node.taffy_display().holds_items()
             })
     }
 

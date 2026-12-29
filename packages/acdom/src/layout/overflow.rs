@@ -191,17 +191,21 @@ impl LayoutPassState<'_> {
 impl Node {
     /// What the tracks of a grid container take, those without an item too, from its border box
     pub(super) fn grid_tracks(&self) -> Option<taffy::Rect<f32>> {
-        let taffy::DetailedLayoutInfo::Grid(grid) = &self.element_data()?.detailed_layout_info
-        else {
-            return None;
-        };
         let across = |tracks: &taffy::DetailedGridTracksInfo| {
             let ends = tracks.positions.iter();
             let ends = ends.map(|track| (track.start.min(track.end), track.start.max(track.end)));
             ends.reduce(|all, track| (all.0.min(track.0), all.1.max(track.1)))
         };
-        let (left, right) = across(&grid.columns)?;
-        let (top, bottom) = across(&grid.rows)?;
+        // (lanes have no tracks along them: only what is in them counts there)
+        let nothing = (f32::INFINITY, f32::NEG_INFINITY);
+        let ((left, right), (top, bottom)) = match &self.element_data()?.detailed_layout_info {
+            taffy::DetailedLayoutInfo::Grid(grid) => (across(&grid.columns)?, across(&grid.rows)?),
+            taffy::DetailedLayoutInfo::GridLanes(lanes) => match lanes.columns() {
+                Some(columns) => (across(columns)?, nothing),
+                None => (nothing, across(&lanes.tracks)?),
+            },
+            _ => return None,
+        };
         Some(taffy::Rect {
             left,
             top,

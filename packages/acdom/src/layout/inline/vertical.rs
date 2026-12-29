@@ -2,6 +2,7 @@
 //! baselines of their letters (css-writing-modes-4 §4.2), and ideographs stand upright in it. The lines are
 //! laid out as horizontal ones and turned (`node::LineSpace`): a baseline in the middle is one that is
 //! that far under the letters', and text that stands upright is turned back where it is painted.
+use crate::layout::display::LaysOut as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -763,11 +764,7 @@ impl LayoutPassState<'_> {
         }
         let container = self.nodes[node].layout_parent.get();
         let container = container.map(|id| &self.nodes[id]).filter(|container| {
-            container.table_context().is_none()
-                && matches!(
-                    container.taffy_display(),
-                    taffy::Display::Flex | taffy::Display::Grid
-                )
+            container.table_context().is_none() && container.taffy_display().holds_items()
         });
         let is_central =
             |container: &crate::Node| container.style().is_some_and(|s| Stand::of(s).is_some());

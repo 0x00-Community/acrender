@@ -26,6 +26,7 @@ pub enum DisplayInside {
     FlowRoot,
     Flex,
     Grid,
+    GridLanes,
     Table,
     TableRowGroup,
     TableColumn,
@@ -34,6 +35,34 @@ pub enum DisplayInside {
     TableFooterGroup,
     TableRow,
     TableCell,
+}
+
+impl DisplayInside {
+    /// `grid` and `grid-lanes`
+    pub fn is_grid(self) -> bool {
+        matches!(self, DisplayInside::Grid | DisplayInside::GridLanes)
+    }
+
+    /// Whether what is in such a box is a flex or grid item
+    pub fn holds_items(self) -> bool {
+        self == DisplayInside::Flex || self.is_grid()
+    }
+}
+
+/// The same of the layout Taffy knows a box to have
+pub(crate) trait LaysOut {
+    fn is_grid(&self) -> bool;
+    fn holds_items(&self) -> bool;
+}
+
+impl LaysOut for taffy::Display {
+    fn is_grid(&self) -> bool {
+        matches!(self, taffy::Display::Grid | taffy::Display::GridLanes)
+    }
+
+    fn holds_items(&self) -> bool {
+        *self == taffy::Display::Flex || self.is_grid()
+    }
 }
 
 impl DisplayInside {
@@ -144,6 +173,7 @@ impl Display {
                     Inside::Table => DisplayInside::Table,
                     Inside::Flex | Inside::WebkitBox => DisplayInside::Flex,
                     Inside::Grid => DisplayInside::Grid,
+                    Inside::GridLanes => DisplayInside::GridLanes,
                 },
                 list_item,
             },
@@ -214,6 +244,8 @@ impl Display {
             (O::Inline, I::FlowRoot) => "inline-block",
             (O::Inline, I::Flex) => "inline-flex",
             (O::Inline, I::Grid) => "inline-grid",
+            (O::Inline, I::GridLanes) => "inline-grid-lanes",
+            (_, I::GridLanes) => "grid-lanes",
             (O::Inline, I::Table) => "inline-table",
             (O::TableCaption, _) => "table-caption",
             (_, I::Flow) => "block",

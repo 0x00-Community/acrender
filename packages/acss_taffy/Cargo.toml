@@ -19,7 +19,7 @@ default = ["std", "block", "flexbox", "grid"]
 std = ["taffy/std"]
 block = ["taffy/block_layout"]
 flexbox = ["taffy/flexbox", "taffy/flexbox_balance"]
-grid = ["taffy/grid"]
+grid = ["taffy/grid", "taffy/grid_lanes"]
 floats = ["taffy/float_layout"]
 # vertical writing modes: getters in the axes of the algorithm laying the box out (see frame.rs)
 writing-mode = []

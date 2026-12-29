@@ -99,12 +99,9 @@ impl BaseDocument {
     /// container, and what its element inherits of being inert is not for it but what the group does
     fn marker_in_group(&self, marker: &Node, mut style: Arc<ComputedStyle>) -> Arc<ComputedStyle> {
         let group = marker.parent.and_then(|group| self.nodes.get(group));
-        let of_items = group.and_then(Node::display_style).is_some_and(|display| {
-            matches!(
-                display.inside(),
-                crate::DisplayInside::Flex | crate::DisplayInside::Grid
-            )
-        });
+        let of_items = group
+            .and_then(Node::display_style)
+            .is_some_and(|display| display.inside().holds_items());
         let display = style.groups.display().blockified(false);
         if of_items && display != *style.groups.display() {
             Arc::make_mut(&mut Arc::make_mut(&mut style).groups.flow).display = display;

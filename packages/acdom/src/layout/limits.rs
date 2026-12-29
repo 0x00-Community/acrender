@@ -6,6 +6,7 @@
 //! A table is no smaller than its contents, whatever its limits (css-tables-3 §3.8.1), and its
 //! `height` is that of its grid, which its captions add to. A block container leaves both to the
 //! table; to flex and grid containers and a containing block they are limits of the kind above.
+use crate::layout::display::LaysOut as _;
 use acss::values::length::SizeOf;
 use acss_taffy::ContentLimits;
 use taffy::{
@@ -223,7 +224,7 @@ impl LayoutPassState<'_> {
         let inner = self.inner_size(node_id, inputs);
         // (its items are as wide as their contents then, not as the room there is)
         let of_items = self.finds_width_of_contents(node_id, inputs);
-        let grid = self.nodes[dom_node_id(node_id)].taffy_display() == taffy::Display::Grid;
+        let grid = self.nodes[dom_node_id(node_id)].taffy_display().is_grid();
         for limits in limited {
             let (child, mut keywords) = (limits.child, limits.keywords);
             let calc = limits.calc;
@@ -265,10 +266,9 @@ impl LayoutPassState<'_> {
         let any = any.iter().any(Option::is_some) && !node.is_table_cell();
         let table = node.flags.is_table_root()
             && !node.is_out_of_flow()
-            && matches!(
-                self.nodes[dom_node_id(parent)].taffy_display(),
-                taffy::Display::Flex | taffy::Display::Grid
-            )
+            && self.nodes[dom_node_id(parent)]
+                .taffy_display()
+                .holds_items()
             && !self.nodes[dom_node_id(parent)].flags.is_table_root()
             && self.is_parallel(child);
         let replaced = || {

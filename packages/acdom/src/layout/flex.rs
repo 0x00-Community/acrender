@@ -131,7 +131,7 @@ impl LayoutPassState<'_> {
         let kind = match node.taffy_display() {
             taffy::Display::Flex if self.is_column(node_id) => Kind::Column,
             taffy::Display::Flex => Kind::Row,
-            taffy::Display::Grid => Kind::Grid,
+            taffy::Display::Grid | taffy::Display::GridLanes => Kind::Grid,
             _ => return None,
         };
         let style = self.get_core_container_style(node_id);
@@ -358,11 +358,18 @@ impl LayoutPassState<'_> {
         {
             return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
         }
-        let mut output = compute_grid_layout(self, node_id, inputs);
+        let mut output = self.lay_out_tracks(node_id, inputs);
         if inputs.run_mode == RunMode::PerformLayout {
             self.add_tracks_to_overflow(node_id, inputs, &mut output);
         }
         output
+    }
+
+    fn lay_out_tracks(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        match self.nodes[dom_node_id(node_id)].taffy_display() {
+            taffy::Display::GridLanes => self.compute_lanes(node_id, inputs),
+            _ => compute_grid_layout(self, node_id, inputs),
+        }
     }
 
     /// How wide the container `node_id` is (its border box), if that depends on its contents
@@ -378,7 +385,7 @@ impl LayoutPassState<'_> {
             let mut of_room = |room: AvailableSpace| {
                 let mut inputs = inputs;
                 inputs.available_space.width = room;
-                compute_grid_layout(self, node_id, inputs).size.width
+                self.lay_out_tracks(node_id, inputs).size.width
             };
             let AvailableSpace::Definite(room) = inputs.available_space.width else {
                 return None;

@@ -6,8 +6,14 @@
 //! [`resolve_calc_value`] when resolving lengths during layout.
 
 mod frame;
+#[cfg(feature = "grid")]
+mod turned;
 mod wrapper;
 pub use frame::Frame;
+#[cfg(feature = "grid")]
+pub use turned::{TurnedTracks, turned_name};
+#[cfg(feature = "grid")]
+pub use wrapper::Mirror;
 #[cfg(feature = "grid")]
 pub use wrapper::{AutoTracks, LineNames, Repetition, TemplateTracks, Tracks};
 pub use wrapper::{ContentLimits, LegendBand, RootBox, StyleFlags, TaffyAcssStyle};

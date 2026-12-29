@@ -192,7 +192,7 @@ impl LayoutPassState<'_> {
             taffy::Display::Flex if !self.nodes[parent].is_column_flex_container() => {
                 Some(self.room_without_a_size(node_id, parent_wm))
             }
-            taffy::Display::Grid => {
+            taffy::Display::Grid | taffy::Display::GridLanes => {
                 let (least, most) = self.limits_of_content(parent);
                 Some(most?.max(least.unwrap_or(0.0)))
             }

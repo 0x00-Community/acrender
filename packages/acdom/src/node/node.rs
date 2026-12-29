@@ -1996,9 +1996,9 @@ impl Node {
         }
         let inline =
             Display::from_acss(*style.groups.display()).outside() == DisplayOutside::Inline;
-        let item = parent.display_style().is_some_and(|display| {
-            matches!(display.inside(), DisplayInside::Flex | DisplayInside::Grid)
-        });
+        let item = parent
+            .display_style()
+            .is_some_and(|display| display.inside().holds_items());
         (inline || item).then_some(FlowPhase::InlineContent)
     }
 

@@ -8,10 +8,13 @@ use acss::ComputedStyle;
 use acss::properties::keywords::{BorderStyle, FlexDirection, RuleBreak, RuleVisibilityItems};
 use acss::values::gaps::{ComputedInsetValue, Count, GapItem, GapList, RepeatCount};
 use acss_taffy::{Frame, convert};
+use lanes::Lanes;
 use taffy::{
     AlignContentKeyword, AlignmentSafety, CoreStyle as _, DetailedLayoutInfo, Direction, FlexWrap,
     FlexboxContainerStyle as _,
 };
+
+mod lanes;
 
 /// Where a piece of a rule is, in physical coordinates from the container's border box
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -184,9 +187,19 @@ struct Gap {
 #[derive(Clone, Copy)]
 struct Junction {
     span: Span,
-    /// Whether an item on each side goes on over it, so that nothing shows it
-    hidden: bool,
+    passes: Passes,
     join: Join,
+}
+
+/// Which rules go on over a junction
+#[derive(Clone, Copy, PartialEq)]
+enum Passes {
+    /// Those that do not end where others meet them
+    AtOthers,
+    /// Those that do too: an item on each side goes on over it, so that nothing shows it
+    Hidden,
+    /// Only those that go on over items: one is in it
+    UnderItems,
 }
 
 #[derive(Clone, Copy)]
@@ -235,7 +248,11 @@ impl Gap {
         let goes_on = |segment: usize| {
             segment < last
                 && !is_blocked(segment + 1)
-                && (breaks != RuleBreak::Intersection || self.junctions[segment].hidden)
+                && match self.junctions[segment].passes {
+                    Passes::AtOthers => breaks != RuleBreak::Intersection,
+                    Passes::Hidden => true,
+                    Passes::UnderItems => breaks == RuleBreak::None,
+                }
         };
         let mut pieces = Vec::new();
         let mut from = None;
@@ -315,6 +332,44 @@ fn edge(at: f32) -> GapEnd {
     }
 }
 
+/// The content box of a container
+fn content_of(node: &Node, axes: &Axes) -> (Span, Span) {
+    let layout = node.final_layout();
+    let (border, padding) = (layout.border, layout.padding);
+    let bars = node.insets_of_bars(layout);
+    let insets = axes.frame.logical_rect(taffy::Rect {
+        left: border.left + padding.left + bars.left,
+        top: border.top + padding.top,
+        right: border.right + padding.right + bars.right,
+        bottom: border.bottom + padding.bottom + bars.bottom,
+    });
+    axes.of(taffy::Rect {
+        left: insets.left,
+        top: insets.top,
+        right: axes.size.width - insets.right,
+        bottom: axes.size.height - insets.bottom,
+    })
+}
+
+/// The border box and the margin box of an item
+fn boxes_of(item: &Node, axes: &Axes) -> ((Span, Span), (Span, Span)) {
+    let layout = item.unrounded_layout();
+    let (at, size, margin) = (layout.location, layout.size, layout.margin);
+    let border_box = taffy::Rect {
+        left: at.x,
+        top: at.y,
+        right: at.x + size.width,
+        bottom: at.y + size.height,
+    };
+    let around = taffy::Rect {
+        left: border_box.left - margin.left,
+        top: border_box.top - margin.top,
+        right: border_box.right + margin.right,
+        bottom: border_box.bottom + margin.bottom,
+    };
+    (axes.of(border_box), axes.of(around))
+}
+
 const SHOWN: Segment = Segment {
     blocked: false,
     shows: true,
@@ -353,6 +408,7 @@ impl BaseDocument {
             },
             starts_right: self.layout_style_of(node).direction() == Direction::Rtl,
         };
+        let mut groups = Vec::new();
         let gaps = match node.taffy_display() {
             _ if columns.is_some() => {
                 // (without a word the rules between columns only end at the gaps between lines of them)
@@ -374,11 +430,21 @@ impl BaseDocument {
                 gaps
             }
             taffy::Display::Flex => self.gaps_of_flex(node, &axes, rows),
+            taffy::Display::GridLanes => {
+                let lanes = Lanes::of(self, node, &axes);
+                let lanes = lanes.map(|lanes| lanes.gaps(rows, visible, crossing));
+                groups = lanes.unwrap_or_default();
+                None
+            }
             _ => None,
         };
-        let gaps = gaps.unwrap_or_default();
-        let count = gaps.len();
-        let placed = |(index, gap): (usize, &Gap)| {
+        groups.extend(gaps);
+        // (the gaps between the items of each lane have the values of a list from the first one on)
+        let numbered = groups.iter().flat_map(|gaps| {
+            let numbered = gaps.iter().enumerate();
+            numbered.map(|(index, gap)| (index, gaps.len(), gap))
+        });
+        let placed = |(index, count, gap): (usize, usize, &Gap)| {
             let pieces = gap.pieces(breaks).into_iter();
             let rules = pieces.map(|piece| {
                 let (at, start, end) = axes.placed(rows, gap.at, piece);
@@ -394,7 +460,7 @@ impl BaseDocument {
             });
             rules.collect::<Vec<_>>()
         };
-        gaps.iter().enumerate().flat_map(placed).collect()
+        numbered.flat_map(placed).collect()
     }
 
     /// What the rules in the gaps of `node` take, in CSS px from its border box
@@ -490,29 +556,12 @@ impl FlexLines {
         axes: &Axes,
         (is_column, is_reversed): (bool, bool),
     ) -> Option<Self> {
-        let layout = node.final_layout();
         let style = doc.layout_style_of(node);
-        let content = {
-            let (border, padding) = (layout.border, layout.padding);
-            let bars = node.insets_of_bars(layout);
-            let insets = axes.frame.logical_rect(taffy::Rect {
-                left: border.left + padding.left + bars.left,
-                top: border.top + padding.top,
-                right: border.right + padding.right + bars.right,
-                bottom: border.bottom + padding.bottom + bars.bottom,
-            });
-            axes.of(taffy::Rect {
-                left: insets.left,
-                top: insets.top,
-                right: axes.size.width - insets.right,
-                bottom: axes.size.height - insets.bottom,
-            })
-        };
         let sides = |(x, y): (Span, Span)| match is_column {
             true => (y, x),
             false => (x, y),
         };
-        let (main, cross) = sides(content);
+        let (main, cross) = sides(content_of(node, axes));
         let (gap_along, gap_across) = {
             let gap = style.gap();
             let px = |gap: taffy::LengthPercentage, of: Span| {
@@ -587,7 +636,7 @@ impl FlexLines {
                     Some(last) if span.0 < last.span.1 => last.span.1 = last.span.1.max(span.1),
                     _ => junctions.push(Junction {
                         span,
-                        hidden: false,
+                        passes: Passes::AtOthers,
                         join: Join::Middle,
                     }),
                 }
@@ -709,25 +758,12 @@ impl BaseDocument {
         let in_flow = nodes
             .filter(|item| !item.is_out_of_flow() && item.taffy_display() != taffy::Display::None);
         let measured = in_flow.map(|item| {
-            let layout = item.unrounded_layout();
-            let (at, size, margin) = (layout.location, layout.size, layout.margin);
-            let border_box = taffy::Rect {
-                left: at.x,
-                top: at.y,
-                right: at.x + size.width,
-                bottom: at.y + size.height,
-            };
-            let around = taffy::Rect {
-                left: border_box.left - margin.left,
-                top: border_box.top - margin.top,
-                right: border_box.right + margin.right,
-                bottom: border_box.bottom + margin.bottom,
-            };
-            let (main, cross) = sides(axes.of(around));
+            let (border_box, around) = boxes_of(item, axes);
+            let (main, cross) = sides(around);
             FlexItem {
                 main,
                 cross,
-                margin: sides(axes.of(border_box)).0.0 - main.0,
+                margin: sides(border_box).0.0 - main.0,
                 is_on_baseline: self.is_flex_item_on_baseline(node, item),
             }
         });
@@ -829,7 +865,7 @@ fn gaps_of_grid(
     }
     let junction = |pair: &[Span]| Junction {
         span: (pair[0].1, pair[1].0),
-        hidden: false,
+        passes: Passes::AtOthers,
         join: Join::Across,
     };
     let junctions: Vec<Junction> = crossing.spans.windows(2).map(junction).collect();
@@ -852,7 +888,9 @@ fn gaps_of_grid(
             }
         }
         for (at, junction) in junctions.iter_mut().enumerate() {
-            junction.hidden = over[0][at] && over[1][at];
+            if over[0][at] && over[1][at] {
+                junction.passes = Passes::Hidden;
+            }
         }
         let shows = |at: usize| match visible {
             RuleVisibilityItems::Around => beside[0][at] || beside[1][at],
@@ -949,7 +987,7 @@ fn gaps_of_columns(
             let crossed = crossed[0].max(crossed[1]);
             let junctions = (1..count).map(|column| Junction {
                 span: (place(column) - columns.gap, place(column)),
-                hidden: false,
+                passes: Passes::AtOthers,
                 join: match column <= crossed {
                     true => Join::Middle,
                     false => Join::None,
@@ -984,7 +1022,7 @@ fn gaps_of_columns(
                     let rows = ruled_columns(columns, crossing, &beside(index - 1));
                     Some(Junction {
                         span: (across.top, across.end),
-                        hidden: false,
+                        passes: Passes::AtOthers,
                         join: match gap < rows {
                             true => Join::Across,
                             false => Join::None,
@@ -993,7 +1031,7 @@ fn gaps_of_columns(
                 }
                 Some(_) => Some(Junction {
                     span: (band.top, band.top),
-                    hidden: false,
+                    passes: Passes::AtOthers,
                     join: Join::None,
                 }),
                 None => None,

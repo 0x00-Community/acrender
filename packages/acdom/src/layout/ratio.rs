@@ -7,6 +7,7 @@
 //! gets (`inputs_by_ratio`), and Taffy sees lengths and no ratio. Replaced elements
 //! find both sides themselves (`layout::replaced`), as tables in the flow do (`layout::columns`, `layout::table`), and grid items whose sides are of their grid area
 //! are left to Taffy.
+use crate::layout::display::LaysOut as _;
 use acss_taffy::ContentLimits;
 use taffy::{
     AvailableSpace, CoreStyle as _, FlexboxContainerStyle as _, FlexboxItemStyle, LayoutInput,
@@ -222,7 +223,7 @@ impl LayoutPassState<'_> {
         }
         let place = match parent_node.taffy_display() {
             taffy::Display::Block | taffy::Display::FlowRoot => Place::Flow,
-            taffy::Display::Grid => Place::Grid,
+            taffy::Display::Grid | taffy::Display::GridLanes => Place::Grid,
             taffy::Display::Flex => match self.layout_style_of(parent_node).flex_direction() {
                 taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse => Place::Row,
                 _ => Place::Column,
@@ -599,7 +600,7 @@ impl LayoutPassState<'_> {
         let rtl = style.direction().is_rtl();
         drop(style);
         // A grid gives its positioned boxes areas of their own
-        let grid = self.node_from_id(node_id).taffy_display() == taffy::Display::Grid;
+        let grid = self.node_from_id(node_id).taffy_display().is_grid();
         for candidate in candidates {
             let child = dom_node_id(candidate.node);
             let node = &self.nodes[child];

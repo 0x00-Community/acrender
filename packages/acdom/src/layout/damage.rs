@@ -205,10 +205,10 @@ impl BaseDocument {
         // alongside `REORDER_CHILDREN`) plus `CONSTRUCT_DESCENDENT` so that a
         // traversal gated on it still reaches this container.
         let reorder = damage_from_children.contains(REORDER_CHILDREN)
-            && matches!(
-                self.nodes[node_id].display_constructed_as().inside(),
-                DisplayInside::Flex | DisplayInside::Grid
-            );
+            && self.nodes[node_id]
+                .display_constructed_as()
+                .inside()
+                .holds_items();
         damage_from_children.remove(REORDER_CHILDREN);
         // acrender: what a table keeps of its parts changed: those hand it to their table, or to the
         // box that holds an anonymous one

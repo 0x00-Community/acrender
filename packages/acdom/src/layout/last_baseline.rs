@@ -110,7 +110,7 @@ impl LayoutPassState<'_> {
         let own: Baselines = child.layout_data().baselines;
         let own = match child.taffy_display() {
             _ if child.flags.is_table_root() => None,
-            Display::Flex | Display::Grid => own.first,
+            Display::Flex | Display::Grid | Display::GridLanes => own.first,
             _ => own.last,
         };
         own.map(|own| top + own)

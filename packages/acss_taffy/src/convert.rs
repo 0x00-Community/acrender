@@ -24,9 +24,11 @@ use taffy::style_helpers::*;
 
 #[cfg(feature = "grid")]
 use acss::values::grid::{
-    BreadthOf, ComputedTrackSize, GridAutoFlow, GridLineOf, GridTemplateAreas, GridTemplateOf,
-    RepeatCount, TrackItem, TrackSizeOf,
+    BreadthOf, ComputedTrackSize, GridLanesDirection, GridLineOf, GridTemplateAreas,
+    GridTemplateOf, RepeatCount, TrackItem, TrackSizeOf,
 };
+#[cfg(feature = "grid")]
+use acss::values::misc::FitToleranceOf;
 
 /// The type of `<custom-ident>`s (grid line and area names) handed to Taffy. acss keeps names as
 /// `String`, so line names can be lent to Taffy without copying.
@@ -463,6 +465,11 @@ pub fn display(input: Display) -> taffy::Display {
             inside: Inside::Grid,
             ..
         } => taffy::Display::Grid,
+        #[cfg(feature = "grid")]
+        Display::Pair {
+            inside: Inside::GridLanes,
+            ..
+        } => taffy::Display::GridLanes,
         #[cfg(feature = "flexbox")]
         Display::Pair {
             inside: Inside::WebkitBox,
@@ -1066,14 +1073,52 @@ pub fn clear(input: keywords::Clear) -> taffy::Clear {
 // CSS Grid styles
 // ===============
 
+/// Which way items without a place are placed, and whether they go back to fill holes: that is what
+/// `grid-lanes-pack` says in `display: grid-lanes`, and `grid-auto-flow` in a grid
 #[inline]
 #[cfg(feature = "grid")]
-pub fn grid_auto_flow(input: GridAutoFlow) -> taffy::GridAutoFlow {
-    match (input.column, input.dense) {
+pub fn grid_auto_flow(style: &ComputedStyle) -> taffy::GridAutoFlow {
+    let g = &style.groups;
+    let flow = *g.grid_auto_flow();
+    let is_lanes = matches!(
+        g.display(),
+        Display::Pair {
+            inside: Inside::GridLanes,
+            ..
+        }
+    );
+    let dense = match is_lanes {
+        true => *g.grid_lanes_pack() == keywords::GridLanesPack::Dense,
+        false => flow.dense,
+    };
+    match (flow.column, dense) {
         (false, false) => taffy::GridAutoFlow::Row,
         (false, true) => taffy::GridAutoFlow::RowDense,
         (true, false) => taffy::GridAutoFlow::Column,
         (true, true) => taffy::GridAutoFlow::ColumnDense,
+    }
+}
+
+/// Which way the tracks of `display: grid-lanes` run (Taffy has no reversed ones)
+#[inline]
+#[cfg(feature = "grid")]
+pub fn grid_lanes_direction(input: GridLanesDirection) -> taffy::GridLanesDirection {
+    match input {
+        GridLanesDirection::Normal => taffy::GridLanesDirection::Normal,
+        GridLanesDirection::Along { column: false, .. } => taffy::GridLanesDirection::Row,
+        GridLanesDirection::Along { column: true, .. } => taffy::GridLanesDirection::Column,
+    }
+}
+
+/// `fit-tolerance`; `normal` is an em (css-grid-3 §4.3)
+#[inline]
+#[cfg(feature = "grid")]
+pub fn fit_tolerance(style: &ComputedStyle, used: Used<'_>) -> taffy::FitTolerance {
+    let g = &style.groups;
+    match g.fit_tolerance() {
+        FitToleranceOf::Normal => taffy::FitTolerance::length(g.font_size().px * used.zoom),
+        FitToleranceOf::Infinite => taffy::FitTolerance::INFINITE,
+        FitToleranceOf::Lp(lp) => taffy::FitTolerance(length_percentage(lp, used)),
     }
 }
 
@@ -1392,7 +1437,11 @@ pub fn to_taffy_style(
         flex_basis: self::flex_basis(g.flex_basis(), used),
 
         #[cfg(feature = "grid")]
-        grid_auto_flow: self::grid_auto_flow(*g.grid_auto_flow()),
+        grid_auto_flow: self::grid_auto_flow(style),
+        #[cfg(feature = "grid")]
+        grid_lanes_direction: self::grid_lanes_direction(*g.grid_lanes_direction()),
+        #[cfg(feature = "grid")]
+        fit_tolerance: self::fit_tolerance(style, used),
         #[cfg(feature = "grid")]
         grid_template_rows: self::grid_template_tracks(g.grid_template_rows(), used),
         #[cfg(feature = "grid")]

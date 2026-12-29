@@ -38,10 +38,12 @@ taffy = { version = "=0.17.0", default-features = false, features = [
     "flexbox",
     "flexbox_balance",
     "grid",
+    "grid_lanes",
     "block_layout",
     "content_size",
     "calc",
     "detailed_layout_info",
+    "taffy_tree",
 ] }
 parley = { version = "=0.14.0", default-features = false, features = ["std"] }
 parley_engine = { version = "=0.14.0", default-features = false, features = ["std"] } # what parley uses

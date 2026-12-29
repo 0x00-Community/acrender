@@ -71,7 +71,7 @@ impl BaseDocument {
         let style = container.style()?;
         let display = container.display_constructed_as();
         let is_flex = display.inside() == DisplayInside::Flex;
-        let is_grid = display.inside() == DisplayInside::Grid;
+        let is_grid = display.inside().is_grid();
         let is_block = matches!(
             display.inside(),
             DisplayInside::Flow | DisplayInside::FlowRoot

@@ -7,6 +7,7 @@
 //! The result replaces `scrollable_overflow_rect` in `final_layout`, which everything that scrolls
 //! or measures reads; that of the layout is kept beside it ([`Moved`]) for when it is worked out
 //! again. A rounding of the layout keeps the replaced one until then (`Node::laid_out`).
+use crate::layout::display::LaysOut as _;
 use acss::properties::keywords::Position;
 use kurbo::Rect;
 use taffy::{CoreStyle as _, ScrollableOverflow};
@@ -242,6 +243,7 @@ impl BaseDocument {
                 | taffy::Display::Flex
                 | taffy::Display::FlowRoot
                 | taffy::Display::Grid
+                | taffy::Display::GridLanes
         );
         ordinary
             && node.layout_data().columns.is_none()
@@ -311,7 +313,7 @@ impl BaseDocument {
             }
         }
         if scrolls
-            && node.taffy_display() == taffy::Display::Grid
+            && node.taffy_display().is_grid()
             && let Some(tracks) = node.grid_tracks()
         {
             let (x, y) = (border.left, border.top);

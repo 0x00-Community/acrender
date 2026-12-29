@@ -1329,9 +1329,6 @@ impl LayoutPassState<'_> {
         use taffy::{GridItemStyle as _, LayoutContainingBlock as _};
         let (owner, node) = (contained.owner, crate::taffy_node_id(id));
         let info = self.get_detailed_layout_info(crate::taffy_node_id(owner));
-        let taffy::DetailedLayoutInfo::Grid(grid) = info else {
-            return contained.area;
-        };
         let (at, size) = (contained.area.offset, contained.area.size);
         let whole = taffy::Rect {
             left: at.x,
@@ -1341,7 +1338,16 @@ impl LayoutPassState<'_> {
         };
         let style = self.get_oof_item_style(node);
         let (row, column) = (style.grid_row(), style.grid_column());
-        let area = grid.resolve_absolute_grid_area(row, column, contained.direction, whole);
+        let direction = contained.direction;
+        let area = match info {
+            taffy::DetailedLayoutInfo::Grid(grid) => {
+                grid.resolve_absolute_grid_area(row, column, direction, whole)
+            }
+            taffy::DetailedLayoutInfo::GridLanes(lanes) => {
+                lanes.resolve_absolute_grid_area(row, column, direction, whole)
+            }
+            _ => return contained.area,
+        };
         taffy::OofPositioningArea {
             size: taffy::Size {
                 width: area.right - area.left,

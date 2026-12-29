@@ -86,6 +86,7 @@ impl Node {
                 | DisplayInside::FlowRoot
                 | DisplayInside::Flex
                 | DisplayInside::Grid
+                | DisplayInside::GridLanes
         ) || (display.inside() == DisplayInside::Flow
             && display.outside() == DisplayOutside::Inline)
             || self.flags.is_inline_root()

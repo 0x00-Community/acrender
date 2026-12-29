@@ -22,6 +22,7 @@ mod pieces;
 #[cfg(test)]
 mod tests;
 
+use crate::layout::display::LaysOut as _;
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
@@ -1204,12 +1205,8 @@ impl LayoutPassState<'_> {
     /// or grid container aligns it with all of its content
     fn comes_before(&self, node: crate::NodeId, placed: crate::NodeId) -> bool {
         let parent = self.nodes[placed].parent;
-        parent.is_none_or(|parent| {
-            matches!(
-                self.nodes[parent].taffy_display(),
-                taffy::Display::Flex | taffy::Display::Grid
-            )
-        }) || self.tree_order(node, placed).is_lt()
+        parent.is_none_or(|parent| self.nodes[parent].taffy_display().holds_items())
+            || self.tree_order(node, placed).is_lt()
     }
 
     fn is_table_like(&self, node: &Node) -> bool {

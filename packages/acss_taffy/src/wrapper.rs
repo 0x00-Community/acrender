@@ -1,4 +1,6 @@
 use std::ops::Deref;
+#[cfg(feature = "grid")]
+use std::sync::Arc;
 
 use acss::ComputedStyle;
 use acss::properties::keywords;
@@ -8,10 +10,14 @@ use bitflags::bitflags;
 
 use crate::convert::{self, CalcHandles, Ident, Used};
 use crate::frame::Frame;
+#[cfg(feature = "grid")]
+use crate::turned::TurnedTracks;
 use taffy::ResolveOrZero;
 
 #[cfg(feature = "grid")]
-use acss::values::grid::{ComputedTrackSize, GridTemplateAreas, RepeatCount, TrackItem};
+use acss::values::grid::{
+    ComputedTrackSize, GridLineOf, GridTemplateAreas, RepeatCount, TrackItem,
+};
 
 bitflags! {
     /// Style information Taffy needs that is not part of the acss [`ComputedStyle`]
@@ -169,6 +175,75 @@ pub struct RootBox {
     pub margin: taffy::Line<f32>,
 }
 
+/// How lanes are turned over (`grid-lanes-direction` with `track-reverse` or `fill-reverse`): Taffy lays
+/// them out from the other side, with what it knows of their sides and alignments turned over too,
+/// and where everything is is turned back then
+#[cfg(feature = "grid")]
+#[derive(Clone, Debug)]
+pub struct Mirror {
+    pub across: bool,
+    pub down: bool,
+    /// Whether the tracks are columns
+    pub columns: bool,
+    /// The `justify-items` and the `align-items` of the lanes
+    pub items: taffy::Size<AlignValue>,
+    /// The tracks, where they are what goes the other way
+    pub tracks: Option<Arc<TurnedTracks>>,
+}
+
+#[cfg(feature = "grid")]
+impl Mirror {
+    fn is_turned(&self, block_axis: bool) -> bool {
+        match block_axis {
+            true => self.down,
+            false => self.across,
+        }
+    }
+
+    pub fn turned<U>(&self, sides: taffy::Rect<U>) -> taffy::Rect<U> {
+        let taffy::Rect {
+            left,
+            right,
+            top,
+            bottom,
+        } = sides;
+        let (left, right) = if self.across {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let (top, bottom) = if self.down {
+            (bottom, top)
+        } else {
+            (top, bottom)
+        };
+        taffy::Rect {
+            left,
+            right,
+            top,
+            bottom,
+        }
+    }
+}
+
+/// `value` as it is said from the other side; `flow-start` and `flow-end` are said of the way the
+/// items go, which is turned over with them
+#[cfg(feature = "grid")]
+fn opposite(input: AlignValue) -> AlignValue {
+    let value = match input.value {
+        "start" => "end",
+        "end" => "start",
+        "self-start" => "self-end",
+        "self-end" => "self-start",
+        "left" => "right",
+        "right" => "left",
+        "legacy left" => "legacy right",
+        "legacy right" => "legacy left",
+        value => value,
+    };
+    AlignValue { value, ..input }
+}
+
 /// Anything that derefs to an acss [`ComputedStyle`], wrapped to implement Taffy's style traits.
 ///
 /// The getters are expressed in the axes of the algorithm laying the box out (its [`Frame`]),
@@ -204,6 +279,9 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     /// The room its scrollbars take of its padding box (physical): the vertical one of the width, the
     /// horizontal one of the height; `None` when they are over it
     pub bars: Option<taffy::Size<f32>>,
+    /// Lanes that are laid out turned over, this or those it is an item of
+    #[cfg(feature = "grid")]
+    pub mirror: Option<Mirror>,
     /// The writing mode of the algorithm laying this box out
     #[cfg(feature = "writing-mode")]
     pub layout_wm: Frame,
@@ -239,6 +317,8 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             root_box: None,
             basis_of_height: None,
             bars: None,
+            #[cfg(feature = "grid")]
+            mirror: None,
             #[cfg(feature = "writing-mode")]
             layout_wm,
             #[cfg(feature = "writing-mode")]
@@ -507,6 +587,121 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
         }
     }
 
+    /// The sides of an item of lanes that are laid out turned over
+    #[inline]
+    fn turned<U>(&self, sides: taffy::Rect<U>) -> taffy::Rect<U> {
+        #[cfg(feature = "grid")]
+        if let Some(mirror) = &self.mirror {
+            return mirror.turned(sides);
+        }
+        sides
+    }
+
+    /// An alignment of the content of lanes along one axis, where they are laid out turned over
+    #[cfg(feature = "grid")]
+    fn content_of_lanes(&self, input: AlignValue, block_axis: bool) -> AlignValue {
+        match &self.mirror {
+            Some(mirror) if mirror.is_turned(block_axis) => opposite(input),
+            _ => input,
+        }
+    }
+
+    /// The alignment of an item of lanes along one axis, where they are laid out turned over: what
+    /// fills no track starts where it would in others
+    #[cfg(feature = "grid")]
+    fn alignment_in_lanes(&self, own: AlignValue, block_axis: bool) -> AlignValue {
+        let Some(mirror) = &self.mirror else {
+            return own;
+        };
+        let value = match (own.value, block_axis) {
+            ("auto", true) => mirror.items.height,
+            ("auto", false) => mirror.items.width,
+            _ => own,
+        };
+        if !mirror.is_turned(block_axis) {
+            return value;
+        }
+        if self.is_out_of_flow() {
+            let word = match value.value {
+                "normal" | "legacy" | "stretch" | "flex-start" => "end",
+                "flex-end" => "start",
+                word => word,
+            };
+            return AlignValue {
+                value: word,
+                ..value
+            };
+        }
+        let along_tracks = mirror.columns != block_axis;
+        let size = taffy::CoreStyle::size(self);
+        let fills = || match block_axis {
+            true => size.height.is_auto(),
+            false => size.width.is_auto(),
+        };
+        let word = match value.value {
+            "normal" if !along_tracks => "normal",
+            "normal" | "legacy" if fills() && !taffy::CoreStyle::is_replaced(self) => "normal",
+            "stretch" if fills() => "stretch",
+            "normal" | "legacy" | "stretch" | "baseline" => "end",
+            "last baseline" => "start",
+            _ => return opposite(value),
+        };
+        AlignValue {
+            value: word,
+            ..value
+        }
+    }
+
+    #[cfg(feature = "grid")]
+    fn is_out_of_flow(&self) -> bool {
+        convert::position(*self.style.groups.position()).is_out_of_flow()
+    }
+
+    /// The tracks of lanes whose tracks go the other way, along the axis asked for
+    #[cfg(feature = "grid")]
+    fn turned_tracks(&self, columns: bool) -> Option<&TurnedTracks> {
+        let mirror = self.mirror.as_ref()?;
+        mirror
+            .tracks
+            .as_deref()
+            .filter(|_| mirror.columns == columns)
+    }
+
+    #[cfg(feature = "grid")]
+    fn template(&self, columns: bool) -> Option<&[TrackItem<ComputedTrackSize>]> {
+        let g = &self.style.groups;
+        convert::template_items(match (self.turned_tracks(columns), columns) {
+            (Some(turned), _) => &turned.template,
+            (None, true) => g.grid_template_columns(),
+            (None, false) => g.grid_template_rows(),
+        })
+    }
+
+    #[cfg(feature = "grid")]
+    fn auto_tracks(&self, columns: bool) -> AutoTracks<'_> {
+        let g = &self.style.groups;
+        let tracks = match (self.turned_tracks(columns), columns) {
+            (Some(turned), _) => &turned.auto,
+            (None, true) => &g.grid_auto_columns().0,
+            (None, false) => &g.grid_auto_rows().0,
+        };
+        AutoTracks {
+            tracks: convert::auto_tracks(tracks).iter(),
+            used: self.used(),
+        }
+    }
+
+    #[cfg(feature = "grid")]
+    fn template_areas(&self) -> &GridTemplateAreas {
+        let turned = self
+            .turned_tracks(true)
+            .or_else(|| self.turned_tracks(false));
+        turned.map_or_else(
+            || self.style.groups.grid_template_areas(),
+            |turned| &turned.areas,
+        )
+    }
+
     #[inline]
     fn self_alignment(&self, input: AlignValue, block_axis: bool) -> Option<taffy::AlignItems> {
         if block_axis {
@@ -539,13 +734,17 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
 
     #[inline]
     fn justify_content_value(&self) -> taffy::AlignContent {
+        self.justify_content_of(convert::used_justify_content(&self.style))
+    }
+
+    fn justify_content_of(&self, value: AlignValue) -> taffy::AlignContent {
         let g = &self.style.groups;
         let main_is_inline = matches!(
             convert::used_flex_direction(&self.style),
             keywords::FlexDirection::Row | keywords::FlexDirection::RowReverse
         );
         convert::justify_content_in(
-            convert::used_justify_content(&self.style),
+            value,
             self.content_left_is_end(main_is_inline),
             *g.display(),
         )
@@ -553,9 +752,33 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
 
     #[cfg(feature = "grid")]
     #[inline]
+    fn placement_in(&self, columns: bool) -> taffy::Line<taffy::GridPlacement<Ident>> {
+        let g = &self.style.groups;
+        let (start, end) = match columns {
+            true => (g.grid_column_start(), g.grid_column_end()),
+            false => (g.grid_row_start(), g.grid_row_end()),
+        };
+        let turned = self
+            .turned_tracks(columns)
+            .filter(|_| !self.is_out_of_flow());
+        let Some(turned) = turned else {
+            return Self::placement(start, end);
+        };
+        // (of two spans the second one is not used)
+        let is_span = |line: &GridLineOf<i32>| matches!(line, GridLineOf::Line { span: true, .. });
+        let end = if is_span(start) && is_span(end) {
+            &GridLineOf::Auto
+        } else {
+            end
+        };
+        Self::placement(&turned.line(end, true), &turned.line(start, false))
+    }
+
+    #[cfg(feature = "grid")]
+    #[inline]
     fn placement(
-        start: &acss::values::grid::GridLineOf<i32>,
-        end: &acss::values::grid::GridLineOf<i32>,
+        start: &GridLineOf<i32>,
+        end: &GridLineOf<i32>,
     ) -> taffy::Line<taffy::GridPlacement<Ident>> {
         taffy::Line {
             start: convert::grid_line(start),
@@ -658,7 +881,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn inset(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
-        self.rect(convert::inset_rect(&self.style, self.used()))
+        self.turned(self.rect(convert::inset_rect(&self.style, self.used())))
     }
 
     #[inline]
@@ -818,12 +1041,12 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         };
         let horizontal = self.too_large_across == Some(taffy::AbsoluteAxis::Horizontal);
         let vertical = self.too_large_across == Some(taffy::AbsoluteAxis::Vertical);
-        taffy::Rect {
+        self.turned(taffy::Rect {
             left: side(horizontal, margin.left),
             right: side(horizontal, margin.right),
             top: side(vertical, margin.top),
             bottom: side(vertical, margin.bottom),
-        }
+        })
     }
 
     #[inline]
@@ -1352,34 +1575,28 @@ impl<T: Deref<Target = ComputedStyle>> taffy::GridContainerStyle for TaffyAcssSt
 
     #[inline]
     fn grid_template_rows(&self) -> Option<Self::TemplateTrackList<'_>> {
-        convert::template_items(self.style.groups.grid_template_rows())
+        self.template(false)
             .map(|items| TemplateTracks::new(items, self.used()))
     }
 
     #[inline]
     fn grid_template_columns(&self) -> Option<Self::TemplateTrackList<'_>> {
-        convert::template_items(self.style.groups.grid_template_columns())
+        self.template(true)
             .map(|items| TemplateTracks::new(items, self.used()))
     }
 
     #[inline]
     fn grid_auto_rows(&self) -> Self::AutoTrackList<'_> {
-        AutoTracks {
-            tracks: convert::auto_tracks(&self.style.groups.grid_auto_rows().0).iter(),
-            used: self.used(),
-        }
+        self.auto_tracks(false)
     }
 
     #[inline]
     fn grid_auto_columns(&self) -> Self::AutoTrackList<'_> {
-        AutoTracks {
-            tracks: convert::auto_tracks(&self.style.groups.grid_auto_columns().0).iter(),
-            used: self.used(),
-        }
+        self.auto_tracks(true)
     }
 
     fn grid_template_areas(&self) -> Option<Self::GridTemplateAreas<'_>> {
-        match self.style.groups.grid_template_areas() {
+        match self.template_areas() {
             GridTemplateAreas::None => None,
             areas @ GridTemplateAreas::Rows(_) => Some(convert::grid_template_areas(areas)),
         }
@@ -1394,16 +1611,26 @@ impl<T: Deref<Target = ComputedStyle>> taffy::GridContainerStyle for TaffyAcssSt
     }
 
     fn grid_template_column_names(&self) -> Option<Self::TemplateLineNames<'_>> {
-        convert::template_items(self.style.groups.grid_template_columns()).map(LineNames::new)
+        self.template(true).map(LineNames::new)
     }
 
     fn grid_template_row_names(&self) -> Option<Self::TemplateLineNames<'_>> {
-        convert::template_items(self.style.groups.grid_template_rows()).map(LineNames::new)
+        self.template(false).map(LineNames::new)
     }
 
     #[inline]
     fn grid_auto_flow(&self) -> taffy::GridAutoFlow {
-        convert::grid_auto_flow(*self.style.groups.grid_auto_flow())
+        convert::grid_auto_flow(&self.style)
+    }
+
+    #[inline]
+    fn grid_lanes_direction(&self) -> taffy::GridLanesDirection {
+        convert::grid_lanes_direction(*self.style.groups.grid_lanes_direction())
+    }
+
+    #[inline]
+    fn fit_tolerance(&self) -> taffy::FitTolerance {
+        convert::fit_tolerance(&self.style, self.used())
     }
 
     #[inline]
@@ -1418,14 +1645,20 @@ impl<T: Deref<Target = ComputedStyle>> taffy::GridContainerStyle for TaffyAcssSt
     #[inline]
     fn align_content(&self) -> taffy::AlignContent {
         convert::content_alignment(
-            *self.style.groups.align_content(),
+            self.content_of_lanes(*self.style.groups.align_content(), true),
             *self.style.groups.display(),
         )
     }
 
     #[inline]
     fn justify_content(&self) -> taffy::JustifyContent {
-        self.justify_content_value()
+        match &self.mirror {
+            Some(mirror) if mirror.across => {
+                let value = convert::used_justify_content(&self.style);
+                self.justify_content_of(self.content_of_lanes(value, false))
+            }
+            _ => self.justify_content_value(),
+        }
     }
 
     #[inline]
@@ -1444,14 +1677,12 @@ impl<T: Deref<Target = ComputedStyle>> taffy::GridContainerStyle for TaffyAcssSt
 impl<T: Deref<Target = ComputedStyle>> taffy::GridItemStyle for TaffyAcssStyle<'_, T> {
     #[inline]
     fn grid_row(&self) -> taffy::Line<taffy::GridPlacement<Ident>> {
-        let g = &self.style.groups;
-        Self::placement(g.grid_row_start(), g.grid_row_end())
+        self.placement_in(false)
     }
 
     #[inline]
     fn grid_column(&self) -> taffy::Line<taffy::GridPlacement<Ident>> {
-        let g = &self.style.groups;
-        Self::placement(g.grid_column_start(), g.grid_column_end())
+        self.placement_in(true)
     }
 
     #[inline]
@@ -1459,18 +1690,16 @@ impl<T: Deref<Target = ComputedStyle>> taffy::GridItemStyle for TaffyAcssStyle<'
         if self.content_limits.at_start {
             return Some(taffy::AlignSelf::START);
         }
-        self.self_alignment(
-            *self.style.groups.align_self(),
-            !self.align_axis_is_inline(),
-        )
+        let block_axis = !self.align_axis_is_inline();
+        let value = self.alignment_in_lanes(*self.style.groups.align_self(), block_axis);
+        self.self_alignment(value, block_axis)
     }
 
     #[inline]
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
-        self.self_alignment(
-            *self.style.groups.justify_self(),
-            self.align_axis_is_inline(),
-        )
+        let block_axis = self.align_axis_is_inline();
+        let value = self.alignment_in_lanes(*self.style.groups.justify_self(), block_axis);
+        self.self_alignment(value, block_axis)
     }
 }
 
@@ -1499,14 +1728,12 @@ impl<T: Deref<Target = ComputedStyle>> taffy::OofItemStyle for TaffyAcssStyle<'_
     #[cfg(feature = "grid")]
     #[inline]
     fn grid_row(&self) -> taffy::Line<taffy::GridPlacement<Ident>> {
-        let g = &self.style.groups;
-        Self::placement(g.grid_row_start(), g.grid_row_end())
+        self.placement_in(false)
     }
 
     #[cfg(feature = "grid")]
     #[inline]
     fn grid_column(&self) -> taffy::Line<taffy::GridPlacement<Ident>> {
-        let g = &self.style.groups;
-        Self::placement(g.grid_column_start(), g.grid_column_end())
+        self.placement_in(true)
     }
 }

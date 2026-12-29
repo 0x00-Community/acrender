@@ -18,7 +18,6 @@ use thin_vec::ThinVec;
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::layout::damage::RestyleDamage;
-use crate::layout::display::DisplayInside;
 use crate::node::has_mask_image;
 use crate::tree::NodeTree;
 use crate::{BaseDocument, Node};
@@ -691,8 +690,7 @@ impl BaseDocument {
         let skipped = self.nodes[node_id].hides_contents();
         let children = self.nodes[node_id].layout_children.borrow_mut().take();
         if let Some(children) = children {
-            let is_flex_or_grid =
-                matches!(display.inside(), DisplayInside::Flex | DisplayInside::Grid);
+            let is_flex_or_grid = display.inside().holds_items();
 
             let mut paint_children = self.nodes[node_id]
                 .paint_children

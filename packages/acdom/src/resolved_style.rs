@@ -10,10 +10,10 @@ use crate::traits::node_id::NodeId;
 use acss::properties::registry::RegisterError;
 use acss::properties::{LonghandId, PropertyId};
 
-use crate::BaseDocument;
 use crate::acss_sync::AcssInputs;
 use crate::layout::replaced::is_replaced_element;
 use crate::local_name;
+use crate::{BaseDocument, Node};
 
 /// Serialize a used length (in CSS pixels) the way computed lengths are serialized
 fn format_px(px: f32) -> String {
@@ -222,18 +222,9 @@ impl BaseDocument {
                 }
             }
             "grid-template-columns" | "grid-template-rows" if display.grid => {
-                if let Some(info) =
-                    node.element_data()
-                        .and_then(|data| match &data.detailed_layout_info {
-                            taffy::DetailedLayoutInfo::Grid(info) => Some(info),
-                            _ => None,
-                        })
+                if let Some(tracks) = used_tracks(node, property_name == "grid-template-rows", zoom)
                 {
-                    return if property_name == "grid-template-columns" {
-                        info.grid_template_columns(zoom)
-                    } else {
-                        info.grid_template_rows(zoom)
-                    };
+                    return tracks;
                 }
             }
             // Browsers serialize the `grid-template` shorthand from the computed
@@ -242,23 +233,20 @@ impl BaseDocument {
             "grid-template" if display.grid => {
                 let rows_are_none = inputs.grid_template_is_none(true);
                 let columns_are_none = inputs.grid_template_is_none(false);
-                let info = node
-                    .element_data()
-                    .and_then(|data| match &data.detailed_layout_info {
-                        taffy::DetailedLayoutInfo::Grid(info) => Some(info),
-                        _ => None,
-                    });
-                if let Some(info) = info
-                    && (rows_are_none || columns_are_none)
+                if (rows_are_none || columns_are_none)
                     && inputs.grid_areas_are_none()
+                    && let (Some(used_rows), Some(used_columns)) = (
+                        used_tracks(node, true, zoom),
+                        used_tracks(node, false, zoom),
+                    )
                 {
                     let rows = if rows_are_none {
-                        info.grid_template_rows(zoom)
+                        used_rows
                     } else {
                         inputs.grid_template_css(true)
                     };
                     let columns = if columns_are_none {
-                        info.grid_template_columns(zoom)
+                        used_columns
                     } else {
                         inputs.grid_template_css(false)
                     };
@@ -585,6 +573,17 @@ fn serialize_sides(sides: &[String]) -> String {
         _ => sides.len(),
     };
     sides[..len].join(" ")
+}
+
+/// The sizes of the rows or the columns of the grid `node`, where it was laid out as one
+fn used_tracks(node: &Node, rows: bool, zoom: f32) -> Option<String> {
+    Some(match (&node.element_data()?.detailed_layout_info, rows) {
+        (taffy::DetailedLayoutInfo::Grid(info), true) => info.grid_template_rows(zoom),
+        (taffy::DetailedLayoutInfo::Grid(info), false) => info.grid_template_columns(zoom),
+        (taffy::DetailedLayoutInfo::GridLanes(info), true) => info.grid_template_rows(zoom),
+        (taffy::DetailedLayoutInfo::GridLanes(info), false) => info.grid_template_columns(zoom),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

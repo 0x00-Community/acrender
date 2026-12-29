@@ -198,3 +198,117 @@ fn a_list_of_values_goes_round_and_repeats_what_the_rest_leaves() {
     let auto = "1px,repeat(auto,2px,3px),4px";
     assert_eq!(of(auto, 6), px(&[1.0, 2.0, 3.0, 2.0, 3.0, 4.0]));
 }
+
+/// Three lanes of 20px and items `height`s high, 10px apart
+fn in_lanes(style: &str, items: &[(&str, u32)]) -> [Vec<String>; 2] {
+    let items = items
+        .iter()
+        .map(|(column, height)| format!("grid-column:{column};height:{height}px"));
+    let items: Vec<String> = items.collect();
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let lanes = "display:grid-lanes;grid-template-columns:repeat(3,20px);gap:10px;";
+    rules(&format!("{lanes}{style}"), &items)
+}
+
+#[test]
+fn rules_are_between_lanes_and_between_the_items_of_each() {
+    let items = [("1", 20), ("2", 40), ("1", 30), ("2", 10)];
+    let [columns, rows] = in_lanes("", &items);
+    assert_eq!(columns, ["25: 0-60", "55: 0-60"]);
+    assert_eq!(rows, ["25: 0-20", "45: 30-50"]);
+    let [columns, _] = in_lanes("rule-break:intersection;rule-inset:0px", &items);
+    let expected = [
+        "25: 0-20",
+        "25: 30-40",
+        "25: 50-60",
+        "55: 0-40",
+        "55: 50-60",
+    ];
+    assert_eq!(columns, expected);
+    let [_, rows] = in_lanes("rule-inset:overlap-join", &items);
+    assert_eq!(rows, ["25: 0-27", "45: 23-57"]);
+}
+
+#[test]
+fn rules_between_lanes_stop_at_items_over_them() {
+    let items = [("1", 20), ("2", 40), ("1/3", 10), ("1", 20), ("2", 20)];
+    let [columns, rows] = in_lanes("", &items);
+    assert_eq!(columns, ["25: 0-40", "25: 70-90", "55: 0-90"]);
+    // (the gap in front of an item is there in each lane it is in, right before it)
+    assert_eq!(rows, ["45: 0-20", "65: 0-20", "45: 30-50", "65: 30-50"]);
+    let [columns, _] = in_lanes("rule-break:none", &items);
+    assert_eq!(columns, ["25: 0-90", "55: 0-90"]);
+}
+
+#[test]
+fn rules_between_lanes_show_only_beside_the_items_they_are_asked_for() {
+    let items = [("1", 20), ("1", 20), ("2", 40)];
+    let between = "rule-visibility-items:between;";
+    let [columns, _] = in_lanes(between, &items);
+    assert_eq!(columns, ["25: 0-40"]);
+    let [columns, rows] = in_lanes(&format!("{between}rule-break:intersection"), &items);
+    assert_eq!(columns, ["25: 0-20", "25: 30-40"]);
+    assert_eq!(rows, ["25: 0-20"]);
+    let [columns, _] = in_lanes("rule-visibility-items:around", &items);
+    assert_eq!(columns, ["25: 0-50", "55: 0-50"]);
+    let [columns, rows] = in_lanes("rule-visibility-items:around;height:30px", &[]);
+    assert!(columns.is_empty() && rows.is_empty());
+}
+
+#[test]
+fn gutters_of_lanes_stay_where_items_were_before_they_were_aligned() {
+    let items = [("1", 20), ("2", 80), ("1", 10), ("1/3", 10)];
+    let [_, rows] = in_lanes("align-items:end", &items);
+    assert_eq!(rows, ["25: 0-20", "85: 0-20", "85: 30-50"]);
+    let [columns, rows] = in_lanes("align-content:center;height:140px", &items);
+    assert_eq!(rows, ["45: 0-20", "105: 0-20", "105: 30-50"]);
+    assert_eq!(columns, ["25: 20-100", "55: 20-120"]);
+}
+
+#[test]
+fn values_of_lanes_start_where_the_lanes_fill_from() {
+    let html = "<body style='margin:0'><div id=box style='display:grid-lanes;gap:10px;rule:4px solid;\
+        grid-template-columns:repeat(3,20px);grid-lanes-direction:column track-reverse fill-reverse'>\
+        <i style='grid-column:1;height:20px'></i><i style='grid-column:1;height:20px'></i>\
+        <i style='grid-column:1;height:20px'></i><i style='grid-column:3;height:20px'></i>\
+        <i style='grid-column:3;height:20px'></i></div>";
+    let mut doc = load(html, Default::default());
+    doc.resolve(0.0);
+    let id = doc.query_selector("#box").unwrap().unwrap();
+    let of = |rows: bool| {
+        let rules = doc.gap_rules(&doc.nodes[id], rows).into_iter();
+        let of = |rule: super::GapRule| (rule.at, rule.index, rule.count);
+        rules.map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(of(false), [(55.0, 0, 2), (25.0, 1, 2)]);
+    assert_eq!(of(true), [(55.0, 0, 2), (25.0, 1, 2), (55.0, 0, 1)]);
+}
+
+#[test]
+fn rules_between_lanes_end_at_an_item_in_the_way_of_where_they_are_met() {
+    // (what the second item has under it takes less than none, and the one over both lanes is in the
+    // gutters after it)
+    let [columns, _] = rules(
+        "display:grid-lanes;grid-template-columns:20px 20px;gap:20px;rule-inset:25%",
+        &[
+            "grid-column:1;height:20px",
+            "grid-column:1;height:10px;margin-bottom:-20px",
+            "grid-column:1/3;height:10px;margin-bottom:-20px",
+            "grid-column:1;height:20px",
+            "grid-column:2;height:20px",
+        ],
+    );
+    assert_eq!(columns, ["30: 0-10", "30: 70-80"]);
+}
+
+#[test]
+fn rules_between_lanes_show_beside_what_is_next_to_them() {
+    let [columns, _] = rules(
+        "display:grid-lanes;grid-template-columns:repeat(3,20px);gap:10px;rule-visibility-items:between",
+        &[
+            "grid-column:1/3;height:20px;width:20px;justify-self:start",
+            "grid-column:3;height:20px",
+        ],
+    );
+    assert!(columns.is_empty(), "{columns:?}");
+}

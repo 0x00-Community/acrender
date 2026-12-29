@@ -37,6 +37,7 @@ pub(crate) mod flex; // acrender
 pub(crate) mod gaps; // acrender
 pub(crate) mod ink; // acrender
 pub(crate) mod inline;
+pub(crate) mod lanes;
 mod last_baseline; // acrender
 pub(crate) mod limits; // acrender
 pub(crate) mod list;
@@ -136,6 +137,8 @@ pub(crate) struct LayoutPassState<'doc> {
     /// acrender: the flex container that lays out its items, with the width of its content box
     /// where that is not of its contents (`ReplacedContext::flex_room`)
     flex_room: Option<(crate::NodeId, f32)>,
+    /// acrender: the lanes whose algorithm runs, where they are laid out turned over
+    mirrored: Option<(crate::NodeId, acss_taffy::Mirror)>,
     /// acrender: the multi-column containers whose content is being laid out in one column
     column_flows: Vec<multicol::ColumnFlow>,
     /// acrender: the boxes whose content is being laid out as it is cut off
@@ -195,6 +198,7 @@ impl<'doc> LayoutPassState<'doc> {
             cell_of_height: None,
             in_least_width: None,
             flex_room: None,
+            mirrored: None,
             column_flows: Vec::new(),
             clamp_flows: Vec::new(),
             sized_contents: None,
@@ -1106,7 +1110,9 @@ impl LayoutPassState<'_> {
                             }
                             |tree, id, inputs| tree.compute_flex_layout(id, inputs)
                         }
-                        Display::Grid => |tree, id, inputs| tree.compute_grid(id, inputs),
+                        Display::Grid | Display::GridLanes => {
+                            |tree, id, inputs| tree.compute_grid(id, inputs)
+                        }
                         _ if node.is_multicol() => {
                             |tree, id, inputs| tree.compute_multicol_layout(id, inputs)
                         }
@@ -1141,7 +1147,7 @@ impl LayoutPassState<'_> {
                         let inputs = self.as_high_as_items(node_id, inputs);
                         self.compute_flex_layout(node_id, inputs)
                     }
-                    Display::Grid => self.compute_grid(node_id, inputs),
+                    Display::Grid | Display::GridLanes => self.compute_grid(node_id, inputs),
                     Display::None => taffy::LayoutOutput::HIDDEN,
                 }
             }
@@ -1554,11 +1560,19 @@ impl taffy::LayoutGridContainer for LayoutPassState<'_> {
         Self: 'a;
 
     fn get_grid_container_style(&self, node_id: NodeId) -> Self::GridContainerStyle<'_> {
-        self.get_core_container_style(node_id)
+        let mut style = self.get_core_container_style(node_id);
+        style.mirror = self.mirror_of(dom_node_id(node_id));
+        style
     }
 
     fn get_grid_child_style(&self, child_node_id: NodeId) -> Self::GridItemStyle<'_> {
-        self.child_layout_style(self.node_from_id(child_node_id))
+        let child = self.node_from_id(child_node_id);
+        let mut style = self.child_layout_style(child);
+        if self.mirrored.is_some() {
+            let parent = child.layout_parent.get();
+            style.mirror = parent.and_then(|parent| self.mirror_of(parent));
+        }
+        style
     }
 
     fn set_detailed_grid_info(
@@ -1569,6 +1583,16 @@ impl taffy::LayoutGridContainer for LayoutPassState<'_> {
         let node = self.node_from_id_mut(node_id);
         if let Some(element) = node.element_data_mut() {
             element.detailed_layout_info = DetailedLayoutInfo::Grid(Box::new(detailed_grid_info));
+        }
+    }
+
+    fn set_detailed_grid_lanes_info(
+        &mut self,
+        node_id: NodeId,
+        info: taffy::DetailedGridLanesInfo<String>,
+    ) {
+        if let Some(element) = self.node_from_id_mut(node_id).element_data_mut() {
+            element.detailed_layout_info = DetailedLayoutInfo::GridLanes(Box::new(info));
         }
     }
 }
