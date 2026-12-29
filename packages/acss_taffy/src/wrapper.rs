@@ -131,6 +131,8 @@ pub struct ContentLimits {
     pub max: taffy::Size<Option<f32>>,
     /// What an `auto` `width` or `height` comes to by `aspect-ratio`
     pub size: taffy::Size<Option<f32>>,
+    /// Which of `size` were found by the contents, so that percentages of them are of nothing
+    pub found: taffy::Size<bool>,
     /// What `flex-basis` comes to by `aspect-ratio`, where it is of the contents
     pub basis: Option<f32>,
     /// Whether the host sizes the box by its `aspect-ratio`, so that Taffy does not
@@ -141,6 +143,12 @@ pub struct ContentLimits {
 }
 
 impl ContentLimits {
+    /// Leaves out the sizes found by the contents, as the box is laid out itself
+    pub fn forget_found(&mut self) {
+        self.size.width = self.size.width.filter(|_| !self.found.width);
+        self.size.height = self.size.height.filter(|_| !self.found.height);
+    }
+
     fn over(
         measured: taffy::Size<Option<f32>>,
         styled: taffy::Size<taffy::LengthPercentageAuto>,

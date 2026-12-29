@@ -166,8 +166,7 @@ mod tests {
 
     #[test]
     fn size_free_calc_size_lays_out_as_its_length() {
-        // the endpoints of an interpolate-size animation are calc-size(auto, 10px + (0 * size));
-        // Taffy cannot size by a basis, so only these become lengths, the rest stay their basis
+        // the endpoints of an interpolate-size animation are calc-size(auto, 10px + (0 * size))
         let html = r#"<style>
             body { margin: 0 }
             #p { width: 200px }

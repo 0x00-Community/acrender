@@ -18,6 +18,7 @@ use taffy::{
 
 pub(crate) mod anchored; // acrender
 mod box_children; // acrender
+mod calc_size; // acrender
 pub(crate) mod caption; // acrender
 pub(crate) mod clamp; // acrender
 pub(crate) mod collapsed_borders; // acrender
@@ -123,6 +124,11 @@ pub(crate) struct LayoutPassState<'doc> {
     /// acrender: a box whose contents are being measured for its ratio, and the height of its
     /// content box by the ratio
     basis_of_height: Option<(crate::NodeId, f32)>,
+    /// acrender: a box being laid out that is as high as its `calc-size()` makes of its contents
+    height_of_contents: Option<calc_size::HeightOfContents>,
+    /// acrender: the item of a grid laid out last, where its `calc-size()` makes it another size than
+    /// the area it was stretched to
+    sized_by_calc: Option<(NodeId, taffy::Size<f32>)>,
     /// acrender: a table cell being measured whose percentages of the height will be of one
     pub(crate) cell_of_height: Option<crate::NodeId>,
     /// acrender: the box whose least width is being found, last
@@ -184,6 +190,8 @@ impl<'doc> LayoutPassState<'doc> {
             disturbances: 0,
             measuring_contents: None,
             basis_of_height: None,
+            height_of_contents: None,
+            sized_by_calc: None,
             cell_of_height: None,
             in_least_width: None,
             flex_room: None,
@@ -280,13 +288,8 @@ impl LayoutPassState<'_> {
             self.disturbances += 1;
         }
         let disturbances = self.disturbances;
-        #[cfg(feature = "writing-mode")]
         let output =
-            crate::with_stack(|| self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx));
-        #[cfg(not(feature = "writing-mode"))]
-        let output = crate::with_stack(|| {
-            self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx)
-        });
+            crate::with_stack(|| self.compute_layout_of_calc_size(node_id, inputs, block_ctx));
         // acrender: see `LayoutData::disturbed`
         if inputs.run_mode == RunMode::ComputeSize && self.disturbances != disturbances {
             self.nodes[dom_node_id(node_id)].layout_data_mut().disturbed = true;
@@ -296,6 +299,18 @@ impl LayoutPassState<'_> {
             data.baselines = output.baselines; // acrender
         }
         output
+    }
+
+    fn compute_child_layout_of(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+        block_ctx: Option<&mut BlockContext<'_>>,
+    ) -> taffy::tree::LayoutOutput {
+        #[cfg(feature = "writing-mode")]
+        return self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx);
+        #[cfg(not(feature = "writing-mode"))]
+        return self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx);
     }
 
     /// Lay out `node_id` in the writing mode of the currently running algorithm (its parent's)
@@ -334,9 +349,14 @@ impl LayoutPassState<'_> {
         if inputs.parent_size.width.is_none() && !is_orthogonal {
             of_contents |= acss_taffy::StyleFlags::OF_NO_WIDTH;
         }
+        if self.leaves_out_height_limits(dom_node_id(node_id)) {
+            of_contents |= acss_taffy::StyleFlags::NO_HEIGHT_LIMITS;
+        }
         let of_contents = (dom_node_id(node_id), of_contents);
         let sized_contents = self.sized_contents.replace(of_contents);
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
+        self.apply_height_of_calc(node_id, inputs, &mut output); // acrender
+        self.keep_margin_of_cut_off(node_id, inputs, &mut output); // acrender
         self.sized_contents = sized_contents;
         self.flex_room = flex_room; // acrender
         self.in_least_width = in_least_width; // acrender
@@ -1225,6 +1245,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
                 style.flags |= MEASURED_AS_CUT_OFF;
             }
             style.flags |= self.limits_left_out(dom_id);
+            style.content_limits.forget_found();
             style
         }
         #[cfg(not(feature = "writing-mode"))]
@@ -1240,6 +1261,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
                 style.flags |= MEASURED_AS_CUT_OFF;
             }
             style.flags |= self.limits_left_out(dom_node_id(node_id));
+            style.content_limits.forget_found();
             style
         }
     }
@@ -1250,8 +1272,12 @@ impl LayoutPartialTree for LayoutPassState<'_> {
             let style = self.child_layout_style(node);
             (style.border_for_bars(), style.room_of_bars())
         });
+        let of_calc = self.sized_by_calc.take_if(|(sized, _)| *sized == node_id);
         let data = self.node_from_id_mut(node_id).layout_data_mut();
         data.unrounded_layout = *layout;
+        if let Some((_, size)) = of_calc {
+            data.unrounded_layout.size = size; // acrender
+        }
         // acrender: what of its scrollbars was laid out as borders
         if let Some((border, room)) = bars {
             let layout = &mut data.unrounded_layout;
@@ -1288,6 +1314,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         });
         #[cfg(feature = "floats")]
         self.note_float(dom_node_id(node_id), inputs, output.size); // acrender
+        self.note_calc_size(node_id, inputs, output.size); // acrender
         output
     }
 }

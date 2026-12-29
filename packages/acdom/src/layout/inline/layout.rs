@@ -42,6 +42,9 @@ impl LayoutPassState<'_> {
         } = inputs;
         let mut style = self.layout_style_of(&self.nodes[node_id]);
         style.set_percent_basis(self.orthogonal_percent_basis_of(node_id));
+        if self.leaves_out_height_limits(node_id) {
+            style.flags |= acss_taffy::StyleFlags::NO_HEIGHT_LIMITS;
+        }
 
         // Pull these out earlier to avoid borrowing issues
         let is_scroll_container =
@@ -174,6 +177,9 @@ impl LayoutPassState<'_> {
 
         let mut style = self.layout_style_of(&self.nodes[node_id]);
         style.set_percent_basis(self.orthogonal_percent_basis_of(node_id));
+        if self.leaves_out_height_limits(node_id) {
+            style.flags |= acss_taffy::StyleFlags::NO_HEIGHT_LIMITS;
+        }
 
         // Note: both horizontal and vertical percentage padding/borders are resolved against the container's inline size (i.e. width).
         // This is not a bug, but is how CSS is specified (see: https://developer.mozilla.org/en-US/docs/Web/CSS/padding#values)

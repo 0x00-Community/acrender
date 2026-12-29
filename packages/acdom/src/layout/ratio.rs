@@ -613,6 +613,7 @@ impl LayoutPassState<'_> {
             let mut limits = self.content_limits.get(&child).copied().unwrap_or_default();
             limits.by_ratio = false;
             limits.size = Size::NONE;
+            limits.found = Size::default();
             self.doc.content_limits.insert(child, limits);
             if grid || !claimed || !self.is_parallel(child) {
                 continue;
@@ -623,6 +624,26 @@ impl LayoutPassState<'_> {
             limits.size = self.layout_frame().logical_size(size);
             self.doc.content_limits.insert(child, limits);
         }
+    }
+
+    /// The height by its ratio, in terms of its `box-sizing`, of the positioned box in `room` that
+    /// comes to be `width` wide in `area`
+    pub(super) fn positioned_height_by_ratio(
+        &mut self,
+        room: Room,
+        area: taffy::OofPositioningArea,
+        width: f32,
+    ) -> Option<f32> {
+        let child = dom_node_id(room.child);
+        let ratio = self.ratio_of_box(&self.nodes[child])?;
+        // (it was given one in another width)
+        self.doc.content_limits.entry(child).or_default().size = Size::NONE;
+        let styled = self.styled_with_ratio(child, ratio, area.size.map(Some));
+        let height = match styled.size.height {
+            Some(height) => styled.clamp_height(height),
+            None => self.grown_height(room, &styled, width),
+        };
+        Some(styled.height_in_style(height))
     }
 
     /// The size of a positioned box in `area`, in terms of its `box-sizing`
@@ -811,7 +832,7 @@ impl LayoutPassState<'_> {
             output.size.width
         });
         let width = width.max(styled.around.width);
-        let mut height = styled.height_of(width);
+        let mut height = self.calc_of_ratio(child, styled.height_of(width));
         inputs.known_dimensions_are_definite.height = true;
         if styled.grows.height {
             let inner = styled.clamp_height(height) - styled.around.height;

@@ -522,7 +522,7 @@ impl LayoutPassState<'_> {
             width: None,
             height: given.height.or(height),
         };
-        let mut width_of_contents = |width: AvailableSpace| {
+        let width_of_contents = |doc: &mut Self, width: AvailableSpace| {
             let inputs = LayoutInput {
                 run_mode: RunMode::ComputeSize,
                 sizing_mode,
@@ -542,8 +542,8 @@ impl LayoutPassState<'_> {
             let child = taffy_node_id(child);
             let output = match replaced {
                 // (which is not cached: the container asks for its size without its styles as well)
-                true => self.compute_child_layout_internal(child, inputs, None),
-                false => self.compute_child_layout(child, inputs),
+                true => doc.compute_child_layout_internal(child, inputs, None),
+                false => doc.compute_child_layout(child, inputs),
             };
             output.size.width
         };
@@ -555,15 +555,19 @@ impl LayoutPassState<'_> {
             }
             (_, of_contents) => of_contents,
         };
-        let mut width = match known.width.filter(|_| !replaced) {
-            Some(width) => width,
-            None => width_of_contents(available).maybe_clamp(min.width, max.width),
+        let calc = match flex.kind {
+            Kind::Row => self.calc_in_row(child, available, width_of_contents),
+            _ => None,
+        };
+        let mut width = match (calc, known.width.filter(|_| !replaced)) {
+            (Some(width), _) | (None, Some(width)) => width,
+            (None, None) => width_of_contents(self, available).maybe_clamp(min.width, max.width),
         };
         if let Some(basis) = basis {
             let (grows, shrinks) = flexes;
             if !grows && basis < width {
                 let least = match keeps_contents {
-                    true => width_of_contents(AvailableSpace::MinContent).min(width),
+                    true => width_of_contents(self, AvailableSpace::MinContent).min(width),
                     false => 0.0,
                 };
                 width = basis.max(least);

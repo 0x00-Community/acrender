@@ -39,7 +39,7 @@ pub(super) fn keyword<L>(size: &SizeOf<L>) -> Option<Keyword> {
 
 /// The size, in terms of its `box-sizing`, a positioned box in `area` has that fills the room between its
 /// insets with its margins
-fn room_between_insets(
+pub(super) fn room_between_insets(
     style: &super::taffy_style::LayoutStyle<'_>,
     candidate: &taffy::OofCandidate,
     area: taffy::OofPositioningArea,
@@ -111,6 +111,13 @@ struct Keywords {
     table: bool,
 }
 
+/// A box with limits, and those of its sizes that are of a `calc-size()`
+struct Limited {
+    child: crate::NodeId,
+    keywords: Keywords,
+    calc: Option<Box<super::calc_size::Measured>>,
+}
+
 /// The heights a table's style gives its grid
 #[derive(Clone, Copy)]
 struct Heights {
@@ -160,6 +167,33 @@ pub(super) struct Room {
     pub(super) available: AvailableSpace,
 }
 
+/// What asks for the size of the contents of the box in `room` in one axis
+pub(super) fn contents_in(
+    room: Room,
+    known: Size<Option<f32>>,
+    available: Size<AvailableSpace>,
+) -> LayoutInput {
+    LayoutInput {
+        run_mode: RunMode::ComputeSize,
+        sizing_mode: SizingMode::ContentSize,
+        axis: match known.width {
+            Some(_) => RequestedAxis::Vertical,
+            None => RequestedAxis::Horizontal,
+        },
+        known_dimensions: known,
+        known_dimensions_are_definite: Size {
+            width: true,
+            height: true,
+        },
+        parent_size: Size {
+            width: room.parent,
+            height: None,
+        },
+        available_space: available,
+        vertical_margins_are_collapsible: taffy::Line::FALSE,
+    }
+}
+
 impl LayoutPassState<'_> {
     /// Measures the limits of `node_id`'s children, which it is about to lay out in `inputs`
     pub(crate) fn measure_content_limits(&mut self, node_id: NodeId, inputs: LayoutInput) {
@@ -167,12 +201,12 @@ impl LayoutPassState<'_> {
             return;
         }
         let measured = !self.content_limits.is_empty();
-        let mut limited: Vec<(crate::NodeId, Keywords)> = Vec::new();
+        let mut limited: Vec<Limited> = Vec::new();
         let mut unlimited: Vec<crate::NodeId> = Vec::new();
         let children = self.nodes[dom_node_id(node_id)].layout_children.borrow();
         for &child in children.as_deref().unwrap_or_default() {
             match self.limit_keywords(node_id, child) {
-                Some(keywords) => limited.push((child, keywords)),
+                Some(limits) => limited.push(limits),
                 None if measured && self.content_limits.contains_key(&child) => {
                     unlimited.push(child);
                 }
@@ -190,7 +224,9 @@ impl LayoutPassState<'_> {
         // (its items are as wide as their contents then, not as the room there is)
         let of_items = self.finds_width_of_contents(node_id, inputs);
         let grid = self.nodes[dom_node_id(node_id)].taffy_display() == taffy::Display::Grid;
-        for (child, mut keywords) in limited {
+        for limits in limited {
+            let (child, mut keywords) = (limits.child, limits.keywords);
+            let calc = limits.calc;
             if grid {
                 // The tracks are as large as their items, which are not limited by them
                 let limits = |keyword: &Keyword| *keyword != Keyword::Stretch;
@@ -203,12 +239,13 @@ impl LayoutPassState<'_> {
             };
             self.doc.content_limits.insert(child, measured);
             let axis = inputs.axis;
-            let limits = self.measure_limits_of(node_id, child, keywords, inner, axis, of_items);
+            let limits =
+                self.measure_limits_of(node_id, (child, calc), keywords, inner, axis, of_items);
             self.doc.content_limits.insert(child, limits);
         }
     }
 
-    fn limit_keywords(&self, parent: NodeId, child: crate::NodeId) -> Option<Keywords> {
+    fn limit_keywords(&self, parent: NodeId, child: crate::NodeId) -> Option<Limited> {
         let node = &self.nodes[child];
         if node.is_split_inline() {
             return None;
@@ -242,12 +279,19 @@ impl LayoutPassState<'_> {
             .filter(|keyword| *keyword != Keyword::Stretch)
             .filter(|_| ratio.is_none() && !table && self.is_parallel(child))
             .filter(|_| self.is_column(parent) && !node.is_out_of_flow() && !replaced());
-        (any || table || ratio.is_some() || width.is_some()).then(|| Keywords {
-            min: self.layout_frame().logical_size(min),
-            max: self.layout_frame().logical_size(max),
-            ratio,
-            width,
-            table,
+        let calc = (!node.is_out_of_flow())
+            .then(|| self.measured_calc_sizes(parent, child))
+            .flatten();
+        (any || table || ratio.is_some() || width.is_some() || calc.is_some()).then(|| Limited {
+            child,
+            keywords: Keywords {
+                min: self.layout_frame().logical_size(min),
+                max: self.layout_frame().logical_size(max),
+                ratio,
+                width,
+                table,
+            },
+            calc,
         })
     }
 
@@ -339,7 +383,7 @@ impl LayoutPassState<'_> {
     fn measure_limits_of(
         &mut self,
         parent: NodeId,
-        child: crate::NodeId,
+        (child, calc): (crate::NodeId, Option<Box<super::calc_size::Measured>>),
         keywords: Keywords,
         inner: Size<AvailableSpace>,
         axis: RequestedAxis,
@@ -471,14 +515,21 @@ impl LayoutPassState<'_> {
             let least = height - adjustment.height;
             limits.min.height = Some(least.max(limits.min.height.unwrap_or(0.0)));
         }
+        if let Some(calc) = &calc {
+            self.measure_calc_sizes(parent, room, inner, calc, &mut limits);
+        }
         if let Some((ratio, place)) = keywords.ratio {
             self.size_by_ratio(parent, room, inner, ratio, place, &mut limits);
+        }
+        if let Some(calc) = &calc {
+            self.measure_basis_of_calc(parent, room, inner, calc, &mut limits);
         }
         let frame = self.layout_frame();
         ContentLimits {
             min: frame.logical_size(limits.min),
             max: frame.logical_size(limits.max),
             size: frame.logical_size(limits.size),
+            found: frame.logical_size(limits.found),
             ..limits
         }
     }
@@ -515,8 +566,10 @@ impl LayoutPassState<'_> {
             return;
         }
         self.stretch_positioned_limits(output, area, claims);
+        self.limit_positioned_by_calc(output, area, claims);
         self.size_positioned_by_ratio(node_id, output, area, claims);
         self.measure_positioned_tables(output, area, claims);
+        self.size_positioned_by_calc(output, area, claims);
     }
 
     /// The limits of `stretch` of positioned boxes, which are as large as the room between their insets
@@ -783,8 +836,43 @@ impl LayoutPassState<'_> {
         Some(width.maybe_clamp(limits.0, limits.1).max(around))
     }
 
+    /// The margin of the last block in the block `node_id` is no margin of its own where `max-height` makes
+    /// it less high than what is in it, as in Chrome
+    pub(super) fn keep_margin_of_cut_off(
+        &mut self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+        output: &mut taffy::LayoutOutput,
+    ) {
+        let child = dom_node_id(node_id);
+        if output.bottom_margin == taffy::CollapsibleMarginSet::ZERO
+            || inputs.known_dimensions.height.is_some()
+            || inputs.run_mode == RunMode::PerformHiddenLayout
+            || self.measuring_contents == Some(child)
+            || self.nodes[child].flags.is_inline_root()
+            || self.nodes[child].taffy_display() != taffy::Display::Block
+        {
+            return;
+        }
+        let style = self.child_layout_style(&self.nodes[child]);
+        let max = style.max_size().height;
+        let max = max.maybe_resolve(inputs.parent_size.height, resolve_calc_value);
+        drop(style);
+        if max.is_none_or(|max| max > output.size.height) {
+            return;
+        }
+        let room = Room {
+            child: node_id,
+            parent: inputs.parent_size.width,
+            available: inputs.available_space.width,
+        };
+        if self.height_between_margins(room, output.size.width) > output.size.height {
+            output.bottom_margin = taffy::CollapsibleMarginSet::ZERO;
+        }
+    }
+
     /// The height of the border box of a replaced element in the width of its style, or else its own
-    fn natural_height(&mut self, room: Room) -> f32 {
+    pub(super) fn natural_height(&mut self, room: Room) -> f32 {
         let inputs = LayoutInput {
             run_mode: RunMode::ComputeSize,
             sizing_mode: SizingMode::ContentSize,
@@ -838,26 +926,7 @@ impl LayoutPassState<'_> {
         known: Size<Option<f32>>,
         available: Size<AvailableSpace>,
     ) -> Size<f32> {
-        let inputs = LayoutInput {
-            run_mode: RunMode::ComputeSize,
-            sizing_mode: SizingMode::ContentSize,
-            axis: match known.width {
-                Some(_) => RequestedAxis::Vertical,
-                None => RequestedAxis::Horizontal,
-            },
-            known_dimensions: known,
-            known_dimensions_are_definite: Size {
-                width: true,
-                height: true,
-            },
-            parent_size: Size {
-                width: room.parent,
-                height: None,
-            },
-            available_space: available,
-            vertical_margins_are_collapsible: taffy::Line::FALSE,
-        };
-        self.measure_contents(room.child, inputs)
+        self.measure_contents(room.child, contents_in(room, known, available))
     }
 
     pub(super) fn measure_contents(&mut self, node_id: NodeId, inputs: LayoutInput) -> Size<f32> {
