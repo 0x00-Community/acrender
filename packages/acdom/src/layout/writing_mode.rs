@@ -136,10 +136,18 @@ impl LayoutPassState<'_> {
             height
         };
         self.doc.sized_by_page.insert(node_id);
-        let Some(parent) = self.nodes[node_id].layout_parent.get() else {
-            return of_page;
-        };
-        let style = self.doc.layout_style_of(&self.nodes[parent]);
+        let parent = self.nodes[node_id].layout_parent.get();
+        let limits = parent.map(|parent| self.limits_of_content(parent));
+        match limits {
+            Some((least, Some(most))) => of_page.min(most.max(least.unwrap_or(0.0))),
+            _ => of_page,
+        }
+    }
+
+    /// The least and the most height that the content of `node_id` has by its `min-height` and `max-height`, in
+    /// its own frame
+    fn limits_of_content(&self, node_id: crate::NodeId) -> (Option<f32>, Option<f32>) {
+        let style = self.doc.layout_style_of(&self.nodes[node_id]);
         let limit = |limit: taffy::LengthPercentageAuto| {
             let limit = limit.maybe_resolve(None, resolve_calc_value)?;
             let edges = |rect: taffy::Rect<taffy::LengthPercentage>| {
@@ -155,11 +163,40 @@ impl LayoutPassState<'_> {
                 }
             })
         };
-        let most = limit(taffy::CoreStyle::max_size(&style).height);
         let least = limit(taffy::CoreStyle::min_size(&style).height);
-        match most {
-            Some(most) => of_page.min(most.max(least.unwrap_or(0.0))),
-            None => of_page,
+        (least, limit(taffy::CoreStyle::max_size(&style).height))
+    }
+
+    /// Whether the height of the box around `node_id` is none for that to go by, though it is known before what is
+    /// in the box is: it has nothing by its `contain`, or its limits leave it one
+    fn is_in_height_of_nothing(&self, node_id: crate::NodeId) -> bool {
+        let Some(parent) = self.nodes[node_id].layout_parent.get() else {
+            return false;
+        };
+        let style = self.doc.layout_style_of(&self.nodes[parent]);
+        if !taffy::CoreStyle::size(&style).height.is_auto() {
+            return false;
+        }
+        let is_empty =
+            (self.nodes[parent].style()).is_some_and(|style| style.groups.contain().flags().size);
+        is_empty
+            || matches!(self.limits_of_content(parent), (Some(least), Some(most)) if least >= most)
+    }
+
+    /// The room for the lines of the orthogonal box `node_id` where the box around it, which has no height yet, asks
+    /// how large it is without limits: a row of a flex container has that of the page, and a grid that of its
+    /// `max-height`. Others want to know how long the lines would be
+    fn room_across_items(&mut self, node_id: crate::NodeId, parent_wm: WritingMode) -> Option<f32> {
+        let parent = self.nodes[node_id].layout_parent.get()?;
+        match self.nodes[parent].taffy_display() {
+            taffy::Display::Flex if !self.nodes[parent].is_column_flex_container() => {
+                Some(self.room_without_a_size(node_id, parent_wm))
+            }
+            taffy::Display::Grid => {
+                let (least, most) = self.limits_of_content(parent);
+                Some(most?.max(least.unwrap_or(0.0)))
+            }
+            _ => None,
         }
     }
 
@@ -177,6 +214,10 @@ impl LayoutPassState<'_> {
         let own_inline_basis = inputs.parent_size.width;
         let mut inputs = inputs.transpose();
         let of_cell = self.room_in_cell(dom_node_id(node_id));
+        if inputs.parent_size.width.is_some() && self.is_in_height_of_nothing(dom_node_id(node_id))
+        {
+            inputs.parent_size.width = None;
+        }
         let room = match of_cell.or(inputs.parent_size.width) {
             Some(size) => size,
             None => self.room_without_a_size(dom_node_id(node_id), parent_wm),
@@ -217,6 +258,11 @@ impl LayoutPassState<'_> {
                 inputs.available_space.width,
                 AvailableSpace::MinContent | AvailableSpace::MaxContent
             );
+        let across = (inputs.available_space.width == AvailableSpace::MaxContent)
+            .then(|| self.room_across_items(dom_node_id(node_id), parent_wm))
+            .flatten();
+        let room = across.unwrap_or(room);
+        let is_intrinsic_inline_measurement = is_intrinsic_inline_measurement && across.is_none();
 
         if inputs.run_mode != RunMode::PerformHiddenLayout
             && inputs.known_dimensions.width.is_none()

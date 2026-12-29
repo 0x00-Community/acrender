@@ -1061,3 +1061,91 @@ fn collapsed_borders_of_vertical_tables() {
         ),
     ]);
 }
+
+#[cfg(feature = "floats")]
+#[test]
+fn boxes_with_other_lines_are_beside_floats() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<b class=f style=\"float:left; width:20px; height:25%\"></b><i style=\"display:block; width:30px; height:75%; writing-mode:horizontal-tb\">ab</i>",
+            "0 0 200 90, 180 0 20 23, 170 23 30 68",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<b class=f style=\"float:left; width:20px; height:25%\"></b><i style=\"display:block; width:30px; height:80%; writing-mode:horizontal-tb\">ab</i>",
+            "0 0 200 90, 180 0 20 23, 150 0 30 72",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<b class=f style=\"float:left; width:20px; height:25%\"></b><i style=\"display:block; width:30px; height:auto; writing-mode:horizontal-tb\">ab</i>",
+            "0 0 200 90, 180 0 20 23, 170 23 30 30",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<b class=f style=\"float:left; width:20px; height:25%\"></b><i style=\"display:block; width:30px; height:75%; writing-mode:horizontal-tb\">ab</i>",
+            "0 0 200 90, 0 0 20 23, 0 23 30 68",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<b class=f style=\"float:left; width:20px; height:25%\"></b><i style=\"display:block; width:30px; height:80%; writing-mode:horizontal-tb\">ab</i>",
+            "0 0 200 90, 0 0 20 23, 20 0 30 72",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<b class=f style=\"float:left; width:20px; height:25%\"></b><i style=\"display:block; width:30px; height:auto; writing-mode:horizontal-tb\">ab</i>",
+            "0 0 200 90, 0 0 20 23, 0 23 30 30",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<b class=f style=\"float:left; width:20px; height:25%\"></b><i style=\"display:block; width:30px; height:75%; writing-mode:horizontal-tb\">ab</i>",
+            "0 0 200 90, 0 68 20 23, 0 0 30 68",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<b class=f style=\"float:left; width:20px; height:25%\"></b><i style=\"display:block; width:30px; height:80%; writing-mode:horizontal-tb\">ab</i>",
+            "0 0 200 90, 0 68 20 23, 20 18 30 72",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<b class=f style=\"float:left; width:20px; height:25%\"></b><i style=\"display:block; width:30px; height:auto; writing-mode:horizontal-tb\">ab</i>",
+            "0 0 200 90, 0 68 20 23, 0 38 30 30",
+        ),
+    ]);
+}
+
+#[test]
+fn long_lines_in_a_container_without_a_height_are_as_long_as_the_page() {
+    check(&[
+        (
+            "display: flex; height: auto; width: 300px",
+            "<i style=\"display:block; writing-mode:vertical-rl\">ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab </i>",
+            "0 0 300 469, 0 0 150 469",
+        ),
+        (
+            "display: flex; max-height: 200px; height: auto; width: 300px",
+            "<i style=\"display:block; writing-mode:vertical-rl\">ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab </i>",
+            "0 0 300 200, 0 0 360 200",
+        ),
+        (
+            "contain: size; height: auto; width: 300px",
+            "<i style=\"display:block; writing-mode:vertical-rl\">ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab </i>",
+            "0 0 300 0, 0 0 150 469",
+        ),
+        (
+            "contain: size; max-height: 200px; height: auto; width: 300px",
+            "<i style=\"display:block; writing-mode:vertical-rl\">ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab </i>",
+            "0 0 300 0, 0 0 360 200",
+        ),
+        (
+            "min-height: 600px; max-height: 100px; height: auto; width: 300px",
+            "<i style=\"display:block; writing-mode:vertical-rl\">ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab </i>",
+            "0 0 300 600, 0 0 150 469",
+        ),
+        (
+            "display: flex; min-height: 100px; height: auto; width: 300px",
+            "<i style=\"display:block; writing-mode:vertical-rl\">ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab </i>",
+            "0 0 300 469, 0 0 150 469",
+        ),
+    ]);
+}

@@ -80,6 +80,10 @@ impl LayoutPassState<'_> {
         if !in_flow || style.box_generation_mode() == taffy::BoxGenerationMode::None {
             return None;
         }
+        // (lines across the container's have no baseline for it)
+        if child.writing_mode().swaps_axes() != self.frame().swaps_axes() {
+            return None;
+        }
         let layout = child.unrounded_layout();
         let moved = match style.position() {
             taffy::Position::Relative => {
@@ -248,6 +252,16 @@ mod tests {
         assert_eq!(beside("baseline-source: first", "<p>a<p>b"), 0.0);
         assert_eq!(beside("height: 5px", "<p>a<p>b<p>a"), 40.0);
         assert_eq!(beside("display: inline-flex", "<div><p>a<p>b</div>"), 0.0);
+    }
+
+    #[cfg(feature = "writing-mode")]
+    #[test]
+    fn a_box_with_lines_across_has_no_baseline() {
+        let across = "writing-mode: vertical-rl; height: 20px";
+        assert_eq!(beside("", &format!("<p>a<p style='{across}'>b")), 0.0);
+        let scrolling = format!("<p>a<p style='{across}; overflow: hidden'>b");
+        assert_eq!(beside("", &scrolling), 0.0);
+        assert_eq!(beside("", "<p>a<p style='overflow: hidden'>b"), 23.0);
     }
 
     /// Laying out a box for its baselines does not double with every box around it

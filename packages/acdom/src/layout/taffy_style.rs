@@ -252,7 +252,20 @@ impl Node {
                 flags |= acss_taffy::StyleFlags::NO_PADDING_OR_BORDER;
             }
         }
-        if self.is_multicol() || self.is_clamp_container() {
+        // (a block with other lines than its parent's has its own formatting context, css-writing-modes-4 §3.1; a
+        // table has one anyway)
+        #[cfg(feature = "writing-mode")]
+        let has_other_lines = around
+            .and_then(|around| around.style())
+            .is_some_and(|around| {
+                self.style().is_some_and(|own| {
+                    own.groups.writing_mode() != around.groups.writing_mode()
+                        && !acss_taffy::convert::is_table(*own.groups.display())
+                })
+            });
+        #[cfg(not(feature = "writing-mode"))]
+        let has_other_lines = false;
+        if self.is_multicol() || self.is_clamp_container() || has_other_lines {
             flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
         }
         if let Some(is_row) = self.is_in_legacy_box() {
