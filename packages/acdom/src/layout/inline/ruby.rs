@@ -88,45 +88,30 @@ struct Pair {
     under: bool,
 }
 
-/// How far something reaches over and under a baseline, as it is drawn (in whole pixels) and as it counts
-/// for the height of lines
+/// How far something reaches over and under a baseline
 #[derive(Clone, Copy, Debug, Default)]
-struct Extent {
-    drawn: [f32; 2],
-    exact: [f32; 2],
-}
+struct Extent([f32; 2]);
 
 impl Extent {
-    /// The em box of text in the size `size`, `part` of which is over the baseline
-    fn em(size: f32, part: f32) -> Self {
-        let exact = [part * size, (1.0 - part) * size];
-        Self {
-            drawn: exact.map(f32::round),
-            exact,
-        }
-    }
-
-    fn of_box(over: f32, under: f32) -> Self {
-        Self {
-            drawn: [over, under],
-            exact: [over, under],
-        }
+    /// What text takes in an element whose font is `own` (its ascent and descent) high, as Chrome 159
+    /// has it: as many whole pixels less than that as the em box is lower. That is of the font the text
+    /// is in, in the size `size`, `part` of it over the baseline
+    fn em((ascent, descent): (f32, f32), size: f32, part: f32) -> Self {
+        let less = |own: f32, em: f32| own - (own - em).floor().max(0.0);
+        Self([
+            less(ascent, part * size),
+            less(descent, (1.0 - part) * size),
+        ])
     }
 
     fn up(self, by: f32) -> Self {
-        let up = |[over, under]: [f32; 2]| [over + by, under - by];
-        Self {
-            drawn: up(self.drawn),
-            exact: up(self.exact),
-        }
+        let Self([over, under]) = self;
+        Self([over + by, under - by])
     }
 
-    fn union(self, other: Self) -> Self {
-        let both = |a: [f32; 2], b: [f32; 2]| [a[0].max(b[0]), a[1].max(b[1])];
-        Self {
-            drawn: both(self.drawn, other.drawn),
-            exact: both(self.exact, other.exact),
-        }
+    fn union(self, Self(b): Self) -> Self {
+        let Self(a) = self;
+        Self([a[0].max(b[0]), a[1].max(b[1])])
     }
 }
 
@@ -688,6 +673,11 @@ impl LayoutPassState<'_> {
             let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
             drop(style);
             pair.around = side(margin + border + padding);
+            let is_box = [margin, border, padding]
+                .map(side)
+                .iter()
+                .flatten()
+                .any(|room| *room != 0.0);
             let output = self.compute_child_layout(
                 taffy::NodeId::from(id.as_u64()),
                 LayoutInput {
@@ -705,9 +695,19 @@ impl LayoutPassState<'_> {
             let node = &self.nodes[id];
             let fonts = self.font_ctx.clone();
             let mut fonts = (fonts.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+            let line = |fonts: &mut parley::FontContext, style: &ComputedStyle| {
+                let line = crate::font_metrics::text_line(fonts, style, scale);
+                (line.ascent * scale, line.descent * scale)
+            };
+            let whole = node.style().map(|style| {
+                let (over, under) = line(&mut fonts, style);
+                Extent([over, under])
+            });
             let mut em = |style: &ComputedStyle| {
+                let own = line(&mut fonts, style);
                 let size = acss_to_parley::font_size(style) * scale;
                 Extent::em(
+                    own,
                     size,
                     crate::font_metrics::primary_em_over(&mut fonts, style),
                 )
@@ -724,8 +724,12 @@ impl LayoutPassState<'_> {
             // (its text may have another font, or another size)
             let lines = (node.element_data())
                 .and_then(|element| element.inline_layout_data.as_deref())
-                .and_then(|text| em_of(&text.layout));
+                .and_then(em_of);
             pair.own = lines.unwrap_or(pair.own);
+            // (what has something around it is around all of the font, in Chrome)
+            if let Some(whole) = whole.filter(|_| is_box) {
+                pair.own = whole;
+            }
         }
     }
 
@@ -797,14 +801,15 @@ impl LayoutPassState<'_> {
     }
 }
 
-/// How far the text of `layout` reaches over and under the baseline of its line
-fn em_of(layout: &parley::Layout<TextBrush>) -> Option<Extent> {
-    let line = layout.lines().next()?;
+/// How far `text` reaches over and under the baseline of its line
+fn em_of(text: &TextLayout) -> Option<Extent> {
+    let line = text.layout.lines().next()?;
     let baseline = line.metrics().baseline;
     (line.items())
         .filter_map(|item| match item {
             PositionedLayoutItem::GlyphRun(run) => {
-                let em = Extent::em(run.run().font_size(), em_over(run.run()));
+                let size = run.run().font_size();
+                let em = Extent::em(text.font_height(&run), size, em_over(run.run()));
                 Some(em.up(baseline - run.baseline()))
             }
             PositionedLayoutItem::InlineBox(_) => None,
@@ -892,30 +897,27 @@ type LineItems = (Range<usize>, Vec<(Range<f32>, Extent)>);
 
 /// The annotations on one side of a line that are equally far from it: they have one baseline, as in
 /// Chrome. How far that is follows from the highest of their bases, and of the annotations that are
-/// nearer. Each as it is drawn, and as it counts for the height of lines
+/// nearer
 #[derive(Clone, Copy, Default)]
 struct Row {
     /// Where the row starts, from the baseline of the line
-    near: [f32; 2],
+    near: f32,
     /// How far its annotations reach from their baseline to the line, and away from it
-    inner: [f32; 2],
-    outer: [f32; 2],
+    inner: f32,
+    outer: f32,
 }
 
 impl Row {
     fn add(&mut self, pair: &Pair, base: Extent) {
         let (side, other) = if pair.under { (1, 0) } else { (0, 1) };
-        let of = |extent: Extent, side: usize| [extent.drawn[side], extent.exact[side]];
-        let most = |now: &mut [f32; 2], of: [f32; 2], around: f32| {
-            *now = [0, 1].map(|at| now[at].max(of[at] + around));
-        };
-        most(&mut self.near, of(base, side), 0.0);
-        most(&mut self.inner, of(pair.own, other), pair.around[other]);
-        most(&mut self.outer, of(pair.own, side), pair.around[side]);
+        let Extent(own) = pair.own;
+        self.near = self.near.max(base.0[side]);
+        self.inner = self.inner.max(own[other] + pair.around[other]);
+        self.outer = self.outer.max(own[side] + pair.around[side]);
     }
 
-    fn far(&self) -> [f32; 2] {
-        [0, 1].map(|at| self.near[at] + self.inner[at] + self.outer[at])
+    fn far(&self) -> f32 {
+        self.near + self.inner + self.outer
     }
 }
 
@@ -935,7 +937,8 @@ fn annotations(text: &TextLayout) -> Vec<Annotation> {
                     let part = *(fonts.entry((font.data.id(), font.index)))
                         .or_insert_with(|| em_over(run.run()));
                     let x = run.offset()..run.offset() + run.advance();
-                    items.push((x, Extent::em(size, part).up(baseline - run.baseline())));
+                    let em = Extent::em(text.font_height(run), size, part);
+                    items.push((x, em.up(baseline - run.baseline())));
                 }
                 PositionedLayoutItem::InlineBox(ibox) => {
                     let x = ibox.x..ibox.x + ibox.width;
@@ -943,7 +946,7 @@ fn annotations(text: &TextLayout) -> Vec<Annotation> {
                         rooms.insert(ibox.id, (index, x));
                     } else if InlineEdge::of(ibox.id).is_none() && !text.rubies.has(ibox.id) {
                         let (over, under) = (baseline - ibox.y, ibox.y + ibox.height - baseline);
-                        items.push((x, Extent::of_box(over, under)));
+                        items.push((x, Extent([over, under])));
                     }
                 }
             }
@@ -1002,25 +1005,25 @@ fn annotations(text: &TextLayout) -> Vec<Annotation> {
             beyond: 0.0,
         });
     }
-    let mut last: Option<((usize, bool, usize), [f32; 2])> = None;
+    let mut last: Option<((usize, bool, usize), f32)> = None;
     for (row, of) in &mut rows {
         if let Some((_, far)) = last.filter(|(last, _)| (last.0, last.1) == (row.0, row.1)) {
-            of.near = [0, 1].map(|at| of.near[at].max(far[at]));
+            of.near = of.near.max(far);
         }
         last = Some((*row, of.far()));
     }
     for (annotation, (row, base)) in found.iter_mut().zip(of_rows) {
         let of = &rows[&row];
         let metrics = all[annotation.line].metrics();
-        let [drawn, exact] = of.far();
+        let far = of.far();
         let (side, away, line_side) = match annotation.under {
             true => (1, 1.0, metrics.block_max_coord - metrics.baseline),
             false => (0, -1.0, metrics.baseline - metrics.block_min_coord),
         };
-        annotation.height = drawn - base.drawn[side];
-        annotation.baseline = metrics.baseline + away * (of.near[0] + of.inner[0]);
-        annotation.bottom = metrics.baseline + away * of.near[0];
-        annotation.beyond = exact - line_side;
+        annotation.height = far - base.0[side];
+        annotation.baseline = metrics.baseline + away * (of.near + of.inner);
+        annotation.bottom = metrics.baseline + away * of.near;
+        annotation.beyond = far - line_side;
     }
     found
 }
@@ -1179,7 +1182,7 @@ mod tests {
         let big = "<ruby>aa<rt id=s style='font-size: 18px'>b</rt></ruby>";
         assert_eq!(
             boxes(&format!("<div>{small}{big}</div>")),
-            ["r 0 8 24 7", "s 24 -3 24 21"]
+            ["r 0 9 24 7", "s 24 -2 24 21"]
         );
         assert_eq!(
             boxes(&format!("<div>{small}<br>{big}</div>")),
@@ -1199,8 +1202,8 @@ mod tests {
             boxes(&format!("<div>{one}{other}</div>")),
             [
                 "a 0 -1 24 11",
-                "r 24 15 24 11",
-                "s 0 7 24 21",
+                "r 24 16 24 11",
+                "s 0 8 24 21",
                 "b 24 -1 24 11"
             ]
         );
@@ -1274,7 +1277,7 @@ mod tests {
     #[test]
     fn what_is_around_an_annotation_counts() {
         let html = "<div id=p><ruby><i id=a>ab</i><rt id=r style='padding: 2px 6px; margin: 3px'>abcd</rt></ruby></div>";
-        assert_eq!(boxes(html), ["p 0 0 240 49", "a 9 17 24 23", "r 3 2 36 15"]);
+        assert_eq!(boxes(html), ["p 0 0 240 50", "a 9 18 24 23", "r 3 3 36 15"]);
     }
 
     #[test]
