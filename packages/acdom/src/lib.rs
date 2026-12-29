@@ -75,6 +75,7 @@ pub mod blend; // acrender
 pub mod css_paths; // acrender
 pub mod css_values; // acrender
 mod framed; // acrender
+pub mod gradient; // acrender
 mod highlights; // acrender
 mod hints; // acrender
 mod html;

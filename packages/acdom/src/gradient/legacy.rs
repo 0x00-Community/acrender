@@ -2,14 +2,15 @@
 //! the side it starts at or an angle counted from three o'clock to the left, and `-webkit-gradient()`,
 //! which is between two points or two circles
 use super::{ends, made, solid, stops, within};
-use crate::values::{self, ComputedStyle};
-use acdom::acss::values::angle::ComputedAngle;
-use acdom::acss::values::gradient::{
+use crate::css_values as values;
+use acde_scene::peniko::Gradient;
+use acss::ComputedStyle;
+use acss::values::angle::ComputedAngle;
+use acss::values::gradient::{
     ComputedGradient, ComputedStopPosition, Coordinate, Direction, Horizontal, Point as Place,
     Stop, Vertical,
 };
 use kurbo::{Affine, Line, Point, Rect, Vec2};
-use peniko::Gradient;
 
 /// The line of a `-webkit-linear-gradient()` in `rect`: from a corner it is to the opposite one
 pub(super) fn line(direction: &Direction<ComputedAngle>, rect: Rect) -> Line {

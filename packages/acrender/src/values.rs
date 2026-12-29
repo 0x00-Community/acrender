@@ -6,10 +6,9 @@
 use std::sync::Arc;
 
 use acdom::acss;
-pub(crate) use acdom::css_values::{degrees, position, resolve, resolve_position};
+pub(crate) use acdom::css_values::{degrees, resolve, resolve_position};
 pub(crate) use acss::ComputedStyle;
-use acss::values::color::{AbsoluteColor, ComputedColor, Space};
-use color::{ColorSpaceTag, DynamicColor, Flags, Missing};
+use acss::values::color::{AbsoluteColor, ComputedColor};
 
 use crate::color::Color;
 
@@ -29,47 +28,6 @@ pub(crate) fn color(style: &ComputedStyle, color: &ComputedColor) -> Color {
         ComputedColor::Absolute(c) => srgb(c),
         ComputedColor::CurrentColor => srgb(style.color()),
         _ => srgb(&color.resolve(style.color())),
-    }
-}
-
-/// A computed color in its own color space, with what it says nothing of (`none`) as missing
-pub(crate) fn dynamic_color(style: &ComputedStyle, color: &ComputedColor) -> DynamicColor {
-    let resolved;
-    let absolute = match color {
-        ComputedColor::Absolute(c) => c,
-        ComputedColor::CurrentColor => style.color(),
-        _ => {
-            resolved = color.resolve(style.color());
-            &resolved
-        }
-    };
-    let cs = match absolute.space {
-        Space::Legacy | Space::Srgb => ColorSpaceTag::Srgb,
-        Space::Hsl => ColorSpaceTag::Hsl,
-        Space::Hwb => ColorSpaceTag::Hwb,
-        Space::SrgbLinear => ColorSpaceTag::LinearSrgb,
-        Space::XyzD50 => ColorSpaceTag::XyzD50,
-        Space::XyzD65 => ColorSpaceTag::XyzD65,
-        Space::DisplayP3 => ColorSpaceTag::DisplayP3,
-        Space::A98Rgb => ColorSpaceTag::A98Rgb,
-        Space::ProphotoRgb => ColorSpaceTag::ProphotoRgb,
-        Space::Rec2020 => ColorSpaceTag::Rec2020,
-        Space::Lab => ColorSpaceTag::Lab,
-        Space::Lch => ColorSpaceTag::Lch,
-        Space::Oklab => ColorSpaceTag::Oklab,
-        Space::Oklch => ColorSpaceTag::Oklch,
-        Space::DisplayP3Linear => return DynamicColor::from_alpha_color(srgb(absolute)),
-    };
-    let mut missing = Missing::default();
-    for component in 0..4 {
-        if absolute.missing & (1 << component) != 0 {
-            missing.insert(component);
-        }
-    }
-    DynamicColor {
-        cs,
-        flags: Flags::from_missing(missing),
-        components: [absolute.c0, absolute.c1, absolute.c2, absolute.alpha],
     }
 }
 

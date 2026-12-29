@@ -6,6 +6,8 @@ use acss::properties::{LogicalSide, PhysicalSide};
 use acss::values::angle::ComputedAngle;
 use acss::values::background::{Axis, ComputedPosition, Side};
 use acss::values::calc::ComputedLp;
+use acss::values::color::{ComputedColor, Space};
+use color::{AlphaColor, ColorSpaceTag, DynamicColor, Flags, Missing};
 
 /// An angle in degrees; a percentage (of a full turn, conic gradients) in degrees too
 pub fn degrees(angle: &ComputedAngle) -> f64 {
@@ -113,4 +115,48 @@ pub fn position_px(style: &ComputedStyle, p: &ComputedPosition, basis: f64, zoom
         ComputedPosition::Lp(lp) => resolve(lp, basis, zoom),
         _ => resolve(&position(style, p), basis, zoom),
     })
+}
+
+/// A computed color in its own color space, with what it says nothing of (`none`) as missing
+pub fn dynamic_color(style: &ComputedStyle, color: &ComputedColor) -> DynamicColor {
+    let resolved;
+    let absolute = match color {
+        ComputedColor::Absolute(c) => c,
+        ComputedColor::CurrentColor => style.color(),
+        _ => {
+            resolved = color.resolve(style.color());
+            &resolved
+        }
+    };
+    let cs = match absolute.space {
+        Space::Legacy | Space::Srgb => ColorSpaceTag::Srgb,
+        Space::Hsl => ColorSpaceTag::Hsl,
+        Space::Hwb => ColorSpaceTag::Hwb,
+        Space::SrgbLinear => ColorSpaceTag::LinearSrgb,
+        Space::XyzD50 => ColorSpaceTag::XyzD50,
+        Space::XyzD65 => ColorSpaceTag::XyzD65,
+        Space::DisplayP3 => ColorSpaceTag::DisplayP3,
+        Space::A98Rgb => ColorSpaceTag::A98Rgb,
+        Space::ProphotoRgb => ColorSpaceTag::ProphotoRgb,
+        Space::Rec2020 => ColorSpaceTag::Rec2020,
+        Space::Lab => ColorSpaceTag::Lab,
+        Space::Lch => ColorSpaceTag::Lch,
+        Space::Oklab => ColorSpaceTag::Oklab,
+        Space::Oklch => ColorSpaceTag::Oklch,
+        Space::DisplayP3Linear => {
+            let color: AlphaColor<color::Srgb> = AlphaColor::new(absolute.to_srgb());
+            return DynamicColor::from_alpha_color(color);
+        }
+    };
+    let mut missing = Missing::default();
+    for component in 0..4 {
+        if absolute.missing & (1 << component) != 0 {
+            missing.insert(component);
+        }
+    }
+    DynamicColor {
+        cs,
+        flags: Flags::from_missing(missing),
+        components: [absolute.c0, absolute.c1, absolute.c2, absolute.alpha],
+    }
 }
