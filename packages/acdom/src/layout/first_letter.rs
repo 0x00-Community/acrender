@@ -26,7 +26,7 @@ use super::replaced::is_inline_box_element;
 use super::text_transform::GENERAL_CATEGORY;
 use crate::node::TextNodeData;
 use crate::traits::node_id::NodeId;
-use crate::{BaseDocument, ElementData, Node, NodeData, NodeTree, acss_to_parley};
+use crate::{BaseDocument, ElementData, NodeData, NodeTree, acss_to_parley};
 
 /// The first letter of a block, taken out of its text
 #[derive(Clone, Copy)]
@@ -78,6 +78,10 @@ impl NodeTree {
         !self.first_letters.initial.is_empty()
     }
 
+    pub(crate) fn has_first_letters(&self) -> bool {
+        !self.first_letters.letters.is_empty()
+    }
+
     /// See [`BaseDocument::first_letter_in`]
     pub(crate) fn first_letter_in(&self, text: NodeId) -> Option<(NodeId, usize)> {
         let letter = self.first_letters.letters.get(&text)?;
@@ -115,78 +119,6 @@ impl BaseDocument {
     /// The text node whose first letter is in `boxed`
     pub fn text_of_first_letter(&self, boxed: NodeId) -> Option<NodeId> {
         self.nodes.first_letters.texts.get(&boxed).copied()
-    }
-}
-
-/// The children of a node that make its boxes: each text's first letter, when that has a box of its
-/// own, before the text
-#[derive(Clone)]
-pub(crate) struct BoxChildren<'a> {
-    children: std::iter::Copied<std::slice::Iter<'a, NodeId>>,
-    /// The first letters by text, when there are any
-    letters: Option<&'a HashMap<NodeId, Letter>>,
-    /// The text after the letter that came last from the front
-    front: Option<NodeId>,
-    /// The letter before the text that came last from the back
-    back: Option<NodeId>,
-}
-
-impl BoxChildren<'_> {
-    fn letter(&self, text: NodeId) -> Option<NodeId> {
-        self.letters?.get(&text).map(|letter| letter.boxed)
-    }
-}
-
-impl Iterator for BoxChildren<'_> {
-    type Item = NodeId;
-
-    fn next(&mut self) -> Option<NodeId> {
-        if let Some(text) = self.front.take() {
-            return Some(text);
-        }
-        let Some(child) = self.children.next() else {
-            return self.back.take();
-        };
-        match self.letter(child) {
-            Some(letter) => {
-                self.front = Some(child);
-                Some(letter)
-            }
-            None => Some(child),
-        }
-    }
-}
-
-impl DoubleEndedIterator for BoxChildren<'_> {
-    fn next_back(&mut self) -> Option<NodeId> {
-        if let Some(letter) = self.back.take() {
-            return Some(letter);
-        }
-        let Some(child) = self.children.next_back() else {
-            return self.front.take();
-        };
-        self.back = self.letter(child);
-        Some(child)
-    }
-}
-
-impl Node {
-    /// Its children and the boxes of the first letters taken out of them, in order
-    pub(crate) fn box_children(&self) -> BoxChildren<'_> {
-        self.tree().with_first_letters(&self.children)
-    }
-}
-
-impl NodeTree {
-    /// See [`Node::box_children`]
-    pub(crate) fn with_first_letters<'a>(&'a self, children: &'a [NodeId]) -> BoxChildren<'a> {
-        let letters = &self.first_letters.letters;
-        BoxChildren {
-            children: children.iter().copied(),
-            letters: Some(letters).filter(|letters| !letters.is_empty()),
-            front: None,
-            back: None,
-        }
     }
 }
 
@@ -504,6 +436,15 @@ mod tests {
         let data = doc.nodes[text].text_data().unwrap();
         let rest = doc.nodes.text_in_lines(text, data).to_owned();
         Some((doc.nodes[boxed].text_content(), rest))
+    }
+
+    #[test]
+    fn a_letter_before_a_block_is_there_once() {
+        let doc = load("<div id=a class=l>shell<div>b</div></div>");
+        let boxed = doc.first_letter_of(by_id(&doc, "a")).unwrap();
+        let line = doc.nodes[by_id(&doc, "a")].anonymous_blocks[0];
+        let boxes: Vec<NodeId> = doc.nodes[line].box_children().collect();
+        assert_eq!(boxes, [boxed, doc.text_of_first_letter(boxed).unwrap()]);
     }
 
     #[test]

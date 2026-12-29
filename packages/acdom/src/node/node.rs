@@ -2263,7 +2263,7 @@ impl Node {
 
     /// acrender: whether what is in this element is skipped (`content-visibility: hidden`): it is
     /// laid out, for the script that asks where it is, but neither painted nor hit nor focused.
-    /// It is an element that size containment applies to (css-contain-2 §4.1)
+    /// It is a box that size containment applies to (css-contain-2 §4.1)
     pub fn skips_contents(&self) -> bool {
         self.style()
             .is_some_and(|styles| *styles.groups.content_visibility() == ContentVisibility::Hidden)
@@ -2355,7 +2355,7 @@ impl Node {
         let Some(display) = self.display_style() else {
             return false;
         };
-        self.is_element()
+        self.element_data().is_some()
             && !self.is_non_atomic_inline()
             && !matches!(
                 display.inside(),

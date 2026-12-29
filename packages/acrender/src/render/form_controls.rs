@@ -293,8 +293,10 @@ impl ElementCx<'_, '_> {
         };
         // acrender: a file input's button is a box of its own, disabled with the input
         let file_button_of = self.node.file_button_of();
+        let scroll_button_disabled = self.context.dom.is_scroll_button_disabled(self.node.id);
         let is_plain_button = *self.style.groups.appearance() == Appearance::MenulistButton;
         let kind = if file_button_of.is_some()
+            || scroll_button_disabled.is_some()
             || *name == local_name!("button")
             || (*name == local_name!("input") && is_type(&["button", "submit", "reset"]))
         {
@@ -317,10 +319,12 @@ impl ElementCx<'_, '_> {
             return None;
         };
         // acrender: as `:disabled` matches, so the theme's colours follow the UA sheet's
-        let disabled = file_button_of
-            .unwrap_or(self.node)
-            .element_state()
-            .contains(acdom::ElementState::DISABLED);
+        let disabled = scroll_button_disabled.unwrap_or_else(|| {
+            let control = file_button_of.unwrap_or(self.node);
+            control
+                .element_state()
+                .contains(acdom::ElementState::DISABLED)
+        });
         let theme = THEME_BOXES[usize::from(self.dark_scheme())][kind as usize];
         let drawn = match disabled {
             true => theme.disabled,

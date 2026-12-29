@@ -61,10 +61,10 @@ struct DamageFrame {
     own_damage: RestyleDamage,
     /// Its children, taken out of it until it is left
     children: ThinVec<NodeId>,
+    /// Those beside the child that came last, from the last one
+    beside: Vec<NodeId>,
     /// How many of its children, then `::before`, `::after`, `::backdrop` and `::marker`, have been gone through
     visited: usize,
-    /// Whether the next of its children has given its first letter
-    in_letter: bool,
     /// The damage its children gave it so far
     from_children: RestyleDamage,
 }
@@ -75,24 +75,22 @@ impl DamageFrame {
     fn next_child(&mut self, nodes: &NodeTree) -> Option<NodeId> {
         let node = &nodes[self.node_id];
         let count = self.children.len();
+        if let Some(beside) = self.beside.pop() {
+            return Some(beside);
+        }
         while self.visited < count + 4 {
             let at = self.visited;
             self.visited += 1;
             let child = match at {
                 at if at < count => {
                     let child = self.children[at];
-                    // acrender: the first letter of a text comes before it
-                    let letter = (nodes.with_first_letters(&self.children[at..=at])).next();
-                    match letter.filter(|&letter| letter != child && !self.in_letter) {
-                        Some(letter) => {
-                            self.visited = at;
-                            self.in_letter = true;
-                            Some(letter)
-                        }
-                        None => {
-                            self.in_letter = false;
-                            Some(child)
-                        }
+                    // acrender: with the first letter of a text, and what goes with a scroll container
+                    if nodes.has_boxes_beside() {
+                        nodes.put_with_beside(self.node_id, child, &mut self.beside);
+                        self.beside.reverse();
+                        self.beside.pop()
+                    } else {
+                        Some(child)
                     }
                 }
                 at if at == count => node.before(),
@@ -175,12 +173,14 @@ impl BaseDocument {
         }
 
         // The children are taken out while they are gone through and put back after
+        let [mut beside, after] = self.nodes.beside_all_in(node_id);
+        beside.extend(after);
         Ok(DamageFrame {
             node_id,
+            beside,
             own_damage,
             children: std::mem::take(&mut self.nodes[node_id].children),
             visited: 0,
-            in_letter: false,
             from_children: RestyleDamage::empty(),
         })
     }
@@ -531,7 +531,8 @@ impl BaseDocument {
                 continue;
             }
             pending.extend(node.anonymous_blocks.iter().copied());
-            if !is_anonymous {
+            // acrender: what is in a part of a scroll container is there alone
+            if !is_anonymous || node.tree().scroll_part(node_id).is_some() {
                 pending.extend(node.box_children());
             }
             let pseudo_boxes = [node.before(), node.after()];

@@ -511,9 +511,7 @@ fn classify_flow_children(
 pub(super) fn holds_only_blocks(nodes: &crate::NodeTree, node_id: NodeId) -> bool {
     let inside = |node: &Node| {
         let pseudos = node.before().into_iter().chain(node.after());
-        pseudos
-            .chain(node.children.iter().copied())
-            .collect::<Vec<_>>()
+        pseudos.chain(node.box_children()).collect::<Vec<_>>()
     };
     let mut pending = inside(&nodes[node_id]);
     while let Some(id) = pending.pop() {
@@ -694,9 +692,7 @@ fn collect_layout_children_with_wrap(
             // display:contents hoists its text content into the container.
             let container = &doc.nodes[container_node_id];
             let has_text_node_or_contents = container
-                .children
-                .iter()
-                .copied()
+                .box_children()
                 .chain(container.before())
                 .chain(container.after())
                 .map(|child_id| &doc.nodes[child_id])
@@ -1022,7 +1018,7 @@ pub(super) fn generated_image(image: &GeneratedImage) -> ElementData {
 
 /// acrender: gives a pseudo-element's box what its `content` says; whether that is something else
 /// than it had
-fn sync_pieces(doc: &mut BaseDocument, box_id: NodeId, pieces: &[Piece]) -> bool {
+pub(super) fn sync_pieces(doc: &mut BaseDocument, box_id: NodeId, pieces: &[Piece]) -> bool {
     let children = doc.nodes[box_id].children.clone();
     let same_kinds = children.len() == pieces.len()
         && children.iter().zip(pieces).all(|(&child, piece)| {

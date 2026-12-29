@@ -484,16 +484,16 @@ impl Names {
         )
     }
 
-    /// The anchor `name` is for the box `of`
+    /// The anchor `name` is for the box `of`, which is `element` or one of its pseudo-elements
     fn find(
         &self,
         doc: &BaseDocument,
         name: &str,
-        of: NodeId,
+        [of, element]: [NodeId; 2],
         source: &Source<'_>,
     ) -> Option<NodeId> {
-        let tree = doc.tree_root(of);
-        let scope = scope_of(doc, of, name);
+        let tree = doc.tree_root(element);
+        let scope = scope_of(doc, element, name);
         let named = |id: NodeId| {
             let style = doc.nodes[id].style();
             style.is_some_and(|style| style.groups.anchor_name().0.iter().any(|n| **n == *name))
@@ -592,11 +592,12 @@ impl Source<'_> {
     }
 
     fn implicit_anchor(&self) -> Option<NodeId> {
-        let node = &self.doc.nodes[self.node];
-        if node.is_anonymous() {
-            return node.parent;
-        }
-        let anchor = self.doc.anchored.implicit.get(&self.node).copied()?;
+        // a pseudo-element has the element it is of
+        let anchor = match self.doc.styled_as(&self.doc.nodes[self.node])? {
+            (element, Some(acss::Pseudo::Before | acss::Pseudo::After)) => return Some(element),
+            (element, Some(_)) => element,
+            (element, None) => self.doc.anchored.implicit.get(&element).copied()?,
+        };
         let valid = self.doc.nodes.get(anchor)?.flags.is_in_document()
             && self
                 .doc
@@ -605,13 +606,13 @@ impl Source<'_> {
     }
 
     fn named(&self, name: &str) -> Option<NodeId> {
-        let node = &self.doc.nodes[self.node];
-        // A pseudo-element's names are its element's
-        let of = match node.is_anonymous() {
-            true => node.parent.unwrap_or(self.node),
-            false => self.node,
+        // A pseudo-element's names are its element's, which is laid out with it unless it is beside that
+        let (element, pseudo) = self.doc.styled_as(&self.doc.nodes[self.node])?;
+        let of = match pseudo {
+            Some(acss::Pseudo::Before | acss::Pseudo::After) => element,
+            _ => self.node,
         };
-        self.names.find(self.doc, name, of, self)
+        self.names.find(self.doc, name, [of, element], self)
     }
 
     fn place_of(&self, anchor: NodeId) -> Option<Area> {
@@ -1199,20 +1200,8 @@ impl LayoutPassState<'_> {
         let Some(base) = node.style() else {
             return Vec::new();
         };
-        let (subject, pseudo) = match node.is_anonymous() {
-            true => {
-                let Some(parent) = node.parent else {
-                    return Vec::new();
-                };
-                let is_before = doc.nodes[parent].before() == Some(id);
-                let pseudo = if is_before {
-                    acss::Pseudo::Before
-                } else {
-                    acss::Pseudo::After
-                };
-                (parent, Some(pseudo))
-            }
-            false => (id, None),
+        let Some((subject, pseudo)) = doc.styled_as(node) else {
+            return Vec::new();
         };
         let container = doc.nodes[contained.block].style();
         let container = container.map_or_else(WritingAxes::default, |style| style.axes);

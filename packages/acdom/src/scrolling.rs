@@ -9,11 +9,14 @@ use crate::BaseDocument;
 use crate::node::InField;
 use crate::util::Point;
 
+mod activation;
 pub(crate) mod anchor;
 pub(crate) mod geometry;
 pub(crate) mod initial;
+pub(crate) mod markers;
 mod reveal;
 mod shown;
+pub use activation::MarkerGroup;
 pub use reveal::ScrollContainer;
 pub(crate) mod snap;
 pub(crate) mod state;
@@ -178,6 +181,7 @@ impl BaseDocument {
         dispatch_event: &mut dyn FnMut(DomEvent),
     ) -> bool {
         let target = self.canonical_scroll_target(request.target);
+        self.marker_states.scrolled(target); // acrender
 
         // Text inputs and sub-documents scroll their own content rather than an overflow
         // scrollport, so they only take part in the chained (user-initiated) path.
@@ -929,7 +933,7 @@ impl BaseDocument {
     /// fragment. Otherwise returns `Some(target)`, where `target` is `Some(node_id)` for
     /// the element to scroll to, or `None` to scroll to the top of the document (matching
     /// browser behaviour for empty and `top` fragments).
-    fn resolve_fragment_scroll_target(&self, fragment: &str) -> Option<Option<NodeId>> {
+    pub(crate) fn resolve_fragment_scroll_target(&self, fragment: &str) -> Option<Option<NodeId>> {
         // Fragments are percent-encoded in URLs (e.g. `%20`); decode before matching.
         let decoded = percent_encoding::percent_decode_str(fragment)
             .decode_utf8_lossy()

@@ -153,7 +153,7 @@ impl BaseDocument {
     ) {
         // acrender: an option's mark is before its `::before`, a select's arrow after its `::after`
         let node = &self.nodes[node_id];
-        let all = node.with_pseudos(node.children.to_vec());
+        let all = node.boxes_and_pseudos();
         let children = std::mem::take(&mut self.nodes[node_id].children);
         for child_id in all {
             cb(child_id, self);

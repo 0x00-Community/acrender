@@ -140,7 +140,14 @@ impl BaseDocument {
         let node = self.get_node(node_id).filter(|n| n.flags.is_in_document());
         let named = acss::Pseudo::highlight_name(pseudo);
         let highlight = named.as_deref().map(acss::HighlightOf::Custom);
-        let pseudo = highlight.map_or_else(|| acss::Pseudo::parse(pseudo), |of| Some(of.pseudo()));
+        let pseudo = match highlight {
+            Some(of) => Some(of.pseudo()),
+            None => self.pseudo_named(node_id, pseudo),
+        };
+        // a marker is there for the group it is in
+        let pseudo = pseudo.filter(|&pseudo| {
+            pseudo != acss::Pseudo::ScrollMarker || self.may_have_marker(node_id)
+        });
         let highlight = highlight.or_else(|| {
             (pseudo == Some(acss::Pseudo::Selection)).then_some(acss::HighlightOf::Selection)
         });

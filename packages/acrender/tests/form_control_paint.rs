@@ -1083,3 +1083,31 @@ fn a_page_cannot_turn_or_hide_the_placeholder_of_a_field() {
     assert_eq!(field[2], "Normal");
     assert_ne!(area[2], "Normal");
 }
+
+#[test]
+fn scroll_buttons_look_like_buttons_until_the_page_gives_them_a_box() {
+    let looks = |css: &str, content: &str| -> Vec<(bool, i64, [u8; 4])> {
+        let html = format!(
+            "<!doctype html><style>body {{ margin: 0 }} button, #s::scroll-button(*) {{ width: 60px; height: 20px; padding: 0; {css} }}
+            #s {{ height: 50px; overflow: auto }} #s div {{ height: 200px }}</style>{content}"
+        );
+        let mut marks: Vec<_> = marks(&html, None)
+            .iter()
+            .filter(|mark| (15.0..=22.0).contains(&mark.bounds.height()))
+            .map(|mark| {
+                let height = (mark.bounds.height() * 10.0).round() as i64;
+                (mark.stroke.is_some(), height, mark.rgba)
+            })
+            .collect();
+        marks.sort();
+        marks
+    };
+    // at the start only the one down scrolls
+    let parts = "<style>#s::scroll-button(up), #s::scroll-button(down) { content: '' }</style><div id=s><div></div></div>";
+    let buttons = "<button disabled></button><button></button>";
+    for css in ["", "background: lime", "border: 1px solid red"] {
+        let drawn = looks(css, parts);
+        assert!(!drawn.is_empty(), "{css}");
+        assert_eq!(drawn, looks(css, buttons), "{css}");
+    }
+}

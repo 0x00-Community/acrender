@@ -127,7 +127,7 @@ impl BaseDocument {
             ScrollTarget::Node(id) => self.nodes.get(id).map_or(Size::ZERO, |node| {
                 Size::new(
                     f64::from(node.client_width()),
-                    f64::from(node.client_height()),
+                    f64::from((node.client_height() - self.legend_room(id)).max(0.0)),
                 )
             }),
         }
@@ -300,7 +300,9 @@ impl BaseDocument {
                 let (at, layout) = self.physical_unrounded_geometry(id);
                 Some(Point {
                     x: f64::from(at.x + layout.border.left) - view.x - scroll.x,
-                    y: f64::from(at.y + layout.border.top) - view.y - scroll.y,
+                    y: f64::from(at.y + layout.border.top + self.legend_room(id))
+                        - view.y
+                        - scroll.y,
                 })
             }
         }

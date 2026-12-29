@@ -146,6 +146,17 @@ impl BaseDocument {
         ))
     }
 
+    /// How far below the border of `fieldset` its content starts, which is what scrolls: its rendered
+    /// legend may be higher than the border is wide
+    pub(crate) fn legend_room(&self, fieldset: crate::NodeId) -> f32 {
+        let Some((legend, at)) = self.legend_place(fieldset) else {
+            return 0.0;
+        };
+        let legend = self.nodes[legend].final_layout();
+        let bottom = at.y + legend.size.height + legend.margin.bottom;
+        (bottom - self.nodes[fieldset].final_layout().border.top).max(0.0)
+    }
+
     /// How far a `position: relative` legend is moved, of a fieldset whose content is `width` wide
     fn legend_offset(
         &self,

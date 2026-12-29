@@ -306,6 +306,8 @@ pub struct BaseDocument {
     pub(crate) scroll_snap: crate::scrolling::snap::ScrollSnap,
     /// acrender: what `@container scroll-state()` is told
     pub(crate) scroll_states: crate::scrolling::state::ScrollStates,
+    /// acrender: the states of the markers and buttons that go with scroll containers
+    pub(crate) marker_states: crate::scrolling::markers::MarkerStates,
     pub(crate) initial_scrolls: crate::scrolling::initial::InitialScrolls,
     /// acrender: the boxes that keep their place when a layout changes what is above them
     pub(crate) scroll_anchors: crate::scrolling::anchor::ScrollAnchors,
@@ -681,6 +683,7 @@ impl BaseDocument {
             finished_scrolls: Vec::new(),
             scroll_snap: Default::default(),
             scroll_states: Default::default(),
+            marker_states: Default::default(),
             initial_scrolls: Default::default(),
             scroll_anchors: Default::default(),
             text_selection: TextSelection::default(),
@@ -1221,6 +1224,7 @@ impl BaseDocument {
         self.sized_by_page.remove(&node_id);
         self.scroll_snap.removed(node_id);
         self.scroll_states.removed(node_id);
+        self.marker_states.removed(node_id);
         self.initial_scrolls.removed(node_id);
         self.stop_scroll_animation(crate::scrolling::ScrollTarget::Node(node_id));
     }
@@ -1902,7 +1906,16 @@ impl BaseDocument {
             (Some(&x), Some(&y)) => {
                 // acrender: a shadow root comes before its host's own children
                 let parent = &self.nodes[pa[common - 1]];
-                let at = |n: NodeId| parent.index_of_child(n);
+                let at = |n: NodeId| match self.nodes.scroll_part_beside(parent.id, n) {
+                    Some((child, after)) => {
+                        let at = child.map(|child| parent.index_of_child(child));
+                        (
+                            at.unwrap_or(after.then_some(usize::MAX)),
+                            if after { 2 } else { 0 },
+                        )
+                    }
+                    None => (parent.index_of_child(n), 1),
+                };
                 at(x).cmp(&at(y))
             }
             (None, Some(_)) => std::cmp::Ordering::Less,
@@ -2257,6 +2270,16 @@ impl BaseDocument {
         self.element_at_hit(hit.node_id)
     }
 
+    /// acrender: the element and the pseudo-element of it that goes with a scroll container and that
+    /// is at the point (x, y) of the viewport (`layout::scroll_parts`)
+    pub fn scroll_part_from_point(&self, x: f32, y: f32) -> Option<(NodeId, acss::Pseudo)> {
+        if !self.has_scroll_parts() {
+            return None;
+        }
+        let (x, y) = self.point_in_page(x, y)?;
+        self.scroll_part(self.scroll_part_at(self.hit(x, y)?.node_id)?)
+    }
+
     /// acrender: where the point (x, y) of the viewport is in the page; none outside the viewport
     fn point_in_page(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         let viewport = self.viewport();
@@ -2366,6 +2389,10 @@ impl BaseDocument {
             if !node.is_anonymous() && !parent.is_anonymous() {
                 return Some(node.id);
             }
+            // acrender: what goes with a scroll container is of an element that it is not in
+            if let Some((element, _)) = self.nodes.scroll_part(node.id) {
+                return Some(element);
+            }
             node = parent;
         }
     }
@@ -2418,6 +2445,7 @@ impl BaseDocument {
         tracing::info!("Focussed node {focus_node_id}");
 
         let shell_provider = self.shell_provider.clone();
+        self.focus_scroll_part(None); // acrender
 
         // Remove focus from the old node
         if let Some(id) = self.focus_node_id {
@@ -2455,6 +2483,7 @@ impl BaseDocument {
     }
 
     pub fn active_node(&mut self) -> bool {
+        self.press_scroll_part(true); // acrender
         let Some(hover_node_id) = self.get_hover_node_id() else {
             return false;
         };
@@ -2481,6 +2510,7 @@ impl BaseDocument {
     }
 
     pub fn unactive_node(&mut self) -> bool {
+        self.press_scroll_part(false); // acrender
         let before = std::mem::take(&mut self.pressed);
         self.move_state(&before, &[], Node::unactive, Node::active);
         self.active_node_id.take().is_some()
@@ -2677,6 +2707,7 @@ impl BaseDocument {
         let hovered_scrollbar = hovered_scrollbar.filter(|bar| self.takes_pointer(bar));
         self.hovered_resizer = hovered_resizer;
         self.hover_field_button(hit.as_ref()); // acrender
+        self.hover_scroll_part(hit.as_ref().map(|hit| hit.node_id)); // acrender
         // Scrollbar-thumb hover is part of hover state: track it here so a
         // pointer crossing a thumb restyles it even when the hit node (the
         // content under the overlay thumb) is unchanged.
@@ -2726,6 +2757,7 @@ impl BaseDocument {
         self.hover_hit_node_id = None;
         self.hovered_resizer = None;
         self.hover_field_button(None); // acrender
+        self.hover_scroll_part(None); // acrender
 
         if self.hover_node_id.take().is_none() {
             return false;

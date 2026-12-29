@@ -20,6 +20,7 @@ use acss::properties::keywords::Float;
 use super::id;
 use crate::BaseDocument;
 use crate::layout::damage::{ALL_DAMAGE, style_damage};
+use crate::layout::scroll_parts::is_scroll_part;
 use crate::node::{InputPart, MissingImage, Node, NodeData, NodeFlags};
 use crate::traits::node_id::NodeId;
 
@@ -51,6 +52,9 @@ fn box_kind(doc: &BaseDocument, node: &Node) -> BoxKind {
             if doc.nodes.styled_bars.is_part(node.id) {
                 return BoxKind::BarPart;
             }
+            if let Some((element, pseudo)) = doc.nodes.scroll_part(node.id) {
+                return BoxKind::Pseudo(element, pseudo);
+            }
             let parent = doc.nodes.get(parent_id).and_then(|p| p.element_data());
             if parent.is_some_and(|p| p.backdrop == Some(node.id)) {
                 return BoxKind::Backdrop(parent_id);
@@ -78,13 +82,60 @@ fn box_kind(doc: &BaseDocument, node: &Node) -> BoxKind {
 }
 
 impl BaseDocument {
+    /// The element, or the pseudo-element of one, whose style box `node` has; none for one that has
+    /// another
+    pub(crate) fn styled_as(&self, node: &Node) -> Option<(NodeId, Option<acss::Pseudo>)> {
+        match box_kind(self, node) {
+            BoxKind::Element => Some((node.id, None)),
+            BoxKind::Pseudo(element, pseudo) => Some((element, Some(pseudo))),
+            BoxKind::Backdrop(element) => Some((element, Some(acss::Pseudo::Backdrop))),
+            BoxKind::Marker(element) => Some((element, Some(acss::Pseudo::Marker))),
+            _ => None,
+        }
+    }
+
+    /// The `style` of a `::scroll-marker` for its box, by the group it is in, which acss does not know
+    /// (nor does `getComputedStyle` tell, in Chrome): it is a flex or grid item in one that is such a
+    /// container, and what its element inherits of being inert is not for it but what the group does
+    fn marker_in_group(&self, marker: &Node, mut style: Arc<ComputedStyle>) -> Arc<ComputedStyle> {
+        let group = marker.parent.and_then(|group| self.nodes.get(group));
+        let of_items = group.and_then(Node::display_style).is_some_and(|display| {
+            matches!(
+                display.inside(),
+                crate::DisplayInside::Flex | crate::DisplayInside::Grid
+            )
+        });
+        let display = style.groups.display().blockified(false);
+        if of_items && display != *style.groups.display() {
+            Arc::make_mut(&mut Arc::make_mut(&mut style).groups.flow).display = display;
+        }
+        let element = self.scroll_part(marker.id);
+        let element = element.and_then(|(element, _)| self.nodes.get(element));
+        let interactivity = |node: Option<&Node>| Some(*node?.style()?.groups.interactivity());
+        let own = *style.groups.interactivity();
+        if let Some(of_group) = interactivity(group)
+            && interactivity(element) == Some(own)
+            && of_group != own
+        {
+            let groups = &mut Arc::make_mut(&mut style).groups;
+            Arc::make_mut(&mut groups.inherited_ui).interactivity = of_group;
+        }
+        style
+    }
+
     /// The style acss gives box `node_id` now
     fn acss_box_style(&mut self, node_id: NodeId) -> Option<Arc<ComputedStyle>> {
         let node = self.nodes.get(node_id)?;
         match box_kind(self, node) {
             BoxKind::Element => self.acss.engine.borrow().style(id(node_id)),
             BoxKind::Pseudo(element, pseudo) => {
-                self.acss.engine.borrow().pseudo_style(id(element), pseudo)
+                let style = self.acss.engine.borrow().pseudo_style(id(element), pseudo);
+                match pseudo {
+                    acss::Pseudo::ScrollMarker => {
+                        style.map(|style| self.marker_in_group(node, style))
+                    }
+                    _ => style,
+                }
             }
             BoxKind::InputPart(input, InputPart::Label) => {
                 let parent = self.nodes.get(input)?.style()?.clone();
@@ -238,7 +289,7 @@ impl BaseDocument {
     /// Give box `node_id` the style acss has for it now and the damage the change requires (with
     /// acss's `impact` for it, `Affects::Rebuild` when not known); queues the box's background and
     /// mask images for a flush when they changed
-    fn acss_restyle_box(&mut self, node_id: NodeId, impact: Affects) {
+    pub(crate) fn acss_restyle_box(&mut self, node_id: NodeId, impact: Affects) {
         let new = self.acss_box_style(node_id);
         self.acss_give_style(node_id, new, impact);
     }
@@ -283,6 +334,7 @@ impl BaseDocument {
         }
         self.scroll_snap.styled(node_id, new.as_deref());
         self.scroll_states.styled(node_id, new.as_deref());
+        self.marker_states.styled(node_id, new.as_deref());
         self.initial_scrolls.styled(node_id, new.as_deref());
         self.nodes.text_box_trims.styled(node_id, new.as_deref());
         if !pseudo {
@@ -335,7 +387,7 @@ impl BaseDocument {
     /// The anonymous blocks `owner` made inherit its style: refresh them, and the anonymous boxes
     /// they own in turn (an anonymous table's rows and cells, the blocks in an anonymous cell), each
     /// after the box it inherits from
-    fn acss_refresh_anonymous_blocks(&mut self, owner: NodeId, impact: Affects) {
+    pub(crate) fn acss_refresh_anonymous_blocks(&mut self, owner: NodeId, impact: Affects) {
         let Some(node) = self.nodes.get(owner) else {
             return;
         };
@@ -477,6 +529,7 @@ impl BaseDocument {
                 self.note_generated(*element, Affects::Rebuild);
                 self.note_first_letter(*element);
                 self.note_first_line(*element);
+                self.note_scroll_parts(*element);
             }
             for element in elements {
                 if self.nodes[element]
@@ -499,6 +552,11 @@ impl BaseDocument {
                 self.note_first_line(element);
                 continue;
             }
+            if let Some(pseudo) = change.pseudo.filter(|&pseudo| is_scroll_part(pseudo)) {
+                self.scroll_part_restyled(element, pseudo, change.impact);
+                continue;
+            }
+            self.note_scroll_parts_restyled(change.impact);
             let Some(node) = self.nodes.get(element) else {
                 continue;
             };

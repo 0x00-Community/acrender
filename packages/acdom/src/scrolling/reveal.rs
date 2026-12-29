@@ -18,6 +18,8 @@ pub enum ScrollContainer {
     #[default]
     All,
     Nearest,
+    /// Those in this one, and it
+    UpTo(NodeId),
 }
 
 /// The offset at which what is at `area` in the content is aligned as `position` says in the part
@@ -155,8 +157,14 @@ impl BaseDocument {
                 },
                 &mut |_| {},
             );
+            self.marker_states.aimed_at(scroller, node_id);
             started.extend(self.awaited_scroll(scroller));
-            if container == ScrollContainer::Nearest {
+            let last = match container {
+                ScrollContainer::All => false,
+                ScrollContainer::Nearest => true,
+                ScrollContainer::UpTo(id) => scroller == ScrollTarget::Node(id),
+            };
+            if last {
                 break;
             }
             if let Some(end) = self.scroll_animation_end(scroller) {

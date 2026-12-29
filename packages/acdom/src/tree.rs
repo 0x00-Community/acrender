@@ -57,6 +57,8 @@ pub struct NodeTree {
     pub(crate) web_fonts: std::sync::Arc<crate::web_fonts::WebFonts>,
     /// acrender: the boxes of `::first-letter`
     pub(crate) first_letters: crate::layout::first_letter::FirstLetters,
+    /// acrender: the boxes that go with scroll containers
+    pub(crate) scroll_parts: crate::layout::scroll_parts::ScrollParts,
     /// acrender: the styles of `::first-line`
     pub(crate) first_lines: crate::layout::first_line::FirstLines,
     /// acrender: what `text-box-trim` cuts off
@@ -80,6 +82,7 @@ impl NodeTree {
             text_generation: AtomicU64::new(1),
             web_fonts: Default::default(),
             first_letters: Default::default(),
+            scroll_parts: Default::default(),
             first_lines: Default::default(),
             text_box_trims: Default::default(),
             splits: Default::default(),

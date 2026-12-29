@@ -114,6 +114,7 @@ impl BaseDocument {
             self.update_styled_bars(); // acrender
             self.update_content_images(); // acrender
             self.resolve_generated();
+            self.resolve_scroll_parts(); // acrender
             self.resolve_first_letters(); // acrender
             timer.record_time("style");
 

@@ -169,7 +169,7 @@ pub use script_animations::{
     Playback, TimingChange, ease, parse_easing,
 }; // acrender
 pub use scrolling::{
-    ScrollBehavior, ScrollContainer, ScrollLogicalPosition, ScrollStep, SnapChange,
+    MarkerGroup, ScrollBehavior, ScrollContainer, ScrollLogicalPosition, ScrollStep, SnapChange,
 };
 pub use sheets::{UserAgentStyles, UserAgentStylesheet}; // acrender
 pub use styled_bars::{BarPart, ResizerLook, StyledBars}; // acrender

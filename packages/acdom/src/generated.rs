@@ -18,6 +18,7 @@ use acss::{ComputedStyle, Pseudo};
 use markup5ever::{LocalName, local_name};
 
 use crate::layout::damage::ALL_DAMAGE;
+use crate::layout::scroll_parts;
 use crate::traits::node_id::NodeId;
 use crate::{BaseDocument, Node};
 
@@ -320,6 +321,7 @@ impl BaseDocument {
             shown.is_some_and(|style| counts(&style))
                 || [Pseudo::Before, Pseudo::After]
                     .into_iter()
+                    .chain(scroll_parts::with_content())
                     .filter_map(pseudo)
                     .any(|style| counts(&style) || writes_values(&style))
                 || pseudo(Pseudo::Marker).is_some_and(|style| writes_values(&style))
@@ -344,6 +346,7 @@ impl BaseDocument {
     /// The flat tree changed, or something else every value may depend on
     pub(crate) fn note_generated_all(&mut self) {
         self.generated.dirty = true;
+        self.note_all_scroll_parts();
     }
 
     /// Works out the counters and quotes again when something they depend on changed
@@ -382,6 +385,7 @@ impl BaseDocument {
             walk = self.walk_generated(&within, starts.collect());
         }
 
+        self.note_all_scroll_parts();
         let old_items = std::mem::replace(&mut self.generated.items, walk.items);
         let old_texts = std::mem::replace(&mut self.generated.texts, walk.texts);
         let mut changed: Vec<NodeId> = Vec::new();
@@ -422,6 +426,11 @@ impl BaseDocument {
                     }
                     if contains_style(style) {
                         walk.containments.push((id, walk.quotes));
+                    }
+                    let scrolls = self.nodes.may_have_scroll_parts(id);
+                    // (its buttons are beside it, but come before what is in it)
+                    for part in scroll_parts::with_content().filter(|_| scrolls) {
+                        self.walk_pseudo(&mut walk, id, part);
                     }
                     self.walk_pseudo(&mut walk, id, Pseudo::Marker);
                     self.walk_pseudo(&mut walk, id, Pseudo::Before);

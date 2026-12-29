@@ -62,6 +62,10 @@ impl BaseDocument {
     /// Takes what is so now; whether any container has to be asked again
     pub(crate) fn take_scroll_states(&mut self) -> bool {
         self.scroll_states.behind = false;
+        self.take_marker_states() | self.take_container_states()
+    }
+
+    fn take_container_states(&mut self) -> bool {
         let now = self.scroll_states_now();
         if now == self.scroll_states.taken {
             return false;
@@ -76,8 +80,9 @@ impl BaseDocument {
     /// After a frame: what it moved itself (what snaps after a layout) is taken with the next one.
     /// Not twice in a row, for a style that undoes what it asked for would never end
     pub(crate) fn note_late_scroll_states(&mut self, was_behind: bool) {
-        self.scroll_states.behind =
-            !was_behind && self.scroll_states_now() != self.scroll_states.taken;
+        self.scroll_states.behind = !was_behind
+            && (self.scroll_states_now() != self.scroll_states.taken
+                || self.marker_states_are_behind());
     }
 
     fn scroll_states_now(&self) -> HashMap<NodeId, ScrollState> {

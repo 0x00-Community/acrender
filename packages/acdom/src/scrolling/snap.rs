@@ -10,7 +10,8 @@ use acss::values::scroll::{ScrollSnapType, SnapAlign, SnapAxis};
 
 use super::geometry::{Span, along, between};
 use super::{
-    ScrollAmount, ScrollBehavior, ScrollOverflow, ScrollRequest, ScrollSource, ScrollTarget,
+    ScrollAmount, ScrollBehavior, ScrollLogicalPosition, ScrollOverflow, ScrollRequest,
+    ScrollSource, ScrollTarget,
 };
 use crate::BaseDocument;
 use crate::traits::node_id::NodeId;
@@ -254,6 +255,29 @@ impl BaseDocument {
             mandatory,
             paired: axis == SnapAxis::Pair,
         })
+    }
+
+    /// Where what scrolls `area` has it when it snaps to that, in the block and the inline axis
+    pub(super) fn snap_positions(&self, area: NodeId) -> [Option<ScrollLogicalPosition>; 2] {
+        let scroller = self.scroller_of(area);
+        let snapping = scroller.and_then(|scroller| Some((scroller, self.snapping_of(scroller)?)));
+        let style = self.nodes.get(area).and_then(|node| node.style());
+        let Some(((scroller, snapping), style)) = snapping.zip(style) else {
+            return [None; 2];
+        };
+        let align = *style.groups.scroll_snap_align();
+        let block = self.flow_of(scroller).block;
+        let position = |axis: usize, align| match align {
+            _ if !snapping.axes[axis] => None,
+            SnapAlign::None => None,
+            SnapAlign::Start => Some(ScrollLogicalPosition::Start),
+            SnapAlign::Center => Some(ScrollLogicalPosition::Center),
+            SnapAlign::End => Some(ScrollLogicalPosition::End),
+        };
+        [
+            position(block, align.block),
+            position(1 - block, align.inline),
+        ]
     }
 
     /// The places of the areas of `target` in each axis
@@ -641,6 +665,12 @@ impl BaseDocument {
             };
             if better { next } else { best }
         })
+    }
+
+    /// Where the scroll `course` of `target` would end, snapped
+    pub(super) fn snaps_to(&self, target: ScrollTarget, course: Course) -> Point<f64> {
+        self.snap_end(target, course)
+            .map_or(course.to, |(end, _)| end)
     }
 
     /// Where the scroll `course` of `target` ends, snapped; `target` is snapped there from now on

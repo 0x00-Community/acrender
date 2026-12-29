@@ -915,7 +915,7 @@ impl BaseDocument {
 
     /// The focused element and what is around it in the flat tree, outermost first
     pub(crate) fn focus_path(&self) -> Vec<NodeId> {
-        self.maybe_node_element_ancestors(self.focus_node_id)
+        self.maybe_node_element_ancestors(self.focus_node_id.or(self.container_with_focus()))
     }
 
     /// Before the focused element goes to another place: [`focus_moved`](Self::focus_moved) takes

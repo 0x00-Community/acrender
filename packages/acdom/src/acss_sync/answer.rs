@@ -32,6 +32,9 @@ impl BaseDocument {
         match &node.data {
             NodeData::Element(_) => self.acss.engine.borrow().style(id(node.id)),
             NodeData::AnonymousBlock(_) => {
+                if let Some((element, pseudo)) = self.nodes.scroll_part(node.id) {
+                    return self.acss.engine.borrow().pseudo_style(id(element), pseudo);
+                }
                 let parent = node.parent?;
                 let element = self.nodes.get(parent)?.element_data()?;
                 if element.backdrop == Some(node.id) || self.nodes.styled_bars.is_part(node.id) {

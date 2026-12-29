@@ -1117,6 +1117,7 @@ impl<'doc> DocumentMutator<'doc> {
         let mut has_base = false;
         self.doc.visit_with_shadows(node_id, |node_id, doc| {
             doc.note_generated_moved(node_id); // acrender
+            doc.note_scroll_parts_moved(node_id); // acrender
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, true);
             node.insert_damage(ALL_DAMAGE);
@@ -1203,6 +1204,7 @@ impl<'doc> DocumentMutator<'doc> {
             // ancestor chain, IME disable on blur of a focused input).
             doc.clear_interaction_state_for_removed_node(node_id);
             doc.note_generated_moved(node_id); // acrender
+            doc.note_scroll_parts_moved(node_id); // acrender
             #[cfg(feature = "svg")]
             doc.svg_animation_moved(node_id, false); // acrender
 

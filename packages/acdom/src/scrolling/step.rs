@@ -24,6 +24,11 @@ const LINE: f64 = 40.0;
 const PAGE: f64 = 0.875;
 const OVERLAP: f64 = 20.0;
 
+/// How far a page is where so much is seen
+pub(super) fn page(port: f64) -> f64 {
+    (port * PAGE).max(port - OVERLAP)
+}
+
 impl BaseDocument {
     /// Whether `node` is a box a user can scroll some way: not the viewport, nor a text field
     pub fn is_scrollable(&self, node: NodeId) -> bool {
@@ -100,7 +105,7 @@ impl BaseDocument {
             let port = if vertical { port.height } else { port.width };
             let by = match step {
                 ScrollStep::Line => LINE,
-                ScrollStep::Page => (port * PAGE).max(port - OVERLAP),
+                ScrollStep::Page => page(port),
                 ScrollStep::End => most - least,
             };
             let end = between(at + if forward { by } else { -by }, least, most);
