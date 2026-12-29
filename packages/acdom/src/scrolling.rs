@@ -6,6 +6,7 @@ use crate::traits::node_id::NodeId;
 use acss::properties::keywords::Overflow;
 
 use crate::BaseDocument;
+use crate::node::InField;
 use crate::util::Point;
 
 pub(crate) mod anchor;
@@ -297,7 +298,11 @@ impl BaseDocument {
         if input.scroll_offset == to {
             return false;
         }
-        input.scroll_offset = to;
+        // (no `-0`, which pages would see)
+        input.scroll_offset = Point {
+            x: to.x + 0.0,
+            y: to.y + 0.0,
+        };
         element.repaint();
         match to == Point::ZERO {
             true => self.scrolled_nodes.remove(&node_id),
@@ -307,10 +312,10 @@ impl BaseDocument {
         true
     }
 
-    /// acrender: scrolls the text of the text field `node_id` so that its caret is seen
-    pub fn reveal_caret(&mut self, node_id: NodeId) {
+    /// acrender: scrolls the text of the text field `node_id` so that `what` is seen
+    pub fn reveal_in_field(&mut self, node_id: NodeId, what: InField) {
         let node = self.nodes.get(node_id);
-        let Some(to) = node.and_then(|node| node.offset_that_shows_caret()) else {
+        let Some(to) = node.and_then(|node| node.offset_that_shows(what)) else {
             return;
         };
         let target = ScrollTarget::Node(node_id);
@@ -330,11 +335,8 @@ impl BaseDocument {
         else {
             return false;
         };
-        let range = match node.is_focussed() {
-            true => node.text_field_range_with_caret(),
-            false => node.text_field_range(),
-        };
-        let to = range
+        let to = node
+            .text_field_range()
             .unwrap_or(ScrollRange::NONE)
             .clamp(input.scroll_offset);
         self.scroll_text_field(node_id, to);

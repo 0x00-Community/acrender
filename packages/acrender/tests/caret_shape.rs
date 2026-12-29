@@ -159,20 +159,22 @@ fn placed(attributes: &str, css: &str) -> (Option<f64>, f64) {
 fn the_text_of_a_field_is_where_its_alignment_and_its_indent_have_it() {
     let (text, end) = placed("value=abcd", "");
     assert_eq!(text, Some(0.0));
-    let wide = |css: &str, from: f64| {
+    let placed_at = |css: &str, from: f64, behind: f64| {
         let (at, caret) = placed("value=abcd", css);
         let at = at.expect("text");
         assert!((at - from).abs() < 1.0, "{css}: {at}, not {from}");
-        assert!((caret - at - end).abs() <= 1.0, "{css}: {caret}");
+        assert!((caret - at - behind).abs() <= 1.0, "{css}: {caret}");
     };
+    let wide = |css: &str, from: f64| placed_at(css, from, end);
     wide("text-align: right", 400.0 - end);
     wide("text-align: end", 400.0 - end);
     wide("text-align: center", 200.0 - end / 2.0);
     wide("text-indent: 30px", 30.0);
     wide("text-indent: 10%; text-align: right", 400.0 - end);
     wide("text-indent: 40px; text-align: center", 220.0 - end / 2.0);
-    wide("direction: rtl", 400.0 - end);
-    wide("direction: rtl; text-align: left", 0.0);
+    // (the text goes from left to right, its field from right to left, and so does the caret at its end)
+    placed_at("direction: rtl", 400.0 - end, 0.0);
+    placed_at("direction: rtl; text-align: left", 0.0, 0.0);
     wide("text-indent: -900px", -900.0);
 }
 

@@ -11,6 +11,36 @@ use acss::properties::keywords::Direction;
 use kurbo::Rect;
 use parley::{Alignment, Layout};
 
+/// What of a text field is to be seen
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InField {
+    /// The caret: in the middle if nothing of it is seen
+    Caret,
+    /// All that is selected, or else the caret: in the middle if nothing of it is seen
+    Selection,
+    /// The caret as the pointer moves it, by as little as it takes
+    MovingCaret,
+}
+
+/// So much of something seen along the lines is as good as all of it, in CSS px
+const ENOUGH_ALONG_LINES: f64 = 32.0;
+
+/// The place of a window of `room`, which is `at`, that shows `from..to`: as it is if that is seen, or
+/// `enough` of it, or if it fills the window; at the nearest edge of what is seen in part; around the
+/// middle of what is not seen
+fn at_that_shows(at: f64, (from, to): (f64, f64), room: f64, enough: f64) -> f64 {
+    let seen = to.min(at + room) - from.max(at);
+    if seen >= to - from || seen >= enough || seen >= room {
+        at
+    } else if seen <= 0.0 {
+        (from + to - room) / 2.0
+    } else if (to > at + room) == (to - from < room) {
+        to - room
+    } else {
+        from
+    }
+}
+
 impl Node {
     /// How long the lines of text in this box may be, in CSS px
     pub(crate) fn length_of_lines(&self) -> f32 {
@@ -188,10 +218,9 @@ impl Node {
             false => over,
         };
         let moved = page_shift(frame, taffy::Point { x: along, y: over });
-        // (no `-0`, which pages would see)
         Point {
-            x: moved.x + 0.0,
-            y: moved.y + 0.0,
+            x: moved.x,
+            y: moved.y,
         }
     }
 
@@ -206,31 +235,13 @@ impl Node {
         (moved.x, over)
     }
 
-    /// [`Self::text_field_range`], or somewhat more where the caret at the end of the text is seen
-    pub(crate) fn text_field_range_with_caret(&self) -> Option<ScrollRange> {
-        let range = self.text_field_range()?;
-        let Some((input, text, caret)) = self.field_caret() else {
-            return Some(range);
-        };
-        let room = self.text_field_room();
-        let (one, other) = (
-            self.lines_scrolled(range.min),
-            self.lines_scrolled(range.max),
-        );
-        let (from, mut to) = (one.0.min(other.0), one.0.max(other.0));
-        let mut over = one.1.max(other.1);
-        if !text.is_rtl() && (!input.is_multiline || to > 0.0) {
-            to = to.max(caret.x1 - f64::from(room.width));
-        }
-        if input.is_multiline {
-            over = over.max(caret.y1 - f64::from(room.height));
-        }
-        Some(self.range_of_lines((from, to), over))
-    }
-
-    /// Where this text field is to be scrolled to for its caret to be seen
-    pub(crate) fn offset_that_shows_caret(&self) -> Option<Point<f64>> {
+    /// Where this text field is to be scrolled to for `what` to be seen
+    pub(crate) fn offset_that_shows(&self, what: InField) -> Option<Point<f64>> {
         let (input, text, caret) = self.field_caret()?;
+        let sought = match what {
+            InField::Selection => self.field_selection().unwrap_or(caret),
+            InField::Caret | InField::MovingCaret => caret,
+        };
         let room = self.text_field_room();
         if room.width <= 0.0 || room.height <= 0.0 {
             return None;
@@ -239,24 +250,39 @@ impl Node {
             (false, Some(style)) => f64::from(self.room_before(text, style)),
             _ => 0.0,
         };
-        let reveal =
-            |at: f64, from: f64, to: f64, room: f32| at.max(to - f64::from(room)).min(from);
+        let reveal = |at: f64, span: (f64, f64), room: f32, enough: f64| match what {
+            InField::MovingCaret => at.max(span.1 - f64::from(room)).min(span.0),
+            _ => at_that_shows(at, span, f64::from(room), enough),
+        };
         let (along, over) = self.lines_scrolled(input.scroll_offset);
+        let across = (sought.x0 + shift, sought.x1 + shift);
         let to = self.offset_of_lines((
-            reveal(along, caret.x0 + shift, caret.x1 + shift, room.width),
+            reveal(along, across, room.width, ENOUGH_ALONG_LINES),
             match input.is_multiline {
-                true => reveal(over, caret.y0, caret.y1, room.height),
+                true => reveal(over, (sought.y0, sought.y1), room.height, f64::INFINITY),
                 false => 0.0,
             },
         ));
-        Some(self.text_field_range_with_caret()?.clamp(to))
+        Some(self.text_field_range()?.clamp(to))
+    }
+
+    /// The box around what is selected in this text field, in its text, in CSS px
+    fn field_selection(&self) -> Option<Rect> {
+        let input = self.element_data()?.text_input_data()?;
+        let text = input.editor.try_layout()?;
+        let scale = f64::from(text.scale());
+        let boxes = input.editor.raw_selection().geometry(text);
+        boxes
+            .iter()
+            .map(|(b, _)| Rect::new(b.x0 / scale, b.y0 / scale, b.x1 / scale, b.y1 / scale))
+            .reduce(|all, one| all.union(one))
     }
 
     /// The caret of this text field, in its text, in CSS px
     fn field_caret(&self) -> Option<(&TextInputData, &Layout<TextBrush>, Rect)> {
         let input = self.element_data()?.text_input_data()?;
         let text = input.editor.try_layout()?;
-        let caret = input.editor.cursor_geometry(1.5)?;
+        let caret = input.caret_bar()?;
         let scale = f64::from(text.scale());
         let caret = Rect::new(
             caret.x0 / scale,
@@ -366,6 +392,7 @@ fn share_before(style: &ComputedStyle, rtl: bool) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::InField;
     use crate::traits::shell::{ColorScheme, Viewport};
     use crate::{BaseDocument, DocumentConfig, test_html};
 
@@ -465,32 +492,64 @@ mod tests {
             <input id=line value=aaaaaaaaaaaaaaaaaaaa><input id=back dir=rtl value=aaaaaaaaaaaaaaaaaaaa>\
             <input id=short value=aa>",
         );
-        let mut at = |id: &str, byte: usize| {
+        let mut at = |id: &str, byte: usize, how: InField| {
             let node = doc.get_element_by_id(id).unwrap();
             doc.set_focus_to(node);
             doc.with_text_input(node, |mut driver| driver.move_to_byte(byte));
-            doc.reveal_caret(node);
+            doc.reveal_in_field(node, how);
             let field = doc.get_node(node).unwrap().element_data().unwrap();
             let at = field.text_input_data().unwrap().scroll_offset;
             (at.x.round(), at.y.round())
         };
-        assert_eq!(at("pre", 0), (0.0, 0.0));
-        assert_eq!(at("pre", 5), (0.0, 0.0));
-        assert_eq!(at("pre", 15), (62.0, 0.0));
-        assert_eq!(at("pre", 20), (122.0, 0.0));
-        assert_eq!(at("pre", 15), (120.0, 0.0));
-        assert_eq!(at("pre", 21), (0.0, 0.0));
-        assert_eq!(at("pre", 26), (0.0, 46.0));
-        assert_eq!(at("wrap", 24), (0.0, 23.0));
-        assert_eq!(at("line", 20), (122.0, 0.0));
-        assert_eq!(at("line", 0), (0.0, 0.0));
-        assert_eq!(at("back", 20), (0.0, 0.0));
-        assert_eq!(at("back", 0), (-120.0, 0.0));
-        assert_eq!(at("short", 2), (0.0, 0.0));
+        assert_eq!(at("pre", 0, InField::MovingCaret), (0.0, 0.0));
+        assert_eq!(at("pre", 5, InField::MovingCaret), (0.0, 0.0));
+        assert_eq!(at("pre", 15, InField::MovingCaret), (62.0, 0.0));
+        assert_eq!(at("pre", 20, InField::MovingCaret), (120.0, 0.0));
+        assert_eq!(at("pre", 15, InField::MovingCaret), (120.0, 0.0));
+        assert_eq!(at("pre", 21, InField::MovingCaret), (0.0, 0.0));
+        assert_eq!(at("pre", 26, InField::MovingCaret), (0.0, 46.0));
+        assert_eq!(at("wrap", 24, InField::MovingCaret), (0.0, 23.0));
+        assert_eq!(at("line", 20, InField::MovingCaret), (120.0, 0.0));
+        assert_eq!(at("line", 0, InField::MovingCaret), (0.0, 0.0));
+        assert_eq!(at("back", 20, InField::MovingCaret), (-120.0, 0.0));
+        assert_eq!(at("back", 0, InField::MovingCaret), (0.0, 0.0));
+        assert_eq!(at("short", 2, InField::MovingCaret), (0.0, 0.0));
         let line = doc.get_element_by_id("line").unwrap();
         doc.scroll_to(line, 1000.0, 1000.0, crate::ScrollBehavior::Instant);
         assert_eq!(doc.text_field_scroll(line).unwrap().0.x.round(), 120.0);
         doc.scroll_by(line, -20.0, 0.0, crate::ScrollBehavior::Instant);
         assert_eq!(doc.text_field_scroll(line).unwrap().0.x.round(), 100.0);
+    }
+
+    /// What is not seen at all comes to the middle, what is seen in part to the nearest edge, and a selection
+    /// that goes on past the field on both sides leaves it as it is
+    #[test]
+    fn what_is_sought_in_a_field_comes_to_its_middle() {
+        let mut doc = laid_out(
+            "<input id=line value=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>\
+            <textarea id=area>a\na\na\na\na\na\na\na</textarea>",
+        );
+        let mut at = |id: &str, span: (usize, usize), what: InField| {
+            let node = doc.get_element_by_id(id).unwrap();
+            doc.with_text_input(node, |mut driver| {
+                driver.select_byte_range(span.0, span.1);
+            });
+            doc.reveal_in_field(node, what);
+            let to = doc.text_field_scroll(node).unwrap().0;
+            [to.x, to.y].map(f64::round)
+        };
+        let caret = |byte: usize| (byte, byte);
+        assert_eq!(at("line", caret(5), InField::Caret), [0.0, 0.0]);
+        assert_eq!(at("line", caret(15), InField::Caret), [121.0, 0.0]);
+        assert_eq!(at("line", caret(18), InField::Caret), [121.0, 0.0]);
+        assert_eq!(at("line", caret(30), InField::Caret), [240.0, 0.0]);
+        assert_eq!(at("line", (0, 30), InField::Selection), [240.0, 0.0]);
+        assert_eq!(at("line", (18, 21), InField::Selection), [216.0, 0.0]);
+        assert_eq!(at("line", (0, 21), InField::Selection), [216.0, 0.0]);
+        assert_eq!(at("line", (2, 6), InField::Selection), [0.0, 0.0]);
+        assert_eq!(at("line", caret(0), InField::Selection), [0.0, 0.0]);
+        assert_eq!(at("area", caret(8), InField::Caret), [0.0, 81.0]);
+        assert_eq!(at("area", caret(15), InField::Caret), [0.0, 138.0]);
+        assert_eq!(at("area", caret(0), InField::Caret), [0.0, 0.0]);
     }
 }

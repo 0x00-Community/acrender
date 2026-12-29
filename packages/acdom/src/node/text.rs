@@ -511,6 +511,20 @@ impl Clone for TextInputData {
 }
 
 impl TextInputData {
+    /// acrender: the caret of the field in its text (device px), as long as it shows one
+    pub fn caret_bar(&self) -> Option<parley::BoundingBox> {
+        let bar = self.editor.cursor_geometry(1.5)?;
+        let layout = self.editor.try_layout()?;
+        let focus = self.editor.raw_selection().focus();
+        let upstream = focus.affinity() == parley::Affinity::Upstream;
+        Some(super::caret_by_paragraph(
+            layout,
+            focus.index(),
+            upstream,
+            bar,
+        ))
+    }
+
     pub fn new(is_multiline: bool) -> Self {
         let editor = Box::new(parley::PlainEditor::new(16.0));
         Self {

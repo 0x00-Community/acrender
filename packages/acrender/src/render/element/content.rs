@@ -486,7 +486,7 @@ impl ElementCx<'_, '_> {
                     }
                     crate::text::draw_behind(scene, transform, &behind);
                 }
-                let caret = input_data.editor.cursor_geometry(1.5).and_then(|bar| {
+                let caret = input_data.caret_bar().and_then(|bar| {
                     let look = CaretLook::of(&self.style);
                     let middle = f64::midpoint(bar.y0, bar.y1) as f32;
                     let under = self.node.field_line_shift(layout, middle);
