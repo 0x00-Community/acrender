@@ -18,6 +18,8 @@ mod ledger;
 mod marker;
 mod measure;
 mod near;
+#[cfg(feature = "floats")]
+pub(crate) mod opacity;
 mod paint;
 mod refs;
 mod shape;

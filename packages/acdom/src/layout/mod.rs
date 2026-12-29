@@ -64,6 +64,16 @@ pub(crate) mod writing_mode;
 
 use self::replaced::{ReplacedContext, compute_replaced_layout, is_replaced_element};
 
+/// acrender: the image that gives a box its shape for the lines beside it
+pub(crate) fn shape_image(
+    groups: &acss::properties::Groups,
+) -> Option<&acss::values::image::ComputedImage> {
+    match groups.shape_outside() {
+        acss::values::shape::ShapeOutsideOf::Image(image) => Some(image),
+        _ => None,
+    }
+}
+
 /// acrender: every `calc()` Taffy holds is an acss handle (acss_taffy::CalcHandles)
 pub(crate) fn resolve_calc_value(calc_ptr: taffy::style::CalcHandle, parent_size: f32) -> f32 {
     acss_taffy::resolve_calc_value(calc_ptr, parent_size)
@@ -127,6 +137,9 @@ pub(crate) struct LayoutPassState<'doc> {
     sized_contents: Option<(crate::NodeId, acss_taffy::StyleFlags)>,
     /// acrender: where the lines of an inline root go that are in more than one column
     pub(crate) line_places: Option<multicol::LinePlaces>,
+    /// acrender: the floats laid out so far, for the lines beside their shapes
+    #[cfg(feature = "floats")]
+    pub(crate) float_shapes: inline::FloatShapes,
 }
 
 impl<'doc> LayoutPassState<'doc> {
@@ -175,6 +188,8 @@ impl<'doc> LayoutPassState<'doc> {
             clamp_flows: Vec::new(),
             sized_contents: None,
             line_places: None,
+            #[cfg(feature = "floats")]
+            float_shapes: inline::FloatShapes::default(),
         }
     }
 }
@@ -1234,9 +1249,12 @@ impl LayoutPartialTree for LayoutPassState<'_> {
     ) -> taffy::LayoutOutput {
         let inputs = self.with_basis_of_height(node_id, inputs); // acrender
         let inputs = self.with_width_of_flex(node_id, inputs); // acrender
-        compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+        let output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, None)
-        })
+        });
+        #[cfg(feature = "floats")]
+        self.note_float(dom_node_id(node_id), inputs, output.size); // acrender
+        output
     }
 }
 

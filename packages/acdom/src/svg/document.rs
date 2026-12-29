@@ -62,6 +62,11 @@ impl Look {
         fitted: false,
     };
 
+    fn has_area(self) -> bool {
+        let is_side = |side: f32| side > 0.0 && side.is_finite();
+        is_side(self.size.0) && is_side(self.size.1)
+    }
+
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() <= 1e-4 * a.abs().max(b.abs())
     }
@@ -289,6 +294,23 @@ struct Open {
     next: Option<f64>,
 }
 
+impl Open {
+    /// Its document laid out for `look`, the copies in it taking `room` at most
+    fn laid_out(&mut self, look: Look, room: usize) -> Option<&BaseDocument> {
+        let doc = match &mut self.doc {
+            Some(doc) => doc,
+            doc => {
+                self.made += 1;
+                doc.insert(self.source.document().ok()?)
+            }
+        };
+        doc.svg_ledger.get_mut().limit(room);
+        doc.resolve_as_image(look, self.time);
+        self.scales &= root_scales(doc);
+        Some(doc)
+    }
+}
+
 /// The document of an SVG image
 pub struct SvgDocument {
     dimensions: SvgIntrinsicDimensions,
@@ -488,53 +510,46 @@ impl SvgDocument {
         room: usize,
         paint: impl FnOnce(&BaseDocument) -> (Scene, bool, u64),
     ) -> Option<Arc<Painted>> {
-        let (w, h) = look.size;
-        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+        if !look.has_area() {
             return None;
         }
+        let (w, h) = look.size;
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        let Open {
-            source,
-            doc,
-            made,
-            scales,
-            painted,
-            time,
-            ..
-        } = &mut *open;
-        if let Some(at) = (painted.iter()).position(|(known, _)| known.serves(look, *scales)) {
+        let scales = open.scales;
+        let painted = &mut open.painted;
+        if let Some(at) = (painted.iter()).position(|(known, _)| known.serves(look, scales)) {
             let known = painted.remove(at);
             let picture = known.1.clone();
             painted.push(known);
             return Some(picture);
         }
-        let doc = match doc {
-            Some(doc) => doc,
-            None => {
-                *made += 1;
-                doc.insert(source.document().ok()?)
-            }
-        };
-        doc.svg_ledger.get_mut().limit(room);
-        doc.resolve_as_image(look, *time);
-        *scales &= root_scales(doc);
-        let (scene, spills, work) = paint(doc);
+        let (scene, spills, work) = paint(open.laid_out(look, room)?);
         let picture = Arc::new(Painted {
             scene,
             size: Size::new(w.into(), h.into()),
             spills,
             work,
         });
-        if painted.len() == KEPT {
-            painted.remove(0);
+        if open.painted.len() == KEPT {
+            open.painted.remove(0);
         }
-        painted.push((look, picture.clone()));
+        open.painted.push((look, picture.clone()));
         // most are icons that look the same from then on: the picture is all they need. One that is
         // shown otherwise after all may be again, and what it embeds is only read once
-        if !self.moves && *scales && *made < 2 && !source.text.contains("data:") {
+        if !self.moves && open.scales && open.made < 2 && !open.source.text.contains("data:") {
             open.doc = None;
         }
         Some(picture)
+    }
+
+    /// What `read` finds in its document laid out for `look`; none for no size
+    #[cfg(feature = "floats")]
+    pub(crate) fn read<T>(&self, look: Look, read: impl FnOnce(&BaseDocument) -> T) -> Option<T> {
+        if !look.has_area() {
+            return None;
+        }
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        open.laid_out(look, usize::MAX).map(read)
     }
 
     /// Whether it may move by itself

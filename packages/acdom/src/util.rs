@@ -140,7 +140,7 @@ impl std::fmt::Debug for SvgCache {
 }
 
 /// Which kind of CSS image layer list (`background-image`, `mask-image` or, of one image,
-/// `border-image-source`) to
+/// `border-image-source` and `shape-outside`) to
 /// flush from style to dedicated storage on the node.
 #[derive(Clone, Copy, Debug)]
 pub enum ImageLayerKind {
@@ -149,6 +149,8 @@ pub enum ImageLayerKind {
     Border,
     /// (the background of the element's first line)
     FirstLine,
+    /// (that of `shape-outside`)
+    Shape,
 }
 
 impl ImageLayerKind {
@@ -158,6 +160,7 @@ impl ImageLayerKind {
             Self::Mask => ImageType::Mask(idx),
             Self::Border => ImageType::Border(idx),
             Self::FirstLine => ImageType::FirstLine(idx),
+            Self::Shape => ImageType::Shape(idx),
         }
     }
 }
@@ -169,6 +172,7 @@ pub enum ImageType {
     Mask(usize),
     Border(usize),
     FirstLine(usize),
+    Shape(usize),
     /// (the one that `content` replaces what is in the element with)
     Content,
 }

@@ -48,6 +48,8 @@ pub struct ElementData {
     pub border_images: ThinVec<Option<ImageResourceData>>,
     /// acrender: those of the background of its first line (`::first-line`)
     pub first_line_images: ThinVec<Option<ImageResourceData>>,
+    /// acrender: the image of `shape-outside`
+    pub shape_images: ThinVec<Option<ImageResourceData>>,
     /// acrender: the image of `content`, which is all that is in the element then
     pub(crate) content_image: Option<Box<ContentImage>>,
 
@@ -487,6 +489,7 @@ impl std::fmt::Debug for ElementData {
             .field("mask_images", &self.mask_images)
             .field("border_images", &self.border_images)
             .field("first_line_images", &self.first_line_images)
+            .field("shape_images", &self.shape_images)
             .field("inline_layout_data", &self.inline_layout_data)
             .field("list_item_data", &self.list_item_data)
             .field("template_contents", &self.template_contents)
@@ -512,6 +515,7 @@ impl Clone for ElementData {
             mask_images: self.mask_images.clone(),
             border_images: self.border_images.clone(),
             first_line_images: self.first_line_images.clone(),
+            shape_images: self.shape_images.clone(),
             content_image: None,
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
@@ -658,6 +662,7 @@ impl ElementData {
             mask_images: ThinVec::new(),
             border_images: ThinVec::new(),
             first_line_images: ThinVec::new(),
+            shape_images: ThinVec::new(),
             content_image: None,
 
             animated: None,
@@ -869,6 +874,7 @@ impl ElementData {
             ImageLayerKind::Mask => &mut self.mask_images,
             ImageLayerKind::Border => &mut self.border_images,
             ImageLayerKind::FirstLine => &mut self.first_line_images,
+            ImageLayerKind::Shape => &mut self.shape_images,
         }
     }
 

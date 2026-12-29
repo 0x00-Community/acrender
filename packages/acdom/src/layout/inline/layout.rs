@@ -946,7 +946,8 @@ impl LayoutPassState<'_> {
                 Some(_) => 0.0,
                 None => cut_of_strut,
             };
-            let mut lines = LinesBesideFloats::new(width, scale, wraps, first_cut);
+            let mut lines =
+                LinesBesideFloats::new(width, scale, wraps, first_cut, self.float_shapes.clone());
             lines.before = before;
             lines.is_rtl = rtl;
             lines.letter = ink.map(|ink| if rtl { 0.0 } else { letter_indent } - ink.left);

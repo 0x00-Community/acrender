@@ -2140,6 +2140,7 @@ impl BaseDocument {
             ImageType::Mask(idx) => (&mut el.mask_images, idx),
             ImageType::Border(idx) => (&mut el.border_images, idx),
             ImageType::FirstLine(idx) => (&mut el.first_line_images, idx),
+            ImageType::Shape(idx) => (&mut el.shape_images, idx),
             ImageType::Content => {
                 el.paint_epoch += 1;
                 return match el.content_image.as_deref_mut()? {
@@ -2177,6 +2178,11 @@ impl BaseDocument {
                         layer.image = image.clone();
                         if matches!(image_type, ImageType::Content) {
                             self.content_image_answered(node_id);
+                        }
+                        // (the lines beside a float go around it now)
+                        if matches!(image_type, ImageType::Shape(_)) {
+                            self.nodes[node_id]
+                                .insert_damage(crate::layout::damage::RestyleDamage::RELAYOUT);
                         }
                     }
                     self.note_moving_images(node_id);
@@ -2970,7 +2976,8 @@ impl BaseDocument {
             let groups = &style.groups;
             let layers = (groups.background_image().0.iter())
                 .chain(&groups.mask_image().0)
-                .chain([groups.border_image_source()]);
+                .chain([groups.border_image_source()])
+                .chain(crate::layout::shape_image(groups));
             let is_set = |image: &acss::values::image::ComputedImage| {
                 matches!(image, ImageOf::Set(_) | ImageOf::CrossFade(_))
             };

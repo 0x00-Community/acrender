@@ -314,6 +314,7 @@ impl BaseDocument {
                 o.groups.background_image() != n.groups.background_image()
                     || o.groups.mask_image() != n.groups.mask_image()
                     || o.groups.border_image_source() != n.groups.border_image_source()
+                    || o.groups.shape_outside() != n.groups.shape_outside()
             }
             _ => true,
         };

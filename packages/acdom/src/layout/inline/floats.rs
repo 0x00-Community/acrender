@@ -14,6 +14,7 @@ use crate::node::TextBrush;
 use crate::traits::node_id::NodeId;
 
 use super::boxes::inline_box_inputs;
+use super::shapes::FloatShapes;
 
 /// What rounding may make a line longer than the room it was measured for, in device pixels.
 const SLACK: f32 = 0.01;
@@ -75,6 +76,8 @@ pub(super) struct LinesBesideFloats {
     pub slot: ContentSlot,
     /// The height the room is looked for, as high as the line came out in a wider one.
     height: f32,
+    /// Whether that was made less again, where a line beside a shape came out lower than before.
+    is_lowered: bool,
     /// The breaker where the line starts, for a line that starts beside floats.
     start: Option<BreakerState>,
     /// How far the line has moved down, in device pixels; the same of the line before it, and of
@@ -103,6 +106,7 @@ pub(super) struct LinesBesideFloats {
     /// (`text-box-trim`), in CSS pixels.
     cut: f32,
     first_cut: f32,
+    shapes: FloatShapes,
 }
 
 /// The line breaks of an inline root that clear floats: `<br>`s with `clear`.
@@ -168,13 +172,14 @@ impl ClearingBreaks {
 }
 
 impl LinesBesideFloats {
-    pub fn new(width: f32, scale: f32, wraps: bool, first_cut: f32) -> Self {
+    pub fn new(width: f32, scale: f32, wraps: bool, first_cut: f32, shapes: FloatShapes) -> Self {
         Self {
             width,
             scale,
             wraps,
             slot: ContentSlot::default(),
             height: 0.0,
+            is_lowered: false,
             start: None,
             moved: 0.0,
             skipped_last: 0.0,
@@ -190,6 +195,7 @@ impl LinesBesideFloats {
             edges: super::clones::Taken::default(),
             cut: 0.0,
             first_cut,
+            shapes,
         }
     }
 
@@ -208,6 +214,7 @@ impl LinesBesideFloats {
         self.skipped_last = std::mem::take(&mut self.moved);
         self.skipped += self.skipped_last;
         self.height = 0.0;
+        self.is_lowered = false;
         self.cut = std::mem::take(&mut self.first_cut);
         let mut y = breaker.state().line_y() as f32 / self.scale + self.cut;
         if let Some(cleared) = block.cleared_threshold(clear) {
@@ -215,7 +222,7 @@ impl LinesBesideFloats {
             self.cleared = self.cleared.max(cleared);
             y = y.max(cleared);
         }
-        self.slot = block.find_content_slot(y, 0.0, Clear::None, None);
+        self.slot = self.shapes.find(block, y, 0.0, None);
         self.take(breaker);
         self.keep_start(breaker);
     }
@@ -258,7 +265,7 @@ impl LinesBesideFloats {
         advance: f32,
     ) {
         self.look_for_letter(block);
-        self.slot = block.find_content_slot(self.slot.y, self.height, Clear::None, None);
+        self.slot = self.shapes.find(block, self.slot.y, self.height, None);
         self.take(breaker);
         if advance == 0.0 {
             self.keep_start(breaker);
@@ -267,7 +274,7 @@ impl LinesBesideFloats {
 
     /// Finds where the line's text starts beside the initial letter it waits for.
     pub fn look_for_letter(&mut self, block: &BlockContext<'_>) {
-        let Some(letter) = &mut self.initial else {
+        let (shapes, Some(letter)) = (&self.shapes, &mut self.initial) else {
             return;
         };
         let Some((float, y)) = &letter.waiting else {
@@ -276,7 +283,7 @@ impl LinesBesideFloats {
         let beside = float.beside_lines.as_ref();
         let (extent, out) = beside.map_or((0.0, 0.0), |beside| (beside.extent, beside.out));
         let width = float.output.size.width + float.margin.left + float.margin.right - out;
-        let slot = block.find_content_slot(*y, extent, Clear::None, None);
+        let slot = shapes.find(block, *y, extent, None);
         let (start, end) = match slot.segment_id {
             Some(_) => (slot.x, slot.x + slot.width.max(0.0)),
             None => (0.0, self.width / self.scale),
@@ -294,7 +301,7 @@ impl LinesBesideFloats {
         block: &BlockContext<'_>,
         y: f32,
     ) {
-        let slot = block.find_content_slot(y, 0.0, Clear::None, None);
+        let slot = self.shapes.find(block, y, 0.0, None);
         self.moved += ((slot.y - self.slot.y) * self.scale).max(0.0);
         self.slot = slot;
         self.take(breaker);
@@ -387,14 +394,23 @@ impl LinesBesideFloats {
         let mut slot = self.slot;
         if fits(&slot) {
             if height <= self.height.max(slot.height) + SLACK {
-                return false;
+                // (what made it higher may be on the next line now, and there be more room for it)
+                let is_lower = height + SLACK < self.height && !self.is_lowered;
+                if !is_lower || !self.shapes.is_any() {
+                    return false;
+                }
+                let wider = self.shapes.find(block, slot.y, height, None);
+                if wider.width <= slot.width + SLACK {
+                    return false;
+                }
+                self.is_lowered = true;
             }
             self.height = height;
-            slot = block.find_content_slot(slot.y, height, Clear::None, None);
+            slot = self.shapes.find(block, slot.y, height, None);
         } else {
             // (what does not fit has no place to break before that: it needs all of its width)
             while !fits(&slot) {
-                slot = block.find_content_slot(slot.y, self.height, Clear::None, slot.segment_id);
+                slot = self.shapes.find(block, slot.y, self.height, Some(&slot));
                 if slot.segment_id.is_none() {
                     // (below all the floats, which Taffy leaves at the `y` asked for)
                     let bottom = block.cleared_threshold(Clear::Both);
@@ -526,6 +542,7 @@ impl LayoutPassState<'_> {
                 top = letters.map_or(top, |bottom| bottom.max(top));
             }
         }
+        self.note_room(node, direction, room);
         // (relative to the content box)
         let place = block.place_floated_box(
             crate::taffy_node_id(node).into(),

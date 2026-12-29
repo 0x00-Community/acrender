@@ -821,6 +821,7 @@ impl BaseDocument {
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Mask);
             self.flush_image_layers_from_style(node_id, ImageLayerKind::Border);
             self.flush_image_layers_from_style(node_id, ImageLayerKind::FirstLine);
+            self.flush_image_layers_from_style(node_id, ImageLayerKind::Shape);
             #[cfg(feature = "svg")]
             self.use_svg_effects(node_id);
         }
@@ -832,8 +833,13 @@ impl BaseDocument {
         url: url::Url,
         user: (NodeId, crate::util::ImageType),
     ) -> ImageResourceData {
+        // (a page can measure the shape an image gives)
+        let cors = match user.1 {
+            crate::util::ImageType::Shape(_) => "anonymous",
+            _ => "",
+        };
         let url = std::sync::Arc::new(url);
-        let key = crate::node::ImageKey::new(url.as_str(), "");
+        let key = crate::node::ImageKey::new(url.as_str(), cors);
         if let Some(cached_image) = self.image_cache.get(&key) {
             #[cfg(feature = "tracing")]
             tracing::info!("Loading image {url} from cache");
@@ -861,7 +867,7 @@ impl BaseDocument {
                 self.tx.clone(),
                 None, // Don't pass node_id, we'll handle via pending_images
                 self.shell_provider.clone(),
-                (ImageHandler::new(&url, "").of_styles()).parsing_into(self.svg_images()), // acrender
+                (ImageHandler::new(&url, cors).of_styles()).parsing_into(self.svg_images()), // acrender
             ),
         );
         ImageResourceData::new(url)
@@ -905,6 +911,10 @@ impl BaseDocument {
             ImageLayerKind::Border => match style.groups.border_image_source() {
                 ImageOf::None | ImageOf::Gradient(_) | ImageOf::Solid(_) => &[],
                 image => std::slice::from_ref(image),
+            },
+            ImageLayerKind::Shape => match crate::layout::shape_image(&style.groups) {
+                Some(image) => std::slice::from_ref(image),
+                None => &[],
             },
             ImageLayerKind::FirstLine => (first_line.as_ref())
                 .map(|style| &style.groups.background_image().0[..])

@@ -204,7 +204,7 @@ fn is_beyond(node: &Node, root: &Node) -> bool {
 
 /// The radii of `border-radius` of `node` in a box of the size `size` of it, from the top left clockwise. A box
 /// alone as a path is `inset(0 round …)` with them, so they are not smaller inside the border
-fn corner_radii(node: &Node, size: Size) -> [Vec2; 4] {
+pub(crate) fn corner_radii(node: &Node, size: Size) -> [Vec2; 4] {
     let Some(style) = node.style() else {
         return [Vec2::ZERO; 4];
     };

@@ -18,6 +18,10 @@ use kurbo::{Affine, Line, Point, Rect, Vec2};
 use std::f32::consts::TAU;
 
 mod legacy;
+#[cfg(feature = "floats")]
+mod opacity;
+#[cfg(feature = "floats")]
+pub(crate) use opacity::opacity;
 
 type Center = Option<(ComputedPosition, ComputedPosition)>;
 
