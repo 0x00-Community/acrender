@@ -404,6 +404,7 @@ mod tests {
             .clip::placeholder { text-overflow: clip }</style>\
             <input id=a value='a long text that is cut'><input id=b placeholder='a long text that is cut'>\
             <input id=c class=clip placeholder=x><input id=d value=x style='text-overflow: clip'>\
+            <input id=f placeholder=x style='text-overflow: clip'>\
             <textarea id=e style='text-overflow: \"cut\"'></textarea>";
         let config = DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
@@ -420,7 +421,9 @@ mod tests {
         assert_eq!(mark(&doc, "a", false), Some((1, (0.0, 100.0))));
         assert_eq!(mark(&doc, "a", true), None);
         assert_eq!(mark(&doc, "b", true), Some((1, (0.0, 100.0))));
-        assert_eq!(mark(&doc, "c", true), None);
+        // (the field decides it for its placeholder, whatever the page says)
+        assert!(mark(&doc, "c", true).is_some());
+        assert_eq!(mark(&doc, "f", true), None);
         assert_eq!(mark(&doc, "d", false), None);
         assert!(mark(&doc, "e", false).is_some());
         let a = doc.get_element_by_id("a").unwrap();

@@ -1056,3 +1056,30 @@ fn native_gauges_fill_from_the_right_in_right_to_left_text() {
     assert_eq!(row(0.0)[1].bounds, Rect::new(76.5, 5.0, 102.0, 15.0));
     assert_eq!(row(40.0)[1].bounds, Rect::new(76.0, 45.0, 102.0, 55.0));
 }
+
+#[test]
+fn a_page_cannot_turn_or_hide_the_placeholder_of_a_field() {
+    let html = "<style>::placeholder { direction: rtl; display: none; writing-mode: vertical-rl; \
+                text-orientation: upright; text-overflow: ellipsis; line-height: 50px; \
+                color: rgb(1, 2, 3) }</style>\
+                <input id=a placeholder=x><textarea id=b placeholder=x></textarea>";
+    let mut doc = support::load(html, support::config(800, 600, 1.0, None));
+    doc.resolve(0.0);
+    let of = |id: &str| {
+        let id = doc.query_selector(id).unwrap().unwrap();
+        let style = doc.placeholder_style(id).unwrap();
+        let g = &style.groups;
+        let turned = format!("{:?} {:?}", g.direction(), g.writing_mode());
+        let shown = format!("{:?} {:?}", g.text_orientation(), g.display());
+        [turned, shown, format!("{:?}", g.line_height())]
+    };
+    let kept = [
+        "Ltr HorizontalTb",
+        "Mixed Pair { outside: Block, inside: Flow, list_item: false }",
+    ];
+    let (field, area) = (of("#a"), of("#b"));
+    assert_eq!(field[..2], kept);
+    assert_eq!(area[..2], kept);
+    assert_eq!(field[2], "Normal");
+    assert_ne!(area[2], "Normal");
+}
