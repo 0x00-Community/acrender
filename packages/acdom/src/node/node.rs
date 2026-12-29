@@ -594,8 +594,9 @@ impl Node {
     }
 
     fn is_root_box(&self) -> bool {
-        (self.dom_parent())
-            .is_some_and(|parent| self.with(parent).data.kind() == NodeKind::Document)
+        // (of a subtree that is dropped the parent goes before its children)
+        (self.dom_parent().and_then(|parent| self.tree().get(parent)))
+            .is_some_and(|parent| parent.data.kind() == NodeKind::Document)
     }
 
     /// acrender: the kind of this node in a flex or grid container, where a line break is among the

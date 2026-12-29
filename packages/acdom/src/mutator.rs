@@ -2401,3 +2401,40 @@ mod test {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::test_html::load;
+
+    #[test]
+    fn a_subtree_is_dropped_whatever_is_in_it() {
+        for shown in [
+            "block",
+            "flex",
+            "inline",
+            "inline-block",
+            "grid",
+            "table",
+            "none",
+        ] {
+            let html = format!(
+                "<!doctype html><div id=around><div id=box style='display:{shown}'>
+                 a<br>b<wbr>c <b>d<br hidden></b><br style='position:absolute;transform:scale(2)'>
+                 <i style='position:absolute'>e<br></i><i style='opacity:.5'>f<br></i>
+                 <table><tr><td>g<br><col></table><ul><li><br></ul>
+                 <input value=h><textarea><br></textarea><select><option><br></select>
+                 <svg><text>i<br></text></svg><details><br></details></div></div>"
+            );
+            let mut doc = load(&html, Default::default());
+            doc.resolve(0.0);
+            let before = doc.nodes.len();
+            let id = doc.query_selector("#box").unwrap().unwrap();
+            let mut dropped = Vec::new();
+            (doc.mutate()).remove_and_drop_node_with(id, &mut |node| dropped.push(node));
+            assert!(dropped.len() > 40, "{shown}: {}", dropped.len());
+            assert!(dropped.iter().all(|&node| doc.get_node(node).is_none()));
+            assert!(doc.nodes.len() + dropped.len() <= before);
+            doc.resolve(1.0);
+        }
+    }
+}
