@@ -14,7 +14,7 @@ const STYLE: &str = "body { margin: 0; font: 20px/30px monospace } \
 /// the style `css`
 fn rects(css: &str, html: &str) -> String {
     let config = DocumentConfig {
-        viewport: Some(Viewport::new(756, 600, 1.0, ColorScheme::Light)),
+        viewport: Some(Viewport::new(756, 469, 1.0, ColorScheme::Light)),
         font_ctx: Some(crate::test_html::go_mono_and_cjk_font_ctx()),
         ..DocumentConfig::default()
     };
@@ -513,6 +513,108 @@ fn an_inline_box_is_as_wide_as_its_lines() {
             "writing-mode: sideways-lr; height: auto; display: inline-block",
             "<i>国ab</i><br><i>c</i>",
             "0 0 200 44, 3 0 23 44, 33 32 23 12",
+        ),
+    ]);
+}
+
+#[test]
+fn boxes_in_other_lines_are_as_long_as_the_room() {
+    check(&[
+        (
+            "height: 130px",
+            "<b style=\"display: block; writing-mode: vertical-rl\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 200 130, 0 0 90 130, 64 0 23 48, 4 0 23 48",
+        ),
+        (
+            "height: 130px",
+            "<b style=\"display: block; writing-mode: vertical-rl; margin: 10px 0 20px\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 10 200 130, 0 10 150 100, 124 10 23 48, 4 10 23 48",
+        ),
+        (
+            "height: 130px",
+            "<b style=\"display: block; writing-mode: vertical-lr; height: 50%\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 200 130, 0 0 150 65, 4 0 23 48, 124 0 23 48",
+        ),
+        (
+            "height: 130px",
+            "<b style=\"display: block; writing-mode: sideways-lr; margin: 10%; padding: 5%\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 20 200 130, 20 20 170 90, 33 52 23 48, 153 52 23 48",
+        ),
+        (
+            "height: 130px",
+            "<b style=\"display: block; writing-mode: vertical-rl; max-height: 50%\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 200 130, 0 0 150 65, 124 0 23 48, 4 0 23 48",
+        ),
+        (
+            "height: auto; max-height: 100px",
+            "<b style=\"display: block; writing-mode: vertical-rl\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 200 100, 0 0 150 100, 124 0 23 48, 4 0 23 48",
+        ),
+        (
+            "height: auto; max-height: 100px",
+            "<b style=\"display: block; writing-mode: vertical-rl; height: 50%\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 200 50, 0 0 150 50, 124 0 23 48, 4 0 23 48",
+        ),
+        (
+            "height: auto; max-height: 100px",
+            "<b style=\"display: block; writing-mode: vertical-rl; margin: 10px 0\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 10 200 80, 0 10 150 80, 124 10 23 48, 4 10 23 48",
+        ),
+        (
+            "height: auto; max-height: 100px; box-sizing: border-box; padding: 10px",
+            "<b style=\"display: block; writing-mode: vertical-rl\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 200 100, 10 10 150 80, 134 10 23 48, 14 10 23 48",
+        ),
+        (
+            "height: auto; max-height: 50px; min-height: 110px",
+            "<b style=\"display: block; writing-mode: vertical-rl\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 200 110, 0 0 90 110, 64 0 23 48, 4 0 23 48",
+        ),
+        (
+            "height: auto",
+            "<b style=\"display: block; writing-mode: vertical-rl; height: 50%\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 200 235, 0 0 60 235, 34 0 23 48, 4 0 23 48",
+        ),
+        (
+            "height: auto",
+            "<b style=\"display: block; writing-mode: vertical-rl; font-size: 80px; line-height: 90px\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 200 469, 0 0 270 469, 179 0 93 192, -1 0 93 192",
+        ),
+        (
+            "height: auto",
+            "<b style=\"display: block; writing-mode: vertical-rl; font-size: 80px; line-height: 90px; margin: 50px 0\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 50 200 369, 0 50 450 369, 359 50 93 192, -1 50 93 192",
+        ),
+        (
+            "writing-mode: vertical-rl; width: auto; height: 90px",
+            "<b style=\"display: block; writing-mode: horizontal-tb; font-size: 80px; line-height: 90px\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 756 90, 0 0 756 180, 0 -2 192 93, 240 88 192 93",
+        ),
+        (
+            "writing-mode: vertical-rl; width: auto; height: 90px",
+            "<b style=\"display: block; writing-mode: horizontal-tb; width: 50%\"><i>abcd</i> abcd abcd abcd <i>dcba</i></b>",
+            "0 0 378 90, 0 0 378 30, 0 3 48 23, 240 3 48 23",
+        ),
+    ]);
+}
+
+#[test]
+fn hyphens_stand_upright_in_upright_lines() {
+    check(&[
+        (
+            "writing-mode: vertical-rl; text-orientation: upright; height: 120px",
+            "<i style=\"position: relative\">ab&shy;cd&shy;eg</i>",
+            "0 0 200 120, 174 0 23 115 + 144 0 23 46",
+        ),
+        (
+            "writing-mode: vertical-rl; text-orientation: upright; height: 110px",
+            "<i style=\"position: relative\">ab&shy;cd&shy;eg</i>",
+            "0 0 200 110, 174 0 23 69 + 144 0 23 92",
+        ),
+        (
+            "writing-mode: vertical-rl; height: 110px",
+            "<i style=\"position: relative\">ab&shy;cd&shy;egab</i>",
+            "0 0 200 110, 174 0 23 96",
         ),
     ]);
 }

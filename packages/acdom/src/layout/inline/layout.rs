@@ -40,7 +40,8 @@ impl LayoutPassState<'_> {
             run_mode,
             ..
         } = inputs;
-        let style = self.layout_style_of(&self.nodes[node_id]);
+        let mut style = self.layout_style_of(&self.nodes[node_id]);
+        style.set_percent_basis(self.orthogonal_percent_basis_of(node_id));
 
         // Pull these out earlier to avoid borrowing issues
         let is_scroll_container =
@@ -171,7 +172,8 @@ impl LayoutPassState<'_> {
         }
         let mut first_line = !only_moved && self.open_first_line(node_id, &mut inline_layout);
 
-        let style = self.layout_style_of(&self.nodes[node_id]);
+        let mut style = self.layout_style_of(&self.nodes[node_id]);
+        style.set_percent_basis(self.orthogonal_percent_basis_of(node_id));
 
         // Note: both horizontal and vertical percentage padding/borders are resolved against the container's inline size (i.e. width).
         // This is not a bug, but is how CSS is specified (see: https://developer.mozilla.org/en-US/docs/Web/CSS/padding#values)

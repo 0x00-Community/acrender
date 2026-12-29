@@ -19,14 +19,14 @@
 //!
 //! [`compute_child_layout_in_own_wm`]: LayoutPassState::compute_child_layout_in_own_wm
 
-use super::{BlockContext, LayoutPassState};
+use super::{BlockContext, LayoutPassState, resolve_calc_value};
 use crate::document::BaseDocument;
 use crate::dom_node_id;
 use crate::node::Node;
 use acss_taffy::Frame as WritingMode;
 use taffy::{
-    AvailableSpace, AxisStaticEdge, AxisStaticPosition, Layout, LayoutInput, LayoutOutput, NodeId,
-    Point, ResolveOrZero, RoundTree, RunMode, ScrollableOverflow, Size,
+    AvailableSpace, AxisStaticEdge, AxisStaticPosition, Layout, LayoutInput, LayoutOutput,
+    MaybeResolve, NodeId, Point, ResolveOrZero, RoundTree, RunMode, ScrollableOverflow, Size,
 };
 
 impl BaseDocument {
@@ -101,6 +101,44 @@ impl LayoutPassState<'_> {
         output
     }
 
+    /// The room for the lines of the orthogonal box `node_id` where its containing block has no size in that
+    /// axis yet: as much as that may have, and no more than the page (nearest fixed-size scroll container
+    /// not implemented)
+    fn room_without_a_size(&mut self, node_id: crate::NodeId, parent_wm: WritingMode) -> f32 {
+        let (width, height) = self.page_size();
+        let of_page = if parent_wm.is_vertical() {
+            width
+        } else {
+            height
+        };
+        self.doc.sized_by_page.insert(node_id);
+        let Some(parent) = self.nodes[node_id].layout_parent.get() else {
+            return of_page;
+        };
+        let style = self.doc.layout_style_of(&self.nodes[parent]);
+        let limit = |limit: taffy::LengthPercentageAuto| {
+            let limit = limit.maybe_resolve(None, resolve_calc_value)?;
+            let edges = |rect: taffy::Rect<taffy::LengthPercentage>| {
+                let rect = rect.resolve_or_zero(None, resolve_calc_value);
+                rect.top + rect.bottom
+            };
+            Some(match taffy::CoreStyle::box_sizing(&style) {
+                taffy::BoxSizing::ContentBox => limit,
+                taffy::BoxSizing::BorderBox => {
+                    let edges = edges(taffy::CoreStyle::padding(&style))
+                        + edges(taffy::CoreStyle::border(&style));
+                    (limit - edges).max(0.0)
+                }
+            })
+        };
+        let most = limit(taffy::CoreStyle::max_size(&style).height);
+        let least = limit(taffy::CoreStyle::min_size(&style).height);
+        match most {
+            Some(most) => of_page.min(most.max(least.unwrap_or(0.0))),
+            None => of_page,
+        }
+    }
+
     fn compute_orthogonal_child_layout(
         &mut self,
         node_id: NodeId,
@@ -112,7 +150,16 @@ impl LayoutPassState<'_> {
             inputs.parent_size.width.unwrap_or(0.0),
         ));
 
+        let own_inline_basis = inputs.parent_size.width;
         let mut inputs = inputs.transpose();
+        let room = match inputs.parent_size.width {
+            Some(size) => size,
+            None => self.room_without_a_size(dom_node_id(node_id), parent_wm),
+        };
+        // (its percentages are of the same)
+        if inputs.run_mode != RunMode::PerformHiddenLayout {
+            inputs.parent_size.width = Some(room);
+        }
 
         // A block container stretches its in-flow children's inline size and passes it as a known
         // dimension. For an orthogonal child that is its block size, which is content-sized.
@@ -143,27 +190,17 @@ impl LayoutPassState<'_> {
             && inputs.known_dimensions.width.is_none()
             && !is_intrinsic_inline_measurement
         {
-            let inline_size_is_auto = taffy::CoreStyle::size(
-                &self.doc.layout_style_of(&self.nodes[dom_node_id(node_id)]),
-            )
-            .width
-            .is_auto();
+            let style = self.doc.layout_style_of(&self.nodes[dom_node_id(node_id)]);
+            let inline_size_is_auto = taffy::CoreStyle::size(&style).width.is_auto();
+            let margin = taffy::CoreStyle::margin(&style)
+                .resolve_or_zero(own_inline_basis, resolve_calc_value);
+            drop(style);
             if inline_size_is_auto {
                 // css-writing-modes-3 §7.3.1: an auto inline size in an orthogonal flow is
-                // fit-content against the available space in that axis: the containing block's
-                // block size if definite, else the initial containing block (nearest fixed-size
-                // scroll container not implemented).
-                let available = match (inputs.available_space.width, inputs.parent_size.width) {
-                    (AvailableSpace::Definite(size), _) => size,
-                    (_, Some(size)) => size,
-                    _ => {
-                        let (width, height) = self.page_size();
-                        if parent_wm.is_vertical() {
-                            width
-                        } else {
-                            height
-                        }
-                    }
+                // fit-content against the available space in that axis
+                let available = match inputs.available_space.width {
+                    AvailableSpace::Definite(size) => size,
+                    _ => (room - margin.left - margin.right).max(0.0),
                 };
                 let measure = |doc: &mut Self, available_space: AvailableSpace| {
                     let measure_inputs = LayoutInput {
@@ -411,5 +448,31 @@ impl BaseDocument {
         pos.x += location.x + sticky.x - placer.scroll_offset().x as f32 + cancel.x;
         pos.y += location.y + sticky.y - placer.scroll_offset().y as f32 + cancel.y;
         (pos, placer.layout_data().writing_mode, size)
+    }
+}
+
+#[cfg(all(test, feature = "writing-mode"))]
+mod tests {
+    use crate::DocumentConfig;
+    use crate::traits::shell::{ColorScheme, Viewport};
+
+    #[test]
+    fn boxes_that_are_as_long_as_the_page_change_with_it() {
+        let viewport = |height| Viewport::new(400, height, 1.0, ColorScheme::Light);
+        let html = "<!DOCTYPE html><style>body { margin: 0 } #a { writing-mode: vertical-rl; height: 50% } \
+                    i { display: inline-block; width: 10px; height: 40px }</style>\
+                    <div><div id=a><i></i><i></i><i></i></div></div>";
+        let config = DocumentConfig {
+            viewport: Some(viewport(200)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = crate::test_html::load(html, config);
+        let mut size_at = |height| {
+            doc.set_viewport(viewport(height));
+            doc.resolve(0.0);
+            let id = doc.query_selector("#a").unwrap().unwrap();
+            doc.nodes[id].final_layout().size.height
+        };
+        assert_eq!([200, 300, 200].map(&mut size_at), [100.0, 150.0, 100.0]);
     }
 }

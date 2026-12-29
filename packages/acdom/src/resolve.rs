@@ -747,6 +747,16 @@ impl BaseDocument {
 
     fn lay_out_page(&mut self) {
         let (width, height) = self.page_size();
+        if self.laid_out_page != (width, height) {
+            self.laid_out_page = (width, height);
+            for node in std::mem::take(&mut self.sized_by_page) {
+                let mut next = Some(node);
+                while let Some(node) = next.and_then(|id| self.nodes.get_mut(id)) {
+                    node.clear_layout_cache();
+                    next = node.layout_parent.get();
+                }
+            }
+        }
 
         let available_space = taffy::Size {
             width: AvailableSpace::Definite(width),
