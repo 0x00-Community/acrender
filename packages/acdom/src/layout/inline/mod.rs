@@ -96,6 +96,29 @@ mod tests {
         (height("free"), height("clamped"))
     }
 
+    /// The places are those of Chrome 159: white space alone makes no line
+    #[test]
+    fn a_line_of_text_without_height_keeps_the_margins_around_it_apart() {
+        let html = "<!doctype html><style>body { margin: 0; font: 10px/20px monospace } p { margin: 20px 0; font-size: 0; line-height: 0 }</style>\
+            <div></div><p id=a>x</p><p id=b> </p><p id=c><span></span></p><p id=d>&nbsp;</p>\
+            <p id=e style='font-size: 10px'>x</p><p id=f><b> </b></p><div id=end>a</div>";
+        let config = DocumentConfig {
+            font_ctx: Some(crate::test_html::go_mono_font_ctx()),
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let top = |id: &str| {
+            let node = doc.get_element_by_id(id).unwrap();
+            doc.nodes[node].absolute_position(0.0, 0.0).y
+        };
+        assert_eq!(
+            ["a", "b", "c", "d", "e", "f", "end"].map(top),
+            [20.0, 40.0, 40.0, 40.0, 60.0, 80.0, 80.0]
+        );
+    }
+
     #[test]
     fn an_ideographic_space_counts_at_the_end_of_a_line() {
         let of = |text: &str| {

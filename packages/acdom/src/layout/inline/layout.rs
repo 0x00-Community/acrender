@@ -1353,6 +1353,7 @@ impl LayoutPassState<'_> {
             || inline_layout.layout.inline_boxes().len() > 0
             || fabricated_line;
 
+        let has_text = !inline_layout.text.is_empty();
         let mut height = if has_inline_content {
             let line = empty_line.or(letter_line).unwrap_or(0.0);
             inline_layout.layout.height().max(line)
@@ -2022,7 +2023,9 @@ impl LayoutPassState<'_> {
             },
             top_margin: CollapsibleMarginSet::ZERO,
             bottom_margin: CollapsibleMarginSet::ZERO,
+            // (a line with text in it is there even where that has no size)
             margins_can_collapse_through: !has_styles_preventing_being_collapsed_through
+                && !has_text
                 && final_size.height == 0.0
                 && measured_size.height == 0.0,
             oof_candidates,
