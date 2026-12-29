@@ -364,7 +364,8 @@ fn an_opacity_layer_of_a_scroller_keeps_to_the_scroller() {
          <div style='height: 1000px; box-shadow: 0 100px red'></div></div>",
     );
     let layer = half_layers(&list)[0];
-    assert_eq!(layer, kurbo::Rect::new(0.0, 0.0, 100.0, 50.0));
+    // (and two pixels around it, for its edges)
+    assert_eq!(layer, kurbo::Rect::new(-2.0, -2.0, 102.0, 52.0));
 }
 
 /// An outline or a box shadow given to a span in a row of a long list (rows are boundaries of the

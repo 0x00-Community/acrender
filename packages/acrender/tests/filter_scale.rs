@@ -57,7 +57,12 @@ fn blur(body: &str, scale: f32) -> (f64, f64) {
             })?;
         let to_px = layer.transform.determinant().abs().sqrt() / scale;
         let area = (layer.transform * layer.clip.clone()).bounding_box();
-        Some((f64::from(deviation) * to_px, area.width() / scale))
+        // (a layer has two pixels around what is in it, for the edges of that)
+        let around = if body.contains("<div") { 4.0 } else { 0.0 };
+        Some((
+            f64::from(deviation) * to_px,
+            (area.width() - around) / scale,
+        ))
     });
     let blurs: Vec<_> = blurs.collect();
     let [(deviation, width)] = blurs[..] else {

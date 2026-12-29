@@ -843,7 +843,7 @@ fn disabled_controls_take_chrome_s_disabled_colours() {
         let faded = scene.commands.iter().any(|command| {
             matches!(command, RenderCommand::PushLayer(l)
                 if (l.alpha - 0.7).abs() < 1e-6
-                    && area.inflate(0.01, 0.01).contains_rect(l.transform.transform_rect_bbox(l.clip.bounding_box())))
+                    && area.inflate(2.01, 2.01).contains_rect(l.transform.transform_rect_bbox(l.clip.bounding_box())))
         });
         assert!(faded, "#{id} is drawn at 70% opacity");
     }

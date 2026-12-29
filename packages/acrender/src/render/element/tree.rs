@@ -541,7 +541,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             if let Some(builder) = self.recording.borrow_mut().last_mut() {
                 builder.inks.push(crate::cache::InkDep::of_box(node));
             }
-            let area = with_filter(expanded(node.layer_ink()), cx.transform);
+            let ink = layers::past_edges(node.layer_ink());
+            let area = with_filter(expanded(ink), cx.transform);
             scene.push_layer(Fill::NonZero, blend, 1.0, cx.transform, &area, None, None);
         }
         if let Some(rect) = &css_clip_rect {
@@ -566,6 +567,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         true => node.layer_ink().union(cx.bounds()),
                         false => node.layer_ink(),
                     };
+                    let ink = layers::past_edges(ink);
                     let effect_layer_clip = with_filter(expanded(ink), cx.transform);
 
                     // Opacity/Filter layer if box has opacity or a filter.

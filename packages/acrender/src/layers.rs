@@ -4,7 +4,7 @@
 use crate::filters::Reach;
 use acde_scene::corner::LayerShape;
 use acde_scene::{ColorMatrix, Filter, FilterEffect, PaintScene, RenderCommand, Scene};
-use kurbo::{Affine, BezPath, Shape};
+use kurbo::{Affine, BezPath, Rect, Shape};
 use peniko::{BlendMode, Fill, Mix};
 use std::sync::Arc;
 
@@ -300,4 +300,11 @@ pub(crate) fn maybe_with_svg_effects(
         #[cfg(not(feature = "svg"))]
         Some(none) => match *none {},
     }
+}
+
+/// acrender: `ink`, all that a layer has in it, with room for the pixels its edges are in: the
+/// layer's own edges are smoothed as well, and would thin what is smoothed there once more, where
+/// the box is turned or is not on whole pixels. (A fragment does not know where it will be.)
+pub(crate) fn past_edges(ink: Rect) -> Rect {
+    ink.inflate(2.0, 2.0)
 }
