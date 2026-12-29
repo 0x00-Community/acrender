@@ -3,7 +3,8 @@
 //! of a column. Lengths are down that column, in CSS pixels. It has a stretch of [`ROW`] for each
 //! row of columns, in which column `n` of height `h` holds what is from `n * h` to `(n + 1) * h`:
 //! the rows of columns are the even ones, and in the odd ones between them are the boxes that
-//! span all columns ([`Role::Spanner`]). See [`Shape`].
+//! span all columns ([`Role::Spanner`]). See [`Shape`]. Where columns wrap (`column-height`,
+//! css-multicol-2), those of a row are still one after the other here, and only seen in lines.
 
 use crate::traits::node_id::NodeId;
 
@@ -161,51 +162,158 @@ pub(super) struct Column {
     pub index: usize,
 }
 
+/// How high the columns of a row are, which may be seen in several lines
+#[derive(Clone, Debug, PartialEq)]
+struct RowShape {
+    /// How many columns are in a line
+    across: usize,
+    /// The height of those of the first line, and of the others
+    first: f64,
+    then: f64,
+    /// That of the line whose columns are to be as low as they can be, and which that is
+    last: Option<(usize, f64)>,
+}
+
+impl RowShape {
+    /// Columns that are all in one line
+    fn of_height(height: f64) -> Self {
+        Self {
+            across: usize::MAX,
+            first: height,
+            then: height,
+            last: None,
+        }
+    }
+
+    /// Columns that are in lines of `across`
+    fn lined(across: usize, first: f64, then: f64) -> Self {
+        Self {
+            across,
+            first,
+            then,
+            last: None,
+        }
+    }
+
+    fn height(&self, line: usize) -> f64 {
+        match self.last {
+            Some((last, height)) if last == line => height,
+            _ if line == 0 => self.first,
+            _ => self.then,
+        }
+    }
+
+    /// How far down the row its line `line` starts
+    fn start(&self, line: usize) -> f64 {
+        let across = self.across as f64;
+        let Some(others) = line.checked_sub(1) else {
+            return 0.0;
+        };
+        let start = self.height(0) + others as f64 * self.then;
+        across
+            * match self.last {
+                Some((last, height)) if (1..line).contains(&last) => start - self.then + height,
+                _ => start,
+            }
+    }
+
+    /// The column that is `down` the row
+    fn column(&self, down: f64) -> usize {
+        let across = self.across as f64;
+        let line_from = |line: usize| {
+            let further = (down - self.start(line)) / (across * self.then);
+            line + further.floor().clamp(0.0, LAST_COLUMN as f64) as usize
+        };
+        let line = match down < self.start(1) {
+            true => 0,
+            false => match (line_from(1), self.last) {
+                (line, Some((last, _))) if last > 0 && line >= last => {
+                    match down < self.start(last + 1) {
+                        true => last,
+                        false => line_from(last + 1),
+                    }
+                }
+                (line, _) => line,
+            },
+        };
+        let index = ((down - self.start(line)) / self.height(line)).floor();
+        let index = index.clamp(0.0, LAST_COLUMN as f64) as usize;
+        let index = index.min(self.across - 1);
+        line.saturating_mul(self.across)
+            .saturating_add(index)
+            .min(LAST_COLUMN)
+    }
+}
+
 /// How high the columns of each row are
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Shape {
-    heights: Vec<f64>,
+    rows: Vec<RowShape>,
 }
 
 impl Shape {
-    fn height(&self, row: usize) -> f64 {
-        self.heights.get(row).copied().unwrap_or(ENDLESS)
+    const ENDLESS: RowShape = RowShape {
+        across: usize::MAX,
+        first: ENDLESS,
+        then: ENDLESS,
+        last: None,
+    };
+
+    fn row(&self, row: usize) -> &RowShape {
+        self.rows.get(row).unwrap_or(&Self::ENDLESS)
     }
 
-    fn set(&mut self, row: usize, height: f64) {
-        if self.heights.len() <= row {
-            self.heights.resize(row + 1, ENDLESS);
+    fn height(&self, column: Column) -> f64 {
+        self.row(column.row).height(self.line(column).0)
+    }
+
+    fn set(&mut self, row: usize, shape: RowShape) {
+        if self.rows.len() <= row {
+            self.rows.resize(row + 1, Self::ENDLESS);
         }
-        self.heights[row] = height;
+        self.rows[row] = shape;
+    }
+
+    /// The line of its row that `column` is in, and which of those there it is
+    pub fn line(&self, column: Column) -> (usize, usize) {
+        let across = self.row(column.row).across;
+        (column.index / across, column.index % across)
+    }
+
+    /// Whether how high its columns are is still to be found out for the line `y` is in
+    fn is_balanced(&self, y: f64) -> bool {
+        let column = self.of(y);
+        let last = self.row(column.row).last;
+        last.is_none_or(|(last, _)| last == self.line(column).0)
     }
 
     /// The column that `y` is in
     pub fn of(&self, y: f64) -> Column {
         let row = ((y + SLACK) / ROW).floor().clamp(0.0, MOST_ROWS as f64);
-        let index = (y - row * ROW + SLACK) / self.height(row as usize);
         Column {
             row: row as usize,
-            index: (index.floor().max(0.0) as usize).min(LAST_COLUMN),
+            index: self.row(row as usize).column(y - row * ROW + SLACK),
         }
     }
 
     /// The column that a box from `top` to `end` ends in
     pub fn last(&self, top: f64, end: f64) -> Column {
         let row = (((end - SLACK) / ROW).ceil() - 1.0).clamp(0.0, MOST_ROWS as f64);
-        let index = (end - row * ROW - SLACK) / self.height(row as usize);
         let last = Column {
             row: row as usize,
-            index: ((index.ceil() - 1.0).max(0.0) as usize).min(LAST_COLUMN),
+            index: self.row(row as usize).column(end - row * ROW - SLACK),
         };
         last.max(self.of(top))
     }
 
     pub fn start(&self, column: Column) -> f64 {
-        column.row as f64 * ROW + column.index as f64 * self.height(column.row)
+        let (line, index) = self.line(column);
+        let row = self.row(column.row);
+        column.row as f64 * ROW + row.start(line) + index as f64 * row.height(line)
     }
 
     pub fn end(&self, column: Column) -> f64 {
-        self.start(column) + self.height(column.row)
+        self.start(column) + self.height(column)
     }
 
     fn start_of(&self, y: f64) -> f64 {
@@ -281,6 +389,8 @@ pub(super) struct RowTrace {
     shortage: f64,
     /// The highest thing that is not broken
     tallest: f64,
+    /// The columns that end with a forced break
+    forced: Vec<usize>,
 }
 
 impl Default for RowTrace {
@@ -289,6 +399,7 @@ impl Default for RowTrace {
             ends: Vec::new(),
             shortage: f64::INFINITY,
             tallest: 0.0,
+            forced: Vec::new(),
         }
     }
 }
@@ -319,18 +430,22 @@ impl Trace {
     }
 
     fn short(&mut self, shape: &Shape, y: f64, by: f64) {
-        let row = self.row(shape, y);
-        row.shortage = row.shortage.min(by);
+        if shape.is_balanced(y) {
+            let row = self.row(shape, y);
+            row.shortage = row.shortage.min(by);
+        }
     }
 
     fn meets(&mut self, shape: &Shape, y: f64, height: f64) {
-        let row = self.row(shape, y);
-        row.tallest = row.tallest.max(height);
+        if shape.is_balanced(y) {
+            let row = self.row(shape, y);
+            row.tallest = row.tallest.max(height);
+        }
     }
 
     fn fill(&mut self, shape: &Shape, top: f64, end: f64) {
         let (first, last) = (shape.of(top), shape.last(top, end));
-        let height = shape.height(last.row);
+        let height = shape.height(last);
         let ends = &mut self.row(shape, shape.start(last)).ends;
         // (a box of no height at the start of a column does not make one)
         if end <= top && last.index >= ends.len() {
@@ -340,8 +455,9 @@ impl Trace {
             ends.resize(last.index + 1, 0.0);
         }
         if height < ENDLESS && first.row == last.row {
-            for end in &mut ends[first.index..last.index] {
-                *end = height;
+            let row = first.row;
+            for (index, end) in ends[..last.index].iter_mut().enumerate().skip(first.index) {
+                *end = shape.height(Column { row, index });
             }
         }
         let reach = end - shape.start(last);
@@ -407,7 +523,7 @@ pub(super) fn flow(root: &mut Piece, shape: &Shape, before: &Before<'_>) -> Trac
                 row: row_index,
                 index,
             };
-            let reach = (end - shape.start(column)).min(shape.height(row_index));
+            let reach = (end - shape.start(column)).min(shape.height(column));
             if reach < ENDLESS - SLACK {
                 row.ends[index] = row.ends[index].max(reach);
             }
@@ -424,14 +540,105 @@ pub(super) struct Wanted {
     pub limit: Option<f64>,
     /// Whether the columns of the last row are filled one after the other
     pub in_order: bool,
+    pub grid: Option<Grid>,
+}
+
+/// Lines of columns at places of their own, whatever is in them
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Grid {
+    pub height: f64,
+    pub gap: f64,
+    /// Whether there are more of them than one
+    pub wraps: bool,
+}
+
+/// Where the lines of a row are
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Lined {
+    /// The top of the first line
+    pub top: f64,
+    /// The top of the line of the grid that is in, and how far apart those are
+    pub from: f64,
+    pub apart: f64,
+}
+
+impl Lined {
+    pub fn top_of(&self, line: usize) -> f64 {
+        match line {
+            0 => self.top,
+            _ => self.from + line as f64 * self.apart,
+        }
+    }
+}
+
+/// What there is from one place down a container with columns to another
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Band {
+    pub top: f32,
+    pub end: f32,
+    pub kind: BandKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BandKind {
+    /// So many columns beside each other
+    Columns(usize),
+    /// What spans all of them
+    Spanner,
+    /// A gap between two lines of columns
+    Gap,
+}
+
+/// The columns, how they are filled and where the rows of them are
+pub(super) struct Filled {
+    pub shape: Shape,
+    pub trace: Trace,
+    pub rows: Vec<Lined>,
+    /// Those rows and what is between their lines, down from the first
+    pub bands: Vec<Band>,
+    /// How far down what is in them goes, and how high they are together
+    pub used: f64,
+    pub height: f64,
 }
 
 /// Puts the content in columns: how high they are, and how they are filled
-pub(super) fn fill_columns(
-    root: &mut Piece,
-    wanted: &Wanted,
-    before: &Before<'_>,
-) -> (Shape, Trace) {
+pub(super) fn fill_columns(root: &mut Piece, wanted: &Wanted, before: &Before<'_>) -> Filled {
+    if let Some(grid) = &wanted.grid {
+        return fill_lines(root, wanted, grid, before);
+    }
+    let (shape, trace) = fill_rows(root, wanted, before);
+    let mut height = 0.0;
+    let mut bands = Vec::new();
+    let rows = trace.rows.iter().enumerate().map(|(row, met)| {
+        let top = height;
+        height += met.filled();
+        if met.filled() > 0.0 {
+            bands.push(Band {
+                top: top as f32,
+                end: height as f32,
+                kind: match row % 2 == 1 {
+                    true => BandKind::Spanner,
+                    false => BandKind::Columns(met.ends.len()),
+                },
+            });
+        }
+        Lined {
+            top,
+            ..Lined::default()
+        }
+    });
+    let rows = rows.collect();
+    Filled {
+        shape,
+        trace,
+        rows,
+        bands,
+        used: height,
+        height,
+    }
+}
+
+fn fill_rows(root: &mut Piece, wanted: &Wanted, before: &Before<'_>) -> (Shape, Trace) {
     /// How often the columns are tried again, each time high enough for one thing more
     const MOST: usize = 500;
     let endless = flow(root, &Shape::default(), before);
@@ -447,7 +654,7 @@ pub(super) fn fill_columns(
             true => limit,
             false => least_height(&endless.rows[row], columns_in(row)).max(least),
         };
-        shape.set(row, height.min(limit));
+        shape.set(row, RowShape::of_height(height.min(limit)));
     }
     let mut trace = flow(root, &shape, before);
     for _ in 0..MOST {
@@ -455,7 +662,8 @@ pub(super) fn fill_columns(
         let mut used = 0.0;
         for (row, met) in trace.rows.iter().enumerate().take(rows) {
             if row % 2 == 0 {
-                let (height, room) = (shape.height(row), (limit - used).max(least));
+                let height = shape.row(row).first;
+                let room = (limit - used).max(least);
                 let short = met.ends.len() > columns_in(row) && met.shortage.is_finite();
                 let better = match in_order(row) {
                     true => room,
@@ -463,7 +671,7 @@ pub(super) fn fill_columns(
                     false => height.min(room),
                 };
                 if (better - height).abs() > 0.0 {
-                    shape.set(row, better);
+                    shape.set(row, RowShape::of_height(better));
                     changed = true;
                 }
             }
@@ -475,6 +683,192 @@ pub(super) fn fill_columns(
         trace = flow(root, &shape, before);
     }
     (shape, trace)
+}
+
+/// Puts the content in the columns of a `grid`, whose lines are as high as they are asked to be and only
+/// use less of that, as low as they can be, before a box that spans all columns and at the end. That box
+/// is in the room left in a line, or crosses from the start of one what it needs of the next
+fn fill_lines(root: &mut Piece, wanted: &Wanted, grid: &Grid, before: &Before<'_>) -> Filled {
+    /// How often the columns are tried again, each time high enough for one thing more
+    const MOST: usize = 500;
+    let endless = flow(root, &Shape::default(), before);
+    let count = endless.rows.len();
+    // (columns as low as nothing would never end)
+    let least = (root.extent / MOST_COLUMNS as f64).clamp(1.0, ENDLESS);
+    // (columns that are filled one after the other do not mind the end of the container)
+    let limit = wanted.limit.filter(|_| !wanted.in_order);
+    let whole = (limit.unwrap_or(ENDLESS))
+        .min(grid.height)
+        .clamp(least, ENDLESS);
+    let apart = (grid.height + grid.gap).max(1.0);
+    let from_of = |at: f64| ((at + SLACK) / apart).floor() * apart;
+    // Where the columns are that go on `at`, and how high
+    let room_at = |at: f64| {
+        let from = from_of(at);
+        let below = at - from;
+        let (top, from, height) = match below + SLACK < grid.height {
+            _ if below <= SLACK => (at, from, whole),
+            true => (at, from, (grid.height - below).min(whole)),
+            false if grid.wraps => (from + apart, from + apart, whole),
+            false => (at, from, least),
+        };
+        (Lined { top, from, apart }, height)
+    };
+    let mut shape = Shape::default();
+    let mut trace = endless;
+    let mut rows = Vec::with_capacity(count);
+    let mut bands = Bands::default();
+    let mut at = 0.0;
+    for row in 0..count {
+        if trace.rows.get(row).is_none_or(|met| met.filled() <= 0.0) {
+            rows.push(Lined {
+                top: at,
+                from: from_of(at),
+                apart,
+            });
+            continue;
+        }
+        let (mut place, mut height) = room_at(at);
+        let spans = row % 2 == 1;
+        let mut over = 0.0;
+        if spans {
+            let first = root
+                .spanner(row / 2)
+                .map_or(0.0, |group| match &group.inside {
+                    Inside::Stacked(pieces) => pieces.first().map_or(0.0, |p| p.top + p.height),
+                    _ => group.height,
+                });
+            if grid.wraps && at > place.from + SLACK && first > height + SLACK {
+                (place, height) = room_at(place.from + apart);
+            }
+            if grid.wraps {
+                let across = 1;
+                shape.set(row, RowShape::lined(across, height, whole));
+                trace = flow(root, &shape, before);
+            }
+            let past = root.spanner(row / 2).and_then(|group| group.over.last());
+            let last = trace.rows.get(row).map_or(0, |met| met.ends.len());
+            over = past.map_or(0.0, |(column, over)| match column.index + 1 == last {
+                true => *over,
+                false => 0.0,
+            });
+        } else {
+            let across = if grid.wraps { wanted.count } else { usize::MAX };
+            shape.set(row, RowShape::lined(across, height, whole));
+            trace = flow(root, &shape, before);
+            let columns = trace.rows.get(row).map_or(0, |met| met.ends.len());
+            let line = columns.saturating_sub(1) / across;
+            let in_order = wanted.in_order && row + 1 == count;
+            let most = if line == 0 { height } else { whole };
+            if !in_order && columns <= (line + 1).saturating_mul(wanted.count) {
+                let in_line = line * wanted.count;
+                let least_there = trace.rows.get(row).map_or(least, |met| {
+                    let mut runs = vec![0.0];
+                    for (index, end) in met.ends.iter().enumerate().skip(in_line) {
+                        if let Some(run) = runs.last_mut() {
+                            *run += end;
+                        }
+                        if met.forced.contains(&index) {
+                            runs.push(0.0);
+                        }
+                    }
+                    let runs = RowTrace {
+                        ends: runs,
+                        ..RowTrace::default()
+                    };
+                    least_height(&runs, wanted.count).max(least)
+                });
+                let mut low = least_there.min(most);
+                for _ in 0..MOST {
+                    let last = Some((line, low));
+                    let lined = RowShape::lined(across, height, whole);
+                    shape.set(row, RowShape { last, ..lined });
+                    trace = flow(root, &shape, before);
+                    let Some(met) = trace.rows.get(row) else {
+                        break;
+                    };
+                    let is_short = met.ends.len() > (line + 1) * wanted.count;
+                    let more = match is_short && met.shortage.is_finite() {
+                        true => met.shortage.max(1.0 / 64.0),
+                        false => 0.0,
+                    };
+                    let better = (low + more).max(met.tallest).min(most);
+                    if better <= low {
+                        break;
+                    }
+                    low = better;
+                }
+            }
+        }
+        if let Some(met) = trace.rows.get(row) {
+            let across = shape.row(row).across;
+            let line = met.ends.len().saturating_sub(1) / across;
+            let ends = met.ends.iter().skip(line * across);
+            at = place.top_of(line) + ends.copied().fold(0.0, f64::max) + over;
+            match spans {
+                true => bands.push(place.top, at, BandKind::Spanner),
+                false => {
+                    for line in 0..=line {
+                        let (top, before) = (place.top_of(line), line * across);
+                        let columns = (met.ends.len() - before).min(across);
+                        let end = from_of(top) + grid.height;
+                        bands.push(top, end.max(top), BandKind::Columns(columns));
+                    }
+                }
+            }
+        }
+        rows.push(place);
+    }
+    // (a line is as high as it is, however little is in it)
+    let height = match at > 0.0 {
+        true => from_of(at - 2.0 * SLACK) + grid.height,
+        false => 0.0,
+    };
+    Filled {
+        shape,
+        trace,
+        rows,
+        bands: bands.0,
+        used: at,
+        height,
+    }
+}
+
+/// The bands of columns in lines, down from the first
+#[derive(Default)]
+struct Bands(Vec<Band>);
+
+impl Bands {
+    /// Adds what is from `top` to `end`, after the gap to it there may be
+    fn push(&mut self, top: f64, end: f64, kind: BandKind) {
+        let (mut top, end) = (top as f32, end as f32);
+        let slack = SLACK as f32;
+        if let Some(last) = self.0.last_mut() {
+            // (columns go on down to what spans them, in the line both are in)
+            last.end = last.end.min(top);
+            let is_apart = last.end + slack < top;
+            match (last.kind, kind) {
+                // Lines with nothing between them are as one
+                (BandKind::Columns(before), BandKind::Columns(count)) if !is_apart => {
+                    last.end = end;
+                    last.kind = BandKind::Columns(before.max(count));
+                    return;
+                }
+                // (a gap that what spans the columns takes some of is none)
+                (BandKind::Spanner, _) => top = last.end,
+                (BandKind::Columns(_), _) if is_apart => {
+                    let gap = (last.end, top);
+                    self.0.push(Band {
+                        top: gap.0,
+                        end: gap.1,
+                        kind: BandKind::Gap,
+                    });
+                }
+                _ => {}
+            }
+        }
+        self.0.push(Band { top, end, kind });
+    }
 }
 
 /// Whether the content of the first box comes before the second, which is placed among it
@@ -658,6 +1052,7 @@ impl Walk<'_> {
                 let from = self.shape.last(previous_at.unwrap_or(at), end);
                 to = self.next(from);
                 if forced {
+                    self.trace.row(self.shape, end).forced.push(from.index);
                     to += piece.margin_top;
                 }
             } else {
@@ -1076,10 +1471,11 @@ impl Piece {
     /// How high the part of it is that comes before the first place it can break at, in the
     /// column that `at` is in
     fn first_chunk(&self, shape: &Shape, at: f64) -> f64 {
-        let height = shape.height(shape.of(at).row);
-        if self.kept && self.height <= height + SLACK {
+        // (one that is higher than a column starts one all the same)
+        if self.kept {
             return self.height;
         }
+        let height = shape.height(shape.of(at));
         match &self.inside {
             Inside::Whole => self.height,
             Inside::Stacked(pieces) => {
@@ -1150,6 +1546,33 @@ impl Piece {
                     true => crate::with_stack(|| above.moved(inside, before)),
                     false => above.at + inside + above.grown,
                 }
+            }
+        }
+    }
+}
+
+impl Piece {
+    /// Whether what was at `y` in it is after all that is there, and not in what comes next
+    /// (see [`Self::moved`])
+    pub fn is_after(&self, y: f64, before: &dyn Fn(NodeId) -> bool) -> bool {
+        match &self.inside {
+            Inside::Whole => y > 0.0 && y >= self.height - SLACK,
+            Inside::Lines(lines) => {
+                let end = lines.at.last().map(|(_, bottom)| *bottom);
+                end.is_some_and(|end| y >= end - SLACK)
+            }
+            Inside::Stacked(pieces) | Inside::Beside(pieces) => {
+                let above = pieces.iter().rfind(|piece| {
+                    piece.top < y - SLACK
+                        || piece.top <= y + SLACK && piece.first_node().is_none_or(before)
+                });
+                let above = above.filter(|piece| matches!(piece.role, Role::Flow | Role::Float));
+                above.is_some_and(|above| match y - above.top {
+                    inside if inside < above.height => {
+                        crate::with_stack(|| above.is_after(inside, before))
+                    }
+                    _ => above.height > 0.0,
+                })
             }
         }
     }

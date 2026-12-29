@@ -22,14 +22,15 @@ mod pieces;
 #[cfg(test)]
 mod tests;
 
-use super::gaps::{GapEnd, GapRule, Join};
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 
 use acss::properties::keywords::{
-    BoxDecorationBreak, BreakAfter, BreakBefore, BreakInside, Clear, ColumnFill, ColumnSpan, Float,
-    Overflow, RuleVisibilityItems,
+    BoxDecorationBreak, BreakAfter, BreakBefore, BreakInside, Clear, ColumnFill, ColumnSpan,
+    ColumnWrap, Float, Overflow,
 };
+use acss::values::calc::ComputedLp;
+use acss::values::flex::GapOf;
 use acss::values::scroll::AutoOrOf;
 use taffy::{
     AvailableSpace, CoreStyle as _, LayoutInput, LayoutOutput, LayoutPartialTree as _, Line,
@@ -37,8 +38,9 @@ use taffy::{
     RunMode, Size, SizingMode,
 };
 
+pub(super) use self::pieces::{Band, BandKind};
 use self::pieces::{
-    Break, Column, Inside, Lines, MOST_ROWS, Piece, Role, Shape, Wanted, fill_columns,
+    Break, Column, Grid, Inside, Lined, Lines, MOST_ROWS, Piece, Role, Shape, Wanted, fill_columns,
 };
 use super::display::{Display, DisplayInside, DisplayOutside};
 use super::text_box::Trim;
@@ -161,68 +163,26 @@ impl crate::BaseDocument {
     }
 }
 
-/// The rows of columns of a multi-column container, for the rules between them, in the axes of its
-/// own writing mode from its border box
+/// How many places for rules there are at most between the columns of a container, whatever lines they
+/// are in
+const MOST_RULES: usize = 200_000;
+
+/// The columns of a multi-column container, for the rules between them, in the axes of its own writing
+/// mode from its border box
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Columns {
-    rows: Vec<ColumnRow>,
+    /// What there is down the container
+    pub(super) bands: Vec<Band>,
     /// The boxes in the container that were laid out without what spans all columns in them
     around: Vec<crate::NodeId>,
-    /// The middle of the gap after the first column, and how much further that after the next is
-    first: f32,
-    step: f32,
-}
-
-/// A row of columns
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ColumnRow {
-    top: f32,
-    height: f32,
-    /// How many of them have rules between them
-    count: usize,
-}
-
-impl Node {
-    /// Where the rules between the columns of the box are, if it has columns: between those that
-    /// hold content
-    pub(super) fn column_rules(
-        &self,
-        inset: impl Fn(GapEnd, GapEnd) -> (f32, f32) + Copy,
-    ) -> impl Iterator<Item = GapRule> {
-        let data = self.layout_data();
-        #[cfg(feature = "writing-mode")]
-        let mode = data.writing_mode;
-        #[cfg(not(feature = "writing-mode"))]
-        let mode = acss_taffy::Frame::default();
-        let width = data.final_layout.size.width;
-        data.columns.iter().flat_map(move |columns| {
-            let rows = columns.rows.len();
-            (columns.rows.iter().enumerate()).flat_map(move |(place, row)| {
-                let count = row.count.saturating_sub(1);
-                let flipped = mode.is_vertical() && !mode.is_vertical_lr();
-                // (the rows are apart by what spans all columns, which is no gap)
-                let end = |at: f32, is_edge: bool| GapEnd {
-                    at: if flipped { width - at } else { at },
-                    crossing: (!is_edge).then_some(0.0),
-                    join: match is_edge {
-                        true => Join::None,
-                        false => Join::Across,
-                    },
-                };
-                let start = end(row.top, place == 0);
-                let end = end(row.top + row.height, place + 1 == rows);
-                let (start, end) = inset(start, end);
-                (0..count).map(move |index| GapRule {
-                    horizontal: mode.is_vertical(),
-                    at: columns.first + index as f32 * columns.step,
-                    start,
-                    end,
-                    index,
-                    count,
-                })
-            })
-        })
-    }
+    /// Where the first column is from where the lines start, how wide the columns are and their gaps
+    pub(super) first: f32,
+    pub(super) width: f32,
+    pub(super) gap: f32,
+    /// How many columns a line has room for
+    pub(super) count: usize,
+    /// How many there are rules between with `rule-visibility-items: all`
+    pub(super) all: usize,
 }
 
 /// The content of a multi-column container while it is laid out in one column
@@ -258,7 +218,7 @@ pub(crate) struct LinePlaces {
 
 /// Where a row of columns is, and how its columns follow each other
 struct Row {
-    top: f64,
+    lines: Lined,
     /// Where the first column starts, and how much further each next one does
     start: f64,
     step: f64,
@@ -276,13 +236,24 @@ impl Places {
         self.place_in(self.shape.of(y), y)
     }
 
+    /// The same, but of what is after all there is, at the end of a column and not in the next
+    fn place_after(&self, y: f64, is_after: bool) -> (f64, f64) {
+        let column = self.shape.of(y);
+        let at_start = y <= self.shape.start(column) + 1.0 / 64.0;
+        match column.index.checked_sub(1).filter(|_| is_after && at_start) {
+            Some(index) => self.place_in(Column { index, ..column }, y),
+            None => self.place_in(column, y),
+        }
+    }
+
     fn place_in(&self, column: Column, y: f64) -> (f64, f64) {
         let Some(row) = self.rows.get(column.row).or(self.rows.last()) else {
             return (0.0, y);
         };
+        let (line, index) = self.shape.line(column);
         (
-            row.start + column.index as f64 * row.step,
-            row.top + y - self.shape.start(column),
+            row.start + index as f64 * row.step,
+            row.lines.top_of(line) + y - self.shape.start(column),
         )
     }
 }
@@ -290,15 +261,34 @@ impl Places {
 struct Style {
     count: Option<usize>,
     width: Option<f32>,
-    gap: Option<taffy::LengthPercentage>,
+    gap: Option<ComputedLp>,
+    zoom: f32,
     /// The width of the `normal` gap
     em: f32,
     in_order: bool,
-    /// Whether rules are beside columns without content too
-    rules_all: bool,
+    /// The height the columns are to have, and how far apart lines of them are
+    height: Option<f64>,
+    row_gap: Option<ComputedLp>,
+    wrap: ColumnWrap,
 }
 
 impl Style {
+    /// The lines the columns are in, when those are not as high as what is in them: `height` is that
+    /// of the content of the container, and `limit` that it can have
+    fn grid(&self, height: Option<f64>, limit: Option<f64>) -> Option<Grid> {
+        let wraps = match self.wrap {
+            ColumnWrap::Auto => self.height.is_some(),
+            ColumnWrap::Wrap => true,
+            ColumnWrap::Nowrap => false,
+        };
+        let gap = self.gap_of(self.row_gap.as_ref(), height.map(|height| height as f32));
+        Some(Grid {
+            height: self.height.or(limit.filter(|_| wraps))?,
+            gap: f64::from(gap),
+            wraps,
+        })
+    }
+
     /// How many columns there are in `room`, how wide they are and how far apart
     fn columns_in(&self, room: f32) -> (usize, f32, f32) {
         let gap = self.gap_in(Some(room));
@@ -315,8 +305,14 @@ impl Style {
     }
 
     fn gap_in(&self, room: Option<f32>) -> f32 {
-        self.gap
-            .map_or(self.em, |gap| gap.resolve_or_zero(room, resolve_calc_value))
+        self.gap_of(self.gap.as_ref(), room)
+    }
+
+    fn gap_of(&self, gap: Option<&ComputedLp>, room: Option<f32>) -> f32 {
+        let of = room.unwrap_or(0.0);
+        gap.map_or(self.em, |gap| {
+            crate::css_values::resolve(gap, of, self.zoom).max(0.0)
+        })
     }
 }
 
@@ -328,6 +324,7 @@ impl Node {
         };
         if matches!(style.groups.column_count(), AutoOrOf::Auto)
             && matches!(style.groups.column_width(), AutoOrOf::Auto)
+            && matches!(style.groups.column_height(), AutoOrOf::Auto)
         {
             return false;
         }
@@ -359,6 +356,10 @@ impl Node {
     fn multicol_style(&self) -> Option<Style> {
         let style = self.style()?;
         let zoom = style.effective_zoom();
+        let gap = |gap: &GapOf<ComputedLp>| match gap {
+            GapOf::Normal => None,
+            GapOf::Lp(gap) => Some(gap.clone()),
+        };
         Some(Style {
             count: match style.groups.column_count() {
                 AutoOrOf::Auto => None,
@@ -368,10 +369,16 @@ impl Node {
                 AutoOrOf::Auto => None,
                 AutoOrOf::Value(width) => Some(width.0 * zoom),
             },
-            gap: None,
+            gap: gap(style.groups.column_gap()),
+            zoom,
             em: crate::acss_to_parley::font_size(style),
             in_order: *style.groups.column_fill() == ColumnFill::Auto,
-            rules_all: *style.groups.column_rule_visibility_items() == RuleVisibilityItems::All,
+            height: match style.groups.column_height() {
+                AutoOrOf::Auto => None,
+                AutoOrOf::Value(height) => Some(f64::from(height.0 * zoom)),
+            },
+            row_gap: gap(style.groups.row_gap()),
+            wrap: *style.groups.column_wrap(),
         })
     }
 }
@@ -435,10 +442,9 @@ impl LayoutPassState<'_> {
         inputs: LayoutInput,
     ) -> LayoutOutput {
         let id = dom_node_id(node_id);
-        let Some(mut style) = self.nodes[id].multicol_style() else {
+        let Some(style) = self.nodes[id].multicol_style() else {
             return LayoutOutput::HIDDEN;
         };
-        style.gap = self.column_gap(id);
         let before = self.join_columns(id);
         let spanning = self.spanning_in(id);
         // (Taffy knows some of them as they were with what now spans all columns in them)
@@ -469,25 +475,23 @@ impl LayoutPassState<'_> {
 
         let room = width - edges.width;
         let (count, column, gap) = style.columns_in(room);
-        let least_ruled = if style.rules_all { count } else { 0 };
         let inner = |height: f32| f64::from((height - edges.height).max(0.0));
         let height = known.height.map(inner);
         let limit = height.or(frame.max.height.map(inner));
+        let grid = style.grid(height, limit);
 
         let mut output = LayoutOutput::from_outer_size(Size { width, height: 0.0 });
-        let first = match frame.rtl {
-            true => room - column - gap / 2.0,
-            false => column + gap / 2.0,
-        };
         let mut columns = Columns {
-            rows: Vec::new(),
+            bands: Vec::new(),
             around: spanning.around.clone(),
-            first: frame.inset.left + first,
-            step: if frame.rtl {
-                -column - gap
-            } else {
-                column + gap
+            first: match frame.rtl {
+                true => frame.inset.right,
+                false => frame.inset.left,
             },
+            width: column,
+            gap,
+            count,
+            all: 1,
         };
         let basis = self.basis_of_height;
         if let Some(height) = height {
@@ -510,39 +514,58 @@ impl LayoutPassState<'_> {
             count,
             limit,
             in_order: style.in_order,
+            grid,
         };
-        let (shape, trace) = fill_columns(&mut root, &wanted, &|node, placed| {
+        let filled = fill_columns(&mut root, &wanted, &|node, placed| {
             self.comes_before(node, placed)
         });
+        let (used, high) = (filled.used, filled.height);
+        let outer = known.height.unwrap_or(high as f32 + edges.height);
+        let outer = outer.maybe_clamp(frame.min.height, frame.max.height);
+        let free = outer.max(edges.height) - edges.height - high as f32;
+        let pushed = self.push_of_columns(id, free);
         let mut places = Places {
-            shape,
+            shape: filled.shape,
             rows: Vec::new(),
         };
-        let mut used = 0.0;
         let step = f64::from(column + gap);
-        for (index, met) in trace.rows.iter().enumerate() {
+        for index in 0..filled.trace.rows.len() {
             let spans = index % 2 == 1;
-            let top = f64::from(frame.inset.top) + used;
+            let lines = filled.rows.get(index).copied().unwrap_or_default();
+            let from = f64::from(frame.inset.top) + pushed;
+            let top = from + lines.top;
             places.rows.push(Row {
-                top,
+                lines: Lined {
+                    top,
+                    from: from + lines.from,
+                    ..lines
+                },
                 start: match frame.rtl && !spans {
                     true => f64::from(room - column),
                     false => 0.0,
                 },
                 step: if frame.rtl { -step } else { step },
             });
-            let fill = met.filled();
-            let ruled = met.ends.len().max(least_ruled);
-            if !spans && ruled > 1 {
-                // (the rules of the last row go down to the end of a box with a height of its own)
-                let rest = height.filter(|_| index + 1 == trace.rows.len());
-                columns.rows.push(ColumnRow {
-                    top: top as f32,
-                    height: rest.map_or(fill, |height| fill.max(height - used)) as f32,
-                    count: ruled,
-                });
-            }
-            used += fill;
+        }
+        let from = frame.inset.top + pushed as f32;
+        columns.bands = filled.bands;
+        let most = (MOST_RULES / columns.bands.len().max(1)).max(1);
+        columns.count = count.min(most);
+        // (columns that are only as many as have room are not missed)
+        let asked = style.count.map_or(1, |_| columns.count);
+        let widest = columns.bands.iter().map(|band| match band.kind {
+            BandKind::Columns(count) => count,
+            BandKind::Spanner | BandKind::Gap => 1,
+        });
+        columns.all = widest.fold(asked, usize::max).min(most);
+        for band in &mut columns.bands {
+            (band.top, band.end) = (band.top + from, band.end + from);
+        }
+        // (the rules of the last row go down to the end of a box with a height of its own)
+        if let (Some(height), None, Some(last)) = (height, wanted.grid, columns.bands.last_mut())
+            && matches!(last.kind, BandKind::Columns(_))
+        {
+            last.end = last.end.max(height as f32 + frame.inset.top);
         }
         let from_top = f64::from(frame.inset.top);
         let mut place_candidates = |strip: &mut LayoutOutput, root: &Piece| {
@@ -550,7 +573,8 @@ impl LayoutPassState<'_> {
                 let area = &mut candidate.static_position.y.area;
                 let at = f64::from(area.start) - from_top;
                 let before = |node| self.comes_before(node, dom_node_id(candidate.node));
-                let (x, y) = places.place(root.moved(at, &before));
+                let is_after = root.is_after(at, &before);
+                let (x, y) = places.place_after(root.moved(at, &before), is_after);
                 let high = area.end - area.start;
                 (area.start, area.end) = (y as f32, y as f32 + high);
                 let across = &mut candidate.static_position.x.area;
@@ -582,7 +606,7 @@ impl LayoutPassState<'_> {
         };
         output.oof_positioning_area = strip.oof_positioning_area;
 
-        let content = used as f32 + edges.height;
+        let content = high as f32 + edges.height;
         let height = known
             .height
             .unwrap_or(content)
@@ -606,7 +630,7 @@ impl LayoutPassState<'_> {
                 left: 0.0,
                 right: room + padding.left,
                 top: 0.0,
-                bottom: used as f32 + padding.top,
+                bottom: (used + pushed) as f32 + padding.top,
             };
             if let Some(reach) = reach {
                 rect = rect.union(reach);
@@ -627,6 +651,16 @@ impl LayoutPassState<'_> {
         }
         self.nodes[id].layout_data_mut().columns = Some(Box::new(columns));
         output
+    }
+
+    /// How far down `align-content` puts the columns of `id` in what they leave `free`
+    fn push_of_columns(&self, id: crate::NodeId, free: f32) -> f64 {
+        let style = self.layout_style_of(&self.nodes[id]);
+        let align = taffy::BlockContainerStyle::align_content(&style);
+        match align.keyword() {
+            taffy::AlignContentKeyword::Normal => 0.0,
+            _ => f64::from(taffy::compute_block_align_content_offset(align, free)),
+        }
     }
 
     /// The highest first baseline of the columns of the first row that has one, and the lowest last
@@ -680,22 +714,6 @@ impl LayoutPassState<'_> {
                 baselines.extend(own.map(|baseline| above(piece.at + f64::from(baseline))));
             }
         }
-    }
-
-    fn column_gap(&self, id: crate::NodeId) -> Option<taffy::LengthPercentage> {
-        let node = &self.nodes[id];
-        let normal = matches!(
-            node.style()?.groups.column_gap(),
-            acss::values::flex::GapOf::Normal
-        );
-        (!normal).then(|| {
-            use taffy::GridContainerStyle as _;
-            // (the gap between columns, whatever way they go)
-            self.doc
-                .layout_style_in(node, acss_taffy::Frame::default())
-                .gap()
-                .width
-        })
     }
 
     /// The width of a container that is as wide as its content (css-multicol-1 §3.4, as Chrome)

@@ -350,6 +350,146 @@ const CASES: &[Case] = &[
         r#"<div id=m style="columns:2;width:210px;column-gap:10px;line-height:20px"><div id=a style="padding:15px;border:5px solid"><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br><span>l</span><br></div></div>"#,
         &["m: 0 0 210 80", "a: 0 0 100 80 | 110 0 100 60"],
     ),
+    (
+        "lines",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;"><div id=a style="height:60px"></div></div>"#,
+        &[
+            "m: 0 0 110 60",
+            "a: 0 0 50 25 | 60 0 50 25 | 0 35 50 5 | 60 35 50 5",
+        ],
+    ),
+    (
+        "linesfill",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;column-fill:auto"><div id=a style="height:60px"></div></div>"#,
+        &["m: 0 0 110 60", "a: 0 0 50 25 | 60 0 50 25 | 0 35 50 10"],
+    ),
+    (
+        "linelow",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;"><div id=a style="height:12px"></div></div>"#,
+        &["m: 0 0 110 25", "a: 0 0 50 6 | 60 0 50 6"],
+    ),
+    (
+        "linenowrap",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;column-wrap:nowrap"><div id=a style="height:60px"></div></div>"#,
+        &["m: 0 0 110 25", "a: 0 0 50 25 | 60 0 50 25 | 120 0 50 10"],
+    ),
+    (
+        "linespan",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;"><div id=a style="height:30px"></div><div id=b style="column-span:all;height:8px"></div><div id=c style="height:12px"></div></div>"#,
+        &[
+            "m: 0 0 110 60",
+            "a: 0 0 50 15 | 60 0 50 15",
+            "b: 0 15 110 8",
+            "c: 0 23 50 2 | 60 23 50 2 | 0 35 50 4 | 60 35 50 4",
+        ],
+    ),
+    (
+        "linespanmoves",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;"><div id=a style="height:30px"></div><div id=b style="column-span:all;height:22px"></div><div id=c style="height:12px"></div></div>"#,
+        &[
+            "m: 0 0 110 95",
+            "a: 0 0 50 15 | 60 0 50 15",
+            "b: 0 35 110 22",
+            "c: 0 57 50 3 | 60 57 50 3 | 0 70 50 3 | 60 70 50 3",
+        ],
+    ),
+    (
+        "linespanhigh",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;"><div id=a style="column-span:all;height:90px"></div><div id=b style="height:12px"></div></div>"#,
+        &[
+            "m: 0 0 110 130",
+            "a: 0 0 110 90",
+            "b: 0 90 50 5 | 60 90 50 5 | 0 105 50 1 | 60 105 50 1",
+        ],
+    ),
+    (
+        "linesheight",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-wrap:wrap;height:40px"><div id=a style="height:120px"></div></div>"#,
+        &[
+            "m: 0 0 110 40",
+            "a: 0 0 50 40 | 60 0 50 40 | 0 50 50 20 | 60 50 50 20",
+        ],
+    ),
+    (
+        "linesmax",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-wrap:wrap;max-height:40px"><div id=a style="height:120px"></div></div>"#,
+        &[
+            "m: 0 0 110 40",
+            "a: 0 0 50 40 | 60 0 50 40 | 0 50 50 20 | 60 50 50 20",
+        ],
+    ),
+    (
+        "linesmin",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-wrap:wrap;min-height:60px"><div id=a style="height:60px"></div></div>"#,
+        &["m: 0 0 110 60", "a: 0 0 50 30 | 60 0 50 30"],
+    ),
+    (
+        "linesalone",
+        r#"<div id=m style="width:110px;column-height:20px;row-gap:5px"><div id=a style="height:50px"></div></div>"#,
+        &["m: 0 0 110 70", "a: 0 0 110 20 | 0 25 110 20 | 0 50 110 10"],
+    ),
+    (
+        "linesgap",
+        r#"<div id=m style="columns:2;width:110px;column-height:30px;gap:10px;row-gap:30%;height:90px"><div id=a style="height:90px"></div></div>"#,
+        &[
+            "m: 0 0 110 90",
+            "a: 0 0 50 30 | 60 0 50 30 | 0 57 50 15 | 60 57 50 15",
+        ],
+    ),
+    (
+        "lineskept",
+        r#"<div id=m style="columns:3;width:110px;gap:10px;column-height:20px"><div id=a style="break-inside:avoid;height:30px"></div><div id=b style="break-inside:avoid;height:10px"></div><div id=c style="break-inside:avoid;height:30px"></div><div id=d style="break-inside:avoid;height:8px"></div></div>"#,
+        &[
+            "m: 0 0 110 50",
+            "a: 0 0 30 20 | 40 0 30 10",
+            "b: 40 10 30 10",
+            "c: 80 0 30 20 | 0 30 30 10",
+            "d: 40 30 30 8",
+        ],
+    ),
+    (
+        "linesbroken",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;"><div id=a style="break-after:column;height:20px"></div><div id=b style="break-after:column;height:20px"></div><div id=c style="break-after:column;height:20px"></div><div id=d style="height:5px"></div></div>"#,
+        &[
+            "m: 0 0 110 60",
+            "a: 0 0 50 20",
+            "b: 60 0 50 20",
+            "c: 0 35 50 20",
+            "d: 60 35 50 5",
+        ],
+    ),
+    (
+        "linesrtl",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;direction:rtl"><div id=a style="height:60px"></div><div id=b style="column-span:all;height:5px"></div></div>"#,
+        &[
+            "m: 0 0 110 60",
+            "a: 60 0 50 25 | 0 0 50 25 | 60 35 50 5 | 0 35 50 5",
+            "b: 0 40 110 5",
+        ],
+    ),
+    (
+        "linesedges",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;padding:5px;border:2px solid"><div id=a style="height:65px"></div></div>"#,
+        &[
+            "m: 0 0 124 74",
+            "a: 7 7 50 25 | 67 7 50 25 | 7 42 50 7.5 | 67 42 50 7.5",
+        ],
+    ),
+    (
+        "columnsmiddle",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;height:60px;align-content:center"><div id=a style="height:40px"></div></div>"#,
+        &["m: 0 0 110 60", "a: 0 20 50 20 | 60 20 50 20"],
+    ),
+    (
+        "columnsend",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;column-height:25px;height:80px;align-content:end"><div id=a style="height:40px"></div></div>"#,
+        &["m: 0 0 110 80", "a: 0 55 50 20 | 60 55 50 20"],
+    ),
+    (
+        "afterthem",
+        r#"<div id=m style="columns:2;width:110px;gap:10px;height:20px;column-fill:auto"><div id=a style="height:20px"></div><div id=b style="position:absolute;width:9px;height:6px"></div></div>"#,
+        &["m: 0 0 110 20", "a: 0 0 50 20", "b: 0 20 9 6"],
+    ),
 ];
 
 fn load(html: &str) -> BaseDocument {
@@ -644,4 +784,13 @@ fn a_line_goes_to_the_next_column_and_the_float_beside_it_stays() {
         (columns.scroll_width(), columns.scroll_height()),
         (0.0, 0.0)
     );
+}
+
+#[test]
+fn gaps_between_columns_keep_their_fractions() {
+    let doc = load(
+        "<div style='columns:100;column-fill:auto;gap:1.01px;width:0;height:1px'>\
+         <div id=q style='height:3px'></div></div>",
+    );
+    assert_eq!(rects(&doc, "q"), "0 0 0 1 | 1.02 0 0 1 | 2.02 0 0 1");
 }

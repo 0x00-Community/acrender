@@ -123,6 +123,57 @@ fn rules_follow_the_direction_of_the_container() {
     assert_eq!(rows, ["25: 0-100"]);
 }
 
+/// Three columns of 20px, 20px high and 10px apart
+const LINES: &str = "width:80px;columns:3;gap:10px;column-height:20px;";
+
+#[test]
+fn rules_are_between_the_lines_of_columns_and_end_at_what_spans_them() {
+    let in_lines = |style: &str, heights: &[&str]| {
+        let boxes = heights.iter().map(|height| match height.strip_prefix('s') {
+            Some(height) => format!("display:block;column-span:all;height:{height}px"),
+            None => format!("display:block;break-inside:avoid;height:{height}px"),
+        });
+        let boxes: Vec<String> = boxes.collect();
+        let boxes: Vec<&str> = boxes.iter().map(String::as_str).collect();
+        rules(&format!("{LINES}{style}"), &boxes)
+    };
+    let four = ["15"; 4];
+    let [columns, rows] = in_lines("", &["15"; 5]);
+    assert_eq!(columns, ["25: 0-20", "25: 30-50", "55: 0-20"]);
+    assert_eq!(rows, ["25: 0-50"]);
+    let [columns, rows] = in_lines("rule-visibility-items:all", &four);
+    assert_eq!(columns, ["25: 0-20", "25: 30-50", "55: 0-20", "55: 30-50"]);
+    assert_eq!(rows, ["25: 0-80"]);
+    let [columns, rows] = in_lines("rule-inset:overlap-join", &four);
+    assert_eq!(columns, ["25: 0-27", "55: 0-20"]);
+    assert_eq!(rows, ["25: 0-25"]);
+    let insets = "rule-inset-cap:3px;rule-inset-junction:-2px";
+    let [columns, rows] = in_lines(insets, &four);
+    assert_eq!(columns, ["25: 3-22", "55: 3-17"]);
+    assert_eq!(rows, ["25: 3-22"]);
+
+    let spanned = ["15", "s40", "10", "10", "10"];
+    let [columns, rows] = in_lines("rule-break:intersection", &spanned);
+    assert_eq!(columns, ["25: 70-80", "55: 70-80"]);
+    assert_eq!(rows, ["25: 0-20", "25: 30-50", "25: 60-80"]);
+    let [columns, rows] = in_lines("rule-break:none", &["15", "15", "15", "s40", "10", "10"]);
+    assert_eq!(columns, ["25: 0-80", "55: 0-70"]);
+    assert_eq!(rows, ["25: 0-80"]);
+    let [columns, rows] = in_lines("", &["s20", "10", "10", "10"]);
+    assert_eq!(columns, ["25: 20-50", "55: 20-50"]);
+    assert!(rows.is_empty());
+    let [columns, rows] = in_lines("row-gap:0", &four);
+    assert_eq!(columns, ["25: 0-40", "55: 0-40"]);
+    assert!(rows.is_empty());
+}
+
+#[test]
+fn rules_beside_columns_that_are_not_there_have_an_end() {
+    let style = "column-count:1000000000;column-height:1px;rule-visibility-items:all";
+    let [columns, _] = rules(style, &["display:block;height:3000px"]);
+    assert!(columns.len() <= 400_000);
+}
+
 #[test]
 fn a_list_of_values_goes_round_and_repeats_what_the_rest_leaves() {
     let of = |widths: &str, count: usize| {

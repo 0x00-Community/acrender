@@ -1,6 +1,7 @@
 //! acrender: where the rules in the gaps of a container are (css-gaps-1): between the tracks of a grid,
 //! between the items and the lines of a flex container, and between the columns of `layout::multicol`
 
+use super::multicol::{Band, BandKind, Columns};
 use crate::node::Node;
 use crate::{BaseDocument, NodeId};
 use acss::ComputedStyle;
@@ -43,7 +44,7 @@ pub(super) enum Join {
     /// Not at all: there is none
     None,
     /// To its middle, where the next piece starts: between the lines of a flex container, whose rules
-    /// only end there
+    /// only end there, and for the rules between lines of columns
     Middle,
     /// To its far side
     Across,
@@ -326,14 +327,7 @@ impl BaseDocument {
             return Vec::new();
         };
         let insets = Insets::of(style, rows);
-        if node.layout_data().columns.is_some() {
-            return match rows {
-                true => Vec::new(),
-                false => node
-                    .column_rules(|start, end| insets.applied(start, end))
-                    .collect(),
-            };
-        }
+        let columns = node.layout_data().columns.as_deref();
         let of_rows = (
             *style.groups.row_rule_break(),
             *style.groups.row_rule_visibility_items(),
@@ -342,7 +336,7 @@ impl BaseDocument {
             *style.groups.column_rule_break(),
             *style.groups.column_rule_visibility_items(),
         );
-        let ((breaks, visible), crossing) = match rows {
+        let ((mut breaks, visible), crossing) = match rows {
             true => (of_rows, of_columns),
             false => (of_columns, of_rows),
         };
@@ -360,6 +354,15 @@ impl BaseDocument {
             starts_right: self.layout_style_of(node).direction() == Direction::Rtl,
         };
         let gaps = match node.taffy_display() {
+            _ if columns.is_some() => {
+                // (without a word the rules between columns only end at the gaps between lines of them)
+                if breaks == RuleBreak::Normal && !rows {
+                    breaks = RuleBreak::Intersection;
+                }
+                columns.map(|columns| {
+                    gaps_of_columns(columns, rows, breaks, (visible, crossing.0, crossing.1))
+                })
+            }
             taffy::Display::Grid => {
                 let mut gaps = gaps_of_grid(node, &axes, rows, visible);
                 if visible != RuleVisibilityItems::Normal
@@ -868,6 +871,144 @@ fn gaps_of_grid(
         }
     });
     Some(gaps.collect())
+}
+
+/// How many columns of the line between `above` and `below` a rule between their rows is by, and how many
+/// rules there are between the columns of one
+fn ruled_columns(
+    columns: &Columns,
+    visible: RuleVisibilityItems,
+    sides: &[Option<Band>; 2],
+) -> usize {
+    let count_in = |band: Option<Band>| match band?.kind {
+        BandKind::Columns(count) => Some(count),
+        BandKind::Spanner | BandKind::Gap => None,
+    };
+    let [above, below] = sides.map(count_in);
+    match (visible, below) {
+        (RuleVisibilityItems::All, _) | (_, None) => columns.count,
+        (RuleVisibilityItems::Around, Some(below)) => below.max(above.unwrap_or(0)),
+        (RuleVisibilityItems::Between, Some(below)) => below.min(above.unwrap_or(below)),
+        (RuleVisibilityItems::Normal, Some(below)) => below,
+    }
+}
+
+/// How many of the gaps between columns have a rule in the band `index`: in what spans the columns
+/// those that go on over it from beside it
+fn rules_in_band(
+    columns: &Columns,
+    index: usize,
+    breaks: RuleBreak,
+    visible: RuleVisibilityItems,
+) -> usize {
+    let bands = &columns.bands;
+    let rules_in = |band: &Band| match band.kind {
+        BandKind::Columns(count) => match visible {
+            RuleVisibilityItems::All => columns.all - 1,
+            RuleVisibilityItems::Around => count.min(columns.all.max(columns.count) - 1),
+            RuleVisibilityItems::Between | RuleVisibilityItems::Normal => count.saturating_sub(1),
+        },
+        BandKind::Spanner | BandKind::Gap => 0,
+    };
+    let is_gap = |band: &&Band| band.kind == BandKind::Gap;
+    match bands.get(index) {
+        Some(band) if band.kind == BandKind::Spanner && breaks == RuleBreak::None => {
+            let before = bands[..index].iter().rev().find(|band| !is_gap(band));
+            let after = bands[index + 1..].iter().find(|band| !is_gap(band));
+            before.into_iter().chain(after).map(rules_in).max()
+        }
+        band => band.map(rules_in),
+    }
+    .unwrap_or(0)
+}
+
+/// The gaps between the lines of the columns of a container, or those between its columns, which what
+/// spans all of them ends
+fn gaps_of_columns(
+    columns: &Columns,
+    rows: bool,
+    breaks: RuleBreak,
+    (visible, crossing_breaks, crossing): (RuleVisibilityItems, RuleBreak, RuleVisibilityItems),
+) -> Vec<Gap> {
+    let bands = &columns.bands;
+    let place = |column: usize| columns.first + column as f32 * (columns.width + columns.gap);
+    let beside =
+        |index: usize| [index.checked_sub(1), Some(index + 1)].map(|at| bands.get(at?).copied());
+    let segment = |shows: bool| Segment {
+        blocked: false,
+        shows,
+    };
+    if rows {
+        let gaps = (bands.iter().enumerate()).filter(|(_, band)| band.kind == BandKind::Gap);
+        let gaps = gaps.map(|(index, band)| {
+            let sides = beside(index);
+            let count = columns.count;
+            let shown = ruled_columns(columns, visible, &sides).min(count);
+            let crossed = [index - 1, index + 1]
+                .map(|at| rules_in_band(columns, at, crossing_breaks, crossing));
+            let crossed = crossed[0].max(crossed[1]);
+            let junctions = (1..count).map(|column| Junction {
+                span: (place(column) - columns.gap, place(column)),
+                hidden: false,
+                join: match column <= crossed {
+                    true => Join::Middle,
+                    false => Join::None,
+                },
+            });
+            Gap {
+                at: (band.top + band.end) / 2.0,
+                ends: (edge(place(0)), edge(place(count) - columns.gap)),
+                junctions: junctions.collect(),
+                segments: (0..count).map(|column| segment(column < shown)).collect(),
+            }
+        });
+        return gaps.collect();
+    }
+    let ends = match (bands.first(), bands.last()) {
+        (Some(first), Some(last)) => (edge(first.top), edge(last.end)),
+        _ => return Vec::new(),
+    };
+    let ruled = (0..bands.len()).map(|index| rules_in_band(columns, index, breaks, visible));
+    let ruled: Vec<usize> = ruled.collect();
+    let most = ruled.iter().copied().max().unwrap_or(0);
+    let gaps = (0..most).map(|gap| {
+        let mut junctions = Vec::new();
+        let mut segments = Vec::new();
+        for (index, band) in bands.iter().enumerate() {
+            if band.kind == BandKind::Gap {
+                continue;
+            }
+            let before = index.checked_sub(1).map(|index| bands[index]);
+            let junction = match before {
+                Some(across) if across.kind == BandKind::Gap => {
+                    let rows = ruled_columns(columns, crossing, &beside(index - 1));
+                    Some(Junction {
+                        span: (across.top, across.end),
+                        hidden: false,
+                        join: match gap < rows {
+                            true => Join::Across,
+                            false => Join::None,
+                        },
+                    })
+                }
+                Some(_) => Some(Junction {
+                    span: (band.top, band.top),
+                    hidden: false,
+                    join: Join::None,
+                }),
+                None => None,
+            };
+            junctions.extend(junction);
+            segments.push(segment(gap < ruled[index]));
+        }
+        Gap {
+            at: place(gap + 1) - columns.gap / 2.0,
+            ends,
+            junctions,
+            segments,
+        }
+    });
+    gaps.collect()
 }
 
 #[cfg(test)]
