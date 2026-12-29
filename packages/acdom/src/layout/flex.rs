@@ -247,13 +247,14 @@ impl LayoutPassState<'_> {
             && !self.inner_size(node_id, inputs).height.is_definite()
     }
 
-    /// `inputs` for the flex container `node_id`: a column that is as high as its items is not broken
-    /// into several, however little room there is under it (nor for the least height it can have)
-    pub(super) fn in_one_column(&self, node_id: NodeId, inputs: LayoutInput) -> LayoutInput {
+    /// `inputs` for the flex container `node_id`: where it is as high as its items, the room there is
+    /// for it is not what these are stretched to in a row, and a column is not broken into several,
+    /// however little of that is under it (nor for the least height it can have)
+    pub(super) fn as_high_as_items(&self, node_id: NodeId, inputs: LayoutInput) -> LayoutInput {
         let breaks = inputs.known_dimensions.height.is_none()
             && inputs.available_space.height != AvailableSpace::MaxContent
-            && self.is_column(node_id)
-            && self.get_core_container_style(node_id).flex_wrap() != FlexWrap::NoWrap;
+            && (!self.is_column(node_id)
+                || self.get_core_container_style(node_id).flex_wrap() != FlexWrap::NoWrap);
         // (a ratio makes it as high as that, or as the highest item, and breaks it there)
         let by_ratio = self.basis_of_height.map(|(of, _)| of) == Some(dom_node_id(node_id));
         if !breaks || by_ratio || self.inner_size(node_id, inputs).height.is_definite() {
@@ -748,6 +749,27 @@ mod tests {
         let items = "<div id=a style='flex: 1 1 auto; max-width: 60px'><div style='width: 100px'></div></div>
                      <div id=b style='flex: 1 1 auto'><div style='width: 100px'></div></div>";
         assert_eq!(widths(row(items)), [60.0, 240.0]);
+    }
+
+    #[test]
+    fn a_picture_in_a_row_as_high_as_it_is_not_as_high_as_the_room() {
+        let picture = "<canvas id=b width=30 height=20></canvas>";
+        for (around, row) in [
+            ("height: 200px", "display: inline-flex"),
+            ("height: 200px", "display: inline-flex; min-height: 10px"),
+            ("", "display: flex; position: absolute"),
+            (
+                "",
+                "display: flex; position: absolute; flex-wrap: wrap; max-height: 150px",
+            ),
+        ] {
+            let html =
+                format!("<div style='{around}'><div id=a style='{row}'>{picture}</div></div>");
+            assert_eq!(sizes(&html), [(30.0, 20.0); 2], "{around} {row}");
+        }
+        // (one that has a height is that high)
+        let html = format!("<div id=a style='display: inline-flex; height: 40px'>{picture}</div>");
+        assert_eq!(sizes(&html), [(60.0, 40.0); 2]);
     }
 
     #[test]

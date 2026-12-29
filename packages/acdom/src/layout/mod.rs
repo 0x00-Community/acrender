@@ -1095,7 +1095,7 @@ impl LayoutPassState<'_> {
                         {
                             self.current_align_axis_is_inline = column_flex;
                         }
-                        let inputs = self.in_one_column(node_id, inputs);
+                        let inputs = self.as_high_as_items(node_id, inputs);
                         self.compute_flex_layout(node_id, inputs)
                     }
                     Display::Grid => self.compute_grid(node_id, inputs),
