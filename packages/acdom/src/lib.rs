@@ -61,6 +61,7 @@ mod cssom;
 mod details; // acrender
 mod device; // acrender
 mod font_file;
+mod font_matching;
 mod font_metrics;
 pub mod fonts;
 mod generated; // acrender
@@ -120,6 +121,7 @@ pub use resolved_style::{css_property_is_supported, resolved_style_property_name
 
 pub mod net;
 pub use image_color::{WideRaster, decode_raster, take_wide_rasters}; // acrender
+mod text_fonts;
 pub mod util;
 mod web_fonts;
 

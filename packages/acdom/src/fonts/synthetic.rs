@@ -5,7 +5,9 @@ use acss::ComputedStyle;
 use acss::properties::keywords::{FontSynthesisStyle, FontSynthesisWeight, WebkitFontSmoothing};
 use kurbo::Affine;
 
+use crate::BaseDocument;
 use crate::node::TextBrush;
+use crate::web_fonts::FaceQuery;
 
 pub(crate) const SLOPE: f64 = 0.25;
 /// The least angle taken for a slope (degrees)
@@ -22,9 +24,36 @@ pub struct Synthetic {
 }
 
 impl Synthetic {
-    /// What `run` gets in text styled `style`, whose `font-synthesis` may refuse it
+    /// What `run` gets in text styled `style`, whose `font-synthesis` may refuse it, in an installed font
     pub fn of(run: &parley::layout::Run<'_, TextBrush>, style: Option<&ComputedStyle>) -> Self {
+        Self::with(run, style, None)
+    }
+
+    /// The same in text of `doc`, which may be in one of its web fonts
+    pub fn in_page(
+        run: &parley::layout::Run<'_, TextBrush>,
+        style: Option<&ComputedStyle>,
+        doc: &BaseDocument,
+    ) -> Self {
+        let attributes = run.font_attrs();
+        let asked = FaceQuery {
+            weight: attributes.weight,
+            style: attributes.style,
+            width: attributes.width,
+        };
+        let web_fonts = &doc.nodes.web_fonts;
+        Self::with(run, style, web_fonts.lack(run.font().data.id(), &asked))
+    }
+
+    /// `lacks`: whether the face has not the weight, and not the slope, if it is known
+    fn with(
+        run: &parley::layout::Run<'_, TextBrush>,
+        style: Option<&ComputedStyle>,
+        lacks: Option<(bool, bool)>,
+    ) -> Self {
         let asked = run.synthesis();
+        let is_sloped = asked.skew().is_some_and(|angle| angle >= LEAST);
+        let (is_light, is_upright) = lacks.unwrap_or((asked.embolden(), is_sloped));
         let groups = style.map(|style| &style.groups);
         let may_bold =
             groups.is_none_or(|g| *g.font_synthesis_weight() == FontSynthesisWeight::Auto);
@@ -35,11 +64,8 @@ impl Synthetic {
             FontSynthesisStyle::ObliqueOnly => !italic,
         });
         Self {
-            bold: asked.embolden() && may_bold,
-            slant: asked
-                .skew()
-                .filter(|angle| *angle >= LEAST && may_slant)
-                .map(|_| Affine::skew(SLOPE, 0.0)),
+            bold: is_light && may_bold,
+            slant: (is_upright && may_slant).then(|| Affine::skew(SLOPE, 0.0)),
             is_smoothed: groups.is_none_or(|g| {
                 use WebkitFontSmoothing::{Antialiased, Auto, None, SubpixelAntialiased};
                 match *g._webkit_font_smoothing() {

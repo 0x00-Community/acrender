@@ -1,10 +1,11 @@
 use crate::generated::GeneratedImage;
 use crate::layout::editable::holds_line_when_empty;
 use crate::layout::text_transform::CaseTransform;
+use crate::text_fonts::Fonts;
 use crate::traits::node_id::NodeId;
 use acss::values::text::OverflowSide;
 use core::str;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use markup5ever::{LocalName, QualName, local_name, ns};
 use parley::StyleProperty;
@@ -1245,13 +1246,17 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     if placeholder_style.is_some() {
         doc.placeholders.insert(input_element_id);
     }
+    let font_ctx = doc.font_ctx.clone();
     let node = &mut doc.nodes[input_element_id];
     let style = node.style().cloned();
     let language = node.language();
     let look = |style: Option<&std::sync::Arc<acss::ComputedStyle>>| FieldLook {
         style: style
             .map(|s| {
-                let mut look = acss_to_parley::style(node.id, s, language);
+                let mut font_ctx = font_ctx.lock().unwrap_or_else(PoisonError::into_inner);
+                let fonts = Fonts::of(&mut font_ctx, s, &web_fonts);
+                let own = acss_to_parley::style(node.id, s, language);
+                let mut look = fonts.first().without_caps().styled(own, s);
                 super::inline::with_vertical_forms(s, &mut look.font_features);
                 look
             })

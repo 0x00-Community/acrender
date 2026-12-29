@@ -18,7 +18,8 @@ use crate::acss_to_parley;
 use crate::font_metrics::{BaseLines, acss_font_metrics, base_lines};
 use crate::fonts::{seed_fallbacks, seed_language};
 use crate::node::TextBrush;
-use crate::small_caps::{self, Caps};
+use crate::small_caps;
+use crate::text_fonts::{Fonts, Shown};
 use crate::web_fonts::WebFonts;
 use crate::{BaseDocument, NodeId};
 
@@ -311,30 +312,46 @@ fn layout(
     } else {
         BaseLines::default()
     };
-    let caps = Caps::of(fonts, style);
-    let mut parley_style = caps.styled(acss_to_parley::style(brush.id, style, lang), style);
-    parley_style.brush = brush;
+    let own_fonts = Fonts::of(fonts, style, web_fonts.unwrap_or(&WebFonts::default()));
+    let look = |shown: Shown<'_>, is_small: bool| {
+        let own = shown.styled(acss_to_parley::style(brush.id, style, lang), style);
+        parley::TextStyle {
+            font_size: match is_small {
+                true => small_caps::small((style, shown), 1.0).0,
+                false => own.font_size,
+            },
+            brush,
+            ..own
+        }
+    };
     let mut builder = layout_ctx.style_run_builder(fonts, 1.0, true);
     builder.set_base_direction(acss_to_parley::base_direction(style));
-    let small = parley::TextStyle {
-        font_size: small_caps::small(style, 1.0).0,
-        ..parley_style.clone()
-    };
-    let index = builder.push_style(parley_style, None);
-    let mut shown = String::with_capacity(text.len());
-    let mut sizes = [Some(index), None];
-    for piece in caps.pieces(&text, lang) {
-        let start = shown.len();
-        shown.push_str(&piece.text);
-        let index = *sizes[usize::from(piece.is_small)]
-            .get_or_insert_with(|| builder.push_style(small.clone(), None));
-        builder.push_style_run(index, start..shown.len());
-        builder.push_shaping_split(shown.len());
+    let first = own_fonts.first();
+    let index = builder.push_style(look(first, false), None);
+    let mut written = String::with_capacity(text.len());
+    let mut known = vec![((own_fonts.place_of_first(), false), index)];
+    for (text, font) in own_fonts.split(&text) {
+        let shown = own_fonts.shown(font);
+        for piece in shown.caps.pieces(text, lang) {
+            let start = written.len();
+            written.push_str(&piece.text);
+            let key = (font, piece.is_small);
+            let index = match known.iter().find(|(known, _)| *known == key) {
+                Some((_, index)) => *index,
+                None => {
+                    let index = builder.push_style(look(shown, piece.is_small), None);
+                    known.push((key, index));
+                    index
+                }
+            };
+            builder.push_style_run(index, start..written.len());
+            builder.push_shaping_split(written.len());
+        }
     }
-    if shown.is_empty() {
+    if written.is_empty() {
         builder.push_style_run(index, 0..0);
     }
-    let mut layout = builder.build(&shown);
+    let mut layout = builder.build(&written);
     layout.break_all_lines(None);
     CanvasLine {
         layout,

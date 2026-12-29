@@ -6,7 +6,7 @@ use super::build::len_with_space;
 use crate::acss_to_parley;
 use crate::layout::first_line::{FirstLineText, Styles};
 use crate::node::TextBrush;
-use crate::small_caps::CapsOfText;
+use crate::text_fonts::FontsOfText;
 use crate::traits::node_id::NodeId;
 use crate::{Node, NodeTree};
 
@@ -19,7 +19,7 @@ pub(super) enum Span {
 
 pub(super) struct OpenSpans<'a> {
     nodes: &'a NodeTree,
-    caps: &'a CapsOfText,
+    fonts: &'a FontsOfText,
     /// Whether some of the text wraps and some does not (see `breaks`)
     mixed: bool,
     root: &'a TextStyle<'static, 'static, TextBrush>,
@@ -32,7 +32,7 @@ impl<'a> OpenSpans<'a> {
     /// The text of a root styled `root`, whose first line has the style `first_line` and ends at
     /// `end`, when it has another one
     pub(super) fn new(
-        (nodes, caps, mixed): (&'a NodeTree, &'a CapsOfText, bool),
+        (nodes, fonts, mixed): (&'a NodeTree, &'a FontsOfText, bool),
         builder: &mut TreeBuilder<TextBrush>,
         root: &'a TextStyle<'static, 'static, TextBrush>,
         (first_line, end): (
@@ -47,7 +47,7 @@ impl<'a> OpenSpans<'a> {
         let open = line.is_some().then(Vec::new);
         Self {
             nodes,
-            caps,
+            fonts,
             mixed,
             root,
             open,
@@ -68,7 +68,7 @@ impl<'a> OpenSpans<'a> {
         let (Span::Contents(id) | Span::Inline(id, _)) = span;
         let node = &self.nodes[*id];
         let brush = styles.brush(*id);
-        let caps = self.caps.of(brush);
+        let shown = self.fonts.of(brush).first();
         let style = styles.of(node).map(|style| TextStyle {
             brush,
             vertical_align: match (span, styles.first_line) {
@@ -77,7 +77,7 @@ impl<'a> OpenSpans<'a> {
                 (Span::Inline(_, [_, others]), false) => *others,
             }
             .unwrap_or_default(),
-            ..caps.styled(acss_to_parley::style(*id, style, node.language()), style)
+            ..shown.styled(acss_to_parley::style(*id, style, node.language()), style)
         });
         let mut style = style.unwrap_or_else(|| TextStyle {
             white_space_collapse: WhiteSpaceCollapse::Collapse,

@@ -24,7 +24,7 @@ use crate::layout::LayoutPassState;
 use crate::layout::first_line::Styles;
 use crate::layout::text_transform::is_mark;
 use crate::node::{LineSpace, TextBrush};
-use crate::small_caps::Caps;
+use crate::text_fonts::Shown;
 use crate::traits::node_id::NodeId;
 
 /// How the letters of vertical text stand, whose line is in the middle of them
@@ -559,7 +559,7 @@ impl Upright {
         (layout_ctx, font_ctx, scale): (&mut LayoutContext<TextBrush>, &mut FontContext, f32),
         look: &parley::TextStyle<'_, '_, TextBrush>,
         text: &str,
-        of: (NodeId, &ComputedStyle, Caps),
+        of: (NodeId, &ComputedStyle, Shown<'_>),
         mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) -> (Layout<TextBrush>, Self) {
         let mut upright = Self::default();
@@ -586,7 +586,7 @@ impl Upright {
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         text: &str,
-        of: (NodeId, &ComputedStyle, Caps),
+        of: (NodeId, &ComputedStyle, Shown<'_>),
         mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) {
         let heights = self.heights.clone();
@@ -606,11 +606,11 @@ impl Upright {
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         text: &str,
-        (node, style, caps): (NodeId, &ComputedStyle, Caps),
+        (node, style, shown): (NodeId, &ComputedStyle, Shown<'_>),
         mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) {
         if combines(style) {
-            return self.push_combined(builder, text, (node, style, caps), push);
+            return self.push_combined(builder, text, (node, style, shown), push);
         }
         let Some(stand) = Stand::of(style) else {
             return push(builder, text);
@@ -630,7 +630,7 @@ impl Upright {
                 continue;
             }
             let start = len_with_space(builder);
-            let features = vertical_features(style, caps);
+            let features = vertical_features(style, shown);
             let vhal = acss_to_parley::feature(b"vhal", 1).tag;
             let is_narrow = features.iter().any(|f| f.tag == vhal && f.value != 0);
             let features = Cow::Owned(features);
@@ -661,13 +661,13 @@ impl Upright {
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         text: &str,
-        (node, style, caps): (NodeId, &ComputedStyle, Caps),
+        (node, style, shown): (NodeId, &ComputedStyle, Shown<'_>),
         mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) {
         let start = len_with_space(builder);
         let goes_on = |last: &&Combined| last.node == node && last.range.end == start;
         let of = (self.combined.last().filter(goes_on)).map_or(start, |last| last.range.start);
-        let mut features = acss_to_parley::font_features(style, caps);
+        let mut features = acss_to_parley::font_features(style, shown);
         let narrow = self.widths.get(&of);
         features.extend(narrow.map(|form| acss_to_parley::feature(form, 1)));
         let features = Cow::Owned(features);
@@ -709,8 +709,8 @@ impl Upright {
 
 /// The features of the glyphs of text that stands upright: those for vertical lines, and none of those
 /// that glyphs beside each other have, but where the style asks for them
-pub(super) fn vertical_features(style: &ComputedStyle, caps: Caps) -> Vec<FontFeature> {
-    let mut features = acss_to_parley::font_features(style, caps);
+pub(super) fn vertical_features(style: &ComputedStyle, shown: Shown<'_>) -> Vec<FontFeature> {
+    let mut features = acss_to_parley::font_features(style, shown);
     let own = [
         (b"vert", 1),
         (b"calt", 0),

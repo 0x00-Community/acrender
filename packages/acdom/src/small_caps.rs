@@ -2,19 +2,17 @@
 //! that would be small capitals are capitals at 0.7 times the font size then, and petite capitals are
 //! small ones where the font has those.
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 use acss::ComputedStyle;
 use acss::properties::keywords::{FontSynthesisSmallCaps, FontVariantCaps};
 use parley::{FontContext, LineHeight, StyleProperty, TreeBuilder};
 use skrifa::raw::TableProvider as _;
 
-use crate::NodeTree;
 use crate::acss_to_parley;
 use crate::layout::inline::push_part;
 use crate::layout::text_transform::{is_mark, upper_case};
-use crate::node::{TextBrush, TextLayout};
-use crate::traits::node_id::NodeId;
+use crate::node::TextBrush;
+use crate::text_fonts::Shown;
 
 /// The size of made small capitals, of the font size
 const SMALL: f32 = 0.7;
@@ -40,101 +38,6 @@ pub(crate) enum Made {
     All,
     /// All but the lower case letters
     Upper,
-}
-
-/// The capitals of the text with `font-variant-caps` in the lines of a block, where its font has none
-/// as asked for
-#[derive(Clone, Debug, Default)]
-pub(crate) struct CapsOfText {
-    found: HashMap<TextBrush, (Caps, OwnFont)>,
-    pub scale: f32,
-}
-
-/// The first font of an element, in layout units: the runs of the capitals made for its text have it
-/// smaller
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct OwnFont {
-    size: f32,
-    ascent: f32,
-    descent: f32,
-}
-
-impl CapsOfText {
-    /// Those of the text of `elements`
-    pub(crate) fn find(
-        nodes: &NodeTree,
-        elements: Vec<NodeId>,
-        font_ctx: &mut FontContext,
-        scale: f32,
-    ) -> Self {
-        let mut found = HashMap::new();
-        for id in elements {
-            let brush = |first_line| TextBrush { id, first_line };
-            let own = nodes[id].style().map(|style| (brush(false), style));
-            let first = (nodes.first_line_style(id)).map(|style| (brush(true), style));
-            for (brush, style) in own.into_iter().chain(first) {
-                if found.contains_key(&brush) {
-                    continue;
-                }
-                let caps = Caps::of(font_ctx, style);
-                if caps == Caps::Own {
-                    continue;
-                }
-                let line = crate::font_metrics::text_line(font_ctx, style, scale);
-                let font = OwnFont {
-                    size: acss_to_parley::font_size(style) * scale,
-                    ascent: line.ascent * scale,
-                    descent: line.descent * scale,
-                };
-                found.insert(brush, (caps, font));
-            }
-        }
-        Self { found, scale }
-    }
-
-    pub(crate) fn of(&self, brush: TextBrush) -> Caps {
-        self.found.get(&brush).map_or(Caps::Own, |(caps, _)| *caps)
-    }
-
-    /// See [`TextLayout::font_height`]
-    pub(crate) fn font_height(&self, run: &parley::GlyphRun<'_, TextBrush>) -> (f32, f32) {
-        let of_run = || {
-            let font = run.span_metrics();
-            (font.ascent, font.descent)
-        };
-        let own = self.font_of(run);
-        own.map_or_else(of_run, |font| (font.ascent, font.descent))
-    }
-
-    fn font_of(&self, run: &parley::GlyphRun<'_, TextBrush>) -> Option<&OwnFont> {
-        self.font_with(run.style().brush)
-    }
-
-    fn font_with(&self, brush: TextBrush) -> Option<&OwnFont> {
-        match self.found.is_empty() {
-            true => None,
-            false => self.found.get(&brush).map(|(_, font)| font),
-        }
-    }
-
-    /// The font size (layout units) of text with `brush` in a run of `size`
-    pub(crate) fn font_size(&self, brush: TextBrush, size: f32) -> f32 {
-        self.font_with(brush).map_or(size, |font| font.size)
-    }
-}
-
-impl TextLayout {
-    /// The ascent and descent (layout units) of the first font of the element whose text `run` is,
-    /// also where that is in capitals made smaller
-    pub fn font_height(&self, run: &parley::GlyphRun<'_, TextBrush>) -> (f32, f32) {
-        self.caps.font_height(run)
-    }
-
-    /// The font size (layout units) of the element whose text `run` is
-    pub fn font_size(&self, run: &parley::GlyphRun<'_, TextBrush>) -> f32 {
-        self.caps
-            .font_size(run.style().brush, run.run().font_size())
-    }
 }
 
 /// A piece of text in one size
@@ -197,22 +100,6 @@ impl Caps {
         }
     }
 
-    /// `text_style`, that of text styled `style`, with these capitals
-    pub(crate) fn styled(
-        self,
-        text_style: parley::TextStyle<'static, 'static, TextBrush>,
-        style: &ComputedStyle,
-    ) -> parley::TextStyle<'static, 'static, TextBrush> {
-        if self == Self::Own {
-            return text_style;
-        }
-        let features = acss_to_parley::font_features(style, self);
-        parley::TextStyle {
-            font_features: parley::FontFeatures::List(Cow::Owned(features)),
-            ..text_style
-        }
-    }
-
     /// The pieces of `text`, in language `lang`, each of one size. They are shaped apart from each other,
     /// as Chrome does where the font has not what is asked for
     pub(crate) fn pieces<'a>(
@@ -243,7 +130,9 @@ impl Caps {
             })
         })
     }
+}
 
+impl Shown<'_> {
     /// Adds `text`, that of an element styled `style` in language `lang`, with `push`, for a screen of
     /// `scale`
     pub(crate) fn push(
@@ -253,7 +142,7 @@ impl Caps {
         (style, lang, scale): (&ComputedStyle, Option<&str>, f32),
         mut push: impl FnMut(&mut TreeBuilder<TextBrush>, &str),
     ) {
-        for (nth, piece) in self.pieces(text, lang).enumerate() {
+        for (nth, piece) in self.caps.pieces(text, lang).enumerate() {
             if nth > 0 {
                 builder.push_shaping_split();
             }
@@ -261,7 +150,7 @@ impl Caps {
                 push(builder, &piece.text);
                 continue;
             }
-            let (size, line_height) = small(style, scale);
+            let (size, line_height) = small((style, self), scale);
             let properties = [
                 StyleProperty::FontSize(size),
                 StyleProperty::LineHeight(line_height),
@@ -275,8 +164,8 @@ impl Caps {
 
 /// The font size of made small capitals in text styled `style`, whole pixels on a screen of `scale`, and
 /// a line height that keeps them inside of the box of that text
-pub(crate) fn small(style: &ComputedStyle, scale: f32) -> (f32, LineHeight) {
-    let size = acss_to_parley::font_size(style);
+pub(crate) fn small((style, shown): (&ComputedStyle, Shown<'_>), scale: f32) -> (f32, LineHeight) {
+    let size = shown.size(style);
     let line_height = match acss_to_parley::line_height(style) {
         None => LineHeight::NORMAL,
         Some(height) => LineHeight::Absolute(height - size / 2.0),

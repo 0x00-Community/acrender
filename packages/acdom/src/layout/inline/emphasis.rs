@@ -19,6 +19,7 @@ use super::super::text_transform::GENERAL_CATEGORY;
 use super::ruby::em_in;
 use crate::acss_to_parley;
 use crate::node::{InlineEdge, Node, TextBrush, TextLayout};
+use crate::text_fonts::Fonts;
 use crate::traits::node_id::NodeId;
 
 /// The emphasis marks of an inline root
@@ -186,7 +187,9 @@ impl EmphasisMark {
         nodes.web_fonts.want_styled(font_ctx, style, text);
         let spacing = acss_to_parley::letter_spacing(style) * scale;
         let language = nodes.get(brush.id).and_then(|node| node.language());
-        let style = acss_to_parley::style(brush.id, style, language);
+        let fonts = Fonts::of(font_ctx, style, &nodes.web_fonts);
+        let own = acss_to_parley::style(brush.id, style, language);
+        let style = fonts.first().without_caps().styled(own, style);
         let style = parley::TextStyle {
             brush,
             font_size: style.font_size / 2.0,

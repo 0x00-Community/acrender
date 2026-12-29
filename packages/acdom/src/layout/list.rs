@@ -14,7 +14,7 @@ use crate::layout::construct::{create_generated, generated_image};
 use crate::layout::display::Display;
 use crate::layout::inline::Upright;
 use crate::layout::text_transform::{CaseTransform, TextTransformer};
-use crate::small_caps::Caps;
+use crate::text_fonts::Fonts;
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::{Direction, ListStylePosition, WritingMode};
 use acss::values::content::ContentOf;
@@ -235,8 +235,9 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
     let mut font_ctx = doc.font_ctx.lock().unwrap();
     crate::fonts::seed_fallbacks(&mut font_ctx.collection, text);
     (doc.nodes.web_fonts).want_styled(&mut font_ctx, &style, text);
-    let caps = Caps::of(&mut font_ctx, &style);
-    let mut parley_style = caps.styled(marker_style(item, node, &style, lang.as_deref()), &style);
+    let fonts = Fonts::of(&mut font_ctx, &style, &doc.nodes.web_fonts);
+    let own = marker_style(item, node, &style, lang.as_deref());
+    let mut parley_style = fonts.first().styled(own, &style);
     // the space of a suffix ("1. ") sets the marker off from the item
     parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
     parley_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
@@ -246,10 +247,12 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
         (&mut doc.layout_ctx, &mut font_ctx, scale),
         &parley_style,
         text,
-        (node, &style, caps),
+        (node, &style, fonts.first()),
         |builder, text| {
-            caps.push(builder, text, of_text, |builder, text| {
-                builder.push_text(text)
+            fonts.push(builder, text, (&style, scale), |builder, text, shown| {
+                shown.push(builder, text, of_text, |builder, text| {
+                    builder.push_text(text)
+                });
             });
         },
     );

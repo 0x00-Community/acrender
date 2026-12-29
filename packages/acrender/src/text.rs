@@ -1583,7 +1583,7 @@ pub(crate) fn stroke_text<'a>(
                     continue;
                 }
                 let run_style = doc.text_style(style.brush);
-                let synthetic = Synthetic::of(run, run_style.map(|style| &**style));
+                let synthetic = Synthetic::in_page(run, run_style.map(|style| &**style), doc);
                 // Reconcile the stack with this run's ancestor path (inline root -> run
                 // node): keep what the stack shares of it, pop the rest, and resolve styles
                 // only for the newly-descended nodes. acrender: the walk up from the run stops

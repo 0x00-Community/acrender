@@ -25,7 +25,7 @@ use super::vertical::Upright;
 use crate::acss_to_parley;
 use crate::layout::LayoutPassState;
 use crate::node::{InlineEdge, TextBrush, TextLayout};
-use crate::small_caps::Caps;
+use crate::text_fonts::Fonts;
 use crate::traits::node_id::NodeId;
 
 pub(super) const SOFT_HYPHEN: char = '\u{AD}';
@@ -407,18 +407,20 @@ fn shape(
     };
     crate::fonts::seed_fallbacks(&mut font_ctx.collection, text);
     nodes.web_fonts.want_styled(font_ctx, style, text);
+    let fonts = Fonts::of(font_ctx, style, &nodes.web_fonts);
+    let shown = fonts.first().without_caps();
     let look = parley::TextStyle {
         letter_spacing: 0.0,
         word_spacing: 0.0,
         text_wrap_mode: TextWrapMode::NoWrap,
         vertical_align: Default::default(),
-        ..acss_to_parley::style(id, style, node.language())
+        ..shown.styled(acss_to_parley::style(id, style, node.language()), style)
     };
     let (layout, upright) = Upright::lay_out_apart(
         (layout_ctx, font_ctx, scale),
         &look,
         text,
-        (id, style, Caps::Own),
+        (id, style, shown),
         |builder, text| builder.push_text(text),
     );
     let width = layout.full_width();

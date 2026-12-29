@@ -1554,7 +1554,7 @@ impl LayoutPassState<'_> {
                         node.parent.filter(|&at| is_in_line && at != node_id)
                     };
                     crate::node::LinePiece::add(
-                        (&mut pieces, &inline_layout.caps),
+                        (&mut pieces, &inline_layout.fonts),
                         (index, &line),
                         &item,
                         parent,

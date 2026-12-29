@@ -1,5 +1,6 @@
 //! The glyphs of a `<text>`: shaped as one line by Parley, cut into the units SVG positions
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -16,7 +17,8 @@ use super::super::build::Builder;
 use super::chars::{Content, base_direction};
 use crate::acss_to_parley;
 use crate::fonts::Synthetic;
-use crate::small_caps::{self, Caps};
+use crate::small_caps;
+use crate::text_fonts::{Fonts, Place, Shown};
 
 /// The most styles Parley takes in one text
 const MAX_STYLES: usize = 1 << 15;
@@ -171,36 +173,54 @@ impl Builder<'_> {
             doc.nodes.web_fonts.want_styled(fonts, &span.style, shown);
         }
         crate::fonts::seed_fallbacks(&mut fonts.collection, &written);
-        let caps: Vec<Caps> = (spans.iter())
-            .map(|span| Caps::of(fonts, &span.style))
+        let own_fonts: Vec<Fonts> = (spans.iter())
+            .map(|span| Fonts::of(fonts, &span.style, &doc.nodes.web_fonts))
             .collect();
+        // the font of each character among those of its span
+        let mut in_font = Vec::with_capacity(chars.len());
+        let mut left: Vec<_> = (own_fonts.iter().zip(&shown))
+            .map(|(fonts, shown)| {
+                let pieces = fonts.split(shown).into_iter();
+                pieces.flat_map(|(text, font)| text.chars().map(move |_| font))
+            })
+            .collect();
+        for c in chars {
+            let is_there = text[c.at..].chars().next().is_some();
+            let font = is_there.then(|| left[c.span].next()).flatten();
+            in_font.push(font.unwrap_or_else(|| own_fonts[c.span].place_of_first()));
+        }
         let context = self.text.get_or_insert_with(Default::default);
         let mut builder = context.style_run_builder(fonts, 1.0, false);
         builder.set_base_direction(base_direction(root));
-        // each span's style, and the ones for its upright characters and its smaller capitals
-        let mut styles = vec![[None::<u16>; 4]; spans.len()];
-        let mut count = 0;
-        let mut push = |builder: &mut parley::StyleRunBuilder<'_, _>, kind: (usize, bool, bool)| {
-            let (span, upright, small) = kind;
-            let kind = usize::from(upright) + 2 * usize::from(small);
-            if let Some(known) = styles[span][kind] {
-                return known;
+        // the styles of each span in its fonts, and the ones for its upright characters and its smaller
+        // capitals
+        let mut styles: HashMap<(usize, Place, bool, bool), u16> = HashMap::new();
+        let mut push = |builder: &mut parley::StyleRunBuilder<'_, _>, kind| {
+            if let Some(known) = styles.get(&kind) {
+                return *known;
             }
-            if count >= MAX_STYLES {
+            if styles.len() >= MAX_STYLES {
                 return 0;
             }
-            count += 1;
-            let span_of = &spans[span];
-            let lang = doc.nodes[span_of.node].language();
-            let style = parley_style((&span_of.style, caps[span]), lang, (upright, small));
+            let (span, font, upright, small) = kind;
+            let shown = own_fonts[span].shown(font);
+            let span = &spans[span];
+            let lang = doc.nodes[span.node].language();
+            let style = parley_style((&span.style, shown), lang, (upright, small));
             let index = builder.push_style(style, None);
-            styles[span][kind] = Some(index);
+            styles.insert(kind, index);
             index
         };
-        push(&mut builder, (0, false, false));
+        let first = own_fonts
+            .first()
+            .map_or(Place::Font(0), Fonts::place_of_first);
+        push(&mut builder, (0, first, false, false));
         let mut at = 0;
         while at < chars.len() {
-            let kind_of = |at: usize| (chars[at].span, upright[at], chars[at].is_small);
+            let kind_of = |at: usize| {
+                let c = &chars[at];
+                (c.span, in_font[at], upright[at], c.is_small)
+            };
             let kind = kind_of(at);
             let mut end = at + 1;
             while end < chars.len() && kind_of(end) == kind {
@@ -220,7 +240,7 @@ impl Builder<'_> {
             for run in line.runs() {
                 let first = chars.partition_point(|c| c.at <= run.text_range().start);
                 let style = &spans[chars[first.saturating_sub(1)].span].style;
-                let synthetic = Synthetic::of(&run, Some(style));
+                let synthetic = Synthetic::in_page(&run, Some(style), doc);
                 let coords = run.normalized_coords().iter().map(|c| c.to_bits());
                 let size = run.font_size();
                 let font = skrifa::FontRef::from_index(run.font().data.as_ref(), run.font().index);
@@ -296,16 +316,16 @@ impl Builder<'_> {
 }
 
 fn parley_style(
-    (style, caps): (&ComputedStyle, Caps),
+    (style, shown): (&ComputedStyle, Shown<'_>),
     lang: Option<&str>,
     (upright, small): (bool, bool),
 ) -> parley::TextStyle<'static, 'static, crate::node::TextBrush> {
     // the tree is in unzoomed px, and has the zoom in its transform
     let zoom = style.effective_zoom();
     let own = acss_to_parley::style(crate::NodeId::default(), style, lang);
-    let mut out = caps.styled(own, style);
+    let mut out = shown.styled(own, style);
     if small {
-        out.font_size = small_caps::small(style, 1.0).0;
+        out.font_size = small_caps::small((style, shown), 1.0).0;
     }
     out.font_size /= zoom;
     out.letter_spacing /= zoom;

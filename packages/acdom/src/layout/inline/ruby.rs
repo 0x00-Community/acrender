@@ -528,7 +528,7 @@ fn parts(text: &TextLayout) -> Vec<Part> {
                         at,
                         width: cluster.advance(),
                         of: Some(brush.id),
-                        size: Some(text.caps.font_size(brush, run.font_size())),
+                        size: Some(text.fonts.font_size(brush, run.font_size())),
                     });
                 }
             }

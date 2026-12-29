@@ -9,18 +9,22 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use acss::FontFaceStyle;
 use linebender_resource_handle::Blob;
 use parley::FontContext;
 use parley::fontique::{
     Collection, CollectionOptions, FamilyId, FontInfoOverride, FontStyle, FontWeight, FontWidth,
-    QueryFamily, UnicodeRangeSet,
+    QueryFamily, QueryFont, UnicodeRangeSet,
 };
+use parley::{FontFeature, FontVariation};
 use skrifa::Tag;
 use skrifa::charmap::Charmap;
 use url::Url;
 
 use crate::BaseDocument;
 use crate::font_file::{MetricsOverride, font_with, local_font};
+use crate::font_matching::Axes;
+pub(crate) use crate::font_matching::FaceQuery;
 use crate::net::FontFormat;
 use crate::traits::net::Bytes;
 
@@ -29,7 +33,7 @@ use crate::traits::net::Bytes;
 pub struct FaceDescriptors {
     /// `font-weight`: a range, of one weight alone for a font that does not vary
     pub weight: Option<(f32, f32)>,
-    pub style: Option<FontStyle>,
+    pub style: Option<FontFaceStyle>,
     /// `font-stretch`, as percentages of the normal width
     pub width: Option<(f32, f32)>,
     /// `unicode-range`; empty for every character
@@ -37,6 +41,8 @@ pub struct FaceDescriptors {
     pub metrics: MetricsOverride,
     /// `font-variation-settings`: where the font's axes are unless the text says otherwise
     pub variations: Vec<(String, f32)>,
+    /// OpenType features, by tag
+    pub features: Vec<(String, i32)>,
 }
 
 /// A face of the font set that an `@font-face` rule in effect declares
@@ -104,10 +110,11 @@ struct Face {
     order: Option<usize>,
     /// The font as its source has it, with its place in its file
     font: Option<(Blob<u8>, u32)>,
-    /// The font as it is registered, with the metrics the descriptors give it
+    /// The font with the metrics the descriptors give it, which faces of one file share
+    made: Option<Blob<u8>>,
+    /// The same as it is registered, by which text in it is known to be in this face
     shown: Option<Blob<u8>>,
-    /// What fontique filed its fonts under, while they are registered
-    registered: Vec<(FamilyId, FontWidth, FontStyle, FontWeight)>,
+    axes: Axes,
 }
 
 #[derive(Default)]
@@ -118,7 +125,24 @@ struct Faces {
     rules: Vec<(acss::SheetId, Vec<usize>, u32)>,
     /// The fonts being fetched, by URL, and the faces that wait for them
     fetches: HashMap<String, Vec<u32>>,
+    /// The families whose faces differ in what text they are for, by name, and what text asked of them, the
+    /// last at the end
+    asked: HashMap<String, Vec<FaceQuery>>,
+    /// The fonts of the faces that fontique has, by the name of the family
+    filed: HashMap<String, Vec<Filed>>,
 }
+
+/// A font of a face with fontique: what it is there for, and what it is filed under
+#[derive(Clone, Copy)]
+struct Filed {
+    face: u32,
+    asked: Option<FaceQuery>,
+    under: (FamilyId, FontWidth, FontStyle, FontWeight),
+}
+
+/// More things asked of one family than fonts are filed for: a weight that is animated asks for a new one
+/// each frame
+const MOST_ASKED: usize = 64;
 
 /// The faces of a document, as text layout asks for them while it has the tree
 #[derive(Default)]
@@ -127,57 +151,14 @@ pub(crate) struct WebFonts {
     /// Whether a face in the set is not loaded: text has nothing to ask for otherwise
     any_unloaded: AtomicBool,
     any_wanted: AtomicBool,
-}
-
-/// How far a style is from a face: the smallest is taken, first by width, then by style, then by
-/// weight (<https://drafts.csswg.org/css-fonts-4/#font-style-matching>)
-fn width_distance(asked: f32, (low, high): (f32, f32)) -> (u8, f32) {
-    let goes_narrower = asked <= 100.0;
-    match () {
-        () if low <= asked && asked <= high => (0, 0.0),
-        () if high < asked => (if goes_narrower { 1 } else { 2 }, asked - high),
-        () => (if goes_narrower { 2 } else { 1 }, low - asked),
-    }
-}
-
-const DEFAULT_ANGLE: f32 = 14.0;
-
-fn style_distance(asked: FontStyle, face: FontStyle) -> (u8, f32) {
-    use FontStyle::{Italic, Normal, Oblique};
-    let angle = |angle: Option<f32>| angle.unwrap_or(DEFAULT_ANGLE);
-    match (asked, face) {
-        (Normal, Normal) | (Italic, Italic) => (0, 0.0),
-        (Normal, Oblique(a)) => (if angle(a) >= 0.0 { 1 } else { 2 }, angle(a).abs()),
-        (Normal, Italic) => (3, 0.0),
-        (Italic, Oblique(a)) if angle(a) >= DEFAULT_ANGLE => (1, angle(a)),
-        (Italic, Oblique(a)) if angle(a) > 0.0 => (2, DEFAULT_ANGLE - angle(a)),
-        (Italic, Normal) => (3, 0.0),
-        (Italic, Oblique(a)) => (4, -angle(a)),
-        (Oblique(a), Oblique(b)) => (0, (angle(a) - angle(b)).abs()),
-        (Oblique(_), Italic) => (1, 0.0),
-        (Oblique(_), Normal) => (2, 0.0),
-    }
-}
-
-fn weight_distance(asked: f32, (low, high): (f32, f32)) -> (u8, f32) {
-    match () {
-        () if low <= asked && asked <= high => (0, 0.0),
-        () if (400.0..=500.0).contains(&asked) => match () {
-            () if low > asked && low <= 500.0 => (1, low - asked),
-            () if high < asked => (2, asked - high),
-            () => (3, low - asked),
-        },
-        () if (high < asked) == (asked < 400.0) => (1, (asked - high).max(low - asked)),
-        () => (2, (asked - high).max(low - asked)),
-    }
-}
-
-/// What text asks of a font
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct FaceQuery {
-    pub(crate) weight: FontWeight,
-    pub(crate) style: FontStyle,
-    pub(crate) width: FontWidth,
+    /// Whether a face in the set is registered
+    any_shown: AtomicBool,
+    /// Whether such a one shows text other than the text's style says
+    has_settings: AtomicBool,
+    /// Whether what text asks for has to be known for one (see [`Faces::asked`])
+    any_apart: AtomicBool,
+    /// The rules of the page about fonts, which text layout asks for as well
+    rules: Mutex<Arc<acss::FontRules>>,
 }
 
 impl Face {
@@ -198,52 +179,77 @@ impl Face {
             || mine.iter().any(|a| theirs.iter().any(|b| meet(a, b)))
     }
 
-    fn distance(&self, asked: &FaceQuery) -> [(u8, f32); 3] {
-        let face = &self.descriptors;
-        [
-            width_distance(
-                asked.width.percentage(),
-                face.width.unwrap_or((100.0, 100.0)),
-            ),
-            style_distance(asked.style, face.style.unwrap_or(FontStyle::Normal)),
-            weight_distance(asked.weight.value(), face.weight.unwrap_or((400.0, 400.0))),
-        ]
+    /// Whether it shows text other than the text's style says
+    fn has_settings(&self) -> bool {
+        let own = &self.descriptors;
+        self.shown.is_some()
+            && !(own.features.is_empty()
+                && own.variations.is_empty()
+                && !self.axes.are_kept_by(own))
     }
 
-    fn register(&mut self, fonts: &mut Collection) -> bool {
+    /// Files its font with fontique, for text that asks for `asked` where that has to be known. (What the font
+    /// is said to be is then what is asked for: fontique knows one weight of a font, and takes it.)
+    fn register(&self, fonts: &mut Collection, asked: Option<FaceQuery>) -> Vec<Filed> {
         let Some(font) = &self.shown else {
-            return false;
+            return Vec::new();
         };
-        let axes: Vec<(Tag, f32)> = (self.descriptors.variations.iter())
-            .filter_map(|(tag, value)| Some((Tag::new_checked(tag.as_bytes()).ok()?, *value)))
-            .collect();
         let ranges = &self.descriptors.unicode_range;
         let ranges = (!ranges.is_empty())
             .then(|| UnicodeRangeSet::new(ranges.iter().map(|&(first, last)| first..=last)));
         let descriptors = FontInfoOverride {
             family_name: Some(&self.family),
-            weight: self.descriptors.weight.map(|(low, _)| FontWeight::new(low)),
-            style: self.descriptors.style,
-            width: self
-                .descriptors
-                .width
-                .map(|(low, _)| FontWidth::from_percentage(low)),
+            weight: Some(asked.map_or_else(
+                || FontWeight::new(self.descriptors.weight.map_or(400.0, |(low, _)| low)),
+                |asked| asked.weight,
+            )),
+            style: Some(asked.map_or_else(
+                || match self.descriptors.style {
+                    None | Some(FontFaceStyle::Normal) => FontStyle::Normal,
+                    Some(FontFaceStyle::Italic) => FontStyle::Italic,
+                    Some(FontFaceStyle::Oblique(low, _)) => FontStyle::Oblique(Some(low)),
+                },
+                |asked| asked.style,
+            )),
+            width: Some(asked.map_or_else(
+                || FontWidth::from_percentage(self.descriptors.width.map_or(100.0, |(low, _)| low)),
+                |asked| asked.width,
+            )),
             unicode_range: ranges.as_ref(),
-            axes: (!axes.is_empty()).then_some(&axes[..]),
+            axes: None,
         };
         crate::fonts::make_way_for_page_faces(fonts, &self.family);
         let families = fonts.register_fonts(font.clone(), Some(descriptors));
         let filed = families.into_iter().flat_map(|(family, infos)| {
-            infos
-                .into_iter()
-                .map(move |info| (family, info.width(), info.style(), info.weight()))
+            infos.into_iter().map(move |info| Filed {
+                face: self.id,
+                asked,
+                under: (family, info.width(), info.style(), info.weight()),
+            })
         });
-        self.registered = filed.collect();
-        !self.registered.is_empty()
+        filed.collect()
     }
 }
 
+/// How a face shows text in its font
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FaceSettings {
+    pub features: Vec<FontFeature>,
+    /// Where the axes are that its other descriptors have to do with
+    pub axes: Vec<FontVariation>,
+    /// Those of `font-variation-settings`
+    pub variations: Vec<FontVariation>,
+    /// `size-adjust`
+    pub size: Option<f32>,
+}
+
 impl Faces {
+    /// The face whose font has the number `font`
+    fn shows(&self, font: u64) -> Option<&Face> {
+        let is_it = |face: &&Face| face.shown.as_ref().is_some_and(|shown| shown.id() == font);
+        self.list.iter().find(is_it)
+    }
+
     fn face(&mut self, id: u32) -> Option<&mut Face> {
         self.list.iter_mut().find(|face| face.id == id)
     }
@@ -262,75 +268,125 @@ impl Faces {
     fn show_family(&mut self, name: &str) {
         for at in 0..self.list.len() {
             let face = &self.list[at];
-            let (None, Some((file, index)), true) = (&face.shown, &face.font, face.name == name)
+            let (None, Some((file, index)), true) = (&face.made, &face.font, face.name == name)
             else {
                 continue;
             };
             let metrics = &face.descriptors.metrics;
             let same = self.list.iter().find(|other| {
-                other.shown.is_some()
+                other.made.is_some()
                     && other.descriptors.metrics == *metrics
                     && (other.font.as_ref())
                         .is_some_and(|(its, at)| its.id() == file.id() && at == index)
             });
-            let shown = match same {
-                Some(other) => other.shown.clone(),
+            let made = match same {
+                Some(other) => other.made.clone(),
                 None if self.made() + file.len() > MADE_FONTS_LIMIT => {
                     font_with(file, *index, &MetricsOverride::default())
                 }
                 None => font_with(file, *index, metrics),
             };
-            self.list[at].shown = shown;
+            let font = made.as_ref();
+            let font = font.and_then(|made| skrifa::FontRef::new(made.as_ref()).ok());
+            let axes = font.map(|font| Axes::of(&font)).unwrap_or_default();
+            let face = &mut self.list[at];
+            face.axes = axes;
+            face.shown = made.clone().map(|made| Blob::new(Arc::new(made)));
+            face.made = made;
         }
     }
 
     /// How many bytes the fonts take that are not as their files have them
     fn made(&self) -> usize {
         let made = self.list.iter().filter_map(|face| {
-            let (shown, (file, _)) = (face.shown.as_ref()?, face.font.as_ref()?);
+            let (shown, (file, _)) = (face.made.as_ref()?, face.font.as_ref()?);
             (shown.id() != file.id()).then_some((shown.id(), shown.len()))
         });
         made.collect::<HashMap<u64, usize>>().values().sum()
     }
 
-    /// Registers what is loaded of a family's faces in the set, and nothing else. fontique takes the
-    /// first registered of two fonts that show a character, and takes out a font by what it is
-    /// filed under, with any other filed the same: so all of them, unless one is only added that
-    /// shares no character with the others
+    /// Registers what is loaded of a family's faces in the set, and nothing else. fontique takes the first
+    /// registered of two fonts that show a character, and takes out a font by what it is filed under, with
+    /// any other filed the same: so all of them, unless one is only added that shares no character with the
+    /// others
     fn register_family(&mut self, fonts: &mut Collection, name: &str) {
         self.show_family(name);
-        let mut faces: Vec<&mut Face> = self
-            .list
-            .iter_mut()
-            .filter(|face| face.name == name)
-            .collect();
-        let is_shown = |face: &Face| face.order.is_some() && face.font.is_some();
-        let new: Vec<usize> = (0..faces.len())
-            .filter(|&i| is_shown(faces[i]) && faces[i].registered.is_empty())
-            .collect();
-        let is_only_added = faces
+        self.note_apart(name);
+        let is_shown = |i: &usize| self.list[*i].order.is_some() && self.list[*i].shown.is_some();
+        // the faces to file, and for what
+        let mut wanted: Vec<(usize, Option<FaceQuery>)> = Vec::new();
+        for asked in self.asked.get(name).into_iter().flatten() {
+            let faces = self.composite(name, asked, false).into_iter();
+            wanted.extend(faces.filter(is_shown).map(|i| (i, Some(*asked))));
+        }
+        if self.asked.get(name).is_none_or(Vec::is_empty) {
+            let mut faces: Vec<usize> = (0..self.list.len())
+                .filter(|i| self.list[*i].name == name && is_shown(i))
+                .collect();
+            faces.sort_by_key(|&i| std::cmp::Reverse(self.list[i].order));
+            wanted.extend(faces.into_iter().map(|i| (i, None)));
+        }
+        let mut filed = self.filed.remove(name).unwrap_or_default();
+        let is_filed = |filed: &[Filed], (i, asked): &(usize, Option<FaceQuery>)| {
+            let face = self.list[*i].id;
+            (filed.iter()).any(|font| font.face == face && font.asked == *asked)
+        };
+        let is_wanted = |font: &Filed| {
+            let is_it =
+                |(i, asked): &(usize, _)| self.list[*i].id == font.face && *asked == font.asked;
+            wanted.iter().any(is_it)
+        };
+        let new: Vec<_> = wanted
             .iter()
-            .all(|face| is_shown(face) || face.registered.is_empty())
-            && new.iter().all(|&i| {
-                let mut others = (0..faces.len()).filter(|&j| j != i && is_shown(faces[j]));
-                others.all(|j| !faces[i].shares_characters_with(faces[j]))
-            });
-        if is_only_added {
-            for i in new {
-                faces[i].register(fonts);
+            .filter(|face| !is_filed(&filed, face))
+            .collect();
+        let is_alone = |(i, asked): &(usize, Option<FaceQuery>)| {
+            let mut others = wanted.iter().filter(|(j, of)| j != i && of == asked);
+            others.all(|(j, _)| !self.list[*i].shares_characters_with(&self.list[*j]))
+        };
+        let new = match filed.iter().all(is_wanted) && new.iter().all(|face| is_alone(face)) {
+            true => new,
+            false => {
+                for (family, width, style, weight) in filed.drain(..).map(|font| font.under) {
+                    fonts.unregister_font(family, width, style, weight);
+                }
+                wanted.iter().collect()
             }
+        };
+        for (i, asked) in new {
+            filed.extend(self.list[*i].register(fonts, *asked));
+        }
+        if !filed.is_empty() {
+            self.filed.insert(name.to_owned(), filed);
+        }
+    }
+
+    /// Notes whether the faces of a family differ in what text they are for
+    fn note_apart(&mut self, name: &str) {
+        let mut faces = (self.list.iter()).filter(|face| face.name == name && face.order.is_some());
+        let first = faces.next();
+        let differs = first.is_some_and(|first| {
+            faces.any(|face| face.descriptors.is_matched_apart(&first.descriptors))
+        });
+        match differs {
+            true => _ = self.asked.entry(name.to_owned()).or_default(),
+            false => _ = self.asked.remove(name),
+        }
+    }
+
+    /// Text asks for `asked` of the family `name`
+    fn ask(&mut self, fonts: &mut Collection, name: &str, asked: FaceQuery) {
+        let Some(known) = self.asked.get_mut(name) else {
+            return;
+        };
+        if known.contains(&asked) {
             return;
         }
-        for face in &mut faces {
-            for (family, width, style, weight) in face.registered.drain(..) {
-                fonts.unregister_font(family, width, style, weight);
-            }
+        if known.len() >= MOST_ASKED {
+            known.remove(0);
         }
-        faces.retain(|face| is_shown(face));
-        faces.sort_by_key(|face| std::cmp::Reverse(face.order));
-        for face in faces {
-            face.register(fonts);
-        }
+        known.push(asked);
+        self.register_family(fonts, name);
     }
 
     /// The faces of a family that text styled so is shown in, as one: a character is in the last
@@ -344,7 +400,7 @@ impl Faces {
         let mut best = Vec::new();
         let mut least = None;
         for (i, face) in family {
-            let distance = face.distance(asked);
+            let distance = face.descriptors.distance(asked);
             if least.is_some_and(|least| distance > least) {
                 continue;
             }
@@ -391,7 +447,86 @@ impl WebFonts {
         self.faces.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The rules about fonts in effect
+    pub(crate) fn rules(&self) -> Arc<acss::FontRules> {
+        let rules = self.rules.lock();
+        rules.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Whether the rules in effect are others than before
+    fn set_rules(&self, rules: Arc<acss::FontRules>) -> bool {
+        let mut own = self.rules.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_other = !Arc::ptr_eq(&own, &rules) && *own != rules;
+        *own = rules;
+        is_other
+    }
+
+    pub(crate) fn has_settings(&self) -> bool {
+        self.has_settings.load(Ordering::Relaxed)
+    }
+
+    /// How the face that text in `font` which asks for `asked` is in shows it, where that is other than the
+    /// style of the text says
+    pub(crate) fn settings_of(&self, font: &QueryFont, asked: &FaceQuery) -> Option<FaceSettings> {
+        if !self.has_settings() {
+            return None;
+        }
+        let faces = self.faces();
+        let face = faces
+            .shows(font.blob.id())
+            .filter(|face| face.has_settings())?;
+        let tag = |tag: &str| {
+            let tag = Tag::new_checked(tag.as_bytes()).ok()?;
+            Some(parley::setting::Tag::from_bytes(tag.to_be_bytes()))
+        };
+        let own = &face.descriptors;
+        let places = face.axes.places(own, asked).into_iter();
+        let feature = |(name, value): &(String, i32)| {
+            let value = u16::try_from(*value).unwrap_or(u16::MAX);
+            Some(FontFeature {
+                tag: tag(name)?,
+                value,
+            })
+        };
+        let variation = |(name, value): &(String, f32)| {
+            let value = *value;
+            Some(FontVariation {
+                tag: tag(name)?,
+                value,
+            })
+        };
+        Some(FaceSettings {
+            features: own.features.iter().filter_map(feature).collect(),
+            axes: places
+                .map(|(tag, value)| {
+                    let tag = parley::setting::Tag::from_bytes(tag.to_be_bytes());
+                    FontVariation { tag, value }
+                })
+                .collect(),
+            variations: own.variations.iter().filter_map(variation).collect(),
+            size: own.metrics.size,
+        })
+    }
+
+    /// Whether text in the font with the number `font` that asks for `asked` is made bold, and whether it is
+    /// slanted, where that is one of a face
+    pub(crate) fn lack(&self, font: u64, asked: &FaceQuery) -> Option<(bool, bool)> {
+        if !self.any_shown.load(Ordering::Relaxed) {
+            return None;
+        }
+        let faces = self.faces();
+        let face = faces.shows(font)?;
+        Some(face.axes.lack(&face.descriptors, asked))
+    }
+
     fn note_unloaded(&self, faces: &Faces) {
+        let mut in_set = faces.list.iter().filter(|face| face.order.is_some());
+        let any_shown = in_set.clone().any(|face| face.shown.is_some());
+        self.any_shown.store(any_shown, Ordering::Relaxed);
+        let has_settings = in_set.any(Face::has_settings);
+        self.has_settings.store(has_settings, Ordering::Relaxed);
+        self.any_apart
+            .store(!faces.asked.is_empty(), Ordering::Relaxed);
         let any = faces
             .list
             .iter()
@@ -407,7 +542,8 @@ impl WebFonts {
         asked: FaceQuery,
         text: &str,
     ) {
-        if !self.any_unloaded.load(Ordering::Relaxed) {
+        let any_unloaded = self.any_unloaded.load(Ordering::Relaxed);
+        if !any_unloaded && !self.any_apart.load(Ordering::Relaxed) {
             return;
         }
         let families: Vec<QueryFamily<'a>> = families.into_iter().collect();
@@ -417,6 +553,12 @@ impl WebFonts {
             _ => None,
         };
         let names: Vec<Option<String>> = families.iter().map(name_of).collect();
+        for name in names.iter().flatten() {
+            faces.ask(&mut fonts.collection, name, asked);
+        }
+        if !any_unloaded {
+            return;
+        }
         let is_waiting = |name: &String| {
             faces.list.iter().any(|face| {
                 face.state == FaceState::Unloaded
@@ -484,14 +626,11 @@ impl WebFonts {
         text: &str,
     ) {
         use crate::acss_to_parley as convert;
-        if !self.any_unloaded.load(Ordering::Relaxed) {
+        let any = |of: &AtomicBool| of.load(Ordering::Relaxed);
+        if !any(&self.any_unloaded) && !any(&self.any_apart) {
             return;
         }
-        let asked = FaceQuery {
-            weight: convert::font_weight(style),
-            style: convert::font_style(style),
-            width: convert::font_width(style),
-        };
+        let asked = FaceQuery::of(style);
         self.want(
             fonts,
             style
@@ -511,7 +650,7 @@ impl WebFonts {
         let mut fonts: Vec<(u64, usize)> = faces
             .list
             .iter()
-            .filter_map(|face| face.shown.as_ref())
+            .filter_map(|face| face.made.as_ref())
             .map(|font| (font.id(), font.len()))
             .collect();
         let count = fonts.len();
@@ -596,23 +735,32 @@ fn asked_by(font: &str) -> Option<(Vec<String>, FaceQuery)> {
     let asked = descriptors_of(engine.font_faces(sheet).first()?);
     let query = FaceQuery {
         weight: FontWeight::new(asked.weight.map_or(400.0, |(low, _)| low)),
-        style: asked.style.unwrap_or(FontStyle::Normal),
+        style: match asked.style {
+            None | Some(FontFaceStyle::Normal) => FontStyle::Normal,
+            Some(FontFaceStyle::Italic) => FontStyle::Italic,
+            Some(FontFaceStyle::Oblique(angle, _)) => FontStyle::Oblique(Some(angle)),
+        },
         width: FontWidth::from_percentage(asked.width.map_or(100.0, |(low, _)| low)),
     };
     (!families.is_empty()).then_some((families, query))
 }
 
+/// (a range may be written with its end first)
+fn in_order((a, b): (f32, f32)) -> (f32, f32) {
+    (a.min(b), a.max(b))
+}
+
 fn descriptors_of(rule: &acss::FontFaceRule) -> FaceDescriptors {
     FaceDescriptors {
-        weight: rule.weight,
+        weight: rule.weight.map(in_order),
         style: rule.style.map(|style| match style {
-            acss::FontFaceStyle::Oblique(low, high) if low != 0.0 || high != 0.0 => {
-                FontStyle::Oblique(Some(low))
+            FontFaceStyle::Oblique(low, high) if low == 0.0 && high == 0.0 => FontFaceStyle::Normal,
+            FontFaceStyle::Oblique(low, high) => {
+                FontFaceStyle::Oblique(low.min(high), low.max(high))
             }
-            acss::FontFaceStyle::Italic => FontStyle::Italic,
-            acss::FontFaceStyle::Normal | acss::FontFaceStyle::Oblique(..) => FontStyle::Normal,
+            style => style,
         }),
-        width: rule.stretch,
+        width: rule.stretch.map(in_order),
         unicode_range: rule.unicode_range.clone(),
         metrics: MetricsOverride {
             ascent: rule.ascent_override,
@@ -621,6 +769,7 @@ fn descriptors_of(rule: &acss::FontFaceRule) -> FaceDescriptors {
             size: (rule.size_adjust != 1.0).then_some(rule.size_adjust),
         },
         variations: rule.variation_settings.clone(),
+        features: rule.feature_settings.clone(),
     }
 }
 
@@ -651,8 +800,9 @@ impl Face {
             is_wanted: false,
             order: None,
             font: None,
+            made: None,
             shown: None,
-            registered: Vec::new(),
+            axes: Axes::default(),
         }
     }
 
@@ -754,6 +904,16 @@ impl BaseDocument {
         drop(faces);
         if !changed.is_empty() {
             self.fonts_changed();
+        }
+    }
+
+    /// Lays text out again where rules about what fonts can do (`@font-feature-values`,
+    /// `@font-palette-values`) changed
+    pub(crate) fn update_font_rules(&mut self) {
+        let rules = self.acss.engine.get_mut().font_rules();
+        if self.nodes.web_fonts.set_rules(rules) {
+            self.nodes.text_box_trims.changed();
+            self.invalidate_inline_contexts();
         }
     }
 
@@ -1024,6 +1184,7 @@ impl BaseDocument {
         family.clone_into(&mut face.family);
         face.name = family.to_lowercase();
         face.descriptors = descriptors_of(&rule);
+        face.made = None;
         face.shown = None;
         face.order = old.1;
         if face.order.is_some() {
@@ -1563,8 +1724,74 @@ mod tests {
         let shown = faces
             .list
             .iter()
-            .map(|face| face.shown.as_ref().unwrap().id());
+            .map(|face| face.made.as_ref().unwrap().id());
         assert_eq!(shown.collect::<std::collections::HashSet<_>>().len(), 2);
+    }
+
+    /// Go Mono is 12px a character at 20px, Go Regular less
+    #[test]
+    fn text_is_in_the_face_nearest_to_what_it_asks_for() {
+        let css = "@font-face { font-family: A; src: url(mono.ttf); font-weight: 100 300 }
+            @font-face { font-family: A; src: url(regular.ttf); font-weight: 600 400 }
+            @font-face { font-family: A; src: url(mono.ttf); font-weight: 400; font-style: italic }
+            span { font-family: A }";
+        let text = |id: &str, style: &str| format!("<span id={id} style='{style}'>{WIDE}</span>");
+        let body = [
+            text("light", "font-weight: 200"),
+            text("normal", ""),
+            text("bold", "font-weight: 900"),
+            text("italic", "font-style: italic; font-weight: 900"),
+            text("oblique", "font-style: oblique"),
+        ];
+        let (doc, _) = styled(css, &body.concat());
+        let is_wide = |id: &str| width_of(&doc, id).round() == 240.0;
+        assert_eq!(
+            ["light", "normal", "bold", "italic", "oblique"].map(is_wide),
+            [true, false, false, true, false]
+        );
+    }
+
+    /// The end of a line in the source is a space of the font that has one: there is no glyph for it
+    #[test]
+    fn a_line_end_in_the_source_is_as_wide_as_a_space() {
+        let css = "@font-face { font-family: A; src: url(regular.ttf); font-weight: 400; size-adjust: 200%; font-feature-settings: 'kern' 0 }
+            span { font-family: A, sans-serif }";
+        let (doc, _) = styled(css, "<span id=a>t t</span><span id=b>t\nt</span>");
+        assert_eq!(width_of(&doc, "a"), width_of(&doc, "b"));
+    }
+
+    /// The small letters of `tall.ttf` are as high as its em, those of Go Mono half as high
+    #[test]
+    fn font_size_adjust_goes_by_the_font_of_each_character() {
+        let css = "@font-face { font-family: A; src: url(tall.ttf); unicode-range: U+69 }
+            @font-face { font-family: B; src: url(tall.ttf); size-adjust: 50% }
+            span { font-family: A, sans-serif }
+            .b { font-family: B }";
+        let body = format!(
+            "<span id=whole>{WIDE}</span><span id=half style='font-size-adjust: 0.5'>{WIDE}</span>\
+             <span id=mono>tttt</span><span id=wide style='font-size-adjust: 1.06'>tttt</span>\
+             <span id=mixed style='font-size-adjust: 0.5'>{WIDE}tttt</span>\
+             <span id=mono_half style='font-size-adjust: 0.5'>tttt</span>\
+             <span class=b id=b>{WIDE}</span>\
+             <span class=b id=b_half style='font-size-adjust: 0.5'>{WIDE}</span>"
+        );
+        let (doc, _) = styled(css, &body);
+        let width = |id: &str| width_of(&doc, id);
+        let is_near = |a: f32, b: f32| (a - b).abs() < 0.1;
+        assert!(
+            is_near(width("half") * 2.0, width("whole")),
+            "{}",
+            width("half")
+        );
+        assert!(width("wide") > width("mono") * 1.8, "{}", width("wide"));
+        assert!(is_near(width("mixed"), width("half") + width("mono_half")));
+        assert!(is_near(width("b") * 2.0, width("whole")), "{}", width("b"));
+        // (what is asked for is the size of its letters, whatever the face makes of its size)
+        assert!(
+            is_near(width("b_half"), width("half")),
+            "{}",
+            width("b_half")
+        );
     }
 
     /// A machine without Arial has nothing to test here

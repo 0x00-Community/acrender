@@ -98,8 +98,8 @@ pub struct TextLayout {
     /// acrender: the ascent and descent (layout units) of the first available fonts of the inline
     /// elements that have no text of their own to tell them, where that is not the root's font
     pub(crate) fonts_without_text: std::collections::HashMap<NodeId, (f32, f32)>,
-    /// acrender: the capitals of the text with `font-variant-caps` that its font has none for
-    pub(crate) caps: crate::small_caps::CapsOfText,
+    /// acrender: how the text is shown that is other than its styles say, by its fonts
+    pub(crate) fonts: crate::text_fonts::FontsOfText,
     /// acrender: the atomic boxes with `vertical-align: middle`, with how far over the baseline of what
     /// they are in their middle is (CSS px): half the height of an `x`
     pub(crate) on_middle: std::collections::HashMap<NodeId, f32>,
@@ -208,7 +208,7 @@ impl LinePiece {
     /// that is of the same element and kind; `parent` is the inline element an atomic inline box is
     /// right in, if it is in one and takes a place in the line
     pub(crate) fn add(
-        (pieces, caps): (&mut Vec<LinePiece>, &crate::small_caps::CapsOfText),
+        (pieces, fonts): (&mut Vec<LinePiece>, &crate::text_fonts::FontsOfText),
         (index, line): (usize, &parley::Line<'_, TextBrush>),
         item: &parley::PositionedLayoutItem<'_, TextBrush>,
         parent: impl FnOnce(NodeId) -> Option<NodeId>,
@@ -217,7 +217,7 @@ impl LinePiece {
         let (node, run, x0, x1) = match item {
             parley::PositionedLayoutItem::GlyphRun(run) => {
                 if run.advance() > 0.0 {
-                    let ((ascent, descent), baseline) = (caps.font_height(run), run.baseline());
+                    let ((ascent, descent), baseline) = (fonts.font_height(run), run.baseline());
                     area = (baseline - ascent, baseline + descent);
                 }
                 let ends = (run.offset(), run.offset() + run.advance());

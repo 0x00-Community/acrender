@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::node::SpecialElementData;
+use crate::text_fonts::Fonts;
 use crate::{BaseDocument, NodeId};
 
 /// The files chosen in a file input, as far as they are shown
@@ -112,9 +113,11 @@ impl BaseDocument {
             - button.size.width
             - button.margin.horizontal_components().sum();
         let scale = self.viewport.scale();
-        let style = crate::acss_to_parley::style(input, style, node.language());
+        let own = crate::acss_to_parley::style(input, style, node.language());
 
         let mut fonts = (self.font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let in_fonts = Fonts::of(&mut fonts, style, &self.nodes.web_fonts);
+        let style = in_fonts.first().styled(own, style);
         let marked = format!("{text}\u{2026}");
         crate::fonts::seed_fallbacks(&mut fonts.collection, &marked);
         let mut builder = (self.layout_ctx).tree_builder(&mut fonts, scale, true, &style);

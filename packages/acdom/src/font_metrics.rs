@@ -3,6 +3,7 @@
 
 use std::sync::Mutex;
 
+use acss::values::font_features::{AdjustOf, FontSizeAdjustOf};
 use parley::fontique::{Query, QueryFont, QueryStatus};
 use parley::{FontContext, FontVariation};
 use skrifa::MetadataProvider as _;
@@ -29,16 +30,118 @@ fn find_font_for(query: &mut Query, ch: char) -> Option<QueryFont> {
     font
 }
 
+fn location_of(
+    font: &skrifa::FontRef<'_>,
+    variations: &[FontVariation],
+) -> skrifa::instance::Location {
+    let axis = |v: &FontVariation| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value);
+    font.axes().location(variations.iter().map(axis))
+}
+
+/// acrender: what `font-size-adjust` asks for: a metric of the font, and how much of the font size it is
+type Ratio = (&'static str, f32);
+
+fn ratio_of(style: &acss::ComputedStyle) -> Option<Ratio> {
+    match style.groups.font_size_adjust() {
+        FontSizeAdjustOf::Metric(metric, AdjustOf::Number(ratio)) => Some((metric, *ratio)),
+        FontSizeAdjustOf::None | FontSizeAdjustOf::Metric(_, AdjustOf::FromFont) => None,
+    }
+}
+
+/// acrender: the size of text of `size` in `font` with `font-size-adjust` (css-fonts-5 § 3.3); that of one
+/// that has not the metric stays
+fn size_in(
+    font: &skrifa::FontRef<'_>,
+    location: LocationRef<'_>,
+    size: f32,
+    ratio: Option<Ratio>,
+) -> f32 {
+    let Some((metric, ratio)) = ratio else {
+        return size;
+    };
+    let metrics = Metrics::new(font, Size::unscaled(), location);
+    let units = f32::from(metrics.units_per_em);
+    let glyph = |c| Charmap::new(font).map(c);
+    let across = |c| GlyphMetrics::new(font, Size::unscaled(), location).advance_width(glyph(c)?);
+    let its = match metric {
+        "cap-height" => metrics.cap_height,
+        "ch-width" => across('0'),
+        "ic-width" => across('\u{6c34}').or(Some(units)),
+        "ic-height" => {
+            let heights = font.vhea().and_then(|_| font.vmtx()).ok();
+            let own = heights.and_then(|heights| heights.advance(glyph('\u{6c34}')?));
+            own.map(f32::from)
+                .or(Some(metrics.ascent - metrics.descent))
+        }
+        _ => metrics.x_height,
+    };
+    match its.filter(|its| *its > 0.0 && units > 0.0) {
+        Some(its) => size * ratio * units / its,
+        None => size,
+    }
+}
+
+/// acrender: the size of text styled `style` in `font` with its axes at `variations`, in px, where
+/// `font-size-adjust` gives it one
+pub(crate) fn adjusted_size(
+    font: &QueryFont,
+    style: &acss::ComputedStyle,
+    variations: &[FontVariation],
+) -> Option<f32> {
+    let ratio = ratio_of(style)?;
+    let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+    let location = location_of(&font, variations);
+    let size = crate::acss_to_parley::font_size(style);
+    Some(size_in(&font, (&location).into(), size, Some(ratio)))
+}
+
+/// acrender: the first available font of text styled `style`, and its font size there, in px
+fn first_font(font_ctx: &mut FontContext, style: &acss::ComputedStyle) -> (Option<QueryFont>, f32) {
+    let font = query_for(font_ctx, style).first_available_font();
+    let size = font.as_ref().and_then(|font| {
+        adjusted_size(font, style, &crate::acss_to_parley::font_variations(style))
+    });
+    (
+        font,
+        size.unwrap_or_else(|| crate::acss_to_parley::font_size(style)),
+    )
+}
+
+/// acrender: those of `font` at `size` with its axes at `variations`, in whole pixels
+pub(crate) fn ascent_and_descent(
+    font: &QueryFont,
+    size: f32,
+    variations: &[FontVariation],
+) -> Option<(f32, f32)> {
+    let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+    let location = location_of(&font, variations);
+    let metrics = Metrics::new(&font, Size::new(size), &location);
+    Some((metrics.ascent.round(), -metrics.descent.round()))
+}
+
+/// How text is measured: its font size, the device pixels of a px, and `font-size-adjust`
+#[derive(Clone, Copy)]
+struct Asked {
+    size: f32,
+    scale: f32,
+    ratio: Option<Ratio>,
+}
+
 /// Scales the advance the same way as Parley's shaped glyph advances (font units × size / upem)
 /// rather than with skrifa's FreeType-compatible fixed-point scale, so that `ch`/`ic`
 /// lengths exactly match the width of the corresponding laid-out text.
 fn advance_of(
     query: &mut Query,
     ch: char,
-    font_size: f32,
+    (size, ratio): (f32, Option<Ratio>),
     variations: &[FontVariation],
 ) -> Option<f32> {
-    advances_of(query, ch, (font_size, 1.0), variations).map(|(across, _)| across)
+    let asked = Asked {
+        size,
+        scale: 1.0,
+        ratio,
+    };
+    advances_of(query, ch, asked, variations).map(|(across, _)| across)
 }
 
 /// The same, and how much of a vertical line it takes when it stands upright there
@@ -46,16 +149,12 @@ fn advance_of(
 fn advances_of(
     query: &mut Query,
     ch: char,
-    (font_size, scale): (f32, f32),
+    asked: Asked,
     variations: &[FontVariation],
 ) -> Option<(f32, f32)> {
     let font = find_font_for(query, ch)?;
     let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-    let location = font_ref.axes().location(
-        variations
-            .iter()
-            .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
-    );
+    let location = location_of(&font_ref, variations);
     let location_ref = LocationRef::from(&location);
     let upem = Metrics::new(&font_ref, Size::unscaled(), location_ref).units_per_em;
     if upem == 0 {
@@ -65,6 +164,8 @@ fn advances_of(
     let char_map = Charmap::new(&font_ref);
     let glyph_id = char_map.map(ch)?;
     let advance = glyph_metrics.advance_width(glyph_id)?;
+    let scale = asked.scale;
+    let font_size = size_in(&font_ref, location_ref, asked.size, asked.ratio);
     let unit = font_size / f32::from(upem);
     let own = (font_ref.vhea().and_then(|_| font_ref.vmtx()).ok())
         .and_then(|heights| heights.advance(glyph_id));
@@ -80,17 +181,15 @@ fn advances_of(
 
 fn metrics_of(
     query: &mut Query,
-    (font_size, scale): (f32, f32),
+    asked: Asked,
     variations: &[FontVariation],
 ) -> Option<(f32, Option<f32>, Option<f32>)> {
     let font = query.first_available_font()?;
     let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-    let location = font_ref.axes().location(
-        variations
-            .iter()
-            .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
-    );
+    let location = location_of(&font_ref, variations);
     let location_ref = LocationRef::from(&location);
+    let scale = asked.scale;
+    let font_size = size_in(&font_ref, location_ref, asked.size, asked.ratio);
     let metrics = Metrics::new(&font_ref, Size::new(font_size), location_ref);
     // Line spacing as Parley's LineHeight::NORMAL lays out a line: ascent + descent + leading, each
     // in whole device pixels
@@ -108,18 +207,13 @@ struct Measured {
     ic: Option<(f32, f32)>,
 }
 
-fn measure(
-    query: &mut Query,
-    (font_size, scale): (f32, f32),
-    variations: &[FontVariation],
-) -> Measured {
-    let zero = advances_of(query, '0', (font_size, scale), variations);
-    let ic = advances_of(query, '\u{6C34}', (font_size, scale), variations);
-    let (line_spacing, x_height, cap_height) =
-        match metrics_of(query, (font_size, scale), variations) {
-            Some((spacing, x_height, cap_height)) => (Some(spacing), x_height, cap_height),
-            None => (None, None, None),
-        };
+fn measure(query: &mut Query, asked: Asked, variations: &[FontVariation]) -> Measured {
+    let zero = advances_of(query, '0', asked, variations);
+    let ic = advances_of(query, '\u{6C34}', asked, variations);
+    let (line_spacing, x_height, cap_height) = match metrics_of(query, asked, variations) {
+        Some((spacing, x_height, cap_height)) => (Some(spacing), x_height, cap_height),
+        None => (None, None, None),
+    };
     Measured {
         line_spacing: line_spacing.filter(|s| *s > 0.0),
         x_height,
@@ -183,7 +277,12 @@ pub(crate) fn acss_font_metrics(
             })
         })
         .collect();
-    let measured = measure(&mut query, (font_size, scale), &variations);
+    let asked = Asked {
+        size: font_size,
+        scale,
+        ratio: face.size_adjust,
+    };
+    let measured = measure(&mut query, asked, &variations);
     Some(acss::FontMetrics {
         line_spacing: measured.line_spacing,
         x_height: measured.x_height.filter(|xh| *xh != 0.0),
@@ -244,7 +343,8 @@ pub(crate) fn space_advance(font_ctx: &Mutex<FontContext>, style: &acss::Compute
     let mut fonts = (font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
     let size = crate::acss_to_parley::font_size(style);
     let variations = crate::acss_to_parley::font_variations(style);
-    let advance = advance_of(&mut query_for(&mut fonts, style), ' ', size, &variations);
+    let asked = (size, ratio_of(style));
+    let advance = advance_of(&mut query_for(&mut fonts, style), ' ', asked, &variations);
     advance.unwrap_or(size * 0.5)
 }
 
@@ -267,16 +367,11 @@ pub(crate) fn text_line(
     style: &acss::ComputedStyle,
     scale: f32,
 ) -> TextLine {
-    let size = crate::acss_to_parley::font_size(style);
     let variations = crate::acss_to_parley::font_variations(style);
-    let font = query_for(font_ctx, style).first_available_font();
+    let (font, size) = first_font(font_ctx, style);
     let metrics = font.and_then(|font| {
         let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-        let location = font.axes().location(
-            variations
-                .iter()
-                .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
-        );
+        let location = location_of(&font, &variations);
         Some(Metrics::new(&font, Size::new(size * scale), &location))
     });
     let (ascent, descent, leading, cap_height) = match metrics {
@@ -322,16 +417,12 @@ pub(crate) fn text_edges(
     style: &acss::ComputedStyle,
     scale: f32,
 ) -> TextEdges {
-    let em = crate::acss_to_parley::font_size(style) * scale;
     let variations = crate::acss_to_parley::font_variations(style);
-    let font = query_for(font_ctx, style).first_available_font();
+    let (font, size) = first_font(font_ctx, style);
+    let em = size * scale;
     let edges = font.and_then(|font| {
         let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-        let location = font.axes().location(
-            variations
-                .iter()
-                .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
-        );
+        let location = location_of(&font, &variations);
         let metrics = Metrics::new(&font, Size::new(em), &location);
         let unit = em / f32::from(metrics.units_per_em.max(1));
         let (ascent, descent) = (metrics.ascent.round(), (-metrics.descent).round());
@@ -409,7 +500,8 @@ pub(crate) fn zero_advance(font_ctx: &Mutex<FontContext>, style: &acss::Computed
     let mut fonts = (font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
     let size = style.font_size();
     let variations = crate::acss_to_parley::font_variations(style);
-    let advance = advance_of(&mut query_for(&mut fonts, style), '0', size, &variations);
+    let asked = (size, ratio_of(style));
+    let advance = advance_of(&mut query_for(&mut fonts, style), '0', asked, &variations);
     f64::from(advance.unwrap_or(size * 0.5))
 }
 
@@ -426,12 +518,9 @@ pub(crate) fn line_metrics(
     let em = f64::from(font_size);
     let metrics = font.as_ref().and_then(|font| {
         let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-        let location = font.axes().location(
-            variations
-                .iter()
-                .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
-        );
-        Some(Metrics::new(&font, Size::new(font_size), &location))
+        let location = location_of(&font, &variations);
+        let size = size_in(&font, (&location).into(), font_size, ratio_of(style));
+        Some(Metrics::new(&font, Size::new(size), &location))
     });
     let Some(metrics) = metrics else {
         return LineMetrics {
@@ -495,16 +584,11 @@ pub struct BaseLines {
 
 /// acrender: those of the first available font of text styled `style`
 pub(crate) fn base_lines(font_ctx: &mut FontContext, style: &acss::ComputedStyle) -> BaseLines {
-    let em = crate::acss_to_parley::font_size(style);
     let variations = crate::acss_to_parley::font_variations(style);
-    let font = query_for(font_ctx, style).first_available_font();
+    let (font, em) = first_font(font_ctx, style);
     let lines = font.and_then(|font| {
         let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-        let location = font.axes().location(
-            variations
-                .iter()
-                .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
-        );
+        let location = location_of(&font, &variations);
         let metrics = Metrics::new(&font, Size::new(em), &location);
         let unit = em / f32::from(metrics.units_per_em.max(1));
         let line = |tag: &[u8; 4]| Some(f32::from(base_line(&font, tag)?) * unit);

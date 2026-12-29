@@ -17,6 +17,7 @@ use acss::values::text::SpacingOf;
 
 use crate::node::TextBrush;
 use crate::small_caps::Caps;
+use crate::text_fonts::Shown;
 
 /// The Parley types the conversions produce
 pub(crate) mod parley {
@@ -101,6 +102,12 @@ fn with_default_family(
     families
 }
 
+/// The families of text styled `style`
+pub(crate) fn font_families(style: &ComputedStyle) -> Vec<parley::FontFamilyName<'static>> {
+    let families = style.groups.font_family().0.iter();
+    with_default_family(families.map(font_family_name).collect())
+}
+
 /// The families of a canvas `font`'s family list (CSS text) as element text has them: system
 /// aliases as generics, serif at the end; unparsable entries are skipped
 pub(crate) fn canvas_families(list: &str) -> Vec<parley::FontFamilyName<'static>> {
@@ -152,7 +159,23 @@ fn tag(name: &str) -> Option<parley::Tag> {
 /// sets to the used font size in px (as Chrome does; a font without the axis ignores it). macOS's
 /// system font has the axis: without it, 15px text drew with the display cut, 15% narrower.
 pub(crate) fn font_variations(style: &ComputedStyle) -> Vec<parley::FontVariation> {
-    let mut out: Vec<parley::FontVariation> = match &style.groups.font_variation_settings().0 {
+    let mut out = font_variation_settings(style);
+    if let Some(opsz) = optical_size_at(style, font_size(style))
+        && !out.iter().any(|v| v.tag == opsz.tag)
+    {
+        out.insert(0, opsz);
+    }
+    out
+}
+
+/// acrender: the optical size of text in a font of `size`, unless the style has none
+pub(crate) fn optical_size_at(style: &ComputedStyle, size: f32) -> Option<parley::FontVariation> {
+    let is_auto = *style.groups.font_optical_sizing() == keywords::FontOpticalSizing::Auto;
+    is_auto.then(|| optical_size(size))
+}
+
+pub(crate) fn font_variation_settings(style: &ComputedStyle) -> Vec<parley::FontVariation> {
+    let out: Vec<parley::FontVariation> = match &style.groups.font_variation_settings().0 {
         SettingsOf::Normal => Vec::new(),
         SettingsOf::List(list) => list
             .iter()
@@ -164,12 +187,6 @@ pub(crate) fn font_variations(style: &ComputedStyle) -> Vec<parley::FontVariatio
             })
             .collect(),
     };
-    let opsz = optical_size(font_size(style));
-    if *style.groups.font_optical_sizing() == keywords::FontOpticalSizing::Auto
-        && !out.iter().any(|v| v.tag == opsz.tag)
-    {
-        out.insert(0, opsz);
-    }
     out
 }
 
@@ -295,17 +312,18 @@ fn text_rendering(input: keywords::TextRendering, out: &mut Vec<parley::FontFeat
 /// The full list of OpenType font features for a computed font style. css-fonts-4 feature
 /// precedence: the `font-variant-*` features first, `font-feature-settings` last so it wins. The
 /// list is sorted by tag keeping, for a tag given more than once, the last (highest precedence)
-/// value. `caps` is how the font has the capitals of `font-variant-caps`
-pub(crate) fn font_features(style: &ComputedStyle, caps: Caps) -> Vec<parley::FontFeature> {
-    let mut features = Vec::new();
+/// value. `shown` is how the font has it
+pub(crate) fn font_features(style: &ComputedStyle, shown: Shown<'_>) -> Vec<parley::FontFeature> {
+    let mut features = shown.features_of_face().to_vec();
     let groups = &style.groups;
     text_rendering(*groups.text_rendering(), &mut features);
     font_kerning(*groups.font_kerning(), &mut features);
     font_variant_ligatures(groups.font_variant_ligatures(), &mut features);
-    font_variant_caps(*groups.font_variant_caps(), caps, &mut features);
+    font_variant_caps(*groups.font_variant_caps(), shown.caps, &mut features);
     font_variant_numeric(style, &mut features);
     font_variant_east_asian(groups.font_variant_east_asian(), &mut features);
     font_variant_position(*groups.font_variant_position(), &mut features);
+    features.extend_from_slice(shown.alternates());
     font_feature_settings(style, &mut features);
 
     let mut last: Vec<parley::FontFeature> = Vec::with_capacity(features.len());
@@ -587,14 +605,7 @@ pub(crate) fn style(
         ComputedLineHeight::Normal => parley::LineHeight::NORMAL,
         _ => parley::LineHeight::Absolute(used_line_height(style, font_size, zoom)),
     };
-    let families = with_default_family(
-        groups
-            .font_family()
-            .0
-            .iter()
-            .map(font_family_name)
-            .collect(),
-    );
+    let families = font_families(style);
 
     let parley_engine::LineBreakConfig {
         word_break,
@@ -609,7 +620,10 @@ pub(crate) fn style(
         font_style: font_style(style),
         font_weight: font_weight(style),
         font_variations: parley::FontVariations::List(Cow::Owned(font_variations(style))),
-        font_features: parley::FontFeatures::List(Cow::Owned(font_features(style, Caps::Own))),
+        font_features: parley::FontFeatures::List(Cow::Owned(font_features(
+            style,
+            Shown::plain(Caps::Own),
+        ))),
         locale: language,
         line_height,
         vertical_align: vertical_align(style),

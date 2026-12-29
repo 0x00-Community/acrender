@@ -26,7 +26,8 @@ use crate::{
     layout::replaced::is_inline_box_element,
     layout::text_transform::{CaseTransform, TextTransformer, upper_case},
     node::{ListItemLayout, ListItemLayoutPosition, Marker, TextBrush, TextLayout},
-    small_caps::{Caps, CapsOfText},
+    small_caps::Caps,
+    text_fonts::{FontsOfText, Shown, is_by_font, selects_emoji},
 };
 
 /// acrender: one step of [`build_inline_layout_into`]: a node to add, with the element whose style its
@@ -98,10 +99,16 @@ const IDEOGRAPHIC_SPACE: char = '\u{3000}';
 /// acrender: whether `font-variant-caps` asks for anything in text of `node`
 fn has_caps(nodes: &crate::NodeTree, node: &crate::Node) -> bool {
     let first = nodes.first_line_style(node.id);
-    let styles = first.into_iter().chain(node.style());
-    styles
-        .into_iter()
-        .any(|style| *style.groups.font_variant_caps() != FontVariantCaps::Normal)
+    let mut styles = first.into_iter().chain(node.style());
+    styles.any(|style| *style.groups.font_variant_caps() != FontVariantCaps::Normal)
+}
+
+/// acrender: whether text of `node` may be shown other than its style says: with made capitals, or by the
+/// font it is in
+fn is_shown_apart(nodes: &crate::NodeTree, node: &crate::Node) -> bool {
+    let first = nodes.first_line_style(node.id);
+    let mut styles = first.into_iter().chain(node.style());
+    has_caps(nodes, node) || styles.any(|style| is_by_font(style, &nodes.web_fonts))
 }
 
 /// acrender: whether text in this style may break between any two characters
@@ -170,6 +177,20 @@ fn push_wide_spaces(
     if !rest.is_empty() {
         push(builder, rest);
     }
+}
+
+/// acrender: what is to know of the elements of a text before it is shaped
+#[derive(Default)]
+struct TextElements {
+    /// Those without text right in them whose font is not the root's
+    without_text: Vec<NodeId>,
+    /// The boxes that have their middle on that of an `x`
+    on_middle: Vec<NodeId>,
+    /// Those whose text is not shown in all fonts as their style says, and whether it says of characters
+    /// whether they are emoji
+    apart: Vec<(NodeId, bool)>,
+    /// Whether some of the text wraps and some does not
+    wraps_differ: bool,
 }
 
 /// What the letters of a text are apart by: the tabs in it, the ruby and the punctuation
@@ -316,7 +337,7 @@ fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
 fn push_inside_marker(
     builder: &mut TreeBuilder<TextBrush>,
     (breaks, bidi, upright): (&mut Sources<NodeId>, &mut Bidi, &mut super::Upright),
-    (nodes, widened, caps): (&crate::NodeTree, &super::justify::Widened, &CapsOfText),
+    (nodes, widened, fonts): (&crate::NodeTree, &super::justify::Widened, &FontsOfText),
     item: &crate::Node,
 ) {
     let Some(ListItemLayout {
@@ -339,9 +360,9 @@ fn push_inside_marker(
         return;
     };
     let own = marker_style(item.id, *node, style, item.language());
-    let scale = caps.scale;
-    let caps = caps.of(TextBrush::from_id(*node));
-    builder.push_style_span(caps.styled(own, style));
+    let scale = fonts.scale;
+    let fonts = fonts.of(TextBrush::from_id(*node));
+    builder.push_style_span(fonts.first().styled(own, style));
     match marker {
         Marker::String(text) => {
             let apart = bidi.isolate(text, *style.groups.direction(), builder, breaks);
@@ -353,11 +374,13 @@ fn push_inside_marker(
                 mark: |_: &mut TreeBuilder<TextBrush>| {},
             };
             let of_text = (&**style, item.language(), scale);
-            let of_upright = (*node, &**style, caps);
-            upright.push(builder, text, of_upright, |builder, text| {
-                caps.push(builder, text, of_text, |builder, text| {
-                    widened.push(builder, text, spacing, behind, |builder, text| {
-                        builder.push_text(text);
+            fonts.push(builder, text, (style, scale), |builder, text, shown| {
+                let of_upright = (*node, &**style, shown);
+                upright.push(builder, text, of_upright, |builder, text| {
+                    shown.push(builder, text, of_text, |builder, text| {
+                        widened.push(builder, text, spacing, behind, |builder, text| {
+                            builder.push_text(text);
+                        });
                     });
                 });
             });
@@ -441,21 +464,26 @@ fn build_with_marks(
     // holds the font context until it is built)
     let mut scripts = crate::fonts::TextScripts::default();
     let root_wraps = root_node_style.is_none_or(|style| wraps(style));
-    let (without_text, on_middle, capped, mixed) = add_text_scripts(
+    let elements = add_text_scripts(
         nodes,
         (inline_context_root_node_id, root_wraps),
         true,
         &mut scripts,
         font_ctx,
     );
-    if mixed {
+    if elements.wraps_differ {
         unwrapped(&mut parley_style);
     }
     scripts.seed(&mut font_ctx.collection);
-    let caps = CapsOfText::find(nodes, capped, font_ctx, scale);
-    text_layout.on_middle = half_x_heights(nodes, inline_context_root_node_id, on_middle, font_ctx);
+    let fonts = FontsOfText::find(nodes, elements.apart, font_ctx, scale);
+    text_layout.on_middle = half_x_heights(
+        nodes,
+        inline_context_root_node_id,
+        elements.on_middle,
+        font_ctx,
+    );
     text_layout.middles = super::Middles::find(nodes, inline_context_root_node_id, font_ctx, scale);
-    text_layout.fonts_without_text = (without_text.into_iter())
+    text_layout.fonts_without_text = (elements.without_text.into_iter())
         .filter_map(|id| {
             let line = crate::font_metrics::text_line(font_ctx, nodes[id].style()?, scale);
             Some((id, (line.ascent * scale, line.descent * scale)))
@@ -464,7 +492,7 @@ fn build_with_marks(
 
     let own_brush = TextBrush::from_id(inline_context_root_node_id);
     if let Some(style) = root_node_style {
-        parley_style = caps.of(own_brush).styled(parley_style, style);
+        parley_style = fonts.of(own_brush).first().styled(parley_style, style);
     }
 
     // acrender: the first line, when it has styles of its own. Parley makes all lines at least as high
@@ -484,7 +512,7 @@ fn build_with_marks(
             white_space_collapse: normal.white_space_collapse,
             text_wrap_mode: normal.text_wrap_mode,
             overflow_wrap: normal.overflow_wrap,
-            ..caps.of(brush).styled(own, style)
+            ..fonts.of(brush).first().styled(own, style)
         }
     });
     let strut = first_line_style
@@ -517,7 +545,7 @@ fn build_with_marks(
     builder.set_base_direction(base_direction);
 
     // Render position-inside list items
-    let mut breaks = Sources::new(mixed); // acrender
+    let mut breaks = Sources::new(elements.wraps_differ); // acrender
     let before = std::mem::take(&mut text_layout.spacing);
     let is_first = narrow.is_none();
     let mut spacing = super::spacing::Building::new(before, narrow); // acrender
@@ -530,7 +558,7 @@ fn build_with_marks(
     text_layout.unfitted = None; // acrender: of text that was another one
     // (its lines are known, and end after so many characters)
     let has_lines = !spacing.widened.is_empty() || text_layout.hyphens.is_settled();
-    let own = (nodes, &spacing.rooms, &caps);
+    let own = (nodes, &spacing.rooms, &fonts);
     let mut bidi = Bidi::with(marks, base_direction);
     let added = (&mut breaks, &mut bidi, &mut upright);
     push_inside_marker(&mut builder, added, own, root_node);
@@ -559,7 +587,12 @@ fn build_with_marks(
         })
         .is_some_and(|controls| bidi.open(controls, &mut builder, &mut breaks));
     let own = (first_line, old_end);
-    let mut spans = OpenSpans::new((nodes, &caps, mixed), &mut builder, &parley_style, own);
+    let mut spans = OpenSpans::new(
+        (nodes, &fonts, elements.wraps_differ),
+        &mut builder,
+        &parley_style,
+        own,
+    );
     build_inline_layout_recursive(
         &mut builder,
         (
@@ -573,7 +606,11 @@ fn build_with_marks(
         nodes,
         content,
         inline_context_root_node_id,
-        (scale, (&text_layout.on_middle, &text_layout.middles), &caps),
+        (
+            scale,
+            (&text_layout.on_middle, &text_layout.middles),
+            &fonts,
+        ),
         &mut upright,
     );
     if overridden {
@@ -612,7 +649,7 @@ fn build_with_marks(
     text_layout.generation = nodes.next_text_generation(); // acrender
     text_layout.pieces.clear(); // acrender: of lines no longer there
     text_layout.empty_spans = empty_spans; // acrender
-    text_layout.caps = caps; // acrender
+    text_layout.fonts = fonts; // acrender
     text_layout.upright = upright; // acrender
     text_layout.after_boxes = after_boxes; // acrender
     text_layout.breaks = numbered(line_breaks, &text_layout.text); // acrender
@@ -703,22 +740,17 @@ fn build_with_marks(
     /// nodes, generated content and list markers, through inline elements and `display:
     /// contents`, not into inline boxes (their own contexts). In document order, with a stack of
     /// its own rather than recursively, as inline content can nest deeper than a thread's stack
-    /// holds frames. The document's faces it would be shown in are asked for. Gives the inline
-    /// elements without text right in them whose font is not the root's, the boxes that have their
-    /// middle on that of an `x`, and whether some of the text wraps and some does not
+    /// holds frames. The document's faces it would be shown in are asked for
     fn add_text_scripts(
         nodes: &crate::NodeTree,
         (node_id, root_wraps): (NodeId, bool),
         root: bool,
         scripts: &mut crate::fonts::TextScripts,
         font_ctx: &mut FontContext,
-    ) -> (Vec<NodeId>, Vec<NodeId>, Vec<NodeId>, bool) {
-        let mut mixed = false;
-        let mut capped = Vec::new();
-        let mut on_middle = Vec::new();
+    ) -> TextElements {
+        let mut elements = TextElements::default();
         let inline_root = node_id;
         let root_style = nodes[inline_root].style();
-        let mut without_text = Vec::new();
         let mut add = |text: &str, styled: Option<&crate::Node>| {
             scripts.add(text);
             if let Some(style) = styled.and_then(crate::Node::style) {
@@ -738,8 +770,13 @@ fn build_with_marks(
                     add(&data.content, parent);
                     if let Some(parent) = parent.filter(|parent| has_caps(nodes, parent)) {
                         add(&upper_case(&data.content, parent.language()), Some(parent));
-                        capped.push(parent.id);
                     }
+                    let selects_emoji = selects_emoji(&data.content);
+                    let is_apart = |parent: &&crate::Node| is_shown_apart(nodes, parent);
+                    let parent = parent.filter(|parent| selects_emoji || is_apart(parent));
+                    elements
+                        .apart
+                        .extend(parent.map(|parent| (parent.id, selects_emoji)));
                 }
                 NodeData::Element(element) | NodeData::AnonymousBlock(element) => {
                     if !root {
@@ -755,17 +792,18 @@ fn build_with_marks(
                             if (node.style())
                                 .is_some_and(|style| acss_to_parley::is_on_middle(style))
                             {
-                                on_middle.push(node_id);
+                                elements.on_middle.push(node_id);
                             }
                             continue;
                         }
-                        mixed |= node.style().is_some_and(|style| wraps(style) != root_wraps)
-                            || (!root_wraps && element.name.local == local_name!("wbr"));
+                        elements.wraps_differ |=
+                            node.style().is_some_and(|style| wraps(style) != root_wraps)
+                                || (!root_wraps && element.name.local == local_name!("wbr"));
                     }
                     // a line is as high as the first font of the elements in it, text or not
                     add(" ", Some(node));
-                    if has_caps(nodes, node) {
-                        capped.push(node.id);
+                    if is_shown_apart(nodes, node) {
+                        elements.apart.push((node.id, false));
                     }
                     if let Some(ListItemLayout {
                         marker: Marker::String(marker),
@@ -775,10 +813,10 @@ fn build_with_marks(
                     {
                         let drawn = nodes.get(*drawn);
                         add(marker, drawn);
-                        capped.extend(
+                        elements.apart.extend(
                             drawn
-                                .filter(|drawn| has_caps(nodes, drawn))
-                                .map(|drawn| drawn.id),
+                                .filter(|drawn| is_shown_apart(nodes, drawn))
+                                .map(|drawn| (drawn.id, false)),
                         );
                     }
                     let inside = nodes.inline_content(inline_root, node);
@@ -791,14 +829,14 @@ fn build_with_marks(
                         && !inside.iter().any(has_text)
                         && !crate::node::same_first_font(style, of_root)
                     {
-                        without_text.push(node_id);
+                        elements.without_text.push(node_id);
                     }
                     pending.extend(inside.into_iter().rev().map(|child| (child, false)));
                 }
                 NodeData::Comment { .. } | NodeData::Document(_) => {}
             }
         }
-        (without_text, on_middle, capped, mixed)
+        elements
     }
 
     /// acrender: adds `content` and what is in it to `builder` in document order, with a stack of
@@ -824,10 +862,10 @@ fn build_with_marks(
         nodes: &crate::NodeTree,
         content: Vec<NodeId>,
         root: NodeId,
-        (scale, (on_middle, middles), caps): (
+        (scale, (on_middle, middles), fonts): (
             f32,
             (&HashMap<NodeId, f32>, &super::Middles),
-            &CapsOfText,
+            &FontsOfText,
         ),
         upright: &mut super::Upright,
     ) {
@@ -1116,7 +1154,7 @@ fn build_with_marks(
                                     ),
                                 });
                                 if starts {
-                                    let own = (nodes, &spacing.rooms, caps);
+                                    let own = (nodes, &spacing.rooms, fonts);
                                     push_inside_marker(builder, (breaks, bidi, upright), own, node);
                                 }
                                 let inside: Vec<NodeId> = inside().collect();
@@ -1252,38 +1290,36 @@ fn build_with_marks(
                     let style = nodes[parent].style().filter(|_| soft);
                     let hyphenated = style.is_some_and(|style| Hyphenation::applies(style));
                     let unhyphenated = style.is_some_and(|style| hyphens::are_off(style));
-                    let own_caps = caps.of(brush);
-                    let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str| {
-                        spacing.push(
-                            builder,
-                            text,
-                            (&nodes[parent], letter_spacing_of(styles, styled), own_caps),
-                            |builder, text| match keeps_tabs {
+                    let own_spacing = letter_spacing_of(styles, styled);
+                    let mut push =
+                        |builder: &mut TreeBuilder<TextBrush>, text: &str, shown: Shown<'_>| {
+                            let of = (&nodes[parent], own_spacing, shown);
+                            spacing.push(builder, text, of, |builder, text| match keeps_tabs {
                                 true => tabs.push(builder, text, parent),
                                 false => {
                                     push_wide_spaces(builder, text, collapse, |builder, text| {
-                                        ruby.push(builder, text, letter_spacing_of(styles, styled))
+                                        ruby.push(builder, text, own_spacing)
                                     });
                                 }
-                            },
-                        );
-                    };
+                            });
+                        };
                     let of_text = styles
                         .of(&nodes[styled])
-                        .map(|style| (&**style, nodes[styled].language(), caps.scale));
-                    let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str| match of_text
-                    {
-                        Some(of_text) if own_caps != Caps::Own => {
-                            own_caps.push(builder, text, of_text, &mut push);
-                        }
-                        _ => push(builder, text),
-                    };
-                    let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str| match of_text
-                    {
-                        Some((style, ..)) => {
-                            upright.push(builder, text, (brush.id, style, own_caps), &mut push);
-                        }
-                        None => push(builder, text),
+                        .map(|style| (&**style, nodes[styled].language(), fonts.scale));
+                    let own_fonts = fonts.of(brush);
+                    let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str| {
+                        let Some(of_text) = of_text else {
+                            return push(builder, text, Shown::plain(Caps::Own));
+                        };
+                        let (style, _, scale) = of_text;
+                        own_fonts.push(builder, text, (style, scale), |builder, text, shown| {
+                            let of = (brush.id, style, shown);
+                            upright.push(builder, text, of, |builder, text| {
+                                shown.push(builder, text, of_text, |builder, text| {
+                                    push(builder, text, shown)
+                                });
+                            });
+                        });
                     };
                     // acrender: a line may end before text that does not wrap to fit it, like one
                     // after it, where the element around both has words break
