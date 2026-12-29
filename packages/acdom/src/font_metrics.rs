@@ -9,6 +9,7 @@ use skrifa::MetadataProvider as _;
 use skrifa::charmap::Charmap;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::metrics::{GlyphMetrics, Metrics};
+use skrifa::raw::TableProvider as _;
 
 fn find_font_for(query: &mut Query, ch: char) -> Option<QueryFont> {
     let mut font = None;
@@ -37,6 +38,17 @@ fn advance_of(
     font_size: f32,
     variations: &[FontVariation],
 ) -> Option<f32> {
+    advances_of(query, ch, (font_size, 1.0), variations).map(|(across, _)| across)
+}
+
+/// The same, and how much of a vertical line it takes when it stands upright there
+/// (`fonts::UprightFont`)
+fn advances_of(
+    query: &mut Query,
+    ch: char,
+    (font_size, scale): (f32, f32),
+    variations: &[FontVariation],
+) -> Option<(f32, f32)> {
     let font = find_font_for(query, ch)?;
     let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
     let location = font_ref.axes().location(
@@ -53,7 +65,17 @@ fn advance_of(
     let char_map = Charmap::new(&font_ref);
     let glyph_id = char_map.map(ch)?;
     let advance = glyph_metrics.advance_width(glyph_id)?;
-    Some(advance * (font_size / upem as f32))
+    let unit = font_size / f32::from(upem);
+    let own = (font_ref.vhea().and_then(|_| font_ref.vmtx()).ok())
+        .and_then(|heights| heights.advance(glyph_id));
+    let down = own.map_or_else(
+        || {
+            let font = Metrics::new(&font_ref, Size::new(font_size * scale), location_ref);
+            (font.ascent.round() - font.descent.round()) / scale
+        },
+        |height| f32::from(height) * unit,
+    );
+    Some((advance * unit, down))
 }
 
 fn metrics_of(
@@ -82,8 +104,8 @@ struct Measured {
     line_spacing: Option<f32>,
     x_height: Option<f32>,
     cap_height: Option<f32>,
-    zero_advance: Option<f32>,
-    ic_advance: Option<f32>,
+    zero: Option<(f32, f32)>,
+    ic: Option<(f32, f32)>,
 }
 
 fn measure(
@@ -91,8 +113,8 @@ fn measure(
     (font_size, scale): (f32, f32),
     variations: &[FontVariation],
 ) -> Measured {
-    let zero_advance = advance_of(query, '0', font_size, variations);
-    let ic_advance = advance_of(query, '\u{6C34}', font_size, variations);
+    let zero = advances_of(query, '0', (font_size, scale), variations);
+    let ic = advances_of(query, '\u{6C34}', (font_size, scale), variations);
     let (line_spacing, x_height, cap_height) =
         match metrics_of(query, (font_size, scale), variations) {
             Some((spacing, x_height, cap_height)) => (Some(spacing), x_height, cap_height),
@@ -102,8 +124,8 @@ fn measure(
         line_spacing: line_spacing.filter(|s| *s > 0.0),
         x_height,
         cap_height,
-        zero_advance,
-        ic_advance,
+        zero,
+        ic,
     }
 }
 
@@ -165,9 +187,11 @@ pub(crate) fn acss_font_metrics(
     Some(acss::FontMetrics {
         line_spacing: measured.line_spacing,
         x_height: measured.x_height.filter(|xh| *xh != 0.0),
-        zero_advance: measured.zero_advance,
+        zero_advance: measured.zero.map(|(across, _)| across),
         cap_height: measured.cap_height,
-        ic_width: measured.ic_advance,
+        ic_width: measured.ic.map(|(across, _)| across),
+        zero_height: measured.zero.map(|(_, down)| down),
+        ic_height: measured.ic.map(|(_, down)| down),
     })
 }
 

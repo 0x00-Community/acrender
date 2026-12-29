@@ -492,6 +492,37 @@ fn initial_letters_are_sunk_into_their_lines() {
 }
 
 #[test]
+fn units_of_characters_are_as_long_as_these() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<b class=k style=\"width: 1ic; height: 2ch\"></b>",
+            "0 0 200 90, 175 0 20 20",
+        ),
+        (
+            "writing-mode: vertical-rl; text-orientation: upright",
+            "<b class=k style=\"width: 1ic; height: 2ch\"></b>",
+            "0 0 200 90, 175 0 20 40",
+        ),
+        (
+            "writing-mode: vertical-rl; text-orientation: sideways",
+            "<b class=k style=\"width: 1ic; height: 2ch\"></b>",
+            "0 0 200 90, 178 0 20 20",
+        ),
+        (
+            "writing-mode: vertical-lr; text-orientation: upright",
+            "<b class=k style=\"width: 1ic; height: 2ch\"></b>",
+            "0 0 200 90, 5 0 20 40",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<b class=k style=\"width: 1ic; height: 2ch\"></b>",
+            "0 0 200 90, 2 70 20 20",
+        ),
+    ]);
+}
+
+#[test]
 fn an_inline_box_is_as_wide_as_its_lines() {
     check(&[
         (
