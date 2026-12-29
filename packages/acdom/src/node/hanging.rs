@@ -2,6 +2,10 @@
 
 use parley::{Brush, Cluster, Line, PositionedLayoutItem};
 
+/// How much apart (layout units) two places on a line are the same: what a line has is added up in more
+/// than one order
+const SAME: f32 = 0.01;
+
 /// acrender: where on `line` (along it, in layout units) the white space it ends with hangs: on
 /// its right, on its left in an RTL layout (`rtl`), as Parley places it; `None` when nothing
 /// hangs. Chrome takes collapsible white space there out of the line, so no fragment, background
@@ -65,13 +69,13 @@ fn behind_wide_characters<B: Brush>(line: &Line<'_, B>, rtl: bool) -> f32 {
 /// all of it hangs
 pub fn outside_hanging(x0: f32, x1: f32, strip: Option<(f32, f32)>) -> Option<(f32, f32)> {
     let (left, right) = match strip {
-        Some((s0, s1)) if x1 > s0 && x0 < s1 => match x1 > s1 {
+        Some((s0, s1)) if x1 > s0 && x0 < s1 => match x1 > s1 + SAME {
             true => (x0.max(s1), x1),
             false => (x0, x1.min(s0)),
         },
         _ => (x0, x1),
     };
-    (right > left).then_some((left, right))
+    (right > left + SAME).then_some((left, right))
 }
 
 /// acrender: the character that a caret before `byte` stands on (`caret-shape: block`): none behind the last one of
@@ -130,6 +134,23 @@ mod tests {
         edges
             .map(|(x0, x1)| (x0.round() as f32, x1.round() as f32))
             .collect()
+    }
+
+    #[test]
+    fn what_a_rounding_error_past_the_white_space_ends_with_it() {
+        let strip = Some((100.0, 104.5));
+        assert_eq!(
+            super::outside_hanging(0.0, 104.5 + 1e-5, strip),
+            Some((0.0, 100.0))
+        );
+        assert_eq!(
+            super::outside_hanging(100.0 - 1e-5, 104.5 + 1e-5, strip),
+            None
+        );
+        assert_eq!(
+            super::outside_hanging(100.0, 110.0, strip),
+            Some((104.5, 110.0))
+        );
     }
 
     #[test]
