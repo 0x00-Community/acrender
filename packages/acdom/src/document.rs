@@ -353,6 +353,10 @@ pub struct BaseDocument {
     /// acrender: what each `<canvas>` has drawn (2D context commands, in its bitmap's pixels), painted
     /// into its content box
     pub(crate) canvas_pictures: HashMap<NodeId, Arc<acde_scene::Scene>>,
+    /// acrender: the view transition that is on (see `view_transition.rs`)
+    pub(crate) view_transition: Option<Box<crate::view_transition::ViewTransition>>,
+    pub(crate) page_base: Option<acde_scene::peniko::Color>,
+    pub(crate) unshown_parts: Option<Box<crate::view_transition::UnshownParts>>,
     /// acrender: its shadow trees (see `shadow.rs`)
     pub(crate) shadows: crate::shadow::ShadowTrees,
     /// acrender: each `<video>`'s intrinsic size (its current frame's), laid out like an image's
@@ -596,6 +600,9 @@ impl BaseDocument {
             subdocs_wake_at: None,
             sub_document_nodes: HashSet::new(),
             canvas_pictures: HashMap::new(),
+            view_transition: None,
+            page_base: None,
+            unshown_parts: None,
             shadows: Default::default(),
             content_sizes: HashMap::new(),
             content_limits: HashMap::new(),

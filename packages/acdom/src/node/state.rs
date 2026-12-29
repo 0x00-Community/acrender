@@ -43,6 +43,8 @@ bitflags::bitflags! {
         const BUFFERING = 1 << 33;
         const MUTED = 1 << 34;
         const AUDIBLE = 1 << 35;
+        /// The root element while a view transition is shown (`view_transition.rs`)
+        const VIEW_TRANSITION = 1 << 36;
         const MEDIA = Self::PLAYING.bits() | Self::SEEKING.bits() | Self::BUFFERING.bits() | Self::MUTED.bits() | Self::AUDIBLE.bits();
         /// An element with one of these is in the top layer
         const TOP_LAYER = Self::FULLSCREEN.bits() | Self::MODAL.bits() | Self::POPOVER_OPEN.bits();

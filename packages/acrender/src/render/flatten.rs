@@ -1,17 +1,18 @@
 //! acrender: a frame from the fragments it is made of (see `cache`): each goes where the boxes
 //! around it put it, or where it is seen when they are in space (see acdom `layout::space`)
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use acde_scene::{ClipCommand, RenderCommand};
+use acdom::view_transition::TransitionPicture;
 use acdom::{BaseDocument, Homography, Node, NodeId, Plane};
 use kurbo::{Affine, BezPath, Point, Rect};
 use peniko::Fill;
 
 use super::{DocumentPainter, Phase};
-use crate::cache::{PaintCache, Piece, Run};
+use crate::cache::{PaintCache, Piece, Ref, Run, Shows};
 
 /// Where what is recorded in a plane of its own goes on the screen
 #[derive(Clone, Copy, PartialEq)]
@@ -22,7 +23,7 @@ pub(crate) enum Place {
 
 impl Place {
     /// `then` first
-    fn after(self, then: Affine) -> Self {
+    pub fn after(self, then: Affine) -> Self {
         match self {
             Place::Flat(place) => Place::Flat(place * then),
             Place::Seen(place) => Place::Seen(place * then),
@@ -63,6 +64,16 @@ impl Seat {
         }
     }
 
+    /// The seat of `node`, put at `at` without any transform of its own
+    pub fn untransformed(node: &Node, at: Place) -> Option<Self> {
+        let own = node.transform().as_deref().copied();
+        let own = own.filter(|_| node.space().is_none()).unwrap_or_default();
+        (own.determinant().abs() > 1e-12).then(|| Self {
+            place: at.after(own.inverse()),
+            space: None,
+        })
+    }
+
     /// The seat of `child`, which the fragment here has painted at `transform`
     pub fn of_child(&self, child: &Node, transform: Affine, scale: f64) -> Self {
         let at = self.place.after(PaintCache::place(child, transform, scale));
@@ -79,8 +90,7 @@ const MOST_PARTS: usize = 64;
 pub(crate) struct Flattening<'f> {
     cache: &'f PaintCache,
     dom: &'f BaseDocument,
-    pinned: &'f HashSet<NodeId>,
-    scale: f64,
+    painter: &'f DocumentPainter<'f, 'f>,
     /// What shows of the frame
     area: Rect,
     /// How many parts what is being appended is painted in
@@ -98,15 +108,14 @@ impl<'f> Flattening<'f> {
     /// `area`: what shows of the frame; `at`: how many commands it has already
     pub fn new(
         cache: &'f PaintCache,
-        painter: &'f DocumentPainter<'_, '_>,
+        painter: &'f DocumentPainter<'f, 'f>,
         area: Rect,
         at: usize,
     ) -> Self {
         Self {
             cache,
             dom: painter.dom,
-            pinned: &painter.pinned,
-            scale: painter.scale,
+            painter,
             area,
             parts: 1,
             at,
@@ -236,17 +245,40 @@ impl<'f> Flattening<'f> {
             }
             self.run(id, start..r.at, seat, boxes);
             start = r.at;
-            if let Some(child) = child {
-                let seat = seat.of_child(child, r.transform, self.scale);
+            if self.painter.is_left_out(r) {
+                continue;
+            }
+            if r.shows == Shows::Picture {
+                self.picture(r, seat.place);
+                continue;
+            }
+            if let Some(child) = child
+                && let Some(seat) = self.painter.seat_of(&seat, child, r)
+            {
                 // (one seen in perspective cannot be put there on its own)
                 let flat = matches!(seat.place, Place::Flat(_));
-                match flat && self.pinned.contains(&r.node) {
+                match flat && self.painter.pinned.contains(&r.node) {
                     true => self.deferred.push((r.node, seat)),
                     false => acdom::with_stack(|| self.add(r.node, r.phase, seat)),
                 }
             }
         }
         self.run(id, start..range.end, seat, boxes);
+    }
+
+    /// Appends what was recorded for the `::view-transition-old()` `r` is to
+    fn picture(&mut self, r: &Ref, place: Place) {
+        let picture = self.dom.transition_picture(r.node);
+        let Some(TransitionPicture::Old(commands, _)) = picture else {
+            return;
+        };
+        match place.after(r.transform) {
+            Place::Flat(transform) => self.push(commands.clone(), transform),
+            Place::Seen(seen) => {
+                let commands = crate::project::project(commands, &seen, self.area);
+                self.push(commands.into(), Affine::IDENTITY);
+            }
+        }
     }
 
     /// Appends the commands `range` of the fragment of `id`

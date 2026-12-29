@@ -781,6 +781,7 @@ impl DocumentMutator<'_> {
         let parent_is_in_doc = parent.flags.is_in_document();
 
         let children = mem::take(parent.dom_children_mut());
+        parent.children.retain(|id| !children.contains(id)); // acrender: of a host with an overlay
         self.mutations_occurred |= parent_is_in_doc && !children.is_empty();
         for child_id in children {
             self.process_removed_subtree(child_id);

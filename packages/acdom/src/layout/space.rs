@@ -24,7 +24,7 @@ use acss::values::shape::ClipPathOf;
 use acss::values::transform::{
     ComputedPerspective, ComputedRotate, ComputedScale, ComputedTranslate,
 };
-use acss::values::ui::WillChange;
+use acss::values::ui::{ViewTransitionName, WillChange};
 use kurbo::{Affine, Point, Rect};
 
 use crate::layout::display::DisplayInside;
@@ -123,6 +123,7 @@ pub(crate) fn keeps_depth(groups: &Groups) -> bool {
         && *groups.mix_blend_mode() == MixBlendMode::Normal
         && !groups.contain().flags().paint
         && *groups.content_visibility() == ContentVisibility::Visible
+        && *groups.view_transition_name() == ViewTransitionName::None
 }
 
 fn has_transform(groups: &Groups) -> bool {
@@ -188,7 +189,8 @@ impl Node {
         let around = || {
             let parent = self.parent_with_box()?;
             let style = parent.style().filter(|_| parent.is_transformable())?;
-            keeps_depth(&style.groups).then(|| parent.lays_out_items())
+            (keeps_depth(&style.groups) && !parent.is_shown_in_transition())
+                .then(|| parent.lays_out_items())
         };
         let is_layer = |is_item: bool| {
             *groups.position() != Position::Static
@@ -251,7 +253,7 @@ impl BaseDocument {
         let groups = &style.groups;
         let (moved, deep, one_sided) = (
             has_transform(groups),
-            keeps_depth(groups),
+            keeps_depth(groups) && !node.is_shown_in_transition(),
             hides_back(groups),
         );
         if node.shares_space() {
@@ -470,7 +472,7 @@ impl BaseDocument {
         let node = &self.nodes[id];
         let groups = node.style().map(|style| &style.groups);
         let hidden = groups.is_some_and(hides_back) && matrix.shows_back();
-        let deep = groups.is_some_and(keeps_depth);
+        let deep = groups.is_some_and(keeps_depth) && !node.is_shown_in_transition();
         let items = node.lays_out_items();
         let z_index = |child: &NodeId| self.nodes[*child].used_z_index(items);
         let inner: Vec<NodeId> = match deep {

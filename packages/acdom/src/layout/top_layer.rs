@@ -9,6 +9,8 @@
 //!
 //! When it gets there and when it leaves is what its computed `overlay` says, which acss sets from
 //! those states and a transition can delay ([`BaseDocument::acss_settle_top_layer`]).
+//!
+//! `::view-transition` is above all of it while there is one, and has no `::backdrop`.
 
 use crate::layout::construct::create_anonymous_box_node;
 use crate::layout::damage::ALL_DAMAGE;
@@ -51,6 +53,10 @@ impl BaseDocument {
         }
         self.top_layer.retain(|&id| id != node_id);
         self.top_layer.push(node_id);
+        if let Some(transition) = self.transition_holder() {
+            self.top_layer.retain(|&id| id != transition);
+            self.top_layer.push(transition);
+        }
         if self.nodes[node_id].is_in_top_layer() {
             self.moved_to_other_layer(node_id);
         }
@@ -60,14 +66,17 @@ impl BaseDocument {
     /// One that is no longer asked for goes when a transition of its `overlay` has ended, one that
     /// is comes when a transition lets it.
     pub(crate) fn acss_settle_top_layer(&mut self) {
+        let transition = self.transition_holder();
         let mut elements = std::mem::take(&mut self.top_layer);
         elements.retain(|&id| {
             let Some(node) = self.nodes.get(id) else {
                 return false;
             };
-            let asked = node.is_asked_into_top_layer();
+            let is_transition = transition == Some(id);
+            let asked = is_transition || node.is_asked_into_top_layer();
             let there = node.flags.is_in_document()
-                && (node.style()).map_or(asked, |s| *s.groups.overlay() == Overlay::Auto);
+                && (node.style().filter(|_| !is_transition))
+                    .map_or(asked, |s| *s.groups.overlay() == Overlay::Auto);
             if there != node.is_in_top_layer() {
                 self.nodes[id].flags.set(NodeFlags::IN_TOP_LAYER, there);
                 if !there {
@@ -121,6 +130,7 @@ impl BaseDocument {
 
     fn wants_backdrop(&self, node_id: NodeId) -> bool {
         self.nodes[node_id].is_in_top_layer()
+            && self.transition_holder() != Some(node_id)
             && self.has_box(node_id)
             && self
                 .acss_backdrop_style(node_id)

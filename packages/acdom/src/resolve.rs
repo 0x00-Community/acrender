@@ -513,6 +513,17 @@ impl BaseDocument {
             );
             ink = ink.union(area.scale_from_origin(scale));
         }
+        if self.transition_holder().is_some() {
+            let content = node.final_layout();
+            let content = Rect::new(
+                f64::from(content.border.left + content.padding.left),
+                f64::from(content.border.top + content.padding.top),
+                f64::from(content.size.width - content.border.right - content.padding.right),
+                f64::from(content.size.height - content.border.bottom - content.padding.bottom),
+            );
+            let picture = self.ink_of_transition(node, content.scale_from_origin(scale));
+            ink = picture.map_or(ink, |picture| ink.union(picture));
+        }
         if let Some(area) = node.outside_marker_area() {
             let em = f64::from(node.style().map_or(0.0, |style| style.font_size()));
             let area = Rect::new(

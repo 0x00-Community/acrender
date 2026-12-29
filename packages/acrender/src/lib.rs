@@ -134,6 +134,8 @@ fn paint_viewport(
     (painter.pieces.take(), painter.pinned_pieces.take())
 }
 
+pub use render::transition::capture_transition; // acrender
+
 /// acrender: an open drop-down box's list of options (see [`acdom::node::SelectPicker`]), to draw
 /// on top of the page
 pub fn paint_select_picker(

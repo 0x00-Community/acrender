@@ -11,6 +11,7 @@
 use acss::properties::keywords::Appearance;
 use acss::values::content::ComputedContent;
 use markup5ever::{QualName, local_name, ns};
+use std::borrow::Cow;
 use thin_vec::ThinVec;
 
 use crate::layout::select::{label, select_mode, several_selected};
@@ -454,12 +455,15 @@ impl BaseDocument {
 
     /// Of which element `id` is a part the browser made that pages style by a pseudo-element, and
     /// that one's name (`::details-content`, `::checkmark` …)
-    pub fn part_of(&self, id: NodeId) -> Option<(NodeId, &str)> {
+    pub fn part_of(&self, id: NodeId) -> Option<(NodeId, Cow<'_, str>)> {
+        if let Some((part, name)) = self.transition_pseudo_of(id) {
+            return Some((self.try_root_element()?.id, part.text(name).into()));
+        }
         let node = self.get_node(id)?;
         let root = self.get_node(node.dom_parent()?)?;
         let host = root.shadow_host().filter(|_| root.is_own_shadow_root())?;
         let name = node.attr(local_name!("part"))?;
-        name.starts_with("::").then_some((host, name))
+        name.starts_with("::").then_some((host, name.into()))
     }
 
     /// Whether `id` is the picker of a select: what is under the pointer there is not of the

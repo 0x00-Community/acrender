@@ -179,6 +179,7 @@ fn state(s: ElementState) -> acss::State {
         (ElementState::SEEKING, A::SEEKING),
         (ElementState::BUFFERING, A::BUFFERING),
         (ElementState::MUTED, A::MUTED),
+        (ElementState::VIEW_TRANSITION, A::VIEW_TRANSITION),
     ];
     MAP.iter()
         .filter(|(b, _)| s.contains(*b))
@@ -559,6 +560,17 @@ impl BaseDocument {
         self.acss_standalone_changed(None);
         let result = self.acss.engine.get_mut().attach_shadow(id(host));
         self.acss_result(result, "attach_shadow", host);
+    }
+
+    /// acrender: an overlay was put over `host`, or taken away
+    pub(crate) fn acss_overlay_changed(&mut self, host: NodeId, attached: bool) {
+        self.acss_standalone_changed(None);
+        let engine = self.acss.engine.get_mut();
+        let result = match attached {
+            true => engine.attach_overlay(id(host)),
+            false => engine.detach_overlay(id(host)),
+        };
+        self.acss_result(result, "attach_overlay", host);
     }
 
     /// acrender: what `slot` was given changed

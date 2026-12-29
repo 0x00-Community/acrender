@@ -58,6 +58,10 @@ impl Homography {
         Self(rows)
     }
 
+    pub const fn rows(&self) -> [[f64; 3]; 3] {
+        self.0
+    }
+
     /// The same map where nothing is seen in perspective
     pub fn as_affine(&self) -> Option<Affine> {
         let [[a, c, e], [b, d, f], [g, h, w]] = self.0;

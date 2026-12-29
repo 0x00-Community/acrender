@@ -5,7 +5,7 @@ use crate::render::*;
 use acde_scene::corner::LayerShape;
 use acdom::acss::ComputedStyle;
 use acdom::acss::properties::keywords::OutlineStyle;
-use acdom::acss::values::ui::WillChange;
+use acdom::acss::values::ui::{ViewTransitionName, WillChange};
 use acdom::node::FlowPhase;
 use kurbo::Shape as _;
 
@@ -100,7 +100,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         {
             self.entered.set(self.entered.get() + 1);
         }
-        if recording.is_none() && pinned {
+        if recording.is_none() && (pinned || self.shown.contains(&node_id)) {
             return;
         }
         if let Some(root) = recording
@@ -122,6 +122,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                         Some((parent.id, node.painted_whole_in(parent)))
                     }),
                     reach: self.reach.get(),
+                    shows: crate::cache::Shows::Child,
                 };
                 builder.refs.push(r);
             }
@@ -455,9 +456,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             masks: svg_masks,
             filter: svg_filter,
         } = layers::ordered(svg_effects);
-        // acrender: there is nothing behind the root element for its backdrop filter
+        // acrender: there is nothing behind the root element for its backdrop filter, and in a view
+        // transition the element's group has it
         let is_root = (self.dom.try_root_element()).is_some_and(|root| root.id == node_id);
-        let backdrop = match is_root {
+        let backdrop = match is_root || self.shown.contains(&node_id) {
             true => None,
             false => convert_filters(style, style.groups.backdrop_filter(), self.scale)
                 .map(|filter| Backdrop::Effects(Arc::new(filter)))
@@ -476,7 +478,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // and under its layer.
         let is_glass = (backdrop.as_ref()).is_some_and(|(_, shape)| shape.glass.is_some());
         // acrender: what is in the box sees no further through its own backdrop filters than the box
-        let backdrop_root = backdrop.is_some() || will_filter_its_backdrop(style);
+        let is_named = node.is_shown_in_transition()
+            || *style.groups.view_transition_name() != ViewTransitionName::None;
+        let is_named = is_named && node.parent != Some(self.dom.root_node().id);
+        let backdrop_root = backdrop.is_some() || is_named || will_filter_its_backdrop(style);
         // Adjust effect layer clip by filter expansion area
         //
         // Returns a rectangle centered at the origin representing how much the filter
@@ -1077,6 +1082,7 @@ impl ElementCx<'_, '_> {
             self.draw_drawn_image(scene);
             self.draw_missing_image(scene);
             self.draw_canvas_picture(scene);
+            self.draw_transition_picture(scene);
             #[cfg(feature = "svg")]
             self.draw_svg(scene);
             self.draw_sub_document(scene);

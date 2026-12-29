@@ -33,7 +33,7 @@ fn show_pixels(picture: &mut Scene) {
 
 /// acrender: the part of a picture that a box shows as if it were all of it
 #[derive(Clone, Copy)]
-struct ShownPart {
+pub(in crate::render) struct ShownPart {
     origin: (f32, f32),
     size: taffy::Size<f32>,
 }
@@ -1408,7 +1408,11 @@ impl ElementCx<'_, '_> {
 
     /// acrender: the part of a picture as large as `natural` that `object-view-box` has the box
     /// show, a CSS px of the picture being `px` of these
-    fn shown_part(&self, natural: taffy::Size<f32>, px: f32) -> Option<ShownPart> {
+    pub(in crate::render) fn shown_part(
+        &self,
+        natural: taffy::Size<f32>,
+        px: f32,
+    ) -> Option<ShownPart> {
         let (width, height) = (natural.width / px, natural.height / px);
         let part = acdom::css_paths::object_view_box(&self.style, width.into(), height.into())?;
         Some(ShownPart {
@@ -1423,7 +1427,7 @@ impl ElementCx<'_, '_> {
     /// acrender: how large the picture that is as large as `natural` is drawn in a content box of
     /// `container` (device px), and where it starts in it, by `object-fit`, `object-position` and
     /// `object-view-box`; a CSS px of the picture is `px` of `natural`
-    fn place_of_object(
+    pub(in crate::render) fn place_of_object(
         &self,
         container: taffy::Size<f32>,
         natural: taffy::Size<f32>,

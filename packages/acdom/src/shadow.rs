@@ -12,6 +12,9 @@
 //! - A slot that was given nodes has those as its children in the flat tree, not its fallback
 //!   content.
 //!
+//! An overlay ([`BaseDocument::attach_overlay`]) is a shadow root of this crate's over a host that
+//! goes on showing its own children: in the flat tree what is in the overlay comes after them.
+//!
 //! What a slot is given is worked out by [`BaseDocument::update_slots`], at the start of each
 //! resolve and when the embedder asks. Links to a removed node are taken out at once.
 
@@ -44,6 +47,8 @@ pub struct ShadowLinks {
     manual: bool,
     /// Of a shadow root: it is this crate's, of which neither the page nor the embedder knows
     own: bool,
+    /// Of a host: its shadow root is an overlay
+    overlay: bool,
     /// Of a shadow root: the slots in it, in tree order
     slots: Vec<NodeId>,
     /// Of a shadow root: `slots` is out of date
@@ -180,7 +185,11 @@ impl Node {
 
     /// Whether the DOM children are not those in the flat tree
     fn shows_other_children(&self) -> bool {
-        self.shadow.as_ref().is_some_and(|l| l.children.is_some())
+        (self.shadow.as_ref()).is_some_and(|l| l.children.is_some() && !l.overlay)
+    }
+
+    pub(crate) fn is_overlaid(&self) -> bool {
+        self.shadow.as_ref().is_some_and(|links| links.overlay)
     }
 
     fn set_parents(&mut self, dom: Option<NodeId>, flat: Option<NodeId>) {
@@ -229,20 +238,8 @@ impl BaseDocument {
         if let Some(root) = self.nodes[host].shadow_root() {
             return root;
         }
-        let name = QualName::new(
-            None,
-            ns!(html),
-            markup5ever::LocalName::from("#document-fragment"),
-        );
-        let data = crate::ElementData::new(name, Vec::new());
-        let root = self.create_node(NodeData::Element(Box::new(data)));
-        self.shadows.roots += 1;
-        let kept = NodeFlags::IS_IN_DOCUMENT | NodeFlags::IN_INERT_DOCUMENT;
-        let flags = self.nodes[host].flags & kept;
-        self.nodes[root].flags.insert(flags);
-        let links = self.nodes[root].links_mut();
-        links.host = Some(host);
-        links.manual = manual;
+        let root = self.create_shadow_root(host);
+        self.nodes[root].links_mut().manual = manual;
 
         let node = &mut self.nodes[host];
         let children = std::mem::take(&mut node.children);
@@ -258,6 +255,67 @@ impl BaseDocument {
         self.acss_shadow_attached(host);
         self.queue_slots(root);
         root
+    }
+
+    fn create_shadow_root(&mut self, host: NodeId) -> NodeId {
+        let name = QualName::new(
+            None,
+            ns!(html),
+            markup5ever::LocalName::from("#document-fragment"),
+        );
+        let data = crate::ElementData::new(name, Vec::new());
+        let root = self.create_node(NodeData::Element(Box::new(data)));
+        self.shadows.roots += 1;
+        let kept = NodeFlags::IS_IN_DOCUMENT | NodeFlags::IN_INERT_DOCUMENT;
+        let flags = self.nodes[host].flags & kept;
+        self.nodes[root].flags.insert(flags);
+        self.nodes[root].links_mut().host = Some(host);
+        root
+    }
+
+    /// Puts a tree of this crate's over `host`, which has no shadow root and goes on showing its
+    /// own children: the shadow root to put it in
+    pub(crate) fn attach_overlay(&mut self, host: NodeId) -> NodeId {
+        let root = self.create_shadow_root(host);
+        self.nodes[root].set_own_shadow_root();
+        let node = &mut self.nodes[host];
+        let children = node.children.clone();
+        let links = node.links_mut();
+        links.root = Some(root);
+        links.children = Some(children);
+        links.overlay = true;
+        self.acss_overlay_changed(host, true);
+        root
+    }
+
+    /// Takes the overlay of `host` away, with what is in it
+    pub(crate) fn detach_overlay(&mut self, host: NodeId) {
+        let Some(node) = self.nodes.get(host).filter(|node| node.is_overlaid()) else {
+            return;
+        };
+        let Some(root) = node.shadow_root() else {
+            return;
+        };
+        self.mutate().remove_and_drop_all_children(root);
+        let node = &mut self.nodes[host];
+        let links = node.links_mut();
+        links.root = None;
+        links.overlay = false;
+        node.children = links.children.take().unwrap_or_default();
+        node.insert_damage(ALL_DAMAGE);
+        self.drop_node_ignoring_parent(root);
+        self.nodes.bump_geometry_generation();
+        self.acss_overlay_changed(host, false);
+    }
+
+    /// The children of a host in the flat tree
+    fn flat_children_of(&self, host: NodeId, root: NodeId) -> ThinVec<NodeId> {
+        let mut children = ThinVec::new();
+        if self.nodes[host].is_overlaid() {
+            children.extend_from_slice(self.nodes[host].dom_children());
+        }
+        children.extend_from_slice(&self.nodes[root].children);
+        children
     }
 
     /// Has the slots of the shadow root `root` worked out again
@@ -415,6 +473,9 @@ impl BaseDocument {
         self.nodes[parent]
             .dom_children_mut()
             .retain(|id| *id != child);
+        if self.nodes[parent].is_overlaid() {
+            self.nodes[parent].children.retain(|id| *id != child);
+        }
         self.nodes[parent].insert_damage(ALL_DAMAGE);
         if let Some(flat) = flat.filter(|&flat| flat != parent)
             && let Some(node) = self.nodes.get_mut(flat)
@@ -563,9 +624,13 @@ impl BaseDocument {
         if std::mem::take(&mut self.nodes[root].links_mut().slots_changed) {
             self.list_slots(root);
         }
-        if self.nodes[host].children != self.nodes[root].children {
-            self.nodes[host].children = self.nodes[root].children.clone();
+        let children = self.flat_children_of(host, root);
+        if self.nodes[host].children != children {
+            self.nodes[host].children = children;
             self.nodes[host].insert_damage(ALL_DAMAGE);
+        }
+        if self.nodes[host].is_overlaid() {
+            return;
         }
 
         let slots = self.nodes[root].links_mut().slots.clone();

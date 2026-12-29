@@ -242,6 +242,17 @@ pub(crate) struct Ref {
     pub(crate) flow: Option<(NodeId, Option<acdom::node::FlowPhase>)>,
     /// How far the filters around it in the fragment spread what is in them, as [`crate::filters::Reach`]
     pub(crate) reach: Reach,
+    pub(crate) shows: Shows,
+}
+
+/// What a [`Ref`] is to
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shows {
+    Child,
+    /// An element shown in the `::view-transition-new()` whose fragment this is in
+    Snapshot,
+    /// What the `::view-transition-old()` shows that the reference is in and to
+    Picture,
 }
 
 pub(crate) struct Fragment {
@@ -651,7 +662,9 @@ impl PaintCache {
             && fragment.deps.iter().all(|d| d.holds(doc, selection))
             && fragment.inks.iter().all(|ink| ink.holds(doc))
             && fragment.refs.iter().all(|r| {
-                (pinned.contains(&r.node) || doc.get_node(r.node).is_some_and(Self::is_boundary))
+                (pinned.contains(&r.node)
+                    || r.shows != Shows::Child
+                    || doc.get_node(r.node).is_some_and(Self::is_boundary))
                     && r.flow.is_none_or(|(parent, whole)| {
                         let (Some(parent), Some(child)) =
                             (doc.get_node(parent), doc.get_node(r.node))

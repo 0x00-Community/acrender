@@ -112,6 +112,8 @@ mod tree;
 
 mod url;
 
+pub mod view_transition; // acrender
+
 pub use cssom::{CssRuleInfo, CssomError, RuleField};
 pub use query_selector::InvalidSelector; // acrender
 pub use resolved_style::{css_property_is_supported, resolved_style_property_names};

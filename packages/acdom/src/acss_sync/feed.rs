@@ -172,7 +172,10 @@ impl BaseDocument {
             self.acss_cell_table(key),
             self.dimension_source(data),
         );
-        let hints = self.with_hints_of_the_frame(key, hints);
+        let hints = match self.transition_hints(key) {
+            Some(text) => Hints::Html(text.to_owned()),
+            None => self.with_hints_of_the_frame(key, hints),
+        };
         if (!hints.is_empty() || feed.hints.contains_key(&key))
             && feed.hints.get(&key) != Some(&hints)
         {

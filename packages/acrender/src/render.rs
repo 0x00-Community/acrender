@@ -15,6 +15,7 @@ mod outline; // acrender
 mod picture; // acrender
 mod resizer; // acrender
 mod table_parts; // acrender
+pub(crate) mod transition; // acrender
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -124,6 +125,9 @@ pub struct DocumentPainter<'dom, 'a> {
     pub(crate) pinned: HashSet<NodeId>,
     /// acrender: each pinned element's slices, at its placement in the document
     pub(crate) pinned_pieces: RefCell<Vec<(NodeId, Vec<Piece>)>>,
+    /// acrender: elements that are painted in a view transition and not in their own places (see
+    /// `transition`)
+    pub(crate) shown: HashSet<NodeId>,
     /// acrender: how many boundaries (and pinned elements) painting has entered (see
     /// `with_used_clip`)
     pub(crate) entered: std::cell::Cell<u64>,
@@ -171,6 +175,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             pieces: RefCell::new(Vec::new()),
             pinned: HashSet::new(),
             pinned_pieces: RefCell::new(Vec::new()),
+            shown: dom.shown_in_transition().collect(),
             entered: std::cell::Cell::new(0),
             open_clips: std::cell::Cell::new(0),
             flow_parent: std::cell::Cell::new(None),
@@ -208,25 +213,83 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             x: self.initial_x - (viewport_scroll.x * self.scale),
             y: self.initial_y - (viewport_scroll.y * self.scale),
         });
-        let effects = match self.has_canvas_effects(root_id) {
-            true => self.canvas_effects(root_element),
+        // acrender: a view transition of the page itself shows the page in it, and nothing else
+        let transition = (self.dom.transition_holder()).filter(|_| self.shown.contains(&root_id));
+        if let Some(transition) = transition {
+            let corner = self.dom.get_client_bounding_rect(transition);
+            let corner = corner.map_or(Vec2::ZERO, |rect| Vec2::new(rect.x, rect.y));
+            let initial = Vec2::new(self.initial_x, self.initial_y);
+            let place = Affine::translate(initial + corner * self.scale);
+            match self.cache {
+                Some(cache) => {
+                    let node = &self.dom.as_ref().tree()[transition];
+                    let seat = Seat::of(node, Place::Flat(place), None);
+                    self.flatten_frame(scene, cache, transition, seat);
+                }
+                None => self.paint_element(scene, transition, place),
+            }
+            #[cfg(feature = "scrollbars")]
+            self.draw_viewport_bars(scene, root_transform);
+            return;
+        }
+        let area = (Affine::IDENTITY, self.shown());
+        let Some(open) = self.open_canvas(scene, root_element, root_transform, area) else {
+            return;
+        };
+        // acrender: cached painting flattens the root fragment instead
+        match self.cache {
+            Some(cache) => {
+                let root = &self.dom.as_ref().tree()[root_id];
+                let place = PaintCache::place(root, root_transform, self.scale);
+                let seat = Seat::of(root, Place::Flat(place), None);
+                self.flatten_frame(scene, cache, root_id, seat);
+            }
+            None => self.render_element(scene, root_id, root_transform, viewport_clip_rect),
+        }
+        #[cfg(feature = "scrollbars")]
+        self.draw_viewport_bars(scene, root_transform);
+        // (the pieces of the cached fragments are painted after the scene)
+        for _ in 0..open {
+            match self.cache {
+                Some(_) => self.pieces.borrow_mut().push(Piece {
+                    commands: Arc::new([RenderCommand::PopLayer]),
+                    range: 0..1,
+                    transform: Affine::IDENTITY,
+                }),
+                None => scene.pop_layer(),
+            }
+        }
+        // acrender: no devtools overlays (layout highlight, hovered / selected node)
+    }
+
+    /// acrender: paints what the page is on, within `area` (in the space that `transform` maps into
+    /// the scene): how many layers it leaves open for the page itself. `None`: nothing of it shows
+    fn open_canvas(
+        &self,
+        scene: &mut Scene,
+        root: &Node,
+        root_transform: Affine,
+        (transform, area): (Affine, Rect),
+    ) -> Option<usize> {
+        let effects = match self.has_canvas_effects(root.id) {
+            true => self.canvas_effects(root),
             false => None,
         };
         if effects
             .as_ref()
             .is_some_and(|(_, opacity, _)| *opacity == 0.0)
         {
-            return;
+            return None;
         }
-        let isolated = effects.is_some() || self.isolates_canvas(root_element);
-        let clip = self.canvas_clip(root_element, root_transform);
+        let isolated = effects.is_some() || self.isolates_canvas(root);
+        let clip = self.canvas_clip(root, root_transform);
         if clip.as_ref().is_some_and(|(_, path)| path.is_empty()) {
-            return;
+            return None;
         }
         let mut open = 0;
         let mut layer = |scene: &mut Scene, (blend, opacity, filter)| {
-            let (rule, area) = (Fill::NonZero, self.shown());
-            scene.push_layer(rule, blend, opacity, Affine::IDENTITY, &area, filter, None);
+            let rule = Fill::NonZero;
+            scene.push_layer(rule, blend, opacity, transform, &area, filter, None);
             open += 1;
         };
         if isolated {
@@ -251,66 +314,47 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         if self.canvas {
             self.draw_canvas_background(scene, root_transform);
         }
+        Some(open)
+    }
 
-        // acrender: cached painting flattens the root fragment instead
-        match self.cache {
-            Some(cache) => {
-                // the canvas background's element doesn't paint its own background: a fragment
-                // recorded for another one is wrong
-                let key = format!(
-                    "{} {:?} {:?} {} {:?}",
-                    self.scale,
-                    self.hovered_scrollbar_key(),
-                    self.drag_target_key(),
-                    self.canvas,
-                    self.canvas_background,
-                );
-                cache.borrow_mut().begin(key);
-                let root = &self.dom.as_ref().tree()[root_id];
-                let place = PaintCache::place(root, root_transform, self.scale);
-                let place = Seat::of(root, Place::Flat(place), None);
-                self.ensure(cache, root_id, place, self.viewport());
-                let recorded = cache.borrow();
-                let area = self.shown();
-                let mut frame = Flattening::new(&recorded, self, area, scene.commands.len());
-                frame.add(root_id, Phase::All, place);
-                let Flattening {
-                    pieces,
-                    runs,
-                    mut deferred,
-                    ..
-                } = frame;
-                *self.pieces.borrow_mut() = pieces;
-                let mut pinned = self.pinned_pieces.borrow_mut();
-                while let Some((node, place)) = deferred.pop() {
-                    let mut own = Flattening::new(&recorded, self, area, 0);
-                    own.add(node, Phase::All, place);
-                    deferred.append(&mut own.deferred);
-                    pinned.push((node, own.pieces));
-                }
-                drop(recorded);
-                let mut cache = cache.borrow_mut();
-                for (run, place) in runs {
-                    cache.ran(run, place);
-                }
-                cache.end(self.dom);
-            }
-            None => self.render_element(scene, root_id, root_transform, viewport_clip_rect),
+    /// acrender: the fragment of `node` at `seat` becomes the frame, after what is in `scene`
+    fn flatten_frame(&self, scene: &Scene, cache: &RefCell<PaintCache>, node: NodeId, seat: Seat) {
+        // the canvas background's element doesn't paint its own background: a fragment
+        // recorded for another one is wrong
+        let key = format!(
+            "{} {:?} {:?} {} {:?}",
+            self.scale,
+            self.hovered_scrollbar_key(),
+            self.drag_target_key(),
+            self.canvas,
+            self.canvas_background,
+        );
+        cache.borrow_mut().begin(key);
+        self.ensure(cache, node, seat, self.viewport());
+        let recorded = cache.borrow();
+        let area = self.shown();
+        let mut frame = Flattening::new(&recorded, self, area, scene.commands.len());
+        frame.add(node, Phase::All, seat);
+        let Flattening {
+            pieces,
+            runs,
+            mut deferred,
+            ..
+        } = frame;
+        *self.pieces.borrow_mut() = pieces;
+        let mut pinned = self.pinned_pieces.borrow_mut();
+        while let Some((node, place)) = deferred.pop() {
+            let mut own = Flattening::new(&recorded, self, area, 0);
+            own.add(node, Phase::All, place);
+            deferred.append(&mut own.deferred);
+            pinned.push((node, own.pieces));
         }
-        #[cfg(feature = "scrollbars")]
-        self.draw_viewport_bars(scene, root_transform);
-        // (the pieces of the cached fragments are painted after the scene)
-        for _ in 0..open {
-            match self.cache {
-                Some(_) => self.pieces.borrow_mut().push(Piece {
-                    commands: Arc::new([RenderCommand::PopLayer]),
-                    range: 0..1,
-                    transform: Affine::IDENTITY,
-                }),
-                None => scene.pop_layer(),
-            }
+        drop(recorded);
+        let mut cache = cache.borrow_mut();
+        for (run, place) in runs {
+            cache.ran(run, place);
         }
-        // acrender: no devtools overlays (layout highlight, hovered / selected node)
+        cache.end(self.dom);
     }
 
     /// The viewport in screen coordinates (the initial offset already subtracted)
@@ -581,8 +625,12 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             if !ensured.insert(r.node) {
                 continue;
             }
-            if let Some(child) = self.dom.get_node(r.node) {
-                let seat = seat.of_child(child, r.transform, self.scale);
+            if self.is_left_out(&r) || r.shows == crate::cache::Shows::Picture {
+                continue;
+            }
+            if let Some(child) = self.dom.get_node(r.node)
+                && let Some(seat) = self.seat_of(&seat, child, &r)
+            {
                 let area = r.reach.seen_in(area, placement);
                 acdom::with_stack(|| self.ensure(cache, r.node, seat, area));
             }

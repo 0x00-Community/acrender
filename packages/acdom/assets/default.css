@@ -15,6 +15,27 @@
 /* acrender: as in Chrome, only where a page asks for it (the initial value is `normal`) */
 :root {
     text-autospace: no-autospace;
+    view-transition-name: root;
+}
+
+/* acrender: pages may use these too (css-view-transitions-1, "User agent stylesheet") */
+@keyframes -ua-view-transition-fade-out {
+    to {
+        opacity: 0;
+    }
+}
+@keyframes -ua-view-transition-fade-in {
+    from {
+        opacity: 0;
+    }
+}
+@keyframes -ua-mix-blend-mode-plus-lighter {
+    from {
+        mix-blend-mode: plus-lighter;
+    }
+    to {
+        mix-blend-mode: plus-lighter;
+    }
 }
 
 /* acrender: like Firefox (svg.css) and https://drafts.csswg.org/css-transforms-1/#transform-origin-property:

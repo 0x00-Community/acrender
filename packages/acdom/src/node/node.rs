@@ -75,6 +75,8 @@ bitflags! {
         /// acrender: whether the node is a table cell that starts in a row or column taken out by
         /// `visibility: collapse`, which neither it nor what is in it is seen of
         const IS_IN_COLLAPSED_TRACK = 1 << 13;
+        /// acrender: whether the node is painted in a view transition, not in its own place
+        const SHOWN_IN_TRANSITION = 1 << 14;
     }
 }
 
@@ -1516,7 +1518,7 @@ impl Node {
         let position = *style.groups.position();
         let has_z_index = *style.groups.z_index() != ComputedZIndex::Auto;
 
-        if self.is_svg_foreign_object() || self.is_in_top_layer() {
+        if self.is_svg_foreign_object() || self.is_in_top_layer() || self.is_shown_in_transition() {
             return true;
         }
 
@@ -1584,6 +1586,19 @@ impl Node {
         // its part of its inline root's lines (`hit_layer` gives the root it has noted)
         if self.is_layered_inline() {
             return self.hit_span_layer(self.inline_root_ancestor()?, x, y, walk);
+        }
+        // acrender: what a view transition shows is not hit, but the pseudo-elements it is in are
+        if self.flags.contains(NodeFlags::SHOWN_IN_TRANSITION) {
+            let is_transition = |layer: &&HoistedPaintChild| {
+                let node = self.tree().get(layer.node_id);
+                node.is_some_and(|node| node.is_in_top_layer() && !node.is_asked_into_top_layer())
+            };
+            let transition = self.stacking_context.as_ref()?;
+            let transition = transition
+                .pos_z_hoisted_children()
+                .rev()
+                .find(is_transition)?;
+            return self.hit_layer(transition, x, y, scale, walk);
         }
 
         // acrender: the point in this box's own (border-box, unscrolled) coordinates: the
@@ -2160,6 +2175,11 @@ impl Node {
             return false;
         };
         !self.flags.is_inline_root() && self.is_styled_inline(element)
+    }
+
+    /// acrender: whether a `::view-transition-new()` shows this element
+    pub fn is_shown_in_transition(&self) -> bool {
+        self.flags.contains(NodeFlags::SHOWN_IN_TRANSITION)
     }
 
     /// acrender: whether the element is an inline one of its text by its style, also when it is
@@ -3423,6 +3443,7 @@ pub(crate) fn style_forms_stacking_context(
             matches!(
                 &*f.to_ascii_lowercase(),
                 "opacity"
+                    | "view-transition-name"
                     | "transform"
                     | "translate"
                     | "rotate"
@@ -3460,6 +3481,10 @@ pub(crate) fn style_forms_stacking_context(
         || has_mask_image(groups)
         || *groups.isolation() == keywords::Isolation::Isolate
         || *groups.mix_blend_mode() != keywords::MixBlendMode::Normal
+        || !matches!(
+            groups.view_transition_name(),
+            acss::values::ui::ViewTransitionName::None
+        )
         || contains
         || will_change
 }
