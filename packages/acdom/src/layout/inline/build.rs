@@ -315,7 +315,7 @@ fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
 /// the room it is drawn in, an image as a box and the gap after it
 fn push_inside_marker(
     builder: &mut TreeBuilder<TextBrush>,
-    (breaks, bidi): (&mut Sources<NodeId>, &mut Bidi),
+    (breaks, bidi, upright): (&mut Sources<NodeId>, &mut Bidi, &mut super::Upright),
     (nodes, widened, caps): (&crate::NodeTree, &super::justify::Widened, &CapsOfText),
     item: &crate::Node,
 ) {
@@ -353,9 +353,12 @@ fn push_inside_marker(
                 mark: |_: &mut TreeBuilder<TextBrush>| {},
             };
             let of_text = (&**style, item.language(), scale);
-            caps.push(builder, text, of_text, |builder, text| {
-                widened.push(builder, text, spacing, behind, |builder, text| {
-                    builder.push_text(text);
+            let of_upright = (*node, &**style, caps);
+            upright.push(builder, text, of_upright, |builder, text| {
+                caps.push(builder, text, of_text, |builder, text| {
+                    widened.push(builder, text, spacing, behind, |builder, text| {
+                        builder.push_text(text);
+                    });
                 });
             });
             breaks.text(
@@ -451,6 +454,7 @@ fn build_with_marks(
     scripts.seed(&mut font_ctx.collection);
     let caps = CapsOfText::find(nodes, capped, font_ctx, scale);
     text_layout.on_middle = half_x_heights(nodes, inline_context_root_node_id, on_middle, font_ctx);
+    text_layout.middles = super::Middles::find(nodes, inline_context_root_node_id, font_ctx, scale);
     text_layout.fonts_without_text = (without_text.into_iter())
         .filter_map(|id| {
             let line = crate::font_metrics::text_line(font_ctx, nodes[id].style()?, scale);
@@ -516,12 +520,16 @@ fn build_with_marks(
     let mut breaks = Sources::new(mixed); // acrender
     let before = std::mem::take(&mut text_layout.spacing);
     let mut spacing = super::spacing::Building::new(before, narrow); // acrender
+    let mut upright = std::mem::take(&mut text_layout.upright); // acrender
+    upright.clear();
+    spacing.stand(&upright.heights);
     text_layout.unfitted = None; // acrender: of text that was another one
     // (its lines are known, and end after so many characters)
     let has_lines = !spacing.widened.is_empty() || text_layout.hyphens.is_settled();
-    let own = (nodes, &spacing.widened, &caps);
+    let own = (nodes, &spacing.rooms, &caps);
     let mut bidi = Bidi::with(marks, base_direction);
-    push_inside_marker(&mut builder, (&mut breaks, &mut bidi), own, root_node);
+    let added = (&mut breaks, &mut bidi, &mut upright);
+    push_inside_marker(&mut builder, added, own, root_node);
     // The marker is a separate box, so words in the content don't continue from it.
     let mut text_transformer = TextTransformer::default();
     text_transformer.word_break(&builder);
@@ -561,7 +569,8 @@ fn build_with_marks(
         nodes,
         content,
         inline_context_root_node_id,
-        (scale, &text_layout.on_middle, &caps),
+        (scale, (&text_layout.on_middle, &text_layout.middles), &caps),
+        &mut upright,
     );
     if overridden {
         bidi.close(&mut builder, &mut breaks);
@@ -600,16 +609,20 @@ fn build_with_marks(
     text_layout.pieces.clear(); // acrender: of lines no longer there
     text_layout.empty_spans = empty_spans; // acrender
     text_layout.caps = caps; // acrender
+    text_layout.upright = upright; // acrender
     text_layout.after_boxes = after_boxes; // acrender
     text_layout.breaks = numbered(line_breaks, &text_layout.text); // acrender
     text_layout.tabs = tabs.done(&mut text_layout.text); // acrender
     text_layout.bidi_controls = bidi.done(); // acrender
-    let narrow;
+    let mut narrow;
     (text_layout.spacing, narrow) = spacing.find(
         &mut text_layout.layout,
-        &text_layout.text,
+        (&text_layout.text, &text_layout.upright),
         &text_layout.bidi_controls,
     ); // acrender
+    let texts = (&mut text_layout.layout, &text_layout.text);
+    let taken = |at| text_layout.spacing.taken(&narrow.0, at);
+    narrow.1 |= text_layout.upright.measure(texts.0, texts.1, taken); // acrender
     text_layout.hyphens = hyphens::find(
         hyphenation,
         nodes,
@@ -623,10 +636,14 @@ fn build_with_marks(
     text_layout.rubies = ruby.done(&text_layout.layout); // acrender
     text_layout.clones = super::clones::Clones::find(&text_layout.layout); // acrender
     let boxes = || (text_layout.layout.inline_boxes()).map(|ibox| (ibox.id, ibox.index));
-    let levels = match boxes().len() {
+    let floats = || (text_layout.layout.floated_boxes()).map(|float| (float.id, float.index));
+    let levels = match boxes().len() + floats().len() {
         0 => None,
         _ => Levels::of(&text_layout.text, base_direction),
     };
+    text_layout.rtl_floats = levels
+        .as_ref()
+        .map_or_else(Vec::new, |levels| levels.rtl_floats(floats()));
     let marks = levels.as_ref().map_or_else(Marks::new, |levels| {
         levels.marks(boxes(), &text_layout.bidi_controls)
     });
@@ -803,7 +820,12 @@ fn build_with_marks(
         nodes: &crate::NodeTree,
         content: Vec<NodeId>,
         root: NodeId,
-        (scale, on_middle, caps): (f32, &HashMap<NodeId, f32>, &CapsOfText),
+        (scale, (on_middle, middles), caps): (
+            f32,
+            (&HashMap<NodeId, f32>, &super::Middles),
+            &CapsOfText,
+        ),
+        upright: &mut super::Upright,
     ) {
         // acrender: where in the text the last atomic box was added
         let mut last_box = None;
@@ -823,7 +845,7 @@ fn build_with_marks(
                 if on_middle.contains_key(&node.id) {
                     align.alignment = parley::AlignmentBaseline::Baseline;
                 }
-                align
+                middles.raise(node.id, align)
             };
         let of_contents = |id: NodeId| {
             let node = &nodes[id];
@@ -1090,8 +1112,8 @@ fn build_with_marks(
                                     ),
                                 });
                                 if starts {
-                                    let own = (nodes, &spacing.widened, caps);
-                                    push_inside_marker(builder, (breaks, bidi), own, node);
+                                    let own = (nodes, &spacing.rooms, caps);
+                                    push_inside_marker(builder, (breaks, bidi, upright), own, node);
                                 }
                                 let inside: Vec<NodeId> = inside().collect();
                                 let is_ruby = super::ruby::is_ruby(node);
@@ -1252,6 +1274,13 @@ fn build_with_marks(
                         }
                         _ => push(builder, text),
                     };
+                    let mut push = |builder: &mut TreeBuilder<TextBrush>, text: &str| match of_text
+                    {
+                        Some((style, ..)) => {
+                            upright.push(builder, text, (brush.id, style, own_caps), &mut push);
+                        }
+                        None => push(builder, text),
+                    };
                     // acrender: a line may end before text that does not wrap to fit it, like one
                     // after it, where the element around both has words break
                     let mut first = (nodes[parent].style())
@@ -1317,7 +1346,7 @@ fn build_with_marks(
 /// acrender: the used font size (px) of the box a box in an inline root's lines is aligned in: the
 /// nearest element above it with a box (`display: contents` makes none), as Blink takes its
 /// parent in the stack of inline boxes
-fn parent_box_style<'a>(
+pub(super) fn parent_box_style<'a>(
     styles: Styles<'a>,
     node: &crate::Node,
     root: NodeId,

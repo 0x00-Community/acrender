@@ -127,29 +127,22 @@ fn excluded(style: &ComputedStyle) -> bool {
 /// The lines of an inline root in the content of a scroller
 struct Lines<'a> {
     text: &'a TextLayout,
-    /// Where the first one starts across and along the block axis
-    start: (f64, f64),
-    flow: Flow,
+    /// Where the content box of the root is
+    corner: Vec2,
 }
 
 impl Lines<'_> {
     fn rect_of(&self, piece: &LinePiece) -> Rect {
         let scale = self.text.layout.scale();
         let shift = self.text.shift_of(piece.node);
-        let line = |x: f32| self.start.0 + f64::from(x / scale);
-        let (x0, x1) = (line(piece.x0), line(piece.x1));
-        let block = |y: f32| match self.flow.block_reversed {
-            true => self.start.1 - f64::from(y / scale),
-            false => self.start.1 + f64::from(y / scale),
-        };
-        let (y0, y1) = (block(piece.top), block(piece.bottom));
-        match self.flow.block {
-            0 => Rect::new(y0, x0, y1, x1).abs(),
-            _ => {
-                let shift = Vec2::new(f64::from(shift.x), f64::from(shift.y));
-                Rect::new(x0, y0, x1, y1).abs() + shift
-            }
-        }
+        let rect = self.text.line_space().rect_to_box(taffy::Rect {
+            left: piece.x0 / scale + shift.x,
+            right: piece.x1 / scale + shift.x,
+            top: piece.top / scale + shift.y,
+            bottom: piece.bottom / scale + shift.y,
+        });
+        let rect = rect.map(f64::from);
+        Rect::new(rect.left, rect.top, rect.right, rect.bottom).abs() + self.corner
     }
 }
 
@@ -461,28 +454,16 @@ impl BaseDocument {
         }
         let (at, layout) = self.physical_unrounded_geometry(root.id);
         let (border, padding) = (layout.border, layout.padding);
-        let (left, top) = (
-            at.x + border.left + padding.left,
-            at.y + border.top + padding.top,
+        let corner = Vec2::new(
+            f64::from(at.x + border.left + padding.left),
+            f64::from(at.y + border.top + padding.top),
         );
-        let start = match (flow.block, flow.block_reversed) {
-            (0, true) => {
-                let right = at.x + layout.size.width - border.right - padding.right;
-                (top, right - text.block_offset)
-            }
-            (0, false) => (top, left + text.block_offset),
-            _ => (left, top + text.block_offset),
-        };
         let origin = self.origin_of(view);
         let scroll = *root.scroll_offset();
-        let away = match flow.block {
-            0 => (origin.y + scroll.y, origin.x + scroll.x),
-            _ => (origin.x + scroll.x, origin.y + scroll.y),
-        };
+        let away = Vec2::new(origin.x + scroll.x, origin.y + scroll.y);
         Some(Lines {
             text,
-            start: (f64::from(start.0) - away.0, f64::from(start.1) - away.1),
-            flow,
+            corner: corner - away,
         })
     }
 

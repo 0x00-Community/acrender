@@ -368,8 +368,9 @@ impl ElementCx<'_, '_> {
             if node.flags.is_inline_root() {
                 let origin = node.text_origin();
                 let x = origin.x - scroll.x;
-                let y = origin.y - scroll.y + text.block_offset as f64;
+                let y = origin.y - scroll.y;
                 let at = transform * Affine::translate((x * scale, y * scale));
+                let at = at * text.line_space().transform(scale);
                 crate::text::draw_text_mask(
                     scene,
                     text.layout.lines(),

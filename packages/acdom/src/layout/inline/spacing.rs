@@ -29,7 +29,9 @@ use skrifa::raw::tables::gpos::{PositionSubtables, SinglePos};
 use super::autospace::{self, Around, Gap};
 use super::breaks::is_wide;
 use super::justify::{Behind, Widened};
+use super::vertical::{Upright, stands_upright, vertical_features};
 use crate::acss_to_parley;
+use crate::fonts::UprightFont;
 use crate::layout::LayoutPassState;
 use crate::node::{InlineEdge, TextBrush, TextLayout};
 use crate::small_caps::Caps;
@@ -194,6 +196,13 @@ pub(crate) struct Spacing {
 }
 
 impl Spacing {
+    /// How much shorter than in the text the character at the byte `at` is, built as is `known` (device px)
+    pub(super) fn taken(&self, known: &Known, at: usize) -> f32 {
+        let nth = self.places.binary_search_by_key(&at, |place| place.at).ok();
+        nth.filter(|nth| known.get(*nth).is_some_and(|built| built.narrow))
+            .map_or(0.0, |nth| self.places[nth].shrink)
+    }
+
     /// The first place at or after the byte `at`, over what is nothing for it
     fn starts_at(&self, text: &str, mut at: usize) -> Option<(usize, &Place)> {
         while self.passed_over.binary_search(&at).is_ok() {
@@ -278,7 +287,7 @@ pub(super) struct Building {
     gaps: Vec<Gap>,
     closed: Vec<usize>,
     /// `widened`, with the gaps in the text
-    rooms: Widened,
+    pub(super) rooms: Widened,
     /// The parts of the text with room between ideographs and other letters
     sources: Vec<(Range<usize>, Around)>,
 }
@@ -298,6 +307,11 @@ impl Building {
             closed: before.closed,
             sources: Vec::new(),
         }
+    }
+
+    /// The characters of the text take as much more of the line as `heights` says, for standing upright in it
+    pub(super) fn stand(&mut self, heights: &Widened) {
+        self.rooms = std::mem::take(&mut self.rooms).and(heights);
     }
 
     fn next(&self, c: char, guess: impl FnOnce() -> bool) -> Built {
@@ -337,8 +351,17 @@ impl Building {
         };
         let features = own.filter(|_| !self.gaps.is_empty()).map(|style| {
             let joined = [b"liga", b"clig"].map(|tag| acss_to_parley::feature(tag, 1));
-            let own = acss_to_parley::font_features(style, caps);
-            joined.into_iter().chain(own).collect::<Vec<_>>()
+            // (none of the text is on its side when some is upright)
+            match text
+                .chars()
+                .next()
+                .is_some_and(|c| stands_upright(style, c))
+            {
+                true => vertical_features(style, caps),
+                false => (joined.into_iter())
+                    .chain(acss_to_parley::font_features(style, caps))
+                    .collect::<Vec<_>>(),
+            }
         });
         let gaps = std::mem::take(&mut self.gaps);
         let mut behind = Behind {
@@ -410,8 +433,11 @@ impl Building {
                 mark(builder, false);
             }
             if built.narrow {
-                let mut features = acss_to_parley::font_features(style, caps);
-                features.push(acss_to_parley::feature(b"halt", 1));
+                let (mut features, narrow) = match stands_upright(style, c) {
+                    true => (vertical_features(style, caps), b"vhal"),
+                    false => (acss_to_parley::font_features(style, caps), b"halt"),
+                };
+                features.push(acss_to_parley::feature(narrow, 1));
                 let features = FontFeatures::List(Cow::Owned(features));
                 super::build::push_part(builder, &[StyleProperty::FontFeatures(features)]);
             }
@@ -451,7 +477,7 @@ impl Building {
     pub(super) fn find(
         self,
         layout: &mut Layout<TextBrush>,
-        text: &str,
+        (text, upright): (&str, &Upright),
         controls: &[usize],
     ) -> (Spacing, (Known, bool)) {
         let mut spacing = Spacing {
@@ -477,7 +503,7 @@ impl Building {
         // (runs are only told of lines)
         layout.break_all_lines(None);
         if !spacing.places.is_empty() {
-            measure(&mut spacing.places, layout, text);
+            measure(&mut spacing.places, layout, (text, upright));
         }
         let edges = (layout.inline_boxes())
             .filter(|ibox| InlineEdge::of(ibox.id).is_some())
@@ -567,12 +593,13 @@ fn marks_of(layout: &Layout<TextBrush>, spacing: &Spacing) -> Vec<(usize, Mark)>
 }
 
 /// Finds out from the glyphs in `layout`, with all of `text` in lines, what `places` are
-fn measure(places: &mut [Place], layout: &Layout<TextBrush>, text: &str) {
+fn measure(places: &mut [Place], layout: &Layout<TextBrush>, text: (&str, &Upright)) {
     SHAPES.with_borrow_mut(|known| measure_with(known, places, layout, text));
 }
 
-/// A font (its data, the face in that and how it is varied), a glyph of it and the character that is
-type Shown = (u64, u32, Box<[i16]>, u32, char);
+/// A font (its data, the face in that and how it is varied), a glyph of it, the character that is and whether it
+/// stands upright in a vertical line
+type Shown = (u64, u32, Box<[i16]>, u32, (char, bool));
 
 /// How many glyphs of punctuation are remembered
 const MOST_SHAPES: usize = 2048;
@@ -586,7 +613,7 @@ fn measure_with(
     known: &mut HashMap<Shown, (Class, f32)>,
     places: &mut [Place],
     layout: &Layout<TextBrush>,
-    text: &str,
+    (text, upright): (&str, &Upright),
 ) {
     for run in layout
         .lines()
@@ -599,6 +626,9 @@ fn measure_with(
         if rest.peek().is_none() {
             continue;
         }
+        let standing = (upright.has_run(&run))
+            .then(|| UprightFont::of(&run))
+            .flatten();
         for cluster in run.clusters() {
             let at = cluster.text_range().start;
             while rest.next_if(|place| place.at < at).is_some() {}
@@ -612,7 +642,14 @@ fn measure_with(
             };
             let font = run.font();
             let varied = (run.normalized_coords().iter()).map(|coord| coord.to_bits());
-            let key = (font.data.id(), font.index, varied.collect(), glyph.id, c);
+            let shown = (c, standing.is_some());
+            let key = (
+                font.data.id(),
+                font.index,
+                varied.collect(),
+                glyph.id,
+                shown,
+            );
             if known.len() >= MOST_SHAPES && !known.contains_key(&key) {
                 known.clear();
             }
@@ -620,9 +657,20 @@ fn measure_with(
                 let coords: Vec<NormalizedCoord> = (run.normalized_coords().iter())
                     .map(|coord| NormalizedCoord::from_bits(coord.to_bits()))
                     .collect();
+                let shape = |font| match &standing {
+                    Some(standing) => {
+                        let em = run.font_size();
+                        let of_box = (
+                            standing.height(glyph.id) / em,
+                            standing.origin(glyph.id) / em,
+                        );
+                        shape_of(&font, &coords, glyph.id.into(), place.sort, Some(of_box))
+                    }
+                    None => shape_of(&font, &coords, glyph.id.into(), place.sort, None),
+                };
                 skrifa::FontRef::from_index(font.data.as_ref(), font.index)
                     .ok()
-                    .and_then(|font| shape_of(&font, &coords, glyph.id.into(), c, place.sort))
+                    .and_then(shape)
                     .unwrap_or((Class::guess(c), 0.0))
             });
             place.class = class;
@@ -631,19 +679,22 @@ fn measure_with(
     }
 }
 
-/// What the character `c` is that `font` draws with `glyph`, and how much shorter its narrow form is (em)
+/// What the character is that `font` draws with `glyph`, and how much shorter its narrow form is (em). One
+/// that stands upright in a vertical line has how high its box is and how far the origin is under the top
+/// of that (em).
 fn shape_of(
     font: &skrifa::FontRef<'_>,
     coords: &[NormalizedCoord],
     glyph: skrifa::GlyphId,
-    c: char,
     sort: Sort,
+    upright: Option<(f32, f32)>,
 ) -> Option<(Class, f32)> {
     let location = LocationRef::new(coords);
     let em = f32::from(font.head().ok()?.units_per_em());
-    let advance = font
-        .glyph_metrics(Size::unscaled(), location)
-        .advance_width(glyph)?;
+    let advance = match upright {
+        Some((height, _)) => height * em,
+        None => (font.glyph_metrics(Size::unscaled(), location)).advance_width(glyph)?,
+    };
     if advance < 0.9 * em {
         return Some(match sort {
             Sort::Opening => (Class::OpenNarrow, 0.0),
@@ -655,29 +706,34 @@ fn shape_of(
         Sort::Opening => Class::Open,
         Sort::Closing => Class::Close,
         Sort::Point => {
-            let mut ink = Ink(f32::INFINITY, f32::NEG_INFINITY);
+            let mut ink = Ink {
+                over: upright.map(|(_, origin)| origin * em),
+                from: f32::INFINITY,
+                to: f32::NEG_INFINITY,
+            };
             let settings = DrawSettings::unhinted(Size::unscaled(), location);
             font.outline_glyphs()
                 .get(glyph)?
                 .draw(settings, &mut ink)
                 .ok()?;
-            let middle = (ink.0 + ink.1) / 2.0 / advance;
-            match c {
-                _ if ink.1 <= advance / 2.0 => Class::Close,
-                _ if (middle - 0.5).abs() <= 0.1 => Class::Middle,
-                _ => Class::Other,
+            let middle = (ink.from + ink.to) / 2.0 / advance;
+            match () {
+                () if ink.to <= advance / 2.0 => Class::Close,
+                () if (middle - 0.5).abs() <= 0.1 => Class::Middle,
+                () => Class::Other,
             }
         }
     };
-    Some((class, narrow_form(font, glyph).unwrap_or(0.0) / em))
+    let narrow = narrow_form(font, glyph, upright.is_some()).unwrap_or(0.0);
+    Some((class, narrow / em))
 }
 
-/// How much shorter `halt` makes `glyph` (font units)
-fn narrow_form(font: &skrifa::FontRef<'_>, glyph: skrifa::GlyphId) -> Option<f32> {
+/// How much shorter `halt` makes `glyph`, or `vhal` one that is `upright` in a vertical line (font units)
+fn narrow_form(font: &skrifa::FontRef<'_>, glyph: skrifa::GlyphId, upright: bool) -> Option<f32> {
     let gpos = font.gpos().ok()?;
     let features = gpos.feature_list().ok()?;
     let lookups = gpos.lookup_list().ok()?;
-    let tag = skrifa::Tag::new(b"halt");
+    let tag = skrifa::Tag::new(if upright { b"vhal" } else { b"halt" });
     let records = features.feature_records().iter();
     for record in records.filter(|record| record.feature_tag() == tag) {
         let Ok(feature) = record.feature(features.offset_data()) else {
@@ -691,7 +747,7 @@ fn narrow_form(font: &skrifa::FontRef<'_>, glyph: skrifa::GlyphId) -> Option<f32
                 continue;
             };
             for table in tables.iter().filter_map(Result::ok) {
-                if let Some(advance) = advance_change(&table, glyph) {
+                if let Some(advance) = advance_change(&table, glyph, upright) {
                     return Some(-f32::from(advance)).filter(|shrink| *shrink > 0.0);
                 }
             }
@@ -700,47 +756,57 @@ fn narrow_form(font: &skrifa::FontRef<'_>, glyph: skrifa::GlyphId) -> Option<f32
     None
 }
 
-fn advance_change(table: &SinglePos<'_>, glyph: skrifa::GlyphId) -> Option<i16> {
-    match table {
+fn advance_change(table: &SinglePos<'_>, glyph: skrifa::GlyphId, upright: bool) -> Option<i16> {
+    let value = match table {
         SinglePos::Format1(table) => {
             table.coverage().ok()?.get(glyph)?;
-            table.value_record().x_advance()
+            table.value_record()
         }
         SinglePos::Format2(table) => {
             let nth = usize::try_from(table.coverage().ok()?.get(glyph)?).ok()?;
-            table.value_records().get(nth).ok()?.x_advance()
+            table.value_records().get(nth).ok()?
         }
-        _ => None,
+        _ => return None,
+    };
+    match upright {
+        true => value.y_advance(),
+        false => value.x_advance(),
     }
 }
 
-/// From where to where an outline goes across, its control points included
-struct Ink(f32, f32);
+/// From where to where an outline goes across, or down when its origin is said to be that far under the top;
+/// its control points included
+struct Ink {
+    over: Option<f32>,
+    from: f32,
+    to: f32,
+}
 
 impl Ink {
-    fn add(&mut self, xs: &[f32]) {
-        for x in xs {
-            self.0 = self.0.min(*x);
-            self.1 = self.1.max(*x);
+    fn add(&mut self, points: &[(f32, f32)]) {
+        for (x, y) in points {
+            let at = self.over.map_or(*x, |over| over - y);
+            self.from = self.from.min(at);
+            self.to = self.to.max(at);
         }
     }
 }
 
 impl OutlinePen for Ink {
-    fn move_to(&mut self, x: f32, _: f32) {
-        self.add(&[x]);
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.add(&[(x, y)]);
     }
 
-    fn line_to(&mut self, x: f32, _: f32) {
-        self.add(&[x]);
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.add(&[(x, y)]);
     }
 
-    fn quad_to(&mut self, x1: f32, _: f32, x: f32, _: f32) {
-        self.add(&[x1, x]);
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.add(&[(x1, y1), (x, y)]);
     }
 
-    fn curve_to(&mut self, x1: f32, _: f32, x2: f32, _: f32, x: f32, _: f32) {
-        self.add(&[x1, x2, x]);
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.add(&[(x1, y1), (x2, y2), (x, y)]);
     }
 
     fn close(&mut self) {}
@@ -1058,7 +1124,11 @@ impl LayoutPassState<'_> {
             (text.spacing.at_edges, text.spacing.closed) = (at_edges, closed);
         });
         let scale = self.viewport.scale();
-        let known = (text.rtl_edges.as_deref(), &text.rubies, &text.on_middle);
+        let known = (
+            text.rtl_edges.as_deref(),
+            &text.rubies,
+            (&text.on_middle, &text.middles),
+        );
         self.size_inline_boxes(&mut text.layout, known, inputs, scale);
         super::hyphens::hide(text);
         self.settle_tabs(node_id, text, Some(width + super::slack(scale)), indent);

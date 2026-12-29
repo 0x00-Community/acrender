@@ -521,15 +521,19 @@ impl BaseDocument {
             return (ink, None);
         };
         let l = node.final_layout();
-        let basis =
-            l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right;
+        let space = text.line_space();
+        let basis = match space.is_turned() {
+            true => text.content_size.width,
+            false => {
+                l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right
+            }
+        };
         let ink_of_lines = crate::layout::ink::text_ink(&self.nodes, node_id, text, basis, layers);
-        // (from the content box, with the lines' offset in it)
-        let content = kurbo::Vec2::new(
-            text.padding_border.left as f64,
-            (text.padding_border.top + text.block_offset) as f64,
-        );
-        let placed = |lines: Rect| (lines + content).scale_from_origin(scale);
+        // (from the content box, as they are in it)
+        let corner = text.content_corner();
+        let content = kurbo::Vec2::new(corner.x.into(), corner.y.into());
+        let placed =
+            |lines: Rect| (space.kurbo_rect_to_box(lines) + content).scale_from_origin(scale);
         if let Some(lines) = ink_of_lines.lines {
             ink = ink.union(placed(lines));
         }

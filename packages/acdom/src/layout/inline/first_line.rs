@@ -59,7 +59,11 @@ impl LayoutPassState<'_> {
             line.end = end;
             self.build_again(node_id, text);
             let scale = self.viewport.scale();
-            let known = (text.rtl_edges.as_deref(), &text.rubies, &text.on_middle);
+            let known = (
+                text.rtl_edges.as_deref(),
+                &text.rubies,
+                (&text.on_middle, &text.middles),
+            );
             self.size_inline_boxes(&mut text.layout, known, inputs, scale);
             self.settle_tabs(node_id, text, Some(width + super::slack(scale)), indent);
         }

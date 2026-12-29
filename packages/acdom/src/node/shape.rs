@@ -1,7 +1,7 @@
 //! acrender: what of a box takes hits: its border box with rounded corners, less what its
 //! `clip-path` or `clip` cuts off; and what a `clip-path` is measured by.
 
-use acss::properties::keywords::{Direction, Overflow, Position};
+use acss::properties::keywords::{Overflow, Position};
 use acss::values::effects::ClipOf;
 use acss::values::shape::{ClipPathOf, GeometryBox};
 use kurbo::{Insets, Point, Rect, Shape, Vec2};
@@ -106,20 +106,27 @@ impl Node {
             first.bottom.into(),
         );
         let basis = self.inline_root_ancestor().map_or(0.0, |root| {
+            let element = root.element_data();
+            let text = element.and_then(|element| element.inline_layout_data.as_deref());
+            if let Some(text) = text.filter(|text| text.line_space().is_turned()) {
+                return text.content_size.width;
+            }
             let layout = root.unrounded_layout();
             let edges = layout.padding + layout.border;
             layout.size.width - edges.left - edges.right
         });
-        let [mut margin, mut border, mut padding] = self.inline_edges(basis).map(insets);
-        if goes_on {
-            let is_rtl = (self.style()).is_some_and(|s| *s.groups.direction() == Direction::Rtl);
-            for edges in [&mut margin, &mut border, &mut padding] {
-                match is_rtl {
-                    true => edges.x0 = 0.0,
-                    false => edges.x1 = 0.0,
-                }
+        let frame = self
+            .style()
+            .map_or_else(Default::default, |style| acss_taffy::Frame(style.axes));
+        let [margin, border, padding] = self.inline_edges(basis).map(|mut sides| {
+            // (in its lines)
+            match frame.0.rtl {
+                true if goes_on => sides.left = 0.0,
+                false if goes_on => sides.right = 0.0,
+                _ => {}
             }
-        }
+            insets(crate::node::page_sides(frame, sides))
+        });
         ClipFrame {
             border_box: first - bounds.origin().to_vec2(),
             margin,

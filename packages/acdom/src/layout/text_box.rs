@@ -257,15 +257,12 @@ fn has_edge(node: &Node, end: bool) -> bool {
     let mode = (node.style()).map_or(WritingMode::HorizontalTb, |style| {
         *style.groups.writing_mode()
     });
-    // (a percentage of anything but nothing is an edge)
+    // (a percentage of anything but nothing is an edge; the tops of the letters are at the end of the
+    // block axis in `vertical-lr`)
     let edges = node.inline_padding_border(100.0);
-    let edge = match (mode, end) {
-        (WritingMode::HorizontalTb, false) => edges.top,
-        (WritingMode::HorizontalTb, true) => edges.bottom,
-        (WritingMode::VerticalRl | WritingMode::SidewaysRl, false) => edges.right,
-        (WritingMode::VerticalRl | WritingMode::SidewaysRl, true) => edges.left,
-        (WritingMode::VerticalLr | WritingMode::SidewaysLr, false) => edges.left,
-        (WritingMode::VerticalLr | WritingMode::SidewaysLr, true) => edges.right,
+    let edge = match end != (mode == WritingMode::VerticalLr) {
+        true => edges.bottom,
+        false => edges.top,
     };
     edge > 0.0
 }

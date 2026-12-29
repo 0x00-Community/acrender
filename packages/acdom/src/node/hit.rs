@@ -219,12 +219,13 @@ impl Node {
         let inset = geometry.padding + geometry.border;
         let layer_id = layer.map(|layer| layer.id);
         let shift = layer_id.map_or(taffy::Point::ZERO, |id| text.shift_of(id));
-        // the point and where the lines start, in device pixels of the border box
-        let (px, py) = (x * scale, y * scale);
-        let (dx, dy) = (
-            (inset.left + shift.x) * scale,
-            (inset.top + text.block_offset + shift.y) * scale,
-        );
+        // the point in the lines and how far they are moved, in device pixels
+        let at = text.line_space().from_box(taffy::Point {
+            x: x - inset.left,
+            y: y - inset.top,
+        });
+        let (px, py) = (at.x * scale, at.y * scale);
+        let (dx, dy) = (shift.x * scale, shift.y * scale);
         let hit = |node_id, is_text| HitResult {
             node_id,
             x: x - inset.left,
@@ -288,11 +289,10 @@ impl Node {
                     }
                 }
             }
-            let origin = taffy::Point {
-                x: inset.left,
-                y: inset.top + text.block_offset,
+            let basis = match text.line_space().is_turned() {
+                true => geometry.size.height - inset.top - inset.bottom,
+                false => geometry.size.width - inset.left - inset.right,
             };
-            let basis = geometry.size.width - inset.left - inset.right;
             // acrender: and the edges repeated on the line
             let repeated = (text.clones.on_line(index))
                 .filter(|side| meets(px, dx + side.x0, dx + side.x1))
@@ -304,7 +304,7 @@ impl Node {
                     continue;
                 }
                 let lines = index..index + 1;
-                let mut boxes = element.inline_fragment_boxes_on(self, text, origin, basis, lines);
+                let mut boxes = element.inline_fragment_boxes_on(self, text, basis, lines);
                 let inside = boxes.any(|area| {
                     meets(px, area.left * scale, area.right * scale)
                         && meets(py, area.top * scale, area.bottom * scale)

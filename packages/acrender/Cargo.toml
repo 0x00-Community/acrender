@@ -17,6 +17,8 @@ svg = ["acdom/svg"]
 # drag/hover interaction in acdom (off by default while the feature
 # matures).
 scrollbars = ["acdom/scrollbars"]
+# acrender: vertical text (`writing-mode`)
+writing-mode = ["acdom/writing-mode"]
 
 [dependencies]
 acde-scene = { workspace = true }

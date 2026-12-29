@@ -468,6 +468,15 @@ impl LayoutPassState<'_> {
         inputs
     }
 
+    /// acrender: the writing mode whose axes the running algorithm lays out in
+    #[inline]
+    pub(crate) fn frame(&self) -> acss_taffy::Frame {
+        #[cfg(feature = "writing-mode")]
+        return self.layout_wm;
+        #[cfg(not(feature = "writing-mode"))]
+        acss_taffy::Frame::default()
+    }
+
     /// The style of a node being laid out *by* the node whose algorithm is currently running,
     /// expressed in that node's writing mode (see `layout::writing_mode`).
     #[inline]

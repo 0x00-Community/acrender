@@ -591,6 +591,11 @@ impl LayoutPassState<'_> {
             area.size = output.size - frame.border.sum_axes();
         }
         if inputs.run_mode == RunMode::PerformLayout {
+            // where the lines are in the box, which is as high as its columns
+            let element = self.nodes[id].element_data_mut();
+            if let Some(text) = element.and_then(|element| element.inline_layout_data.as_mut()) {
+                text.content_size.height = output.size.height - edges.height;
+            }
             let padding = frame.padding;
             let mut rect = Rect {
                 left: 0.0,
@@ -1244,23 +1249,24 @@ impl LayoutPassState<'_> {
         };
         let scale = f64::from(self.viewport.scale());
         let from = f64::from(text.padding_border.top + text.block_offset);
+        let height = crate::node::LineSpace::is_upside_down(text.frame)
+            .then(|| f64::from(text.lines_height) * scale);
+        let down = |y: f64| from + height.map_or(y, |height| height - y) / scale;
         let mut at: Vec<(f64, f64)> = text
             .layout
             .lines()
             .map(|line| {
                 let line = line.metrics();
-                let (top, bottom) = (line.block_min_coord, line.block_max_coord);
-                (
-                    from + f64::from(top) / scale,
-                    from + f64::from(bottom) / scale,
-                )
+                let ends = (line.block_min_coord, line.block_max_coord);
+                let ends = (down(ends.0.into()), down(ends.1.into()));
+                (ends.0.min(ends.1), ends.0.max(ends.1))
             })
             .collect();
         if text.ends_with_no_line() {
             at.pop();
         }
         let baselines = (text.layout.lines().take(at.len()))
-            .map(|line| from + f64::from(line.metrics().baseline) / scale)
+            .map(|line| down(line.metrics().baseline.into()))
             .collect();
         // (not again what is cut off at the start and the end of them all)
         let cut = (f64::from(text.cut.0) / scale, f64::from(text.cut.1) / scale);
@@ -1621,6 +1627,13 @@ impl LayoutPassState<'_> {
             return (None, false);
         };
         if !still {
+            // the lines go from the bottom, and are laid out as if from the left
+            if self.nodes[id].element_data().is_some_and(|element| {
+                (element.inline_layout_data.as_deref())
+                    .is_some_and(|text| text.frame.line_left_is_bottom())
+            }) {
+                moved.iter_mut().for_each(|moved| moved.x = -moved.x);
+            }
             moved.resize(count, moved.last().copied().unwrap_or(Point::ZERO));
             self.line_places = Some(LinePlaces { root: id, moved });
             self.compute_inline_layout(id, inputs, None);
@@ -1631,12 +1644,13 @@ impl LayoutPassState<'_> {
             return (None, !still);
         };
         let scale = self.viewport.scale();
-        let padding = text.padding_border.left - self.nodes[id].unrounded_layout().border.left;
+        let left = text.padding_border.left - self.nodes[id].unrounded_layout().border.left;
+        let space = text.line_space();
         let top = text.padding_border.top - self.nodes[id].unrounded_layout().border.top;
         let mut reach = None;
         for line in text.layout.lines().take(lines.at.len()) {
             let line = line.metrics();
-            let start = padding + line.inline_min_coord / scale;
+            let start = line.inline_min_coord / scale;
             // (the white space at the end of a line is nothing to scroll to)
             // (nor is a line without any width)
             let advance = line.advance - line.hanging_advance;
@@ -1644,11 +1658,17 @@ impl LayoutPassState<'_> {
                 continue;
             }
             let end = line.offset + advance;
-            let own = Rect {
+            let own = space.rect_to_flow(Rect {
                 left: start,
                 right: start + end / scale,
-                top: top + line.block_min_coord / scale,
-                bottom: top + line.block_max_coord / scale,
+                top: line.block_min_coord / scale,
+                bottom: line.block_max_coord / scale,
+            });
+            let own = Rect {
+                left: left + own.left,
+                right: left + own.right,
+                top: top + own.top,
+                bottom: top + own.bottom,
             };
             reach = union(reach, Some(own));
         }

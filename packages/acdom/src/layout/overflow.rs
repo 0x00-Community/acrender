@@ -280,8 +280,19 @@ impl LayoutPassState<'_> {
         {
             let scale = text.layout.scale().max(f32::MIN_POSITIVE);
             let (width, height) = (text.layout.width() / scale, text.layout.height() / scale);
-            let (x, y) = (content.0, content.1 + text.block_offset);
-            take(x, y, x + width, y + height);
+            let lines = text.line_space().rect_to_box(taffy::Rect {
+                left: 0.0,
+                right: width,
+                top: 0.0,
+                bottom: height.max(text.lines_height),
+            });
+            let (x, y) = content;
+            take(
+                x + lines.left,
+                y + lines.top,
+                x + lines.right,
+                y + lines.bottom,
+            );
             return flow;
         }
         let id = crate::taffy_node_id(scroller);

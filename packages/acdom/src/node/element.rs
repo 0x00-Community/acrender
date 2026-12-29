@@ -111,7 +111,7 @@ pub struct ElementData {
     /// [`BaseDocument::set_line_starts`](crate::BaseDocument::set_line_starts)
     pub line_starts: Vec<usize>,
 
-    /// acrender: the baseline an outside marker of the element sits on, from the top of its content
+    /// acrender: the baseline an outside marker of the element sits on, in the space of the lines of its content
     /// box (CSS px; see `layout::list`); set by the item's layout
     pub marker_baseline: Option<f32>,
 
@@ -1540,8 +1540,9 @@ impl MarkerSymbol {
 #[derive(Clone)]
 pub enum ListItemLayoutPosition {
     Inside,
-    /// The marker's line: that of a symbol or an image holds a space
-    Outside(Box<parley::Layout<TextBrush>>),
+    /// The marker's line: that of a symbol or an image holds a space. acrender: and what of it stands
+    /// upright
+    Outside(Box<parley::Layout<TextBrush>>, super::Upright),
 }
 
 impl std::fmt::Debug for ListItemLayout {

@@ -265,6 +265,8 @@ fn is_right_to_left(c: char) -> bool {
 pub(super) struct Levels {
     /// Where each character starts, and its embedding level: one that is odd goes from right to left
     chars: Vec<(usize, u8)>,
+    /// That of the paragraph
+    whole: u8,
 }
 
 impl Levels {
@@ -290,7 +292,28 @@ impl Levels {
             chars: chars
                 .map(|(at, _)| (at, levels.next().map_or(whole, |level| level.to_u8())))
                 .collect(),
+            whole,
         })
+    }
+
+    /// Those of `floats` (which are no characters of the text; the ids, and where each is) that stand in what
+    /// is written from right to left. Such a box is neutral: it goes with what is on both sides of it, or
+    /// with the paragraph
+    pub(super) fn rtl_floats(&self, floats: impl Iterator<Item = (u64, usize)>) -> Vec<u64> {
+        let level = |place: Option<usize>| {
+            let own = place.and_then(|place| self.chars.get(place));
+            own.map_or(self.whole, |(_, level)| *level)
+        };
+        let is_rtl = |at: usize| {
+            let next = self.chars.partition_point(|(start, _)| *start < at);
+            level(next.checked_sub(1)).min(level(Some(next))) % 2 == 1
+        };
+        let mut found: Vec<u64> = floats
+            .filter(|(_, at)| is_rtl(*at))
+            .map(|(id, _)| id)
+            .collect();
+        found.sort_unstable();
+        found
     }
 
     fn index(&self, at: usize) -> Option<usize> {

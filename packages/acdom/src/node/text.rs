@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use acss::values::text::OverflowSide;
 
+use super::LineSpace; // acrender
 use crate::layout::text_transform::CaseTransform; // acrender
 use crate::traits::node_id::NodeId;
 use parley::{ContentWidths, FontContext, LayoutContext};
@@ -43,6 +44,12 @@ pub struct TextLayout {
     /// acrender: the size of the box's content box in that run, which percentages of a span's
     /// padding and offsets resolve against
     pub content_size: taffy::Size<f32>,
+    /// acrender: the writing mode the lines were laid out in, whose axes `padding_border` and
+    /// `content_size` are in (see [`line_space`](Self::line_space))
+    pub frame: acss_taffy::Frame,
+    /// acrender: how high all the lines are (CSS px) where the last one is the first in their space
+    /// (`vertical-lr`)
+    pub(crate) lines_height: f32,
     /// acrender: how far (CSS px) relative positioning moves each node in this box's lines that a
     /// relatively positioned inline span moves: the offsets of the spans it is in added up, and
     /// its own if it is one; a node not here does not move (see [`shift_of`](Self::shift_of)).
@@ -95,6 +102,10 @@ pub struct TextLayout {
     /// acrender: the atomic boxes with `vertical-align: middle`, with how far over the baseline of what
     /// they are in their middle is (CSS px): half the height of an `x`
     pub(crate) on_middle: std::collections::HashMap<NodeId, f32>,
+    /// acrender: where the middles of the fonts are in vertical text
+    pub(crate) middles: crate::layout::inline::Middles,
+    /// acrender: the text of vertical lines that stands upright in them
+    pub(crate) upright: crate::layout::inline::Upright,
     /// acrender: the floated and out-of-flow boxes with no text between them and an atomic box
     /// before them
     pub(crate) after_boxes: std::collections::HashSet<NodeId>,
@@ -119,6 +130,9 @@ pub struct TextLayout {
     /// written from right to left, where the start edge is on the right of the element's content;
     /// `None` when nothing in the text is
     pub(crate) rtl_edges: Option<Vec<u64>>,
+    /// acrender: the boxes out of the flow (their ids, sorted) that stand in what is written from right to
+    /// left
+    pub(crate) rtl_floats: Vec<u64>,
     /// acrender: what the lines were last laid out with, to break them again into the columns they
     /// are in (`layout::multicol`): the box, and the lines that end after so many characters
     pub(crate) laid_out_with: Option<taffy::LayoutInput>,
@@ -307,7 +321,8 @@ impl TextLayout {
         y: f32,
     ) -> Option<(parley::Cluster<'_, TextBrush>, parley::layout::ClusterSide)> {
         use parley::layout::ClusterSide;
-        if !self.in_columns {
+        let is_upside_down = LineSpace::is_upside_down(self.frame);
+        if !self.in_columns && !is_upside_down {
             return parley::Cluster::from_point(&self.layout, x, y);
         }
         let past = |v: f32, start: f32, end: f32| (start - v).max(v - end).max(0.0);
@@ -320,7 +335,10 @@ impl TextLayout {
                 )
             };
             let (a, b) = (away(a), away(b));
-            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+            match self.in_columns {
+                true => a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)),
+                false => a.1.total_cmp(&b.1),
+            }
         })?;
         let mut edge = line.metrics().offset + line.metrics().inline_min_coord;
         let mut last = None;
@@ -383,6 +401,29 @@ impl TextLayout {
             (Some(placed), _) => placed,
             (None, true) => (None, taffy::Point::ZERO),
             (None, false) => (self.layer_of(piece.node), self.shift_of(piece.node)),
+        }
+    }
+
+    /// acrender: where the lines are in the content box, as they were last laid out. What is told in the
+    /// lines' own space (glyph runs, [`span_shifts`](Self::span_shifts), `pieces`) goes through it
+    pub fn line_space(&self) -> LineSpace {
+        let place = (self.block_offset, self.lines_height);
+        LineSpace::new(self.frame, self.content_size, place)
+    }
+
+    /// acrender: whether `run` stands upright in lines that go down the page, so is to be turned back
+    /// where it is painted
+    pub fn is_upright(&self, run: &parley::Run<'_, TextBrush>) -> bool {
+        self.upright.has_run(run)
+    }
+
+    /// acrender: the corner of the content box, from that of the border box, as `content_size` was
+    /// (CSS px)
+    pub(crate) fn content_corner(&self) -> taffy::Point<f32> {
+        let edges = self.frame.physical_rect(self.padding_border);
+        taffy::Point {
+            x: edges.left,
+            y: edges.top,
         }
     }
 

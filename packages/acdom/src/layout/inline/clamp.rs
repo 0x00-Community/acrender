@@ -55,14 +55,19 @@ pub(super) struct Clamping {
     /// The room over the first line and under the last one, which ruby annotations may take (layout
     /// units)
     free: [f32; 2],
+    turns_over: bool,
     /// How wide and high the lines are when nothing is cut off (layout units)
     whole: Option<(f32, f32)>,
 }
 
 impl Clamping {
     /// `free` is the room over the first line and under the last one, which ruby annotations may take
-    /// (layout units)
-    pub(super) fn new(asked: Option<Asked>, text: &TextLayout, free: [f32; 2]) -> Self {
+    /// (layout units); `turns_over`: whether the lines will have their under sides first
+    pub(super) fn new(
+        asked: Option<Asked>,
+        text: &TextLayout,
+        (free, turns_over): ([f32; 2], bool),
+    ) -> Self {
         let mark = text.block_ellipsis.as_ref();
         Self {
             asked,
@@ -74,6 +79,7 @@ impl Clamping {
             emergency: false,
             alone: false,
             free,
+            turns_over,
             whole: None,
         }
     }
@@ -241,7 +247,7 @@ impl Clamping {
             return count;
         };
         super::ruby::place(text);
-        let moved = super::emphasis::moved(text, self.free, scale);
+        let moved = super::emphasis::moved(text, self.free, (scale, self.turns_over));
         let room = height * text.layout.scale() + SLACK;
         let lines = text.layout.lines().take(count).enumerate();
         let fits = |(index, line): &(usize, parley::Line<'_, _>)| {
@@ -393,8 +399,7 @@ impl LayoutPassState<'_> {
         };
         let span = &self.nodes[span];
         let on = |lines| {
-            let at = taffy::Point::ZERO;
-            let mut pieces = span.inline_fragment_boxes_on(root, text, at, 0.0, lines);
+            let mut pieces = span.inline_fragment_boxes_on(root, text, 0.0, lines);
             pieces.next().is_some()
         };
         !on(0..shown) && on(shown..text.layout.len())

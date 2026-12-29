@@ -1,0 +1,158 @@
+//! acrender: vertical text is the horizontal one, turned
+#![cfg(feature = "writing-mode")]
+#[path = "support/raster.rs"]
+mod raster;
+mod support;
+
+use raster::{Picture, rasterize};
+
+const SIDE: u32 = 200;
+
+/// A square block with the style `css` in the middle of a square page
+fn picture(css: &str, html: &str) -> Picture {
+    let html = format!(
+        "<meta charset=utf-8><style>body {{ margin: 0; -webkit-font-smoothing: antialiased }} \
+         #t {{ margin: 20px; width: 160px; height: 160px; font: 24px/40px monospace; {css} }}</style>\
+         <div id=t>{html}</div>"
+    );
+    let mut doc = support::load(&html, support::config(SIDE, SIDE, 1.0, None));
+    doc.resolve(0.0);
+    let mut scene = acde_scene::Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, SIDE, SIDE, 0, 0);
+    rasterize(&scene, (SIDE, SIDE)).on_white()
+}
+
+/// `picture` turned by a quarter, clockwise or not
+fn turned(picture: &Picture, clockwise: bool) -> Picture {
+    let mut out = picture.clone();
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let (from_x, from_y) = match clockwise {
+                true => (y, SIDE - 1 - x),
+                false => (SIDE - 1 - y, x),
+            };
+            let at = |x: u32, y: u32| ((y * SIDE + x) * 4) as usize;
+            let (to, from) = (at(x, y), at(from_x, from_y));
+            out.rgba[to..to + 4].copy_from_slice(&picture.rgba[from..from + 4]);
+        }
+    }
+    out
+}
+
+/// The pixels of `picture` that are not white: where the first is, how many columns and rows they are in,
+/// and those
+fn ink(picture: &Picture) -> ((usize, usize), (usize, usize), Vec<u8>) {
+    let side = SIDE as usize;
+    let dark = |x: usize, y: usize| picture.rgba[(y * side + x) * 4 + 1] < 250;
+    let columns: Vec<_> = (0..side)
+        .filter(|&x| (0..side).any(|y| dark(x, y)))
+        .collect();
+    let rows: Vec<_> = (0..side)
+        .filter(|&y| (0..side).any(|x| dark(x, y)))
+        .collect();
+    let (left, right) = (columns[0], columns[columns.len() - 1]);
+    let (top, bottom) = (rows[0], rows[rows.len() - 1]);
+    let pixels = (top..=bottom)
+        .flat_map(|y| (left..=right).map(move |x| (x, y)))
+        .map(|(x, y)| picture.rgba[(y * side + x) * 4 + 1]);
+    let size = (right + 1 - left, bottom + 1 - top);
+    ((left, top), size, pixels.collect())
+}
+
+#[track_caller]
+fn same(a: &[u8], b: &[u8], what: &str) {
+    assert_eq!(a.len(), b.len(), "{what}");
+    let most = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(most.unwrap_or(0) <= 16, "{what}: {most:?}");
+}
+
+const CASES: [(&str, &str); 9] = [
+    ("", "abc defg hijk lmnop"),
+    ("text-align: center", "abc defg hijk lmnop"),
+    ("text-decoration: underline", "abc <b>defg</b>"),
+    (
+        "text-decoration: underline wavy 2px; text-underline-offset: 5px",
+        "abc defg",
+    ),
+    (
+        "text-decoration: overline line-through 3px red",
+        "abc defg hijk",
+    ),
+    (
+        "text-decoration: underline double; text-decoration-skip-ink: none",
+        "gjpq",
+    ),
+    ("text-emphasis: 'x' red", "abc defg hijk"),
+    (
+        "-webkit-text-stroke: 1px blue; color: transparent; letter-spacing: 3px",
+        "abc defg",
+    ),
+    (
+        "text-overflow: ellipsis; overflow: hidden; white-space: nowrap",
+        "abc defg hijk lmnop",
+    ),
+];
+
+#[test]
+fn sideways_text_is_horizontal_text_turned() {
+    for (css, html) in CASES {
+        let horizontal = picture(css, html);
+        for (mode, clockwise) in [("sideways-rl", true), ("sideways-lr", false)] {
+            // (what `right` means is over the lines of the others and under these)
+            let side = if clockwise { "right" } else { "left" };
+            let css = format!("text-emphasis-position: over {side}; {css}; writing-mode: {mode}");
+            let vertical = picture(&css, html);
+            let expected = turned(&horizontal, clockwise);
+            same(&vertical.rgba, &expected.rgba, &format!("{mode} {css}"));
+        }
+    }
+}
+
+/// (what is on the lines' left is on the right of vertical-rl lines and of vertical-lr ones)
+#[test]
+fn lines_from_the_left_look_like_those_from_the_right() {
+    for css in [
+        "",
+        "text-decoration: underline 2px",
+        "text-emphasis: 'x' red",
+    ] {
+        let of_mode = |mode: &str| {
+            let css = format!("{css}; writing-mode: {mode}; text-orientation: sideways");
+            ink(&picture(&css, "abc defg"))
+        };
+        let (from_right, from_left) = (of_mode("vertical-rl"), of_mode("vertical-lr"));
+        assert_eq!(from_right.1, from_left.1, "{css}");
+        same(&from_right.2, &from_left.2, css);
+    }
+}
+
+#[test]
+fn upright_letters_are_not_turned() {
+    for letter in ["a", "g", "L", "-"] {
+        let (_, size, horizontal) = ink(&picture("", letter));
+        for mode in ["vertical-rl", "vertical-lr"] {
+            let css = format!("writing-mode: {mode}; text-orientation: upright");
+            let upright = ink(&picture(&css, letter));
+            let around = (size.0.abs_diff(upright.1.0), size.1.abs_diff(upright.1.1));
+            // (a letter may be on other parts of its pixels)
+            assert!(around.0 <= 1 && around.1 <= 1, "{letter} {mode} {around:?}");
+            let sum = |ink: &[u8]| ink.iter().map(|&v| 255.0 - f64::from(v)).sum::<f64>();
+            let (a, b) = (sum(&horizontal), sum(&upright.2));
+            assert!((a - b).abs() < 0.02 * a, "{letter} {mode}: {a} {b}");
+        }
+    }
+}
+
+/// Letters stand under each other, in the middle of their line
+#[test]
+fn upright_letters_are_in_the_middle_of_their_line() {
+    let css = "writing-mode: vertical-rl; text-orientation: upright";
+    for letter in ["o", "x", "T"] {
+        let (at, size, _) = ink(&picture(css, letter));
+        let middle = at.0 as f32 + size.0 as f32 / 2.0;
+        // (the first line is the 40px on the right of the block, which ends at 180px)
+        assert!((middle - 160.0).abs() <= 1.0, "{letter} {middle}");
+        let (_, two, _) = ink(&picture(css, &letter.repeat(2)));
+        assert!(two.0 == size.0 && two.1 > size.1 + 20, "{letter} {two:?}");
+    }
+}

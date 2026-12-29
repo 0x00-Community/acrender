@@ -10,6 +10,7 @@ mod gauge; // acrender
 mod hanging; // acrender
 mod hit; // acrender
 mod inline_edge; // acrender
+mod line_space; // acrender
 mod node;
 mod resizer; // acrender
 pub(crate) mod scrollbar;
@@ -24,7 +25,8 @@ mod text_range; // acrender
 
 // acrender
 pub use crate::layout::inline::{
-    CloneSide, Clones, Emphasis, EmphasisMark, Rubies, SoftHyphens, repeats_edges, takes_mark,
+    CloneSide, Clones, Emphasis, EmphasisMark, Rubies, SoftHyphens, Upright, repeats_edges,
+    stands_on_middles, takes_mark,
 };
 pub use attributes::{Attribute, Attributes};
 pub(crate) use baseline::shifts_off_baseline; // acrender
@@ -39,6 +41,8 @@ pub use gauge::{Gauge, GaugeRegion}; // acrender
 pub use hanging::{character_at, hanging_white_space, is_taken_out, outside_hanging}; // acrender
 pub(crate) use hit::{HitWalk, OverContent, pointer_events}; // acrender
 pub use inline_edge::InlineEdge;
+pub use line_space::{LineSpace, shift_in_lines}; // acrender
+pub(crate) use line_space::{flow_shift, line_shift, line_sides, page_sides}; // acrender
 pub use node::*;
 pub use resizer::ResizableAxes; // acrender
 pub(crate) use resizer::ResizerHit; // acrender

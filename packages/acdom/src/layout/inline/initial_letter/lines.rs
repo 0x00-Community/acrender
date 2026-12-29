@@ -88,12 +88,32 @@ impl LayoutPassState<'_> {
         } = &float.output;
         // (from the top of the line; the margin moves the box from where its content belongs)
         let baseline = letter.line.baseline + (letter.size - 1.0) * letter.line.height;
-        let top = baseline - baselines.first.unwrap_or(size.height) + float.margin.top;
-        let bottom = top + size.height + float.margin.bottom;
+        let turns_over = crate::node::LineSpace::is_upside_down(self.frame());
+        let margin = float.margin;
+        let (over, under) = match turns_over {
+            true => (margin.bottom, margin.top),
+            false => (margin.top, margin.bottom),
+        };
+        let own = baselines.first.map_or(size.height, |first| {
+            let first = if turns_over {
+                size.height - first
+            } else {
+                first
+            };
+            first + letter.middle
+        });
+        let top = baseline - own + over;
+        let bottom = top + size.height + under;
+        let extent = bottom.max(letter.sink * letter.line.height).max(0.0);
+        // (in lines that are turned over later it is as well, with those it is as high as)
+        let top = match turns_over {
+            true => letter.size * letter.line.height - bottom,
+            false => top,
+        };
         let out = self.nodes.initial_letter(node).map_or(0.0, |l| l.out);
         float.beside_lines = Some(BesideLines {
             top,
-            extent: bottom.max(letter.sink * letter.line.height).max(0.0),
+            extent,
             out,
             edge: 0.0,
             aligned: 0.0,

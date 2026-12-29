@@ -146,6 +146,14 @@ pub(super) fn inline_box_inputs(
     inputs
 }
 
+/// What is known of the text the boxes are in: the edges whose other side is theirs, the annotations, and
+/// where boxes on the middle of their line are
+type KnownOfBoxes<'a> = (
+    Option<&'a [u64]>,
+    &'a crate::node::Rubies,
+    (&'a HashMap<NodeId, f32>, &'a super::Middles),
+);
+
 impl LayoutPassState<'_> {
     /// acrender: how far relative positioning moves each node in the lines of the inline root
     /// `root_id` (see [`TextLayout::span_shifts`](crate::node::TextLayout::span_shifts)), and the
@@ -165,6 +173,7 @@ impl LayoutPassState<'_> {
     ) -> (HashMap<NodeId, taffy::Point<f32>>, crate::node::SpanLayers) {
         let root = &self.nodes[root_id];
         let rtl = self.child_layout_style(root).direction() == taffy::Direction::Rtl;
+        let frame = self.frame();
         let mut shifts = HashMap::new();
         let font_reach =
             |node: &crate::Node| 2.0 * node.style().map_or(0.0, |style| style.font_size());
@@ -198,6 +207,7 @@ impl LayoutPassState<'_> {
             let shift = match span {
                 true => self
                     .relative_offset(id, content, definite_height, rtl)
+                    .map(|offset| crate::node::flow_shift(frame, offset))
                     .map_or(shift, |offset| taffy::Point {
                         x: shift.x + offset.x,
                         y: shift.y + offset.y,
@@ -383,13 +393,14 @@ impl LayoutPassState<'_> {
                 offset: taffy::Point::ZERO,
             };
         };
+        let space = text.line_space();
         let origin = taffy::Point {
             x: text.padding_border.left,
-            y: text.padding_border.top + text.block_offset,
+            y: text.padding_border.top,
         };
-        let basis = text.content_size.width;
         let fragments: Vec<taffy::Rect<f32>> = self.nodes[span]
-            .inline_fragment_boxes_in(root, text, origin, basis)
+            .inline_fragment_boxes_in(root, text)
+            .map(|rect| moved_by(space.rect_to_flow(rect), origin))
             .collect();
         let (Some(start), Some(end)) = (fragments.first(), fragments.last()) else {
             let at = taffy::Point {
@@ -404,7 +415,7 @@ impl LayoutPassState<'_> {
         let style = self.child_layout_style(&self.nodes[span]);
         let border = style
             .border()
-            .resolve_or_zero(Some(basis), resolve_calc_value);
+            .resolve_or_zero(Some(text.content_size.width), resolve_calc_value);
         let (mut left, mut right) = match style.direction() {
             taffy::Direction::Rtl => (end.left + border.left, start.right - border.right),
             _ => (start.left + border.left, end.right - border.right),
@@ -471,18 +482,13 @@ impl LayoutPassState<'_> {
 
     /// acrender: what the text in the lines of `text` and the boxes of the inline elements in it with
     /// padding or borders above or below take, which is more than the lines where these are less
-    /// high than the font: from the border box of the inline root, whose content box starts at
-    /// `origin` and is `width` wide
+    /// high than the font: from the corner of the content box of the inline root, which is `width` wide
     pub(super) fn reach_of_text(
         &self,
         text: &crate::node::TextLayout,
-        origin: taffy::Point<f32>,
+        space: crate::node::LineSpace,
         width: f32,
     ) -> Option<taffy::Rect<f32>> {
-        #[cfg(feature = "writing-mode")]
-        if self.layout_wm.is_vertical() {
-            return None;
-        }
         let scale = text.layout.scale();
         let areas = text.pieces.iter().filter_map(|piece| {
             let (mut top, mut bottom) = piece.area;
@@ -509,13 +515,14 @@ impl LayoutPassState<'_> {
                 false => (piece.x0 / scale, piece.x1 / scale),
             };
             Some(taffy::Rect {
-                left: origin.x + shift.x + x0,
-                right: origin.x + shift.x + x1,
-                top: origin.y + shift.y + top / scale,
-                bottom: origin.y + shift.y + bottom / scale,
+                left: shift.x + x0,
+                right: shift.x + x1,
+                top: shift.y + top / scale,
+                bottom: shift.y + bottom / scale,
             })
         });
-        areas.reduce(taffy::Rect::union)
+        let reach = areas.reduce(taffy::Rect::union)?;
+        Some(space.rect_to_flow(reach))
     }
 
     /// acrender: whether an atomic inline or a float in `layout`, or an edge of an inline element,
@@ -539,17 +546,16 @@ impl LayoutPassState<'_> {
     pub(super) fn size_inline_boxes(
         &mut self,
         layout: &mut parley::Layout<TextBrush>,
-        (rtl_edges, rubies, on_middle): (
-            Option<&[u64]>,
-            &crate::node::Rubies,
-            &HashMap<NodeId, f32>,
-        ),
+        (rtl_edges, rubies, (on_middle, middles)): KnownOfBoxes<'_>,
         child_inputs: LayoutInput,
         scale: f32,
     ) {
         // percentages are of the containing block's width: this inline container's content box
         let parent_size = child_inputs.parent_size;
         let box_count = layout.inline_boxes().len();
+        let frame = self.frame();
+        let is_mirrored = frame.line_left_is_bottom();
+        let is_upside_down = crate::node::LineSpace::is_upside_down(frame);
         for index in 0..box_count {
             layout.edit_inline_box(index, |ibox| {
                 // acrender: as wide as the lines need it (`hyphens`)
@@ -584,7 +590,8 @@ impl LayoutPassState<'_> {
                     if parent_size.width.is_none() {
                         style.flags |= StyleFlags::OF_NO_WIDTH;
                     }
-                    let right = crate::node::is_right_side(edge, rtl_edges);
+                    // (the right of lines that go up is where the inline axis starts)
+                    let right = crate::node::is_right_side(edge, rtl_edges) != is_mirrored;
                     let side = |r: taffy::Rect<f32>| if right { r.right } else { r.left };
                     // percentages: of the containing block's width (this inline container's content box)
                     let basis = child_inputs.parent_size.width;
@@ -716,9 +723,18 @@ impl LayoutPassState<'_> {
                     // the line breaker's `f32::MAX` height limit, and it then yields
                     // `MaxHeightExceeded` for this box forever without advancing.
                     let margin_box_height = margin.top + margin.bottom + output.size.height;
+                    if is_upside_down && let Some(baseline) = &mut ibox.baseline {
+                        *baseline = margin_box_height * scale - *baseline;
+                    }
+                    // (what stands on the middle of the line has its own there: that of its font, which its
+                    // baseline is then, or half its height)
+                    let around = middles.around(NodeId::from_u64(ibox.id));
+                    let half = acss_taffy::in_layout_units(margin_box_height / 2.0);
+                    if let Some(around) = around {
+                        ibox.baseline = Some(ibox.baseline.unwrap_or(half * scale) + around);
+                    }
                     if let Some(over) = middle {
-                        let half = acss_taffy::in_layout_units(margin_box_height / 2.0);
-                        ibox.baseline = Some((half + over) * scale);
+                        ibox.baseline = Some((half + over) * scale + around.unwrap_or(0.0));
                     }
                     ibox.height = if ibox.baseline.is_some() {
                         (margin_box_height * scale).min(f32::MAX)
@@ -871,6 +887,16 @@ impl LayoutPassState<'_> {
                 width * scale
             }
         }
+    }
+}
+
+/// acrender: `rect` moved by `by`
+pub(crate) fn moved_by(rect: taffy::Rect<f32>, by: taffy::Point<f32>) -> taffy::Rect<f32> {
+    taffy::Rect {
+        left: rect.left + by.x,
+        right: rect.right + by.x,
+        top: rect.top + by.y,
+        bottom: rect.bottom + by.y,
     }
 }
 

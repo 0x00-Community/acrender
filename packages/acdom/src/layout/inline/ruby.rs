@@ -92,16 +92,30 @@ struct Pair {
 #[derive(Clone, Copy, Debug, Default)]
 struct Extent([f32; 2]);
 
+/// How much of `own`, a side of a font, is of its em box, which goes `em` that way: as many whole pixels
+/// less as that is less
+pub(super) fn em_in(own: f32, em: f32) -> f32 {
+    own - (own - em).floor().max(0.0)
+}
+
 impl Extent {
     /// What text takes in an element whose font is `own` (its ascent and descent) high, as Chrome 159
     /// has it: as many whole pixels less than that as the em box is lower. That is of the font the text
     /// is in, in the size `size`, `part` of it over the baseline
     fn em((ascent, descent): (f32, f32), size: f32, part: f32) -> Self {
-        let less = |own: f32, em: f32| own - (own - em).floor().max(0.0);
         Self([
-            less(ascent, part * size),
-            less(descent, (1.0 - part) * size),
+            em_in(ascent, part * size),
+            em_in(descent, (1.0 - part) * size),
         ])
+    }
+
+    /// That of text on its side or upright, whose em box is in the middle of its font: half as many whole
+    /// pixels as hold the em on each side of that
+    fn on_middle((ascent, descent): (f32, f32), size: f32) -> Self {
+        let half = (ascent + descent) / 2.0;
+        let middle = ascent - half;
+        let em = half.min((size / 2.0).ceil());
+        Self([middle + em, em - middle])
     }
 
     fn up(self, by: f32) -> Self {
@@ -664,6 +678,7 @@ impl LayoutPassState<'_> {
     fn measure_annotations(&mut self, text: &mut TextLayout, inputs: LayoutInput) {
         let scale = self.viewport.scale();
         let basis = inputs.parent_size.width;
+        let turned_over = crate::node::LineSpace::is_upside_down(self.frame());
         for pair in &mut text.rubies.pairs {
             let id = pair.annotation;
             let style = self.child_layout_style(&self.nodes[id]);
@@ -673,6 +688,9 @@ impl LayoutPassState<'_> {
             let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
             drop(style);
             pair.around = side(margin + border + padding);
+            if turned_over {
+                pair.around.swap(0, 1);
+            }
             let is_box = [margin, border, padding]
                 .map(side)
                 .iter()
@@ -706,6 +724,9 @@ impl LayoutPassState<'_> {
             let mut em = |style: &ComputedStyle| {
                 let own = line(&mut fonts, style);
                 let size = acss_to_parley::font_size(style) * scale;
+                if super::stands_on_middles(style) {
+                    return Extent::on_middle(own, size);
+                }
                 Extent::em(
                     own,
                     size,
@@ -729,6 +750,11 @@ impl LayoutPassState<'_> {
             // (what has something around it is around all of the font, in Chrome)
             if let Some(whole) = whole.filter(|_| is_box) {
                 pair.own = whole;
+            }
+            // (its box tells where its middle is, not the baseline of its letters)
+            if text.middles.stands() {
+                let Extent([over, under]) = pair.own;
+                pair.own = pair.own.up((under - over) / 2.0);
             }
         }
     }
@@ -809,7 +835,10 @@ fn em_of(text: &TextLayout) -> Option<Extent> {
         .filter_map(|item| match item {
             PositionedLayoutItem::GlyphRun(run) => {
                 let size = run.run().font_size();
-                let em = Extent::em(text.font_height(&run), size, em_over(run.run()));
+                let em = match text.middles.stands() {
+                    true => Extent::on_middle(text.font_height(&run), size),
+                    false => Extent::em(text.font_height(&run), size, em_over(run.run())),
+                };
                 Some(em.up(baseline - run.baseline()))
             }
             PositionedLayoutItem::InlineBox(_) => None,
@@ -867,15 +896,19 @@ impl Annotation {
         }
     }
 
-    /// Where the top of its margin box is, `output` being what its box came out as
+    /// Where the top of its margin box is in the lines, `output` being what its box came out as, whose top is
+    /// at the bottom in lines that are `turned_over`
     pub(super) fn top(
         &self,
         output: &taffy::LayoutOutput,
         margin: taffy::Rect<f32>,
-        scale: f32,
+        (scale, turned_over): (f32, bool),
     ) -> f32 {
         let first = output.baselines.first.or(output.baselines.last);
         match first {
+            Some(baseline) if turned_over => {
+                self.baseline - (margin.bottom + output.size.height - baseline) * scale
+            }
             Some(baseline) => self.baseline - (margin.top + baseline) * scale,
             None if self.under => self.bottom,
             None => self.bottom - (margin.top + output.size.height + margin.bottom) * scale,
@@ -934,10 +967,15 @@ fn annotations(text: &TextLayout) -> Vec<Annotation> {
             match &item {
                 PositionedLayoutItem::GlyphRun(run) => {
                     let (font, size) = (run.run().font(), run.run().font_size());
-                    let part = *(fonts.entry((font.data.id(), font.index)))
-                        .or_insert_with(|| em_over(run.run()));
                     let x = run.offset()..run.offset() + run.advance();
-                    let em = Extent::em(text.font_height(run), size, part);
+                    let em = match text.middles.stands() {
+                        true => Extent::on_middle(text.font_height(run), size),
+                        false => {
+                            let part = *(fonts.entry((font.data.id(), font.index)))
+                                .or_insert_with(|| em_over(run.run()));
+                            Extent::em(text.font_height(run), size, part)
+                        }
+                    };
                     items.push((x, em.up(baseline - run.baseline())));
                 }
                 PositionedLayoutItem::InlineBox(ibox) => {

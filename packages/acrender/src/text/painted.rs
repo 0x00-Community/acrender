@@ -7,7 +7,7 @@ use acde_scene::PaintScene;
 use acdom::acss::ComputedStyle;
 use acdom::acss::values::color::AbsoluteColor;
 use acdom::acss::values::svg::{PaintLayer, PaintOrder};
-use acdom::fonts::Synthetic;
+use acdom::fonts::{Synthetic, UprightFont};
 use kurbo::{Affine, Cap, Join, Rect, Stroke};
 use parley::FontData;
 use peniko::{Compose, Fill, Mix, StyleRef};
@@ -33,6 +33,8 @@ pub(super) struct PaintedRun<'a> {
     pub(super) stroke_first: bool,
     /// Whether its text shows (`visibility`)
     pub(super) shown: bool,
+    /// Whether its glyphs stand upright in a vertical line
+    pub(super) upright: bool,
     /// How far the spans it is in are moved
     pub(super) moved: kurbo::Vec2,
     /// Which of its glyphs are kept, and where the mark is then (`text-overflow`)
@@ -145,6 +147,35 @@ impl PaintedRun<'_> {
         }
     }
 
+    /// The glyphs of [`Self::glyphs`] in the space they stand in, and where that is: that of the line, at `at`,
+    /// or that of the page where they stand upright in vertical lines, each in the middle of these
+    pub(super) fn placed(&self, at: Affine, which: Which) -> (Affine, Vec<acde_scene::Glyph>) {
+        let mut glyphs: Vec<_> = self.glyphs(which).collect();
+        let font = (self.upright.then(|| UprightFont::of(self.run.run()))).flatten();
+        let Some(font) = font else {
+            return (at, glyphs);
+        };
+        let line = self.run.baseline();
+        let middle = line - font.middle();
+        // (the glyph that marks are on, with where the pen is for it)
+        let mut base: Option<(f32, f32, f32)> = None;
+        for glyph in &mut glyphs {
+            let width = font.width(glyph.id);
+            if width > 0.0 {
+                base = None;
+            }
+            let (x, left, down) = *base.get_or_insert_with(|| {
+                (
+                    glyph.x,
+                    -middle - width / 2.0,
+                    glyph.x + font.origin(glyph.id),
+                )
+            });
+            (glyph.x, glyph.y) = (left + glyph.x - x, down + glyph.y - line);
+        }
+        (at * Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0]), glyphs)
+    }
+
     /// Paints them in the colour `paint`, with their outlines in `stroke`
     pub(super) fn paint(
         &self,
@@ -198,6 +229,7 @@ impl PaintedRun<'_> {
             scene.push_layer(Fill::NonZero, Mix::Normal, alpha, at, &clip, None, None);
         }
         let outlines = self.outlines.in_style(&style);
+        let (at, glyphs) = self.placed(at, chosen);
         scene.draw_glyphs(
             run.font(),
             run.font_size(),
@@ -209,7 +241,7 @@ impl PaintedRun<'_> {
             1.0, // alpha
             at,
             outlines.of_glyphs(self.synthetic.slant),
-            self.glyphs(chosen),
+            glyphs.into_iter(),
         );
         if own {
             scene.pop_layer();

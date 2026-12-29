@@ -1,0 +1,518 @@
+//! Where Chrome 159 has the boxes of vertical text, in the same fonts
+use crate::DocumentConfig;
+use crate::traits::shell::{ColorScheme, Viewport};
+
+const STYLE: &str = "body { margin: 0; font: 20px/30px monospace } \
+                     #v { width: 200px; height: 90px } \
+                     i { font-style: normal } \
+                     b { font-weight: normal } \
+                     .k { display: inline-block; width: 12px; height: 24px } \
+                     .t { display: inline-block; line-height: 20px } \
+                     .p { position: absolute; width: 8px; height: 5px }";
+
+/// Where the block, the inline elements and the boxes of `html` are, in whole pixels, when its block has
+/// the style `css`
+fn rects(css: &str, html: &str) -> String {
+    let config = DocumentConfig {
+        viewport: Some(Viewport::new(756, 600, 1.0, ColorScheme::Light)),
+        font_ctx: Some(crate::test_html::go_mono_and_cjk_font_ctx()),
+        ..DocumentConfig::default()
+    };
+    let html = format!("<!DOCTYPE html><style>{STYLE}</style><div id=v style='{css}'>{html}</div>");
+    let mut doc = crate::test_html::load(&html, config);
+    doc.resolve(0.0);
+    let found = doc.query_selector_all("#v, i, b, rt").unwrap();
+    let of_node = |id: &crate::NodeId| {
+        let rects = doc.node_client_rects(*id);
+        let shown = rects.iter().map(|rect| {
+            [rect.x, rect.y, rect.width, rect.height]
+                .map(|v| format!("{}", (v + 0.5).floor()))
+                .join(" ")
+        });
+        shown.collect::<Vec<_>>().join(" + ")
+    };
+    found.iter().map(of_node).collect::<Vec<_>>().join(", ")
+}
+
+#[track_caller]
+fn check(cases: &[(&str, &str, &str)]) {
+    let shown = (cases.iter()).map(|(css, html, _)| rects(css, html));
+    let wrong = (shown.zip(cases)).filter(|(shown, (_, _, expected))| shown != expected);
+    let wrong = wrong.map(|(shown, (css, html, expected))| {
+        format!("{css} {html}\n   ours {shown}\n Chrome {expected}\n")
+    });
+    let wrong = wrong.collect::<String>();
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn lines_are_turned() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<i>ab</i> cd <i>ed</i>gh",
+            "0 0 200 90, 174 0 23 24, 144 0 23 24",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>ab</i> cd <i>ed</i>gh",
+            "0 0 200 90, 4 0 23 24, 34 0 23 24",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<i>ab</i> cd <i>ed</i>gh",
+            "0 0 200 90, 174 0 23 24, 144 0 23 24",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>ab</i> cd <i>ed</i>gh",
+            "0 0 200 90, 3 66 23 24, 33 66 23 24",
+        ),
+        (
+            "writing-mode: vertical-rl; direction: rtl",
+            "<i>ab</i> cd <i>ed</i>gh",
+            "0 0 200 90, 174 30 23 24, 144 42 23 24",
+        ),
+        (
+            "writing-mode: sideways-lr; text-align: end",
+            "<i>ab</i> cd <i>ed</i>gh",
+            "0 0 200 90, 3 36 23 24, 33 24 23 24",
+        ),
+        (
+            "writing-mode: vertical-lr; text-align: center",
+            "<i>ab</i> cd <i>ed</i>gh",
+            "0 0 200 90, 4 15 23 24, 34 21 23 24",
+        ),
+    ]);
+}
+
+#[test]
+fn ideographs_stand_upright() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<i>国</i><i>ab</i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 24, 174 44 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl; text-orientation: upright",
+            "<i>国</i><i>ab</i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 46, 174 66 23 20",
+        ),
+        (
+            "writing-mode: vertical-rl; text-orientation: sideways",
+            "<i>国</i><i>ab</i><i>国</i>",
+            "0 0 200 90, 174 0 23 20, 174 20 23 24, 174 44 23 20",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>国</i>a<i>b国</i>",
+            "0 0 200 90, 4 0 23 20, 4 32 23 32",
+        ),
+        (
+            "writing-mode: vertical-rl; letter-spacing: 3px",
+            "<i>国</i><i>ab</i><i>国</i>",
+            "0 0 200 90, 174 0 23 23, 174 23 23 30, 174 53 23 23",
+        ),
+    ]);
+}
+
+#[test]
+fn letters_of_other_sizes_are_on_one_middle() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<i>a</i><i style=\"font-size: 30px\">b</i><i style=\"font-size: 10px\">c</i>",
+            "0 0 200 90, 174 0 23 12, 168 12 34 18, 180 30 11 6",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>a</i><i style=\"font-size: 30px\">b</i><i style=\"font-size: 10px\">c</i>",
+            "0 0 200 90, 4 0 23 12, -2 12 34 18, 10 30 11 6",
+        ),
+        (
+            "writing-mode: vertical-rl; text-orientation: sideways",
+            "<i>a</i><i style=\"font-size: 30px\">b</i><i style=\"font-size: 10px\">c</i>",
+            "0 0 200 90, 170 0 23 12, 168 12 34 18, 172 30 11 6",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>a</i><i style=\"font-size: 30px\">b</i><i style=\"font-size: 10px\">c</i>",
+            "0 0 200 90, 7 78 23 12, -2 60 34 18, 17 54 11 6",
+        ),
+    ]);
+}
+
+#[test]
+fn boxes_are_aligned_with_the_middle() {
+    check(&[
+        (
+            "writing-mode: vertical-rl; line-height: 60px",
+            "a<b class=k></b><b class=k style=\"vertical-align: middle\"></b><b class=k style=\"vertical-align: top\"></b><b class=k style=\"vertical-align: bottom\"></b><b class=k style=\"vertical-align: 4px\"></b>",
+            "0 0 200 90, 164 12 12 24, 169 36 12 24, 188 60 12 24, 80 0 12 24, 108 24 12 24",
+        ),
+        (
+            "writing-mode: vertical-lr; line-height: 60px",
+            "a<b class=k></b><b class=k style=\"vertical-align: middle\"></b><b class=k style=\"vertical-align: top\"></b><b class=k style=\"vertical-align: bottom\"></b><b class=k style=\"vertical-align: 4px\"></b>",
+            "0 0 200 90, 24 12 12 24, 29 36 12 24, 48 60 12 24, 60 0 12 24, 88 24 12 24",
+        ),
+        (
+            "writing-mode: vertical-rl; text-orientation: sideways; line-height: 60px",
+            "a<b class=k></b><b class=k style=\"vertical-align: middle\"></b><b class=k style=\"vertical-align: top\"></b><b class=k style=\"vertical-align: bottom\"></b><b class=k style=\"vertical-align: 4px\"></b>",
+            "0 0 200 90, 163 12 12 24, 162 36 12 24, 188 60 12 24, 80 0 12 24, 107 24 12 24",
+        ),
+        (
+            "writing-mode: sideways-lr; line-height: 60px",
+            "a<b class=k></b><b class=k style=\"vertical-align: middle\"></b><b class=k style=\"vertical-align: top\"></b><b class=k style=\"vertical-align: bottom\"></b><b class=k style=\"vertical-align: 4px\"></b>",
+            "0 0 200 90, 25 54 12 24, 26 30 12 24, 0 6 12 24, 108 66 12 24, 81 42 12 24",
+        ),
+    ]);
+}
+
+#[test]
+fn a_box_of_text_is_on_the_middle_of_its_line() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<i>a</i><b class=t>ab<br>cd</b>",
+            "0 0 200 90, 159 0 23 12, 160 12 40 24",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<i>a</i><b class=t>ab<br>cd</b>",
+            "0 0 200 90, 19 0 23 12, 0 12 40 24",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<i>a</i><b class=t>ab<br>cd</b>",
+            "0 0 200 90, 159 0 23 12, 160 12 40 24",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<i>a</i><b class=t>ab<br>cd</b>",
+            "0 0 200 90, 18 78 23 12, 0 54 40 24",
+        ),
+    ]);
+}
+
+#[test]
+fn relative_boxes_move_as_the_page_goes() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "a<i style=\"position: relative; left: 5px; top: 9px\">b<b class=k></b></i>",
+            "0 0 200 90, 179 21 23 36, 184 33 12 24",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "a<i style=\"position: relative; left: 5px; top: 9px\">b<b class=k></b></i>",
+            "0 0 200 90, 9 21 23 36, 14 33 12 24",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "a<i style=\"position: relative; left: 5px; top: 9px\">b<b class=k></b></i>",
+            "0 0 200 90, 179 21 23 36, 183 33 12 24",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "a<i style=\"position: relative; left: 5px; top: 9px\">b<b class=k></b></i>",
+            "0 0 200 90, 8 51 23 36, 15 51 12 24",
+        ),
+    ]);
+}
+
+#[test]
+fn borders_and_margins_are_physical() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "a<i style=\"border: solid; border-width: 1px 2px 3px 4px; margin: 5px 6px 7px 8px; padding: 1px\">b</i><i>c</i>",
+            "0 0 200 90, 169 17 31 18, 174 42 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "a<i style=\"border: solid; border-width: 1px 2px 3px 4px; margin: 5px 6px 7px 8px; padding: 1px\">b</i><i>c</i>",
+            "0 0 200 90, -1 17 31 18, 4 42 23 12",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "a<i style=\"border: solid; border-width: 1px 2px 3px 4px; margin: 5px 6px 7px 8px; padding: 1px\">b</i><i>c</i>",
+            "0 0 200 90, 169 17 31 18, 174 42 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "a<i style=\"border: solid; border-width: 1px 2px 3px 4px; margin: 5px 6px 7px 8px; padding: 1px\">b</i><i>c</i>",
+            "0 0 200 90, -2 53 31 18, 3 36 23 12",
+        ),
+    ]);
+}
+
+#[test]
+fn positioned_boxes_are_where_they_would_be() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "ab<b class=p></b>cd",
+            "0 0 200 90, 192 24 8 5",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "ab<b class=p></b>cd",
+            "0 0 200 90, 0 24 8 5",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "ab<b class=p></b>cd",
+            "0 0 200 90, 192 24 8 5",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "ab<b class=p></b>cd",
+            "0 0 200 90, 0 61 8 5",
+        ),
+        (
+            "writing-mode: vertical-rl; direction: rtl",
+            "ab<b class=p></b>cd",
+            "0 0 200 90, 192 66 8 5",
+        ),
+        (
+            "writing-mode: vertical-lr; direction: rtl",
+            "ab<b class=p></b>cd",
+            "0 0 200 90, 0 66 8 5",
+        ),
+        (
+            "writing-mode: sideways-rl; direction: rtl",
+            "ab<b class=p></b>cd",
+            "0 0 200 90, 192 66 8 5",
+        ),
+        (
+            "writing-mode: sideways-lr; direction: rtl",
+            "ab<b class=p></b>cd",
+            "0 0 200 90, 0 19 8 5",
+        ),
+    ]);
+}
+
+#[cfg(feature = "floats")]
+#[test]
+fn floats_are_beside_the_lines() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<b class=k style=\"float: left\"></b><i>ab</i> <i>cd</i> edgh <i>ab</i>",
+            "0 0 200 90, 188 0 12 24, 174 24 23 24, 174 60 23 24, 144 60 23 24",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<b class=k style=\"float: left\"></b><i>ab</i> <i>cd</i> edgh <i>ab</i>",
+            "0 0 200 90, 0 0 12 24, 4 24 23 24, 4 60 23 24, 34 60 23 24",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<b class=k style=\"float: left\"></b><i>ab</i> <i>cd</i> edgh <i>ab</i>",
+            "0 0 200 90, 188 0 12 24, 174 24 23 24, 174 60 23 24, 144 60 23 24",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<b class=k style=\"float: left\"></b><i>ab</i> <i>cd</i> edgh <i>ab</i>",
+            "0 0 200 90, 0 66 12 24, 3 42 23 24, 3 6 23 24, 33 6 23 24",
+        ),
+        (
+            "writing-mode: vertical-rl",
+            "<b class=k style=\"float: right\"></b><i>ab</i> <i>cd</i> edgh <i>ab</i>",
+            "0 0 200 90, 188 66 12 24, 174 0 23 24, 174 36 23 24, 144 60 23 24",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<b class=k style=\"float: right\"></b><i>ab</i> <i>cd</i> edgh <i>ab</i>",
+            "0 0 200 90, 0 66 12 24, 4 0 23 24, 4 36 23 24, 34 60 23 24",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<b class=k style=\"float: right\"></b><i>ab</i> <i>cd</i> edgh <i>ab</i>",
+            "0 0 200 90, 188 66 12 24, 174 0 23 24, 174 36 23 24, 144 60 23 24",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<b class=k style=\"float: right\"></b><i>ab</i> <i>cd</i> edgh <i>ab</i>",
+            "0 0 200 90, 0 0 12 24, 3 66 23 24, 3 30 23 24, 33 6 23 24",
+        ),
+    ]);
+}
+
+#[test]
+fn columns_are_under_each_other() {
+    check(&[
+        (
+            "writing-mode: vertical-rl; columns: 2; column-gap: 10px; height: 110px",
+            "<i>ab</i> cd <i>ab</i> cd <i>ab</i> cd <i>ab</i>",
+            "0 0 200 110, 174 0 23 24, 114 0 23 24, 174 60 23 24, 114 60 23 24",
+        ),
+        (
+            "writing-mode: vertical-lr; columns: 2; column-gap: 10px; height: 110px",
+            "<i>ab</i> cd <i>ab</i> cd <i>ab</i> cd <i>ab</i>",
+            "0 0 200 110, 4 0 23 24, 64 0 23 24, 4 60 23 24, 64 60 23 24",
+        ),
+        (
+            "writing-mode: sideways-rl; columns: 2; column-gap: 10px; height: 110px",
+            "<i>ab</i> cd <i>ab</i> cd <i>ab</i> cd <i>ab</i>",
+            "0 0 200 110, 174 0 23 24, 114 0 23 24, 174 60 23 24, 114 60 23 24",
+        ),
+        (
+            "writing-mode: sideways-lr; columns: 2; column-gap: 10px; height: 110px",
+            "<i>ab</i> cd <i>ab</i> cd <i>ab</i> cd <i>ab</i>",
+            "0 0 200 110, 3 86 23 24, 63 86 23 24, 3 26 23 24, 63 26 23 24",
+        ),
+    ]);
+}
+
+#[test]
+fn a_list_item_has_its_marker() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<ul style=\"margin: 0; padding: 0; list-style: inside square\"><li><i>ab</i></ul>",
+            "0 0 200 90, 174 27 23 24",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<ul style=\"margin: 0; padding: 0; list-style: inside square\"><li><i>ab</i></ul>",
+            "0 0 200 90, 4 27 23 24",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<ul style=\"margin: 0; padding: 0; list-style: inside square\"><li><i>ab</i></ul>",
+            "0 0 200 90, 174 27 23 24",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<ul style=\"margin: 0; padding: 0; list-style: inside square\"><li><i>ab</i></ul>",
+            "0 0 200 90, 3 39 23 24",
+        ),
+    ]);
+}
+
+#[test]
+fn emphasis_marks_are_beside_the_letters() {
+    check(&[
+        (
+            "writing-mode: vertical-rl; line-height: 20px; text-emphasis: dot; text-emphasis-position: over right",
+            "<i>ab</i> cdeg <i>gh</i>",
+            "0 0 200 90, 168 0 23 24, 137 0 23 24",
+        ),
+        (
+            "writing-mode: vertical-rl; line-height: 20px; text-emphasis: dot; text-emphasis-position: over left",
+            "<i>ab</i> cdeg <i>gh</i>",
+            "0 0 200 90, 179 0 23 24, 149 0 23 24",
+        ),
+        (
+            "writing-mode: vertical-lr; line-height: 20px; text-emphasis: dot; text-emphasis-position: over right",
+            "<i>ab</i> cdeg <i>gh</i>",
+            "0 0 200 90, -1 0 23 24, 30 0 23 24",
+        ),
+        (
+            "writing-mode: vertical-lr; line-height: 20px; text-emphasis: dot; text-emphasis-position: over left",
+            "<i>ab</i> cdeg <i>gh</i>",
+            "0 0 200 90, 9 0 23 24, 39 0 23 24",
+        ),
+        (
+            "writing-mode: sideways-rl; line-height: 20px; text-emphasis: dot; text-emphasis-position: over right",
+            "<i>ab</i> cdeg <i>gh</i>",
+            "0 0 200 90, 170 0 23 24, 141 0 23 24",
+        ),
+        (
+            "writing-mode: sideways-rl; line-height: 20px; text-emphasis: dot; text-emphasis-position: over left",
+            "<i>ab</i> cdeg <i>gh</i>",
+            "0 0 200 90, 179 0 23 24, 149 0 23 24",
+        ),
+        (
+            "writing-mode: sideways-lr; line-height: 20px; text-emphasis: dot; text-emphasis-position: over right",
+            "<i>ab</i> cdeg <i>gh</i>",
+            "0 0 200 90, -2 66 23 24, 28 66 23 24",
+        ),
+        (
+            "writing-mode: sideways-lr; line-height: 20px; text-emphasis: dot; text-emphasis-position: over left",
+            "<i>ab</i> cdeg <i>gh</i>",
+            "0 0 200 90, 7 66 23 24, 36 66 23 24",
+        ),
+    ]);
+}
+
+#[test]
+fn ruby_is_beside_its_base() {
+    check(&[
+        (
+            "writing-mode: vertical-rl; font-size: 21px; line-height: 20px",
+            "<i>ab</i><ruby><i>国</i><rt>ab</ruby> cde <i>gh</i>",
+            "0 0 200 90, 165 0 24 25, 165 25 24 21, 188 25 12 21, 145 50 24 25",
+        ),
+        (
+            "writing-mode: vertical-lr; font-size: 21px; line-height: 20px",
+            "<i>ab</i><ruby><i>国</i><rt>ab</ruby> cde <i>gh</i>",
+            "0 0 200 90, -2 0 24 25, -2 25 24 21, 21 25 12 21, 31 50 24 25",
+        ),
+        (
+            "writing-mode: sideways-rl; font-size: 21px; line-height: 20px",
+            "<i>ab</i><ruby><i>国</i><rt>ab</ruby> cde <i>gh</i>",
+            "0 0 200 90, 166 0 24 25, 166 25 24 21, 189 25 12 21, 146 50 24 25",
+        ),
+        (
+            "writing-mode: sideways-lr; font-size: 21px; line-height: 20px",
+            "<i>ab</i><ruby><i>国</i><rt>ab</ruby> cde <i>gh</i>",
+            "0 0 200 90, 10 65 24 25, 10 44 24 21, -1 44 12 21, 30 14 24 25",
+        ),
+    ]);
+}
+
+#[cfg(feature = "floats")]
+#[test]
+fn initial_letters_are_sunk_into_their_lines() {
+    check(&[
+        (
+            "writing-mode: vertical-rl",
+            "<style>#v::first-letter { initial-letter: 2 }</style>Tabcd abcd <i>abcd</i> ab",
+            "0 0 200 90, 114 0 23 48",
+        ),
+        (
+            "writing-mode: vertical-lr",
+            "<style>#v::first-letter { initial-letter: 2 }</style>Tabcd abcd <i>abcd</i> ab",
+            "0 0 200 90, 64 0 23 48",
+        ),
+        (
+            "writing-mode: sideways-rl",
+            "<style>#v::first-letter { initial-letter: 2 }</style>Tabcd abcd <i>abcd</i> ab",
+            "0 0 200 90, 114 0 23 48",
+        ),
+        (
+            "writing-mode: sideways-lr",
+            "<style>#v::first-letter { initial-letter: 2 }</style>Tabcd abcd <i>abcd</i> ab",
+            "0 0 200 90, 63 42 23 48",
+        ),
+    ]);
+}
+
+#[test]
+fn an_inline_box_is_as_wide_as_its_lines() {
+    check(&[
+        (
+            "writing-mode: vertical-rl; height: auto; display: inline-block",
+            "<i>国ab</i><br><i>c</i>",
+            "0 0 200 44, 174 0 23 44, 144 0 23 12",
+        ),
+        (
+            "writing-mode: vertical-lr; height: auto; display: inline-block",
+            "<i>国ab</i><br><i>c</i>",
+            "0 0 200 44, 4 0 23 44, 34 0 23 12",
+        ),
+        (
+            "writing-mode: sideways-rl; height: auto; display: inline-block",
+            "<i>国ab</i><br><i>c</i>",
+            "0 0 200 44, 174 0 23 44, 144 0 23 12",
+        ),
+        (
+            "writing-mode: sideways-lr; height: auto; display: inline-block",
+            "<i>国ab</i><br><i>c</i>",
+            "0 0 200 44, 3 0 23 44, 33 32 23 12",
+        ),
+    ]);
+}

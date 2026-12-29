@@ -15,7 +15,7 @@ use peniko::Fill;
 use std::collections::HashMap;
 
 use super::ink::{self, InkCache, InkRun};
-use super::{WinAscentCache, snap_to_device, win_ascent};
+use super::snap_to_device;
 use crate::color::Color;
 use crate::render::MOST_DASHES;
 use crate::values;
@@ -65,12 +65,38 @@ pub(crate) struct ResolvedDecoration {
     pub(super) underline_under: bool,
     /// Whether `text-underline-position: from-font` is in effect.
     pub(super) underline_from_font: bool,
+    /// acrender: the side of vertical lines whose boxes stand on their middles that an underline is on
+    pub(super) underline_side: Option<LineSide>,
     /// `text-decoration-inset`. Resolved per line.
     pub(super) inset: ComputedTextDecorationInset,
     /// Whether each line has both insets (`box-decoration-break: clone`)
     pub(super) cloned: bool,
     /// Whether the start of the box is on the right
     pub(super) rtl: bool,
+}
+
+/// acrender: the side of a vertical line, which is under the text at the left and over it at the right
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LineSide {
+    Left,
+    Right,
+    /// Right for Japanese and Korean, left for others
+    OfLanguage,
+}
+
+impl LineSide {
+    fn is_over(self, language: Option<&str>) -> bool {
+        match self {
+            LineSide::Left => false,
+            LineSide::Right => true,
+            LineSide::OfLanguage => {
+                let language = language.and_then(|language| language.split('-').next());
+                language.is_some_and(|own| {
+                    own.eq_ignore_ascii_case("ja") || own.eq_ignore_ascii_case("ko")
+                })
+            }
+        }
+    }
 }
 
 /// acss's `text-decoration-line` bits (`underline overline line-through blink`)
@@ -166,6 +192,11 @@ pub(crate) fn resolved_decoration(
             },
             underline_under: position.line == Some(true),
             underline_from_font: position.line == Some(false),
+            underline_side: acdom::node::stands_on_middles(style).then_some(match position.side {
+                Some(true) => LineSide::Right,
+                Some(false) => LineSide::Left,
+                None => LineSide::OfLanguage,
+            }),
             inset: g.text_decoration_inset().clone(),
             cloned: *g.box_decoration_break() == BoxDecorationBreak::Clone,
             rtl: *g.direction() == Direction::Rtl,
@@ -187,7 +218,6 @@ pub(super) struct DecorationRunGeometry {
     pub(super) underline_offset: f32,
     pub(super) underline_size: f32,
     pub(super) strikethrough_size: f32,
-    pub(super) font: parley::FontData,
     pub(super) font_size: f32,
     pub(super) css_font_size: f64,
 }
@@ -751,7 +781,6 @@ pub(super) fn lines_of<'a>(
     transform: Affine,
     scale: f64,
     deco_boxes: &[LineDecoration],
-    win_ascent_ratios: &mut WinAscentCache,
     doc: &BaseDocument,
     text: Option<&TextLayout>,
     (index, line_baseline): (usize, f32),
@@ -847,6 +876,20 @@ pub(super) fn lines_of<'a>(
             lines.strokes.push(line);
         };
 
+        // acrender: in a vertical line whose boxes stand on their middles, lines beside the text are at the
+        // edges of the em box there, a pixel off it, and an overline is on the other side than the
+        // underline (Chrome 159)
+        let side = deco.underline_side.map(|side| {
+            let node = doc.get_node(acc.node_id);
+            side.is_over(node.and_then(|node| node.language()))
+        });
+        let ascent = f64::from(geom.ascent).round();
+        let height = ascent + f64::from(geom.descent).round();
+        let em = f64::from(geom.font_size);
+        let beside = |over: bool, extra: f64, size: f64| match over {
+            true => ((height - em) / 2.0 - extra.round()).floor() - 1.0 - ascent - size,
+            false => ((height + em) / 2.0 + extra.round()).floor() + 1.0 - ascent,
+        };
         if deco.line & UNDERLINE != 0 {
             let (thickness, size) = decoration_size(
                 &deco.thickness,
@@ -867,7 +910,9 @@ pub(super) fn lines_of<'a>(
             // acrender: where Chrome 159 puts it: half its thickness under the alphabetic
             // baseline, exactly at a given offset from it, below the descent (`under`) or where
             // the font has it (`from-font`)
-            let below = if deco.underline_under {
+            let below = if let Some(over) = side {
+                beside(over, extra.unwrap_or(0.0), size)
+            } else if deco.underline_under {
                 (geom.descent as f64).round() + 1.0 + extra.unwrap_or(0.0).round()
             } else if deco.underline_from_font {
                 (extra.unwrap_or(0.0) - geom.underline_offset as f64).round()
@@ -878,17 +923,13 @@ pub(super) fn lines_of<'a>(
             };
 
             // A `double` underline extends downward, away from the text.
-            draw(below, size, 1.0, false);
+            let away = if side == Some(true) { -1.0 } else { 1.0 };
+            draw(below, size, away, false);
         }
         if deco.line & OVERLINE != 0 {
             // Fonts don't provide a dedicated overline metric, so reuse the underline
-            // thickness. The line sits at the top of the "em box": its lower edge rests on
-            // the ascent so it clears the glyphs, and it extends upward from there.
-            //
-            // Browsers use the OS/2 `usWinAscent` for this edge, which is taller than the
-            // hhea-based ascent Parley reports; using the smaller value would draw the
-            // overline too low. Fall back to Parley's ascent for fonts without a usable
-            // OS/2 table.
+            // thickness. The lower edge of the line rests on the ascent so it clears the glyphs,
+            // and it extends upward from there.
             let (_, size) = decoration_size(
                 &deco.thickness,
                 deco.style,
@@ -897,11 +938,12 @@ pub(super) fn lines_of<'a>(
                 geom.css_font_size,
                 scale,
             );
-            let ascent =
-                win_ascent(win_ascent_ratios, &geom.font, geom.font_size).unwrap_or(geom.ascent);
-
             // A `double` overline extends upward, away from the text.
-            draw(-(ascent as f64).round() - size, size, -1.0, false);
+            match side {
+                None => draw(-ascent - size, size, -1.0, false),
+                Some(true) => draw(beside(false, 0.0, size), size, 1.0, false),
+                Some(false) => draw(-(height % 2.0) - ascent - size, size, -1.0, false),
+            }
         }
         if deco.line & LINE_THROUGH != 0 {
             let (thickness, size) = decoration_size(
@@ -917,9 +959,7 @@ pub(super) fn lines_of<'a>(
             // Chrome (which places it `2/3 * ascent` below the text-top). Parley's
             // `strikethrough_offset` (the font's `yStrikeoutPosition`) sits lower and would
             // draw the line too close to the baseline.
-            let ascent =
-                win_ascent(win_ascent_ratios, &geom.font, geom.font_size).unwrap_or(geom.ascent);
-            let above = (ascent as f64).round() / 3.0 + thickness / 2.0;
+            let above = ascent / 3.0 + thickness / 2.0;
 
             // acrender: to the nearest pixel, the lower of two (Chrome 159)
             draw(-(above - 0.5).ceil(), size, 0.0, true);

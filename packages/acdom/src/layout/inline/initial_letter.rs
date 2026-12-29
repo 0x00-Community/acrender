@@ -41,6 +41,8 @@ pub(crate) struct InitialLetter {
     size: f32,
     sink: f32,
     pub line: TextLine,
+    /// How far the middle of its font is over the baseline, if it stands on that (see `Middles`)
+    middle: f32,
     /// How far down its box takes room from the lines, from where that starts
     extent: f32,
     /// How far it shows out of where it starts
@@ -73,6 +75,7 @@ pub(crate) fn initial_letter(
     let mut fonts = (doc.font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
     let line = text_line(&mut fonts, paragraph, scale);
     let own = text_line(&mut fonts, asked, scale);
+    let own_middle = super::vertical::middle(&mut fonts, asked, scale) / scale;
     drop(fonts);
     let height = line.height * (size - 1.0) + line.cap_height;
     let ratio = height / own.cap_height;
@@ -96,6 +99,7 @@ pub(crate) fn initial_letter(
         size,
         sink,
         line,
+        middle: own_middle * ratio,
         extent: 0.0,
         out: 0.0,
         #[cfg(feature = "floats")]
@@ -105,8 +109,12 @@ pub(crate) fn initial_letter(
 }
 
 /// What the glyphs of `layout`, a letter in one line, show: a rect in its coordinates. A glyph without
-/// an outline shows its place in the line. And how far the line is indented, and where it ends.
-pub(super) fn ink(layout: &mut Layout<TextBrush>) -> (Rect<f32>, f32, f32) {
+/// an outline shows its place in the line. And how far the line is indented, and where it ends. Those that
+/// are `upright` are turned back in the line, in the middle of it.
+pub(super) fn ink(
+    layout: &mut Layout<TextBrush>,
+    upright: &super::Upright,
+) -> (Rect<f32>, f32, f32) {
     layout.break_all_lines(None);
     let mut ink: Option<Rect<f32>> = None;
     for item in layout.lines().flat_map(|line| line.items()) {
@@ -129,10 +137,22 @@ pub(super) fn ink(layout: &mut Layout<TextBrush>) -> (Rect<f32>, f32, f32) {
             Some(_) => crate::fonts::synthetic::SLOPE as f32,
             None => 0.0,
         };
+        let standing = (upright.has_run(run)).then(|| crate::fonts::UprightFont::of(run));
+        let standing = standing.flatten();
         for glyph in glyphs.positioned_glyphs() {
             let bounds = (metrics.bounds(glyph.id.into()))
                 .filter(|bounds| bounds.x_max > bounds.x_min && bounds.y_max > bounds.y_min);
             let shown = match bounds {
+                Some(bounds) if let Some(font) = &standing => {
+                    let start = glyph.x + font.origin(glyph.id);
+                    let middle = glyph.y - font.middle() + font.width(glyph.id) / 2.0;
+                    Rect {
+                        left: start - bounds.y_max,
+                        right: start - bounds.y_min,
+                        top: middle - bounds.x_max,
+                        bottom: middle - bounds.x_min,
+                    }
+                }
                 Some(bounds) => Rect {
                     left: glyph.x + bounds.x_min + (bounds.y_min * skew).min(bounds.y_max * skew),
                     right: glyph.x + bounds.x_max + (bounds.y_min * skew).max(bounds.y_max * skew),

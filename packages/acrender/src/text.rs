@@ -478,7 +478,14 @@ fn draw_inline_pieces<'dom>(
     // inline root's content box)
     let basis = doc.get_node(inline_root_id).map_or(0.0, |root| {
         let l = root.final_layout();
-        l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right
+        match text.is_some_and(|text| text.line_space().is_turned()) {
+            true => {
+                l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom
+            }
+            false => {
+                l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right
+            }
+        }
     });
     let root = doc.get_node(inline_root_id);
     // acrender: the pieces of the elements with an outline, in the order they are first met
@@ -489,6 +496,7 @@ fn draw_inline_pieces<'dom>(
     if what == InlinePaint::Masks {
         fragments.retain(|fragment| Some(fragment.node) == layer);
     }
+    let turn = Turn::of(text, doc.viewport().scale_f64());
     let mut pieces = Vec::with_capacity(fragments.len());
     // acrender: how wide the pieces of an element with images are in the order they follow each
     // other: its images are placed as if it were in one line (`box-decoration-break: slice`)
@@ -513,7 +521,7 @@ fn draw_inline_pieces<'dom>(
             let (ascent, descent) = node.map_or(area, |node| node.trimmed_content_area(area));
             (ascent as f64, descent as f64)
         });
-        let piece = fragment.edges(doc, transform, basis, (moved, content));
+        let piece = fragment.edges(doc, (transform, &turn), basis, (moved, content));
         if let Some(piece) = &piece
             && piece.has_images(what)
             && !acdom::node::repeats_edges(piece.style)
@@ -543,7 +551,7 @@ fn draw_inline_pieces<'dom>(
     for (fragment, (piece, moved, line_style)) in fragments.iter().zip(pieces) {
         let Some(piece) = piece else { continue };
         let strip = strips.get(&fragment.node).filter(|strip| strip.len() > 1);
-        let of = (layout, transform, inline_root_id);
+        let of = (layout, (transform, &turn), inline_root_id);
         let piece = (piece, strip.map(Vec::as_slice), moved);
         let how = (what, line_style, &mut outlined, &mut *kept);
         while of_line.next_if(|(line, _)| *line < fragment.line).is_some() {}
@@ -557,7 +565,7 @@ fn draw_inline_pieces<'dom>(
     }
     for (node, pieces) in outlined {
         if let Some(node) = doc.get_node(node) {
-            painter.draw_inline_outline(scene, node, transform, &pieces);
+            painter.draw_inline_outline(scene, node, transform * turn.back, &pieces);
         }
     }
     late
@@ -602,6 +610,9 @@ fn draw_first_line_background<'dom>(
     if x1 <= x0 {
         return;
     }
+    let text = (node.element_data()).and_then(|data| data.inline_layout_data.as_deref());
+    let turn = Turn::of(text, doc.viewport().scale_f64());
+    let Rect { x0, y0, x1, y1 } = turn.to_page(Rect::new(x0, y0, x1, y1));
     let none = kurbo::Insets::ZERO;
     let bounds = Rect::new(0.0, 0.0, x1 - x0, y1 - y0);
     let frame = crate::kurbo_css::CssBox::new(bounds, none, none, 0.0, Default::default());
@@ -612,7 +623,7 @@ fn draw_first_line_background<'dom>(
         inline_root: root,
         transform,
     };
-    let transform = transform * Affine::translate((x0, y0));
+    let transform = transform * turn.back * Affine::translate((x0, y0));
     let style = Some(style);
     let piece = InlinePiece {
         frame,
@@ -689,8 +700,46 @@ pub(crate) struct InlinePiece {
     pub(crate) transform: Affine,
 }
 
+/// acrender: how the page is turned from the lines of an inline root (see `acdom::node::LineSpace`): the
+/// boxes in them have their sides, their corners and their backgrounds where the page has them
+struct Turn {
+    space: acdom::node::LineSpace,
+    /// From the space of the lines to that of the page, and back
+    there: Affine,
+    back: Affine,
+}
+
+impl Turn {
+    fn of(text: Option<&acdom::node::TextLayout>, scale: f64) -> Self {
+        let text = text.filter(|text| text.line_space().is_turned());
+        let there = text.map(|text| text.line_space().transform(scale));
+        let there = there.unwrap_or(Affine::IDENTITY);
+        Self {
+            space: text.map_or_else(Default::default, |text| text.line_space()),
+            there,
+            back: there.inverse(),
+        }
+    }
+
+    fn to_page(&self, rect: Rect) -> Rect {
+        self.there.transform_rect_bbox(rect)
+    }
+
+    fn sides_of_lines<T>(&self, sides: taffy::Rect<T>) -> taffy::Rect<T> {
+        self.space.sides_of_lines(sides)
+    }
+
+    fn sides_of_page<T>(&self, sides: taffy::Rect<T>) -> taffy::Rect<T> {
+        self.space.sides_of_page(sides)
+    }
+}
+
+fn insets(sides: taffy::Rect<f64>) -> kurbo::Insets {
+    kurbo::Insets::new(sides.left, sides.top, sides.right, sides.bottom)
+}
+
 /// The place of an [`InlineFragment`]'s border box in its layout, and the borders and padding of
-/// its element, both those of the piece and all of them
+/// its element, both those of the piece and all of them (on the sides the page has)
 struct Edges<'dom> {
     style: &'dom values::Style,
     at: [f64; 4],
@@ -820,11 +869,11 @@ impl InlineFragment {
     fn edges<'dom>(
         &self,
         doc: &'dom BaseDocument,
-        transform: Affine,
+        (transform, turn): (Affine, &Turn),
         basis: f32,
         (moved, content): (Vec2, Option<(f64, f64)>),
     ) -> Option<Edges<'dom>> {
-        use kurbo::Insets;
+        use taffy::Rect;
         let transform = transform * Affine::translate(moved);
         let style = doc.get_node(self.node)?.style()?;
         // (one with nothing in it but its edges is as high as its font)
@@ -835,7 +884,7 @@ impl InlineFragment {
         let zoom = style.effective_zoom();
         let g = &style.groups;
         let px = |l: &ComputedLp| values::resolve(l, basis, zoom) as f64 * scale;
-        let margin = |v: &ComputedMargin| match v {
+        let of_margin = |v: &ComputedMargin| match v {
             ComputedMargin::Lp(l) => px(l),
             ComputedMargin::Auto => 0.0,
         };
@@ -844,48 +893,53 @@ impl InlineFragment {
             _ => values::zoomed(style, w) as f64 * scale,
         };
         let (at_start, at_end) = (self.start.is_some(), self.end.is_some());
-        let border = Insets {
-            x0: width(g.border_left_width().0, g.border_left_style()),
-            y0: width(g.border_top_width().0, g.border_top_style()),
-            x1: width(g.border_right_width().0, g.border_right_style()),
-            y1: width(g.border_bottom_width().0, g.border_bottom_style()),
+        let border = Rect {
+            left: width(g.border_left_width().0, g.border_left_style()),
+            right: width(g.border_right_width().0, g.border_right_style()),
+            top: width(g.border_top_width().0, g.border_top_style()),
+            bottom: width(g.border_bottom_width().0, g.border_bottom_style()),
         };
-        let padding = Insets {
-            x0: px(g.padding_left()),
-            y0: px(g.padding_top()),
-            x1: px(g.padding_right()),
-            y1: px(g.padding_bottom()),
+        let padding = Rect {
+            left: px(g.padding_left()),
+            right: px(g.padding_right()),
+            top: px(g.padding_top()),
+            bottom: px(g.padding_bottom()),
         };
+        let margin = turn.sides_of_lines(Rect {
+            left: g.margin_left(),
+            right: g.margin_right(),
+            top: g.margin_top(),
+            bottom: g.margin_bottom(),
+        });
         let all = [border, padding];
         // the left / right sides only at the ends that are on this line (`box-decoration-break: slice`)
-        let [border, padding] = all.map(|sides| Insets {
-            x0: if at_start { sides.x0 } else { 0.0 },
-            x1: if at_end { sides.x1 } else { 0.0 },
-            ..sides
+        let [border, padding] = all.map(|sides| {
+            let sides = turn.sides_of_lines(sides);
+            Rect {
+                left: if at_start { sides.left } else { 0.0 },
+                right: if at_end { sides.right } else { 0.0 },
+                ..sides
+            }
         });
         // border box: the edge boxes hold margin + border + padding; vertically the content area grown
-        let x0 = self
-            .start
-            .map_or(self.left, |x| x + margin(g.margin_left()));
-        let x1 = self
-            .end
-            .map_or(self.right, |x| x - margin(g.margin_right()));
+        let x0 = self.start.map_or(self.left, |x| x + of_margin(margin.left));
+        let x1 = self.end.map_or(self.right, |x| x - of_margin(margin.right));
         let (top, bottom) = match (content, self.baseline) {
             (Some((ascent, descent)), Some((_, baseline))) => {
                 (baseline - ascent, baseline + descent)
             }
             _ => (self.top, self.bottom),
         };
-        let y0 = top - padding.y0 - border.y0;
-        let y1 = bottom + padding.y1 + border.y1;
+        let y0 = top - padding.top - border.top;
+        let y1 = bottom + padding.bottom + border.bottom;
         // acrender: Blink paints the piece on whole device pixels (`ToPixelSnappedRect`)
         let at = snap_to_device(transform, [x0, y0, x1, y1]);
         (at[2] > at[0]).then_some(Edges {
             style,
             at,
-            border,
-            padding,
-            all,
+            border: insets(turn.sides_of_page(border)),
+            padding: insets(turn.sides_of_page(padding)),
+            all: all.map(insets),
         })
     }
 
@@ -899,7 +953,11 @@ impl InlineFragment {
         &self,
         scene: &mut impl PaintScene,
         painter: &'dom crate::render::DocumentPainter<'dom, '_>,
-        (layout, transform, inline_root): (&'dom Layout<TextBrush>, Affine, NodeId),
+        (layout, (transform, turn), inline_root): (
+            &'dom Layout<TextBrush>,
+            (Affine, &Turn),
+            NodeId,
+        ),
         (edges, strip, moved): (Edges<'dom>, Option<&[(usize, f64)]>, Vec2),
         (what, line_style, outlined, kept): (
             InlinePaint,
@@ -913,7 +971,7 @@ impl InlineFragment {
         let transform = transform * Affine::translate(moved);
         let Edges {
             style,
-            at: [x0, y0, x1, y1],
+            at: on_line,
             border,
             padding,
             all,
@@ -929,11 +987,13 @@ impl InlineFragment {
         let scale = painter.dom.viewport().scale_f64();
         let zoom = style.effective_zoom();
         let g = &style.groups;
-        let (at_start, at_end) = (self.start.is_some(), self.end.is_some());
+        let on_line = Rect::new(on_line[0], on_line[1], on_line[2], on_line[3]);
+        let Rect { x0, y0, x1, y1 } = turn.to_page(on_line);
+        let corner = Vec2::new(x0, y0);
         // acrender: an outline goes round all the element's pieces at once, those that touch
         // as one (`draw_inline_outline`); the piece, where the unmoved lines are
         if what == InlinePaint::Outlines {
-            let piece = Rect::new(x0, y0, x1, y1) + moved;
+            let piece = turn.to_page(on_line + moved);
             match outlined.iter_mut().find(|(node, _)| *node == self.node) {
                 Some((_, pieces)) => pieces.push(piece),
                 None => outlined.push((self.node, vec![piece])),
@@ -948,18 +1008,25 @@ impl InlineFragment {
             ),
             false => Vec2::ZERO,
         };
+        // (the sides where the element goes on in another line)
+        let cut = turn.sides_of_page(taffy::Rect {
+            left: self.start.is_none(),
+            right: self.end.is_none(),
+            top: false,
+            bottom: false,
+        });
         let radii = NonUniformRoundedRectRadii {
-            top_left: radius(g.border_top_left_radius(), at_start),
-            top_right: radius(g.border_top_right_radius(), at_end),
-            bottom_right: radius(g.border_bottom_right_radius(), at_end),
-            bottom_left: radius(g.border_bottom_left_radius(), at_start),
+            top_left: radius(g.border_top_left_radius(), !(cut.top || cut.left)),
+            top_right: radius(g.border_top_right_radius(), !(cut.top || cut.right)),
+            bottom_right: radius(g.border_bottom_right_radius(), !(cut.bottom || cut.right)),
+            bottom_left: radius(g.border_bottom_left_radius(), !(cut.bottom || cut.left)),
         };
         // acrender: a piece cut where the element wraps draws its box shadows as the whole box's,
         // cut there (`box-decoration-break: slice`, as Chrome): none along a cut side, and those
         // of the other sides running on to it. The box is drawn grown past each cut side by more
         // than its shadows reach, inside a clip at the cut
-        let cut = (!at_start, !at_end);
-        let grown = (what == InlinePaint::Backgrounds && (cut.0 || cut.1))
+        let is_cut = self.start.is_none() || self.end.is_none();
+        let grown = (what == InlinePaint::Backgrounds && is_cut)
             .then(|| {
                 let reach = g.box_shadow().0.iter().fold(0.0_f64, |reach, shadow| {
                     let px = |v: f32| values::zoomed(style, v) as f64 * scale;
@@ -971,24 +1038,11 @@ impl InlineFragment {
             })
             .flatten()
             .map(|reach| {
-                let (left, right) = (
-                    if cut.0 { reach } else { 0.0 },
-                    if cut.1 { reach } else { 0.0 },
-                );
-                let grown = CssBox::new(
-                    Rect::new(-left, 0.0, w + right, h),
-                    border,
-                    padding,
-                    0.0,
-                    radii,
-                );
-                let clip = Rect::new(
-                    if cut.0 { 0.0 } else { -reach },
-                    -reach,
-                    if cut.1 { w } else { w + reach },
-                    h + reach,
-                );
-                (grown, clip)
+                let own = Rect::new(0.0, 0.0, w, h);
+                let past = |is_past: bool| if is_past { reach } else { 0.0 };
+                let around = own + insets(cut.map(past));
+                let grown = CssBox::new(around, border, padding, 0.0, radii);
+                (grown, own + insets(cut.map(|is_cut| past(!is_cut))))
             });
         let frame = CssBox::new(Rect::new(0.0, 0.0, w, h), border, padding, 0.0, radii);
         let strip = strip.map(|pieces| {
@@ -1003,14 +1057,16 @@ impl InlineFragment {
             let before: f64 = before.map(|(_, width)| width).sum();
             let [border, padding] = all;
             let radii = NonUniformRoundedRectRadii::default();
-            let area = Rect::new(-before, 0.0, all_widths - before, h);
+            let x0 = on_line.x0 - before;
+            let area = Rect::new(x0, on_line.y0, x0 + all_widths, on_line.y1);
+            let area = turn.to_page(area) - corner;
             CssBox::new(area, border, padding, 0.0, radii)
         });
         let piece = InlinePiece {
             frame,
             grown,
             strip,
-            transform: transform * Affine::translate((x0, y0)),
+            transform: transform * turn.back * Affine::translate((x0, y0)),
         };
         if what == InlinePaint::Masks {
             return kept.push(piece);
@@ -1098,33 +1154,6 @@ pub(crate) fn draw_text_mask<'a>(
     );
 }
 
-/// Per-font-face cache of the OS/2 `usWinAscent / unitsPerEm` ratio, keyed by the font
-/// blob's unique id and face index. `None` is cached for fonts without a usable OS/2 or
-/// head table so they aren't re-parsed either.
-type WinAscentCache = HashMap<(u64, u32), Option<f32>>;
-
-/// The font's OS/2 `usWinAscent`, in the same (device) pixels as `font_size`.
-///
-/// This is the ascent browsers use as the top of the "em box" when positioning overlines. It
-/// is typically taller than the hhea ascent Parley exposes via [`parley::layout::run::RunMetrics`].
-/// Returns `None` when the font has no OS/2 table.
-fn win_ascent(cache: &mut WinAscentCache, font: &parley::FontData, font_size: f32) -> Option<f32> {
-    let ratio = *cache
-        .entry((font.data.id(), font.index))
-        .or_insert_with(|| win_ascent_ratio(font));
-    Some(ratio? * font_size)
-}
-
-/// The unitless `usWinAscent / unitsPerEm` ratio for a font face, or `None` when the font
-/// has no usable head/OS/2 table.
-fn win_ascent_ratio(font: &parley::FontData) -> Option<f32> {
-    use skrifa::raw::{FontRef, TableProvider as _};
-    let font_ref = FontRef::from_index(font.data.as_ref(), font.index).ok()?;
-    let units_per_em = font_ref.head().ok()?.units_per_em();
-    let win_ascent = font_ref.os2().ok()?.us_win_ascent();
-    Some(win_ascent as f32 / units_per_em as f32)
-}
-
 /// Reusable scratch storage for drawing text across all inline formatting contexts in a
 /// document. The vectors are cleared between uses without releasing their allocations.
 #[derive(Default)]
@@ -1139,7 +1168,6 @@ pub(crate) struct DrawTextContext {
     /// acrender: where each element's piece of the line (by how far a span moves it) is in
     /// `deco_boxes`
     deco_at: HashMap<(NodeId, bool, [u64; 2]), usize>,
-    win_ascent_ratios: WinAscentCache,
     ink: InkCache,
     /// acrender: glyph colour for the next stroke_text instead of the runs' own (an input's placeholder)
     pub(crate) color: Option<Color>,
@@ -1151,6 +1179,9 @@ pub(crate) struct DrawTextContext {
     pub(crate) layer: Option<NodeId>,
     /// acrender: the selected glyphs the next stroke_text draws in the colours of `::selection`
     pub(crate) selected: Option<Repainted>,
+    /// acrender: the next stroke_text draws a line that is not one of the element's text (that of its
+    /// marker), of which this stands upright
+    pub(crate) apart: Option<acdom::node::Upright>,
     /// acrender: the backgrounds the next stroke_text draws before the text of their lines
     pub(crate) late: LateBackgrounds,
 }
@@ -1382,14 +1413,15 @@ pub(crate) fn stroke_text<'a>(
         path_scratch,
         deco_boxes,
         deco_at,
-        win_ascent_ratios,
         ink,
         color,
         mask,
         layer,
         selected,
+        apart,
         late,
     } = context;
+    let apart = apart.take();
     let mut late = std::mem::take(late).into_iter().peekable();
     let selected = selected.take();
     let mask = mask.take();
@@ -1432,7 +1464,8 @@ pub(crate) fn stroke_text<'a>(
     let root_text = doc
         .get_node(inline_root_id)
         .and_then(|root| root.element_data())
-        .and_then(|element| element.inline_layout_data.as_deref());
+        .and_then(|element| element.inline_layout_data.as_deref())
+        .filter(|_| apart.is_none());
     let rtl = root_text.is_some_and(|text| text.layout.is_rtl());
     let hyphens = root_text.map(|text| &text.hyphens);
     let root_style = doc.get_node(inline_root_id).and_then(|node| node.style());
@@ -1658,6 +1691,12 @@ pub(crate) fn stroke_text<'a>(
                     stroke: own.and_then(|own| painted::stroke_of(own, scale)),
                     stroke_first: own.is_some_and(painted::is_stroked_first),
                     shown,
+                    upright: match &apart {
+                        Some(upright) => upright.has_run(glyph_run.run()),
+                        None => root_text.is_some_and(|text| {
+                            !glyph_run.hyphen && text.is_upright(glyph_run.run())
+                        }),
+                    },
                     moved,
                     cut: cut_here,
                     blank,
@@ -1683,7 +1722,7 @@ pub(crate) fn stroke_text<'a>(
                 };
                 let glyph_run = &painted.run;
                 let run = glyph_run.run();
-                let (font, metrics) = (run.font(), run.font_metrics());
+                let metrics = run.font_metrics();
                 // (of the element's text, also where that is in capitals made smaller)
                 let own_size = root_text.map_or(font_size, |text| text.font_size(glyph_run));
                 let of_own = own_size / font_size;
@@ -1695,7 +1734,6 @@ pub(crate) fn stroke_text<'a>(
                     underline_offset: metrics.underline_offset * of_own,
                     underline_size: metrics.underline_size * of_own,
                     strikethrough_size: metrics.strikethrough_size * of_own,
-                    font: font.clone(),
                     font_size: own_size,
                     css_font_size,
                 };
@@ -1721,11 +1759,14 @@ pub(crate) fn stroke_text<'a>(
                             synthetic,
                             embolden: synthetic_bold(font_size, scale, synthetic.bold),
                             kept: cut_here.map(|(kept, _)| kept),
-                            through: all_text
-                                .filter(|_| {
-                                    skips == TextDecorationSkipInk::Auto && !glyph_run.hyphen
-                                })
-                                .map_or(Vec::new(), |text| east_asian_glyphs(glyph_run, text)),
+                            through: match painted.upright {
+                                true => vec![true; glyph_run.glyphs().count()],
+                                false => all_text
+                                    .filter(|_| {
+                                        skips == TextDecorationSkipInk::Auto && !glyph_run.hyphen
+                                    })
+                                    .map_or(Vec::new(), |text| east_asian_glyphs(glyph_run, text)),
+                            },
                         });
                         Some(inks.len() - 1)
                     }
@@ -1826,7 +1867,6 @@ pub(crate) fn stroke_text<'a>(
                 transform,
                 scale,
                 deco_boxes,
-                win_ascent_ratios,
                 doc,
                 root_text,
                 (index, line.metrics().baseline),
@@ -1867,6 +1907,7 @@ pub(crate) fn stroke_text<'a>(
                         && !painted.run.hyphen
                 });
                 let run = painted.run.run();
+                let printed = source.map(|_| painted.placed(at, Which::All));
                 match source.and_then(|source| glyph_text(&painted.run, source, count)) {
                     Some(text) => scene.draw_glyph_run(acde_scene::GlyphRunCommand {
                         font_data: run.font().clone(),
@@ -1877,9 +1918,9 @@ pub(crate) fn stroke_text<'a>(
                         style: Fill::NonZero.into(),
                         brush: acde_scene::Paint::from(painted.color),
                         brush_alpha: 1.0,
-                        transform: at,
+                        transform: printed.as_ref().map_or(at, |(at, _)| *at),
                         glyph_transform: painted.outlines.of_glyphs(painted.synthetic.slant),
-                        glyphs: painted.glyphs(Which::All).collect(),
+                        glyphs: printed.map_or_else(Vec::new, |(_, glyphs)| glyphs),
                         text: Some(text),
                     }),
                     None => painted.paint(scene, (painted.color, stroke), at, painted.rest()),
@@ -2184,11 +2225,23 @@ fn shown(style: &values::ComputedStyle) -> bool {
 /// (halves up) where `transform` only translates; unchanged under any other transform
 pub(crate) fn snap_to_device(transform: Affine, rect: [f64; 4]) -> [f64; 4] {
     let [a, b, c, d, tx, ty] = transform.as_coeffs();
+    let snap = |v: f64, t: f64| (v + t + 0.5).floor() - t;
+    let [x0, y0, x1, y1] = rect;
+    // (the lines of vertical text are turned)
+    let is_turned = (a, d) == (0.0, 0.0) && b * c == -1.0 && b.abs() == 1.0;
+    if is_turned {
+        // (an edge along is one of the page's height, and halves go to the pixel under it there)
+        let turned = |v: f64, by: f64, t: f64| snap(v * by, t) * by;
+        return [
+            turned(x0, b, ty),
+            turned(y0, c, tx),
+            turned(x1, b, ty),
+            turned(y1, c, tx),
+        ];
+    }
     if (a, b, c, d) != (1.0, 0.0, 0.0, 1.0) {
         return rect;
     }
-    let snap = |v: f64, t: f64| (v + t + 0.5).floor() - t;
-    let [x0, y0, x1, y1] = rect;
     [snap(x0, tx), snap(y0, ty), snap(x1, tx), snap(y1, ty)]
 }
 

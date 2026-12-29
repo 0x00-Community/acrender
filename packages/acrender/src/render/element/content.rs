@@ -211,15 +211,26 @@ impl ElementCx<'_, '_> {
         let marker = text_layout.ellipsis.as_ref()?;
         // acrender: by its used overflow (the body whose overflow the viewport takes has no ellipsis
         // in Chrome 159)
-        let clips = self.node.used_overflow().x != Overflow::Visible;
+        let turned = text_layout.line_space().is_turned();
+        let overflow = self.node.used_overflow();
+        let clips = if turned { overflow.y } else { overflow.x } != Overflow::Visible;
         // the box's content width before layout was rounded to device pixels: a box sized to its text can come out
         // a fraction of a pixel narrower than the text once rounded, which is no overflow (Chrome keeps layout in
         // fractional units and snaps only when painting)
         let u = self.node.unrounded_layout();
-        let unrounded =
-            (u.size.width - u.border.left - u.border.right - u.padding.left - u.padding.right)
-                as f64
-                * self.scale;
+        let unrounded = match turned {
+            true => text_layout.content_size.width,
+            false => {
+                u.size.width - u.border.left - u.border.right - u.padding.left - u.padding.right
+            }
+        };
+        let unrounded = f64::from(unrounded) * self.scale;
+        let content = self.frame.content_box;
+        let content = if turned {
+            content.height()
+        } else {
+            content.width()
+        };
         let side = text_layout.overflow_at_end(&self.style);
         if !clips || matches!(side, None | Some(OverflowSide::Clip)) {
             return None;
@@ -227,9 +238,15 @@ impl ElementCx<'_, '_> {
         Some(crate::text::Ellipsis {
             start: 0.0,
             rtl: text_layout.layout.is_rtl(),
-            end: self.frame.content_box.width().max(unrounded) as f32,
+            end: content.max(unrounded) as f32,
             marker,
         })
+    }
+
+    /// acrender: where the lines of `text` are, whose content box is at `pos`
+    fn lines_at(&self, text: &acdom::node::TextLayout, pos: Point) -> Affine {
+        let corner = Affine::translate(pos.to_vec2() * self.scale);
+        self.transform * corner * text.line_space().transform(self.scale)
     }
 
     pub(in crate::render) fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point) {
@@ -244,12 +261,7 @@ impl ElementCx<'_, '_> {
                     );
                 });
 
-            let pos = Point {
-                x: pos.x,
-                y: pos.y + text_layout.block_offset as f64,
-            };
-            let transform =
-                self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
+            let transform = self.lines_at(text_layout, pos);
 
             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
             // behind the text and selection highlight.
@@ -313,8 +325,7 @@ impl ElementCx<'_, '_> {
         else {
             return;
         };
-        let y = pos.y + text_layout.block_offset as f64;
-        let transform = self.transform * Affine::translate((pos.x * self.scale, y * self.scale));
+        let transform = self.lines_at(text_layout, pos);
         crate::text::draw_inline_backgrounds(
             scene,
             &text_layout.layout,
@@ -334,13 +345,7 @@ impl ElementCx<'_, '_> {
         let Some(text_layout) = self.element.inline_layout_data.as_deref() else {
             return;
         };
-        let origin = self.node.text_origin();
-        let pos = Point {
-            x: origin.x,
-            y: origin.y + text_layout.block_offset as f64,
-        };
-        let transform =
-            self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
+        let transform = self.lines_at(text_layout, self.node.text_origin());
         let late = crate::text::draw_inline_backgrounds(
             scene,
             &text_layout.layout,
@@ -598,20 +603,21 @@ impl ElementCx<'_, '_> {
     pub(in crate::render) fn draw_marker(&self, scene: &mut impl PaintScene, pos: Point) {
         let Some(ListItemLayout {
             marker,
-            position: ListItemLayoutPosition::Outside(layout),
+            position: ListItemLayoutPosition::Outside(layout, upright),
             node,
         }) = self.list_item
         else {
             return;
         };
-        let Some(at) = self.node.outside_marker_place() else {
+        let Some(place) = self.node.outside_marker_transform(self.scale) else {
             return;
         };
-        let at = (at + pos.to_vec2()).scale_from_origin(self.scale);
-        let transform = self.transform * Affine::translate(at.origin().to_vec2());
+        let content = self.transform * Affine::translate(pos.to_vec2() * self.scale);
+        let transform = content * place;
         match marker {
             Marker::String(text) => {
                 let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+                draw_text_context.apart = Some(upright.clone());
                 crate::text::stroke_text(
                     scene,
                     layout.lines(),
@@ -637,6 +643,10 @@ impl ElementCx<'_, '_> {
                     return;
                 };
                 let layout = *node.final_layout();
+                let Some(place) = self.node.outside_marker_place() else {
+                    return;
+                };
+                let transform = content * Affine::translate(place.origin().to_vec2() * self.scale);
                 let [x, y, ..] = crate::text::snap_to_device(transform, [0.0; 4]);
                 let transform = transform.pre_translate(Vec2::new(x, y));
                 if let Some(cx) = self.context.element_cx(node, layout, transform) {
@@ -1039,11 +1049,9 @@ impl ElementCx<'_, '_> {
         };
         let at = entry.position(self.node.tree(), self.node.id);
         let origin = root.text_origin();
-        let to_text = Vec2::new(
-            f64::from(at.x) + origin.x,
-            f64::from(at.y) + origin.y + f64::from(text.block_offset),
-        );
+        let to_text = Vec2::new(f64::from(at.x) + origin.x, f64::from(at.y) + origin.y);
         let at = transform.pre_translate(to_text * self.scale);
+        let at = at * text.line_space().transform(self.scale);
         crate::text::mask_pieces((&text.layout, at, root.id), self.context, entry.node_id)
     }
 

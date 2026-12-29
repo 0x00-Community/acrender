@@ -353,11 +353,10 @@ impl HoistedPaintChild {
                 right: r.x1 as f32,
                 bottom: r.y1 as f32,
             });
-            let bounds = &bounds.or_else(|| text.span_layers.bounds.get(&self.node_id).copied())?;
-            let (x, y) = (
-                position.x + text.padding_border.left,
-                position.y + text.padding_border.top + text.block_offset,
-            );
+            let bounds = bounds.or_else(|| text.span_layers.bounds.get(&self.node_id).copied())?;
+            let bounds = text.line_space().rect_to_box(bounds);
+            let corner = text.content_corner();
+            let (x, y) = (position.x + corner.x, position.y + corner.y);
             return Some(Rect {
                 left: x + bounds.left,
                 top: y + bounds.top,

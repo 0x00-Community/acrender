@@ -12,6 +12,7 @@
 use crate::generated::GeneratedImage;
 use crate::layout::construct::{create_generated, generated_image};
 use crate::layout::display::Display;
+use crate::layout::inline::Upright;
 use crate::layout::text_transform::{CaseTransform, TextTransformer};
 use crate::small_caps::Caps;
 use crate::traits::node_id::NodeId;
@@ -25,8 +26,8 @@ use crate::{
     generated::Piece,
     image_request::ImageUpdate,
     node::{
-        ListItemLayout, ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol, Pointing,
-        TextBrush,
+        LineSpace, ListItemLayout, ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol,
+        Pointing, TextBrush,
     },
 };
 
@@ -240,13 +241,27 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
     parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
     parley_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
     let scale = doc.viewport.scale();
-    let mut builder = (doc.layout_ctx).tree_builder(&mut font_ctx, scale, true, &parley_style);
-    builder.set_base_direction(acss_to_parley::base_direction(&style));
     let of_text = (&*style, lang.as_deref(), scale);
-    caps.push(&mut builder, text, of_text, |builder, text| {
-        builder.push_text(text)
-    });
-    let mut layout = builder.build().0;
+    let mut upright = Upright::default();
+    let mut build = || {
+        let mut builder = (doc.layout_ctx).tree_builder(&mut font_ctx, scale, true, &parley_style);
+        builder.set_base_direction(acss_to_parley::base_direction(&style));
+        upright.clear();
+        upright.push_apart(&mut builder, text, (node, &style, caps), |builder, text| {
+            caps.push(builder, text, of_text, |builder, text| {
+                builder.push_text(text)
+            });
+        });
+        let mut layout = builder.build().0;
+        let differs = upright.measure(&mut layout, text, |_| 0.0);
+        (layout, differs)
+    };
+    // (how high it is, where it stands upright, is known once it is there)
+    let layout = match build() {
+        (_, true) => build().0,
+        (layout, false) => layout,
+    };
+    let mut layout = layout;
     layout.break_all_lines(None);
     drop(font_ctx);
 
@@ -272,7 +287,7 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
         marker,
         position: match inside {
             true => ListItemLayoutPosition::Inside,
-            false => ListItemLayoutPosition::Outside(Box::new(layout)),
+            false => ListItemLayoutPosition::Outside(Box::new(layout), upright),
         },
         node,
     })
@@ -316,7 +331,7 @@ impl crate::Node {
     fn outside_marker(&self) -> Option<(&ListItemLayout, &parley::Layout<TextBrush>)> {
         let marker = self.element_data()?.list_item_data.as_deref()?;
         match &marker.position {
-            ListItemLayoutPosition::Outside(layout) => Some((marker, layout)),
+            ListItemLayoutPosition::Outside(layout, _) => Some((marker, layout)),
             ListItemLayoutPosition::Inside => None,
         }
     }
@@ -326,16 +341,31 @@ impl crate::Node {
         self.outside_marker().is_some()
     }
 
-    /// Where this list item's outside marker is, from the top left of its content box (CSS px):
-    /// outside its border box, before its start edge, on the baseline of its first line. That is the
-    /// line of a text, the box of a symbol or an image
+    /// Where this list item's outside marker is, from the top left of its content box (CSS px)
     pub fn outside_marker_place(&self) -> Option<kurbo::Rect> {
+        let (space, place) = self.outside_marker_in_line()?;
+        Some(space.kurbo_rect_to_box(place))
+    }
+
+    /// What puts its text or its shape there, at `scale` device pixels a CSS pixel
+    pub fn outside_marker_transform(&self, scale: f64) -> Option<kurbo::Affine> {
+        let (space, place) = self.outside_marker_in_line()?;
+        let at = kurbo::Affine::translate(place.origin().to_vec2() * scale);
+        Some(space.transform(scale) * at)
+    }
+
+    /// The outside marker in the space of the item's lines: outside its border box, before its start
+    /// edge, on the baseline of its first line. That is the line of a text, the box of a symbol or an
+    /// image
+    fn outside_marker_in_line(&self) -> Option<(LineSpace, kurbo::Rect)> {
         let (marker, layout) = self.outside_marker()?;
         let scale = f64::from(layout.scale());
         let line = layout.lines().next()?;
         let metrics = line.metrics();
         // its size, its top from the baseline and the gap before the item: a counter's text ends
         // with a space
+        let frame = self.style().map(|style| acss_taffy::Frame(style.axes));
+        let frame = frame.unwrap_or_default();
         let (width, height, top, gap) = match &marker.marker {
             Marker::Symbol(symbol) => {
                 let size = f64::from(symbol.size()) / scale;
@@ -350,6 +380,7 @@ impl crate::Node {
             ),
             Marker::Image { gap } => {
                 let size = self.with(marker.node).final_layout().size;
+                let size = frame.logical_size(size);
                 let height = f64::from(size.height);
                 let gap = f64::from(*gap) / scale;
                 (f64::from(size.width), height, -height, gap)
@@ -357,14 +388,18 @@ impl crate::Node {
         };
         let geometry = self.final_layout();
         let inset = geometry.padding + geometry.border;
+        let content = geometry.size - inset.sum_axes();
+        let space = LineSpace::new(frame, frame.logical_size(content), (0.0, 0.0));
+        let border_box = frame.logical_size(geometry.size);
+        let inset = crate::node::line_sides(frame, inset);
         let rtl = (self.style()).is_some_and(|style| *style.groups.direction() == Direction::Rtl);
         let x = match rtl {
-            true => f64::from(geometry.size.width - inset.left) + gap,
+            true => f64::from(border_box.width - inset.left) + gap,
             false => -(width + gap + f64::from(inset.left)),
         };
         let baseline = self.element_data()?.marker_baseline.unwrap_or_default();
         let at = (x, f64::from(baseline) + top);
-        Some(kurbo::Rect::from_origin_size(at, (width, height)))
+        Some((space, kurbo::Rect::from_origin_size(at, (width, height))))
     }
 
     /// The area of this list item's outside marker in its border-box space (CSS px)
@@ -479,6 +514,13 @@ impl super::LayoutPassState<'_> {
         let inset = padding + border;
         // how far the content goes down, and where the baseline is then
         let first = output.baselines.first.filter(|_| holds_a_line);
+        // (its baseline is where the axis of the blocks has it)
+        let frame = self.frame();
+        let central = self.central_baseline_of(id) / self.viewport.scale();
+        let own = match LineSpace::is_upside_down(frame) {
+            true => line - (own - central),
+            false => own - central,
+        };
         // (the line of the marker is cut off where that of the item is: `text-box-trim`)
         let own = first.map_or(own, |_| own - self.cut_of_first_line(id));
         let inherent = inputs.sizing_mode == taffy::SizingMode::InherentSize;
@@ -539,6 +581,19 @@ impl super::LayoutPassState<'_> {
         if down > 0.0 {
             self.move_content_down(id, down);
         }
+        // (that of its letters, in the space of the lines)
+        let marker = self.nodes[id]
+            .outside_marker()
+            .map(|(marker, _)| marker.node);
+        let central = marker.map_or(0.0, |marker| self.central_baseline_of(marker));
+        let baseline = crate::node::flow_shift(
+            frame,
+            taffy::Point {
+                x: 0.0,
+                y: baseline,
+            },
+        );
+        let baseline = baseline.y + central / self.viewport.scale();
         if let Some(element) = self.nodes[id].element_data_mut()
             && element.marker_baseline != Some(baseline)
         {
@@ -613,7 +668,8 @@ impl super::LayoutPassState<'_> {
         });
         if matches!(marker, Marker::Image { .. }) {
             // it stands on the baseline
-            let height = self.marker_image_size(node).height;
+            let size = self.marker_image_size(node);
+            let height = self.frame().logical_size(size).height;
             let (baseline, line) = metrics.unwrap_or_default();
             let ascent = height.max(baseline);
             return Some((ascent + line - baseline, ascent));

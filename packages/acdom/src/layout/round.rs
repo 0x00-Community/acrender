@@ -303,8 +303,12 @@ impl LayoutPassState<'_> {
         // this node again on a later layout, and only `final_layout` is read downstream
         self.set_final_layout(node_id, &layout);
         let to_text = |l: &Layout| l.border.left + l.padding.left;
-        let text_shift = match self.nodes[dom_node_id(node_id)].writing_mode().0.vertical {
-            true => 0.0,
+        let down_to_text = |l: &Layout| l.border.top + l.padding.top;
+        let frame = self.nodes[dom_node_id(node_id)].writing_mode();
+        let text_shift = match frame.swaps_axes() {
+            true => {
+                snap.cut(pos.y + down_to_text(&unrounded)) - (rounded_pos.y + down_to_text(&layout))
+            }
             false => snap.cut(pos.x + to_text(&unrounded)) - (rounded_pos.x + to_text(&layout)),
         };
         self.nodes[dom_node_id(node_id)]

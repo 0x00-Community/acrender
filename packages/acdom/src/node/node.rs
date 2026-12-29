@@ -334,6 +334,21 @@ impl Node {
     pub fn text_origin(&self) -> kurbo::Point {
         let data = self.layout_data();
         let layout = &data.final_layout;
+        // (lines that start at the right are as far from that side as they were laid out)
+        let text = (self.element_data()).and_then(|e| e.inline_layout_data.as_deref());
+        if let Some(text) = text.filter(|text| text.line_space().is_turned()) {
+            let left = match text.frame.is_vertical_lr() {
+                true => layout.padding.left + layout.border.left,
+                false => {
+                    let right = layout.padding.right + layout.border.right;
+                    layout.size.width - right - text.content_size.height
+                }
+            };
+            return kurbo::Point::new(
+                f64::from(left),
+                f64::from(layout.padding.top + layout.border.top + data.text_shift),
+            );
+        }
         kurbo::Point::new(
             f64::from(layout.padding.left + layout.border.left + data.text_shift),
             f64::from(layout.padding.top + layout.border.top),
@@ -2107,7 +2122,7 @@ impl Node {
         let inline_layout = element_data.inline_layout_data.as_ref()?;
         let layout = &inline_layout.layout;
         let scale = layout.scale();
-        let y = y - inline_layout.block_offset;
+        let taffy::Point { x, y } = (inline_layout.line_space()).from_box(taffy::Point { x, y });
 
         // Use Parley's cluster hit testing (from_point is more forgiving than from_point_exact)
         // acrender: text a relatively positioned span moves is found where it is drawn first
@@ -2536,35 +2551,45 @@ impl Node {
         inline_root: &'a Node,
     ) -> Option<impl Iterator<Item = taffy::Rect<f32>> + 'a> {
         let inline_layout = inline_root.element_data()?.inline_layout_data.as_ref()?;
-        let root_layout = inline_root.unrounded_layout();
-        let content_box_inset = root_layout.padding + root_layout.border;
-        let origin = taffy::Point {
-            x: content_box_inset.left,
-            y: content_box_inset.top + inline_layout.block_offset,
+        let space = inline_layout.line_space();
+        let (corner, basis) = match space.is_turned() {
+            true => (
+                inline_layout.content_corner(),
+                inline_layout.content_size.width,
+            ),
+            false => {
+                let layout = inline_root.unrounded_layout();
+                let edges = layout.padding + layout.border;
+                let corner = taffy::Point {
+                    x: edges.left,
+                    y: edges.top,
+                };
+                (corner, layout.size.width - edges.left - edges.right)
+            }
         };
-        let basis = root_layout.size.width - content_box_inset.left - content_box_inset.right;
-        let place = (&**inline_layout, origin, basis);
+        let place = (&**inline_layout, basis);
         let boxes = match self.is_box_in(inline_root, inline_layout) {
             true => self.fragments_in(inline_root, place, &[]),
             false => self.fragments_of_contents_in(inline_root, place),
         };
-        Some(boxes.into_iter().map(|(_, rect)| rect))
+        let place = move |rect| crate::layout::inline::moved_by(space.rect_to_box(rect), corner);
+        Some(boxes.into_iter().map(move |(_, rect)| place(rect)))
     }
 
-    /// acrender: the fragments of an inline element, each with its line, without what is in `others`,
-    /// elements in it; one with no width when it adds nothing to the lines
+    /// acrender: the fragments of an inline element in the lines' space, each with its line, without what
+    /// is in `others`, elements in it; one with no width when it adds nothing to the lines
     fn fragments_in(
         &self,
         inline_root: &Node,
-        (text, origin, basis): (&crate::node::TextLayout, taffy::Point<f32>, f32),
+        (text, basis): (&crate::node::TextLayout, f32),
         others: &[NodeId],
     ) -> Vec<(usize, taffy::Rect<f32>)> {
         let lines = 0..text.layout.len();
         let mut boxes: Vec<_> = self
-            .fragments_on(inline_root, text, origin, basis, (lines, others))
+            .fragments_on(inline_root, text, basis, (lines, others))
             .collect();
         if boxes.is_empty() {
-            boxes.extend(self.empty_fragment_box(inline_root, text, origin));
+            boxes.extend(self.empty_fragment_box(inline_root, text));
         }
         boxes
     }
@@ -2574,7 +2599,7 @@ impl Node {
     fn fragments_of_contents_in(
         &self,
         inline_root: &Node,
-        place: (&crate::node::TextLayout, taffy::Point<f32>, f32),
+        place: (&crate::node::TextLayout, f32),
     ) -> Vec<(usize, taffy::Rect<f32>)> {
         let (mut inside, mut line_breaks) = (Vec::new(), Vec::new());
         let mut pending = self.tree().inline_content(inline_root.id, self);
@@ -2592,9 +2617,9 @@ impl Node {
         let mut boxes = match inside.is_empty() && line_breaks.is_empty() {
             true => return self.fragments_in(inline_root, place, &[]),
             false => {
-                let (text, origin, basis) = place;
+                let (text, basis) = place;
                 let lines = 0..text.layout.len();
-                self.fragments_on(inline_root, text, origin, basis, (lines, &inside))
+                self.fragments_on(inline_root, text, basis, (lines, &inside))
                     .collect::<Vec<_>>()
             }
         };
@@ -2694,7 +2719,6 @@ impl Node {
         &self,
         inline_root: &Node,
         text: &crate::node::TextLayout,
-        origin: taffy::Point<f32>,
     ) -> Option<(usize, taffy::Rect<f32>)> {
         let start = text.empty_spans.get(&self.id)?;
         let layout = &text.layout;
@@ -2706,10 +2730,10 @@ impl Node {
         let place = |x: f32, top: f32, bottom: f32| {
             let scale = layout.scale();
             taffy::Rect {
-                left: origin.x + shift.x + x / scale,
-                right: origin.x + shift.x + x / scale,
-                top: origin.y + shift.y + top / scale,
-                bottom: origin.y + shift.y + bottom / scale,
+                left: shift.x + x / scale,
+                right: shift.x + x / scale,
+                top: shift.y + top / scale,
+                bottom: shift.y + bottom / scale,
             }
         };
         let before_all = inline_root.start_of_empty_line(layout.is_rtl()) * layout.scale();
@@ -2759,30 +2783,26 @@ impl Node {
 
     /// acrender: [`inline_fragment_boxes`](Self::inline_fragment_boxes) from the lines of `text`,
     /// the text layout of `inline_root` (moved by the relative offsets of the element and the spans
-    /// it is in), whose content box (above its first line) starts at
-    /// `origin` in its border box; `basis` (its content width) resolves percentage padding. The
-    /// layout of the inline root passes the geometry of the run it is in, before the box has it
+    /// it is in), in the lines' space
     pub(crate) fn inline_fragment_boxes_in<'a>(
         &'a self,
         inline_root: &'a Node,
         text: &'a crate::node::TextLayout,
-        origin: taffy::Point<f32>,
-        basis: f32,
     ) -> impl Iterator<Item = taffy::Rect<f32>> + 'a {
         let lines = 0..text.layout.len();
-        self.inline_fragment_boxes_on(inline_root, text, origin, basis, lines)
+        self.inline_fragment_boxes_on(inline_root, text, text.content_size.width, lines)
     }
 
-    /// acrender: [`inline_fragment_boxes_in`](Self::inline_fragment_boxes_in) on `lines` only
+    /// acrender: [`inline_fragment_boxes_in`](Self::inline_fragment_boxes_in) on `lines` only; `basis`
+    /// (the width of the root's content) resolves percentage padding
     pub(crate) fn inline_fragment_boxes_on<'a>(
         &'a self,
         inline_root: &'a Node,
         text: &'a crate::node::TextLayout,
-        origin: taffy::Point<f32>,
         basis: f32,
         lines: std::ops::Range<usize>,
     ) -> impl Iterator<Item = taffy::Rect<f32>> + 'a {
-        self.fragments_on(inline_root, text, origin, basis, (lines, &[]))
+        self.fragments_on(inline_root, text, basis, (lines, &[]))
             .map(|(_, rect)| rect)
     }
 
@@ -2792,7 +2812,6 @@ impl Node {
         &'a self,
         inline_root: &'a Node,
         text: &'a crate::node::TextLayout,
-        origin: taffy::Point<f32>,
         basis: f32,
         (lines, others): (std::ops::Range<usize>, &[NodeId]),
     ) -> impl Iterator<Item = (usize, taffy::Rect<f32>)> + use<'a> {
@@ -2818,7 +2837,7 @@ impl Node {
             .place(self.id)
             .on_root_baseline();
 
-        let (origin_x, origin_y) = (origin.x + shift.x, origin.y + shift.y);
+        let (origin_x, origin_y) = (shift.x, shift.y);
 
         // acrender: a line's fragment is as tall as the element's own content area (its first
         // available font's ascent and descent around its baseline) and its vertical padding and
@@ -3050,7 +3069,8 @@ impl Node {
     }
 
     /// acrender: the padding + border of each side of this inline element (CSS px); percentages of
-    /// `basis`, its containing block's width
+    /// `basis`, its containing block's width. The sides are those of the lines it is in
+    /// ([`line_sides`](crate::node::line_sides))
     pub(crate) fn inline_padding_border(&self, basis: f32) -> taffy::Rect<f32> {
         let [_, border, padding] = self.inline_edges(basis);
         border + padding
@@ -3099,7 +3119,8 @@ impl Node {
             top: length(g.padding_top()),
             bottom: length(g.padding_bottom()),
         };
-        [margin, border, padding]
+        let frame = acss_taffy::Frame(style.axes);
+        [margin, border, padding].map(|sides| crate::node::line_sides(frame, sides))
     }
 
     /// acrender: whether `id` is inside this element

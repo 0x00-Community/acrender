@@ -16,6 +16,7 @@ use taffy::Point;
 
 use super::super::first_line::Styles;
 use super::super::text_transform::GENERAL_CATEGORY;
+use super::ruby::em_in;
 use crate::acss_to_parley;
 use crate::node::{InlineEdge, Node, TextBrush, TextLayout};
 use crate::traits::node_id::NodeId;
@@ -67,7 +68,13 @@ impl Room {
         if *style.groups.text_emphasis_style() == TextEmphasisStyle::None {
             return None;
         }
+        let frame = acss_taffy::Frame(style.axes);
         let under = match style.groups.text_emphasis_position() {
+            // (in lines that go down the page the marks are at its left or its right)
+            TextEmphasisPosition::Side { left, .. } if frame.swaps_axes() => {
+                *left != frame.line_left_is_bottom()
+            }
+            TextEmphasisPosition::Auto if frame.swaps_axes() => frame.line_left_is_bottom(),
             TextEmphasisPosition::Side { under, .. } => *under,
             // as Chinese is set
             TextEmphasisPosition::Auto => (node.declared_language())
@@ -76,7 +83,7 @@ impl Room {
         };
         Some(Self {
             under,
-            height: acss_to_parley::font_size(style) * scale / 2.0,
+            height: (acss_to_parley::font_size(style) * scale / 2.0).round(),
         })
     }
 
@@ -349,8 +356,12 @@ pub(super) struct Moved {
 }
 
 /// How far (CSS px) each line of `inline` goes down for the marks and the ruby annotations of the lines, and how much higher all of them
-/// are then, when some do. `free`: the room over the first line and under the last one, in the pixels of the layout
-pub(super) fn moved(inline: &TextLayout, free: [f32; 2], scale: f32) -> Option<Moved> {
+/// are then, when some do. `turns_over`: whether the lines will have their under sides first. `free`: the room over the first line and under the last one, in the pixels of the layout
+pub(super) fn moved(
+    inline: &TextLayout,
+    free: [f32; 2],
+    (scale, turns_over): (f32, bool),
+) -> Option<Moved> {
     let emphasis = &inline.emphasis;
     let annotations = &inline.rubies.placed();
     if emphasis.is_empty() && annotations.is_empty() {
@@ -381,16 +392,25 @@ pub(super) fn moved(inline: &TextLayout, free: [f32; 2], scale: f32) -> Option<M
             let (top, bottom, room) = match &item {
                 PositionedLayoutItem::GlyphRun(run) => {
                     let (font, size) = (run.run().font(), run.run().font_size());
-                    let part = *(ems.entry((font.data.id(), font.index)))
-                        .or_insert_with(|| em_over(run.run()));
-                    let top = run.baseline() - part * size;
+                    let (ascent, descent) = inline.font_height(run);
+                    let [em_over, em_under] = match inline.middles.stands() {
+                        true => [(ascent, descent), (descent, ascent)]
+                            .map(|(own, other)| em_in(own, own - (own + other - size) / 2.0)),
+                        false => {
+                            let part = *(ems.entry((font.data.id(), font.index)))
+                                .or_insert_with(|| em_over(run.run()));
+                            [(ascent, part), (descent, 1.0 - part)]
+                                .map(|(own, part)| em_in(own, part * size))
+                        }
+                    };
+                    let (top, bottom) = (run.baseline() - em_over, run.baseline() + em_under);
                     let mark = emphasis.marks.get(&run.style().brush);
                     // (beyond the ruby annotation there, if there is one)
                     let middle = run.offset() + run.advance() / 2.0;
                     let ruby = |under| inline.rubies.beyond(metrics.baseline, middle, under);
                     let (top, bottom) = match mark {
-                        Some(_) => (top - ruby(false), top + size + ruby(true)),
-                        None => (top, top + size),
+                        Some(_) => (top - ruby(false), bottom + ruby(true)),
+                        None => (top, bottom),
                     };
                     (top, bottom, mark.map(|mark| &mark.room))
                 }
@@ -405,6 +425,11 @@ pub(super) fn moved(inline: &TextLayout, free: [f32; 2], scale: f32) -> Option<M
             has_marks[1] |= for_under.is_some();
             over = over.max(metrics.block_min_coord - top + for_over.unwrap_or(0.0));
             under = under.max(bottom - metrics.block_max_coord + for_under.unwrap_or(0.0));
+        }
+        // (the lines that are turned over later are still in order, each with its other side first)
+        if turns_over {
+            std::mem::swap(&mut over, &mut under);
+            has_marks.swap(0, 1);
         }
         // (text without marks may be higher than its line)
         let reach = |far: f32, has_marks: bool| match has_marks {

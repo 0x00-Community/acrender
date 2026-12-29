@@ -2,8 +2,10 @@
 
 pub(crate) mod synthetic;
 mod system;
+mod upright;
 
 pub use synthetic::Synthetic;
+pub use upright::UprightFont;
 
 pub use system::{
     BULLET_FONT, TextScripts, decode_font_bytes, seed_fallbacks, seed_language,

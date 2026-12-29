@@ -50,7 +50,7 @@ env:
   # writing modes change layout; the unit tests above run the default features only)
   EXTRA_TESTS: >-
     cargo nextest run -p acdom -p acrender --locked --no-fail-fast
-    --features acdom/floats,acdom/writing-mode,acrender/scrollbars
+    --features acdom/floats,acrender/writing-mode,acrender/scrollbars
   BUN_DIR: ''
   BUN_VERSION: ''
   # the same everywhere

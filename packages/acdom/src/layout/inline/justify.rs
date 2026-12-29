@@ -25,7 +25,7 @@ const LEAST: f32 = 0.05;
 
 /// The stretches of the text (bytes), in order, that have more room after each character, and how much
 /// (CSS pixels)
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Widened(Vec<(Range<usize>, f32)>);
 
 /// How text is added where something is behind a glyph of it
@@ -43,7 +43,7 @@ impl Widened {
         self.0.is_empty()
     }
 
-    fn add(&mut self, range: Range<usize>, more: f32) {
+    pub(super) fn add(&mut self, range: Range<usize>, more: f32) {
         match self.0.last_mut() {
             Some((last, room)) if last.end == range.start && *room == more => last.end = range.end,
             _ => self.0.push((range, more)),
@@ -78,6 +78,39 @@ impl Widened {
             }
         }
         all.0.extend(gaps.map(|gap| (gap.range.clone(), gap.room)));
+        all
+    }
+
+    /// With `others`, which may be on the same stretches
+    pub(super) fn and(self, others: &Self) -> Self {
+        if self.is_empty() || others.is_empty() {
+            return if self.is_empty() {
+                others.clone()
+            } else {
+                self
+            };
+        }
+        let on = |all: &Self, at: usize| {
+            let nth = all.0.partition_point(|(range, _)| range.end <= at);
+            all.0
+                .get(nth)
+                .filter(|(range, _)| range.start <= at)
+                .map(|(_, more)| *more)
+        };
+        let ranges = self.0.iter().chain(&others.0);
+        let mut edges: Vec<usize> = ranges
+            .flat_map(|(range, _)| [range.start, range.end])
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let mut all = Self::default();
+        for edge in edges.windows(2) {
+            let (one, other) = (on(&self, edge[0]), on(others, edge[0]));
+            if one.is_some() || other.is_some() {
+                let more = one.unwrap_or_default() + other.unwrap_or_default();
+                all.0.push((edge[0]..edge[1], more));
+            }
+        }
         all
     }
 

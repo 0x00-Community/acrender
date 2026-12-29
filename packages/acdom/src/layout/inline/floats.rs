@@ -91,6 +91,8 @@ pub(super) struct LinesBesideFloats {
     pub placed: usize,
     /// The lines start at the right.
     pub is_rtl: bool,
+    /// Whether the lines are laid out from the end of the inline axis (`sideways-lr`).
+    pub is_mirrored: bool,
     /// See [`super::before_slack`].
     pub before: f32,
     /// Where the line of an initial letter starts, which nothing is beside, in device pixels.
@@ -187,6 +189,7 @@ impl LinesBesideFloats {
             cleared: f32::NEG_INFINITY,
             placed: 0,
             is_rtl: false,
+            is_mirrored: false,
             before: 0.0,
             letter: None,
             initial: None,
@@ -445,6 +448,10 @@ impl LinesBesideFloats {
             state.set_layout_max_advance(f32::INFINITY);
             state.set_line_max_advance(f32::INFINITY);
         } else if let Some((x, width)) = room {
+            let x = match self.is_mirrored {
+                true => self.width / self.scale - x - width,
+                false => x,
+            };
             let room = width * self.scale + super::slack(self.scale);
             (self.edges).give(
                 state,

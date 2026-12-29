@@ -351,7 +351,7 @@ impl LayoutPassState<'_> {
             (
                 inline_layout.rtl_edges.as_deref(),
                 &inline_layout.rubies,
-                &inline_layout.on_middle,
+                (&inline_layout.on_middle, &inline_layout.middles),
             ),
             first_inputs,
             scale,
@@ -405,9 +405,10 @@ impl LayoutPassState<'_> {
 
         // acrender: an initial letter is as large as what it shows
         let ink = (self.nodes.initial_letter(node_id).is_some())
-            .then(|| super::initial_letter::ink(&mut inline_layout.layout));
+            .then(|| super::initial_letter::ink(&mut inline_layout.layout, &inline_layout.upright));
         // (its own indent is on the side the lines start at)
-        let rtl = container_direction.is_rtl();
+        let frame = self.frame();
+        let rtl = container_direction.is_rtl() != frame.line_left_is_bottom();
         if let Some((letter, (ink, indent, end))) = self.nodes.initial_letter_mut(node_id).zip(ink)
         {
             let out = if rtl {
@@ -565,7 +566,7 @@ impl LayoutPassState<'_> {
                 (
                     inline_layout.rtl_edges.as_deref(),
                     &inline_layout.rubies,
-                    &inline_layout.on_middle,
+                    (&inline_layout.on_middle, &inline_layout.middles),
                 ),
                 child_inputs,
                 scale,
@@ -680,7 +681,8 @@ impl LayoutPassState<'_> {
             .maybe_clamp(node_min_size.height, node_max_size.height);
         let asked = self.asked_cut(node_id, own_height.is_finite().then(|| room(own_height)));
         let free = [padding.top + margin_above, padding.bottom].map(|room| room * scale);
-        let mut clamping = super::clamp::Clamping::new(asked, &inline_layout, free);
+        let turns_over = crate::node::LineSpace::is_upside_down(frame);
+        let mut clamping = super::clamp::Clamping::new(asked, &inline_layout, (free, turns_over));
         let mut balanced_lines =
             |inline: &mut crate::node::TextLayout, clamping: &mut super::clamp::Clamping| {
                 // (what shows of a text is balanced, not all of it)
@@ -703,6 +705,10 @@ impl LayoutPassState<'_> {
         // acrender: the lines are where they were broken before, moved to their columns
         let places = self.line_places.take_if(|places| places.root == node_id);
         if let Some(places) = &places {
+            if crate::node::LineSpace::is_upside_down(frame) {
+                let height = inline_layout.lines_height * scale;
+                turn_over(&mut inline_layout, height, (width, scale));
+            }
             place_lines(&mut inline_layout, &places.moved, width, scale);
             inline_layout.in_columns = true;
         } else if inputs.run_mode == RunMode::PerformLayout {
@@ -949,7 +955,8 @@ impl LayoutPassState<'_> {
             let mut lines =
                 LinesBesideFloats::new(width, scale, wraps, first_cut, self.float_shapes.clone());
             lines.before = before;
-            lines.is_rtl = rtl;
+            lines.is_rtl = container_direction.is_rtl();
+            lines.is_mirrored = frame.line_left_is_bottom();
             lines.letter = ink.map(|ink| if rtl { 0.0 } else { letter_indent } - ink.left);
             let mut hyphens = super::hyphens::Lines::new(&inline_layout.hyphens);
             let mut clones = super::clones::Lines::new(
@@ -1292,7 +1299,8 @@ impl LayoutPassState<'_> {
                 }
             }
             super::ruby::place(&mut inline_layout);
-            if let Some(moved) = super::emphasis::moved(&inline_layout, free, scale) {
+            let with = (scale, turns_over);
+            if let Some(moved) = super::emphasis::moved(&inline_layout, free, with) {
                 place_lines(&mut inline_layout, &moved.lines, width, scale);
                 for_marks = moved.height;
                 let shown = clamping.last_shown();
@@ -1484,7 +1492,24 @@ impl LayoutPassState<'_> {
         let aligned_by = ink.map_or(block_offset, |ink| -ink.top / scale);
         let block_offset = aligned_by - cut.0 / scale;
         inline_layout.block_offset = block_offset;
-        let line_box_top = container_pb.top + block_offset;
+        // acrender: the lines are in a space of their own from here on
+        inline_layout.frame = frame;
+        if crate::node::LineSpace::is_upside_down(frame) {
+            let bottoms = inline_layout.layout.lines();
+            let bottoms = bottoms.map(|line| line.metrics().block_max_coord);
+            let height = bottoms.fold(0.0, f32::max);
+            inline_layout.lines_height = height / scale;
+            turn_over(&mut inline_layout, height, (width, scale));
+        }
+        let space = {
+            let content = final_size - content_box_inset.sum_axes();
+            let place = (block_offset, inline_layout.lines_height);
+            crate::node::LineSpace::new(frame, content, place)
+        };
+        let corner = Point {
+            x: container_pb.left,
+            y: container_pb.top,
+        };
 
         // One walk of the lines' items: the atomic inline boxes in them, placed below, and (acrender)
         // what the inline elements take of them (`TextLayout::pieces`), recorded each time the
@@ -1591,12 +1616,13 @@ impl LayoutPassState<'_> {
         let cut_off = inline_layout.cut_off(); // acrender
         let mut suppressed = Vec::new(); // acrender
         let mut floats = Vec::new(); // acrender
+        let rtl_lines = container_direction.is_rtl() != frame.line_left_is_bottom();
         let empty_x = {
             let align = (self.nodes[node_id].style()).map_or(parley::Alignment::Start, |style| {
                 acss_to_parley::text_align(style)
             });
             let free = (final_size.width - content_box_inset.horizontal_axis_sum()).max(0.0);
-            let rtl = container_direction.is_rtl();
+            let rtl = rtl_lines;
             scale
                 * match align {
                     parley::Alignment::Center => free / 2.0,
@@ -1702,19 +1728,35 @@ impl LayoutPassState<'_> {
                 // - A block-level box's rectangle spans the containing block's content
                 //   box in the inline axis and is zero-height below the line box
                 //   (acrender: or at its top when nothing on the line is before it, as in Chrome).
-                let (line_top, line_bottom) =
-                    line.as_ref().map_or((line_box_top, line_box_top), |line| {
-                        let metrics = line.metrics();
-                        (
-                            metrics.block_min_coord / scale + line_box_top,
-                            metrics.block_max_coord / scale + line_box_top,
-                        )
-                    });
                 // acrender: moved with the relatively positioned spans it is in, as in Chrome
                 let shift = inline_layout.shift_of(NodeId::from_u64(box_id));
-                let (line_top, line_bottom) = (line_top + shift.y, line_bottom + shift.y);
+                let x = box_x / scale;
+                let area = match line.as_ref().map(|line| *line.metrics()) {
+                    Some(line) => space.rect_to_flow(taffy::Rect {
+                        left: x + shift.x,
+                        right: x + shift.x,
+                        top: line.block_min_coord / scale + shift.y,
+                        bottom: line.block_max_coord / scale + shift.y,
+                    }),
+                    None => {
+                        let at = space.rect_to_flow(taffy::Rect {
+                            left: x + shift.x,
+                            right: x + shift.x,
+                            top: 0.0,
+                            bottom: inline_layout.lines_height,
+                        });
+                        let shift = crate::node::flow_shift(frame, shift);
+                        taffy::Rect {
+                            top: at.top + shift.y,
+                            bottom: at.top + shift.y,
+                            ..at
+                        }
+                    }
+                };
+                let area = super::boxes::moved_by(area, corner);
+                let (line_top, line_bottom) = (area.top, area.bottom);
                 let (inline_area, block_area) = if is_inline_level {
-                    let x = (box_x / scale) + container_pb.left + shift.x;
+                    let x = area.left;
                     (
                         taffy::Line { start: x, end: x },
                         taffy::Line {
@@ -1742,6 +1784,14 @@ impl LayoutPassState<'_> {
                     )
                 };
 
+                // acrender: a box in the line goes on from there as the text around it does (Chrome)
+                let goes_left = match is_inline_level && justify_self == taffy::AlignItems::NORMAL {
+                    true => {
+                        let is_rtl = inline_layout.rtl_floats.binary_search(&box_id).is_ok();
+                        is_rtl != frame.line_left_is_bottom()
+                    }
+                    false => container_direction.is_rtl(),
+                };
                 oof_candidates.push(OofCandidate {
                     node: taffy::NodeId::from(box_id),
                     order,
@@ -1754,7 +1804,7 @@ impl LayoutPassState<'_> {
                                 true,
                             ),
                             inline_area,
-                            container_direction.is_rtl(),
+                            goes_left,
                         ),
                         y: AxisStaticPosition::from_alignment(
                             align_self.resolve_self_relative(
@@ -1786,7 +1836,10 @@ impl LayoutPassState<'_> {
                 let span_shift = inline_layout.shift_of(NodeId::from_u64(box_id));
                 let size = output.size;
                 let (box_x, box_y) = match annotation {
-                    Some(annotation) => (annotation.x, annotation.top(&output, margin, scale)),
+                    Some(annotation) => (
+                        annotation.x,
+                        annotation.top(&output, margin, (scale, turns_over)),
+                    ),
                     None => (box_x, box_y),
                 };
                 let node = &mut self.nodes[NodeId::from_u64(box_id)];
@@ -1808,14 +1861,19 @@ impl LayoutPassState<'_> {
                 let layout = node.unrounded_layout_mut();
                 layout.size = size;
                 layout.scrollable_overflow_rect = output.scrollable_overflow_rect;
-                layout.location.x =
-                    (box_x / scale) + margin.left + container_pb.left + inset_offset.x;
                 // Parley positions the margin box; offset to the border box even
                 // when a negative top margin makes it extend above the margin box.
-                layout.location.y = (box_y / scale) + margin.top + line_box_top + inset_offset.y;
                 // acrender: moved with the relatively positioned spans it is in
-                layout.location.x += span_shift.x;
-                layout.location.y += span_shift.y;
+                let (x, y) = (box_x / scale + span_shift.x, box_y / scale + span_shift.y);
+                let margin_box = space.rect_to_flow(taffy::Rect {
+                    left: x,
+                    right: x + margin.left + size.width + margin.right,
+                    top: y,
+                    bottom: y + margin.top + size.height + margin.bottom,
+                });
+                layout.location.x =
+                    margin_box.left + margin.left + container_pb.left + inset_offset.x;
+                layout.location.y = margin_box.top + margin.top + container_pb.top + inset_offset.y;
                 layout.padding = padding; //.map(|p| p / scale);
                 layout.border = border; //.map(|p| p / scale);
                 layout.margin = margin;
@@ -1840,8 +1898,12 @@ impl LayoutPassState<'_> {
         // println!("known_dimensions: w: {:?} h: {:?}", inputs.known_dimensions.width, inputs.known_dimensions.height);
         // println!("\n");
 
-        let line_baseline =
-            |line: parley::Line<'_, _>| (line.metrics().baseline / scale) + line_box_top;
+        // acrender: (the baseline of vertical text is in the middle of its font)
+        let central = self.central_baseline_of(node_id);
+        let line_baseline = |line: parley::Line<'_, _>| {
+            let y = (line.metrics().baseline - central) / scale;
+            space.to_flow(Point { x: 0.0, y }).y + container_pb.top
+        };
         let exports_baseline = has_inline_content && !suppresses_baseline;
         // acrender: from lines with content (an empty line box does not exist, CSS2 §9.4.2), or a
         // button input's line for its empty label, or an editable element's to type in
@@ -1866,12 +1928,9 @@ impl LayoutPassState<'_> {
             inline_layout.padding_border = container_pb;
             inline_layout.content_size = final_size - content_box_inset.sum_axes();
             // acrender: what the text and the edges in the lines reach, which may be more than those do
-            let origin = Point {
-                x: container_pb.left,
-                y: line_box_top,
-            };
             let content = inline_layout.content_size.width;
-            if let Some(reach) = self.reach_of_text(&inline_layout, origin, content) {
+            if let Some(reach) = self.reach_of_text(&inline_layout, space, content) {
+                let reach = super::boxes::moved_by(reach, corner);
                 let reach = taffy::Rect {
                     left: reach.left - border.left - gutter.0,
                     right: reach.right - border.left - gutter.0,
@@ -2166,6 +2225,23 @@ fn place_as(
     }
     breaker.finish();
     inline.forced_lines = forced;
+}
+
+/// acrender: puts the lines of `inline`, `height` high together (device px), the other way up, the last
+/// one first, or back as they were
+fn turn_over(inline: &mut crate::node::TextLayout, height: f32, room: (f32, f32)) {
+    let mark = inline.mark.and_then(|mark| layout_line(inline, mark.line));
+    let mut lines = lines_of(inline);
+    for (line, (_, _, top)) in inline.layout.lines().zip(&mut lines) {
+        *top = height - line.metrics().block_max_coord;
+    }
+    place_as(inline, lines, &[], room);
+    let turned = inline.mark.and_then(|mark| layout_line(inline, mark.line));
+    if let (Some(mark), Some((before, line))) = (&mut inline.mark, mark.zip(turned)) {
+        mark.baseline += line.block_min_coord - before.block_min_coord;
+        let moved = line.block_min_coord - before.block_min_coord;
+        mark.alone = mark.alone.map(|end| end + moved);
+    }
 }
 
 /// acrender: how wide the content of a file input is by itself: 34 times the "0" of its font, as in Chrome

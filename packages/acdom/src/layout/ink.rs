@@ -63,6 +63,23 @@ impl Outsets {
         }
     }
 
+    /// These, of a box of the page, as its lines in `frame` have them
+    fn in_lines(self, frame: acss_taffy::Frame) -> Self {
+        let sides = taffy::Rect {
+            left: self.left,
+            right: self.right,
+            top: self.top,
+            bottom: self.bottom,
+        };
+        let sides = crate::node::line_sides(frame, sides);
+        Self {
+            left: sides.left,
+            right: sides.right,
+            top: sides.top,
+            bottom: sides.bottom,
+        }
+    }
+
     /// `rect` grown by these outsets, `scale` times (device px of a CSS px)
     pub fn grow(self, rect: Rect, scale: f64) -> Rect {
         Rect::new(
@@ -243,11 +260,14 @@ pub fn text_outsets(style: &ComputedStyle, along: f64) -> Outsets {
     let mut outsets = glyphs;
     for shadow in g.text_shadow().0.iter() {
         let reach = shadow.blur as f64 * zoom as f64 * 1.5;
-        let shadow = Outsets::shadow(
-            shadow.x as f64 * zoom as f64,
-            shadow.y as f64 * zoom as f64,
-            reach,
+        let moved = crate::node::line_shift(
+            acss_taffy::Frame(style.axes),
+            taffy::Point {
+                x: shadow.x * zoom,
+                y: shadow.y * zoom,
+            },
         );
+        let shadow = Outsets::shadow(moved.x.into(), moved.y.into(), reach);
         outsets = outsets.max(glyphs.add(shadow));
     }
     outsets
@@ -400,17 +420,26 @@ fn inline_boxes(
             };
             let em = (g.font_size().px * zoom) as f64;
             *outlines |= draws_outline(style);
+            let frame = acss_taffy::Frame(style.axes);
+            let sides = crate::node::line_sides(
+                frame,
+                taffy::Rect {
+                    left: lp(g.padding_left())
+                        + border(g.border_left_width().0, g.border_left_style()),
+                    right: lp(g.padding_right())
+                        + border(g.border_right_width().0, g.border_right_style()),
+                    top: lp(g.padding_top()) + border(g.border_top_width().0, g.border_top_style()),
+                    bottom: lp(g.padding_bottom())
+                        + border(g.border_bottom_width().0, g.border_bottom_style()),
+                },
+            );
             let edges = Outsets {
                 left: 0.0,
                 right: 0.0,
-                top: em
-                    + lp(g.padding_top())
-                    + border(g.border_top_width().0, g.border_top_style()),
-                bottom: em
-                    + lp(g.padding_bottom())
-                    + border(g.border_bottom_width().0, g.border_bottom_style()),
+                top: em + sides.top,
+                bottom: em + sides.bottom,
             };
-            edges.add(box_outsets(style))
+            edges.add(box_outsets(style).in_lines(frame))
         });
         above = above.max(own);
         if nodes[at].parent != Some(root_id) {

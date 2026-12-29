@@ -21,8 +21,9 @@ mod shapes; // acrender
 mod spacing; // acrender
 mod spans; // acrender
 mod tabs; // acrender
+mod vertical; // acrender
 
-pub(crate) use boxes::{Scrolls, overflow_reach}; // acrender
+pub(crate) use boxes::{Scrolls, moved_by, overflow_reach}; // acrender
 pub(crate) use build::{build_inline_layout_into, push_part};
 pub(crate) use clamp::Asked; // acrender
 pub use clones::{CloneSide, Clones, repeats_edges}; // acrender
@@ -37,6 +38,8 @@ pub(crate) use ruby::is_ruby; // acrender
 pub(crate) use shapes::FloatShapes; // acrender
 pub(crate) use spacing::Spacing; // acrender
 pub(crate) use tabs::Tab;
+pub(crate) use vertical::Middles;
+pub use vertical::{Upright, stands_on_middles}; // acrender
 
 /// acrender: how much longer than its room a line may be (in device pixels, `scale` of which are a CSS
 /// one), as in Chrome: rooms are cut to a whole 1/64 px, and a box of `3ch` has three digits on a line
