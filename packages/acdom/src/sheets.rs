@@ -768,6 +768,43 @@ mod tests {
     }
 
     #[test]
+    fn a_link_s_request_says_what_its_response_has_to_match() {
+        #[derive(Default)]
+        struct Asked(Mutex<Vec<(String, String)>>);
+        impl NetProvider for Asked {
+            fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+                let asked = (
+                    request.url.path().to_owned(),
+                    handler.integrity().to_owned(),
+                );
+                self.0.lock().unwrap().push(asked);
+            }
+        }
+        let net = Arc::new(Asked::default());
+        let config = DocumentConfig {
+            net_provider: Some(net.clone()),
+            base_url: Some("https://page.example/".into()),
+            ..Default::default()
+        };
+        let html = "<link rel=stylesheet href=a.css integrity=sha256-a>\
+                    <link rel=preload as=script href=b.js integrity=sha256-b><link rel=stylesheet href=c.css>";
+        let _doc = crate::test_html::load(html, config);
+        let mut asked = net.0.lock().unwrap().clone();
+        asked.sort();
+        let asked: Vec<_> = (asked.iter())
+            .map(|(url, of)| (url.as_str(), of.as_str()))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                ("/a.css", "sha256-a"),
+                ("/b.js", "sha256-b"),
+                ("/c.css", "")
+            ]
+        );
+    }
+
+    #[test]
     fn a_lazy_image_waits_until_it_is_asked_for() {
         #[derive(Default)]
         struct Asked(Mutex<Vec<String>>);

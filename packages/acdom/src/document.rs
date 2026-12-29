@@ -1464,6 +1464,10 @@ impl BaseDocument {
             StylesheetHandler {
                 source_url: url.clone(),
                 cors,
+                integrity: node
+                    .attr(local_name!("integrity"))
+                    .unwrap_or_default()
+                    .into(),
                 foreign: cors.is_empty()
                     && url.scheme() != "data"
                     && url.origin() != self.document_url.origin(),

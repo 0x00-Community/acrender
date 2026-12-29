@@ -50,6 +50,14 @@ pub trait NetHandler: Send + Sync + 'static {
         ""
     }
 
+    /// acrender: the integrity metadata the response has to match (the link's `integrity`
+    /// attribute, see Subresource Integrity); "" when it says nothing. The provider checks it, on
+    /// the bytes as they came, and an opaque response never matches; one that does not match has
+    /// `failed`
+    fn integrity(&self) -> &str {
+        ""
+    }
+
     /// acrender: the response about to be given to `bytes` is opaque to the page: it came from
     /// another origin and no CORS check was made, so what is built from it may be used but not
     /// read (a stylesheet's rules)

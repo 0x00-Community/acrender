@@ -216,6 +216,8 @@ pub struct StylesheetHandler {
     pub source_url: Url,
     /// acrender: the link's `crossorigin` attribute (see NetHandler::cors)
     pub(crate) cors: &'static str,
+    /// acrender: the link's `integrity` attribute (see NetHandler::integrity)
+    pub(crate) integrity: Box<str>,
     /// acrender: the sheet is of another origin than the page, and asked for without CORS
     pub(crate) foreign: bool,
     /// acrender: see SheetLoad
@@ -236,6 +238,11 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
     // acrender
     fn cors(&self) -> &'static str {
         self.data.cors
+    }
+
+    // acrender
+    fn integrity(&self) -> &str {
+        &self.data.integrity
     }
 
     // acrender: see NetHandler::opaque
@@ -274,6 +281,7 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
 pub(crate) struct PreloadHandler {
     pub(crate) destination: &'static str,
     pub(crate) cors: &'static str,
+    pub(crate) integrity: Box<str>,
     pub(crate) load: Option<Arc<SheetLoad>>,
 }
 
@@ -284,6 +292,10 @@ impl NetHandler for ResourceHandler<PreloadHandler> {
 
     fn cors(&self) -> &'static str {
         self.data.cors
+    }
+
+    fn integrity(&self) -> &str {
+        &self.data.integrity
     }
 
     fn preload(&self) -> bool {

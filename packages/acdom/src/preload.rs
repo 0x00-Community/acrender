@@ -158,7 +158,9 @@ impl BaseDocument {
         let Some((url, destination)) = self.preload_request(node_id) else {
             return;
         };
-        let cors = cors_setting(self.nodes[node_id].attr(local_name!("crossorigin")));
+        let node = &self.nodes[node_id];
+        let cors = cors_setting(node.attr(local_name!("crossorigin")));
+        let integrity = node.attr(local_name!("integrity")).unwrap_or_default();
         let mut handler = ResourceHandler::new(
             self.tx.clone(),
             Some(node_id),
@@ -166,6 +168,7 @@ impl BaseDocument {
             PreloadHandler {
                 destination,
                 cors,
+                integrity: integrity.into(),
                 load: None,
             },
         );
