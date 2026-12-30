@@ -31,7 +31,7 @@ impl BaseDocument {
             self.enter_top_layer(node_id);
         }
         if new.intersects(ElementState::TOP_LAYER) != old.intersects(ElementState::TOP_LAYER) {
-            self.hovered_in_other_layer(node_id);
+            self.state_in_other_layer(node_id);
         }
     }
 
@@ -342,6 +342,44 @@ mod tests {
         assert!(doc.nodes[by_id(&doc, "a")].is_hovered());
         doc.clear_hover();
         assert!(!doc.nodes[by_id(&doc, "a")].is_hovered());
+    }
+
+    #[test]
+    fn what_is_around_the_top_layer_has_no_focus_within() {
+        let mut doc = load(
+            "<style>body, p { margin: 0; width: 100px; height: 40px }</style>
+             <div id=a><p id=p tabindex=0><i id=i>x</i></p></div><div id=b></div>",
+        );
+        let within = |doc: &BaseDocument| {
+            ["a", "b", "p", "i"].map(|id| doc.nodes[by_id(doc, id)].contains_focus())
+        };
+        let ids = ["a", "b", "p", "i"].map(|id| by_id(&doc, id));
+        let [a, b, p, i] = ids;
+        doc.set_focus_to(i);
+        assert_eq!(within(&doc), [true, false, true, true]);
+        set(&mut doc, "p", ElementState::POPOVER_OPEN, true);
+        assert_eq!(within(&doc), [false, false, true, true]);
+        doc.mutate().append_children(b, &[a]);
+        assert_eq!(within(&doc), [false, false, true, true]);
+        set(&mut doc, "p", ElementState::POPOVER_OPEN, false);
+        assert_eq!(within(&doc), [true; 4]);
+        set(&mut doc, "p", ElementState::POPOVER_OPEN, true);
+        doc.set_focus_to(a);
+        assert_eq!(within(&doc), [true, true, false, false]);
+        doc.set_focus_to(p);
+        assert_eq!(within(&doc), [false, false, true, false]);
+        doc.clear_focus();
+        assert_eq!(within(&doc), [false; 4]);
+
+        // what goes into the top layer while it is pressed
+        set(&mut doc, "p", ElementState::POPOVER_OPEN, false);
+        doc.resolve(0.0);
+        doc.set_hover_to(5.0, 5.0);
+        doc.active_node();
+        assert!(doc.nodes[a].is_active());
+        set(&mut doc, "p", ElementState::POPOVER_OPEN, true);
+        assert!(!doc.nodes[a].is_active());
+        assert!(doc.nodes[p].is_active());
     }
 
     #[test]

@@ -530,9 +530,9 @@ impl BaseDocument {
             let group = marker.and_then(|marker| marker.parent);
             self.set_part_state(group, State::FOCUS_WITHIN, on);
         }
-        let old = self.focus_leaves();
+        self.focus_leaves();
         self.marker_states.within = part.and_then(|(part, _)| self.container_of_part(part));
-        self.focus_moved(old);
+        self.focus_moved();
     }
 
     /// The scroll container that the part with the focus goes with

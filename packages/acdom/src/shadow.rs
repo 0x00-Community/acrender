@@ -658,7 +658,6 @@ impl BaseDocument {
             return;
         }
         self.note_generated_all();
-        let focus = self.focus_path();
         // a node goes to its new slot after the one that had it gave it up
         for &at in &changed {
             if self.nodes[slots[at]].assigned_nodes().is_some() {
@@ -674,7 +673,7 @@ impl BaseDocument {
             self.slot_changed(slot);
             self.acss_slot_filled(slot);
         }
-        self.focus_moved(focus);
+        self.settle_focus_within();
     }
 
     /// The slots of the shadow root `root`, in tree order
@@ -913,32 +912,26 @@ impl BaseDocument {
         }
     }
 
-    /// The focused element and what is around it in the flat tree, outermost first
-    pub(crate) fn focus_path(&self) -> Vec<NodeId> {
-        self.maybe_node_element_ancestors(self.focus_node_id.or(self.container_with_focus()))
+    /// Whether the focused element is `node` or in it, also where one in the top layer is between
+    pub(crate) fn holds_focus(&self, node: NodeId) -> bool {
+        self.nodes[node].contains_focus()
+            || !self.top_layer.is_empty()
+                && self
+                    .maybe_node_element_ancestors(self.focus_node_id)
+                    .contains(&node)
     }
 
-    /// Before the focused element goes to another place: [`focus_moved`](Self::focus_moved) takes
-    /// the path it has so far
-    pub(crate) fn focus_leaves(&mut self) -> Vec<NodeId> {
+    /// Before the focused element goes to another place, after which it
+    /// [`focus_moved`](Self::focus_moved)
+    pub(crate) fn focus_leaves(&mut self) {
         if let Some(focused) = self.focus_node_id {
             self.focus_hosts(focused, false);
         }
-        self.focus_path()
     }
 
-    /// The path of the focused element was `old` before the tree changed: `:focus-within` goes with it
-    pub(crate) fn focus_moved(&mut self, old: Vec<NodeId>) {
-        let new = self.focus_path();
-        let same = old.iter().zip(&new).take_while(|(o, n)| o == n).count();
-        for &id in &old[same..] {
-            if self.nodes.contains_key(id) && !new.contains(&id) {
-                self.change_state(id, |node| node.remove_focus_within());
-            }
-        }
-        for &id in &new[same..] {
-            self.change_state(id, |node| node.add_focus_within());
-        }
+    /// The focused element is in another place of the tree: `:focus-within` goes with it
+    pub(crate) fn focus_moved(&mut self) {
+        self.settle_focus_within();
         if let Some(focused) = self.focus_node_id {
             self.focus_hosts(focused, true);
         }

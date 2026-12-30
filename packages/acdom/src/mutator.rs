@@ -848,9 +848,9 @@ impl DocumentMutator<'_> {
         self.mutations_occurred |= new_parent_is_in_document && !child_ids.is_empty();
 
         // If one of the moved subtrees contains the focused node, the ancestors it is
-        // detached from stop matching :focus-within. Record them while the parent links
-        // are still intact; the state is transferred after the children are reattached.
-        let mut focus_within_old_chain: Option<Vec<NodeId>> = None;
+        // detached from stop matching :focus-within. The state is transferred after the
+        // children are reattached.
+        let mut moves_focus = false;
 
         // Detach the children from their old parents *before* inserting them into
         // the new parent (matching DOM `insertBefore` semantics). If a child is
@@ -859,11 +859,10 @@ impl DocumentMutator<'_> {
         // parent's child list, and anchor indices would be computed against a
         // child list that still contains the moved nodes.
         for child_id in child_ids.iter().copied() {
-            let child = &self.doc.nodes[child_id];
-            if child.contains_focus() {
-                if focus_within_old_chain.is_none() {
-                    focus_within_old_chain = Some(self.doc.focus_leaves()); // acrender
-                }
+            // acrender
+            if !moves_focus && self.doc.holds_focus(child_id) {
+                moves_focus = true;
+                self.doc.focus_leaves();
             }
 
             let child = &self.doc.nodes[child_id];
@@ -906,8 +905,8 @@ impl DocumentMutator<'_> {
         // Transfer :focus-within from the old ancestor chain to the new one (the
         // shared prefix stays). If the subtree left the document, the focus was
         // cleared with it and only the old chain needs the state removed.
-        if let Some(old_chain) = focus_within_old_chain {
-            self.doc.focus_moved(old_chain); // acrender
+        if moves_focus {
+            self.doc.focus_moved(); // acrender
         }
 
         self.maybe_record_node(parent_id);

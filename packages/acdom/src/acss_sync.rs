@@ -170,6 +170,7 @@ fn state(s: ElementState) -> acss::State {
         (ElementState::DEFAULT, A::DEFAULT),
         (ElementState::AUTOFILL, A::AUTOFILL),
         (ElementState::FULLSCREEN, A::FULLSCREEN),
+        (ElementState::FULLSCREEN, A::MODAL),
         (ElementState::DEFINED, A::DEFINED),
         (ElementState::INRANGE, A::IN_RANGE),
         (ElementState::OUTOFRANGE, A::OUT_OF_RANGE),

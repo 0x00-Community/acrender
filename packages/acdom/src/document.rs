@@ -258,10 +258,14 @@ pub struct BaseDocument {
     pub(crate) focus_node_id: Option<NodeId>,
     /// The node which is currently active (if any)
     pub(crate) active_node_id: Option<NodeId>,
+    /// acrender: the control that is pressed by its label
+    active_labelled: Option<NodeId>,
     /// acrender: the elements that match `:hover` and those that match `:active`. They are kept,
     /// not found from the two above, because the tree between them changes
     hovered: Vec<NodeId>,
     pressed: Vec<NodeId>,
+    /// acrender: the elements that match `:focus-within`, from the outermost one
+    around_focus: Vec<NodeId>,
     /// The node which recieved a mousedown event (if any)
     pub(crate) mousedown_node_id: Option<NodeId>,
     /// The scrollbar thumb currently under the pointer, if any
@@ -592,8 +596,10 @@ impl BaseDocument {
             last_client_pointer_position: None,
             focus_node_id: None,
             active_node_id: None,
+            active_labelled: None,
             hovered: Vec::new(),
             pressed: Vec::new(),
+            around_focus: Vec::new(),
             mousedown_node_id: None,
             has_active_animations: false,
             subdoc_is_animating: false,
@@ -1185,21 +1191,8 @@ impl BaseDocument {
             self.nodes[node_id].blur(shell_provider);
             self.acss_state_changed(node_id); // acrender
             self.focus_hosts(node_id, false); // acrender
-            // Nothing on the chain contains the focus anymore. Only the surviving
-            // ancestors need a snapshot for restyling: nodes in the removed subtree had
-            // theirs dropped already and may be freed entirely.
-            let mut maybe_id = Some(node_id);
-            while let Some(node) = maybe_id.and_then(|id| self.get_node(id)) {
-                let id = node.id;
-                maybe_id = node.parent;
-                if node.flags.is_in_document() {
-                    self.change_state(id, |node| node.remove_focus_within());
-                } else {
-                    self.nodes[id].remove_focus_within();
-                    self.acss_state_changed(id); // acrender
-                }
-            }
             self.focus_node_id = None;
+            self.settle_focus_within(); // acrender
         }
         if self.mousedown_node_id == Some(node_id) {
             self.mousedown_node_id = None;
@@ -2422,10 +2415,8 @@ impl BaseDocument {
             let shell_provider = self.shell_provider.clone();
             self.change_state(id, |node| node.blur(shell_provider));
             self.focus_hosts(id, false); // acrender
-            for &ancestor in self.node_element_ancestors(id).iter() {
-                self.change_state(ancestor, |node| node.remove_focus_within());
-            }
             self.focus_node_id = None;
+            self.settle_focus_within(); // acrender
             self.shell_provider.request_redraw();
         }
     }
@@ -2461,22 +2452,8 @@ impl BaseDocument {
         self.change_state(focus_node_id, |node| node.focus(shell_provider));
         self.focus_hosts(focus_node_id, true); // acrender
 
-        // Update :focus-within on the ancestor chains (shared prefix stays)
-        let old_node_path = self.maybe_node_element_ancestors(self.focus_node_id);
-        let new_node_path = self.node_element_ancestors(focus_node_id);
-        let same_count = old_node_path
-            .iter()
-            .zip(&new_node_path)
-            .take_while(|(o, n)| o == n)
-            .count();
-        for &id in old_node_path.iter().skip(same_count) {
-            self.change_state(id, |node| node.remove_focus_within());
-        }
-        for &id in new_node_path.iter().skip(same_count) {
-            self.change_state(id, |node| node.add_focus_within());
-        }
-
         self.focus_node_id = Some(focus_node_id);
+        self.settle_focus_within(); // acrender
 
         // The focus is styled (:focus, :focus-visible, :focus-within), so
         // moving it changes what is on screen. Nothing else asks for the
@@ -2505,19 +2482,24 @@ impl BaseDocument {
                 .is_some_and(|node| !node.is_anonymous()),
             "interaction state must reference DOM nodes, not layout-generated nodes"
         );
-        self.active_node_id = Some(hover_node_id);
-        let path = self.hover_path(self.active_node_id);
-        let before = std::mem::replace(&mut self.pressed, path.clone());
-        self.move_state(&before, &path, Node::unactive, Node::active);
+        self.press_node(Some(hover_node_id), None);
 
         true
     }
 
+    /// acrender: `node` is pressed, or nothing is; `labelled` is the control that the label
+    /// under the pointer is of
+    pub fn press_node(&mut self, node: Option<NodeId>, labelled: Option<NodeId>) {
+        self.active_node_id = node.filter(|&id| self.nodes.contains_key(id));
+        self.active_labelled = labelled;
+        self.settle_pressed();
+    }
+
     pub fn unactive_node(&mut self) -> bool {
         self.press_scroll_part(false); // acrender
-        let before = std::mem::take(&mut self.pressed);
-        self.move_state(&before, &[], Node::unactive, Node::active);
-        self.active_node_id.take().is_some()
+        let was_pressed = self.active_node_id.is_some();
+        self.press_node(None, None);
+        was_pressed
     }
 
     /// The scrollbar thumb currently under the pointer, if any.
@@ -2612,9 +2594,9 @@ impl BaseDocument {
         (hit, walk.over_content)
     }
 
-    /// The elements that are hovered with `node`, from the outermost one: what is around an element
-    /// in the top layer is not, nor is the picker of a select
-    fn hover_path(&self, node: Option<NodeId>) -> Vec<NodeId> {
+    /// The elements that are hovered, pressed or have the focus with `node`, from the outermost one:
+    /// what is around an element in the top layer is not, nor is the picker of a select
+    fn path_in_layer(&self, node: Option<NodeId>) -> Vec<NodeId> {
         let mut path = self.maybe_node_element_ancestors(node);
         if let Some(picker) = path.iter().rposition(|&id| self.is_select_picker(id)) {
             path.drain(..=picker);
@@ -2648,15 +2630,44 @@ impl BaseDocument {
 
     /// Has the elements around the hovered one match `:hover`, and only those
     fn settle_hovered(&mut self) {
-        let path = self.hover_path(self.hover_node_id);
+        let path = self.path_in_layer(self.hover_node_id);
         let before = std::mem::replace(&mut self.hovered, path.clone());
         self.move_state(&before, &path, Node::unhover, Node::hover);
     }
 
+    /// Has the elements around the pressed one match `:active`, and only those
+    fn settle_pressed(&mut self) {
+        let mut path = self.path_in_layer(self.active_node_id);
+        let labelled = self
+            .active_labelled
+            .filter(|id| self.nodes.contains_key(*id) && !path.contains(id));
+        path.extend(labelled);
+        let before = std::mem::replace(&mut self.pressed, path.clone());
+        self.move_state(&before, &path, Node::unactive, Node::active);
+    }
+
+    /// Has the elements around the focused one match `:focus-within`, and only those
+    pub(crate) fn settle_focus_within(&mut self) {
+        let path = self.path_in_layer(self.focus_node_id.or(self.container_with_focus()));
+        let before = std::mem::replace(&mut self.around_focus, path.clone());
+        self.move_state(
+            &before,
+            &path,
+            Node::remove_focus_within,
+            Node::add_focus_within,
+        );
+    }
+
     /// `node_id` went into the top layer or left it
-    pub(crate) fn hovered_in_other_layer(&mut self, node_id: NodeId) {
+    pub(crate) fn state_in_other_layer(&mut self, node_id: NodeId) {
         if self.hovered.contains(&node_id) {
             self.settle_hovered();
+        }
+        if self.pressed.contains(&node_id) {
+            self.settle_pressed();
+        }
+        if self.around_focus.contains(&node_id) {
+            self.settle_focus_within();
         }
     }
 
