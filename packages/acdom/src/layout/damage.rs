@@ -596,6 +596,9 @@ pub(crate) fn style_damage(
     let (Some(old), Some(new)) = (old, new) else {
         return ALL_DAMAGE;
     };
+    if old.effective_zoom() != new.effective_zoom() {
+        return ALL_DAMAGE;
+    }
     let (o, n) = (&old.groups, &new.groups);
     let box_tree_needs_rebuild = || {
         if o.display() != n.display()
