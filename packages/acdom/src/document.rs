@@ -319,6 +319,8 @@ pub struct BaseDocument {
     /// acrender: the states of the markers and buttons that go with scroll containers
     pub(crate) marker_states: crate::scrolling::markers::MarkerStates,
     pub(crate) initial_scrolls: crate::scrolling::initial::InitialScrolls,
+    /// acrender: the elements with `content-visibility: auto`
+    pub(crate) skipped_contents: crate::content_visibility::SkippedContents,
     /// acrender: the boxes that keep their place when a layout changes what is above them
     pub(crate) scroll_anchors: crate::scrolling::anchor::ScrollAnchors,
 
@@ -699,6 +701,7 @@ impl BaseDocument {
             scroll_states: Default::default(),
             marker_states: Default::default(),
             initial_scrolls: Default::default(),
+            skipped_contents: Default::default(),
             scroll_anchors: Default::default(),
             text_selection: TextSelection::default(),
             selected_letters: Vec::new(),
@@ -1227,6 +1230,7 @@ impl BaseDocument {
         self.scroll_states.removed(node_id);
         self.marker_states.removed(node_id);
         self.initial_scrolls.removed(node_id);
+        self.skipped_contents.removed(node_id);
         self.stop_scroll_animation(crate::scrolling::ScrollTarget::Node(node_id));
     }
 

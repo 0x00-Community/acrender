@@ -724,6 +724,9 @@ impl<'d> Builder<'d> {
             };
             return Some((item, Affine::IDENTITY));
         };
+        if self.doc.nodes[target].skips_contents() {
+            return None;
+        }
         let place = Affine::translate(area.origin().to_vec2());
         let inner = Cx {
             ctm: cx.ctm * place,

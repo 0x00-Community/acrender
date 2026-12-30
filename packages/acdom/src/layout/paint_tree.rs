@@ -720,7 +720,11 @@ impl BaseDocument {
         };
 
         let skipped = self.nodes[node_id].hides_contents();
-        let children = self.nodes[node_id].layout_children.borrow_mut().take();
+        let is_left_out = self.nodes[node_id].leaves_contents_out();
+        let children = match is_left_out {
+            true => None,
+            false => self.nodes[node_id].layout_children.borrow_mut().take(),
+        };
         if let Some(children) = children {
             let is_flex_or_grid = display.inside().holds_items();
 

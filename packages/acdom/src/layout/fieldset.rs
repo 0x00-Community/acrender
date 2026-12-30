@@ -91,6 +91,7 @@ impl Node {
             && display.outside() == DisplayOutside::Inline)
             || self.flags.is_inline_root()
             || self.flags.is_table_root()
+            || self.skips_contents()
         {
             return None;
         }

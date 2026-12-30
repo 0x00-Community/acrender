@@ -192,6 +192,19 @@ fn a_mask_that_is_not_there_hides_a_css_box_and_no_shape() {
     assert_eq!(shown, "r");
 }
 
+#[test]
+fn what_is_skipped_masks_nothing_outside() {
+    let of = |id: &str, css: &str| {
+        painted(&format!(
+            "<div style='{css}'><svg width=0 height=0><mask id=m><rect width=99 height=99 fill=white /></mask></svg></div>\
+             <div style='mask: url(#{id}); background: green'>x</div>"
+        ))
+    };
+    let hidden = "content-visibility: hidden";
+    assert_eq!(of("m", hidden), of("none", hidden));
+    assert_ne!(of("m", ""), of("none", ""));
+}
+
 /// What a box refers to by a name that nothing has yet is not looked up once only
 #[test]
 fn a_reference_shows_in_the_cached_frame_once_there_is_something_of_its_name() {

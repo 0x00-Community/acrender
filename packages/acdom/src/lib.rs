@@ -55,6 +55,7 @@ mod base;
 mod base_select; // acrender
 mod canvas_text; // acrender
 mod config;
+mod content_visibility; // acrender
 mod control_parts; // acrender
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;

@@ -146,6 +146,8 @@ pub(super) struct Builder<'d> {
     pub stretches: usize,
     /// the `<svg>` the tree is of, when it is of one
     pub root: Option<NodeId>,
+    /// the CSS box whose effects are built
+    of_box: Option<NodeId>,
     /// the viewport the children of `root` are in, while it is built
     pub shown: Option<Rect>,
     /// what of `page` that is drawn with
@@ -356,6 +358,7 @@ fn effects(
     }
     let room = doc.svg_ledger.borrow().room(user);
     let mut builder = Builder::with_room(doc, room);
+    builder.of_box = Some(node);
     let area = Rect::new(0.0, 0.0, f64::from(size.0) / zoom, f64::from(size.1) / zoom);
     let cx = Cx {
         ctm: Affine::scale(zoom),
@@ -432,6 +435,7 @@ impl<'d> Builder<'d> {
             marks: MAX_MARKS.min(room / PARTS_OF_MARK),
             stretches: MAX_STRETCHES.min(room / PARTS_OF_STRETCH),
             root: None,
+            of_box: None,
             shown: None,
             uses: RefCell::default(),
             foreign: Vec::new(),
@@ -579,12 +583,16 @@ impl<'d> Builder<'d> {
 
     /// The element the fragment `id` names in `doc`
     fn find(&self, doc: &'d BaseDocument, id: &str) -> Option<NodeId> {
-        let Some(root) = self.root.filter(|_| std::ptr::eq(doc, self.page)) else {
+        let user = (self.root.or(self.of_box)).filter(|_| std::ptr::eq(doc, self.page));
+        let Some(user) = user else {
             return external::element(doc, id);
         };
-        let node = external::element_near(doc, root, id);
-        self.uses.borrow_mut().refer(doc, root, id, node);
-        node
+        let node = external::element_near(doc, user, id);
+        if let Some(root) = self.root {
+            self.uses.borrow_mut().refer(doc, root, id, node);
+        }
+        // (what is skipped with something the drawing is not in is not there for it, as in Chrome 159)
+        node.filter(|&node| !doc.is_skipped_apart_from(node, user))
     }
 
     /// The size `content` that the content box of `svg` has is one something built depends on

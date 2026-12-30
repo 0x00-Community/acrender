@@ -91,14 +91,40 @@ impl LayoutPassState<'_> {
     pub(super) fn contained_size(&self, node: &crate::Node) -> Option<(bool, Size<Option<f32>>)> {
         let (inline_only, styles) = (node.size_containment()?, node.style()?);
         let zoom = styles.effective_zoom();
-        let intrinsic = |value: &acss::values::ui::ComputedContainIntrinsic| {
-            value.length.as_ref().map(|px| px.0 * zoom)
+        let remembered = match node.skips_contents() {
+            true => self.skipped_contents.remembered(node),
+            false => Size::NONE,
+        };
+        let intrinsic = |value: &acss::values::ui::ComputedContainIntrinsic, last: Option<f32>| {
+            let last = last.filter(|_| value.auto);
+            last.or(value.length.as_ref().map(|px| px.0))
+                .map(|px| px * zoom)
         };
         let contents = Size {
-            width: intrinsic(styles.groups.contain_intrinsic_width()),
-            height: intrinsic(styles.groups.contain_intrinsic_height()),
+            width: intrinsic(styles.groups.contain_intrinsic_width(), remembered.width),
+            height: intrinsic(styles.groups.contain_intrinsic_height(), remembered.height),
         };
         Some((inline_only, self.layout_frame().logical_size(contents)))
+    }
+
+    /// acrender: the box `node_id` where what is in it is left out, being too far off the screen
+    pub(super) fn size_left_out(
+        &self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+    ) -> Option<taffy::LayoutOutput> {
+        let node = &self.nodes[dom_node_id(node_id)];
+        if !node.leaves_contents_out() {
+            return None;
+        }
+        let Size {
+            width: Some(width),
+            height: Some(height),
+        } = inputs.known_dimensions
+        else {
+            return None;
+        };
+        Some(taffy::LayoutOutput::from_outer_size(Size { width, height }))
     }
 
     /// acrender: how large the grid `node_id` is (its border box) with nothing in it but its tracks and gaps

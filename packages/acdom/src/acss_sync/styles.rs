@@ -342,6 +342,7 @@ impl BaseDocument {
         self.nodes.text_box_trims.styled(node_id, new.as_deref());
         if !pseudo {
             self.nodes.styled_bars.styled(node_id, new.as_deref());
+            self.content_visibility_styled(node_id, old.as_deref(), new.as_deref());
         }
         if drawn_same {
             return;

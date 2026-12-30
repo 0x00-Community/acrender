@@ -96,6 +96,11 @@ impl BaseDocument {
         let Some(node) = self.nodes.get(node_id) else {
             return started;
         };
+        if node.is_in_hidden_contents()
+            || node.is_element() && node.style().is_none_or(|style| style.is_display_none())
+        {
+            return started;
+        }
         let mut positions = [inline, block];
         if let Some(style) = node.style() {
             let flow = Flow::of(style);

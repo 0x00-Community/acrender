@@ -346,6 +346,15 @@ impl LayoutPassState<'_> {
         let by_ratio = self.inputs_by_ratio(node_id, inputs); // acrender
         let of_ratio = self.height_of_ratio(node_id, inputs, by_ratio); // acrender
         let inputs = self.size_contained_inputs(node_id, by_ratio);
+        // acrender: what is too far off the screen is not laid out
+        if let Some(mut output) = self.size_left_out(node_id, inputs) {
+            if inputs.run_mode == RunMode::PerformLayout {
+                compute_oof_layout(self, node_id, &mut output);
+            }
+            self.forget_height_of_ratio(node_id, of_ratio);
+            self.basis_of_height = basis_of_height;
+            return output;
+        }
         let is_wide = inputs.known_dimensions.width.is_some(); // acrender
         let inputs = self.with_width_of_contents(node_id, inputs); // acrender
         let is_measured = !is_wide && inputs.known_dimensions.width.is_some(); // acrender

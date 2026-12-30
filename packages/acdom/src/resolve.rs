@@ -25,6 +25,13 @@ use crate::{
 impl BaseDocument {
     /// Restyle the tree and then relayout it
     pub fn resolve(&mut self, current_time_for_animations: f64) {
+        self.resolve_unsettled(current_time_for_animations);
+        self.settle_skipped_contents(current_time_for_animations); // acrender
+    }
+
+    /// acrender: the same, but the elements with `content-visibility: auto` that skip their contents
+    /// stay the same ones, and new ones skip theirs: what a script that asks for a layout sees
+    pub fn resolve_unsettled(&mut self, current_time_for_animations: f64) {
         if self.try_root_element().is_none() {
             #[cfg(feature = "tracing")]
             tracing::warn!("No DOM - not resolving");
@@ -33,6 +40,7 @@ impl BaseDocument {
 
         // Process messages that have been sent to our message channel (e.g. loaded resource)
         self.handle_messages();
+        self.settle_used_contents(); // acrender
 
         // While render-blocking resources (e.g. stylesheets linked from the `<head>`) are
         // still loading, don't resolve styles or layout (matching how browsers block
@@ -371,12 +379,14 @@ impl BaseDocument {
             overflow = overflow.union(lines);
         }
 
+        // acrender: (nothing is where what is left out would be)
+        let is_left_out = self.nodes[node_id].leaves_contents_out();
         // acrender: the rows and row groups of a table that are layers hold their cells
         let is_table = self.nodes[node_id].flags.is_table_root();
         let mut parts = is_table.then(|| self.part_layers_of(node_id)).flatten();
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
 
-        if let Some(ref children) = layout_children {
+        if let Some(children) = layout_children.as_ref().filter(|_| !is_left_out) {
             for &child_id in children {
                 // Out-of-flow children are laid out relative to their containing
                 // block, not their DOM parent: they are visited (and their overflow
@@ -403,7 +413,7 @@ impl BaseDocument {
         let hoisted_children =
             std::mem::take(&mut *self.nodes[node_id].hoisted_children.borrow_mut());
         for &child_id in &hoisted_children {
-            if !self.nodes.contains_key(child_id) {
+            if is_left_out || !self.nodes.contains_key(child_id) {
                 continue;
             }
             let (child_rect_in_self, child_ink) =
@@ -423,7 +433,9 @@ impl BaseDocument {
             ink = ink.union(painted);
         }
         for pseudo in [self.nodes[node_id].before(), self.nodes[node_id].after()] {
-            let Some(pseudo) = pseudo else { continue };
+            let Some(pseudo) = pseudo.filter(|_| !is_left_out) else {
+                continue;
+            };
             if self.nodes[pseudo].is_out_of_flow() {
                 continue;
             }
@@ -703,11 +715,18 @@ impl BaseDocument {
     }
 
     pub fn resolve_deferred_tasks(&mut self) {
+        self.build_uncovered_text(); // acrender
         let mut deferred_construction_nodes = std::mem::take(&mut self.deferred_construction_nodes);
 
         // Deduplicate deferred tasks by node_id to avoid redundant work
         deferred_construction_nodes.sort_unstable_by_key(|task| task.node_id);
         deferred_construction_nodes.dedup_by_key(|task| task.node_id);
+        // acrender: text far off the screen is not built
+        let left_out =
+            deferred_construction_nodes.extract_if(.., |task| self.is_left_out(task.node_id));
+        for task in left_out.collect::<Vec<_>>() {
+            self.leave_text_out(task);
+        }
 
         // acrender: sequential (the parallel-construct feature is gone), one font context lock
         let mut font_ctx = self.font_ctx.lock().unwrap();

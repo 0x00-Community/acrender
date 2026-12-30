@@ -178,7 +178,9 @@ impl BaseDocument {
         // of what is not SVG only what it hands down matters, to what is not displayed in it
         let handed_down = || match (old, new) {
             (Some(old), Some(new)) => {
-                !old.groups.same_inherited(&new.groups) || old.custom != new.custom
+                !old.groups.same_inherited(&new.groups)
+                    || old.custom != new.custom
+                    || old.groups.content_visibility() != new.groups.content_visibility()
             }
             _ => true,
         };

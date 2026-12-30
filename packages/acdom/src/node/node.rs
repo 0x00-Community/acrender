@@ -77,6 +77,13 @@ bitflags! {
         const IS_IN_COLLAPSED_TRACK = 1 << 13;
         /// acrender: whether the node is painted in a view transition, not in its own place
         const SHOWN_IN_TRANSITION = 1 << 14;
+        /// acrender: whether the element has `content-visibility: auto` and is too far off the screen
+        /// for what is in it to be laid out (or it is not known yet whether it is)
+        const IS_FAR_OFF = 1 << 15;
+        /// acrender: whether what is in such an element is laid out all the same, for a script
+        const IS_LAID_OUT_FAR_OFF = 1 << 16;
+        /// acrender: whether the text of the inline root is not built, being in such an element
+        const TEXT_IS_LEFT_OUT = 1 << 17;
     }
 }
 
@@ -126,6 +133,7 @@ impl NodeFlags {
         self.remove(Self::IS_INLINE_ROOT);
         self.remove(Self::IS_TABLE_ROOT);
         self.remove(Self::IS_SPLIT_INLINE | Self::HOLDS_ONLY_BLOCKS);
+        self.remove(Self::TEXT_IS_LEFT_OUT);
     }
 }
 
@@ -2260,12 +2268,16 @@ impl Node {
                     || self.data.is_element_with_tag_name(&local_name!("table"))))
     }
 
-    /// acrender: whether what is in this element is skipped (`content-visibility: hidden`): it is
-    /// laid out, for the script that asks where it is, but neither painted nor hit nor focused.
-    /// It is a box that size containment applies to (css-contain-2 §4.1)
+    /// acrender: whether what is in this element is skipped (`content-visibility: hidden`, or `auto`
+    /// far off the screen): it is neither painted nor hit, and with `hidden` not focused, but laid out
+    /// for the script that asks where it is. It is a box that size containment applies to (css-contain-2 §4.1)
     pub fn skips_contents(&self) -> bool {
         self.style()
-            .is_some_and(|styles| *styles.groups.content_visibility() == ContentVisibility::Hidden)
+            .is_some_and(|styles| match styles.groups.content_visibility() {
+                ContentVisibility::Hidden => true,
+                ContentVisibility::Auto => self.flags.contains(NodeFlags::IS_FAR_OFF),
+                ContentVisibility::Visible => false,
+            })
             && self.takes_size_containment()
     }
 
@@ -2331,6 +2343,13 @@ impl Node {
         std::iter::successors(parent(self), |node| parent(node)).any(Node::skips_contents)
     }
 
+    /// acrender: whether what this node is in is skipped for good (`content-visibility: hidden`)
+    pub fn is_in_hidden_contents(&self) -> bool {
+        let parent = |node: &Node| node.parent.map(|id| self.with(id));
+        std::iter::successors(parent(self), |node| parent(node))
+            .any(|node| node.skips_contents() && !node.flags.contains(NodeFlags::IS_FAR_OFF))
+    }
+
     /// acrender: the size containment of this element's box (css-contain-2 §3.1), from `contain`,
     /// `content-visibility` or a size `container-type`: `Some(true)` in its inline axis only (`inline-size`),
     /// `Some(false)` in both, none where it has no effect (no principal box, a table, an internal
@@ -2338,7 +2357,7 @@ impl Node {
     pub(crate) fn size_containment(&self) -> Option<bool> {
         let styles = self.style()?;
         let contain = match styles.containment() {
-            flags if flags.size => Some(false),
+            flags if flags.size || self.skips_contents() => Some(false),
             flags if flags.inline_size => Some(true),
             _ => None,
         };
@@ -2350,7 +2369,7 @@ impl Node {
     }
 
     /// acrender: whether size containment has an effect on this node
-    fn takes_size_containment(&self) -> bool {
+    pub(crate) fn takes_size_containment(&self) -> bool {
         let Some(display) = self.display_style() else {
             return false;
         };

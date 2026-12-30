@@ -85,6 +85,8 @@ struct Remembered {
 pub(crate) struct Anchored {
     contained: HashMap<NodeId, Contained>,
     placements: HashMap<NodeId, Placement>,
+    /// The anchors each takes its place from
+    asked: HashMap<NodeId, HashSet<NodeId>>,
     remembered: HashMap<NodeId, Remembered>,
     implicit: HashMap<NodeId, NodeId>,
     /// The boxes `position-visibility` hides
@@ -99,6 +101,14 @@ pub(crate) struct Anchored {
 }
 
 impl BaseDocument {
+    /// The anchored boxes, each with the anchors it takes its place from
+    pub(crate) fn anchors_asked(&self) -> impl Iterator<Item = (NodeId, &HashSet<NodeId>)> {
+        self.anchored
+            .asked
+            .iter()
+            .map(|(&id, anchors)| (id, anchors))
+    }
+
     /// The style `node` is laid out in: that of its place when an anchor gives it one
     pub(crate) fn placed_style<'a>(&'a self, node: &'a Node) -> Option<&'a Arc<ComputedStyle>> {
         let style = node.style()?;
@@ -374,6 +384,9 @@ impl BaseDocument {
         if node == owner {
             return of_viewport;
         }
+        if self.is_skipped_apart_from(node, of) {
+            return false;
+        }
         let up = |id: &NodeId| self.nodes.get(*id)?.containing_block();
         let mut outermost = node;
         for id in std::iter::successors(Some(node), up) {
@@ -548,6 +561,8 @@ struct Source<'a> {
     follows: Cell<[bool; 2]>,
     /// Whether another anchor was asked where it is
     asked_others: Cell<bool>,
+    /// The anchors that were asked where they are
+    asked: RefCell<HashSet<NodeId>>,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -615,6 +630,7 @@ impl Source<'_> {
 
     fn place_of(&self, anchor: NodeId) -> Option<Area> {
         let [x, y] = self.corner;
+        self.asked.borrow_mut().insert(anchor);
         Some(self.doc.anchor_box(anchor, self.block)?.moved(-x, -y))
     }
 
@@ -1099,6 +1115,7 @@ impl LayoutPassState<'_> {
         let mut anchored = std::mem::take(&mut self.doc.anchored);
         anchored.contained.retain(|id, _| known(id));
         anchored.placements.retain(|id, _| known(id));
+        anchored.asked.retain(|id, _| known(id));
         anchored.remembered.retain(|id, _| known(id));
         self.doc.anchored = anchored;
         boxes.sort_by(|&a, &b| self.doc.tree_order(a, b));
@@ -1141,7 +1158,8 @@ impl LayoutPassState<'_> {
         };
         let was = self.anchored.placements.get(&id).cloned();
         let was = was.filter(|was| Arc::ptr_eq(&was.base, &base));
-        let choices = self.choices_of(id, &contained, names);
+        let (choices, asked) = self.choices_of(id, &contained, names);
+        self.doc.anchored.asked.insert(id, asked);
         if choices.is_empty() {
             return false;
         }
@@ -1192,14 +1210,19 @@ impl LayoutPassState<'_> {
     }
 
     /// The places the box `id` may take, in the order they are tried
-    fn choices_of(&self, id: NodeId, contained: &Contained, names: &Names) -> Vec<Choice> {
+    fn choices_of(
+        &self,
+        id: NodeId,
+        contained: &Contained,
+        names: &Names,
+    ) -> (Vec<Choice>, HashSet<NodeId>) {
         let doc: &BaseDocument = self.doc;
         let node = &doc.nodes[id];
         let Some(base) = node.style() else {
-            return Vec::new();
+            return Default::default();
         };
         let Some((subject, pseudo)) = doc.styled_as(node) else {
-            return Vec::new();
+            return Default::default();
         };
         let container = doc.nodes[contained.block].style();
         let container = container.map_or_else(WritingAxes::default, |style| style.axes);
@@ -1237,6 +1260,7 @@ impl LayoutPassState<'_> {
             settled: RefCell::default(),
             follows: Cell::default(),
             asked_others: Cell::default(),
+            asked: RefCell::default(),
         };
         let fallbacks = &base.groups.position_try_fallbacks().0;
         let choice = |option: Option<usize>, fallback: Option<&TryFallback>| {
@@ -1301,7 +1325,7 @@ impl LayoutPassState<'_> {
         if let Some(size) = size {
             choices.sort_by(|a, b| size(b.room).total_cmp(&size(a.room)));
         }
-        choices
+        (choices, source.asked.into_inner())
     }
 
     /// Whether the containing block of what is `contained` is that of the root element, or the
@@ -1757,6 +1781,21 @@ mod tests {
     }
 
     #[test]
+    fn a_box_whose_anchor_is_no_longer_asked_goes_back() {
+        let mut doc = page(
+            "#box { left: anchor(--in right); width: 20px; height: 20px }
+             #box.x { left: auto; right: anchor(--none left) }",
+            "<div id=in style='anchor-name: --in; width: 40px; height: 40px'></div><div id=box></div>",
+        );
+        assert_eq!(rect(&doc, "box")[0], 40.0);
+        let class = markup5ever::QualName::new(None, markup5ever::ns!(), "class".into());
+        let anchored = doc.get_element_by_id("box").unwrap();
+        doc.mutate().set_attribute(anchored, class, "x");
+        doc.resolve(0.0);
+        assert_eq!(rect(&doc, "box")[0], 0.0);
+    }
+
+    #[test]
     fn only_what_a_default_anchor_places_goes_along_with_what_is_scrolled() {
         let body = "<div id=scroller style='width: 200px; height: 200px; overflow: scroll; position: relative'>
             <div style='width: 500px; height: 500px'></div><div id=in class=in></div></div>
@@ -1771,21 +1810,6 @@ mod tests {
         doc.scroll_node_by(scroller, 0.0, -15.0, |_| {});
         doc.resolve(0.0);
         assert_eq!(place(&doc), [60.0, 60.0, 45.0]);
-    }
-
-    #[test]
-    fn a_box_whose_anchor_is_no_longer_asked_goes_back() {
-        let mut doc = page(
-            "#box { left: anchor(--in right); width: 20px; height: 20px }
-             #box.x { left: auto; right: anchor(--none left) }",
-            "<div id=in style='anchor-name: --in; width: 40px; height: 40px'></div><div id=box></div>",
-        );
-        assert_eq!(rect(&doc, "box")[0], 40.0);
-        let class = markup5ever::QualName::new(None, markup5ever::ns!(), "class".into());
-        let anchored = doc.get_element_by_id("box").unwrap();
-        doc.mutate().set_attribute(anchored, class, "x");
-        doc.resolve(0.0);
-        assert_eq!(rect(&doc, "box")[0], 0.0);
     }
 
     #[test]

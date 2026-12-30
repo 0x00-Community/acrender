@@ -266,6 +266,9 @@ impl BaseDocument {
     /// shows part of
     fn anchor_in(&self, parent: NodeId, view: &View) -> Option<Place> {
         let node = self.nodes.get(parent)?;
+        if node.leaves_contents_out() {
+            return None;
+        }
         if node.flags.is_inline_root() {
             return self.anchor_in_lines(node, view);
         }

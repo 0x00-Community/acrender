@@ -157,6 +157,10 @@ impl LayoutPassState<'_> {
     ) {
         let (pos, rounded_pos, size) =
             self.round_one(node_id, placer, snap, parent_pos, rounded_parent_pos);
+        // acrender: what is left out keeps the places it had
+        if self.nodes[dom_node_id(node_id)].leaves_contents_out() {
+            return;
+        }
         let placer = self.placer_of(node_id, size);
         for index in 0..self.child_count(node_id) {
             let child = self.get_child_id(node_id, index);
