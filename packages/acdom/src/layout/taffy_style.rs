@@ -298,7 +298,12 @@ impl Node {
             });
         #[cfg(not(feature = "writing-mode"))]
         let has_other_lines = false;
-        if self.is_multicol() || self.is_clamp_container() || has_other_lines {
+        // (a size container has one too, css-conditional-5 §4)
+        let is_size_container = self.takes_size_containment()
+            && self
+                .style()
+                .is_some_and(|style| style.groups.container_type().size.is_some());
+        if self.is_multicol() || self.is_clamp_container() || has_other_lines || is_size_container {
             flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
         }
         if let Some(is_row) = self.is_in_legacy_box() {

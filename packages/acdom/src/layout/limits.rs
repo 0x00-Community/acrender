@@ -358,7 +358,8 @@ impl LayoutPassState<'_> {
             false => {
                 let style = self.get_core_container_style(parent);
                 let overflow = style.overflow();
-                let own = overflow.x.is_scroll_container()
+                let own = !style.is_block()
+                    || overflow.x.is_scroll_container()
                     || overflow.y.is_scroll_container()
                     || taffy::BlockContainerStyle::align_content(&style).keyword
                         != taffy::AlignContentKeyword::Normal

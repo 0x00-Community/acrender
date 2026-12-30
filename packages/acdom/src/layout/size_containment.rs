@@ -281,6 +281,25 @@ mod tests {
         }
     }
 
+    /// A size container keeps margins and floats in it and stands beside a float before it, with the
+    /// sizes of Chrome 159
+    #[test]
+    fn a_size_container_has_a_formatting_context_of_its_own() {
+        let floats = cfg!(feature = "floats");
+        sizes(
+            "<style>body { margin: 0 } .w { width: 200px } .c { container-type: inline-size } p { margin: 15px 0; height: 10px } .f { float: left; width: 50px; height: 30px }</style>\
+             <div class=w id=w1><div class=c id=c1><p></p></div></div>\
+             <div class=w><div class=f></div><div class=c id=c2><p></p></div></div>\
+             <div class=w><div class=c id=c3><div class=f></div></div></div>",
+            &[
+                ("w1", 200.0, 40.0, true),
+                ("c1", 200.0, 40.0, true),
+                ("c2", 150.0, 40.0, floats),
+                ("c3", 200.0, 30.0, floats),
+            ],
+        );
+    }
+
     /// A 2px padded, 1px bordered box around a 40x30 child, as Chrome 159 sizes it on the same
     /// pages headless: `contain: size` and `strict` (and a size `container-type`) size it as if
     /// empty in both axes, `inline-size` in its inline axis only, `content` not at all; a style
