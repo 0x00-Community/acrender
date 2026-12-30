@@ -9,30 +9,13 @@ use std::sync::Arc;
 
 use acde_scene::{FilterEffect, RenderCommand, Scene};
 use acdom::DocumentConfig;
-use acdom::traits::net::{Bytes, NetHandler, NetProvider, Request};
 use kurbo::Shape as _;
-
-/// Answers `data:` URLs that are text
-struct Data;
-
-impl NetProvider for Data {
-    fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
-        let url = request.url.to_string();
-        match url.split_once(',') {
-            Some((_, text)) => {
-                let bytes: Vec<u8> = percent_encoding::percent_decode_str(text).collect();
-                handler.bytes(url.clone(), Bytes::from(bytes));
-            }
-            None => handler.failed(url),
-        }
-    }
-}
 
 /// The deviation of the one blur in `body`, in CSS px of the page, and how much of the canvas its
 /// layer covers past the 20 px square that is blurred, on each side
 fn blur(body: &str, scale: f32) -> (f64, f64) {
     let config = DocumentConfig {
-        net_provider: Some(Arc::new(Data)),
+        net_provider: Some(Arc::new(support::TextData)),
         ..support::config(400, 400, scale, Some("http://page.invalid/".into()))
     };
     let html = format!("<!DOCTYPE html><style>* {{ margin: 0 }}</style>{body}");

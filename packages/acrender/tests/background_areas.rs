@@ -1,18 +1,25 @@
-//! What a background covers with `background-attachment: local` and `background-clip: border-area` (as in
-//! Chrome 159)
+//! What a background covers (`background-attachment: local`, `background-clip: border-area`, `background-repeat`)
+//! and the shapes of borders and shadows, as in Chrome 159
 
 #[path = "support/raster.rs"]
 mod raster;
 mod support;
 
+use std::sync::Arc;
+
 use acde_scene::Scene;
+use acdom::DocumentConfig;
 
 /// The colors at `places` in a document of `html` on white, 100px wide and high, whose `#s` is scrolled by
 /// `scroll`
 fn colors(html: &str, scroll: (f64, f64), places: &[(u32, u32)]) -> Vec<[u8; 3]> {
     let html = format!("<!doctype html><style>body {{ margin: 0 }}</style>{html}");
-    let mut doc = support::load(&html, support::config(100, 100, 1.0, None));
-    doc.resolve(0.0);
+    let config = DocumentConfig {
+        net_provider: Some(Arc::new(support::TextData)),
+        ..support::config(100, 100, 1.0, Some("http://page.invalid/".into()))
+    };
+    let mut doc = support::load(&html, config);
+    (0..3).for_each(|_| doc.resolve(0.0));
     if let Some(scroller) = doc.query_selector("#s").unwrap() {
         doc.scroll_to(scroller, scroll.0, scroll.1, acdom::ScrollBehavior::Instant);
     }
@@ -81,4 +88,77 @@ fn a_background_covers_the_lines_of_the_border() {
     );
     assert_eq!(at("background: border-area blue"), [BLUE, BLUE, WHITE]);
     assert_eq!(at("border-top-color: red"), [RED, BLUE, WHITE]);
+}
+
+#[test]
+fn a_border_goes_along_a_corner_that_takes_a_whole_side() {
+    let html = "<div style='width: 50px; height: 50px; border: 25px solid blue; \
+                border-radius: 100% 0 0 0'></div>";
+    // outside of an arc of 100px, in the border, and inside of an arc of 75px
+    let places = [(20, 20), (35, 35), (60, 60)];
+    assert_eq!(colors(html, (0.0, 0.0), &places), [WHITE, BLUE, WHITE]);
+}
+
+#[test]
+fn a_shadow_that_spreads_far_keeps_a_circle() {
+    let shadow = |css: &str| {
+        let html = format!(
+            "<div style='position: absolute; left: 49px; top: 49px; width: 2px; height: 2px; \
+             box-shadow: 0 0 0 40px blue; {css}'></div>"
+        );
+        // near a corner of the shadow, and near the middle of its side
+        colors(&html, (0.0, 0.0), &[(14, 14), (50, 12)])
+    };
+    assert_eq!(shadow("border-radius: 50%"), [WHITE, BLUE]);
+    assert_eq!(shadow(""), [BLUE, BLUE]);
+}
+
+#[test]
+fn a_shadow_is_not_under_its_box() {
+    let shadow = |css: &str| {
+        let html = format!(
+            "<div style='position: absolute; left: 30px; top: 30px; width: 20px; height: 20px; padding: 10px; \
+             background: red; box-shadow: 0 0 0 10px blue; {css}'></div>"
+        );
+        colors(&html, (0.0, 0.0), &[(25, 50), (35, 50), (50, 50)])
+    };
+    assert_eq!(shadow(""), [BLUE, RED, RED]);
+    assert_eq!(shadow("background-clip: content-box"), [BLUE, WHITE, RED]);
+    let body = "<style>body { width: 60px; height: 60px; margin: 20px !important; \
+                box-shadow: 0 0 0 10px blue; background: red }</style>";
+    assert_eq!(
+        colors(body, (0.0, 0.0), &[(5, 50), (15, 50), (50, 50)]),
+        [RED, BLUE, RED]
+    );
+    for display in ["none", "contents"] {
+        let body = format!("<style>body {{ background: red; display: {display} }}</style>");
+        assert_eq!(colors(&body, (0.0, 0.0), &[(50, 50)]), [WHITE]);
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn tiles_are_rounded_with_their_ratio_and_spaced_over_the_border() {
+    // blue on the upper half of each tile
+    let html = |css: &str| {
+        let svg = "%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2220%22 height=%2220%22%3E\
+                   %3Crect width=%2220%22 height=%2210%22 fill=%22blue%22/%3E%3C/svg%3E";
+        format!(
+            "<div style=\"width: 60px; height: 60px; \
+             background: url('data:image/svg+xml,{svg}') 0 0; {css}\"></div>"
+        )
+    };
+    let at = |css: &str, places: &[(u32, u32)]| colors(&html(css), (0.0, 0.0), places);
+    // two tiles of 25px in a row become ones of 30px, which are as high
+    let round = "background-repeat: round repeat; background-size: 25px auto";
+    assert_eq!(at(round, &[(5, 13), (5, 28), (5, 43)]), [BLUE, WHITE, BLUE]);
+    let own = "background-repeat: round repeat; background-size: 25px 20px";
+    assert_eq!(at(own, &[(5, 13), (5, 23)]), [WHITE, BLUE]);
+    // two of them with 20px between, and the next ones under the border of 25px
+    let space = "background-repeat: space; background-size: 20px 20px; height: 60px; width: 50px; \
+                 border: 25px solid transparent; box-sizing: content-box; height: 50px";
+    assert_eq!(
+        at(space, &[(30, 28), (50, 28), (60, 28), (10, 28), (50, 50)]),
+        [BLUE, WHITE, BLUE, BLUE, WHITE]
+    );
 }

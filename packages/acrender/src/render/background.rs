@@ -1015,24 +1015,29 @@ fn compute_layer_position_and_size(
 
     let (repeat_x, repeat_y) = (layer.repeat.x, layer.repeat.y);
 
-    let bg_size = if matches!(repeat_x, Round) && matches!(repeat_y, Round) {
-        let count = (container_w / bg_size.width).round();
-        let width = container_w / count;
-
-        let count = (container_h / bg_size.height).round();
-        let height = container_h / count;
-
-        Size::new(width, height)
-    } else if matches!(repeat_x, Round) {
-        let count = (container_w / bg_size.width).round();
-        let width = container_w / count;
-        Size::new(width, bg_size.height)
-    } else if matches!(repeat_y, Round) {
-        let count = (container_h / bg_size.height).round();
-        let height = container_h / count;
-        Size::new(bg_size.width, height)
-    } else {
-        bg_size
+    // acrender: the other dimension keeps the ratio of the image when it is `auto`, and there is always one
+    let rounded = |container: f64, tile: f64| container / (container / tile).round().max(1.0);
+    let (auto_w, auto_h) = match layer.size {
+        SizeOf::Explicit(width, height) => (
+            matches!(width, SizeLength::Auto),
+            matches!(height, SizeLength::Auto),
+        ),
+        SizeOf::Cover | SizeOf::Contain => (false, false),
+    };
+    let Size { width, height } = bg_size;
+    let bg_size = match (matches!(repeat_x, Round), matches!(repeat_y, Round)) {
+        (true, true) => Size::new(rounded(container_w, width), rounded(container_h, height)),
+        (true, false) => {
+            let round = rounded(container_w, width);
+            let along = if auto_h { round / width } else { 1.0 };
+            Size::new(round, height * along)
+        }
+        (false, true) => {
+            let round = rounded(container_h, height);
+            let along = if auto_w { round / height } else { 1.0 };
+            Size::new(width * along, round)
+        }
+        (false, false) => bg_size,
     };
 
     (bg_pos, bg_size)
@@ -1249,15 +1254,21 @@ fn raster_axis_tiling(
             let (count, stride) = compute_space_count_and_stride(origin_len, tile_len);
             // acrender: no space is left between them
             if count > 1 && stride == tile_len {
+                let (from, count) =
+                    spaced_tiles((origin_start, stride), count, (clip_start, clip_len));
                 return AxisTiling {
-                    translate: origin_start,
+                    translate: from,
                     rect_len: f64::from(count) * image_len,
                     count: 1,
                     stride: 0.0,
                 };
             }
+            let (from, count) = match count {
+                1 => (origin_start + bg_pos, 1),
+                _ => spaced_tiles((origin_start, stride), count, (clip_start, clip_len)),
+            };
             AxisTiling {
-                translate: origin_start + if count == 1 { bg_pos } else { 0.0 },
+                translate: from,
                 rect_len: image_len,
                 count,
                 stride,
@@ -1309,8 +1320,12 @@ fn gradient_axis_tiling(
         }
         Space => {
             let (count, stride) = compute_space_count_and_stride(origin_len, tile_len);
+            let (from, count) = match count {
+                1 => (origin_start + bg_pos, 1),
+                _ => spaced_tiles((origin_start, stride), count, (clip_start, clip_len)),
+            };
             AxisTiling {
-                translate: origin_start + if count == 1 { bg_pos } else { 0.0 },
+                translate: from,
                 rect_len: tile_len,
                 count,
                 stride,
@@ -1323,6 +1338,22 @@ fn gradient_axis_tiling(
             stride: 0.0,
         },
     }
+}
+
+/// acrender: where the first of the `count` tiles starts that are spaced along the positioning area from `start`,
+/// each `stride` after the one before, and how many there are, with those that show around it
+fn spaced_tiles(
+    (start, stride): (f64, f64),
+    count: u32,
+    (clip_start, clip_len): (f64, f64),
+) -> (f64, u32) {
+    let before = ((start - clip_start) / stride).ceil().max(0.0);
+    let end = start + f64::from(count) * stride;
+    let after = ((clip_start + clip_len - end) / stride).ceil().max(0.0);
+    (
+        start - before * stride,
+        count + before as u32 + after as u32,
+    )
 }
 
 fn compute_space_count_and_stride(bg_size: f64, size: f64) -> (u32, f64) {

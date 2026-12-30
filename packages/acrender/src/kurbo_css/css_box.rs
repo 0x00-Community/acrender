@@ -1,5 +1,5 @@
 use acde_scene::corner;
-use acdom::node::grown_radius;
+use acdom::node::grown_radii;
 use kurbo::{Arc, BezPath, Insets, PathEl, Point, Rect, Shape as _, Vec2};
 use std::{f64::consts::FRAC_PI_2, f64::consts::PI};
 
@@ -331,10 +331,12 @@ impl CssBox {
     /// acrender: the box, without a border, that is as much larger as `by` says for each side
     pub fn grown(&self, by: Insets) -> CssBox {
         use Corner::*;
+        let size = self.border_box.size().into();
         let grow = |v: Vec2, corner: Corner| {
             let by = get_corner_insets(by, corner);
-            Vec2::new(grown_radius(v.x, by.x), grown_radius(v.y, by.y))
+            Vec2::from(grown_radii(v.into(), by.into(), size))
         };
+
         let r = &self.border_radii;
         let radii = NonUniformRoundedRectRadii {
             top_left: grow(r.top_left, TopLeft),

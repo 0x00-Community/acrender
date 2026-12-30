@@ -30,18 +30,25 @@ impl OverflowClip {
     }
 }
 
-/// The radius of a corner of a box that is made larger by `by` (css-backgrounds-3 §shadow-shape): it
-/// grows with it, by less where it is smaller than that, so a sharp corner stays sharp
-pub fn grown_radius(radius: f64, by: f64) -> f64 {
-    if radius <= 0.0 {
-        0.0
-    } else if by < 0.0 {
-        (radius + by).max(0.0)
-    } else if radius < by {
-        radius + by * (1.0 + (radius / by - 1.0).powi(3))
-    } else {
-        radius + by
+/// The radii of a corner of a box of `size` that is made larger by `by` (css-borders-4, "outset-adjusted border
+/// radius"): they grow with it, by less where they are smaller than that, so a sharp corner stays sharp, but not
+/// where the corner takes most of a side, so a circle stays one
+pub fn grown_radii(radii: (f64, f64), by: (f64, f64), size: (f64, f64)) -> (f64, f64) {
+    if radii.0 <= 0.0 || radii.1 <= 0.0 {
+        return (0.0, 0.0);
     }
+    let coverage = 2.0 * (radii.0 / size.0).min(radii.1 / size.1);
+    let grown = |radius: f64, by: f64| {
+        if by < 0.0 {
+            (radius + by).max(0.0)
+        } else if radius > by || coverage > 1.0 {
+            radius + by
+        } else {
+            let less = (1.0 - radius / by).powi(3) * (1.0 - coverage.powi(3));
+            radius + by * (1.0 - less)
+        }
+    };
+    (grown(radii.0, by.0), grown(radii.1, by.1))
 }
 
 impl Node {

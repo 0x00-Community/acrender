@@ -7,7 +7,7 @@ use acss::values::shape::{ClipPathOf, GeometryBox};
 use kurbo::{Insets, Point, Rect, Shape, Vec2};
 
 use super::Node;
-use super::overflow_clip::grown_radius;
+use super::overflow_clip::grown_radii;
 use crate::css_values::resolve;
 
 /// How a corner is cut: its radii and the exponent of its curve (2 for an ellipse)
@@ -200,6 +200,8 @@ impl Node {
         let from_right = f64::from(size.width - x) - inset.right;
         let from_top = f64::from(y) - inset.top;
         let from_bottom = f64::from(size.height - y) - inset.bottom;
+        let across = f64::from(size.width) - inset.left - inset.right;
+        let down = f64::from(size.height) - inset.top - inset.bottom;
         let holds = |i: usize, in_x: f64, side_x: f64, in_y: f64, side_y: f64| {
             let radius = corners[i].radius;
             if radius.x == 0.0 || radius.y == 0.0 {
@@ -207,10 +209,7 @@ impl Node {
             }
             let radius = radius - Vec2::new(side_x, side_y);
             let corner = Corner {
-                radius: Vec2::new(
-                    grown_radius(radius.x, margin),
-                    grown_radius(radius.y, margin),
-                ),
+                radius: grown_radii(radius.into(), (margin, margin), (across, down)).into(),
                 ..corners[i]
             };
             corner.holds(in_x + margin, in_y + margin)

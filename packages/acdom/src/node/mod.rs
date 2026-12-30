@@ -48,7 +48,7 @@ pub use inline_edge::InlineEdge;
 pub use line_space::{LineSpace, shift_in_lines}; // acrender
 pub(crate) use line_space::{flow_shift, line_shift, line_sides, page_sides}; // acrender
 pub use node::*;
-pub use overflow_clip::{OverflowClip, grown_radius}; // acrender
+pub use overflow_clip::{OverflowClip, grown_radii}; // acrender
 pub use resizer::ResizableAxes; // acrender
 pub(crate) use resizer::ResizerHit; // acrender
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};

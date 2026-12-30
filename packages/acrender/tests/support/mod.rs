@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::cell::{Ref, RefCell};
 use std::path::Path;
 
+use acdom::traits::net::{Bytes, NetHandler, NetProvider, Request};
 use acdom::traits::shell::{ColorScheme, Viewport};
 use acdom::{
     Attribute, BaseDocument, DocumentConfig, DocumentMutator, NodeId, QualName, local_name, ns,
@@ -123,6 +124,22 @@ impl<'a, 'd> TreeSink for Sink<'a, 'd> {
     }
     fn reparent_children(&self, node: &NodeId, new_parent: &NodeId) {
         self.m.borrow_mut().reparent_children(*node, *new_parent);
+    }
+}
+
+/// Answers `data:` URLs that are text
+pub struct TextData;
+
+impl NetProvider for TextData {
+    fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let url = request.url.to_string();
+        match url.split_once(',') {
+            Some((_, text)) => {
+                let bytes: Vec<u8> = percent_encoding::percent_decode_str(text).collect();
+                handler.bytes(url.clone(), Bytes::from(bytes));
+            }
+            None => handler.failed(url),
+        }
     }
 }
 

@@ -404,6 +404,10 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
     /// either applies any containment (css-contain-2 §2).
     fn canvas_background_node(dom: &BaseDocument) -> Option<NodeId> {
         let has_background = |node: &Node| {
+            let display = node.display_style();
+            if display.is_none_or(|display| display.is_none() || display.is_contents()) {
+                return false;
+            }
             node.style().is_some_and(|s| {
                 values::color(s, s.groups.background_color()).components[3] > 0.0
                     || s.groups

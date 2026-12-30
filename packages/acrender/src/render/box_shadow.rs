@@ -1,8 +1,10 @@
 use super::ElementCx;
+use super::background::get_cyclic;
 use crate::color::Color;
 use crate::kurbo_css::CssBox;
 use crate::values;
 use acde_scene::{Filter, GaussianBlur, PaintScene};
+use acdom::acss::values::background::VisualBox;
 use kurbo::{Affine, Insets, Rect, Shape as _, Vec2};
 use peniko::{Compose, Fill, Mix};
 use std::sync::Arc;
@@ -21,7 +23,12 @@ impl ElementCx<'_, '_> {
         // the used px (device) of a shadow length
         let px = |v: f32| values::zoomed(style, v) as f64 * self.scale;
         let bg_is_opaque = bg_color.components[3] >= 1.0;
-        let needs_clip = opacity < 1.0 || !bg_is_opaque;
+        // acrender: and what covers the shadow is under all of the box
+        let clips = &style.groups.background_clip().0;
+        let last = style.groups.background_image().0.len() - 1;
+        let is_covered = get_cyclic(clips, last).visual == Some(VisualBox::BorderBox)
+            && self.context.canvas_background != Some(self.node.id);
+        let needs_clip = opacity < 1.0 || !bg_is_opaque || !is_covered;
 
         // acrender: the clip (around the border box, out to the farthest shadow) only when needed
         let shadow_clip = needs_clip.then(|| {

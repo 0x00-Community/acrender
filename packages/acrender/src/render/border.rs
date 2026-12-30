@@ -637,8 +637,11 @@ impl ElementCx<'_, '_> {
                             centerline_radius(radii.bottom_left),
                         );
                         let rr = kurbo::RoundedRect::from_rect(centerline_box, radii);
-                        scene.stroke(&stroke, self.transform, color, None, &rr);
-                        return;
+                        // acrender: (kurbo has no corner take more than half of a side)
+                        if rr.radii() == radii {
+                            scene.stroke(&stroke, self.transform, color, None, &rr);
+                            return;
+                        }
                     }
                 } else if self.frame.is_elliptical_border() {
                     // Center-line radii, straight from the boxes.
