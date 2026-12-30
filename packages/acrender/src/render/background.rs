@@ -4,7 +4,6 @@ use crate::gradient::{ends_between_pixels, repeated, to_peniko_gradient};
 use crate::kurbo_css::CssBox;
 use crate::values::{self, ComputedStyle};
 use acde_scene::PaintScene;
-use acdom::BaseDocument;
 use acdom::acss::values::background::{
     Attachment, BlendMode as BackgroundMode, Clip, ComputedPosition, ComputedSize, Repeat,
     RepeatKeyword, SizeLength, SizeOf, VisualBox,
@@ -13,6 +12,7 @@ use acdom::acss::values::calc::ComputedLp;
 use acdom::acss::values::image::{ComputedImage, ImageOf};
 use acdom::acss::values::mask::{CoordBox, MaskClip};
 use acdom::node::{ImageData, ImageResourceData, RasterImageData};
+use acdom::{BaseDocument, IntrinsicSizes};
 use kurbo::{self, Affine, BezPath, Insets, Point, Rect, Shape, Size, Vec2};
 use peniko::{self, Fill};
 use std::ops::Range;
@@ -990,7 +990,18 @@ fn compute_layer_size(
                         width,
                         height,
                         ratio,
-                    } => default_sizing(width, height, ratio, container_w, container_h),
+                    } => {
+                        let natural = IntrinsicSizes {
+                            width,
+                            height,
+                            ratio,
+                        };
+                        let size = natural.default_size(taffy::Size {
+                            width: container_w,
+                            height: container_h,
+                        });
+                        (size.width, size.height)
+                    }
                 },
             }
         }
@@ -1047,31 +1058,6 @@ enum BackgroundSizeComputeMode {
         height: Option<f32>,
         ratio: Option<f32>,
     },
-}
-
-/// The CSS default sizing algorithm for the unconstrained (`auto auto`) case:
-/// resolve the concrete object size from whichever intrinsic dimensions exist,
-/// falling back to the default object size (the background positioning area).
-pub(super) fn default_sizing(
-    width: Option<f32>,
-    height: Option<f32>,
-    ratio: Option<f32>,
-    container_w: f32,
-    container_h: f32,
-) -> (f32, f32) {
-    match (width, height) {
-        (Some(w), Some(h)) => (w, h),
-        (Some(w), None) => (w, ratio.map(|r| w / r).unwrap_or(container_h)),
-        (None, Some(h)) => (ratio.map(|r| h * r).unwrap_or(container_w), h),
-        (None, None) => match ratio {
-            // Intrinsic aspect ratio only: size as if `contain` were specified
-            Some(ratio) => {
-                let scale = (container_w / ratio).min(container_h);
-                (scale * ratio, scale)
-            }
-            None => (container_w, container_h),
-        },
-    }
 }
 
 /// The placement and tiling of a background layer along one axis: a

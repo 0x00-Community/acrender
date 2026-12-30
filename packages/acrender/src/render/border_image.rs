@@ -1,7 +1,6 @@
 //! acrender: `border-image` (css-borders-4 §6), drawn as Blink's `NinePieceImagePainter` does: the
 //! image is cut in nine by `border-image-slice`, its corners fill those of the border image area,
 //! and its edges and middle are stretched or tiled between them
-use super::background::default_sizing;
 use super::picture::Picture as Drawn;
 use super::{ElementCx, to_image_quality, to_peniko_image};
 use crate::gradient::to_peniko_gradient;
@@ -366,14 +365,11 @@ impl ElementCx<'_, '_> {
         }
         let natural = image.natural();
         let room = area / number;
-        let (width, height) = default_sizing(
-            natural.width,
-            natural.height,
-            natural.ratio,
-            room.width as f32,
-            room.height as f32,
-        );
-        let size = Size::new(width.into(), height.into()) * number;
+        let size = natural.default_size(taffy::Size {
+            width: room.width as f32,
+            height: room.height as f32,
+        });
+        let size = Size::new(size.width.into(), size.height.into()) * number;
         let mut picture = Scene::new();
         self.draw_picture(&mut picture, &image, size);
         Some(Picture {

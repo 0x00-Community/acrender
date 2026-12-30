@@ -29,13 +29,13 @@ use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers;
 use crate::project::AROUND;
 use crate::selection::Selections;
-use crate::sizing::compute_object_fit;
 use crate::text::DrawTextContext;
 use acde_scene::{Filter, PaintScene, RenderCommand, Scene};
 use acdom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
     TextLayout, TextNodeData,
 };
+use acdom::object_fit::compute_object_fit;
 use acdom::{BaseDocument, ElementData, Homography, Node, NodeId, local_name};
 #[cfg(feature = "scrollbars")]
 use kurbo::Stroke;

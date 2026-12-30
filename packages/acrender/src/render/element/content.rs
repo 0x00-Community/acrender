@@ -1373,7 +1373,7 @@ impl ElementCx<'_, '_> {
         let sized = svg.intrinsic_width().and(svg.intrinsic_height()).is_some();
         let part = sized.then(|| self.shown_part(natural, zoom)).flatten();
         let object = part.map_or(natural, |part| part.size);
-        let fitted = compute_object_fit(px, Some(object), *self.style.groups.object_fit());
+        let fitted = compute_object_fit(px, object, *self.style.groups.object_fit());
         let size = taffy::Size {
             width: fitted.width * device.width / px.width,
             height: fitted.height * device.height / px.height,
@@ -1435,7 +1435,7 @@ impl ElementCx<'_, '_> {
     ) -> (taffy::Size<f32>, (f32, f32)) {
         let part = self.shown_part(natural, px);
         let object = part.map_or(natural, |part| part.size);
-        let size = compute_object_fit(container, Some(object), *self.style.groups.object_fit());
+        let size = compute_object_fit(container, object, *self.style.groups.object_fit());
         let at = self.object_position(container, size);
         part.map_or((size, at), |part| part.whole(natural, size, at))
     }
@@ -1623,15 +1623,21 @@ impl ElementCx<'_, '_> {
                 .and_then(acdom::parse_non_negative_integer)
                 .map_or(default, |v| v as f32)
         };
+        // acrender: (the frame's boxes are in device pixels, so at scale 2 the picture of a document
+        // that is all over its box is half the box's numbers)
+        let content = taffy::Size {
+            width: (self.frame.content_box.width() / self.scale) as f32,
+            height: (self.frame.content_box.height() / self.scale) as f32,
+        };
+        let place = iframe.then(|| dom.place_of_frame(self.node.id)).flatten();
         // acrender: a <video>'s picture is its current frame, in the frame's pixels
         let object_size = match self.context.dom.video_size(self.node.id) {
             Some((width, height)) if video => taffy::Size { width, height },
             _ if video => return,
-            // acrender: an <iframe>'s picture is its document, in CSS pixels, as big as the content box;
-            // the frame's boxes are in device pixels, so at scale 2 the picture is half the box's numbers
+            // acrender: an <iframe>'s picture is its document, in CSS pixels
             _ if iframe => taffy::Size {
-                width: (self.frame.content_box.width() / self.scale) as f32,
-                height: (self.frame.content_box.height() / self.scale) as f32,
+                width: place.map_or(content.width, |place| place.width() as f32),
+                height: place.map_or(content.height, |place| place.height() as f32),
             },
             _ => taffy::Size {
                 width: attr(local_name!("width"), 300.0),
@@ -1647,7 +1653,11 @@ impl ElementCx<'_, '_> {
         };
         // acrender: object-fit and object-position do not move an <iframe>'s document: Chrome draws it
         // over the whole content box whatever they say
-        let (paint_size, (x_offset, y_offset)) = if iframe {
+        let (paint_size, (x_offset, y_offset)) = if let Some(place) = place {
+            let scale = self.scale as f32;
+            let at = (place.x0 as f32 * scale, place.y0 as f32 * scale);
+            (object_size.map(|side| side * scale), at)
+        } else if iframe {
             (container_size, (0.0, 0.0))
         } else {
             // (a pixel of it is a CSS px)

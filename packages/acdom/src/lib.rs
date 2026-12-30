@@ -88,6 +88,7 @@ mod image_color; // acrender
 mod layout;
 mod moving; // acrender
 mod mutator;
+pub mod object_fit; // acrender
 mod page_language; // acrender
 mod preload; // acrender
 mod query_selector;

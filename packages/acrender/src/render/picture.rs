@@ -8,6 +8,7 @@ use crate::color::Color;
 use crate::gradient::to_peniko_gradient;
 use crate::values;
 use acde_scene::{PaintScene, Scene};
+use acdom::IntrinsicSizes;
 use acdom::acss::values::gradient::ComputedGradient;
 use acdom::acss::values::image::{ComputedImage, CrossFadeSource, ImageOf};
 use acdom::node::{ImageData, ImageResourceData, RasterImageData, Status};
@@ -28,32 +29,14 @@ pub(super) enum Picture<'a> {
     Faded(Vec<(f32, Picture<'a>)>),
 }
 
-/// How large an image is by itself, in CSS px, and its width by its height
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Natural {
-    pub(super) width: Option<f32>,
-    pub(super) height: Option<f32>,
-    pub(super) ratio: Option<f32>,
-}
-
-impl Natural {
-    pub(super) fn zoomed(self, zoom: f32) -> Self {
-        Self {
-            width: self.width.map(|width| width * zoom),
-            height: self.height.map(|height| height * zoom),
-            ..self
-        }
-    }
-}
-
 impl Picture<'_> {
-    pub(super) fn natural(&self) -> Natural {
+    pub(super) fn natural(&self) -> IntrinsicSizes {
         let positive = |side: f32| (side.is_finite() && side > 0.0).then_some(side);
         match self {
-            Self::Color(_) | Self::Gradient(_) => Natural::default(),
+            Self::Color(_) | Self::Gradient(_) => IntrinsicSizes::default(),
             Self::Raster(raster, density) => {
                 let (width, height) = (raster.width as f32, raster.height as f32);
-                Natural {
+                IntrinsicSizes {
                     width: positive(width / density),
                     height: positive(height / density),
                     ratio: positive(width / height),
@@ -68,7 +51,7 @@ impl Picture<'_> {
                     Some((width, height)) => positive(width / height),
                     None => svg.viewbox_aspect_ratio().and_then(positive),
                 };
-                Natural {
+                IntrinsicSizes {
                     width,
                     height,
                     ratio,
@@ -76,7 +59,7 @@ impl Picture<'_> {
             }
             // each as large as those that have a size are on average, by their shares
             Self::Faded(images) => {
-                let mean = |of: fn(&Natural) -> Option<f32>| {
+                let mean = |of: fn(&IntrinsicSizes) -> Option<f32>| {
                     let sizes = images
                         .iter()
                         .filter_map(|(share, image)| Some((*share, of(&image.natural())?)));
@@ -90,7 +73,7 @@ impl Picture<'_> {
                     Some((width, height)) => positive(width / height),
                     None => mean(|n| n.ratio),
                 };
-                Natural {
+                IntrinsicSizes {
                     width,
                     height,
                     ratio,
