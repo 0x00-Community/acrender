@@ -129,7 +129,7 @@ impl ElementData {
 /// (https://html.spec.whatwg.org/#rules-for-parsing-floating-point-number-values): leading ASCII
 /// white space is skipped, then a sign, digits, a fraction and an exponent are read for as long as
 /// they form a number and the rest is ignored
-fn parse_float(input: &str) -> Option<f64> {
+pub(crate) fn parse_float(input: &str) -> Option<f64> {
     let text = input.trim_start_matches(|c: char| c.is_ascii_whitespace());
     let bytes = text.as_bytes();
     let digits_from = |mut at: usize| {

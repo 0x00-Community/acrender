@@ -1151,6 +1151,9 @@ impl<'doc> DocumentMutator<'doc> {
                 has_meta = true;
                 doc.meta_element_moved(node_id, true);
             }
+            if crate::image_map::is_map(&doc.nodes[node_id]) {
+                doc.map_element_moved(node_id, true);
+            }
 
             // acrender: an <img> that has already started loading its current src (it was
             // set while the element was out of the document; loaded, failed or still
@@ -1249,6 +1252,9 @@ impl<'doc> DocumentMutator<'doc> {
             if crate::page_schemes::is_meta(&doc.nodes[node_id]) {
                 has_meta = true;
                 doc.meta_element_moved(node_id, false);
+            }
+            if crate::image_map::is_map(&doc.nodes[node_id]) {
+                doc.map_element_moved(node_id, false);
             }
 
             let node = &mut doc.nodes[node_id];

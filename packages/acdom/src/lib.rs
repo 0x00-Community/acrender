@@ -85,6 +85,7 @@ mod html;
 /// Loading of `<iframe>` elements into sub-documents.
 mod iframe;
 mod image_color; // acrender
+mod image_map; // acrender
 /// Integration of taffy and the DOM.
 mod layout;
 pub mod maps; // acrender

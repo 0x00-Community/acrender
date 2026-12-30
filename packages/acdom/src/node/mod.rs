@@ -41,6 +41,7 @@ pub use element::{
     RasterImageData, SpecialElementData, SpecialElementType, Status,
 };
 pub use field_line::InField; // acrender
+pub(crate) use gauge::parse_float; // acrender
 pub use gauge::{Gauge, GaugeRegion}; // acrender
 pub use hanging::{character_at, hanging_white_space, is_taken_out, outside_hanging}; // acrender
 pub(crate) use hit::{HitWalk, OverContent, pointer_events}; // acrender

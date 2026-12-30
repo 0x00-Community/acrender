@@ -200,6 +200,8 @@ pub struct BaseDocument {
     pub(crate) base_elements: Vec<NodeId>,
     /// acrender: the `<meta>` elements in it, in no order (page_schemes.rs)
     pub(crate) meta_elements: Vec<NodeId>,
+    /// acrender: the `<map>` elements of the document, in no order (`image_map`)
+    pub(crate) map_elements: Vec<NodeId>,
     pub(crate) page_schemes: acss::values::PageColorSchemes,
     // Viewport details such as the dimensions, HiDPI scale, and zoom factor,
     pub(crate) viewport: Viewport,
@@ -601,6 +603,7 @@ impl BaseDocument {
             document_url: base_url.clone(),
             base_elements: Vec::new(),
             meta_elements: Vec::new(),
+            map_elements: Vec::new(),
             page_schemes: acss::values::PageColorSchemes::default(),
             url: base_url,
             node_sheets: BTreeMap::new(),
@@ -2294,7 +2297,8 @@ impl BaseDocument {
             // (which covers the viewport in an HTML document) is the hit target
             return self.try_root_element().map(|root| root.id);
         };
-        self.element_at_hit(hit.node_id)
+        // acrender: an image map
+        (self.area_at(&hit)).or_else(|| self.element_at_hit(hit.node_id))
     }
 
     /// acrender: the element and the pseudo-element of it that goes with a scroll container and that
@@ -2783,7 +2787,8 @@ impl BaseDocument {
         // not reference layout-generated nodes, whose ids die on box-tree
         // reconstruction).
         let hit_node_id = hit.map(|hit| hit.node_id);
-        let hover_node_id = hit_node_id.and_then(|id| self.nearest_non_anonymous_ancestor(id));
+        let hover_node_id = (hit.as_ref().and_then(|hit| self.area_at(hit))) // acrender: an image map
+            .or_else(|| hit_node_id.and_then(|id| self.nearest_non_anonymous_ancestor(id)));
         let new_is_text = hit.map(|hit| hit.is_text).unwrap_or(false);
 
         self.hover_hit_node_id = hit_node_id;
