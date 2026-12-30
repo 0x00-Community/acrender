@@ -198,6 +198,24 @@ impl BaseDocument {
         }
     }
 
+    /// The scroller that moves `node` along the physical `axis` (0 is x), past those that scroll in the
+    /// other axis alone
+    pub(crate) fn scroller_along(&self, node: NodeId, axis: usize) -> Option<ScrollTarget> {
+        let along = match axis {
+            0 => taffy::AbsoluteAxis::Horizontal,
+            _ => taffy::AbsoluteAxis::Vertical,
+        };
+        let up = |scroller: &ScrollTarget| match scroller {
+            ScrollTarget::Node(id) => self.scroller_of(*id),
+            ScrollTarget::Viewport => None,
+        };
+        let scrolls = |scroller: &ScrollTarget| match scroller {
+            ScrollTarget::Node(id) => self.nodes[*id].scrolls_along(along),
+            ScrollTarget::Viewport => true,
+        };
+        std::iter::successors(self.scroller_of(node), up).find(scrolls)
+    }
+
     /// The border box of `node` in the content of `scroller`, which moves it (transforms included):
     /// from the top left of what the scroller shows when it is not scrolled. An element drawn by an
     /// inline `<svg>` has no box of its own: what counts is its bounding box, which has the

@@ -568,6 +568,33 @@ fn a_sticky_container_is_told_where_it_sticks() {
     assert_eq!(padded(&page), "bottom");
 }
 
+/// A box that scrolls in one axis alone leaves the other to the one around it (Chrome 159)
+#[test]
+fn an_area_snaps_each_axis_in_the_scroller_that_has_it() {
+    let page = |inner: &str| {
+        let style = "<style>div { scrollbar-width: none } #o { width: 200px; height: 200px; overflow: auto; \
+             scroll-snap-type: both mandatory } #i { width: 200px; height: 400px; scroll-snap-type: x mandatory } \
+             #space { width: 400px; height: 400px } #t { position: relative; left: 150px; top: 150px; \
+             width: 100px; height: 100px; scroll-snap-align: center start }</style>";
+        let html = format!(
+            "{style}<div id=o><div id=i style='{inner}'><div id=space><div id=t></div></div></div></div>"
+        );
+        let page = Page::new(&html);
+        (page.at("i"), page.at("o"))
+    };
+    assert_eq!(page("overflow: auto clip"), ((150.0, 0.0), (0.0, 100.0)));
+    assert_eq!(page("overflow: auto hidden"), ((150.0, 0.0), (0.0, 0.0)));
+    #[cfg(feature = "writing-mode")]
+    {
+        let vertical = page("overflow: auto clip; writing-mode: vertical-lr");
+        assert_eq!(
+            vertical,
+            ((100.0, 0.0), (0.0, 150.0)),
+            "aligned as the nearest flows"
+        );
+    }
+}
+
 #[test]
 fn a_snap_area_is_told_whether_its_scroller_is_snapped_to_it() {
     let style = "<style>#s { scroll-snap-type: y mandatory } #s > * { height: 80px; scroll-snap-align: start; container-type: scroll-state }\

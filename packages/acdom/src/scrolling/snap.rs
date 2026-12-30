@@ -259,16 +259,19 @@ impl BaseDocument {
 
     /// Where what scrolls `area` has it when it snaps to that, in the block and the inline axis
     pub(super) fn snap_positions(&self, area: NodeId) -> [Option<ScrollLogicalPosition>; 2] {
-        let scroller = self.scroller_of(area);
-        let snapping = scroller.and_then(|scroller| Some((scroller, self.snapping_of(scroller)?)));
         let style = self.nodes.get(area).and_then(|node| node.style());
-        let Some(((scroller, snapping), style)) = snapping.zip(style) else {
+        let Some((scroller, style)) = self.scroller_of(area).zip(style) else {
             return [None; 2];
         };
         let align = *style.groups.scroll_snap_align();
         let block = self.flow_of(scroller).block;
+        let snaps = |axis: usize| {
+            let scroller = self.scroller_along(area, axis);
+            let snapping = scroller.and_then(|scroller| self.snapping_of(scroller));
+            snapping.is_some_and(|snapping| snapping.axes[axis])
+        };
         let position = |axis: usize, align| match align {
-            _ if !snapping.axes[axis] => None,
+            _ if !snaps(axis) => None,
             SnapAlign::None => None,
             SnapAlign::Start => Some(ScrollLogicalPosition::Start),
             SnapAlign::Center => Some(ScrollLogicalPosition::Center),
@@ -280,16 +283,18 @@ impl BaseDocument {
         ]
     }
 
-    /// The places of the areas of `target` in each axis
+    /// The places of the areas of `target` in each axis: an area may be another scroller's in the
+    /// other, and is aligned as the nearest of them flows (css-scroll-snap-1 §4.1.1)
     fn snap_places(&self, target: ScrollTarget) -> [Vec<Place>; 2] {
         let mut places = [Vec::new(), Vec::new()];
-        let flow = self.flow_of(target);
         let region = self.scroll_region(target);
         let (_, range) = self.scroll_state(target, true);
         for &area in &self.scroll_snap.areas {
-            if self.scroller_of(area) != Some(target) {
+            let is_of = [0, 1].map(|axis| self.scroller_along(area, axis) == Some(target));
+            let Some(nearest) = self.scroller_of(area).filter(|_| is_of != [false; 2]) else {
                 continue;
-            }
+            };
+            let flow = self.flow_of(nearest);
             let node = self.nodes.get(area);
             let node = node.filter(|node| node.flags.is_in_document());
             let Some(style) = node.and_then(|node| node.style()) else {
@@ -304,6 +309,9 @@ impl BaseDocument {
                 continue;
             };
             for (axis, places) in places.iter_mut().enumerate() {
+                if !is_of[axis] {
+                    continue;
+                }
                 let (align, reversed) = match axis == flow.block {
                     true => (align.block, flow.block_reversed),
                     false => (align.inline, flow.inline_reversed),
