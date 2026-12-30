@@ -149,6 +149,49 @@ impl LayoutPassState<'_> {
         output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, reversed);
     }
 
+    /// A flex container that scrolls scrolls past the margins of an item without an area too, such as
+    /// one that shrank to nothing next to them: taffy leaves it out. `output` is that of `scroller`,
+    /// just laid out
+    pub(super) fn add_empty_items_to_overflow(
+        &self,
+        scroller: taffy::NodeId,
+        inputs: taffy::LayoutInput,
+        output: &mut taffy::LayoutOutput,
+    ) {
+        let style = self.get_core_container_style(scroller);
+        let overflow = style.overflow();
+        if !overflow.x.is_scroll_container() && !overflow.y.is_scroll_container() {
+            return;
+        }
+        let basis = inputs.parent_size.width;
+        let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
+        let border = style.border().resolve_or_zero(basis, resolve_calc_value);
+        drop(style);
+        let reversed = output.scrollable_overflow_rect.is_reversed();
+        let mut rect = output.scrollable_overflow_rect.rect();
+        for child in self.child_ids(scroller) {
+            let node = &self.nodes[dom_node_id(child)];
+            let layout = node.unrounded_layout();
+            let has_area = layout.size.width > 0.0 && layout.size.height > 0.0;
+            if has_area || node.is_out_of_flow() {
+                continue;
+            }
+            let moved = relative_offset(&self.get_block_child_style(child));
+            let x = layout.location.x - moved.x - border.left;
+            let y = layout.location.y - moved.y - border.top;
+            let margin = layout.margin + padding;
+            match reversed.x {
+                true => rect.left = rect.left.min(x - margin.left),
+                false => rect.right = rect.right.max(x + layout.size.width + margin.right),
+            }
+            match reversed.y {
+                true => rect.top = rect.top.min(y - margin.top),
+                false => rect.bottom = rect.bottom.max(y + layout.size.height + margin.bottom),
+            }
+        }
+        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, reversed);
+    }
+
     /// Where the last block in the flow of `parent` that is not all margin ends, with the margins
     /// from there on in `strut`; none when they are all there is
     fn end_of_blocks(&self, parent: taffy::NodeId, strut: &mut Strut) -> Option<f32> {
@@ -167,6 +210,13 @@ impl LayoutPassState<'_> {
             let at = layout.location.y - moved.y;
             if layout.size.height == 0.0 && !node.flags.is_inline_root() {
                 strut.add(layout.margin.top);
+                // (one that is all margin has those of its blocks in it)
+                let mut inner = *strut;
+                if node.taffy_display() == taffy::Display::Block
+                    && crate::with_stack(|| self.end_of_blocks(child, &mut inner)).is_none()
+                {
+                    *strut = inner;
+                }
                 continue;
             }
             // what the margin of its own last block went through, it ends with
@@ -549,6 +599,42 @@ mod tests {
             "body" => "body",
             _ => "other",
         })
+    }
+
+    #[test]
+    fn margins_of_what_has_no_area_are_scrolled_to() {
+        // (Chrome 159)
+        let cases = [
+            (
+                "flex",
+                "<p style='width: 50px; height: 20px; margin-right: 950px'>",
+                [950.0, 60.0],
+            ),
+            (
+                "flex",
+                "<p style='width: 50px; flex: none; margin-right: 950px'>",
+                [1000.0, 60.0],
+            ),
+            (
+                "flex; padding: 10px",
+                "<p style='width: 0; height: 20px; margin: 0 200px 100px 0'>",
+                [220.0, 140.0],
+            ),
+            (
+                "block",
+                "<p style='height: 60px; margin-bottom: 30px'></p>\
+                 <div style='margin-bottom: 100px'><p style='margin-top: -20px'></div>",
+                [100.0, 140.0],
+            ),
+        ];
+        for (display, inner, size) in cases {
+            let doc = load(&format!(
+                "<!doctype html><style>p {{ margin: 0 }}</style><div id=a style='width: 100px; \
+                 height: 60px; overflow: hidden; display: {display}'>{inner}</div>"
+            ));
+            let node = &doc.nodes[doc.get_element_by_id("a").unwrap()];
+            assert_eq!([node.scroll_width(), node.scroll_height()], size, "{inner}");
+        }
     }
 
     #[test]

@@ -1069,7 +1069,11 @@ impl LayoutPassState<'_> {
                             self.current_align_axis_is_inline = column_flex;
                         }
                         let inputs = self.as_high_as_items(node_id, inputs);
-                        self.compute_flex_layout(node_id, inputs)
+                        let mut output = self.compute_flex_layout(node_id, inputs);
+                        if inputs.run_mode == RunMode::PerformLayout {
+                            self.add_empty_items_to_overflow(node_id, inputs, &mut output);
+                        }
+                        output
                     }
                     Display::Grid | Display::GridLanes => self.compute_grid(node_id, inputs),
                     Display::None => taffy::LayoutOutput::HIDDEN,
