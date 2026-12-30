@@ -144,15 +144,8 @@ impl BaseDocument {
             return;
         };
         let is_style = node.data.is_element_with_tag_name(&local_name!("style"));
-        let scope_root = node
-            .dom_parent()
-            .map(|p| self.nodes[p].shadow_host().unwrap_or(p))
-            .filter(|&p| is_style && self.nodes[p].is_element())
-            .map(|p| acss::NodeId::from_u64(p.as_u64()));
+        let (scope_root, tree) = self.sheet_scope(node_id, is_style);
         let media = self.sheet_media_text(node_id);
-        let tree = self
-            .shadow_host_of(node_id)
-            .map(|host| acss::NodeId::from_u64(host.as_u64()));
 
         // acrender: a <style> that still has its sheet has stayed in the document since it got it
         // (leaving drops the sheet), so its place in the cascade and its scope root are the same:
@@ -221,6 +214,72 @@ impl BaseDocument {
         self.stylesheet_generation += 1;
         self.request_imports(node_id, load);
         self.font_faces_changed();
+    }
+
+    /// `moved`, in the document before and after, were put under `parent`: the sheets of the `<style>`s
+    /// and `<link>`s in them cascade from there. As in Chrome a `<style>` whose sheet a script has
+    /// gets a new one: these are returned. A `<link>` keeps its sheet, which Chrome loads again
+    /// from its cache.
+    pub(crate) fn move_sheets_of(&mut self, parent: NodeId, moved: &[NodeId]) -> Vec<NodeId> {
+        let is_moved = |doc: &Self, owner: NodeId| {
+            let mut at = Some(owner);
+            while let Some(id) = at {
+                let above = doc.nodes.get(id).and_then(crate::Node::parent_or_host);
+                if above == Some(parent) {
+                    return moved.contains(&id);
+                }
+                at = above;
+            }
+            false
+        };
+        if !self.node_sheets.keys().any(|&id| is_moved(self, id)) {
+            return Vec::new();
+        }
+        let owners: Vec<NodeId> = self.stylesheet_owner_nodes().collect();
+        let mut anew = Vec::new();
+        let mut before = self.adopted.first();
+        for owner in owners.into_iter().rev() {
+            let Some(sheet) = self.node_sheets.get(&owner) else {
+                continue;
+            };
+            let (id, seen) = (sheet.id, sheet.key.is_some());
+            if is_moved(self, owner) {
+                let is_style = self.nodes[owner]
+                    .data
+                    .is_element_with_tag_name(&local_name!("style"));
+                if is_style && seen {
+                    anew.push(owner);
+                    continue;
+                }
+                let (scope_root, tree) = self.sheet_scope(owner, is_style);
+                let engine = self.acss.engine.get_mut();
+                engine.move_sheet(id, before);
+                engine.set_sheet_scope_root(id, scope_root);
+                engine.set_sheet_tree(id, tree);
+            }
+            before = Some(id);
+        }
+        self.stylesheet_generation += 1;
+        self.font_faces_changed();
+        anew
+    }
+
+    /// The element whose `@scope` without a root the sheet of `owner` has, and the host of the
+    /// shadow tree it is for
+    fn sheet_scope(
+        &self,
+        owner: NodeId,
+        is_style: bool,
+    ) -> (Option<acss::NodeId>, Option<acss::NodeId>) {
+        let scope_root = self.nodes[owner]
+            .dom_parent()
+            .map(|p| self.nodes[p].shadow_host().unwrap_or(p))
+            .filter(|&p| is_style && self.nodes[p].is_element())
+            .map(|p| acss::NodeId::from_u64(p.as_u64()));
+        let tree = self
+            .shadow_host_of(owner)
+            .map(|host| acss::NodeId::from_u64(host.as_u64()));
+        (scope_root, tree)
     }
 
     /// `node_id` is about to lose the sheet it has: a script that has the sheet's key keeps it as a
@@ -896,6 +955,29 @@ mod tests {
         assert_eq!(value(&doc, "t", "z-index"), "2");
         assert_eq!(doc.stylesheet_owner_nodes().count(), 2);
     }
+
+    #[test]
+    fn sheets_that_move_cascade_from_their_new_place() {
+        let (mut doc, _) = page(
+            "<div id=t></div><style id=a>#t { z-index: 1 }</style><p id=p><style id=b>#t { z-index: 2 }</style></p>",
+            &[],
+        );
+        let [a, b, p] = ["a", "b", "p"].map(|id| doc.get_element_by_id(id).unwrap());
+        let look = |doc: &mut BaseDocument| {
+            doc.resolve(0.0);
+            value(doc, "t", "z-index")
+        };
+        assert_eq!(look(&mut doc), "2");
+        let sheet = doc.node_sheet(b);
+        doc.mutate().insert_nodes_before(a, &[p]);
+        assert_eq!(look(&mut doc), "1", "with what it is in");
+        assert_eq!(doc.node_sheet(b), sheet, "the same sheet");
+        let key = doc.sheet_key_of(a);
+        doc.mutate().insert_nodes_before(p, &[a]);
+        assert_eq!(look(&mut doc), "2");
+        assert_ne!(doc.sheet_key_of(a), key, "a script has the old one");
+    }
+
     #[test]
     fn the_ua_sheet_loses_no_rule_to_acss() {
         let (doc, _) = page("", &[]);

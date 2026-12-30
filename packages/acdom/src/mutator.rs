@@ -901,8 +901,10 @@ impl DocumentMutator<'_> {
 
         insert_children_fn(new_parent, child_ids);
 
+        let mut moved_within = false; // acrender
         for child_id in child_ids.iter().copied() {
             let child_was_in_doc = self.doc.nodes[child_id].flags.is_in_document();
+            moved_within |= new_parent_is_in_document && child_was_in_doc;
             self.doc.link_child(child_id, parent_id); // acrender
             self.doc.picture_child_moves(child_id); // acrender
 
@@ -915,6 +917,12 @@ impl DocumentMutator<'_> {
         // acrender: last first, so each child's next element sibling is already in acss's table
         for child_id in child_ids.iter().rev().copied() {
             self.doc.acss_attached(child_id);
+        }
+        if moved_within {
+            for style in self.doc.move_sheets_of(parent_id, child_ids) {
+                self.doc.unload_linked_stylesheet(style);
+                self.style_nodes.insert(style);
+            }
         }
         for details in mem::take(&mut self.details) {
             self.doc.attach_details_tree(details);
