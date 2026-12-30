@@ -1,0 +1,84 @@
+//! What a background covers with `background-attachment: local` and `background-clip: border-area` (as in
+//! Chrome 159)
+
+#[path = "support/raster.rs"]
+mod raster;
+mod support;
+
+use acde_scene::Scene;
+
+/// The colors at `places` in a document of `html` on white, 100px wide and high, whose `#s` is scrolled by
+/// `scroll`
+fn colors(html: &str, scroll: (f64, f64), places: &[(u32, u32)]) -> Vec<[u8; 3]> {
+    let html = format!("<!doctype html><style>body {{ margin: 0 }}</style>{html}");
+    let mut doc = support::load(&html, support::config(100, 100, 1.0, None));
+    doc.resolve(0.0);
+    if let Some(scroller) = doc.query_selector("#s").unwrap() {
+        doc.scroll_to(scroller, scroll.0, scroll.1, acdom::ScrollBehavior::Instant);
+    }
+    doc.resolve(0.0);
+    let mut scene = Scene::new();
+    acrender::paint_scene(&mut scene, &mut doc, 1.0, 100, 100, 0, 0);
+    let picture = raster::rasterize(&scene, (100, 100)).on_white();
+    let color = |(x, y): &(u32, u32)| {
+        let at = ((y * 100 + x) * 4) as usize;
+        [picture.rgba[at], picture.rgba[at + 1], picture.rgba[at + 2]]
+    };
+    places.iter().map(color).collect()
+}
+
+const WHITE: [u8; 3] = [255, 255, 255];
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+
+#[test]
+fn a_local_background_goes_with_what_is_scrolled() {
+    // 80px of a box of 40px in a border of 10px, the upper half red and the lower one blue
+    let html = |css: &str| {
+        format!(
+            "<div id=s style='width: 40px; height: 40px; overflow: hidden; border: 10px solid transparent; \
+             background: local linear-gradient(red 50%, blue 50%) no-repeat; {css}'>\
+             <div style='width: 40px; height: 80px'></div></div>"
+        )
+    };
+    // in the border above, at the top, and at the bottom
+    let places = [(30, 5), (30, 15), (30, 45)];
+    let at = |css: &str, scroll: f64| colors(&html(css), (0.0, scroll), &places);
+    assert_eq!(at("", 0.0), [WHITE, RED, RED]);
+    assert_eq!(at("", 20.0), [WHITE, RED, BLUE]);
+    assert_eq!(at("", 40.0), [WHITE, BLUE, BLUE]);
+    assert_eq!(at("overflow: clip", 0.0), [WHITE, RED, BLUE]);
+    assert_eq!(
+        at("background-attachment: scroll", 20.0),
+        [WHITE, RED, BLUE]
+    );
+    // the padding goes along
+    let padded = "padding: 10px 0; height: 20px; background-clip: content-box";
+    assert_eq!(at(padded, 0.0), [WHITE, WHITE, RED]);
+    assert_eq!(at(padded, 20.0), [WHITE, RED, BLUE]);
+    // and so it is with the color
+    let color = "background: local red";
+    assert_eq!(at(color, 0.0), [WHITE, RED, RED]);
+    assert_eq!(at("background: red", 0.0), [RED, RED, RED]);
+}
+
+#[test]
+fn a_background_covers_the_lines_of_the_border() {
+    let html = |css: &str| {
+        format!(
+            "<div style='width: 40px; height: 40px; border: 10px solid transparent; \
+             background: linear-gradient(blue, blue) border-area; {css}'></div>"
+        )
+    };
+    // in the border above, right of the box, and in the box
+    let places = [(30, 5), (55, 30), (30, 30)];
+    let at = |css: &str| colors(&html(css), (0.0, 0.0), &places);
+    assert_eq!(at(""), [BLUE, BLUE, WHITE]);
+    assert_eq!(at("border-right-style: hidden"), [BLUE, WHITE, WHITE]);
+    assert_eq!(
+        at("border-style: inset; border-radius: 10px"),
+        [BLUE, BLUE, WHITE]
+    );
+    assert_eq!(at("background: border-area blue"), [BLUE, BLUE, WHITE]);
+    assert_eq!(at("border-top-color: red"), [RED, BLUE, WHITE]);
+}

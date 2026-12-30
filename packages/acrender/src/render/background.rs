@@ -60,8 +60,8 @@ impl From<Clip> for BoxModelBox {
     fn from(value: Clip) -> Self {
         match value.visual {
             Some(visual) => visual.into(),
-            // TODO: support `border-area` (painted as the border box). `text` is the border box
-            // too, with the layer masked by the text (`ElementCx::with_text_clip`)
+            // `text` and `border-area` are the border box too, with the layer masked
+            // (`ElementCx::with_masked_clip`)
             None => Self::BorderBox,
         }
     }
@@ -114,6 +114,27 @@ pub(super) struct ImageLayerStyles<'a> {
     pub clip: BoxModelBox,
     pub origin: BoxModelBox,
     pub attachment: Attachment,
+    /// acrender: the box that it is on when it goes with what is scrolled
+    pub scrolled: Option<ScrolledBox>,
+}
+
+/// acrender: the box a background with `background-attachment: local` is on: all that a scroll container scrolls
+/// over, where that is now, with the padding and the border of the container around it (device px)
+#[derive(Clone, Copy)]
+pub(super) struct ScrolledBox {
+    border_box: Rect,
+    padding_box: Rect,
+    content_box: Rect,
+}
+
+impl ScrolledBox {
+    fn of(self, css_box: BoxModelBox) -> Rect {
+        match css_box {
+            BoxModelBox::BorderBox => self.border_box,
+            BoxModelBox::PaddingBox => self.padding_box,
+            BoxModelBox::ContentBox => self.content_box,
+        }
+    }
 }
 
 /// acrender: the pictures in `image`, the layer `idx` of `images`, when it is a `cross-fade()`
@@ -152,6 +173,7 @@ impl<'a> ImageLayerStyles<'a> {
             clip: (*get_cyclic(&g.background_clip().0, idx)).into(),
             origin: (*get_cyclic(&g.background_origin().0, idx)).into(),
             attachment: *get_cyclic(&g.background_attachment().0, idx),
+            scrolled: None,
         }
     }
 
@@ -178,6 +200,7 @@ impl<'a> ImageLayerStyles<'a> {
             origin: (*get_cyclic(&g.mask_origin().0, idx)).into(),
             // There is no `mask-attachment` property
             attachment: Attachment::Scroll,
+            scrolled: None,
         }
     }
 }
@@ -243,14 +266,19 @@ impl ElementCx<'_, '_> {
 
         // Draw background color (if any)
         // acrender: the clip path only when there is a color to fill
-        if self.clips_to_text(get_cyclic(clips, layer_count - 1)) {
-            if color != Color::TRANSPARENT {
-                self.with_text_clip(scene, |scene| {
-                    self.draw_solid_bg(scene, color, || self.background_path(background_clip))
+        if color != Color::TRANSPARENT {
+            let attachments = &style.groups.background_attachment().0;
+            let scrolled = self.scrolled_box(*get_cyclic(attachments, layer_count - 1));
+            let paint = |scene: &mut S| {
+                self.in_scrolled_box(scene, background_clip, scrolled, |scene, path| {
+                    scene.fill(Fill::NonZero, self.transform, color, None, path);
                 });
+            };
+            let clip = get_cyclic(clips, layer_count - 1);
+            match self.has_masked_clip(clip) {
+                true => self.with_masked_clip(scene, clip, paint),
+                false => paint(scene),
             }
-        } else {
-            self.draw_solid_bg(scene, color, || self.background_path(background_clip));
         }
 
         if economy {
@@ -265,10 +293,11 @@ impl ElementCx<'_, '_> {
                 continue;
             }
             layer.clip = self.cell_clip(layer.clip);
-            let background_clip_path = self.background_path(layer.clip);
+            layer.scrolled = self.scrolled_box(layer.attachment);
+            let layer = layer;
 
-            let (clip, transform) = (&background_clip_path, self.transform);
-            let paint = |scene: &mut S| {
+            let transform = self.transform;
+            let paint_in = |scene: &mut S, clip: &BezPath| {
                 match *get_cyclic(modes, idx) {
                     BackgroundMode::Normal => {
                         crate::layers::push_layer(scene, clip, 1.0, transform, None, None);
@@ -281,11 +310,75 @@ impl ElementCx<'_, '_> {
                 self.draw_image_layer(scene, &layer);
                 scene.pop_layer();
             };
-            match self.clips_to_text(get_cyclic(clips, idx)) {
-                true => self.with_text_clip(scene, paint),
+            let paint = |scene: &mut S| {
+                self.in_scrolled_box(scene, layer.clip, layer.scrolled, paint_in);
+            };
+            let clip = get_cyclic(clips, idx);
+            match self.has_masked_clip(clip) {
+                true => self.with_masked_clip(scene, clip, paint),
                 false => paint(scene),
             }
         }
+    }
+
+    /// acrender: the box a background with this `background-attachment` is on when that goes with what this one
+    /// scrolls over
+    fn scrolled_box(&self, attachment: Attachment) -> Option<ScrolledBox> {
+        let is_box = self.canvas.is_none() && self.text_clip.is_none() && self.strip.is_none();
+        if attachment != Attachment::Local || !is_box || !self.node.is_scroll_container() {
+            return None;
+        }
+        let frame = &self.frame;
+        let (area, offset) = (self.node.scrolled_area(), self.node.scroll_offset());
+        // (what overflows the padding box, on each side)
+        let client = (self.node.client_width(), self.node.client_height());
+        let over = Insets::new(
+            -f64::from(area.left),
+            -f64::from(area.top),
+            f64::from(area.right - client.0),
+            f64::from(area.bottom - client.1),
+        );
+        let scale = |over: f64| over.max(0.0) * self.scale;
+        let over = Insets::new(
+            scale(over.x0),
+            scale(over.y0),
+            scale(over.x1),
+            scale(over.y1),
+        );
+        let by = Vec2::new(-offset.x * self.scale, -offset.y * self.scale);
+        Some(ScrolledBox {
+            border_box: frame.border_box + over + by,
+            padding_box: frame.padding_box + over + by,
+            content_box: frame.content_box + over + by,
+        })
+    }
+
+    /// acrender: paints `paint` with what a background clipped to `clip` is painted in; one that is on `scrolled`
+    /// shows in the padding box
+    fn in_scrolled_box<S: PaintScene>(
+        &self,
+        scene: &mut S,
+        clip: BoxModelBox,
+        scrolled: Option<ScrolledBox>,
+        paint: impl FnOnce(&mut S, &BezPath),
+    ) {
+        let Some(scrolled) = scrolled else {
+            return paint(scene, &self.background_path(clip));
+        };
+        let shown = scrolled.of(clip).intersect(self.frame.padding_box);
+        if shown == self.frame.padding_box {
+            return paint(scene, &self.frame.padding_box_path());
+        }
+        if shown.is_zero_area() {
+            return;
+        }
+        if !self.frame.has_border_radius() {
+            return paint(scene, &shown.to_path(0.1));
+        }
+        let corners = self.frame.padding_box_path();
+        crate::layers::push_layer(scene, &corners, 1.0, self.transform, None, None);
+        paint(scene, &shown.to_path(0.1));
+        scene.pop_layer();
     }
 
     /// acrender: `clip` for a background of this box, but the padding box for the border box of a
@@ -300,18 +393,22 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    /// acrender: whether a background layer with this `background-clip` is clipped to the text
-    /// (`text`; `border-area text` is painted as the border box, `border-area` being unsupported).
-    /// Not on the canvas background (the root's layers, propagated)
-    fn clips_to_text(&self, clip: &Clip) -> bool {
-        clip.text && !clip.border_area && self.canvas.is_none()
+    /// acrender: whether a background layer with this `background-clip` is clipped to the text or to what the
+    /// border covers (`text`, `border-area`). Not on the canvas background (the root's layers, propagated)
+    fn has_masked_clip(&self, clip: &Clip) -> bool {
+        (clip.text || clip.border_area) && self.canvas.is_none()
     }
 
-    /// acrender: paints `paint` (background layers) masked by the box's text: into an isolated
-    /// layer (clipped to the border box) where a `DestIn` layer then draws the glyphs the
-    /// background is clipped to (css-backgrounds-4 `background-clip: text`: the text of the box
-    /// and its in-flow descendants; for an inline element's piece of a line, its runs there)
-    fn with_text_clip<S: PaintScene>(&self, scene: &mut S, paint: impl FnOnce(&mut S)) {
+    /// acrender: paints `paint` (background layers) masked as `clip` says: into an isolated layer (clipped to the
+    /// border box) where a `DestIn` layer then draws what the background is clipped to (css-backgrounds-4): the
+    /// lines of the border, whatever their colors (`border-area`), and the glyphs (`text`) of the text of the
+    /// box and its in-flow descendants; for an inline element's piece of a line, of its runs there
+    fn with_masked_clip<S: PaintScene>(
+        &self,
+        scene: &mut S,
+        clip: &Clip,
+        paint: impl FnOnce(&mut S),
+    ) {
         use peniko::{BlendMode, Compose, Mix};
         let border_box = self.frame.border_box_path();
         scene.push_layer(
@@ -333,9 +430,20 @@ impl ElementCx<'_, '_> {
             None,
             None,
         );
-        match &self.text_clip {
+        if clip.border_area {
+            let g = &self.style.groups;
+            let lines = [
+                *g.border_top_style(),
+                *g.border_right_style(),
+                *g.border_bottom_style(),
+                *g.border_left_style(),
+            ];
+            self.draw_sides(scene, lines.map(|line| (line, Color::BLACK)));
+        }
+        match self.text_clip.as_ref().filter(|_| clip.text) {
             Some(clip) => clip.draw(scene, self.context.dom, self.scale, &self.screen()),
-            None => self.draw_box_text_mask(scene, self.node, self.transform),
+            None if clip.text => self.draw_box_text_mask(scene, self.node, self.transform),
+            None => {}
         }
         scene.pop_layer(); // DestIn layer
         scene.pop_layer(); // isolation layer
@@ -443,14 +551,21 @@ impl ElementCx<'_, '_> {
 
     /// acrender: the area a layer is placed in: the box `origin`, or for a row or column of a table,
     /// which paints on its cells, its own
-    fn origin_rect(&self, origin: BoxModelBox) -> Rect {
+    fn origin_rect(&self, layer: &ImageLayerStyles) -> Rect {
+        let origin = layer.origin;
+        if let Some(scrolled) = layer.scrolled {
+            return scrolled.of(origin);
+        }
         self.positioning_area
             .unwrap_or_else(|| origin.of(self.strip.as_ref().unwrap_or(&self.frame)))
     }
 
     /// acrender: the area a layer paints (its clip box); the whole canvas for the canvas background
-    fn clip_rect(&self, css_box: BoxModelBox) -> Rect {
-        self.canvas.unwrap_or_else(|| self.box_rect(css_box))
+    fn clip_rect(&self, layer: &ImageLayerStyles) -> Rect {
+        if layer.scrolled.is_some() {
+            return self.frame.padding_box;
+        }
+        self.canvas.unwrap_or_else(|| self.box_rect(layer.clip))
     }
 
     /// Draw a single layer of a CSS image layer list (`background-image` or `mask-image`)
@@ -481,6 +596,7 @@ impl ElementCx<'_, '_> {
             clip: BoxModelBox::ContentBox,
             origin: BoxModelBox::ContentBox,
             attachment: Attachment::Scroll,
+            scrolled: None,
         };
         self.draw_image_layer(scene, &layer);
     }
@@ -508,18 +624,6 @@ impl ElementCx<'_, '_> {
             // (`BaseDocument::used_image` gives what is in an `image-set()`, and the computed value
             // what is in a `light-dark()`)
             ImageOf::Set(_) | ImageOf::LightDark(..) => {}
-        }
-    }
-
-    fn draw_solid_bg(
-        &self,
-        scene: &mut impl PaintScene,
-        bg_color: Color,
-        shape: impl FnOnce() -> BezPath,
-    ) {
-        if bg_color != Color::TRANSPARENT {
-            // Fill the color
-            scene.fill(Fill::NonZero, self.transform, bg_color, None, &shape());
         }
     }
 
@@ -590,9 +694,9 @@ impl ElementCx<'_, '_> {
             (viewport_rect, transform, viewport_rect)
         } else {
             (
-                self.origin_rect(layer.origin),
+                self.origin_rect(layer),
                 self.transform,
-                self.clip_rect(layer.clip),
+                self.clip_rect(layer),
             )
         };
 
@@ -679,7 +783,7 @@ impl ElementCx<'_, '_> {
         let (origin_rect, base_transform) = if self.layer_is_fixed(layer) {
             self.fixed_positioning_area()
         } else {
-            (self.origin_rect(layer.origin), self.transform)
+            (self.origin_rect(layer), self.transform)
         };
 
         let density = layer.density / f64::from(self.style.effective_zoom());
@@ -707,7 +811,7 @@ impl ElementCx<'_, '_> {
             y: repeat_y,
         } = layer.repeat;
 
-        let clip_rect = self.clip_rect(layer.clip);
+        let clip_rect = self.clip_rect(layer);
         let x = raster_axis_tiling(
             repeat_x,
             origin_rect.x0,
@@ -798,9 +902,9 @@ impl ElementCx<'_, '_> {
             (viewport_rect, transform, viewport_rect)
         } else {
             (
-                self.origin_rect(layer.origin),
+                self.origin_rect(layer),
                 self.transform,
-                self.clip_rect(layer.clip),
+                self.clip_rect(layer),
             )
         };
 
