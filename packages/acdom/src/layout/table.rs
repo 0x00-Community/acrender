@@ -2011,6 +2011,13 @@ fn is_proper_child(level: Tabular, display: Display) -> bool {
 /// comments, `display: none` children and unstyled elements left out
 fn tabular_children(doc: &mut BaseDocument, container_id: NodeId, out: &mut Vec<NodeId>) {
     let node = &doc.nodes[container_id];
+    // (those of the table itself are up to date, `collect_layout_children`)
+    let is_part = |display: Display| display.is_contents() || display.inside().is_table_part();
+    if node.is_element() && node.display_style().is_some_and(is_part) {
+        super::construct::flush_pseudo_elements(doc, container_id);
+        doc.nodes[container_id].remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+    }
+    let node = &doc.nodes[container_id];
     let child_ids: Vec<NodeId> = node
         .before()
         .into_iter()
@@ -2786,6 +2793,35 @@ mod tests {
         let cell = context.cells[0].node_id;
         assert_eq!(doc.nodes[cell].children.len(), 2);
         assert_eq!(doc.nodes[cell].children[0], doc.nodes[t].before().unwrap());
+    }
+
+    #[test]
+    fn rows_and_row_groups_have_generated_content() {
+        let mut doc = load(
+            "<style>body { margin: 0; font: 16px/20px sans-serif } table { border-spacing: 0 } td { padding: 0 } \
+             .cell::before { content: ''; display: table-cell; width: 30px; height: 30px } \
+             .text::after { content: 'text' }</style>\
+             <table id=empty><tr class=cell></tr></table>\
+             <table id=row><tr id=r><td>x</td></tr></table>\
+             <table id=group><tbody class=text><tr><td>x</td></tr></tbody></table>\
+             <div id=within style='display: table'><div style='display: table-row'>\
+             <b style='display: contents' class=text></b></div></div>",
+        );
+        assert_eq!((rect(&doc, "empty").2, rect(&doc, "empty").3), (30.0, 30.0));
+        assert_eq!(
+            (rect(&doc, "group").3, rect(&doc, "within").3),
+            (40.0, 20.0)
+        );
+        let cells = |doc: &BaseDocument| table(doc, by_id(doc, "row")).cells.len();
+        assert_eq!((rect(&doc, "row").3, cells(&doc)), (20.0, 1));
+        let r = by_id(&doc, "r");
+        let class = crate::QualName::new(None, crate::ns!(), crate::local_name!("class"));
+        doc.mutate().set_attribute(r, class.clone(), "cell");
+        doc.resolve(0.0);
+        assert_eq!((rect(&doc, "row").3, cells(&doc)), (30.0, 2));
+        doc.mutate().clear_attribute(r, class);
+        doc.resolve(0.0);
+        assert_eq!((rect(&doc, "row").3, cells(&doc)), (20.0, 1));
     }
 
     fn style_value(doc: &BaseDocument, node: NodeId, name: &str) -> Option<String> {
