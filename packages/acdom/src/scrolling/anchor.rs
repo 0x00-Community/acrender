@@ -26,10 +26,19 @@ pub(crate) struct ScrollAnchors {
     chosen: Vec<Anchor>,
     /// The geometry the anchors were picked in
     generation: Option<u64>,
-    /// The adjustments of each scroller since it was last scrolled, and how far they went
-    adjusted: Vec<(ScrollTarget, u32, f64)>,
+    adjusted: Vec<Adjusted>,
     /// The scrollers a layout moved, not yet asked for
     moved: Vec<NodeId>,
+}
+
+/// The adjustments of a scroller since it was last scrolled
+struct Adjusted {
+    scroller: ScrollTarget,
+    count: u32,
+    /// How far they went
+    sum: f64,
+    /// What offsets in whole pixels left out of it
+    left: f64,
 }
 
 struct Anchor {
@@ -69,7 +78,8 @@ impl ScrollAnchors {
     /// A script or a user scrolled `scroller`: another box is the anchor from now on
     pub(crate) fn scrolled(&mut self, scroller: ScrollTarget) {
         self.generation = None;
-        self.adjusted.retain(|(of, ..)| *of != scroller);
+        self.adjusted
+            .retain(|adjusted| adjusted.scroller != scroller);
     }
 
     /// The box `node` has another style: one that sizes or places it suppresses the adjustment
@@ -204,8 +214,10 @@ impl BaseDocument {
     }
 
     fn scroll_anchor_of(&self, scroller: ScrollTarget) -> Option<Anchor> {
-        let gave_up = |(of, count, sum): &(ScrollTarget, u32, f64)| {
-            *of == scroller && *count >= ADJUSTMENTS && sum.abs() / f64::from(*count) < NOWHERE
+        let gave_up = |of: &Adjusted| {
+            of.scroller == scroller
+                && of.count >= ADJUSTMENTS
+                && of.sum.abs() / f64::from(of.count) < NOWHERE
         };
         if self.scroll_anchors.adjusted.iter().any(gave_up) {
             return None;
@@ -528,13 +540,28 @@ impl BaseDocument {
             if std::mem::take(&mut anchor.suppressed) || by.abs() < 1.0 / 64.0 {
                 return true;
             }
+            let of_it = |adjusted: &Adjusted| adjusted.scroller == anchor.scroller;
+            let adjusted = &mut self.scroll_anchors.adjusted;
+            let index = adjusted.iter().position(of_it).unwrap_or_else(|| {
+                adjusted.push(Adjusted {
+                    scroller: anchor.scroller,
+                    count: 0,
+                    sum: 0.0,
+                    left: 0.0,
+                });
+                adjusted.len() - 1
+            });
+            let left = std::mem::take(&mut adjusted[index].left);
             let (before, range) = self.scroll_state(anchor.scroller, true);
-            let mut offset = before;
+            let mut wanted = before;
             match anchor.flow.block {
-                0 => offset.x += by,
-                _ => offset.y += by,
+                0 => wanted.x += by + left,
+                _ => wanted.y += by + left,
             }
-            let offset = range.clamp(offset);
+            let wanted = range.clamp(wanted);
+            let offset = self.on_whole_pixels(wanted);
+            self.scroll_anchors.adjusted[index].left =
+                along(wanted, anchor.flow.block) - along(offset, anchor.flow.block);
             if offset == before {
                 return true;
             }
@@ -547,14 +574,9 @@ impl BaseDocument {
                     y: offset.y - before.y,
                 },
             );
-            let adjusted = &mut self.scroll_anchors.adjusted;
-            match adjusted.iter_mut().find(|(of, ..)| *of == anchor.scroller) {
-                Some((_, count, sum)) => {
-                    *count += 1;
-                    *sum += by;
-                }
-                None => adjusted.push((anchor.scroller, 1, by)),
-            }
+            let adjusted = &mut self.scroll_anchors.adjusted[index];
+            adjusted.count += 1;
+            adjusted.sum += by;
             true
         });
         self.scroll_anchors.chosen = chosen;

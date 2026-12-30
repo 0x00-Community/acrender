@@ -338,6 +338,40 @@ fn a_container_stays_with_its_snap_area() {
     page.settle();
 }
 
+/// WPT's css-scroll-snap/overscroll-snap
+#[test]
+fn a_container_stays_at_the_end_of_an_area_larger_than_it() {
+    let mut page = Page::new(
+        "<style>#s { scroll-snap-type: y mandatory } #a { height: 340.5px; scroll-snap-align: start }</style>\
+         <div id=s class=s><div id=a></div></div>",
+    );
+    let s = page.id("s");
+    page.doc.scroll_node_by(s, 0.0, -400.0, |_| {});
+    page.settle();
+    assert_eq!(page.at("s").1, 241.0);
+    page.style("a", "color: red; width: 90px");
+    page.settle();
+    assert_eq!(page.at("s").1, 241.0);
+}
+
+#[test]
+fn a_smooth_scroll_never_goes_back() {
+    let mut page = Page::new(LINES);
+    let s = page.id("s");
+    for (from, to) in [(200.0, 100.0), (0.0, 150.0)] {
+        page.scroll("s", from);
+        page.doc.scroll_to(s, 0.0, to, ScrollBehavior::Smooth);
+        let mut last = from;
+        for _ in 0..4000 {
+            page.after(0.0005);
+            let at = page.at("s").1;
+            assert!((at - last) * (to - from) >= 0.0, "{last} -> {at}");
+            last = at;
+        }
+        assert_eq!(last, to);
+    }
+}
+
 #[test]
 fn snap_changes_are_told() {
     let mut page = Page::new(SNAP);
@@ -371,6 +405,19 @@ fn what_is_seen_stays_when_something_above_grows() {
     page.style("top", "height: 70px");
     assert_eq!(page.at("s").1, 150.0);
     assert_eq!(page.doc.take_scrolled_by_layout(), [page.id("s")]);
+}
+
+#[test]
+fn parts_of_a_pixel_above_what_is_seen_add_up() {
+    let mut page = Page::new(LINES);
+    page.scroll("s", 100.0);
+    let at: Vec<f64> = (1..=8)
+        .map(|n| {
+            page.style("top", &format!("height: {}px", 20.0 + 0.25 * f64::from(n)));
+            page.at("s").1
+        })
+        .collect();
+    assert_eq!(at, [100.0, 101.0, 101.0, 101.0, 101.0, 102.0, 102.0, 102.0]);
 }
 
 #[test]

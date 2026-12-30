@@ -1061,9 +1061,15 @@ impl BaseDocument {
                 ((now - start_time) / running.duration).clamp(0.0, 1.0)
             };
             let eased = ease_in_out_cubic(progress);
+            let scale = f64::from(self.viewport.scale());
+            // (to the very pixel on the way, or it would go back by what an offset may be out)
+            let passes = |from: f64, to: f64| match progress < 1.0 {
+                true => ((from + (to - from) * eased) * scale).round() / scale,
+                false => to,
+            };
             let at = self.scroll_state(running.target, true).1.clamp(Point {
-                x: running.start.x + (running.end.x - running.start.x) * eased,
-                y: running.start.y + (running.end.y - running.start.y) * eased,
+                x: passes(running.start.x, running.end.x),
+                y: passes(running.start.y, running.end.y),
             });
             if self.write_scroll_offset(running.target, at, &mut |_| {}) {
                 self.scroll_anchors_scrolled(running.target);

@@ -331,9 +331,10 @@ impl BaseDocument {
                         start,
                         end: own.end - view.start,
                     },
+                    // (offsets are whole pixels, its ends too then)
                     covers: (own.len() > port.len()).then(|| Span {
-                        start: between(start, least, most),
-                        end: between(end, least, most),
+                        start: self.whole_pixels(between(start, least, most)),
+                        end: self.whole_pixels(between(end, least, most)),
                     }),
                     seen: Span {
                         start: across.start - view.end,
