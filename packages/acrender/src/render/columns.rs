@@ -96,6 +96,15 @@ impl ElementCx<'_, '_> {
     /// What the box shows of what it holds: `clip` of each part, cut where the box goes on
     pub(super) fn clip_of_parts(&self, clip: &OverflowClip) -> BezPath {
         let path = self.path_of_parts(|frame| clip_path(frame, clip, self.scale));
+        // the line of a field is cut to the content box along it, and as high as it is over the padding
+        if self.text_input.is_some() && self.node.is_one_line_field() {
+            let (content, padding) = (self.frame.content_box, self.frame.padding_box);
+            let port = match self.node.writing_mode().is_vertical() {
+                true => Rect::new(padding.x0, content.y0, padding.x1, content.y1),
+                false => Rect::new(content.x0, padding.y0, content.x1, padding.y1),
+            };
+            return cut_to(&path, port);
+        }
         let bars = self.node.scrollbar_insets();
         if bars == taffy::Rect::ZERO {
             return path;

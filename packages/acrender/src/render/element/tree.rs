@@ -216,13 +216,16 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             .is_some();
         // acrender: by its used overflow: the element whose overflow the viewport takes (the
         // root element, or the body) clips nothing itself, the window clips the viewport
-        let clip = match is_text_input || is_sub_doc {
-            true => Some(OverflowClip {
-                from: VisualBox::ContentBox,
-                margin: 0.0,
-                cuts: taffy::Point { x: true, y: true },
-            }),
-            false => node.overflow_clip(),
+        let all_of = |from| OverflowClip {
+            from,
+            margin: 0.0,
+            cuts: taffy::Point { x: true, y: true },
+        };
+        let clip = match (is_text_input, is_sub_doc) {
+            // (the text of one that is scrolled shows in the padding; see `clip_of_parts` for one line)
+            (true, _) => Some(all_of(VisualBox::PaddingBox)),
+            (false, true) => Some(all_of(VisualBox::ContentBox)),
+            (false, false) => node.overflow_clip(),
         };
 
         // Apply padding/border offset to inline root

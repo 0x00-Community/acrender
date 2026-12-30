@@ -344,7 +344,8 @@ impl Node {
         style.groups.text_indent().length.resolve(content / zoom) * zoom
     }
 
-    fn is_one_line_field(&self) -> bool {
+    /// Whether this is a text field with one line
+    pub fn is_one_line_field(&self) -> bool {
         let element = self.element_data();
         let input = element.and_then(|element| element.text_input_data());
         input.is_some_and(|input| !input.is_multiline)

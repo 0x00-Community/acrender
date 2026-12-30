@@ -289,6 +289,23 @@ fn css2_clip_rect() {
 }
 
 #[test]
+fn text_fields_show_text_in_their_padding() {
+    let of = |field: &str, css: &str| {
+        first_clip(&format!(
+            "<style>body {{ margin: 0 }} input, textarea {{ display: block; margin: 0; width: 50px; height: 5px; \
+             padding: 10px; border: 2px solid; {css} }}</style>{field}"
+        ))
+    };
+    // one line is cut along it
+    let line = of("<input value=a>", "");
+    assert!(near(line, Rect::new(12.0, 2.0, 62.0, 27.0)), "{line:?}");
+    let round = of("<input value=a>", "border-radius: 8px");
+    assert!(near(round, Rect::new(12.0, 2.0, 62.0, 27.0)), "{round:?}");
+    let lines = of("<textarea>a</textarea>", "overflow: hidden");
+    assert!(near(lines, Rect::new(2.0, 2.0, 72.0, 27.0)), "{lines:?}");
+}
+
+#[test]
 fn linear_gradient_geometry_and_stops() {
     let commands = paint(
         "<style>body { margin: 0 } div { width: 100px; height: 50px;
