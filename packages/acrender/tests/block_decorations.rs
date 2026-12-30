@@ -2,7 +2,7 @@
 //! text. What is expected was measured in Chrome 159
 mod support;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 
 use acde_scene::{RenderCommand, Scene};
 use acdom::BaseDocument;
@@ -113,7 +113,7 @@ fn a_change_of_the_lines_paints_the_text_in_the_blocks_again() {
     let mut cache = acrender::PaintCache::default();
     let mut shown = |doc: &mut BaseDocument| {
         let (mut scene, mut pieces) = (Scene::new(), Vec::new());
-        let none = HashSet::new();
+        let none = HashSet::default();
         let size = (1.0, 400, 600);
         acrender::paint_scene_cached(&mut scene, &mut pieces, doc, size, &mut cache, true, &none);
         let in_pieces = pieces

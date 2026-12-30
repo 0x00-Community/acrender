@@ -16,11 +16,12 @@
 
 mod support;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use acde_scene::{RenderCommand, Scene};
 use acdom::BaseDocument;
+use acdom::maps::HashSet;
 use support::dump::{self, Dumper};
 
 /// Differences below this (relative for numbers above 1) are float noise, not a different paint
@@ -126,7 +127,7 @@ fn check_cache(
     scale: f32,
     size: (u32, u32),
 ) {
-    let none = HashSet::new();
+    let none = HashSet::default();
     let mut reference = Scene::new();
     acrender::paint_scene_reference(
         &mut reference,

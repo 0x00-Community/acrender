@@ -5,7 +5,7 @@
 
 mod support;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -126,7 +126,7 @@ fn cached_and_fresh(
     doc: &mut BaseDocument,
     cache: &mut acrender::PaintCache,
 ) -> (Vec<String>, Vec<String>) {
-    let none = HashSet::new();
+    let none = HashSet::default();
     let size = (1.0, 800, 600);
     let mut fresh = Scene::new();
     acrender::paint_scene_reference(&mut fresh, doc, size, true, &none);

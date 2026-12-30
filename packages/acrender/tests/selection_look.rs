@@ -3,9 +3,9 @@
 mod support;
 
 use acde_scene::{Paint, RenderCommand, Scene};
+use acdom::maps::HashSet;
 use acdom::{BaseDocument, LocalName, QualName, ns};
 use kurbo::Shape as _;
-use std::collections::HashSet;
 
 type Rgb = (u8, u8, u8);
 
@@ -209,7 +209,7 @@ fn the_cached_paint_follows_the_rules_of_the_selection() {
     let mut cache = acrender::PaintCache::default();
     let mut painted = |doc: &mut BaseDocument| {
         let (mut scene, mut pieces) = (Scene::new(), Vec::new());
-        let (size, none) = ((1.0, 800, 600), HashSet::new());
+        let (size, none) = ((1.0, 800, 600), HashSet::default());
         acrender::paint_scene_cached(&mut scene, &mut pieces, doc, size, &mut cache, true, &none);
         let commands = pieces
             .iter()

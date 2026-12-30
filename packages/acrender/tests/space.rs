@@ -6,7 +6,7 @@
 mod raster;
 mod support;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 
 use acde_scene::{RenderCommand, Scene};
 use acdom::BaseDocument;
@@ -46,7 +46,7 @@ impl Page {
 
     /// The frame, which is the same painted whole and from the fragments of the one before
     fn frame(&mut self) -> Vec<RenderCommand> {
-        let none = HashSet::new();
+        let none = HashSet::default();
         let size = (1.0, SIZE.0, SIZE.1);
         let mut whole = Scene::new();
         acrender::paint_scene_reference(&mut whole, &mut self.doc, size, true, &none);

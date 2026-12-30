@@ -6,7 +6,7 @@
 
 mod support;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 
 use acde_scene::{RenderCommand, Scene};
 use acdom::BaseDocument;
@@ -28,7 +28,7 @@ fn check(
     cache: &mut acrender::PaintCache,
     what: &str,
 ) -> Vec<RenderCommand> {
-    let none = HashSet::new();
+    let none = HashSet::default();
     let mut reference = Scene::new();
     acrender::paint_scene_reference(&mut reference, doc, (1.0, 400, 600), true, &none);
     let (mut scene, mut pieces) = (Scene::new(), Vec::new());

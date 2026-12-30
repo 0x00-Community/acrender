@@ -2,7 +2,7 @@
 #[path = "support/mod.rs"]
 mod support;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 
 use acde_scene::{RenderCommand, Scene};
 use acdom::{QualName, local_name, ns};
@@ -36,7 +36,7 @@ fn a_thousand_nested_boxes_are_painted() {
         drop(m);
         doc.resolve(0.0);
 
-        let (size, none) = ((1.0, 300, 300), HashSet::new());
+        let (size, none) = ((1.0, 300, 300), HashSet::default());
         let mut whole = Scene::new();
         acrender::paint_scene_reference(&mut whole, &mut doc, size, false, &none);
         assert_eq!(fills(&whole.commands), 1, "{style}");

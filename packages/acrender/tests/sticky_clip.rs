@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 
 use acde_scene::{Paint, RenderCommand, Scene};
 use acdom::BaseDocument;
@@ -73,7 +73,7 @@ fn painted_whole(doc: &mut BaseDocument) -> Vec<Rect> {
 
 fn painted_cached(doc: &mut BaseDocument, cache: &mut acrender::PaintCache) -> Vec<Rect> {
     let (mut scene, mut pieces) = (Scene::new(), Vec::new());
-    let none = HashSet::new();
+    let none = HashSet::default();
     acrender::paint_scene_cached(
         &mut scene,
         &mut pieces,

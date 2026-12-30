@@ -5,7 +5,7 @@
 mod raster;
 mod support;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 
 use acde_scene::Scene;
 use acdom::{BaseDocument, qual_name};
@@ -46,7 +46,7 @@ impl Page {
 
     /// The cached frame, checked against the page painted whole
     fn picture(&mut self) -> Picture {
-        let none = HashSet::new();
+        let none = HashSet::default();
         let size = self.size();
         let mut whole = Scene::new();
         acrender::paint_scene_reference(&mut whole, &mut self.doc, size, true, &none);
@@ -215,7 +215,7 @@ fn a_backdrop_filter_is_the_one_of_the_group_alone() {
     page.picture();
     let mut scene = Scene::new();
     let size = page.size();
-    acrender::paint_scene_reference(&mut scene, &mut page.doc, size, true, &HashSet::new());
+    acrender::paint_scene_reference(&mut scene, &mut page.doc, size, true, &HashSet::default());
     let filters = scene.commands.iter().filter_map(|command| match command {
         acde_scene::RenderCommand::PushLayer(layer) => layer.backdrop_filter.as_deref(),
         _ => None,

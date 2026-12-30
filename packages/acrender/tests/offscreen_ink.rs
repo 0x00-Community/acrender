@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 
 use acde_scene::{Paint, RenderCommand, Scene};
 
@@ -13,7 +13,7 @@ use acde_scene::{Paint, RenderCommand, Scene};
 fn paint(html: &str) -> [Vec<RenderCommand>; 2] {
     let mut doc = support::load(html, support::config(400, 300, 1.0, None));
     doc.resolve(0.0);
-    let none = HashSet::new();
+    let none = HashSet::default();
     let mut reference = Scene::new();
     acrender::paint_scene_reference(&mut reference, &mut doc, (1.0, 400, 300), true, &none);
     let mut cache = acrender::PaintCache::default();

@@ -6,7 +6,7 @@
 
 mod support;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 
 use acde_scene::{Paint, RenderCommand, Scene};
 use acdom::traits::shell::{ColorScheme, Viewport};
@@ -29,7 +29,7 @@ fn page(svg: &str) -> BaseDocument {
 
 /// The page painted whole, after checking that the cached frame is the same
 fn paint(doc: &mut BaseDocument, cache: &mut acrender::PaintCache) -> Vec<RenderCommand> {
-    let none = HashSet::new();
+    let none = HashSet::default();
     let mut whole = Scene::new();
     acrender::paint_scene_reference(&mut whole, doc, PAGE, true, &none);
     let (mut scene, mut pieces) = (Scene::new(), Vec::new());
@@ -155,7 +155,7 @@ fn copies_of_copies_of_boxes_come_to_an_end() {
     }
     let mut doc = page(&inner);
     let mut scene = Scene::new();
-    acrender::paint_scene_reference(&mut scene, &mut doc, PAGE, true, &HashSet::new());
+    acrender::paint_scene_reference(&mut scene, &mut doc, PAGE, true, &HashSet::default());
     assert!(scene.commands.len() < 1 << 22, "{}", scene.commands.len());
 }
 

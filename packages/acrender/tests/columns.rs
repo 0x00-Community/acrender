@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 
 use acde_scene::{Paint, RenderCommand, Scene};
 use acdom::BaseDocument;
@@ -66,7 +66,7 @@ fn painted_whole(doc: &mut BaseDocument) -> Shown {
 
 fn painted_cached(doc: &mut BaseDocument, cache: &mut acrender::PaintCache) -> Shown {
     let (mut scene, mut pieces) = (Scene::new(), Vec::new());
-    let none = HashSet::new();
+    let none = HashSet::default();
     let size = (1.0, 400, 300);
     acrender::paint_scene_cached(&mut scene, &mut pieces, doc, size, cache, true, &none);
     let mut commands = scene.commands;
