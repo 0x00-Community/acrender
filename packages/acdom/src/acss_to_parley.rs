@@ -602,19 +602,19 @@ pub(crate) fn line_break_config(
     }
 }
 
+/// The `line-height` of what is styled `style`, on a screen of `scale`
+pub(crate) fn parley_line_height(style: &ComputedStyle, scale: f32) -> parley::LineHeight {
+    line_height(style, scale).map_or(parley::LineHeight::NORMAL, parley::LineHeight::Absolute)
+}
+
 pub(crate) fn style(
     span_id: NodeId,
     style: &ComputedStyle,
     lang: Option<&str>,
     scale: f32,
 ) -> parley::TextStyle<'static, 'static, TextBrush> {
-    let groups = &style.groups;
-    let zoom = style.effective_zoom();
     let font_size = font_size(style);
-    let line_height = match *groups.line_height() {
-        ComputedLineHeight::Normal => parley::LineHeight::NORMAL,
-        _ => parley::LineHeight::Absolute(used_line_height(style, font_size, zoom, scale)),
-    };
+    let line_height = parley_line_height(style, scale);
     let families = font_families(style);
 
     let parley_engine::LineBreakConfig {

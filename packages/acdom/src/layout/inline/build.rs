@@ -1046,7 +1046,10 @@ fn build_with_marks(
                     has_more = None;
                     let has_line = has_line(builder, &line_ends, last_on_line);
                     let before = (builder.text(), last_on_line);
-                    let line = spans.line_height_of_break(has_line, before);
+                    let own = element.and_then(|element| nodes[element].style());
+                    let line = spans.line_height_of_break(has_line, before).map(|around| {
+                        own.map_or(around, |own| acss_to_parley::parley_line_height(own, scale))
+                    });
                     add_break(builder, bidi, breaks, line);
                     // (where the break ends in the text, until all of that is there)
                     line_breaks.extend(element.map(|element| (builder.text().len(), element)));

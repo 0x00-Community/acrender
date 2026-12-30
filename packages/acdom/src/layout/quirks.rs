@@ -725,6 +725,9 @@ mod tests {
             ),
             ("<br>".to_owned(), 30.0, 30.0),
             ("a<br><br>b".to_owned(), 90.0, 90.0),
+            ("<br style='line-height:5px'>".to_owned(), 5.0, 30.0),
+            ("<b><br style='line-height:2'></b>".to_owned(), 40.0, 30.0),
+            ("a<br style='line-height:5px'>b".to_owned(), 60.0, 60.0),
             (format!("<pre>{picture}\n{picture}</pre>"), 10.0, 60.0),
             (
                 format!("<p style='display:list-item'>{picture}"),
