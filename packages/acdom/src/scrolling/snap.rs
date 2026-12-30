@@ -2,7 +2,7 @@
 //! its snap areas is aligned: a script's scroll goes there at once, a user's stops there once the
 //! input has come to rest, and what a layout moves is followed.
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 
 use acss::ComputedStyle;
 use acss::properties::keywords::ScrollSnapStop;
@@ -853,7 +853,7 @@ impl BaseDocument {
 
     /// The areas their scrollers are snapped to in each axis, or would be
     pub(crate) fn snapped_now(&self) -> [HashSet<NodeId>; 2] {
-        let mut snapped = [HashSet::new(), HashSet::new()];
+        let mut snapped = [HashSet::default(), HashSet::default()];
         for &target in self.scroll_snap.snapped.keys() {
             let areas = self.areas_ahead(target);
             for (snapped, area) in snapped.iter_mut().zip(areas) {

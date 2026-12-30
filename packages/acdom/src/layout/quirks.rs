@@ -7,7 +7,7 @@
 //!   some at the end of cells (<https://html.spec.whatwg.org/#margin-collapsing-quirks>).
 //!
 //! They are found before each layout of such a page, and what changed is laid out again.
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use acss::properties::keywords::Float;
 use acss::values::length::SizeOf;
@@ -129,7 +129,7 @@ impl LayoutPassState<'_> {
         if !self.doc.quirks_mode() || self.frame().is_vertical() {
             if !self.doc.quirk_boxes.is_empty() {
                 let before = std::mem::take(&mut self.doc.quirk_boxes);
-                self.change_quirks(before, QuirkBoxes::new());
+                self.change_quirks(before, QuirkBoxes::default());
             }
             return;
         }
@@ -141,7 +141,7 @@ impl LayoutPassState<'_> {
             is_filled: false,
         };
         let page = self.filled_page(dom_node_id(root), page);
-        let mut found = QuirkBoxes::new();
+        let mut found = QuirkBoxes::default();
         let of_root = self.fill((&before, &mut found), page.as_ref(), viewport);
         self.walk(&mut found, dom_node_id(root), page.as_ref(), of_root);
         self.change_quirks(before, found);

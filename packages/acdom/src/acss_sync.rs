@@ -52,7 +52,7 @@ pub(crate) struct AcssSync {
     /// acrender: the user-agent sheets the engine was made with, for the standalone documents'
     ua: Option<crate::UserAgentStyles>,
     /// acrender: the standalone documents, by the node standing in for each (see standalone.rs)
-    standalone: std::cell::RefCell<std::collections::HashMap<NodeId, standalone::Standalone>>,
+    standalone: std::cell::RefCell<crate::maps::HashMap<NodeId, standalone::Standalone>>,
 }
 
 impl Drop for AcssSync {

@@ -1,6 +1,6 @@
+use crate::maps::HashMap;
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::BaselineSource;
-use std::collections::HashMap;
 use taffy::{
     AvailableSpace, CompactLength, CoreStyle as _, LayoutInput, LayoutPartialTree as _,
     MaybeMath as _, MaybeResolve as _, Overflow, ResolveOrZero as _, RunMode, Size,
@@ -178,7 +178,7 @@ impl LayoutPassState<'_> {
         let root = &self.nodes[root_id];
         let rtl = self.child_layout_style(root).direction() == taffy::Direction::Rtl;
         let frame = self.frame();
-        let mut shifts = HashMap::new();
+        let mut shifts = HashMap::default();
         let font_reach =
             |node: &crate::Node| 2.0 * node.style().map_or(0.0, |style| style.font_size());
         let mut layers = crate::node::SpanLayers {
@@ -913,8 +913,8 @@ pub(crate) fn span_layer_bounds(
     HashMap<NodeId, taffy::Rect<f32>>,
     HashMap<NodeId, (usize, usize)>,
 ) {
-    let mut bounds: HashMap<NodeId, taffy::Rect<f32>> = HashMap::new();
-    let mut lines: HashMap<NodeId, (usize, usize)> = HashMap::new();
+    let mut bounds: HashMap<NodeId, taffy::Rect<f32>> = HashMap::default();
+    let mut lines: HashMap<NodeId, (usize, usize)> = HashMap::default();
     if text.span_layers.spans.is_empty() {
         return (bounds, lines);
     }

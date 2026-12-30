@@ -5,7 +5,7 @@
 //! beyond its em box. Where the lines do not leave that, they are put further apart once they are
 //! broken ([`moved`]), and the first one further down. As in Chrome a mark may be in the room that is
 //! free on the line before, and for the first line in the padding and the margin over the box.
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use acss::ComputedStyle;
 use acss::values::text::{TextEmphasisPosition, TextEmphasisStyle};
@@ -236,7 +236,7 @@ pub(super) fn place(text: &mut TextLayout) {
     if text.emphasis.marks.is_empty() {
         return;
     }
-    let mut ems: HashMap<(u64, u32), f32> = HashMap::new();
+    let mut ems: HashMap<(u64, u32), f32> = HashMap::default();
     for line in text.layout.lines() {
         // (whether the last stretch goes on with what follows)
         let mut goes_on = false;
@@ -370,7 +370,7 @@ pub(super) fn moved(
     if emphasis.is_empty() && annotations.is_empty() {
         return None;
     }
-    let mut ems: HashMap<(u64, u32), f32> = HashMap::new();
+    let mut ems: HashMap<(u64, u32), f32> = HashMap::default();
     let count = inline.layout.len() - usize::from(inline.ends_with_no_line());
     let mut moved = Vec::with_capacity(inline.layout.len());
     let mut beyond = Vec::with_capacity(count);

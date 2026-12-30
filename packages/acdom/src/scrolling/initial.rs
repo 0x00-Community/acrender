@@ -1,7 +1,7 @@
 //! acrender: `scroll-initial-target` (css-scroll-snap-2): a scroller nothing has scrolled yet shows
 //! the first element in it that asks for it.
 
-use std::collections::HashSet;
+use crate::maps::HashSet;
 
 use acss::ComputedStyle;
 use acss::properties::keywords::ScrollInitialTarget;
@@ -63,7 +63,7 @@ impl BaseDocument {
         let targets = self.initial_scrolls.targets.iter().copied();
         let mut targets: Vec<NodeId> = targets.filter(shown).collect();
         targets.sort_by(|a, b| self.compare_document_order(*a, *b));
-        let mut done: HashSet<ScrollTarget> = HashSet::new();
+        let mut done: HashSet<ScrollTarget> = HashSet::default();
         for node in targets {
             let Some(scroller) = self.scroller_of(node) else {
                 continue;

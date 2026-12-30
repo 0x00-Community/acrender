@@ -6,8 +6,9 @@
 //! to the next in the order of time, so the changes that follow from one another are seen whatever
 //! the time between two frames is.
 
+use crate::maps::{HashMap, HashSet};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, VecDeque};
 
 use super::clock::{Condition, INDEFINITE, Moment, Time, after, clock_value, conditions, is_space};
 use crate::traits::node_id::NodeId;
@@ -589,7 +590,7 @@ impl Timeline {
     /// Looks for the intervals of the animations in `work`, whose instance times changed, and of
     /// those that depend on them
     fn settle(&mut self, work: VecDeque<usize>, left: &mut usize) {
-        let mut waiting = HashSet::new();
+        let mut waiting = HashSet::default();
         let mut work: VecDeque<usize> = work.into_iter().filter(|i| waiting.insert(*i)).collect();
         while let Some(index) = work.pop_front() {
             if *left == 0 {

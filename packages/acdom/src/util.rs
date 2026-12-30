@@ -30,7 +30,7 @@ type SvgKey = (Arc<str>, Option<Box<str>>);
 #[derive(Default)]
 struct SvgEntries {
     /// the images and their estimated bytes
-    images: std::collections::HashMap<SvgKey, (crate::node::SvgImageData, usize)>,
+    images: crate::maps::HashMap<SvgKey, (crate::node::SvgImageData, usize)>,
     /// all of those
     bytes: usize,
 }

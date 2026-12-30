@@ -18,7 +18,7 @@
 //! What a slot is given is worked out by [`BaseDocument::update_slots`], at the start of each
 //! resolve and when the embedder asks. Links to a removed node are taken out at once.
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use markup5ever::{QualName, local_name, ns};
 use thin_vec::ThinVec;
@@ -708,7 +708,7 @@ impl BaseDocument {
             }
             return given;
         }
-        let mut names: HashMap<&str, usize> = HashMap::new();
+        let mut names: HashMap<&str, usize> = HashMap::default();
         for (at, &slot) in slots.iter().enumerate() {
             names.entry(self.nodes[slot].name_of_slot()).or_insert(at);
         }
@@ -849,7 +849,7 @@ impl BaseDocument {
     /// After a panic: forgets the links to nodes that are gone, and has every shadow tree worked
     /// out again
     pub(crate) fn repair_shadow_links(&mut self) {
-        let live: std::collections::HashSet<NodeId> = self.nodes.iter().map(|(id, _)| id).collect();
+        let live: crate::maps::HashSet<NodeId> = self.nodes.iter().map(|(id, _)| id).collect();
         let alive = |id: &NodeId| live.contains(id);
         let mut roots = Vec::new();
         for (id, node) in self.nodes.iter_mut() {

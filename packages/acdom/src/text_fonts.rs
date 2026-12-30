@@ -3,8 +3,8 @@
 //! (`@font-feature-values`) and those of its `@font-face`. Text in a font that is not the first of its
 //! element is then a part with properties of its own (Parley knows one size and one list of features for
 //! all fonts of a style).
+use crate::maps::HashMap;
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 use acss::ComputedStyle;
 use acss::properties::keywords::FontVariantEmoji;
@@ -537,7 +537,7 @@ impl Fonts {
     /// The families the system picks for the symbols in `text` that no font of its style `has`, by where
     /// they are. It picks them for runs of one script, which emoji are in none of (`symbol_families`)
     fn picked(&self, text: &str, has: impl Fn(char) -> bool) -> HashMap<usize, &'static str> {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         let (Some(language), Some(base)) = (&self.symbols, self.fonts.get(self.first)) else {
             return out;
         };
@@ -673,9 +673,9 @@ impl FontsOfText {
         font_ctx: &mut FontContext,
         scale: f32,
     ) -> Self {
-        let mut found = HashMap::new();
+        let mut found = HashMap::default();
         // (what all the texts of an element ask for)
-        let mut asked: HashMap<NodeId, Asks> = HashMap::new();
+        let mut asked: HashMap<NodeId, Asks> = HashMap::default();
         for (id, asks) in &elements {
             let known = asked.entry(*id).or_default();
             *known = known.and(*asks);

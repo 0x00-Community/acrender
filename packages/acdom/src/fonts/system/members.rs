@@ -17,7 +17,7 @@
 //! family is only filed again when its files hold no other family's faces and loading them makes
 //! exactly the family it was, so no other family changes.
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -180,7 +180,7 @@ struct Tied {
 fn tied_families(collection: &Collection) -> Vec<Tied> {
     let mut probe = collection.clone();
     let ids: Vec<FamilyId> = probe.family_ids().collect();
-    let mut faces_in_file: HashMap<SourceId, usize> = HashMap::new();
+    let mut faces_in_file: HashMap<SourceId, usize> = HashMap::default();
     let mut tied = Vec::new();
     for id in ids {
         let Some(family) = probe.family(id) else {

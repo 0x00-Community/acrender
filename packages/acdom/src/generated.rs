@@ -8,7 +8,7 @@
 //! quote, and style containment, which scopes both) and their ancestors, and runs only when one of
 //! them came, went or changed. An element whose values changed is built again.
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 
 use acss::properties::Affects;
 use acss::values::content::{ContentOf, CounterStyle, ItemOf, Quotes};
@@ -363,7 +363,7 @@ impl BaseDocument {
         let mut users = std::mem::take(&mut self.generated.users);
         users.retain(|&id| self.nodes.contains_key(id));
         // the elements to go through: those that take part and what they are in
-        let mut within = HashSet::with_capacity(users.len() * 2);
+        let mut within = HashSet::with_capacity_and_hasher(users.len() * 2, Default::default());
         for &user in &users {
             let mut at = Some(user);
             while let Some(node) = at.and_then(|id| self.nodes.get(id))

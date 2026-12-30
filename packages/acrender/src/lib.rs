@@ -21,7 +21,7 @@ mod text;
 mod tiles;
 mod values;
 
-use std::collections::HashSet;
+use acdom::maps::HashSet;
 
 use acde_scene::{PaintScene, Scene};
 use acdom::{BaseDocument, NodeId, util::Color};

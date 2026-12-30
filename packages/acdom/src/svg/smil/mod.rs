@@ -17,7 +17,7 @@ mod tests;
 mod timing;
 mod value;
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 
 use markup5ever::{LocalName, ns};
 
@@ -474,7 +474,7 @@ impl Smil {
         self.effects.clear();
         let mut elements: Vec<NodeId> = self.elements.iter().copied().collect();
         elements.sort_by(|&a, &b| doc.tree_order(a, b));
-        let mut of_svg: HashMap<NodeId, Vec<Entry>> = HashMap::new();
+        let mut of_svg: HashMap<NodeId, Vec<Entry>> = HashMap::default();
         for node in elements {
             let Some(element) = doc.nodes.get(node).and_then(|n| n.element_data()) else {
                 continue;
@@ -543,7 +543,7 @@ impl Smil {
 
     /// What the elements that are animated show now
     fn values(&mut self, doc: &BaseDocument) -> HashMap<NodeId, Shown> {
-        let mut out: HashMap<NodeId, Shown> = HashMap::new();
+        let mut out: HashMap<NodeId, Shown> = HashMap::default();
         for fragment in self.fragments.values() {
             for (animation, progress) in fragment.timeline.sandwich() {
                 let Some(effect) = self.effects.get(&animation) else {

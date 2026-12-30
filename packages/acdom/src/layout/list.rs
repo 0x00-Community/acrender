@@ -412,7 +412,7 @@ impl crate::Node {
 /// and weight, then by identity (acss shares the group between the styles of one rule set) or
 /// value (an inline style has a group of its own)
 #[derive(Default)]
-pub(crate) struct Struts(std::collections::HashMap<u64, Vec<Strut>>);
+pub(crate) struct Struts(crate::maps::HashMap<u64, Vec<Strut>>);
 
 struct Strut {
     font: std::sync::Arc<acss::properties::Font>,

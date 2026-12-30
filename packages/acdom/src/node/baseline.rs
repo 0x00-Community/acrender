@@ -5,7 +5,7 @@
 //! element's background (acrender) both place an element's piece of a line about its baseline
 //! there, from what on the line tells it
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use super::Node;
 use crate::NodeId;
@@ -59,7 +59,7 @@ impl<'a> BaselineChains<'a> {
     pub fn new(root: &'a Node) -> Self {
         Self {
             root,
-            found: HashMap::new(),
+            found: HashMap::default(),
         }
     }
 

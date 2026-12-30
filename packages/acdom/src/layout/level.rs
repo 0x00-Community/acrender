@@ -7,7 +7,7 @@
 //! where their baselines are then. The second time each has as much more margin at that side as puts its
 //! baseline where that of the furthest one is, so that lines and tracks have room for them.
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use acss::values::align::AlignValue;
 use acss_taffy::{Frame, LevelSide, StyleFlags, level_by_last};
@@ -513,7 +513,7 @@ impl BaseDocument {
         let turn = if is_last { -1.0 } else { 1.0 };
         let items = self.items_in_flow(lanes);
         // What is at the edge of each column: one with a baseline before others
-        let mut at_edge: HashMap<u16, (bool, f32, f32)> = HashMap::new();
+        let mut at_edge: HashMap<u16, (bool, f32, f32)> = HashMap::default();
         for ((item, layout), place) in items.iter().zip(layouts).zip(places) {
             let (top, height) = (layout.location.y, layout.size.height);
             let own = self.baseline_along(lanes, *item, height, is_last);
@@ -674,7 +674,7 @@ impl LayoutPassState<'_> {
         let container = dom_node_id(node_id);
         self.levels.notes.push(Notes {
             container,
-            layouts: HashMap::new(),
+            layouts: HashMap::default(),
             tracks: None,
         });
         let looked_at = LayoutInput {
@@ -713,7 +713,7 @@ impl LayoutPassState<'_> {
         tracks: &[(usize, usize)],
     ) {
         let node = &self.nodes[container];
-        let mut furthest: HashMap<(usize, bool), f32> = HashMap::new();
+        let mut furthest: HashMap<(usize, bool), f32> = HashMap::default();
         let mut found = Vec::new();
         for wish in wishes {
             let (Some(layout), Some(tracks)) = (layouts.get(wish.index), tracks.get(wish.index))

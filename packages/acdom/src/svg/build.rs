@@ -1,8 +1,8 @@
 //! The walk from an `<svg>` down: which elements are rendered, in what coordinate system, and what
 //! wraps their pictures
 
+use crate::maps::HashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use acde_scene::peniko::{BlendMode, Compose, Mix};
@@ -427,9 +427,9 @@ impl<'d> Builder<'d> {
             measuring: false,
             measured: None,
             used_context: false,
-            shared: HashMap::new(),
-            chains: HashMap::new(),
-            ramps: HashMap::new(),
+            shared: HashMap::default(),
+            chains: HashMap::default(),
+            ramps: HashMap::default(),
             text: None,
             dashes: MAX_DASHES,
             marks: MAX_MARKS.min(room / PARTS_OF_MARK),

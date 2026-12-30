@@ -87,6 +87,7 @@ mod iframe;
 mod image_color; // acrender
 /// Integration of taffy and the DOM.
 mod layout;
+pub mod maps; // acrender
 mod moving; // acrender
 mod mutator;
 pub mod object_fit; // acrender

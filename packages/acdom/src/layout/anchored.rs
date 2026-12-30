@@ -9,8 +9,8 @@
 //! options it fits in is its [`Placement`]. A box whose placement changed has its containing block
 //! laid out again, which places it as any other: `BaseDocument::placed_style` is the style layout
 //! reads.
+use crate::maps::{HashMap, HashSet};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use acss::ComputedStyle;

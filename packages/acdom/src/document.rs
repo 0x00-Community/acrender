@@ -5,6 +5,7 @@ use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::layout::offset::Offset;
 use crate::layout::replaced::IntrinsicSizes;
+use crate::maps::{HashMap, HashSet};
 use crate::mutator::ViewportMut;
 use crate::net::{Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler};
 use crate::node::{
@@ -30,7 +31,7 @@ use parley::PlainEditorDriver;
 use smallvec::SmallVec;
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::str::FromStr;
@@ -549,7 +550,7 @@ impl BaseDocument {
         let media_type = config.media_type.unwrap_or_default();
         let mut nodes = Box::new(NodeTree::new());
         nodes.default_lang = config.default_lang.clone(); // acrender
-        let nodes_to_id = HashMap::new();
+        let nodes_to_id = HashMap::default();
 
         let base_url = config
             .base_url
@@ -584,7 +585,7 @@ impl BaseDocument {
             acss: crate::acss_sync::AcssSync::with_user_agent_styles(&ua_styles),
             ua_sheets: Vec::new(),
             nodes_to_id,
-            nodes_to_name: HashMap::new(),
+            nodes_to_name: HashMap::default(),
             viewport,
             media_type,
             printing: None, // acrender
@@ -618,18 +619,18 @@ impl BaseDocument {
             moving_images: HashSet::default(),
             images_move_at: None,
             subdocs_wake_at: None,
-            sub_document_nodes: HashSet::new(),
-            canvas_pictures: HashMap::new(),
+            sub_document_nodes: HashSet::default(),
+            canvas_pictures: HashMap::default(),
             view_transition: None,
             page_base: None,
             unshown_parts: None,
             shadows: Default::default(),
-            content_sizes: HashMap::new(),
-            content_limits: HashMap::new(),
-            quirk_boxes: HashMap::new(),
+            content_sizes: HashMap::default(),
+            content_limits: HashMap::default(),
+            quirk_boxes: HashMap::default(),
             root_box: None,
             anchored: Default::default(),
-            too_large_across: HashMap::new(),
+            too_large_across: HashMap::default(),
             #[cfg(feature = "svg")]
             svg_files: Default::default(),
             #[cfg(feature = "svg")]
@@ -639,12 +640,12 @@ impl BaseDocument {
             #[cfg(feature = "svg")]
             svg_ledger: Default::default(),
             skip_iframe_content: config.skip_iframe_content,
-            iframe_loads: HashMap::new(),
+            iframe_loads: HashMap::default(),
 
             deferred_construction_nodes: Vec::new(),
-            spaces: HashSet::new(),
-            offsets: HashMap::new(),
-            image_cache: HashMap::new(),
+            spaces: HashSet::default(),
+            offsets: HashMap::default(),
+            image_cache: HashMap::default(),
             laid_out_viewport: None,
             hover_geometry_generation: 0,
             svg_cache: Default::default(),
@@ -657,7 +658,7 @@ impl BaseDocument {
             font_faces_dirty: false,
             font_face_changes: 0,
             image_order: Default::default(),
-            pending_images: HashMap::new(),
+            pending_images: HashMap::default(),
             pending_style_image_nodes: Vec::new(),
             pending_content_images: Vec::new(),
             base_selects: Default::default(),
@@ -666,7 +667,7 @@ impl BaseDocument {
             file_inputs: Default::default(),
             placeholders: Default::default(),
             top_layer: Vec::new(),
-            pending_critical_resources: HashSet::new(),
+            pending_critical_resources: HashSet::default(),
             links_block_rendering: true,
             defers_lazy_images: false,
             lazy_images: Default::default(),
@@ -675,11 +676,11 @@ impl BaseDocument {
             screen_changed_for_images: false,
             resized_images: Default::default(),
             defers_image_updates: false,
-            sheet_loads: HashMap::new(),
-            enabled_links: HashSet::new(),
+            sheet_loads: HashMap::default(),
+            enabled_links: HashSet::default(),
             preferred_sheets: None,
             settled_sheets: Vec::new(),
-            sheet_sources: HashMap::new(),
+            sheet_sources: HashMap::default(),
             net_provider,
             navigation_provider,
             shell_provider,
@@ -687,18 +688,18 @@ impl BaseDocument {
             abort_signal: config.abort_signal,
             hovered_scrollbar: None,
             hovered_resizer: None,
-            scrollbar_activity: HashMap::new(),
+            scrollbar_activity: HashMap::default(),
             animation_clock: 0.0,
-            scrolled_nodes: HashSet::new(),
+            scrolled_nodes: HashSet::default(),
             laid_out_page: (0.0, 0.0),
-            sized_by_page: HashSet::new(),
+            sized_by_page: HashSet::default(),
             sticky_nodes: Vec::new(),
             float_cuts: Default::default(),
-            sticky_shifted: HashSet::new(),
-            stuck_lines: HashSet::new(),
-            carried_by_spans: HashMap::new(),
+            sticky_shifted: HashSet::default(),
+            stuck_lines: HashSet::default(),
+            carried_by_spans: HashMap::default(),
             scrolled_areas_moved: false,
-            sticky_part_boxes: HashMap::new(),
+            sticky_part_boxes: HashMap::default(),
             scroll_animations: Vec::new(),
             exact_scroll: None,
             scroll_serial: 0,
@@ -1816,7 +1817,7 @@ impl BaseDocument {
     /// later resolve would panic again. Drops those references, forgets all derived layout / paint
     /// structure and marks everything for restyle, reconstruction and relayout.
     pub fn repair_after_panic(&mut self) {
-        let live: std::collections::HashSet<NodeId> = self.nodes.iter().map(|(id, _)| id).collect();
+        let live: crate::maps::HashSet<NodeId> = self.nodes.iter().map(|(id, _)| id).collect();
         let alive = |id: &NodeId| live.contains(id);
         for (_, node) in self.nodes.iter_mut() {
             node.children.retain(|id| alive(id));
@@ -3705,7 +3706,7 @@ impl BaseDocument {
             // elements and the hyphens
             let controls = &inline_layout.bidi_controls;
             let boxes = inline_layout.layout.inline_boxes();
-            let edges: std::collections::HashSet<usize> = boxes
+            let edges: crate::maps::HashSet<usize> = boxes
                 .filter(|ibox| crate::node::InlineEdge::of(ibox.id).is_some())
                 .map(|ibox| ibox.index)
                 .collect();

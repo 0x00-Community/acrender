@@ -14,7 +14,8 @@
 //! - Annotations need room as the marks of `text-emphasis` do (`emphasis::moved`).
 //!
 //! An annotation does not follow its base onto a second line: it is over what is on the first one.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use acss::ComputedStyle;
@@ -957,9 +958,9 @@ impl Row {
 fn annotations(text: &TextLayout) -> Vec<Annotation> {
     let pairs = &text.rubies.pairs;
     let mut found: Vec<Annotation> = Vec::with_capacity(pairs.len());
-    let mut fonts: HashMap<(u64, u32), f32> = HashMap::new();
+    let mut fonts: HashMap<(u64, u32), f32> = HashMap::default();
     let mut lines: Vec<LineItems> = Vec::new();
-    let mut rooms: HashMap<u64, (usize, Range<f32>)> = HashMap::new();
+    let mut rooms: HashMap<u64, (usize, Range<f32>)> = HashMap::default();
     for (index, line) in text.layout.lines().enumerate() {
         let baseline = line.metrics().baseline;
         let mut items = Vec::new();

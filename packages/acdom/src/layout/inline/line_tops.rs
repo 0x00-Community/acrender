@@ -3,7 +3,7 @@
 //! under each other as high as they are (three of `line-height: 19.2px` end at 57.6px), and are
 //! rounded together with the box when they are painted.
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use crate::node::{LineSpace, TextBrush, TextLayout};
 use parley::layout::PositionedLayoutItem;
@@ -118,7 +118,7 @@ impl TextLayout {
     /// The same of its atomic boxes, which some are at the ends of the lines and not on their baselines
     pub(super) fn parts_of_boxes(&self) -> impl Fn(usize, u64) -> f32 + use<> {
         let at_ends = match self.line_parts.is_empty() {
-            true => HashMap::new(),
+            true => HashMap::default(),
             false => at_ends(&self.layout),
         };
         let parts = self.line_parts.clone();

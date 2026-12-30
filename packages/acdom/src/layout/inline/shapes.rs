@@ -7,8 +7,8 @@ mod image;
 #[cfg(test)]
 mod tests;
 
+use crate::maps::HashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use acss::values::shape::{GeometryBox, ShapeOutsideOf};

@@ -1,7 +1,7 @@
 //! acrender: acdom's SVG tree ([`acdom::svg`]) painted into a scene
 
+use acdom::maps::HashMap;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -42,7 +42,7 @@ struct Patterns<'s> {
 impl<'s> Patterns<'s> {
     fn new(again: &'s Allowance) -> Self {
         Self {
-            tiles: HashMap::new(),
+            tiles: HashMap::default(),
             budget: Budget::new(again.clone()),
             again,
         }

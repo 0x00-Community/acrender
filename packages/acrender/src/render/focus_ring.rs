@@ -24,7 +24,7 @@ pub(super) fn region_contours(rects: &[Rect]) -> Vec<Vec<Point>> {
 /// [`region_contours`], with the steps it took: the nodes of the tree it visited and the edges it
 /// followed round, so that its cost can be bounded by its work rather than by the clock.
 fn swept(rects: &[Rect]) -> (Vec<Vec<Point>>, usize) {
-    use std::collections::HashMap;
+    use acdom::maps::HashMap;
     let rects: Vec<Rect> = rects
         .iter()
         .copied()
@@ -44,12 +44,12 @@ fn swept(rects: &[Rect]) -> (Vec<Vec<Point>>, usize) {
         .collect();
     events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     // the edges, by the corner each leaves from (`f64::to_bits` of x and y)
-    let mut next: HashMap<(u64, u64), Vec<Point>> = HashMap::new();
+    let mut next: HashMap<(u64, u64), Vec<Point>> = HashMap::default();
     let bits = |p: Point| (p.x.to_bits(), p.y.to_bits());
     let mut edge = |from: Point, to: Point| next.entry(bits(from)).or_default().push(to);
     // the sides of the union going on down the page, by their x's index: since when, and whether
     // the union is to their right (a left side, run up the page) or left (a right side, down)
-    let mut sides: HashMap<usize, (f64, bool)> = HashMap::new();
+    let mut sides: HashMap<usize, (f64, bool)> = HashMap::default();
     let mut e = 0;
     while e < events.len() {
         let y = events[e].0;

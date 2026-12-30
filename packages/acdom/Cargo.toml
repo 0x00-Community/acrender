@@ -53,6 +53,7 @@ serde = { workspace = true }
 markup5ever = { workspace = true }
 smallvec = { workspace = true }
 thin-vec = { workspace = true }
+rustc-hash = { workspace = true }
 
 # DioxusLabs dependencies
 taffy = { workspace = true }

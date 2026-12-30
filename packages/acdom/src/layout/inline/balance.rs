@@ -5,8 +5,8 @@
 //! Text with hyphens in words, or with edges repeated on every line, is broken in the least room that takes no more
 //! lines instead, and so is text with very many places to break it at.
 
+use crate::maps::HashMap;
 use parley::{BreakLines, BreakReason, BreakerState, YieldData};
-use std::collections::HashMap;
 
 use crate::node::{TextBrush, TextLayout};
 

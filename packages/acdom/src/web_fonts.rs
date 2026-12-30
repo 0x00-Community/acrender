@@ -5,7 +5,7 @@
 //! registered with the document's font collection under its family and descriptors, and what was laid
 //! out with other fonts is laid out again.
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -1732,7 +1732,7 @@ mod tests {
             .list
             .iter()
             .map(|face| face.made.as_ref().unwrap().id());
-        assert_eq!(shown.collect::<std::collections::HashSet<_>>().len(), 2);
+        assert_eq!(shown.collect::<crate::maps::HashSet<_>>().len(), 2);
     }
 
     /// Go Mono is 12px a character at 20px, Go Regular less

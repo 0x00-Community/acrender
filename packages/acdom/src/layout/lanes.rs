@@ -271,7 +271,7 @@ impl LayoutPassState<'_> {
         self.turn_tracks_back(lanes, &mirror, pivots);
 
         let children = self.nodes[lanes].layout_children.borrow().clone();
-        let mut moved = std::collections::HashMap::new();
+        let mut moved = crate::maps::HashMap::default();
         for child in children.into_iter().flatten() {
             let node = &mut self.nodes[child];
             if node.is_out_of_flow() || node.taffy_display() == taffy::Display::None {

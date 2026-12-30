@@ -7,7 +7,7 @@
 //! (`acss::Engine::set_import_sheet`); a `<link>`'s load waits for them (see `net::SheetLoad`).
 //! Its `@font-face` rules come from acss (`acss::Engine::font_faces`).
 
-use std::collections::HashSet;
+use crate::maps::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
@@ -208,7 +208,7 @@ impl BaseDocument {
             node_id,
             NodeSheet {
                 id,
-                requested: HashSet::new(),
+                requested: HashSet::default(),
                 key: None,
                 disabled: false,
                 media,
@@ -381,7 +381,7 @@ impl BaseDocument {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use crate::maps::HashMap;
     use std::sync::{Arc, Mutex};
 
     use crate::traits::net::{Bytes, NetHandler, NetProvider, Request};

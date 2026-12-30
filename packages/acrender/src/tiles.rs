@@ -29,7 +29,7 @@ struct Left {
     told: Cell<bool>,
     /// where the documents of the SVG images shown so far are
     #[cfg(feature = "svg")]
-    shown: std::cell::RefCell<std::collections::HashSet<usize>>,
+    shown: std::cell::RefCell<acdom::maps::HashSet<usize>>,
 }
 
 impl Allowance {

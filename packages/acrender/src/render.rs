@@ -17,8 +17,8 @@ mod resizer; // acrender
 mod table_parts; // acrender
 pub(crate) mod transition; // acrender
 
+use acdom::maps::HashSet;
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::kurbo_css::CssBox;
@@ -173,7 +173,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             scrollport_cull: true,
             canvas: true,
             pieces: RefCell::new(Vec::new()),
-            pinned: HashSet::new(),
+            pinned: HashSet::default(),
             pinned_pieces: RefCell::new(Vec::new()),
             shown: dom.shown_in_transition().collect(),
             entered: std::cell::Cell::new(0),
@@ -624,7 +624,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 .get(node_id)
                 .and_then(|f| f.refs.get(i).copied())
         };
-        let mut ensured = HashSet::new();
+        let mut ensured = HashSet::default();
         for r in (0..).map_while(at) {
             if !ensured.insert(r.node) {
                 continue;

@@ -2,7 +2,7 @@
 //! decoration line there is left out around them. A glyph takes one stretch, from the leftmost to
 //! the rightmost its outline is in the band, as Skia (Chrome) has it
 
-use std::collections::HashMap;
+use acdom::maps::HashMap;
 
 use acdom::fonts::Synthetic;
 use acdom::node::TextBrush;

@@ -9,7 +9,7 @@
 //! What there is of them follows from styles, `overflow` and where the elements are, so a resolve
 //! looks at all of them again ([`BaseDocument::resolve_scroll_parts`]) when one of those changed,
 //! before the boxes are built. What belongs to what is as in Chrome 159.
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 
 use acss::properties::Affects;
 use acss::properties::keywords::{Overlay, Position};
@@ -402,8 +402,8 @@ impl BaseDocument {
 
         // what is beside the containers first: the groups say which markers there are
         let owners = &self.nodes.scroll_parts.owners;
-        let mut old_markers = HashSet::new();
-        let mut old_others = HashSet::new();
+        let mut old_markers = HashSet::default();
+        let mut old_others = HashSet::default();
         for (&part, &(_, pseudo)) in owners {
             match pseudo {
                 Pseudo::ScrollMarker => old_markers.insert(part),

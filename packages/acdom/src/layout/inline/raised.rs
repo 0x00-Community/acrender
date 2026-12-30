@@ -1,7 +1,7 @@
 //! acrender: the atomic boxes that `vertical-align` moves off the baseline of what they are in. Parley moves them
 //! by whole pixels, and by lengths it does not scale; what they have on the baseline is theirs to say.
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use parley::{AlignmentBaseline, BaselineShift, InlineBox, Layout, VerticalAlign};
 
@@ -39,7 +39,7 @@ impl RaisedBoxes {
         font_ctx: &mut FontContext,
         scale: f32,
     ) -> Self {
-        let mut found = HashMap::new();
+        let mut found = HashMap::default();
         let boxes = layout.inline_boxes().map(|it| (it.id, it.vertical_align));
         let boxes: Vec<(u64, VerticalAlign)> = boxes.collect();
         for (index, (id, align)) in boxes.into_iter().enumerate() {

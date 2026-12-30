@@ -1,7 +1,7 @@
 //! acrender: a frame from the fragments it is made of (see `cache`): each goes where the boxes
 //! around it put it, or where it is seen when they are in space (see acdom `layout::space`)
 
-use std::collections::HashMap;
+use acdom::maps::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -322,7 +322,7 @@ struct Parts {
 
 /// The planes among `planes` that are cut
 fn parts_of(planes: &[Plane]) -> HashMap<NodeId, Parts> {
-    let mut all: HashMap<NodeId, Parts> = HashMap::new();
+    let mut all: HashMap<NodeId, Parts> = HashMap::default();
     for (i, plane) in planes.iter().enumerate() {
         let Some(part) = &plane.part else {
             continue;

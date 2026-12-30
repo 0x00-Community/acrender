@@ -11,7 +11,7 @@
 //! Elements that are layers ([`layers_inline`]) are laid out as a block around it all instead
 //! (`NodeFlags::IS_SPLIT_INLINE`), as they paint in one piece, and so are those with nothing for a line
 //! in them.
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use crate::layout::construct::{LayoutChildren, forget_boxes};
 use crate::layout::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC};

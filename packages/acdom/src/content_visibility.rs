@@ -1,7 +1,7 @@
 //! acrender: `content-visibility: auto` (css-contain-2 §4): the contents of an element far off the screen are
 //! skipped, neither built nor laid out nor painted, until they are near it.
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 
 use acss::ComputedStyle;
 use acss::properties::keywords::ContentVisibility;

@@ -2,7 +2,7 @@
 //! acss itself, see sheets.rs): each element's presentational hints and inline style, and the base
 //! URL. Done before each restyle, handing over only what changed since the last time.
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 
 use super::id;
 use crate::hints::Hints;

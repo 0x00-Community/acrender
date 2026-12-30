@@ -1,6 +1,6 @@
 //! The glyphs of a `<text>`: shaped as one line by Parley, cut into the units SVG positions
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -197,7 +197,7 @@ impl Builder<'_> {
         builder.set_base_direction(base_direction(root));
         // the styles of each span in its fonts, and the ones for its upright characters and its smaller
         // capitals
-        let mut styles: HashMap<(usize, Place, bool, bool), u16> = HashMap::new();
+        let mut styles: HashMap<(usize, Place, bool, bool), u16> = HashMap::default();
         let mut push = |builder: &mut parley::StyleRunBuilder<'_, _>, kind| {
             if let Some(known) = styles.get(&kind) {
                 return *known;

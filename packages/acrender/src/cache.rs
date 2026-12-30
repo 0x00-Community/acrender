@@ -13,8 +13,8 @@
 //! its references still point at boundaries. Form controls, iframes, canvases and custom widgets
 //! are re-recorded every frame.
 use crate::filters::Reach;
+use acdom::maps::HashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use acde_scene::RenderCommand;
@@ -457,7 +457,7 @@ impl Builder {
         let is_boundary = |id: NodeId| doc.get_node(id).is_some_and(PaintCache::is_boundary);
         let mut ids: Vec<NodeId> = Vec::new();
         if let Some(table) = node.table_context() {
-            let in_layers: std::collections::HashSet<NodeId> = (table.parts())
+            let in_layers: acdom::maps::HashSet<NodeId> = (table.parts())
                 .filter(|part| is_boundary(*part))
                 .flat_map(|part| table.held_by(part))
                 .collect();
@@ -563,16 +563,16 @@ impl Default for PaintCache {
 impl PaintCache {
     pub fn new(limit: usize) -> Self {
         Self {
-            fragments: HashMap::new(),
+            fragments: HashMap::default(),
             key: None,
             frame: 0,
             limit,
             runs: Vec::new(),
             prev_runs: Vec::new(),
-            places: HashMap::new(),
-            prev_places: HashMap::new(),
+            places: HashMap::default(),
+            prev_places: HashMap::default(),
             continuous: false,
-            recorded: HashMap::new(),
+            recorded: HashMap::default(),
             stats: CacheStats::default(),
         }
     }
@@ -652,7 +652,7 @@ impl PaintCache {
         &mut self,
         doc: &BaseDocument,
         node: NodeId,
-        (selection, pinned): (&Selections<'_>, &std::collections::HashSet<NodeId>),
+        (selection, pinned): (&Selections<'_>, &acdom::maps::HashSet<NodeId>),
         placement: Affine,
         viewport: Rect,
     ) -> bool {

@@ -6,7 +6,7 @@
 //! ComputeStickyOffset`: right before left, bottom before top) and are kept apart from the layout
 //! so that a relayout always starts from the box's place in the flow.
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use crate::BaseDocument;
 use crate::layout::table::TableContext;
@@ -283,7 +283,7 @@ impl BaseDocument {
         table_id: NodeId,
         table: &TableContext,
     ) -> HashMap<NodeId, Vec<NodeId>> {
-        let mut boxes: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+        let mut boxes: HashMap<NodeId, Vec<NodeId>> = HashMap::default();
         for &boxed in self.nodes[table_id].hoisted_children.borrow().iter() {
             let part =
                 std::iter::successors(self.nodes.get(boxed).and_then(|node| node.parent), |&up| {

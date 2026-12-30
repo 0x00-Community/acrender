@@ -1,6 +1,6 @@
 //! Fills and strokes: colours, gradients, patterns, and the paints of a context element
 
-use std::collections::HashSet;
+use crate::maps::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -162,7 +162,7 @@ impl<'d> Builder<'d> {
             return chain.clone();
         }
         let mut chain = Vec::new();
-        let mut known = HashSet::new();
+        let mut known = HashSet::default();
         let mut next = Some(node);
         while let Some(node) = next {
             let Some(element) = self

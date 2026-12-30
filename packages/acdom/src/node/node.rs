@@ -3195,8 +3195,8 @@ impl Node {
     /// inline elements and `display: contents`, not into atomic boxes, whose content has lines of
     /// its own), each with whether it and the elements between it and this one sit on the
     /// baseline (`vertical-align: baseline`). One walk down, with a stack of its own
-    fn inline_content_on_baseline(&self, root: NodeId) -> std::collections::HashMap<NodeId, bool> {
-        let mut found = std::collections::HashMap::from([(self.id, true)]);
+    fn inline_content_on_baseline(&self, root: NodeId) -> crate::maps::HashMap<NodeId, bool> {
+        let mut found = crate::maps::HashMap::from_iter([(self.id, true)]);
         let mut pending = vec![(self.id, true)];
         while let Some((id, on_baseline)) = pending.pop() {
             let node = self.with(id);

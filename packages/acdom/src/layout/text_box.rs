@@ -15,7 +15,7 @@
 //! box after an empty one, as in Chrome 159.
 //!
 //! [`Node::trimmed_content_area`]: crate::Node::trimmed_content_area
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 use std::sync::PoisonError;
 
 use acss::ComputedStyle;
@@ -192,8 +192,8 @@ impl BaseDocument {
         }
         let mut boxes = std::mem::take(&mut trims.boxes);
         boxes.retain(|&id| self.nodes.contains_key(id));
-        let mut roots: HashMap<NodeId, Trim> = HashMap::new();
-        let mut inline = HashMap::new();
+        let mut roots: HashMap<NodeId, Trim> = HashMap::default();
+        let mut inline = HashMap::default();
         for &id in &boxes {
             let node = &self.nodes[id];
             let Some((style, display)) = node.style().zip(node.display_style()) else {

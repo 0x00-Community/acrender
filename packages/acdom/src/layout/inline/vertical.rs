@@ -3,8 +3,8 @@
 //! laid out as horizontal ones and turned (`node::LineSpace`): a baseline in the middle is one that is
 //! that far under the letters', and text that stands upright is turned back where it is painted.
 use crate::layout::display::LaysOut as _;
+use crate::maps::HashMap;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::ops::Range;
 
 use acss::ComputedStyle;
@@ -417,7 +417,7 @@ impl Upright {
         // (runs are only told of lines)
         layout.break_all_lines(None);
         let mut found: Vec<(Range<usize>, f32)> = Vec::new();
-        let mut spaces = HashMap::new();
+        let mut spaces = HashMap::default();
         let forms = self.widths.len();
         self.measure_combined(layout, text, (&mut found, &mut spaces));
         for run in layout.lines().flat_map(|line| line.runs()) {

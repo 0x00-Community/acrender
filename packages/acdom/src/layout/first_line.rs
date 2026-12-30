@@ -10,7 +10,7 @@
 //! The styles are worked out before the text is built ([`BaseDocument::resolve_first_lines`]), for
 //! every inline element of the root: which of them the line has in it is not known then. Which block
 //! styles the line and what the styles do not reach is as in Chrome 159.
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -302,8 +302,8 @@ impl BaseDocument {
         let mut blocks = std::mem::take(&mut self.nodes.first_lines.blocks);
         blocks.retain(|&block| self.nodes.contains_key(block));
         self.nodes.first_lines.blocks = blocks;
-        let mut roots = HashMap::new();
-        let mut styles = HashMap::new();
+        let mut roots = HashMap::default();
+        let mut styles = HashMap::default();
         for &block in &self.nodes.first_lines.blocks {
             let Some(root) = self.first_line_root(block) else {
                 continue;

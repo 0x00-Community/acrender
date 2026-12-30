@@ -11,7 +11,7 @@
 //! no line ends with would keep the letters on their sides from being shaped together, so once the lines are
 //! known the text is built again without them ([`LayoutPassState::settle_hyphens`]).
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 use std::ops::Range;
 
 use acss::properties::keywords::Hyphens;
@@ -370,7 +370,7 @@ pub(super) fn find(
             })
         })
         .collect();
-    let mut marks: HashMap<NodeId, Mark> = HashMap::new();
+    let mut marks: HashMap<NodeId, Mark> = HashMap::default();
     for place in &places {
         if marks.contains_key(&place.node) {
             continue;

@@ -7,12 +7,12 @@ use acdom::acss::values::decoration::{ComputedThickness, DecorationLine, Thickne
 use acdom::acss::values::display::Display;
 use acdom::acss::values::length::ComputedMargin;
 use acdom::acss::values::text::{ComputedTextDecorationInset, TextDecorationInsetOf};
+use acdom::maps::HashMap;
 use acdom::node::TextLayout;
 use acdom::{BaseDocument, NodeId};
 use kurbo::{Affine, BezPath, Cap, Circle, Rect, Shape, Stroke};
 use parley::PositionedLayoutItem;
 use peniko::Fill;
-use std::collections::HashMap;
 
 use super::ink::{self, InkCache, InkRun};
 use super::snap_to_device;
@@ -314,7 +314,7 @@ impl Across {
     pub(super) fn of(doc: &BaseDocument, text: &TextLayout, node: NodeId) -> Self {
         let rtl = text.layout.is_rtl();
         let mut found: Option<Self> = None;
-        let mut known: HashMap<NodeId, bool> = HashMap::new();
+        let mut known: HashMap<NodeId, bool> = HashMap::default();
         for (index, line) in text.layout.lines().enumerate() {
             let strip = acdom::node::hanging_white_space(&line, rtl);
             let mut ends: Option<(f32, f32)> = None;

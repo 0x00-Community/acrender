@@ -15,8 +15,8 @@
 //! rules are first asked for, and its text is written again from there when a tree adopts it after an
 //! edit. An edit of an adopted sheet is made in every copy.
 
+use crate::maps::HashMap;
 use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
 
 use crate::traits::node_id::NodeId;
 

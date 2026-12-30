@@ -115,7 +115,7 @@ pub(crate) struct LayoutPassState<'doc> {
     /// acrender: whether a box holds a line box, for the outside markers of the list items around
     /// it (see `layout::list`), found once per box in this pass rather than once per list item it
     /// is in
-    pub(crate) holds_a_line_box: std::collections::HashMap<crate::NodeId, bool>,
+    pub(crate) holds_a_line_box: crate::maps::HashMap<crate::NodeId, bool>,
     /// acrender: the struts of the list items with an outside marker and no line box (see
     /// `layout::list`), by the font they are of, shaped once per font in this pass rather than
     /// once per list item
@@ -203,7 +203,7 @@ impl<'doc> LayoutPassState<'doc> {
             #[cfg(feature = "writing-mode")]
             orthogonal_percent_basis: None,
             fieldsets: Vec::new(),
-            holds_a_line_box: std::collections::HashMap::new(),
+            holds_a_line_box: crate::maps::HashMap::default(),
             struts: list::Struts::default(),
             disturbances: 0,
             measuring_contents: None,

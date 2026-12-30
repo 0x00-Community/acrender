@@ -1,7 +1,7 @@
 //! What all copies in the SVG of one document take: each `<svg>` and box is limited by itself
 //! (`super::build`), but there may be any number of them
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 
 use super::User;
 use crate::NodeId;
@@ -27,10 +27,10 @@ const WORTH: usize = MOST_WORK / 8;
 impl Default for Ledger {
     fn default() -> Self {
         Self {
-            by: HashMap::new(),
+            by: HashMap::default(),
             total: 0,
             most: MOST_WORK,
-            short: HashSet::new(),
+            short: HashSet::default(),
             freed: 0,
         }
     }
@@ -70,7 +70,7 @@ impl Ledger {
             self.freed = 0;
         }
         if self.freed < WORTH {
-            return HashSet::new();
+            return HashSet::default();
         }
         self.freed = 0;
         std::mem::take(&mut self.short)

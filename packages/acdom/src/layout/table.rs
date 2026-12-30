@@ -99,7 +99,7 @@ struct TableIndex {
 
 impl TableIndex {
     fn new(rows: &[TableRow], cells: &[TableCell]) -> Self {
-        let mut part_rows: HashMap<NodeId, Range<usize>> = HashMap::new();
+        let mut part_rows: HashMap<NodeId, Range<usize>> = HashMap::default();
         for (index, row) in rows.iter().enumerate() {
             part_rows.insert(row.node_id, index..index + 1);
             if let Some(group) = row.group {
@@ -412,7 +412,7 @@ impl LayoutPassState<'_> {
             .enumerate()
             .map(|(index, (id, _))| (*id, index))
             .collect();
-        let mut cell_offsets: HashMap<NodeId, taffy::Point<f32>> = HashMap::new();
+        let mut cell_offsets: HashMap<NodeId, taffy::Point<f32>> = HashMap::default();
         for (part, offset) in offsets {
             let rows = context.rows_of(part);
             let rows_moved = context.rows[rows.clone()].iter().map(|row| row.node_id);
@@ -507,7 +507,7 @@ impl LayoutPassState<'_> {
             None
         };
         let mut by_part: Vec<(NodeId, Vec<taffy::OofCandidate>)> = Vec::new();
-        let mut part_slot: HashMap<NodeId, usize> = HashMap::new();
+        let mut part_slot: HashMap<NodeId, usize> = HashMap::default();
         let mut rest = taffy::OofCandidates::new();
         for candidate in output.oof_candidates.take().as_slice() {
             let Some(part) = claimed_by(self, candidate) else {
@@ -1450,7 +1450,7 @@ impl LayoutPassState<'_> {
             shown: placed.map(|table| PlacedCells {
                 table,
                 left: frame.left,
-                moved: HashMap::new(),
+                moved: HashMap::default(),
                 reach: taffy::Rect::ZERO,
             }),
         };

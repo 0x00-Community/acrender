@@ -23,8 +23,8 @@ mod pieces;
 mod tests;
 
 use crate::layout::display::LaysOut as _;
+use crate::maps::HashMap;
 use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
 
 use acss::properties::keywords::{
     BoxDecorationBreak, BreakAfter, BreakBefore, BreakInside, Clear, ColumnFill, ColumnSpan,
@@ -864,7 +864,7 @@ impl LayoutPassState<'_> {
 
     /// The content of the container `id` but what spans all columns
     fn flow_without(&self, id: crate::NodeId, spanning: &Spanning) -> ColumnFlow {
-        let mut children = HashMap::new();
+        let mut children = HashMap::default();
         let mut after = Vec::new();
         for group in &spanning.groups {
             let siblings = self.nodes[group.parent].layout_children.borrow();
@@ -1000,7 +1000,7 @@ impl Spanners {
     fn flow(&self, container: crate::NodeId) -> ColumnFlow {
         ColumnFlow {
             container,
-            children: HashMap::from([(container, RefCell::new(self.nodes.clone()))]),
+            children: HashMap::from_iter([(container, RefCell::new(self.nodes.clone()))]),
             after: Vec::new(),
         }
     }

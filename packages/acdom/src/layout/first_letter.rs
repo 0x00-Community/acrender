@@ -8,7 +8,7 @@
 //! Which text has the letter follows from the whole block, so every resolve looks for it again before
 //! the boxes are built ([`BaseDocument::resolve_first_letters`]), in the blocks acss has a style for.
 //! What counts as the letter and what is looked through for it is as in Chrome 159.
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 use std::sync::Arc;
 
 use acss::ComputedStyle;

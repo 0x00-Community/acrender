@@ -1,7 +1,7 @@
 //! acrender: the order the children of a box with `reading-flow` are read and gone through in
 //! (css-display-4 §5)
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use acss::properties::keywords::{FlexDirection, Position, ReadingFlow};
 use taffy::DetailedLayoutInfo;

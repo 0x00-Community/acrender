@@ -2,7 +2,7 @@
 //! layout changes something above it: before the layout each scrolled box picks a box it shows,
 //! and after it scrolls by how far that one moved in its content.
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use acss::ComputedStyle;
 use acss::properties::keywords::{Overflow, OverflowAnchor, Position};
@@ -326,7 +326,7 @@ impl BaseDocument {
             }
         };
         let lines = self.lines_of(root, view);
-        let mut counts: HashMap<NodeId, usize> = HashMap::new();
+        let mut counts: HashMap<NodeId, usize> = HashMap::default();
         for (lines, piece) in lines
             .iter()
             .flat_map(|lines| lines.text.pieces.iter().map(move |piece| (lines, piece)))

@@ -7,9 +7,9 @@
 //! ends in. A line starts after the edges of those it starts in, and has less room by the edges of those it
 //! ends in: it is broken again when there is none for them. Unlike in Chrome, which has them stick out then.
 
+use crate::maps::HashMap;
 use parley::layout::{BreakLines, BreakReason, BreakerState, LineBreakData};
 use parley::{ContentWidths, Layout, YieldData};
-use std::collections::HashMap;
 
 use crate::NodeId;
 use crate::node::{InlineEdge, LinePiece, TextBrush, TextLayout, hanging_white_space};
@@ -208,7 +208,7 @@ struct Widths(HashMap<NodeId, [f32; 2]>);
 
 impl Widths {
     fn of_layout(layout: &Layout<TextBrush>) -> Self {
-        let mut widths: HashMap<NodeId, [f32; 2]> = HashMap::new();
+        let mut widths: HashMap<NodeId, [f32; 2]> = HashMap::default();
         for ibox in layout.inline_boxes() {
             if InlineEdge::hyphen_of(ibox.id).is_none()
                 && InlineEdge::marker_of(ibox.id).is_none()

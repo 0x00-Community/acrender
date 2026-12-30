@@ -1,10 +1,10 @@
 use crate::layout::editable::holds_line_when_empty;
+use crate::maps::HashMap;
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::{FontVariantCaps, LineBreak, WordBreak};
 use acss::values::text::OverflowSide;
 use markup5ever::local_name;
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 use parley::{
     FloatedBox, FontContext, InlineBox, LayoutContext, TextWrapMode, TreeBuilder,
@@ -89,8 +89,8 @@ fn wraps_around(nodes: &crate::NodeTree, root: NodeId, one: NodeId, other: NodeI
 /// acrender: what the content of a layout is asked about later: where its empty spans start, and
 /// the boxes out of flow that come after something on their line
 type Marked<'a> = (
-    &'a mut std::collections::HashMap<NodeId, crate::node::SpanStart>,
-    &'a mut std::collections::HashSet<NodeId>,
+    &'a mut crate::maps::HashMap<NodeId, crate::node::SpanStart>,
+    &'a mut crate::maps::HashSet<NodeId>,
     &'a mut Vec<(usize, NodeId)>,
 );
 
@@ -467,7 +467,7 @@ pub(crate) fn build_inline_layout_into(
     };
     // acrender: the directions around an edge are known once the text is there, and so is how wide its
     // punctuation is
-    let (marks, (narrow, differs)) = build((Marks::new(), None));
+    let (marks, (narrow, differs)) = build((Marks::default(), None));
     if differs || !marks.is_empty() {
         build((marks, Some(narrow)));
     }
@@ -759,7 +759,7 @@ fn build_with_marks(
     text_layout.rtl_floats = levels
         .as_ref()
         .map_or_else(Vec::new, |levels| levels.rtl_floats(floats()));
-    let marks = levels.as_ref().map_or_else(Marks::new, |levels| {
+    let marks = levels.as_ref().map_or_else(Marks::default, |levels| {
         levels.marks(boxes(), &text_layout.bidi_controls)
     });
     text_layout.rtl_edges = levels.and_then(|levels| levels.rtl_edges(boxes()));

@@ -7,7 +7,7 @@
 //! and ink are theirs; where they are in it follows from where both are in the table
 //! (`paint_tree::chain_offset`).
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use kurbo::{Rect, Vec2};
 

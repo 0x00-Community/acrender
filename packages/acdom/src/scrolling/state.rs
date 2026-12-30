@@ -3,7 +3,7 @@
 //! It is taken after a layout and answers every restyle until it is taken again, so that a style
 //! that changes it is not asked again within the same one.
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 
 use acss::{ComputedStyle, Edges, ScrollState};
 
@@ -87,7 +87,7 @@ impl BaseDocument {
 
     fn scroll_states_now(&self) -> HashMap<NodeId, ScrollState> {
         if self.scroll_states.containers.is_empty() {
-            return HashMap::new();
+            return HashMap::default();
         }
         let snapped = self.snapped_now();
         self.scroll_states

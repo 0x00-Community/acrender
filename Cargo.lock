@@ -49,6 +49,7 @@ dependencies = [
  "parley_engine",
  "percent-encoding",
  "roxmltree",
+ "rustc-hash 2.1.5",
  "serde",
  "skrifa 0.50.0",
  "slotmap",

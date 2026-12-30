@@ -8,9 +8,9 @@
 //! backgrounds of the highlights, also under the default one. What is highlighted by several has the colour of the last that has one, and
 //! the shadows and the lines of all; `currentcolor` in one that has none is the colour of those under it.
 
+use acdom::maps::HashMap;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use acdom::acss::values::color::{AbsoluteColor, ComputedColor};
@@ -395,7 +395,7 @@ impl<'dom> Selections<'dom> {
         let highlights = doc.text_highlights();
         let any = !highlights.is_empty() && doc.styles_highlights(HighlightOf::Custom(""));
         let mut names = Vec::new();
-        let mut named: HashMap<NodeId, NamedRanges> = HashMap::new();
+        let mut named: HashMap<NodeId, NamedRanges> = HashMap::default();
         for highlight in highlights.iter().filter(|_| any) {
             for &(node, start, end) in &highlight.ranges {
                 let of_node = named.entry(node).or_default();

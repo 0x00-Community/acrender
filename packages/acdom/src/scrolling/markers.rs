@@ -5,7 +5,7 @@
 //!
 //! They are taken after a layout, with what `@container scroll-state()` asks (`scrolling::state`).
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 
 use acss::properties::PhysicalSide;
 use acss::properties::keywords::ScrollTargetGroup;
@@ -205,7 +205,7 @@ impl BaseDocument {
     }
 
     fn marker_states_now(&self) -> HashMap<Marked, State> {
-        let mut now = HashMap::new();
+        let mut now = HashMap::default();
         for (element, side) in self.scroll_buttons() {
             if !self.button_scrolls(element, side) {
                 let button = (element, Some(Pseudo::ScrollButton(side)));

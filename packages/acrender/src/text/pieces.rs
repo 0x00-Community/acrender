@@ -7,7 +7,8 @@
 //! run is in change, or at the end of the line, so that a line costs its runs and its pieces.
 //! What each piece ends up with is what adding each run to it in turn gives
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use acdom::maps::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 use acdom::NodeId;
 use acdom::acss::values::display::{Display, Inside, Outside};
@@ -245,7 +246,7 @@ impl<'a> PainterWalk<'a> {
             root,
             part,
             what,
-            first: HashMap::new(),
+            first: HashMap::default(),
         }
     }
 

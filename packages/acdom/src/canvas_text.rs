@@ -2,8 +2,8 @@
 //! computed as a declaration of the canvas element, and text is laid out as an element styled so
 //! has it, on one line.
 
+use crate::maps::HashMap;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use acss::properties::keywords::FontVariantCaps;

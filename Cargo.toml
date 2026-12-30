@@ -30,6 +30,7 @@ stacker = "=0.1.25"
 atomic_refcell = "=0.1.14"
 smallvec = "=1.16.6"
 thin-vec = "=0.2.21"
+rustc-hash = "=2.1.5"
 
 # Taffy + Parley + Fontations
 # DioxusLabs/taffy stable registry release

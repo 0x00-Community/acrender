@@ -12,9 +12,9 @@
 //!
 //! The room between ideographs and other letters (`autospace`) goes the same way: it is in the text
 //! wherever it is inside of a line, and there is none at the end of one.
+use crate::maps::HashMap;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ops::Range;
 
 use acss::properties::keywords::TextSpacingTrim;

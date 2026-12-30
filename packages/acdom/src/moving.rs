@@ -6,7 +6,7 @@
 //! image that nothing on the screen shows stands still. A `<canvas>` draws the first frame
 //! ([`RasterImageData::data`]), as HTML has it.
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -552,7 +552,7 @@ impl BaseDocument {
             return;
         }
         let mut nodes = std::mem::take(&mut self.moving_images);
-        let mut known: HashMap<usize, (bool, Option<f64>)> = HashMap::new();
+        let mut known: HashMap<usize, (bool, Option<f64>)> = HashMap::default();
         nodes.retain(|&node| {
             let Some(element) = self.nodes.get(node).and_then(|node| node.element_data()) else {
                 return false;

@@ -971,7 +971,7 @@ impl BaseDocument {
             entry.groups.iter().any(|&(span, _)| blended(span))
                 || (entry.inline_root.is_none() && blended(entry.node_id))
         };
-        let contexts: std::collections::HashMap<NodeId, i32> = spans
+        let contexts: crate::maps::HashMap<NodeId, i32> = spans
             .iter()
             .filter(|&&(span, _, _)| self.nodes[span].is_stacking_context_root(false))
             .map(|&(span, _, z_index)| (span, z_index))

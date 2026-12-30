@@ -6,7 +6,7 @@
 //! Glyph ink is not measured: a run's glyphs and decorations are taken to stay within one em of
 //! its piece of the line (its advance across, the line box down), as most fonts' do.
 
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use acss::ComputedStyle;
 use acss::properties::keywords::{BorderStyle, OutlineStyle};
@@ -292,7 +292,7 @@ pub(crate) fn text_ink(
     let mut extent: Option<Rect> = None;
     layers.clear();
     // the reach of the boxes each inline element is in, itself included, up to the root
-    let mut boxes: HashMap<NodeId, Outsets> = HashMap::new();
+    let mut boxes: HashMap<NodeId, Outsets> = HashMap::default();
     let basis = basis as f64;
     let scale = text.layout.scale() as f64;
     let mut outlines = false;

@@ -12,8 +12,8 @@
 //!
 //! Only the last lays anything out for good.
 
+use crate::maps::{HashMap, HashSet};
 use std::cell::{Ref, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use acss::values::flex::GapOf;
@@ -199,10 +199,10 @@ impl Run {
             children: RefCell::new(plan.items.iter().map(|item| item.id).collect()),
             tracks,
             info: None,
-            widths: HashMap::new(),
-            level: HashSet::new(),
+            widths: HashMap::default(),
+            level: HashSet::default(),
             tops: Vec::new(),
-            layouts: HashMap::new(),
+            layouts: HashMap::default(),
         }
     }
 
@@ -766,10 +766,10 @@ impl LayoutPassState<'_> {
             children: RefCell::new(children.clone()),
             tracks: lent.tracks.clone(),
             info: None,
-            widths: HashMap::new(),
-            level: HashSet::new(),
+            widths: HashMap::default(),
+            level: HashSet::default(),
             tops: Vec::new(),
-            layouts: HashMap::new(),
+            layouts: HashMap::default(),
         };
         let (_, mut run) = self.run_step(light(inputs), run);
         if self.keep_within(&children, lent, &mut run) {
@@ -1170,7 +1170,7 @@ impl LayoutPassState<'_> {
                     tracks: sub
                         .lent
                         .laid_out(across, 0.0, state.is_descending(id, across)),
-                    widths: HashMap::new(),
+                    widths: HashMap::default(),
                     tops: Vec::new(),
                     size: Size::ZERO,
                 }),

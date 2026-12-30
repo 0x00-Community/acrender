@@ -11,7 +11,7 @@
 //! top layer. Where an element was and what it showed is recorded; what it is now is painted live, in its
 //! `::view-transition-new()` and not in its own place ([`BaseDocument::shown_in_transition`]).
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -177,7 +177,7 @@ impl BaseDocument {
     /// The elements to capture, in the order they are painted in
     pub fn named_elements(&self) -> Result<Vec<NamedElement>, TransitionError> {
         let mut named = Vec::new();
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         for node in self.layers_in_paint_order() {
             let Some(element) = self.named(node) else {
                 continue;
@@ -411,8 +411,8 @@ impl BaseDocument {
             groups: groups.collect(),
             holder: None,
             root: None,
-            shown: HashSet::new(),
-            hints: HashMap::new(),
+            shown: HashSet::default(),
+            hints: HashMap::default(),
         }));
     }
 
@@ -530,7 +530,7 @@ impl BaseDocument {
                     self.set_constructed_sheet(SHEET, STYLE, "", false, None);
                     self.set_adopted_sheets(Some(host), &[SHEET]);
                 }
-                let groups = HashMap::new();
+                let groups = HashMap::default();
                 self.unshown_parts = Some(Box::new(UnshownParts {
                     host,
                     holder,

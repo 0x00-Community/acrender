@@ -6,6 +6,7 @@ use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::length::ComputedMargin;
 use acdom::fonts::{Synthetic, UprightFont};
+use acdom::maps::HashMap;
 use acdom::node::{CutLine, Kept};
 use acdom::{
     BaseDocument, NodeId,
@@ -14,7 +15,6 @@ use acdom::{
 use kurbo::{Affine, Rect, Vec2};
 use parley::{Layout, Line, PositionedLayoutItem};
 use peniko::Fill;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::color::Color;
@@ -225,11 +225,11 @@ fn draw_inline_pieces<'dom>(
     let mut opened = 0u64;
     // acrender: each element's own content area (ascent, descent), from a run of its own text
     // (in the first line of a block that styles that, and in the others)
-    let mut own: HashMap<TextBrush, (f64, f64)> = HashMap::new();
+    let mut own: HashMap<TextBrush, (f64, f64)> = HashMap::default();
     let first_line = doc.has_first_line(inline_root_id);
     // acrender: the first and last line each element without edges is on, so that its pieces are
     // cut where it wraps as those of an element with edges are (sides, corners and shadows)
-    let mut lines_of: HashMap<NodeId, (usize, usize)> = HashMap::new();
+    let mut lines_of: HashMap<NodeId, (usize, usize)> = HashMap::default();
     // acrender: whether a run sits on the baseline of an element it is in (`vertical-align`)
     let Some(root) = doc.get_node(inline_root_id) else {
         return late;
@@ -448,7 +448,7 @@ fn draw_inline_pieces<'dom>(
     // line by line, outer elements first, so nested backgrounds sit on top: by how deep they are
     // in the inline root (an edge-less element is first seen at a run, maybe after an edge of an
     // element in it), then by when they opened
-    let mut depths: HashMap<NodeId, usize> = HashMap::new();
+    let mut depths: HashMap<NodeId, usize> = HashMap::default();
     let mut depth = |id: NodeId| -> usize {
         // up to the inline root's child, or to a node already looked at; nested spans cost a
         // step each
@@ -504,7 +504,7 @@ fn draw_inline_pieces<'dom>(
     let mut pieces = Vec::with_capacity(fragments.len());
     // acrender: how wide the pieces of an element with images are in the order they follow each
     // other: its images are placed as if it were in one line (`box-decoration-break: slice`)
-    let mut strips: HashMap<NodeId, Vec<(usize, f64)>> = HashMap::new();
+    let mut strips: HashMap<NodeId, Vec<(usize, f64)>> = HashMap::default();
     for fragment in &fragments {
         let brush = TextBrush {
             id: fragment.node,
@@ -779,7 +779,7 @@ fn repeat_edges(
     if text.clones.sides.is_empty() {
         return;
     }
-    let mut pieces: HashMap<(usize, NodeId), Vec<usize>> = HashMap::new();
+    let mut pieces: HashMap<(usize, NodeId), Vec<usize>> = HashMap::default();
     for (index, fragment) in fragments.iter().enumerate() {
         let of = pieces.entry((fragment.line, fragment.node)).or_default();
         of.push(index);

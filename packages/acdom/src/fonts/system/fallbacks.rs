@@ -181,7 +181,7 @@ pub(crate) fn symbol_families(
 
 #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
 mod picked {
-    use std::collections::HashMap;
+    use crate::maps::HashMap;
     use std::ptr::null;
     use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -314,7 +314,8 @@ mod picked {
 /// them; the cascade list itself ~4 ms, once per process.
 #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
 mod cascade {
-    use std::collections::{HashMap, VecDeque};
+    use crate::maps::HashMap;
+    use std::collections::VecDeque;
     use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
     use icu_properties::props::Script as IcuScript;

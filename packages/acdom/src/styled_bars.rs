@@ -7,7 +7,7 @@
 //! for the bars ([`Room`]), and the parts are placed after it, wherever it is scrolled to
 //! ([`BaseDocument::place_styled_bars`]).
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 use std::sync::Arc;
 
 use acss::properties::keywords::{BorderStyle, Overflow, Resize};

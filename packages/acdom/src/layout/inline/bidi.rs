@@ -12,11 +12,11 @@
 //! that direction before one where what is on its two sides may go in the other.
 use super::breaks::{Object, Sources};
 use crate::NodeId;
+use crate::maps::HashMap;
 use crate::node::{InlineEdge, TextBrush};
 use acss::properties::keywords::Direction;
 use parley::{BaseDirection, TreeBuilder, WhiteSpaceCollapse};
 use parley_engine::{Analysis, AnalysisDataSources, AnalysisOptions, Analyzer};
-use std::collections::HashMap;
 
 /// How many controls may be put around the breaks of one text: each closes and opens all that is open
 const MAX_CONTROLS: usize = 1 << 16;
@@ -352,7 +352,7 @@ impl Levels {
         boxes: impl Iterator<Item = (u64, usize)>,
         controls: &[usize],
     ) -> Marks {
-        let mut marks = Marks::new();
+        let mut marks = Marks::default();
         let mut controls = controls.iter().peekable();
         let mut edges = boxes
             .filter(|(id, _)| {

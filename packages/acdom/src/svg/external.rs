@@ -4,7 +4,7 @@
 //! from there (SVG 2 §5.6). As in Chrome 159 its viewport is 0 x 0 and light, it loads pictures but
 //! neither style sheets nor fonts, and a `<use>` shows nothing of a `data:` URL
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::xml;
@@ -140,7 +140,7 @@ impl Files {
         }
         let file = File {
             state: State::Loading,
-            users: HashSet::new(),
+            users: HashSet::default(),
         };
         self.files.insert(url, file);
     }
@@ -207,7 +207,7 @@ impl BaseDocument {
         file.state = match text {
             Some(text) if xml::parse(&text).is_ok() => State::Loaded {
                 text,
-                documents: HashMap::new(),
+                documents: HashMap::default(),
             },
             _ => State::Unusable,
         };

@@ -6,8 +6,8 @@
 //! to find these places and to have what is cut off somewhere; then once more without that. For a
 //! height (`line-clamp: auto`), the box is measured as cut off at each place, until it is too high.
 //! Where its content is lines alone, `layout::inline` cuts them off itself.
+use crate::maps::HashMap;
 use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
 
 use acss::properties::keywords::{Continue, Float, WebkitBoxOrient};
 use acss::values::display::{Display as AcssDisplay, Inside};

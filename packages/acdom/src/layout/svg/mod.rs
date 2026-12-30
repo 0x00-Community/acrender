@@ -158,7 +158,7 @@ mod inline {
             let placed = built.tree.foreign.iter();
             let placed = placed.map(|p| (p.node, p.size, content * p.transform));
             let mut objects: Vec<(NodeId, (f32, f32), Affine)> = placed.collect();
-            let known: std::collections::HashSet<_> = objects.iter().map(|o| o.0).collect();
+            let known: crate::maps::HashSet<_> = objects.iter().map(|o| o.0).collect();
             let boxes = node.layout_children.borrow();
             let others = boxes.iter().flatten().filter(|id| !known.contains(id));
             // shown nowhere: nothing in it is there to be hit

@@ -6,7 +6,7 @@
 //! What a selector says of the siblings or the content of an element *around* what is not displayed
 //! (`.on + div stop`, `section:has(...) stop`) goes unnoticed until something else changes.
 
-use std::collections::{HashMap, HashSet};
+use crate::maps::{HashMap, HashSet};
 use std::hash::Hash;
 
 use acss::ComputedStyle;
@@ -222,7 +222,7 @@ impl BaseDocument {
     pub(crate) fn svg_drawn_anew(&mut self, node: NodeId) {
         self.svg_refs.touch(node);
         match self.outermost_svg(node) {
-            Some(svg) => self.build_svgs_again(HashSet::from([svg])),
+            Some(svg) => self.build_svgs_again(HashSet::from_iter([svg])),
             None => self.nodes[node].insert_damage(crate::layout::damage::ALL_DAMAGE),
         }
     }
@@ -247,7 +247,7 @@ impl BaseDocument {
         ids: &HashSet<Box<str>>,
     ) -> HashSet<NodeId> {
         let refs = &self.svg_refs;
-        let mut stale = HashSet::new();
+        let mut stale = HashSet::default();
         if restyled {
             let of_rules = refs.by_root.values().chain(refs.by_hidden.values());
             stale.extend(of_rules.flatten());
@@ -267,7 +267,7 @@ impl BaseDocument {
             stale.extend(roots.iter().filter_map(|r| refs.by_root.get(r)).flatten());
         }
         // whether something from each node up was touched
-        let mut known: HashMap<NodeId, bool> = HashMap::new();
+        let mut known: HashMap<NodeId, bool> = HashMap::default();
         for (&hidden, users) in &refs.by_hidden {
             let mut path = Vec::new();
             let mut found = false;

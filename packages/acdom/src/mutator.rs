@@ -1,5 +1,5 @@
+use crate::maps::HashSet;
 use crate::traits::node_id::NodeId;
-use std::collections::HashSet;
 use std::mem;
 use std::ops::{Deref, DerefMut};
 
@@ -115,7 +115,7 @@ impl DocumentMutator<'_> {
             doc,
             eager_op_queue: Vec::new(),
             title_node: None,
-            style_nodes: HashSet::new(),
+            style_nodes: HashSet::default(),
             details: Vec::new(),
             mutations_occurred: false,
             #[cfg(feature = "autofocus")]

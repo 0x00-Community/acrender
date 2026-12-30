@@ -1,7 +1,7 @@
 //! `<foreignObject>`: a box of CSS among the shapes. The document lays it out once, for the first
 //! place the tree shows it; a copy (`<use>`, a pattern, a mask) paints the same box again
 
-use std::collections::HashSet;
+use crate::maps::HashSet;
 use std::sync::Arc;
 
 use acss::ComputedStyle;
@@ -136,7 +136,7 @@ impl Builder<'_> {
         if built.is_empty() {
             return built;
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut out = Vec::new();
         mark(items, at, &mut seen, &mut out);
         out.extend(built.into_iter().filter(|b| seen.insert(b.node)));

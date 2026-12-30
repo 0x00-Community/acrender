@@ -8,7 +8,7 @@
 //! `<input type=number>` and `<input type=search>` always have one: the button beside their text is in it
 //! (field_button.rs).
 
-use std::collections::HashSet;
+use crate::maps::HashSet;
 use std::fmt::Write as _;
 
 use kurbo::Rect;

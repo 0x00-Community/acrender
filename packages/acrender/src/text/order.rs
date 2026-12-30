@@ -8,10 +8,10 @@
 //! which may be more than one, with the sides whose edges are there.
 use super::{LinePart, TextBrush};
 use acdom::acss::values::display::{Display, Inside, Outside};
+use acdom::maps::HashMap;
 use acdom::node::{InlineEdge, TextLayout};
 use acdom::{BaseDocument, NodeId};
 use parley::{Line, PositionedLayoutItem};
-use std::collections::HashMap;
 
 pub(super) enum Step<'a> {
     /// The piece of an element starts, or ends
@@ -141,7 +141,7 @@ pub(super) fn steps<'a>(
     // the elements around the last item, from the outermost, each with whether it has edges, and
     // where each is among them
     let mut open: Vec<(NodeId, bool)> = Vec::new();
-    let mut place_of: HashMap<NodeId, usize> = HashMap::new();
+    let mut place_of: HashMap<NodeId, usize> = HashMap::default();
     let mut last: Option<Place> = None;
     let mut entered = Vec::new();
     for item in line.items().filter(shown) {

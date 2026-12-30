@@ -4,7 +4,8 @@
 //! around it, the table's is half of the widest outer ones on each side, and the table paints them
 //! all, centred on the edges. This is what Chrome does.
 
-use std::collections::{BTreeMap, HashMap};
+use crate::maps::HashMap;
+use std::collections::BTreeMap;
 
 use acss::ComputedStyle;
 use acss::properties::PhysicalSide;
@@ -426,7 +427,7 @@ impl CollapsedBorders {
             });
         };
         let mut active: BTreeMap<usize, usize> = BTreeMap::new();
-        let mut open: HashMap<usize, OpenRun> = HashMap::new();
+        let mut open: HashMap<usize, OpenRun> = HashMap::default();
         let mut touched: Vec<usize> = Vec::new();
         let (mut next_start, mut next_end) = (0, 0);
         for row in 0..row_count {
@@ -666,7 +667,7 @@ impl CollapsedBorders {
             columns,
             vertical,
             horizontal,
-            cells: HashMap::with_capacity(placed.len()),
+            cells: HashMap::with_capacity_and_hasher(placed.len(), Default::default()),
             table: taffy::Rect::zero(),
             rtl,
         };

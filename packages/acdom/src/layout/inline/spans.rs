@@ -1,6 +1,6 @@
 //! acrender: the style spans of inline elements that are open while an inline root's text is built,
 //! which are changed where its first line ends (`layout::first_line`).
-use std::collections::HashMap;
+use crate::maps::HashMap;
 
 use parley::{LineHeight, TextStyle, TreeBuilder, VerticalAlign, WhiteSpaceCollapse};
 

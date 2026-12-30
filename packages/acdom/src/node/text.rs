@@ -55,11 +55,11 @@ pub struct TextLayout {
     /// relatively positioned inline span moves: the offsets of the spans it is in added up, and
     /// its own if it is one; a node not here does not move (see [`shift_of`](Self::shift_of)).
     /// Set by each `RunMode::PerformLayout` run of inline layout, top-down in one walk
-    pub span_shifts: std::collections::HashMap<NodeId, taffy::Point<f32>>,
+    pub span_shifts: crate::maps::HashMap<NodeId, taffy::Point<f32>>,
     /// acrender: how far (CSS px, in the space of the lines) the sticky inline spans in this box's lines are from
     /// there now, and what is in them (`layout::sticky`). What is worked out with the layout, as `span_layers`, is
     /// without it
-    pub stuck: std::collections::HashMap<NodeId, taffy::Point<f32>>,
+    pub stuck: crate::maps::HashMap<NodeId, taffy::Point<f32>>,
     /// acrender: the positioned (relative / sticky) inline spans in this box's lines, which paint
     /// and are hit as layers of their stacking context (CSS 2.1 Appendix E step 8, as in Chrome),
     /// not with the lines (see [`SpanLayers`]). Set with [`span_shifts`](Self::span_shifts)
@@ -109,15 +109,15 @@ pub struct TextLayout {
     /// acrender: where in `text` the inline elements that add nothing to it are (`<span></span>`,
     /// without edges): they are on no line, but have a place there (see
     /// [`Node::inline_fragment_boxes`](crate::Node::inline_fragment_boxes))
-    pub(crate) empty_spans: std::collections::HashMap<NodeId, SpanStart>,
+    pub(crate) empty_spans: crate::maps::HashMap<NodeId, SpanStart>,
     /// acrender: the ascent and descent (layout units) of the first available fonts of the inline
     /// elements that have no text of their own to tell them, where that is not the root's font
-    pub(crate) fonts_without_text: std::collections::HashMap<NodeId, (f32, f32)>,
+    pub(crate) fonts_without_text: crate::maps::HashMap<NodeId, (f32, f32)>,
     /// acrender: how the text is shown that is other than its styles say, by its fonts
     pub(crate) fonts: crate::text_fonts::FontsOfText,
     /// acrender: the atomic boxes with `vertical-align: middle`, with how far over the baseline of what
     /// they are in their middle is (CSS px): half the height of an `x`
-    pub(crate) on_middle: std::collections::HashMap<NodeId, f32>,
+    pub(crate) on_middle: crate::maps::HashMap<NodeId, f32>,
     /// acrender: the atomic boxes that `vertical-align` moves off the baseline
     pub(crate) raised: crate::layout::inline::RaisedBoxes,
     /// acrender: where the middles of the fonts are in vertical text
@@ -126,7 +126,7 @@ pub struct TextLayout {
     pub(crate) upright: crate::layout::inline::Upright,
     /// acrender: the floated and out-of-flow boxes with no text between them and an atomic box
     /// before them
-    pub(crate) after_boxes: std::collections::HashSet<NodeId>,
+    pub(crate) after_boxes: crate::maps::HashSet<NodeId>,
     /// acrender: the `<br>`s in it, each with how many line breaks are before it in `text`
     pub(crate) breaks: Vec<(usize, NodeId)>,
     /// acrender: the tabs in `text`, in order, with the widths they were given (`layout::inline::tabs`)
@@ -580,27 +580,27 @@ impl TextLayout {
 #[derive(Clone, Default, Debug)]
 pub struct SpanLayers {
     /// The innermost positioned span each node of the lines is in (a positioned span: itself)
-    pub of: std::collections::HashMap<NodeId, NodeId>,
+    pub of: crate::maps::HashMap<NodeId, NodeId>,
     /// The positioned spans in tree order, each with its place in that walk (in tree order)
     pub spans: Vec<(NodeId, u32)>,
     /// The positioned span each positioned span in one is in
-    pub outer: std::collections::HashMap<NodeId, NodeId>,
+    pub outer: crate::maps::HashMap<NodeId, NodeId>,
     /// The place in that walk of each box in the lines (an atomic inline, an out-of-flow box, a
     /// block in an inline), so that the spans can be put among them in tree order
-    pub boxes: std::collections::HashMap<NodeId, u32>,
+    pub boxes: crate::maps::HashMap<NodeId, u32>,
     /// What each span draws of the lines (not its boxes): the bounds of its runs and edges there,
     /// and of where the positioned spans in it would be without their own offsets (its background
     /// is under them), moved by its offsets, from the top left of the box's content box above its
     /// first line (CSS px, as hit testing measures)
-    pub bounds: std::collections::HashMap<NodeId, taffy::Rect<f32>>,
+    pub bounds: crate::maps::HashMap<NodeId, taffy::Rect<f32>>,
     /// The first and last line each span draws on, the lines of the positioned spans in it
     /// included, so that its layer goes through those lines only
-    pub lines: std::collections::HashMap<NodeId, (usize, usize)>,
+    pub lines: crate::maps::HashMap<NodeId, (usize, usize)>,
     /// acrender: the ink of what each span draws in its layer (its bounds grown by its glyphs,
     /// decorations, text shadows and the boxes of the elements its text is in; see
     /// `layout::ink`), as `bounds`; worked out with the box's ink overflow, so that a change to
     /// a shadow or an outline, which needs no layout, updates it
-    pub ink: std::collections::HashMap<NodeId, kurbo::Rect>,
+    pub ink: crate::maps::HashMap<NodeId, kurbo::Rect>,
     /// How far above and below their lines text and the boxes of inline elements reach at most
     /// (CSS px), by their fonts (no font is taller than two ems on either side) and their vertical
     /// padding and border: the lines hit testing looks at
