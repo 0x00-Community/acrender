@@ -18,7 +18,7 @@ use thin_vec::ThinVec;
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::layout::damage::RestyleDamage;
-use crate::node::has_mask_image;
+use crate::node::{ElementData, has_mask_image};
 use crate::tree::NodeTree;
 use crate::{BaseDocument, Node};
 use acss::values::shape::ClipPathOf;
@@ -826,7 +826,9 @@ impl BaseDocument {
                     paint_children.push(child_id);
                 }
                 let first_descendant = entries.len();
-                let into = match is_sc_root {
+                // (the controls of a video are part of its picture: what is over it is over them)
+                let is_video = child.element_data().is_some_and(ElementData::is_video);
+                let into = match is_sc_root || is_video {
                     true => None,
                     false => Some(&mut entries),
                 };

@@ -482,6 +482,27 @@ fn a_box_can_be_transformed_to_nowhere() {
     assert!(page.at("s").1.is_finite() && page.page_at().is_finite());
 }
 
+/// Chrome 159, and WPT's video-controls-stacking-hit-test
+#[test]
+fn the_controls_of_a_video_are_not_over_what_is_over_it() {
+    let mut page = Page::new(
+        "<style>#a { position: absolute; width: 60px; height: 60px } video { width: 100px; height: 100px }</style>\
+         <div id=a></div><video id=v></video>",
+    );
+    let video = page.id("v");
+    let mut mutate = page.doc.mutate();
+    let root = mutate.attach_shadow(video, false);
+    let html =
+        "<div style='position: relative; width: 100px; height: 100px; background: red'></div>";
+    let bar = mutate.create_element(crate::qual_name!("div", html), vec![]);
+    mutate.append_children(root, &[bar]);
+    mutate.set_inner_html(bar, html);
+    drop(mutate);
+    page.settle();
+    assert_eq!(page.hits(10.0, 10.0)[..2], ["a", "v"]);
+    assert_eq!(page.hits(80.0, 10.0)[0], "v");
+}
+
 #[test]
 fn all_elements_at_a_point_are_found_from_the_top() {
     let mut page = Page::new(
