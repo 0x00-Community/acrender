@@ -45,13 +45,16 @@ pub(crate) type QuirkBoxes = HashMap<NodeId, QuirkBox>;
 struct Around {
     height: Option<f32>,
     is_known: bool,
+    /// Whether the box is in one that fills what is around it
+    is_filled: bool,
 }
 
-/// The root element and the body, where these fill what is around them, and how high the root is then
+/// The root element and the body, where these fill what is around them, and how high the root is then:
+/// nothing where it has a height of its own, which the body fills
 struct Page {
     root: NodeId,
     body: Option<NodeId>,
-    height: f32,
+    height: Option<f32>,
 }
 
 impl BaseDocument {
@@ -131,9 +134,14 @@ impl LayoutPassState<'_> {
         }
         // (the styles are looked at as they are without them)
         let before = std::mem::take(&mut self.doc.quirk_boxes);
+        let viewport = Around {
+            height: Some(page),
+            is_known: true,
+            is_filled: false,
+        };
         let page = self.filled_page(dom_node_id(root), page);
         let mut found = QuirkBoxes::new();
-        let of_root = self.fill((&before, &mut found), page.as_ref());
+        let of_root = self.fill((&before, &mut found), page.as_ref(), viewport);
         self.walk(&mut found, dom_node_id(root), page.as_ref(), of_root);
         self.change_quirks(before, found);
     }
@@ -148,52 +156,76 @@ impl LayoutPassState<'_> {
         }
     }
 
-    /// The root element and the body, when the first is as high as the viewport at least
+    /// The root element and the body, when one of them fills what is around it
     fn filled_page(&self, root: NodeId, page: f32) -> Option<Page> {
         let node = &self.nodes[root];
         let style = self.child_layout_style(node);
-        let fills = style.size().height.is_auto()
-            && !style.position().is_out_of_flow()
+        let is_auto = style.size().height.is_auto();
+        let fills = !style.position().is_out_of_flow()
             && *style.style.groups.float() == Float::None
             && matches!(node.taffy_display(), Display::Block | Display::FlowRoot);
         let margin = style.margin().resolve_or_zero(None, resolve_calc_value);
         let height = (page - margin.vertical_axis_sum()).max(0.0);
+        let edges = match style.box_sizing() {
+            taffy::BoxSizing::ContentBox => vertical_edges(&style),
+            taffy::BoxSizing::BorderBox => 0.0,
+        };
+        let limit = |limit: taffy::LengthPercentageAuto| {
+            let limit = limit.maybe_resolve(Some(page), resolve_calc_value);
+            limit.map(|limit| limit + edges)
+        };
+        let height = limit(style.max_size().height).map_or(height, |max| height.min(max));
+        let height = limit(style.min_size().height).map_or(height, |min| height.max(min));
         let body = self.doc.body_of(root).filter(|body| {
             let node = &self.nodes[*body];
             let style = self.child_layout_style(node);
             style.size().height.is_auto()
                 && !node.is_out_of_flow()
+                && (node.display_style()).is_some_and(|it| it.outside() != DisplayOutside::Inline)
                 && *style.style.groups.float() == Float::None
                 && matches!(
                     node.taffy_display(),
                     Display::Block | Display::FlowRoot | Display::Flex | Display::Grid
                 )
         });
-        fills.then_some(Page { root, body, height })
+        (fills && (is_auto || body.is_some())).then_some(Page {
+            root,
+            body,
+            height: is_auto.then_some(height),
+        })
     }
 
     /// Makes the root as high as the page, and leaves the body as high as it was; what percentages of
     /// the children of the root are of then
-    fn fill(&self, (before, found): (&QuirkBoxes, &mut QuirkBoxes), page: Option<&Page>) -> Around {
+    fn fill(
+        &self,
+        (before, found): (&QuirkBoxes, &mut QuirkBoxes),
+        page: Option<&Page>,
+        viewport: Around,
+    ) -> Around {
         let Some(page) = page else {
             return Around::default();
         };
-        let style = self.child_layout_style(&self.nodes[page.root]);
-        let inner = (page.height - vertical_edges(&style)).max(0.0);
-        let least = match style.box_sizing() {
-            taffy::BoxSizing::ContentBox => inner,
-            taffy::BoxSizing::BorderBox => page.height,
-        };
-        found.entry(page.root).or_default().least_height = Some(least);
         if let Some(body) = page.body
             && let Some(before) = before.get(&body)
             && before.least_height.is_some()
         {
             found.entry(body).or_default().least_height = before.least_height;
         }
+        let Some(height) = page.height else {
+            return self.height_inside(page.root, viewport);
+        };
+        let style = self.child_layout_style(&self.nodes[page.root]);
+        let inner = (height - vertical_edges(&style)).max(0.0);
+        let least = match style.box_sizing() {
+            taffy::BoxSizing::ContentBox => inner,
+            taffy::BoxSizing::BorderBox => height,
+        };
+        found.entry(page.root).or_default().least_height = Some(least);
         Around {
             height: Some(inner),
             is_known: false,
+            is_filled: true,
         }
     }
 
@@ -235,7 +267,7 @@ impl LayoutPassState<'_> {
                     if !around.is_known
                         && around.height.is_some()
                         && !node.is_out_of_flow()
-                        && self.has_heights_in_percent(node)
+                        && self.has_heights_in_percent(node, !is_replaced || around.is_filled)
                     {
                         found.entry(id).or_default().basis = around.height;
                     }
@@ -252,6 +284,7 @@ impl LayoutPassState<'_> {
                                     .filter(|_| is_block)
                                     .map(|height| (height - edges).max(0.0)),
                                 is_known: false,
+                                is_filled: true,
                             }
                         }
                         None => self.height_inside(id, around),
@@ -262,12 +295,14 @@ impl LayoutPassState<'_> {
         }
     }
 
-    fn has_heights_in_percent(&self, node: &Node) -> bool {
+    /// Whether the height of `node` is a percentage, or one of its limits where it has `limits_too`
+    fn has_heights_in_percent(&self, node: &Node, limits_too: bool) -> bool {
         let style = self.child_layout_style(node);
         style.size().height.into_raw().uses_percentage()
-            || [style.min_size().height, style.max_size().height]
-                .iter()
-                .any(|limit| limit.into_raw().uses_percentage())
+            || limits_too
+                && [style.min_size().height, style.max_size().height]
+                    .iter()
+                    .any(|limit| limit.into_raw().uses_percentage())
     }
 
     /// What percentages of the children of `id`, which is in a box of the height `around`, are of
@@ -287,6 +322,7 @@ impl LayoutPassState<'_> {
                 true => Around::default(),
                 false => Around {
                     is_known: false,
+                    is_filled: false,
                     ..around
                 },
             };
@@ -309,6 +345,7 @@ impl LayoutPassState<'_> {
         Around {
             height: Some((height - edges).max(0.0)),
             is_known: true,
+            is_filled: false,
         }
     }
 
@@ -384,7 +421,10 @@ impl LayoutPassState<'_> {
         if own.padding.bottom == 0.0 && own.border.bottom == 0.0 {
             self.add_margins_at_end(body, &mut strut);
         }
-        let end = page.height - around.padding.bottom - around.border.bottom - strut.sum();
+        let end = page.height.unwrap_or(around.size.height)
+            - around.padding.bottom
+            - around.border.bottom
+            - strut.sum();
         let mut height = end - own.location.y;
         let style = self.child_layout_style(&self.nodes[body]);
         if style.box_sizing() == taffy::BoxSizing::ContentBox {
@@ -545,6 +585,38 @@ mod tests {
                 assert_eq!(found, want, "{html}");
             }
         }
+    }
+
+    /// The body fills a root of any height, and what is in it has percentages of that (Chrome 159 at
+    /// 400x400)
+    #[test]
+    fn the_body_fills_a_root_with_a_height() {
+        let filled = |top: f32, inner: f32| [[15.0, top], [18.0, inner], [18.0 + inner, inner]];
+        for (style, want) in [
+            ("height: 200px", filled(178.0, 86.0)),
+            ("height: 50%; box-sizing: border-box", filled(168.0, 81.0)),
+            ("min-height: 200px; max-height: 220px", filled(198.0, 96.0)),
+            ("height: 20px", [[15.0, 11.0], [18.0, 0.0], [18.0, 5.0]]),
+        ] {
+            let html = format!(
+                "<style>html {{ {style}; border: 2px solid; padding: 3px }} \
+                 body {{ border: 3px solid; margin: 10px 11px 12px 14px }} \
+                 i {{ display: block; width: 10px; height: 50% }} \
+                 canvas {{ display: block; min-height: 50%; height: 5px }}</style><i></i><canvas></canvas>"
+            );
+            for doc in load(&html) {
+                assert_eq!(boxes(&doc), want, "{style}");
+            }
+        }
+        for doc in load("<style>body { display: inline-block }</style><i>x") {
+            let body = doc.query_selector("body").unwrap().unwrap();
+            assert!(doc.nodes[body].unrounded_layout().size.height < 30.0);
+        }
+        let [doc, _] = load(
+            "<style>div { height: 200px }</style><div><p><canvas style='height: 5px; min-height: 50%'>",
+        );
+        let canvas = doc.query_selector("canvas").unwrap().unwrap();
+        assert_eq!(doc.nodes[canvas].unrounded_layout().size.height, 5.0);
     }
 
     /// Chrome 159 at 400x400
