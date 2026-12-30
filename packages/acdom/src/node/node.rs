@@ -1648,7 +1648,7 @@ impl Node {
         // acrender: what overflow clips is painted only inside the padding box (blitz-paint
         // render/element/tree.rs), so a point outside it reaches none of the descendants: a
         // scrolled card above its scroller's top edge is not under the point any more
-        let clipped_out = self.clips_overflow() && !self.overflow_clip_contains(local_x, local_y);
+        let clipped_out = !self.shows_overflow_at(local_x, local_y);
         // (a row or row group of a table is no target: between its cells the table is, as in Chrome)
         let is_target = !pointer_events_none && !self.is_row_or_group();
         let own_hit = |x, y, walk: &mut HitWalk| match matches_self && is_target {
@@ -1903,7 +1903,7 @@ impl Node {
             return None;
         }
         let matches_self = self.border_box_contains(local_x, local_y);
-        let clipped_out = self.clips_overflow() && !self.overflow_clip_contains(local_x, local_y);
+        let clipped_out = !self.shows_overflow_at(local_x, local_y);
         let x = local_x + self.scroll_offset().x as f32;
         let y = local_y + self.scroll_offset().y as f32;
         let matches_overflow = self.overflow_contains(x, y, scale);

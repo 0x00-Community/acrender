@@ -2,10 +2,11 @@ use std::cell::Ref;
 use std::ops::Range;
 
 use acde_scene::corner::LayerShape;
-use acdom::node::{MissingImage, TextBrush, TextInputData, Upright};
+use acdom::node::{MissingImage, OverflowClip, TextBrush, TextInputData, Upright};
 use kurbo::{BezPath, Shape as _};
 
 use crate::caret::{CaretLook, CaretShape};
+use crate::render::columns::{clip_bounds, clip_path};
 use crate::render::element::glass::Backdrop;
 use crate::render::mask::Masked;
 use crate::text::ShownLines;
@@ -1167,18 +1168,20 @@ impl ElementCx<'_, '_> {
                 builder.visit(dom, node, None);
             }
         }
-        let layout = node.final_layout();
         let scale = self.scale;
-        let padding_box = Rect::new(
-            layout.border.left as f64 * scale,
-            layout.border.top as f64 * scale,
-            (layout.size.width - layout.border.right) as f64 * scale,
-            (layout.size.height - layout.border.bottom) as f64 * scale,
-        );
-        let shown = match (clip.cut_to, clip.overflow) {
-            (Some(cut), false) => cut.scale_from_origin(scale),
-            (Some(cut), true) => cut.scale_from_origin(scale).intersect(padding_box),
-            (None, _) => padding_box,
+        let cut = clip.cut_to.map(|cut| cut.scale_from_origin(scale));
+        let overflow = clip.overflow.then(|| {
+            let (style, overflow) = (node.style()?, node.overflow_clip()?);
+            let frame = create_css_rect(style, node.final_layout(), scale);
+            Some(clip_bounds(&frame, &overflow, scale))
+        });
+        let overflow = overflow.flatten();
+        let Some(shown) = cut
+            .into_iter()
+            .chain(overflow)
+            .reduce(|a, b| a.intersect(b))
+        else {
+            return Rect::ZERO;
         };
         let at = transform.pre_translate(kurbo::Vec2 {
             x: clip.offset.x as f64 * scale,
@@ -1260,10 +1263,12 @@ impl ElementCx<'_, '_> {
             let cut = cut.scale_from_origin(self.scale);
             layers::push_layer(scene, &cut, 1.0, at, None, None);
         }
-        if clip.overflow {
-            layers::push_layer(scene, &frame.padding_box_path(), 1.0, at, None, None);
+        let overflow = node.overflow_clip().filter(|_| clip.overflow);
+        if let Some(overflow) = &overflow {
+            let shape = clip_path(&frame, overflow, self.scale);
+            layers::push_layer(scene, &shape, 1.0, at, None, None);
         }
-        usize::from(clip.cut_to.is_some()) + usize::from(clip.overflow)
+        usize::from(clip.cut_to.is_some()) + usize::from(overflow.is_some())
     }
 
     /// acrender: what is in an inline `<svg>`, which is made for its content box, in CSS px. It is
@@ -1303,26 +1308,31 @@ impl ElementCx<'_, '_> {
         Affine::translate(origin) * Affine::scale(self.scale)
     }
 
-    /// acrender: whether what is in an inline `<svg>` stays in its padding box, so that clipping it to
-    /// that changes nothing: most icons do, and a layer costs, and keeps what is in it from blending
-    /// with what is behind the `<svg>`
-    #[cfg(feature = "svg")]
-    pub(in crate::render) fn svg_fits(&self) -> bool {
-        let Some(inline) = self.svg.and_then(|svg| svg.as_inline()) else {
+    /// acrender: whether what the box holds is all inside its overflow `clip` anyway, so that none is needed:
+    /// what an `<svg>` draws, or a picture
+    pub(in crate::render) fn fits_in(&self, clip: &OverflowClip) -> bool {
+        if self.frame.has_border_radius() && clip.is_whole() {
             return false;
-        };
-        let boxes = SvgBoxes {
-            cx: self,
-            clip_rect: Rect::ZERO,
-        };
-        let ink = crate::svg_tree::ink(&inline.tree, Some(&boxes));
+        }
         // a hair past it is rounding
-        let hair = 1e-3 * self.scale;
-        let room = self.frame.padding_box.inflate(hair, hair);
-        ink.is_none_or(|ink| {
-            let ink = self.svg_tree_place().transform_rect_bbox(ink);
-            !self.frame.has_border_radius() && room.contains_rect(ink)
-        })
+        let hair = 1e-2 * self.scale;
+        let room = self.bounds_of_clip(clip).inflate(hair, hair);
+        #[cfg(feature = "svg")]
+        if let Some(inline) = self.svg.and_then(|svg| svg.as_inline()) {
+            let boxes = SvgBoxes {
+                cx: self,
+                clip_rect: Rect::ZERO,
+            };
+            let ink = crate::svg_tree::ink(&inline.tree, Some(&boxes));
+            return ink.is_none_or(|ink| {
+                room.contains_rect(self.svg_tree_place().transform_rect_bbox(ink))
+            });
+        }
+        if self.element.missing_image().is_some() {
+            return false;
+        }
+        (self.context.dom.place_of_picture(self.node))
+            .is_some_and(|place| room.contains_rect(place.scale_from_origin(self.scale)))
     }
 
     /// acrender: how many device px a CSS px of an image it shows is
@@ -1399,11 +1409,9 @@ impl ElementCx<'_, '_> {
         let inner = Affine::translate(
             content.origin().to_vec2() + Vec2::new(x_offset.into(), y_offset.into()),
         );
-        self.with_replaced_content_clip(scene, device, size, x_offset, y_offset, |scene| {
-            let mut local = Scene::new();
-            draw_svg_image(&mut local, svg, shown, inner, &self.context.again);
-            scene.append_scene(local, self.transform);
-        });
+        let mut local = Scene::new();
+        draw_svg_image(&mut local, svg, shown, inner, &self.context.again);
+        scene.append_scene(local, self.transform);
     }
 
     /// acrender: the part of a picture as large as `natural` that `object-view-box` has the box
@@ -1563,16 +1571,7 @@ impl ElementCx<'_, '_> {
                 .pre_translate(Vec2 { x, y })
                 .pre_scale_non_uniform(x_scale, y_scale);
 
-            self.with_replaced_content_clip(
-                scene,
-                container_size,
-                paint_size,
-                x_offset,
-                y_offset,
-                |scene| {
-                    scene.draw_image(to_peniko_image(image, quality).as_ref(), transform);
-                },
-            );
+            scene.draw_image(to_peniko_image(image, quality).as_ref(), transform);
         }
     }
 
@@ -1685,26 +1684,17 @@ impl ElementCx<'_, '_> {
         if quality == peniko::ImageQuality::Low && !iframe && across.max(down) > 1.0 {
             show_pixels(&mut picture);
         }
-        self.with_replaced_content_clip(
-            scene,
-            container_size,
-            paint_size,
-            x_offset,
-            y_offset,
-            |scene| {
-                scene.push_layer(
-                    Fill::NonZero,
-                    peniko::Mix::Normal,
-                    1.0,
-                    transform,
-                    &bitmap,
-                    None,
-                    None,
-                );
-                scene.append_scene(picture, transform);
-                scene.pop_layer();
-            },
+        scene.push_layer(
+            Fill::NonZero,
+            peniko::Mix::Normal,
+            1.0,
+            transform,
+            &bitmap,
+            None,
+            None,
         );
+        scene.append_scene(picture, transform);
+        scene.pop_layer();
     }
 
     pub(in crate::render) fn draw_sub_document(&self, scene: &mut Scene) {

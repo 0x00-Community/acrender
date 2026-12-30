@@ -433,15 +433,22 @@ impl BaseDocument {
             ink = ink.union(child_ink);
         }
 
-        // acrender: what a box clipping its overflow holds paints within its box (its own shadows
-        // and outline around it)
-        let ink = match crate::layout::ink::clips_ink(&self.nodes[node_id]) {
-            true => self.nodes[node_id]
-                .style()
-                .map_or(Rect::new(0.0, 0.0, w, h), |style| {
-                    crate::layout::ink::box_outsets(style).grow(Rect::new(0.0, 0.0, w, h), scale)
-                }),
-            false => ink.union(overflow),
+        // acrender: what a box clipping its overflow holds paints where the clip lets it (its own
+        // shadows and outline around it)
+        let node = &self.nodes[node_id];
+        let ink = match node.overflow_clip_rect() {
+            Some(clip) => {
+                let border_box = Rect::new(0.0, 0.0, w, h);
+                let own = node.style().map_or(border_box, |style| {
+                    crate::layout::ink::box_outsets(style).grow(border_box, scale)
+                });
+                let shown = ink.union(overflow).intersect(clip.scale_from_origin(scale));
+                match node.is_scroll_container() || shown.is_zero_area() {
+                    true => own,
+                    false => own.union(shown),
+                }
+            }
+            None => ink.union(overflow),
         };
         *self.nodes[node_id].scrollable_overflow_mut() = overflow;
         *self.nodes[node_id].layout_children.get_mut() = layout_children;
@@ -513,6 +520,9 @@ impl BaseDocument {
                 area.right.into(),
                 area.bottom.into(),
             );
+            ink = ink.union(area.scale_from_origin(scale));
+        }
+        if let Some(area) = self.ink_of_picture(node) {
             ink = ink.union(area.scale_from_origin(scale));
         }
         if self.transition_holder().is_some() {

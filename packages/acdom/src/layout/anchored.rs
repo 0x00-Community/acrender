@@ -269,18 +269,16 @@ impl BaseDocument {
             if Some(id) == root {
                 break;
             }
-            if !self.nodes[id].clips_overflow() {
+            let (at, layout) = self.physical_unrounded_geometry(id);
+            let Some(clip) = self.nodes[id].overflow_clip_rect_in(&layout) else {
                 seen = self.transformed(id, seen);
                 continue;
-            }
-            let (at, layout) = self.physical_unrounded_geometry(id);
-            let border = layout.border;
-            let bars = self.nodes[id].insets_of_bars(&layout);
+            };
             seen = Area {
-                left: seen.left.max(at.x + border.left + bars.left),
-                top: seen.top.max(at.y + border.top),
-                right: (seen.right).min(at.x + layout.size.width - border.right - bars.right),
-                bottom: (seen.bottom).min(at.y + layout.size.height - border.bottom - bars.bottom),
+                left: seen.left.max(at.x + clip.x0 as f32),
+                top: seen.top.max(at.y + clip.y0 as f32),
+                right: seen.right.min(at.x + clip.x1 as f32),
+                bottom: seen.bottom.min(at.y + clip.y1 as f32),
             };
             if seen.width() <= 0.0 || seen.height() <= 0.0 {
                 return false;

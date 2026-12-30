@@ -559,6 +559,25 @@ input:is([type="button" i], [type="submit" i], [type="reset" i], [type="color" i
     border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(195, 195, 195, 0.3));
 }
 
+/* acrender: replaced content is cut to the content box (css-overflow-4), as in Chrome's html.css */
+img,
+video,
+canvas {
+    overflow: clip;
+    overflow-clip-margin: content-box;
+}
+
+iframe,
+embed,
+object {
+    overflow: clip !important;
+    overflow-clip-margin: content-box !important;
+}
+
+svg|svg:not(:root) {
+    overflow-clip-margin: content-box;
+}
+
 /* Inputs clip their contents to the border box and never produce a scrolling
  * mechanism, as the HTML standard's UA stylesheet says
  * (https://html.spec.whatwg.org/#form-controls): an over-long value or a text
@@ -566,6 +585,10 @@ input:is([type="button" i], [type="submit" i], [type="reset" i], [type="color" i
 input:not([type=range i], [type=checkbox i], [type=radio i]) {
     overflow: clip !important;
     overflow-clip-margin: 0 !important;
+}
+
+input[type=image i] {
+    overflow-clip-margin: content-box !important;
 }
 
 input[type="file" i] {

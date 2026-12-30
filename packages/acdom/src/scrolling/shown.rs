@@ -2,6 +2,7 @@
 
 use kurbo::Rect;
 
+use crate::node::OverflowClip;
 use crate::traits::node_id::NodeId;
 use crate::{BaseDocument, Node};
 
@@ -47,7 +48,7 @@ impl BaseDocument {
                     false => port,
                 };
                 let holds_it = inner.map_or(is_content, |inner| !inner.is_unclipped_by(around));
-                let port = around.overflow_clip().filter(|_| holds_it);
+                let port = around.overflow_clip_rect().filter(|_| holds_it);
                 let cuts = [port, around.clip_path_bounds()].map(|cut| cut.map(with_room));
                 let own = [around.clip_rect(), around.cut_to()];
                 for cut in cuts.into_iter().chain(own).flatten() {
@@ -71,7 +72,8 @@ impl BaseDocument {
     pub fn box_around_shown(&self, root: NodeId) -> Option<Rect> {
         let at = self.get_client_bounding_rect(root)?;
         let node = self.nodes.get(root)?;
-        let clip = node.overflow_clip().filter(|clip| clip.is_finite());
+        let clip = (node.overflow_clip().filter(OverflowClip::is_whole))
+            .and_then(|_| node.overflow_clip_rect());
         Some(match clip {
             Some(clip) => clip + kurbo::Vec2::new(at.x, at.y),
             None => Rect::from_origin_size((at.x, at.y), (at.width, at.height)),

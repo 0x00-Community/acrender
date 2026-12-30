@@ -5,8 +5,9 @@ use crate::render::*;
 use acde_scene::corner::LayerShape;
 use acdom::acss::ComputedStyle;
 use acdom::acss::properties::keywords::OutlineStyle;
+use acdom::acss::values::background::VisualBox;
 use acdom::acss::values::ui::{ViewTransitionName, WillChange};
-use acdom::node::FlowPhase;
+use acdom::node::{FlowPhase, OverflowClip};
 use kurbo::Shape as _;
 
 impl<'dom, 'a> DocumentPainter<'dom, 'a> {
@@ -138,7 +139,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 .is_none_or(|children| children.is_empty())
             && (phase == Phase::Float
                 || !has_inline_outlines(node)
-                    && !node.clips_overflow()
+                    && !node.is_scroll_container()
                     && node
                         .style()
                         .is_none_or(|style| *style.groups.outline_style() == OutlineStyle::None))
@@ -205,36 +206,6 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         }
         let blend = effects_apply.then(|| node.blend_mode()).flatten();
 
-        // `contain: paint` (and stronger values like `strict`/`content`) clips the element's
-        // contents to its padding box. Paint containment does not apply to non-atomic inlines
-        // or internal table boxes other than table-cell.
-        let contain_paint = style.containment().paint && {
-            let display = *style.groups.display();
-            let is_inline_flow = matches!(
-                display,
-                Display::Pair {
-                    outside: Outside::Inline,
-                    inside: Inside::Flow,
-                    ..
-                }
-            );
-            let is_internal_table_box_other_than_cell = matches!(
-                display,
-                Display::Internal(
-                    Internal::TableRowGroup
-                        | Internal::TableHeaderGroup
-                        | Internal::TableFooterGroup
-                        | Internal::TableRow
-                        | Internal::TableColumnGroup
-                        | Internal::TableColumn
-                )
-            );
-            !is_inline_flow && !is_internal_table_box_other_than_cell
-        };
-        let is_image = node
-            .element_data()
-            .and_then(|e| e.shown_image())
-            .is_some_and(|(image, _)| matches!(image, acdom::node::ImageData::Raster(_)));
         let is_sub_doc = node
             .element_data()
             .and_then(|el| el.sub_doc_data())
@@ -245,9 +216,14 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             .is_some();
         // acrender: by its used overflow: the element whose overflow the viewport takes (the
         // root element, or the body) clips nothing itself, the window clips the viewport
-        // TODO: account for overflow_x vs overflow_y
-        let should_clip =
-            is_image || is_sub_doc || is_text_input || contain_paint || node.clips_overflow();
+        let clip = match is_text_input || is_sub_doc {
+            true => Some(OverflowClip {
+                from: VisualBox::ContentBox,
+                margin: 0.0,
+                cuts: taffy::Point { x: true, y: true },
+            }),
+            false => node.overflow_clip(),
+        };
 
         // Apply padding/border offset to inline root
         let taffy::Layout {
@@ -331,7 +307,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         let clip_area = content_box_size.width * content_box_size.height;
         let overflow_area =
             node.scrollable_overflow().width() * node.scrollable_overflow().height();
-        if should_clip && clip_area < 0.01 && overflow_area < 0.01 {
+        if clip.is_some() && clip_area < 0.01 && overflow_area < 0.01 {
             return;
         }
 
@@ -341,8 +317,8 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             return;
         };
 
-        #[cfg(feature = "svg")]
-        let should_clip = should_clip && !cx.svg_fits();
+        // (what is in the clip whole needs none)
+        let clip = clip.filter(|clip| !cx.fits_in(clip));
 
         // If this element clips its overflow it establishes a scrollport: narrow the clip
         // rectangle passed to descendants to the visible (clipped) region so that content
@@ -350,15 +326,9 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
         // here matches the clip applied to the content below.
         // acrender: cached and reference painting cull against the viewport only (a fragment is reused
         // wherever it lands, not just inside the scrollport it was recorded in)
-        let scrollport = (should_clip && self.scrollport_cull).then(|| {
-            // acrender: the box's rect (the bounding box of its path)
-            let clip_box = if is_text_input {
-                cx.frame.content_box
-            } else {
-                cx.frame.padding_box
-            };
-            screen_transform.transform_rect_bbox(clip_box)
-        });
+        let scrollport = clip
+            .filter(|_| self.scrollport_cull)
+            .map(|clip| screen_transform.transform_rect_bbox(cx.bounds_of_clip(&clip)));
         let narrowed = |rect: Rect| scrollport.map_or(rect, |port| rect.intersect(port));
         let child_clip_rect = narrowed(clip_rect);
 
@@ -383,7 +353,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                 || (phase == Phase::Background && acdom::draws_gap_rules(&cx.style) != [false; 2])
                 || (phase == Phase::Outline && has_inline_outlines(node))
             {
-                let clip = should_clip.then(|| cx.clip_of_parts(is_text_input));
+                let clip = clip.map(|clip| cx.clip_of_parts(&clip));
                 if clip.is_some() {
                     cx.draw_flow_children(scene, clip_rect, phase, Of::LeftOut);
                 }
@@ -628,7 +598,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     cx.draw_own_background(scene, shown)
                                 });
 
-                                let clip = should_clip.then(|| cx.clip_of_parts(is_text_input));
+                                let clip = clip.map(|clip| cx.clip_of_parts(&clip));
                                 // acrender: layers adopted from a containing block outside this element
                                 // paint outside its overflow clip, in their place in the paint order; a
                                 // stacking context paints its scrollbars among its layers

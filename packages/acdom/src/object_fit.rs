@@ -1,14 +1,15 @@
 //! acrender: how large replaced content is in its box (css-images-3 `object-fit`), and where the
 //! document that an `<object>` or an `<embed>` shows is in it
 
+use acss::ComputedStyle;
 use acss::values::transform::ComputedPositionPair;
 use acss::values::ui::ObjectFit;
 use taffy::Size;
 
 use crate::css_values::resolve_position;
-use crate::layout::replaced::IntrinsicSizes;
+use crate::layout::replaced::{IntrinsicSizes, is_replaced_element};
 use crate::traits::node_id::NodeId;
-use crate::{BaseDocument, local_name};
+use crate::{BaseDocument, Node, local_name};
 
 /// The size of an `object` of that size in a content box of `container`
 pub fn compute_object_fit(container: Size<f32>, object: Size<f32>, fit: ObjectFit) -> Size<f32> {
@@ -84,17 +85,57 @@ impl BaseDocument {
         if matches!(fit, ObjectFit::Contain | ObjectFit::Cover) && natural.ratio.is_none() {
             return None;
         }
-        let size = compute_object_fit(container, object, fit);
-        let ComputedPositionPair { x, y } = style.groups.object_position();
-        let at = (
-            resolve_position(style, x, container.width - size.width),
-            resolve_position(style, y, container.height - size.height),
-        );
-        Some(kurbo::Rect::from_origin_size(
-            (f64::from(at.0), f64::from(at.1)),
-            (f64::from(size.width), f64::from(size.height)),
-        ))
+        Some(place_of_object(style, container, object))
     }
+
+    /// Where the picture of the replaced element `node` is that its `overflow` does not cut in both
+    /// axes, as [`place_of_picture`](Self::place_of_picture) says
+    pub(crate) fn ink_of_picture(&self, node: &Node) -> Option<kurbo::Rect> {
+        node.element_data().filter(|e| is_replaced_element(e))?;
+        match node.overflow_clip().is_some_and(|clip| clip.is_whole()) {
+            true => None,
+            false => self.place_of_picture(node),
+        }
+    }
+
+    /// Where the picture of the replaced element `node` is, in CSS pixels from its border box.
+    /// `None` for an `<svg>`, which is not one picture, and where `object-view-box` shows a part of
+    /// it
+    pub fn place_of_picture(&self, node: &Node) -> Option<kurbo::Rect> {
+        let element = node.element_data().filter(|e| is_replaced_element(e))?;
+        if element.name.local == local_name!("svg") {
+            return None;
+        }
+        let style = node.style()?;
+        if style.groups.object_view_box().0.is_some() {
+            return None;
+        }
+        let layout = node.final_layout();
+        let container = layout.content_box_size();
+        let object = self.natural_sizes_of(node).0.default_size(container);
+        let has_area = |size: Size<f32>| size.width > 0.0 && size.height > 0.0;
+        let corner = kurbo::Vec2::new(
+            (layout.border.left + layout.padding.left).into(),
+            (layout.border.top + layout.padding.top).into(),
+        );
+        (has_area(object) && has_area(container))
+            .then(|| place_of_object(style, container, object) + corner)
+    }
+}
+
+/// Where `object-fit` and `object-position` have an `object` of that size in a content box of
+/// `container`
+fn place_of_object(style: &ComputedStyle, container: Size<f32>, object: Size<f32>) -> kurbo::Rect {
+    let size = compute_object_fit(container, object, *style.groups.object_fit());
+    let ComputedPositionPair { x, y } = style.groups.object_position();
+    let at = (
+        resolve_position(style, x, container.width - size.width),
+        resolve_position(style, y, container.height - size.height),
+    );
+    kurbo::Rect::from_origin_size(
+        (f64::from(at.0), f64::from(at.1)),
+        (f64::from(size.width), f64::from(size.height)),
+    )
 }
 
 #[cfg(test)]

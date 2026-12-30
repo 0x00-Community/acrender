@@ -446,10 +446,21 @@ impl Node {
         if self.gives_overflow_to_viewport() || self.is_split_inline() || self.is_row_or_group() {
             return VISIBLE;
         }
-        self.style().map_or(VISIBLE, |style| taffy::Point {
+        let overflow = self.style().map_or(VISIBLE, |style| taffy::Point {
             x: *style.groups.overflow_x(),
             y: *style.groups.overflow_y(),
-        })
+        });
+        // (replaced content is cut or not, and never scrolls, css-overflow-3 §3.1)
+        let scrolls = |axis| !matches!(axis, Overflow::Visible | Overflow::Clip);
+        if (scrolls(overflow.x) || scrolls(overflow.y))
+            && (self.element_data()).is_some_and(crate::layout::replaced::is_replaced_element)
+        {
+            return overflow.map(|axis| match axis {
+                Overflow::Visible => axis,
+                _ => Overflow::Clip,
+            });
+        }
+        overflow
     }
 
     /// acrender: whether this box clips its overflow (its used `overflow` is other than `visible`

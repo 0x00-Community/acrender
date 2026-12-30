@@ -7,6 +7,8 @@ use crate::kurbo_css::{CssBox, Edge, NonUniformRoundedRectRadii};
 use crate::{layers, values};
 use acde_scene::PaintScene;
 use acdom::acss::properties::keywords::{BorderStyle, RuleOverlap};
+use acdom::acss::values::background::VisualBox;
+use acdom::node::OverflowClip;
 use acdom::{Part, value_of_gap};
 use kurbo::{Affine, BezPath, Insets, PathEl, Point, Rect, Shape as _, Vec2};
 use peniko::Fill;
@@ -91,12 +93,9 @@ impl ElementCx<'_, '_> {
             .unwrap_or(self.frame.border_box)
     }
 
-    /// The padding (or `content`) box, for a clip: of each part, cut where the box goes on
-    pub(super) fn clip_of_parts(&self, content: bool) -> BezPath {
-        let path = self.path_of_parts(match content {
-            true => CssBox::content_box_path,
-            false => CssBox::padding_box_path,
-        });
+    /// What the box shows of what it holds: `clip` of each part, cut where the box goes on
+    pub(super) fn clip_of_parts(&self, clip: &OverflowClip) -> BezPath {
+        let path = self.path_of_parts(|frame| clip_path(frame, clip, self.scale));
         let bars = self.node.scrollbar_insets();
         if bars == taffy::Rect::ZERO {
             return path;
@@ -113,12 +112,17 @@ impl ElementCx<'_, '_> {
         cut_to(&path, port)
     }
 
+    /// The rectangle around [`clip_of_parts`](Self::clip_of_parts)
+    pub(super) fn bounds_of_clip(&self, clip: &OverflowClip) -> Rect {
+        clip_bounds(&self.frame, clip, self.scale)
+    }
+
     /// The border box of each part, cut where the box goes on
     pub(super) fn border_of_parts(&self) -> BezPath {
         self.path_of_parts(CssBox::border_box_path)
     }
 
-    fn path_of_parts(&self, path: fn(&CssBox) -> BezPath) -> BezPath {
+    fn path_of_parts(&self, path: impl Fn(&CssBox) -> BezPath) -> BezPath {
         let Some(parts) = self.node.layout_data().parts.as_deref() else {
             return path(&self.frame);
         };
@@ -251,6 +255,48 @@ impl ElementCx<'_, '_> {
             fill(inner_color, &inner);
         }
     }
+}
+
+/// How far a clip reaches along an axis that it does not cut, in device px: farther than any page
+const FAR: f64 = 1e6;
+
+/// The rectangle that the overflow `clip` of the box `frame`, at `scale`, leaves to be seen
+pub(super) fn clip_bounds(frame: &CssBox, clip: &OverflowClip, scale: f64) -> Rect {
+    let from = match clip.from {
+        VisualBox::BorderBox => frame.border_box,
+        VisualBox::PaddingBox => frame.padding_box,
+        VisualBox::ContentBox => frame.content_box,
+    };
+    let by = f64::from(clip.margin) * scale;
+    let span = |cuts: bool, start: f64, end: f64| match cuts {
+        true => (start - by, (end + by).max(start - by)),
+        false => (start - FAR, end + FAR),
+    };
+    let (x0, x1) = span(clip.cuts.x, from.x0, from.x1);
+    let (y0, y1) = span(clip.cuts.y, from.y0, from.y1);
+    Rect::new(x0, y0, x1, y1)
+}
+
+/// The shape of the same: along the corners of the box when it cuts in both axes
+pub(super) fn clip_path(frame: &CssBox, clip: &OverflowClip, scale: f64) -> BezPath {
+    if !clip.is_whole() {
+        return clip_bounds(frame, clip, scale).to_path(0.1);
+    }
+    let of = |shaped: &CssBox| match clip.from {
+        VisualBox::BorderBox => shaped.border_box_path(),
+        VisualBox::PaddingBox => shaped.padding_box_path(),
+        VisualBox::ContentBox => shaped.content_box_path(),
+    };
+    if clip.margin == 0.0 {
+        return of(frame);
+    }
+    let inset = match clip.from {
+        VisualBox::BorderBox => Insets::ZERO,
+        VisualBox::PaddingBox => frame.border_width,
+        VisualBox::ContentBox => frame.border_width + frame.padding_width,
+    };
+    let by = f64::from(clip.margin) * scale;
+    frame.inset(inset).grown_path(Insets::uniform(by))
 }
 
 /// What of `path`, whose outlines are convex, is in `area`

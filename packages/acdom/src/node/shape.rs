@@ -1,12 +1,13 @@
 //! acrender: what of a box takes hits: its border box with rounded corners, less what its
 //! `clip-path` or `clip` cuts off; and what a `clip-path` is measured by.
 
-use acss::properties::keywords::{Overflow, Position};
+use acss::properties::keywords::Position;
 use acss::values::effects::ClipOf;
 use acss::values::shape::{ClipPathOf, GeometryBox};
 use kurbo::{Insets, Point, Rect, Shape, Vec2};
 
 use super::Node;
+use super::overflow_clip::grown_radius;
 use crate::css_values::resolve;
 
 /// How a corner is cut: its radii and the exponent of its curve (2 for an ellipse)
@@ -180,13 +181,21 @@ impl Node {
     }
 
     /// Whether `(x, y)` in this box's border-box space, inside `rect` there, is so inside its corners
-    /// too; `inset`: how far the sides of `rect` are inside the border box
-    fn is_inside_corners(&self, x: f32, y: f32, rect: taffy::Rect<f32>) -> bool {
+    /// too; `inset`: how far the sides of `rect` are inside the border box. With `margin`, inside the
+    /// box that is as much larger than `rect`
+    pub(super) fn is_inside_corners(
+        &self,
+        x: f32,
+        y: f32,
+        rect: taffy::Rect<f32>,
+        margin: f32,
+    ) -> bool {
         let Some(corners) = self.corners() else {
             return true;
         };
         let size = self.final_layout().size;
         let inset = rect.map(f64::from);
+        let margin = f64::from(margin);
         let from_left = f64::from(x) - inset.left;
         let from_right = f64::from(size.width - x) - inset.right;
         let from_top = f64::from(y) - inset.top;
@@ -198,10 +207,13 @@ impl Node {
             }
             let radius = radius - Vec2::new(side_x, side_y);
             let corner = Corner {
-                radius: Vec2::new(radius.x.max(0.0), radius.y.max(0.0)),
+                radius: Vec2::new(
+                    grown_radius(radius.x, margin),
+                    grown_radius(radius.y, margin),
+                ),
                 ..corners[i]
             };
-            corner.holds(in_x, in_y)
+            corner.holds(in_x + margin, in_y + margin)
         };
         holds(0, from_left, inset.left, from_top, inset.top)
             && holds(1, from_right, inset.right, from_top, inset.top)
@@ -215,25 +227,12 @@ impl Node {
         // acrender: a box in more than one column is where its parts are
         if let Some(parts) = &self.layout_data().parts {
             let mut seen = parts.iter().filter_map(|part| part.seen_at(x, y));
-            return seen.any(|(x, y)| self.is_inside_corners(x, y, taffy::Rect::zero()));
+            return seen.any(|(x, y)| self.is_inside_corners(x, y, taffy::Rect::zero(), 0.0));
         }
         let size = self.final_layout().size;
         (0.0..size.width).contains(&x)
             && (0.0..size.height).contains(&y)
-            && self.is_inside_corners(x, y, taffy::Rect::zero())
-    }
-
-    /// Whether `(x, y)`, in this box's border-box space, is inside its overflow clip: its padding
-    /// box, where what it clips is painted, with the same edges as
-    /// [`border_box_contains`](Self::border_box_contains) (Chrome 159: a 100px scroller's content
-    /// is hit at 109.6px from its top when its top is at 10px, the box under it at 110px)
-    pub(crate) fn overflow_clip_contains(&self, x: f32, y: f32) -> bool {
-        let layout = self.final_layout();
-        let (size, border) = (layout.size, layout.border);
-        let bars = self.scrollbar_insets();
-        (border.left + bars.left..size.width - border.right - bars.right).contains(&x)
-            && (border.top..size.height - border.bottom - bars.bottom).contains(&y)
-            && self.is_inside_corners(x, y, border)
+            && self.is_inside_corners(x, y, taffy::Rect::zero(), 0.0)
     }
 
     /// How large the box is that its `clip` and its mask are placed in
@@ -261,34 +260,6 @@ impl Node {
         let (x0, y0) = (px(left, 0.0), px(top, 0.0));
         let (x1, y1) = (px(right, size.width), px(bottom, size.height));
         Some(Rect::new(x0, y0, x1.max(x0), y1.max(y0)))
-    }
-
-    /// What its overflow clip lets show of what it holds, from the corner of its border box: its
-    /// padding box in the axes that it cuts, everything in the other one
-    pub(crate) fn overflow_clip(&self) -> Option<Rect> {
-        if !crate::layout::ink::clips_ink(self) {
-            return None;
-        }
-        let layout = self.final_layout();
-        let (size, border, bars) = (layout.size, layout.border, self.scrollbar_insets());
-        let overflow = self.used_overflow();
-        let is_one = |axis: Overflow, other: Overflow| axis == Overflow::Visible && other != axis;
-        let span = |all: bool, start: f32, end: f32| match all {
-            true => (f64::NEG_INFINITY, f64::INFINITY),
-            false => (f64::from(start), f64::from(end.max(start))),
-        };
-        let paint = self.style().is_some_and(|style| style.containment().paint);
-        let (x0, x1) = span(
-            !paint && is_one(overflow.x, overflow.y),
-            border.left + bars.left,
-            size.width - border.right - bars.right,
-        );
-        let (y0, y1) = span(
-            !paint && is_one(overflow.y, overflow.x),
-            border.top,
-            size.height - border.bottom - bars.bottom,
-        );
-        Some(Rect::new(x0, y0, x1, y1))
     }
 
     /// The bounds of what its `clip-path` (a shape or a box) lets show of it and all it holds, from
@@ -347,7 +318,8 @@ impl Node {
                 right: inset.x1,
                 bottom: inset.y1,
             };
-            return !area.contains(at) || !self.is_inside_corners(x, y, inset.map(|v| v as f32));
+            return !area.contains(at)
+                || !self.is_inside_corners(x, y, inset.map(|v| v as f32), 0.0);
         };
         let path = crate::css_paths::basic_shape(style, shape, area, zoom);
         let around = path.winding(at);

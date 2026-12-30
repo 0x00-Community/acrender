@@ -43,7 +43,7 @@ use kurbo::Stroke;
 use crate::values::{self, ComputedStyle, Style};
 use acdom::acss::properties::keywords::{Direction, ImageRendering, Overflow, Visibility};
 use acdom::acss::values::decoration::ComputedCorner;
-use acdom::acss::values::display::{Display, Inside, Internal, Outside};
+use acdom::acss::values::display::Display;
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::transform::ComputedPositionPair;
 

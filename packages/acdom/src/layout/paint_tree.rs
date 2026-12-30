@@ -226,7 +226,8 @@ impl HoistedPaintChild {
                     break;
                 };
                 let is_clipped = inner.is_none_or(|inner| !inner.is_unclipped_by(node));
-                let (cut_to, overflow) = (node.cut_to(), node.clips_overflow() && is_clipped);
+                let (cut_to, overflow) =
+                    (node.cut_to(), node.overflow_clip().is_some() && is_clipped);
                 if cut_to.is_some() || overflow {
                     let position = hoisted_child_position(tree, sc_root_id, id);
                     let location = node.final_layout().location;
@@ -259,7 +260,7 @@ impl HoistedPaintChild {
                 return false;
             };
             let (x, y) = (x - clip.offset.x, y - clip.offset.y);
-            !node.is_cut_at(x, y) && (!clip.overflow || node.overflow_clip_contains(x, y))
+            !node.is_cut_at(x, y) && (!clip.overflow || node.shows_overflow_at(x, y))
         })
     }
 
@@ -804,7 +805,7 @@ impl BaseDocument {
                 // passes through it), not under them: the entry follows them in tree order and
                 // takes the highest z-index among them, so the z-sort keeps it after the last
                 let child = &self.nodes[child_id];
-                let contained_z = match !is_sc_root && child.clips_overflow() {
+                let contained_z = match !is_sc_root && child.is_scroll_container() {
                     true => entries[first_descendant..]
                         .iter()
                         .filter(|entry| {
