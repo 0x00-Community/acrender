@@ -52,17 +52,22 @@ const LEAST_UNITS: f64 = i32::MIN as f64;
 #[derive(Clone, Copy)]
 pub(crate) struct Snap {
     scale: f64,
+    /// The least and the most a LayoutUnit holds, in CSS px
+    limits: (f64, f64),
 }
 
 impl Snap {
     pub(crate) fn new(scale: f32) -> Self {
         let scale = f64::from(scale);
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let limit = |units: f64| units / 64.0 / scale;
         Self {
-            scale: if scale.is_finite() && scale > 0.0 {
-                scale
-            } else {
-                1.0
-            },
+            scale,
+            limits: (limit(LEAST_UNITS), limit(MOST_UNITS)),
         }
     }
 
@@ -83,8 +88,7 @@ impl Snap {
         if v.is_nan() {
             return 0.0;
         }
-        let limit = |units: f64| units / 64.0 / self.scale;
-        f64::from(v).clamp(limit(LEAST_UNITS), limit(MOST_UNITS)) as f32
+        f64::from(v).clamp(self.limits.0, self.limits.1) as f32
     }
 
     /// `layout` with every length saturated (see [`Self::saturate`])

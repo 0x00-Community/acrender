@@ -212,6 +212,9 @@ impl LayoutPassState<'_> {
         let Some(computed) = self.nodes[node].style() else {
             return;
         };
+        if *computed.groups.float() == acss::properties::keywords::Float::None {
+            return;
+        }
         let style = self.child_layout_style(&self.nodes[node]);
         let side = match style.float() {
             Float::None => return,

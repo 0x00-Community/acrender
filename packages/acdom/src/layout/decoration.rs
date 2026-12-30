@@ -63,6 +63,13 @@ impl Node {
     /// How far decorations of the boxes around this one, an inline root, reach past the text more than its
     /// own do (CSS px); its lines are `along` long, all of them together
     pub(crate) fn outsets_of_decorations_around(&self, along: f64) -> Option<Outsets> {
+        fn above(node: &Node) -> Option<&Node> {
+            node.parent.and_then(|parent| node.tree().get(parent))
+        }
+        let decorated = |node: &Node| node.style().is_some_and(|style| decorates(style));
+        if !std::iter::successors(above(self), |&node| above(node)).any(decorated) {
+            return None;
+        }
         let around = std::iter::successors(self.decorated_around(), |node| node.decorated_around());
         around
             .filter_map(|node| node.style().filter(|style| decorates(style)))
