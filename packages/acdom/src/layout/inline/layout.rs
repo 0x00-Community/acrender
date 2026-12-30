@@ -399,7 +399,19 @@ impl LayoutPassState<'_> {
                 },
             ));
         // Percentage indents do not contribute to intrinsic widths.
-        let intrinsic_indent = match is_annotation {
+        // acrender: nor does one of a line that is not there, with no more than boxes out of the flow
+        let no_line = inline_layout.text.is_empty() && {
+            let mut boxes = inline_layout.layout.inline_boxes();
+            boxes.all(|ibox| {
+                let node = NodeId::from_u64(ibox.id);
+                crate::node::InlineEdge::of(ibox.id).is_none()
+                    && self
+                        .nodes
+                        .get(node)
+                        .is_some_and(crate::Node::is_out_of_flow)
+            })
+        };
+        let intrinsic_indent = match is_annotation || no_line {
             true => 0.0,
             false => text_indent.resolve(0.0) * indent_zoom * scale,
         };
@@ -944,6 +956,13 @@ impl LayoutPassState<'_> {
         #[cfg(feature = "floats")]
         let mut first_top: Option<f32> = None;
 
+        // acrender: where the room beside the floats starts and how wide it is for each box out of
+        // the flow, as it is met (CSS pixels), in a root that has no text
+        #[cfg(feature = "floats")]
+        let mut rooms: Vec<(u64, f32, f32)> = Vec::new();
+        #[cfg(not(feature = "floats"))]
+        let rooms: Vec<(u64, f32, f32)> = Vec::new();
+
         // Perform inline layout
         // acrender: the room left above lines that moved down past floats, and above the last line
         #[cfg(feature = "floats")]
@@ -1064,6 +1083,10 @@ impl LayoutPassState<'_> {
                         let Some(float) =
                             self.measure_float(float, float_child_inputs, container_direction)
                         else {
+                            let is_met = rooms.iter().any(|(id, ..)| *id == found.id);
+                            if inline_layout.text.is_empty() && !is_met {
+                                rooms.push((found.id, lines.slot.x, lines.slot.width));
+                            }
                             continue;
                         };
                         let indented = lines_done == 0 && !indent_options.hanging;
@@ -1626,26 +1649,38 @@ impl LayoutPassState<'_> {
         let mut suppressed = Vec::new(); // acrender
         let mut floats = Vec::new(); // acrender
         let rtl_lines = container_direction.is_rtl() != frame.line_left_is_bottom();
-        let empty_x = {
-            let align = (self.nodes[node_id].style()).map_or(parley::Alignment::Start, |style| {
-                acss_to_parley::text_align(style)
-            });
-            let free = (final_size.width - content_box_inset.horizontal_axis_sum()).max(0.0);
+        let content = (final_size.width - content_box_inset.horizontal_axis_sum()).max(0.0);
+        // (indented wherever the container's first line is)
+        let (align, indent) = (self.nodes[node_id].style()).filter(|_| no_line).map_or(
+            (parley::Alignment::Start, 0.0),
+            |style| {
+                let (zoom, indent) = (style.effective_zoom(), style.groups.text_indent());
+                let indent = indent.length.resolve(content / zoom) * zoom;
+                (acss_to_parley::text_align(style), indent)
+            },
+        );
+        let empty_x = |id: u64| {
+            let room = rooms.iter().find(|(met, ..)| *met == id);
+            let (start, free) = room.map_or((0.0, content), |(_, x, width)| (*x, width.max(0.0)));
             let rtl = rtl_lines;
-            scale
-                * match align {
-                    parley::Alignment::Center => free / 2.0,
-                    parley::Alignment::Right => free,
-                    parley::Alignment::Left => 0.0,
-                    parley::Alignment::End if !rtl => free,
-                    parley::Alignment::End => 0.0,
-                    parley::Alignment::Start | parley::Alignment::Justify if rtl => free,
-                    parley::Alignment::Start | parley::Alignment::Justify => 0.0,
-                }
+            let along = match align {
+                parley::Alignment::Center => free / 2.0,
+                parley::Alignment::Right => free,
+                parley::Alignment::Left => 0.0,
+                parley::Alignment::End if !rtl => free,
+                parley::Alignment::End => 0.0,
+                parley::Alignment::Start | parley::Alignment::Justify if rtl => free,
+                parley::Alignment::Start | parley::Alignment::Justify => 0.0,
+            };
+            let indent = match rtl {
+                true => -indent,
+                false => indent,
+            };
+            scale * (start + along + indent)
         };
         let extracted_boxes = extracted_boxes.map(|ibox| {
             if no_line {
-                return (Some(ibox.index), None, ibox.id, empty_x, 0.0);
+                return (Some(ibox.index), None, ibox.id, empty_x(ibox.id), 0.0);
             }
             let (line, x) = inline_layout
                 .layout

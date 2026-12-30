@@ -793,6 +793,51 @@ impl LayoutPassState<'_> {
         }
     }
 
+    /// The viewport, in the border box of the page's root `node_id`, which is `size` large
+    fn viewport_area(&self, node_id: NodeId, size: Size<f32>) -> taffy::OofPositioningArea {
+        let (width, height) = self.page_size();
+        let page = self.layout_frame().logical_size(Size { width, height });
+        let style = self.get_core_container_style(node_id);
+        let margin = style.margin();
+        let margin = margin.resolve_or_zero(Some(page.width), resolve_calc_value);
+        let left = match style.direction().is_rtl() {
+            true => page.width - size.width - margin.right,
+            false => margin.left,
+        };
+        taffy::OofPositioningArea {
+            size: page,
+            offset: taffy::Point {
+                x: -left,
+                y: -margin.top,
+            },
+        }
+    }
+
+    /// The boxes of the top layer, which are among the children of the page's root `node_id`, would
+    /// be at the start of the viewport were they not positioned (css-position-4 §3.1)
+    pub(super) fn place_top_layer(&self, node_id: NodeId, output: &mut taffy::LayoutOutput) {
+        if !self.holds_top_layer(dom_node_id(node_id)) {
+            return;
+        }
+        let area = self.viewport_area(node_id, output.size);
+        let is_rtl = self.get_core_container_style(node_id).direction().is_rtl();
+        let at = |start: f32, size: f32, is_rtl: bool| {
+            let line = taffy::Line {
+                start,
+                end: start + size,
+            };
+            taffy::AxisStaticPosition::from_alignment(taffy::AlignItems::START, line, is_rtl)
+        };
+        for candidate in output.oof_candidates.as_mut_slice() {
+            if self.nodes[dom_node_id(candidate.node)].is_in_top_layer() {
+                candidate.static_position = taffy::Point {
+                    x: at(area.offset.x, area.size.width, is_rtl),
+                    y: at(area.offset.y, area.size.height, false),
+                };
+            }
+        }
+    }
+
     /// The same of the boxes that nothing in the page contains, left at its root `node_id`: Taffy
     /// places them in the viewport (`compute_root_layout`).
     pub(super) fn size_boxes_of_the_viewport(
@@ -800,19 +845,7 @@ impl LayoutPassState<'_> {
         node_id: NodeId,
         output: &taffy::LayoutOutput,
     ) {
-        let (width, height) = self.page_size();
-        let size = self.layout_frame().logical_size(Size { width, height });
-        let style = self.get_core_container_style(node_id);
-        let margin = style.margin();
-        let margin = margin.resolve_or_zero(Some(size.width), resolve_calc_value);
-        drop(style);
-        let area = taffy::OofPositioningArea {
-            size,
-            offset: taffy::Point {
-                x: -margin.left,
-                y: -margin.top,
-            },
-        };
+        let area = self.viewport_area(node_id, output.size);
         let claims = taffy::ContainingBlockClaims::ALL;
         let candidates = output.oof_candidates.as_slice();
         self.note_anchored_boxes([dom_node_id(node_id); 2], candidates, area, claims);

@@ -590,4 +590,28 @@ mod tests {
             }
         }
     }
+
+    /// Chrome 159: the static position of a box in the top layer is the start of the viewport
+    #[test]
+    fn a_box_without_insets_is_at_the_start_of_the_viewport() {
+        let at = |css: &str| {
+            let mut doc = load(&format!(
+                "<!doctype html><style>html {{ margin: 20px; {css} }} \
+                 #p {{ position: fixed; width: 100px; height: 50px }}</style>\
+                 <p>above</p><div style='position: relative; left: 40px'><div id=p></div></div>"
+            ));
+            set(&mut doc, "p", ElementState::POPOVER_OPEN, true);
+            let place = doc.nodes[by_id(&doc, "p")].absolute_position(0.0, 0.0);
+            (place.x, place.y)
+        };
+        assert_eq!(at(""), (0.0, 0.0));
+        assert_eq!(at("position: relative; width: 300px"), (0.0, 0.0));
+        assert_eq!(at("direction: rtl; width: 300px"), (700.0, 0.0));
+        #[cfg(feature = "writing-mode")]
+        {
+            assert_eq!(at("writing-mode: vertical-rl"), (700.0, 0.0));
+            let bottom = at("writing-mode: vertical-lr; direction: rtl");
+            assert_eq!(bottom, (0.0, 550.0));
+        }
+    }
 }

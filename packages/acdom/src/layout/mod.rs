@@ -383,6 +383,7 @@ impl LayoutPassState<'_> {
         self.keep_contents_inside(node_id, &mut output); // acrender
         self.place_marker(node_id, inputs, &mut output); // acrender
         if inputs.run_mode == RunMode::PerformLayout {
+            self.place_top_layer(node_id, &mut output); // acrender
             // acrender: a table's positioned rows and row groups, and an inline root's positioned
             // spans, lay out the boxes they contain
             let node = &self.nodes[dom_node_id(node_id)];

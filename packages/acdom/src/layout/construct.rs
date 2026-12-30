@@ -124,6 +124,19 @@ impl LayoutChildren {
         doc.nodes[block].children.push(child_id);
     }
 
+    /// acrender: puts the out-of-flow box `child_id`, which would be in a line were it not, in an
+    /// anonymous block with nothing else, whose line says where it is
+    fn push_alone_in_line(
+        &mut self,
+        container_node_id: NodeId,
+        child_id: NodeId,
+        doc: &mut BaseDocument,
+    ) {
+        self.maybe_push_anon_block(doc);
+        let block = self.create_anonymous_box(container_node_id, NodeFlags::empty(), doc);
+        doc.nodes[block].children.push(child_id);
+    }
+
     /// The open anonymous block, which is opened if there is none
     pub(super) fn open_run(&mut self, container_node_id: NodeId, doc: &mut BaseDocument) -> NodeId {
         self.anonymous_table_id = None;
@@ -214,6 +227,14 @@ fn is_not_displayed(node: &Node) -> bool {
 /// (an absolutely positioned inline-block, blockified, would otherwise end the line it sits on)
 pub(crate) fn joins_inline_run(node: &Node) -> bool {
     node.leaves_the_flow()
+}
+
+/// acrender: whether `node` is out of the flow and would be in a line, were it not
+fn is_inline_out_of_flow(node: &Node) -> bool {
+    node.is_out_of_flow()
+        && node.style().is_some_and(|style| {
+            Display::from_acss(style.original_display).outside() == DisplayOutside::Inline
+        })
 }
 
 /// acrender: whether a wrapping policy puts inline-level boxes in anonymous blocks, as a block
@@ -323,6 +344,10 @@ fn push_hoisted_child(
             && out.inline_run_open(doc);
         if joins || (wrap_ctx.needs_wrap)(child_node_kind, display_outside) {
             out.push_wrapped(wrap_ctx.container_node_id, child_id, doc);
+            return;
+        }
+        if wraps_inline_boxes(wrap_ctx.needs_wrap) && is_inline_out_of_flow(&doc.nodes[child_id]) {
+            out.push_alone_in_line(wrap_ctx.container_node_id, child_id, doc);
             return;
         }
     }
@@ -444,8 +469,6 @@ fn classify_flow_children(
             continue;
         }
 
-        // Unwraps on Text and SVG nodes
-        let style = child.style();
         let display = child.display_style().unwrap_or(Display::inline());
         if matches!(display.inside(), DisplayInside::Contents) {
             // Transparent for box generation: the contents node casts
@@ -476,11 +499,7 @@ fn classify_flow_children(
                     classification.all_out_of_flow = false;
                     classification.all_block = false;
                 }
-                classification.has_inline_out_of_flow |= child.is_out_of_flow()
-                    && style.is_some_and(|style| {
-                        let before = Display::from_acss(style.original_display);
-                        before.outside() == DisplayOutside::Inline
-                    });
+                classification.has_inline_out_of_flow |= is_inline_out_of_flow(child);
                 continue;
             }
 
@@ -808,6 +827,7 @@ fn collect_layout_children_with_wrap(
             // If the children are either all inline or all block then simply return the regular children
             // as the layout children
             if classification.all_block
+                & !classification.has_inline_out_of_flow
                 & !classification.has_contents
                 & !classification.has_table_parts
             {
@@ -1158,6 +1178,8 @@ fn collect_complex_layout_children(
                 && out.inline_run_open(doc))
         {
             out.push_wrapped(container_node_id, child_id, doc);
+        } else if wraps_inline_boxes(needs_wrap) && is_inline_out_of_flow(&doc.nodes[child_id]) {
+            out.push_alone_in_line(container_node_id, child_id, doc);
         }
         // Else push the child directly (and close any open "anonymous block container")
         else {

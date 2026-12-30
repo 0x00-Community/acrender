@@ -912,4 +912,55 @@ mod tests {
         );
         assert_eq!([cleared(&html)], ["0 50, 30 0, 30 20, 90 0, 70"]);
     }
+
+    /// Chrome 159: a box out of the flow that would be in a line is where the line would have it,
+    /// among blocks and floats too
+    #[test]
+    fn a_box_out_of_the_flow_is_where_its_line_would_start() {
+        let place = |css: &str, before: &str| {
+            let of = |after: &str| {
+                let html = format!(
+                    "<div style='width:100px;{css}'>{before}\
+                     <span class=r style='position:absolute;width:10px;height:10px'></span>\
+                     {after}</div>"
+                );
+                let [x, y, ..] = boxes(&page(&html))[0];
+                (x, y)
+            };
+            let alone = of("");
+            assert_eq!(
+                alone,
+                of("<p style='margin:0;height:10px'></p>"),
+                "{css}{before}"
+            );
+            alone
+        };
+        let block = "<div style='height:30px'></div>";
+        let float = "<div style='float:left;width:30px;height:40px'></div>";
+        let both = format!("{block}{float}");
+        assert_eq!(place("", block), (0.0, 30.0));
+        assert_eq!(place("", &both), (30.0, 30.0));
+        assert_eq!(place("text-align:center", block), (50.0, 30.0));
+        assert_eq!(place("text-align:right", block), (100.0, 30.0));
+        assert_eq!(place("text-align:center", &both), (65.0, 30.0));
+        assert_eq!(place("text-indent:20px", block), (20.0, 30.0));
+        assert_eq!(place("direction:rtl", block), (90.0, 30.0));
+        assert_eq!(place("", &float.replace("30px", "100px")), (100.0, 0.0));
+        let shrunk = |inside: &str| {
+            let html = format!("<div class=r style='float:left;text-indent:20px'>{inside}</div>");
+            boxes(&page(&html))[0][2]
+        };
+        assert_eq!(shrunk("<b style='position:absolute'><i></i></b>"), 0.0);
+        assert_eq!(shrunk("<i></i>"), 80.0);
+        let below = "<div style='height:30px;margin-bottom:10px'></div>";
+        assert_eq!(place("text-align:center", below), (50.0, 40.0));
+
+        let first = "<div style='width:100px'>\
+                     <span class=r style='position:absolute'></span>\
+                     <div style='float:left;width:30px;height:40px'></div></div>";
+        assert_eq!(boxes(&page(first))[0][..2], [0.0, 0.0]);
+        let block = "<div style='width:100px;text-align:center'><p style='margin:0;height:9px'></p>\
+                     <div class=r style='position:absolute'></div></div>";
+        assert_eq!(boxes(&page(block))[0][..2], [0.0, 9.0]);
+    }
 }
