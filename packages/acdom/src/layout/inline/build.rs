@@ -1037,7 +1037,8 @@ fn build_with_marks(
                 Step::Break(element) => {
                     has_more = None;
                     let has_line = has_line(builder, &line_ends, last_on_line);
-                    let line = spans.line_height_of_break(has_line);
+                    let before = (builder.text(), last_on_line);
+                    let line = spans.line_height_of_break(has_line, before);
                     add_break(builder, bidi, breaks, line);
                     // (where the break ends in the text, until all of that is there)
                     line_breaks.extend(element.map(|element| (builder.text().len(), element)));
@@ -1129,6 +1130,7 @@ fn build_with_marks(
                                     );
                                     last_box = Some(builder.text().len());
                                     last_on_line = last_box;
+                                    spans.meet_box();
                                     breaks.atomic(builder.text(), styled);
                                     line_ends.added(builder.text());
                                 }
@@ -1276,6 +1278,7 @@ fn build_with_marks(
                                 }
                                 last_box = Some(builder.text().len());
                                 last_on_line = last_box;
+                                spans.meet_box();
                                 breaks.atomic(builder.text(), styled);
                                 line_ends.added(builder.text());
                             }

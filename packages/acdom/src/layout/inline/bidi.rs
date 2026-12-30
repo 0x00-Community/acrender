@@ -51,6 +51,10 @@ fn is_paragraph_break(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2029}')
 }
 
+pub(super) fn is_control(c: char) -> bool {
+    matches!(c, '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 impl Bidi {
     pub(super) fn with(marks: Marks, base: BaseDirection) -> Self {
         Self {
@@ -224,7 +228,6 @@ impl Bidi {
     /// Before a tab: if what is there since the last one may not go in the direction of the
     /// paragraph, a mark that does comes before the tab
     fn part(&mut self, builder: &mut TreeBuilder<TextBrush>, breaks: &mut Sources<NodeId>) {
-        let is_control = |c| matches!(c, '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
         let text = builder.text();
         let part = text.get(self.part..).unwrap_or(text);
         let mark = match self.base {

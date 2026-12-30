@@ -29,9 +29,11 @@ pub(super) type NoHeights = HashMap<NodeId, f32>;
 struct LineHeights<'a> {
     none: &'a NoHeights,
     root: NodeId,
-    /// Of the root (in the first line and in the others) and of the spans that are open
+    /// Of the root (in the first line and in the others) and of the spans that are open, with where in
+    /// the text they start and how many boxes are before that
     root_lines: [LineHeight; 2],
-    open: Vec<LineHeight>,
+    open: Vec<(LineHeight, usize, usize)>,
+    boxes: usize,
 }
 
 impl LineHeights<'_> {
@@ -72,6 +74,7 @@ impl<'a> OpenSpans<'a> {
             root: id,
             root_lines: [first_height.unwrap_or(root.line_height), root.line_height],
             open: Vec::new(),
+            boxes: 0,
         });
         let line = first_line.map(|mut style| {
             if let Some(quirk) = &quirk {
@@ -100,11 +103,32 @@ impl<'a> OpenSpans<'a> {
         }
     }
 
-    /// The line height of a forced break that is added now, which counts for the line where it is in an
-    /// element or (`has_line`) nothing is before it there
-    pub(super) fn line_height_of_break(&self, has_line: bool) -> Option<LineHeight> {
-        let of_root = self.quirk.as_ref()?.open.is_empty();
-        (self.line_height_of_text()).filter(|_| !of_root || !has_line)
+    /// A box is next
+    pub(super) fn meet_box(&mut self) {
+        if let Some(quirk) = &mut self.quirk {
+            quirk.boxes += 1;
+        }
+    }
+
+    /// The line height of a forced break that is added now, which counts for the line where nothing is before
+    /// it there (`has_line`) in the element it is in: `text` is that before it, with the last box at `last_box`
+    pub(super) fn line_height_of_break(
+        &self,
+        has_line: bool,
+        (text, last_box): (&str, Option<usize>),
+    ) -> Option<LineHeight> {
+        let quirk = self.quirk.as_ref()?;
+        let is_after = quirk.open.last().map_or(has_line, |&(_, start, boxes)| {
+            let line = text.rsplit(super::ends_line).next().map_or(0, str::len);
+            let start = start.max(text.len() - line);
+            // (an element with nothing in it may have a mark of no width)
+            let is_mark = |c| matches!(c, '\u{200b}' | '\u{2060}' | '\u{feff}');
+            let is_text =
+                |c: char| !c.is_whitespace() && !is_mark(c) && !super::bidi::is_control(c);
+            (quirk.boxes > boxes && last_box.is_some_and(|at| at >= start))
+                || (text.get(start..)).is_some_and(|text| text.contains(is_text))
+        });
+        self.line_height_of_text().filter(|_| !is_after)
     }
 
     /// That of an element that is open at an edge of it, which counts for the line it is on where it
@@ -120,7 +144,7 @@ impl<'a> OpenSpans<'a> {
     pub(super) fn line_height_of_text(&self) -> Option<LineHeight> {
         let quirk = self.quirk.as_ref()?;
         let of_root = quirk.root_lines[usize::from(self.open.is_none())];
-        Some(quirk.open.last().copied().unwrap_or(of_root))
+        Some(quirk.open.last().map_or(of_root, |(height, ..)| *height))
     }
 
     fn add(&mut self, builder: &mut TreeBuilder<TextBrush>, span: &Span) {
@@ -151,7 +175,9 @@ impl<'a> OpenSpans<'a> {
             super::build::unwrapped(&mut style);
         }
         if let Some(quirk) = &mut self.quirk {
-            quirk.open.push(style.line_height);
+            quirk
+                .open
+                .push((style.line_height, builder.text().len(), quirk.boxes));
             style.line_height = quirk.none(*id, self.fonts.scale);
         }
         builder.push_style_span(style);
