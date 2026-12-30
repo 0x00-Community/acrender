@@ -327,6 +327,13 @@ impl LayoutPassState<'_> {
         padding + border.resolve_or_zero(Some(width), resolve_calc_value)
     }
 
+    /// The padding of a cell whose table is as wide as it gets, with what aligns it by its baseline
+    pub(super) fn padding_of_cell(&self, cell: NodeId) -> Rect<f32> {
+        use taffy::CoreStyle as _;
+        let style = self.child_layout_style(&self.nodes[cell]);
+        style.padding().resolve_or_zero(None, resolve_calc_value)
+    }
+
     fn is_aligned_by_baseline(&self, cell: &TableCell) -> bool {
         let style = self.nodes[cell.node_id].style();
         style.is_some_and(|style| acss_taffy::convert::table_cell_vertical_align(style).is_none())
@@ -419,7 +426,7 @@ impl LayoutPassState<'_> {
         let style = cell.style();
         let length = SpecifiedHeight::of(style.min_size.height.into()).length;
         let around = match style.box_sizing {
-            taffy::BoxSizing::ContentBox => cell.vertical_edges(width),
+            taffy::BoxSizing::ContentBox => edges,
             taffy::BoxSizing::BorderBox => 0.0,
         };
         MeasuredCell {

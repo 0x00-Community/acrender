@@ -41,7 +41,8 @@ impl WidthSpec {
         let percent = acss_taffy::percent_of(cell.width.into_raw());
         let is_length = cell.width.tag() == taffy::CompactLength::LENGTH_TAG;
         Self {
-            length: is_length.then(|| cell.width.value() + around),
+            // (never less than its own padding and border)
+            length: is_length.then(|| (cell.width.value() + around).max(cell.horizontal_edges())),
             around: if is_fixed && percent.is_some() {
                 around
             } else {

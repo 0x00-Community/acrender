@@ -52,6 +52,8 @@ impl crate::BaseDocument {
         layout_style.collapsed_border = self.collapsed_border(node, flags);
         if flags.contains(acss_taffy::StyleFlags::IS_TABLE_CELL) {
             layout_style.baseline_shift = node.baseline_shift();
+            let basis = node.try_layout_data().and_then(|data| data.cell_basis);
+            layout_style.cell_basis = basis.and_then(|(basis, off)| (!off).then_some(basis));
         }
         if !self.content_limits.is_empty() {
             let limits = self.content_limits.get(&node.id).copied();

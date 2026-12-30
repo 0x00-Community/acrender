@@ -584,6 +584,8 @@ pub struct TableCell {
     /// acrender: whether percentages of its height are of one, rather than `auto` (as Chrome has
     /// it: with a `height` of the cell or the table)
     pub(super) height_is_definite: bool,
+    /// Whether its padding has percentages, which are of the table once that is as wide as it gets
+    has_percent_padding: bool,
 }
 
 impl TableCell {
@@ -1196,6 +1198,7 @@ impl LayoutPassState<'_> {
                 false => columns.table,
             }
         };
+        self.measure_padding_as_nothing(&context, true);
         let mut columns = self.widths_of_columns(table, &context, inputs, least);
         // acrender: it was measured without its collapsed columns, and has the same ones laid out
         // that wide
@@ -1218,6 +1221,7 @@ impl LayoutPassState<'_> {
                 columns = own;
             }
         }
+        self.measure_padding_as_nothing(&context, false);
         let mut place = GridPlace {
             width: shown_width(&columns),
             below: 0.0,
@@ -1235,6 +1239,7 @@ impl LayoutPassState<'_> {
             };
             return taffy::LayoutOutput::from_outer_size(size);
         }
+        self.size_padding_by_table(&context, columns.table, inputs.parent_size.width);
         let of_inline_block = self.is_in_inline_block(table);
         let without_baselines = |mut output: taffy::LayoutOutput| {
             if of_inline_block {
@@ -1257,6 +1262,39 @@ impl LayoutPassState<'_> {
             state.compute_table_grid(node_id, &context, &columns.widths, inputs, place)
         });
         without_baselines(output)
+    }
+
+    /// While `measures`, percentages of the padding of the cells are of nothing: columns are as wide
+    /// as the cells are without them
+    fn measure_padding_as_nothing(&mut self, context: &TableContext, measures: bool) {
+        for cell in context.cells.iter().filter(|cell| cell.has_percent_padding) {
+            if let Some((_, off)) = &mut self.nodes[cell.node_id].layout_data_mut().cell_basis {
+                *off = measures;
+            }
+        }
+    }
+
+    /// Percentages of the padding of the cells are of the table's content box, `width` wide with its
+    /// padding and border: across without the spacing around the columns, down with it, as in Chrome
+    fn size_padding_by_table(&mut self, context: &TableContext, width: f32, around: Option<f32>) {
+        if !context.cells.iter().any(|cell| cell.has_percent_padding) {
+            return;
+        }
+        let (padding, border) = (context.style.padding, context.style.border);
+        let frame = padding.resolve_or_zero(around, resolve_calc_value)
+            + border.resolve_or_zero(around, resolve_calc_value);
+        let inner = (width - frame.horizontal_axis_sum()).max(0.0);
+        let basis = taffy::Size {
+            width: inner,
+            height: inner + 2.0 * context.spacing,
+        };
+        for cell in context.cells.iter().filter(|cell| cell.has_percent_padding) {
+            let node = &mut self.nodes[cell.node_id];
+            if node.layout_data_mut().cell_basis != Some((basis, false)) {
+                node.layout_data_mut().cell_basis = Some((basis, false));
+                node.clear_layout_cache();
+            }
+        }
     }
 
     /// Whether the table `id` is in the block flow of an inline block, whose baseline is that of
@@ -1919,6 +1957,9 @@ fn collect_table_cells(
 
             let width = std::mem::replace(&mut style.size.width, style_helpers::auto());
             let width = width_within(width, limits.map(Into::into), is_fixed);
+            let padding = style.padding;
+            let sides = [padding.left, padding.right, padding.top, padding.bottom];
+            let has_percent_padding = sides.iter().any(|side| side.into_raw().uses_percentage());
             cells.push(TableCell {
                 node_id,
                 row: row.saturating_sub(1),
@@ -1929,6 +1970,7 @@ fn collect_table_cells(
                 style,
                 width,
                 height_is_definite: height.length.is_some(),
+                has_percent_padding,
             });
 
             cursor.place(colspan, rowspan);
@@ -2203,8 +2245,12 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
         let cell = self.ctx.cells[index].node_id;
         let shift = self.doc.nodes[cell].baseline_shift();
         let shift = self.doc.layout_frame().logical_rect(shift);
+        let own = match self.ctx.cells[index].has_percent_padding {
+            true => self.doc.padding_of_cell(cell),
+            false => layout.padding + shift,
+        };
         let mut layout = taffy::Layout {
-            padding: layout.padding + shift,
+            padding: own,
             ..*layout
         };
         if let Some(shown) = &mut self.shown {
@@ -2379,6 +2425,7 @@ mod tests {
             style: taffy::Style::default(),
             width: taffy::Dimension::auto(),
             height_is_definite: false,
+            has_percent_padding: false,
         };
         let resolve = |rows: &[super::TableRow], cells: &[super::TableCell], columns: usize| {
             super::CollapsedBorders::new(&doc, t, Default::default(), rows, &[], cells, columns)
@@ -2641,6 +2688,64 @@ mod tests {
 
     /// acrender: a cell's column skips the columns rowspan cells above it still occupy, as Taffy's
     /// placement does (the column backgrounds and collapsed borders are drawn by it)
+    /// Chrome 159, on the same tables
+    #[test]
+    fn percentages_of_the_padding_of_cells_are_of_the_table() {
+        let of = |table: &str, cell: &str, width: f32| {
+            let mut doc = load(&format!(
+                "<!doctype html><style>body {{ margin: 0 }} td {{ padding: 1px }} i {{ display: block; height: 20px }}</style>\
+                 <table style='{table}'><tr><td id=c style='{cell}'><i id=d style='width: 50px'></i><td><i style='width: {width}px'></i></table>"
+            ));
+            let known = (rect(&doc, "c"), rect(&doc, "d"));
+            doc.resolve(0.0);
+            assert_eq!(known, (rect(&doc, "c"), rect(&doc, "d")));
+            let (cell, own) = known;
+            ([cell.2, cell.3], [own.0 - cell.0, own.1 - cell.1])
+        };
+        let near = |of: ([f32; 2], [f32; 2]), other: ([f32; 2], [f32; 2])| {
+            let pairs =
+                of.0.into_iter()
+                    .chain(of.1)
+                    .zip(other.0.into_iter().chain(other.1));
+            pairs.into_iter().all(|(a, b)| (a - b).abs() < 0.51)
+        };
+        for (table, cell, width, chrome) in [
+            (
+                "width: 300px",
+                "padding: 10%",
+                90.0,
+                ([103.5, 80.0], [29.6, 30.0]),
+            ),
+            (
+                "width: 300px; table-layout: fixed",
+                "padding: 10%",
+                90.0,
+                ([147.0, 80.0], [29.6, 30.0]),
+            ),
+            (
+                "width: 300px; border-spacing: 0",
+                "padding: 0 0 0 20%",
+                90.0,
+                ([105.6, 22.0], [60.0, 1.0]),
+            ),
+            (
+                "width: 300px; border: 5px solid; border-spacing: 10px",
+                "padding: 10%",
+                9.0,
+                ([213.1, 78.0], [27.0, 29.0]),
+            ),
+            (
+                "width: 300px; table-layout: fixed",
+                "box-sizing: border-box; padding: 0 50px; width: 30px",
+                9.0,
+                ([100.0, 22.0], [50.0, 1.0]),
+            ),
+        ] {
+            let ours = of(table, cell, width);
+            assert!(near(ours, chrome), "{table}; {cell}: {ours:?} {chrome:?}");
+        }
+    }
+
     #[test]
     fn a_cell_after_a_rowspan_cell_is_in_the_next_free_column() {
         let doc = load(

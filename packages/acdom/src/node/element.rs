@@ -192,6 +192,9 @@ pub struct LayoutData {
     pub cell_baseline: Option<(f32, f32)>,
     /// What moves the contents of a table cell down to the baseline of its row (physical, px)
     pub baseline_shift: taffy::Rect<f32>,
+    /// What percentages of a table cell's padding are of ([`acss_taffy::TaffyAcssStyle::cell_basis`]),
+    /// and whether they are of nothing for now, as while the columns are measured
+    pub(crate) cell_basis: Option<(taffy::Size<f32>, bool)>,
     pub unrounded_layout: Layout,
     pub final_layout: Layout,
     /// acrender: how far right of the content edge of `final_layout` its text is, in CSS px: what
@@ -340,6 +343,7 @@ impl LayoutData {
             height_around: None,
             cell_baseline: None,
             baseline_shift: taffy::Rect::ZERO,
+            cell_basis: None,
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
             text_shift: 0.0,

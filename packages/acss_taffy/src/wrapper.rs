@@ -279,6 +279,9 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     /// What a table cell has before its contents (physical, px) besides its padding: it aligns their
     /// baseline with those of the other cells in its row
     pub baseline_shift: taffy::Rect<f32>,
+    /// What percentages of the padding of a table cell are of, across (`width`) and down (in
+    /// `layout_wm`): the table, not the cell
+    pub cell_basis: Option<taffy::Size<f32>>,
     /// The cross axis (in `layout_wm`) of the single line of a flex container this item is too large
     /// for: its `auto` margins are zero there and it is at the start of the line (css-flexbox-1
     /// §9.6), where Taffy would make them negative
@@ -341,6 +344,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             legend_band: None,
             collapsed_border: None,
             baseline_shift: taffy::Rect::ZERO,
+            cell_basis: None,
             too_large_across: None,
             content_limits: ContentLimits::default(),
             root_box: None,
@@ -1258,13 +1262,22 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
                 }
             }
         };
-        match self.percent_basis() {
-            Some(basis) => self.rect(physical.map(|value| {
-                taffy::LengthPercentage::length(
-                    value.resolve_or_zero(Some(basis), convert::resolve_calc_value),
-                )
-            })),
-            None => self.rect(physical),
+        let of = |value: taffy::LengthPercentage, basis: f32| {
+            let length = value.resolve_or_zero(Some(basis), convert::resolve_calc_value);
+            taffy::LengthPercentage::length(length)
+        };
+        match (self.percent_basis(), self.cell_basis) {
+            (Some(basis), _) => self.rect(physical.map(|value| of(value, basis))),
+            (None, Some(basis)) => {
+                let sides = self.rect(physical);
+                taffy::Rect {
+                    left: of(sides.left, basis.width),
+                    right: of(sides.right, basis.width),
+                    top: of(sides.top, basis.height),
+                    bottom: of(sides.bottom, basis.height),
+                }
+            }
+            (None, None) => self.rect(physical),
         }
     }
 
