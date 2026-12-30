@@ -111,16 +111,26 @@ fn first_font(font_ctx: &mut FontContext, style: &acss::ComputedStyle) -> (Optio
     )
 }
 
+/// acrender: the ascent and the descent of the font in the data `file`, whose `metrics` at `size` device pixels
+/// these are, in whole pixels
+fn whole(file: &parley::fontique::Blob<u8>, metrics: &Metrics, size: f32) -> (f32, f32) {
+    let ascent = crate::fonts::whole_ascent(file.id(), size);
+    (
+        ascent.unwrap_or_else(|| metrics.ascent.round()),
+        (-metrics.descent).round(),
+    )
+}
+
 /// acrender: those of `font` at `size` with its axes at `variations`, in whole pixels
 pub(crate) fn ascent_and_descent(
     font: &QueryFont,
     size: f32,
     variations: &[FontVariation],
 ) -> Option<(f32, f32)> {
-    let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-    let location = location_of(&font, variations);
-    let metrics = Metrics::new(&font, Size::new(size), &location);
-    Some((metrics.ascent.round(), -metrics.descent.round()))
+    let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+    let location = location_of(&font_ref, variations);
+    let metrics = Metrics::new(&font_ref, Size::new(size), &location);
+    Some(whole(&font.blob, &metrics, size))
 }
 
 /// How text is measured: its font size, the device pixels of a px, and `font-size-adjust`
@@ -175,8 +185,10 @@ fn advances_of(
         .and_then(|heights| heights.advance(glyph_id));
     let down = own.map_or_else(
         || {
-            let font = Metrics::new(&font_ref, Size::new(font_size * scale), location_ref);
-            (font.ascent.round() - font.descent.round()) / scale
+            let size = font_size * scale;
+            let metrics = Metrics::new(&font_ref, Size::new(size), location_ref);
+            let (ascent, descent) = whole(&font.blob, &metrics, size);
+            (ascent + descent) / scale
         },
         |height| f32::from(height) * unit,
     );
@@ -198,8 +210,8 @@ fn metrics_of(
     // Line spacing as Parley's LineHeight::NORMAL lays out a line: ascent + descent + leading, each
     // in whole device pixels
     let in_layout = Metrics::new(&font_ref, Size::new(font_size * scale), location_ref);
-    let (ascent, descent) = (in_layout.ascent.round(), in_layout.descent.round());
-    let spacing = (ascent - descent + in_layout.leading.round()) / scale;
+    let (ascent, descent) = whole(&font.blob, &in_layout, font_size * scale);
+    let spacing = (ascent + descent + in_layout.leading.round()) / scale;
     Some((spacing, metrics.x_height, metrics.cap_height))
 }
 
@@ -373,22 +385,22 @@ pub(crate) fn text_line(
 ) -> TextLine {
     let variations = crate::acss_to_parley::font_variations(style);
     let (font, size) = first_font(font_ctx, style);
+    let size = size * scale;
     let metrics = font.and_then(|font| {
-        let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-        let location = location_of(&font, &variations);
-        Some(Metrics::new(&font, Size::new(size * scale), &location))
+        let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+        let location = location_of(&font_ref, &variations);
+        let metrics = Metrics::new(&font_ref, Size::new(size), &location);
+        Some((whole(&font.blob, &metrics, size), metrics))
     });
-    let (ascent, descent, leading, cap_height) = match metrics {
-        Some(metrics) => (
-            metrics.ascent,
-            -metrics.descent,
+    let ((ascent, descent), leading, cap_height) = match metrics {
+        Some((whole, metrics)) => (
+            whole,
             metrics.leading,
             metrics.cap_height.filter(|height| *height > 0.0),
         ),
-        None => (size * scale * 0.8, size * scale * 0.2, 0.0, None),
+        None => (((size * 0.8).round(), (size * 0.2).round()), 0.0, None),
     };
     let cap_height = cap_height.unwrap_or(ascent);
-    let (ascent, descent) = (ascent.round(), descent.round());
     let height = crate::acss_to_parley::line_height(style)
         .map_or(ascent + descent + leading.round(), |height| height * scale);
     let over = ((height - ascent - descent) / 2.0).floor();
@@ -425,11 +437,12 @@ pub(crate) fn text_edges(
     let (font, size) = first_font(font_ctx, style);
     let em = size * scale;
     let edges = font.and_then(|font| {
-        let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+        let file = font.blob.clone();
+        let font = skrifa::FontRef::from_index(file.as_ref(), font.index).ok()?;
         let location = location_of(&font, &variations);
         let metrics = Metrics::new(&font, Size::new(em), &location);
         let unit = em / f32::from(metrics.units_per_em.max(1));
-        let (ascent, descent) = (metrics.ascent.round(), (-metrics.descent).round());
+        let (ascent, descent) = whole(&file, &metrics, em);
         let positive = |height: Option<f32>| height.filter(|height| *height > 0.0);
         let line = |tag: &[u8; 4]| Some(f32::from(base_line(&font, tag)?) * unit);
         let over = em_over(&font, (metrics.ascent, -metrics.descent));
@@ -591,12 +604,13 @@ pub(crate) fn base_lines(font_ctx: &mut FontContext, style: &acss::ComputedStyle
     let variations = crate::acss_to_parley::font_variations(style);
     let (font, em) = first_font(font_ctx, style);
     let lines = font.and_then(|font| {
-        let font = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+        let file = font.blob.clone();
+        let font = skrifa::FontRef::from_index(file.as_ref(), font.index).ok()?;
         let location = location_of(&font, &variations);
         let metrics = Metrics::new(&font, Size::new(em), &location);
         let unit = em / f32::from(metrics.units_per_em.max(1));
         let line = |tag: &[u8; 4]| Some(f32::from(base_line(&font, tag)?) * unit);
-        let (ascent, descent) = (metrics.ascent.round(), (-metrics.descent).round());
+        let (ascent, descent) = whole(&file, &metrics, em);
         Some(BaseLines {
             ascent,
             descent,
@@ -646,8 +660,8 @@ pub(crate) fn rounded_font_lines<B: parley::Brush>(
         Size::new(font_size * scale),
         LocationRef::default(),
     );
-    let ascent = metrics.ascent.round();
-    let height = ascent + (-metrics.descent).round();
+    let (ascent, descent) = whole(&font.data, &metrics, font_size * scale);
+    let height = ascent + descent;
     let spacing = height + metrics.leading.max(0.0).round();
     (height > 0.0).then(|| FontLines {
         ascent: ascent / scale,

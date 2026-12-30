@@ -72,7 +72,9 @@ pub(super) fn order_tied_faces(collection: &mut Collection) {
 fn raise_ascents(collection: &mut Collection, moved: &mut Vec<(FamilyId, FamilyId)>) {
     use super::ascents;
     let mut taller = Vec::new();
-    for (name, ascent) in ascents::TALLER {
+    let mut noted = Vec::new();
+    for family_of in &ascents::TALLER {
+        let name = family_of.name;
         let Some(family) = collection.family_by_name(name) else {
             continue;
         };
@@ -88,12 +90,16 @@ fn raise_ascents(collection: &mut Collection, moved: &mut Vec<(FamilyId, FamilyI
             log::warn!("fonts: the ascent of {name} is left as it is");
             continue;
         }
-        taller.extend(ascents::register(collection, &files, ascent));
+        for (source, file) in ascents::register(collection, &files, family_of) {
+            taller.push(source);
+            noted.push((file, family_of));
+        }
         match collection.family_id(name) {
             Some(id) if id != family.id() => moved.push((family.id(), id)),
             _ => log::warn!("fonts: {name} was not filed again"),
         }
     }
+    ascents::note(noted);
     let _ = TALLER.set(taller.into());
 }
 
@@ -132,6 +138,21 @@ pub(crate) fn make_way_for_page_faces(collection: &mut Collection, family: &str)
     if !filed_again {
         return;
     }
+    take_out_installed(collection, id);
+    // (those of other ascents)
+    #[cfg(target_os = "macos")]
+    for taller in &super::ascents::TALLER {
+        if taller.name.eq_ignore_ascii_case(family) {
+            for name in taller.names().skip(1) {
+                if let Some(id) = collection.family_id(&name) {
+                    take_out_installed(collection, id);
+                }
+            }
+        }
+    }
+}
+
+fn take_out_installed(collection: &mut Collection, id: FamilyId) {
     let Some(info) = collection.family(id) else {
         return;
     };

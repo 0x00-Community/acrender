@@ -5,7 +5,7 @@
 use crate::font_metrics::FontLines;
 use crate::layout::text_transform::{CaseTransform, TextTransformer};
 use crate::node::ElementState;
-use crate::text_fonts::Fonts;
+use crate::text_fonts::{Asks, Fonts};
 use crate::traits::node_id::NodeId;
 use markup5ever::local_name;
 
@@ -144,7 +144,9 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
         }
         scripts.seed(&mut font_ctx.collection);
         let of_text = (&*styles, lang.as_deref(), scale);
-        let fonts = Fonts::of(&mut font_ctx, &styles, &doc.nodes.web_fonts);
+        let asks = (rows.iter()).fold(Asks::default(), |asks, row| asks.and(Asks::of(&row.text)));
+        let asked = (asks, lang.as_deref());
+        let fonts = Fonts::with(&mut font_ctx, &styles, &doc.nodes.web_fonts, asked);
         let push = |builder: &mut parley::TreeBuilder<_>, text: &str| {
             fonts.push(builder, text, (&styles, scale), |builder, text, shown| {
                 shown.push(builder, text, of_text, |builder, text| {
@@ -152,7 +154,7 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
                 });
             });
         };
-        parley_style = fonts.first().styled(parley_style, &styles);
+        parley_style = fonts.first().styled_at(scale, parley_style, &styles);
         for row in rows {
             let mut style = parley_style.clone();
             if row.kind == SelectItemKind::Group {

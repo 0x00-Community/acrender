@@ -1269,6 +1269,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         doc.placeholders.insert(input_element_id);
     }
     let font_ctx = doc.font_ctx.clone();
+    let scale = doc.viewport.scale_f64() as f32;
     let node = &mut doc.nodes[input_element_id];
     let style = node.style().cloned();
     let language = node.language();
@@ -1278,7 +1279,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
                 let mut font_ctx = font_ctx.lock().unwrap_or_else(PoisonError::into_inner);
                 let fonts = Fonts::of(&mut font_ctx, s, &web_fonts);
                 let own = acss_to_parley::style(node.id, s, language);
-                let mut look = fonts.first().without_caps().styled(own, s);
+                let mut look = fonts.first().without_caps().styled_at(scale, own, s);
                 super::inline::with_vertical_forms(s, &mut look.font_features);
                 look
             })
@@ -1326,7 +1327,6 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     // acrender: what is shown for the text is of the style
     let selected = text_input_data.set_transform(own.transform.clone());
 
-    let scale = doc.viewport.scale_f64() as f32;
     let configure = |editor: &mut parley::PlainEditor<TextBrush>, look: &FieldLook| {
         let parley_style = look.style.clone();
         editor.set_scale(scale);
@@ -1441,7 +1441,10 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     // distrusts
     let family = match &parley_style.font_family {
         parley::FontFamily::List(families) => families.first().and_then(|family| match family {
-            parley::FontFamilyName::Named(name) => Some(name.to_string()),
+            // (after the family's own name there may be which of its ascents it is)
+            parley::FontFamilyName::Named(name) => {
+                Some(name.split('\u{1}').next().unwrap_or_default().to_string())
+            }
             parley::FontFamilyName::Generic(_) => None,
         }),
         _ => None,
@@ -1537,7 +1540,10 @@ fn control_char_widths(
         .or(metrics.x_height)
         .unwrap_or(0.0);
     let (average, widest) = if cfg!(target_os = "macos") {
-        (x_width, metrics.ascent.round())
+        let ascent = font
+            .as_ref()
+            .and_then(|font| crate::fonts::whole_ascent(font.data.id(), font_size));
+        (x_width, ascent.unwrap_or_else(|| metrics.ascent.round()))
     } else {
         (
             metrics

@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use acss::ComputedStyle;
 use acss::properties::keywords::FontVariantEmoji;
 use acss::values::font_features::FontSizeAdjustOf;
-use icu_properties::CodePointSetData;
-use icu_properties::props::{Emoji, EmojiPresentation};
+use icu_properties::props::{Emoji, EmojiModifierBase, EmojiPresentation, Script};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use parley::fontique::{QueryFont, QueryStatus};
 use parley::{
     FontContext, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontVariation,
@@ -35,9 +35,54 @@ const AS_EMOJI: char = '\u{fe0f}';
 /// What makes a key of the digit before it
 const KEYCAP: char = '\u{20e3}';
 
-/// Whether `text` says of some of its characters whether they are emoji
-pub(crate) fn selects_emoji(text: &str) -> bool {
-    text.contains([AS_EMOJI, KEYCAP])
+/// What a text has that is looked for in its fonts, character by character
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asks {
+    /// Some of its characters say whether they are emoji, or are in the system's font of emoji, which has a
+    /// size of its own
+    emoji: bool,
+    /// There are symbols, for which the system picks fonts
+    symbols: bool,
+}
+
+impl Asks {
+    pub(crate) fn of(text: &str) -> Self {
+        Self {
+            emoji: has_emoji(text),
+            symbols: crate::fonts::has_symbols(text),
+        }
+    }
+
+    pub(crate) fn any(self) -> bool {
+        self.emoji || self.symbols
+    }
+
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            emoji: self.emoji || other.emoji,
+            symbols: self.symbols || other.symbols,
+        }
+    }
+}
+
+/// Whether `c` is an emoji on its own and those of the system have sizes of their own (`fonts::emoji_size`).
+/// As in Chrome the hands and the people a skin tone may go with are, too
+fn is_sized_emoji(c: char) -> bool {
+    crate::fonts::EMOJI.is_some()
+        && match c {
+            '\u{231a}'..='\u{2bff}' => {
+                CodePointSetData::new::<EmojiPresentation>().contains(c)
+                    || CodePointSetData::new::<EmojiModifierBase>().contains(c)
+            }
+            '\u{1f000}'..='\u{1faff}' => CodePointSetData::new::<Emoji>().contains(c),
+            _ => false,
+        }
+}
+
+/// Whether some of `text` may be in the system's font of emoji for another reason than that the fonts of its
+/// style lack it, or with a size of its own
+fn has_emoji(text: &str) -> bool {
+    !text.is_ascii() && text.contains(|c| matches!(c, AS_EMOJI | KEYCAP) || is_sized_emoji(c))
 }
 
 /// Whether glyphs of `font` may have colours of their own
@@ -77,6 +122,8 @@ pub(crate) struct Shown<'a> {
     font: &'a FontUse,
     /// What goes before the families of the style, where it is not in the first font
     lead: Option<Lead<'a>>,
+    /// Whether that is the font whose emoji have sizes of their own (`fonts::emoji_size`)
+    is_emoji: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -95,6 +142,8 @@ pub(crate) enum Place {
     Emoji,
     /// A font of the system with characters that are emoji too, as text
     Symbols,
+    /// The family of the system a symbol is in that none of the fonts of its style have
+    System(&'static str),
 }
 
 /// The families of the system which may have the characters that are emoji as text
@@ -132,6 +181,21 @@ pub(crate) struct Fonts {
     fonts: Vec<Font>,
     first: usize,
     emoji: FontVariantEmoji,
+    /// The language of the text, where there are symbols in it that the system may pick fonts for
+    symbols: Option<Box<str>>,
+}
+
+impl Font {
+    /// Its ascent and descent at `size` device pixels for text styled `style`, in whole ones
+    fn height(&self, size: f32, style: &ComputedStyle) -> Option<(f32, f32)> {
+        let shown = Shown {
+            caps: Caps::Own,
+            font: &self.shown,
+            lead: None,
+            is_emoji: false,
+        };
+        font_metrics::ascent_and_descent(&self.font, size, &shown.variations(style))
+    }
 }
 
 impl Shown<'static> {
@@ -140,6 +204,7 @@ impl Shown<'static> {
             caps,
             font: &PLAIN,
             lead: None,
+            is_emoji: false,
         }
     }
 }
@@ -167,6 +232,17 @@ impl Shown<'_> {
         (self.font.size).unwrap_or_else(|| acss_to_parley::font_size(style))
     }
 
+    /// The font size of text styled `style` on a screen of `scale`, and what goes between its characters
+    /// besides the style's
+    fn size_on(&self, scale: f32, style: &ComputedStyle) -> (f32, f32) {
+        let size = self.size(style);
+        if !self.is_emoji {
+            return (size, 0.0);
+        }
+        let shown = crate::fonts::emoji_size(size * scale);
+        (shown / scale, (shown.round() - shown) / scale)
+    }
+
     fn variations(&self, style: &ComputedStyle) -> Vec<FontVariation> {
         let size = self.size(style) * self.font.face.size.unwrap_or(1.0);
         variations_in(style, &self.font.face, size)
@@ -182,6 +258,23 @@ impl Shown<'_> {
         };
         families.extend(acss_to_parley::font_families(style));
         FontFamily::List(Cow::Owned(families))
+    }
+
+    /// The same in fonts for a screen of `scale`
+    pub(crate) fn styled_at(
+        self,
+        scale: f32,
+        text_style: parley::TextStyle<'static, 'static, TextBrush>,
+        style: &ComputedStyle,
+    ) -> parley::TextStyle<'static, 'static, TextBrush> {
+        let mut out = self.styled(text_style, style);
+        if self.is_emoji {
+            let (size, spacing) = self.size_on(scale, style);
+            out.font_size = size;
+            out.letter_spacing += spacing;
+        }
+        crate::fonts::for_scale(&mut out, scale);
+        out
     }
 
     /// `text_style`, that of text styled `style`, as it is shown
@@ -240,21 +333,22 @@ impl Fonts {
         style: &ComputedStyle,
         web_fonts: &WebFonts,
     ) -> Self {
-        Self::with(font_ctx, style, web_fonts, false)
+        Self::with(font_ctx, style, web_fonts, (Asks::default(), None))
     }
 
-    /// The same for text in which characters may be asked for as emoji (`selects_emoji`)
-    fn with(
+    /// The same for text that asks for that, in `language`
+    pub(crate) fn with(
         font_ctx: &mut FontContext,
         style: &ComputedStyle,
         web_fonts: &WebFonts,
-        selects_emoji: bool,
+        (asks, language): (Asks, Option<&str>),
     ) -> Self {
         let caps = Caps::of(font_ctx, style);
         let emoji = *style.groups.font_variant_emoji();
-        let has_emoji = selects_emoji || emoji != FontVariantEmoji::Normal;
-        let (fonts, first) = match has_emoji || is_by_font(style, web_fonts) {
-            true => found(font_ctx, style, web_fonts, has_emoji),
+        let has_emoji = asks.emoji || emoji != FontVariantEmoji::Normal;
+        let looks = has_emoji || asks.symbols;
+        let (fonts, first) = match looks || is_by_font(style, web_fonts) {
+            true => found(font_ctx, style, web_fonts, (has_emoji, looks)),
             false => (Vec::new(), 0),
         };
         Self {
@@ -262,6 +356,7 @@ impl Fonts {
             fonts,
             first,
             emoji,
+            symbols: (asks.symbols).then(|| language.unwrap_or_default().into()),
         }
     }
 
@@ -271,6 +366,7 @@ impl Fonts {
             fonts: Vec::new(),
             first: 0,
             emoji: FontVariantEmoji::Normal,
+            symbols: None,
         }
     }
 
@@ -292,14 +388,22 @@ impl Fonts {
         let (font, lead) = match place {
             Place::Emoji => (None, Some(Lead::Emoji)),
             Place::Symbols => (None, Some(Lead::Symbols)),
+            Place::System(family) => (None, Some(Lead::Family(family))),
             Place::Font(at) => {
                 let font = self.fonts.get(at);
                 let other = font.filter(|_| at != self.first);
                 (font, other.map(|font| Lead::Family(&font.family)))
             }
         };
+        let family = match place {
+            Place::Emoji => crate::fonts::EMOJI,
+            Place::Symbols => None,
+            Place::System(family) => Some(family),
+            Place::Font(_) => font.map(|font| &*font.family),
+        };
         Shown {
             caps: self.caps,
+            is_emoji: family.is_some() && family == crate::fonts::EMOJI,
             font: font.map_or(&PLAIN, |font| &font.shown),
             lead,
         }
@@ -311,12 +415,14 @@ impl Fonts {
         let first = self.first().font;
         let has_emoji = match self.emoji {
             FontVariantEmoji::Normal => {
-                !self.fonts.is_empty() && text.contains([AS_TEXT, AS_EMOJI, KEYCAP])
+                !self.fonts.is_empty() && (text.contains(AS_TEXT) || has_emoji(text))
             }
             FontVariantEmoji::Emoji => true,
             FontVariantEmoji::Text | FontVariantEmoji::Unicode => !text.is_ascii(),
         };
-        if !has_emoji && self.fonts.iter().all(|font| font.shown == *first) {
+        let has_symbols = self.symbols.is_some() && crate::fonts::has_symbols(text);
+        let one = || self.fonts.iter().all(|font| font.shown == *first);
+        if !has_emoji && !has_symbols && one() {
             return vec![(text, self.place_of_first())];
         }
         self.pieces(text)
@@ -359,18 +465,40 @@ impl Fonts {
                 push(builder, piece, shown);
                 continue;
             }
-            let Place::Font(at) = place else {
-                push_part(builder, &[StyleProperty::FontFamily(shown.families(style))]);
+            let (size, spacing) = shown.size_on(scale, style);
+            let font = match place {
+                Place::Font(at) => Some(&self.fonts[at]),
+                _ => None,
+            };
+            let family = match place {
+                Place::System(family) => Some(family),
+                Place::Emoji => crate::fonts::EMOJI,
+                _ => None,
+            };
+            let of_system = |family| crate::fonts::height_of(family, size * scale);
+            let height = (family.and_then(of_system))
+                .or_else(|| font.and_then(|font| font.height(size * scale, style)));
+            let line_height = self.line_height(height, style, scale);
+            let spacing = acss_to_parley::letter_spacing(style) + spacing;
+            if font.is_none() {
+                let families = shown.families(style);
+                let families = crate::fonts::families_for(families, size * scale);
+                let properties = [
+                    StyleProperty::FontFamily(families),
+                    StyleProperty::FontSize(size),
+                    StyleProperty::LetterSpacing(spacing),
+                    StyleProperty::LineHeight(line_height),
+                ];
+                push_part(builder, &properties);
                 push(builder, piece, shown);
                 builder.pop_style_span();
                 continue;
-            };
-            let font = &self.fonts[at];
+            }
             let features = acss_to_parley::font_features(style, shown);
-            let line_height = self.line_height(font, style, scale);
             let properties = [
                 StyleProperty::FontFamily(shown.families(style)),
-                StyleProperty::FontSize(shown.size(style)),
+                StyleProperty::FontSize(size),
+                StyleProperty::LetterSpacing(spacing),
                 StyleProperty::LineHeight(line_height),
                 StyleProperty::FontFeatures(FontFeatures::List(Cow::Owned(features))),
                 StyleProperty::FontVariations(FontVariations::List(Cow::Owned(
@@ -383,29 +511,78 @@ impl Fonts {
         }
     }
 
-    /// The line height of text in `font`: as with one font, but a line of a given height is as high with
-    /// others in it (CSS 2 § 10.8.1)
-    fn line_height(&self, font: &Font, style: &ComputedStyle, scale: f32) -> LineHeight {
+    /// The line height of text in a font whose ascent and descent are `its`: as with one font, but a line
+    /// of a given height is as high with others in it (CSS 2 § 10.8.1)
+    fn line_height(
+        &self,
+        its: Option<(f32, f32)>,
+        style: &ComputedStyle,
+        scale: f32,
+    ) -> LineHeight {
         let Some(height) = acss_to_parley::line_height(style) else {
             return LineHeight::NORMAL;
         };
-        let of = |font: &Font| {
-            let shown = Shown {
-                caps: Caps::Own,
-                font: &font.shown,
-                lead: None,
-            };
-            let size = shown.size(style) * scale;
-            font_metrics::ascent_and_descent(&font.font, size, &shown.variations(style))
-        };
+        let first = self.fonts.get(self.first);
+        let size = self.first().size(style) * scale;
         let Some(((ascent, descent), (its, under))) =
-            (self.fonts.get(self.first).and_then(of)).zip(of(font))
+            first.and_then(|font| font.height(size, style)).zip(its)
         else {
             return LineHeight::Absolute(height);
         };
         let over = ((height * scale - ascent - descent) / 2.0).floor();
         let room = (ascent + over - its).min(height * scale - ascent - over - under);
         LineHeight::Absolute((its + under + 2.0 * room).max(0.0) / scale)
+    }
+
+    /// The families the system picks for the symbols in `text` that no font of its style `has`, by where
+    /// they are. It picks them for runs of one script, which emoji are in none of (`symbol_families`)
+    fn picked(&self, text: &str, has: impl Fn(char) -> bool) -> HashMap<usize, &'static str> {
+        let mut out = HashMap::new();
+        let (Some(language), Some(base)) = (&self.symbols, self.fonts.get(self.first)) else {
+            return out;
+        };
+        if !crate::fonts::has_symbols(text) {
+            return out;
+        }
+        // (the name of the family may be followed by which of its ascents it is)
+        let base = base.family.split('\u{1}').next().unwrap_or_default();
+        let mut run: Vec<(usize, char)> = Vec::new();
+        let mut end = |run: &mut Vec<(usize, char)>| {
+            if run.iter().any(|(_, c)| crate::fonts::is_symbol(*c)) {
+                let mut missing: Vec<char> = Vec::new();
+                for (_, c) in run.iter() {
+                    if !missing.contains(c) {
+                        missing.push(*c);
+                    }
+                }
+                let families = crate::fonts::symbol_families(base, Some(language), &missing);
+                for (at, c) in run.iter().filter(|(_, c)| crate::fonts::is_symbol(*c)) {
+                    let found = missing.iter().position(|known| known == c);
+                    out.extend(found.and_then(|found| Some((*at, families[found]?))));
+                }
+            }
+            run.clear();
+        };
+        let scripts = CodePointMapData::<Script>::new();
+        let mut script = None;
+        for (at, c) in text.char_indices() {
+            if CodePointSetData::new::<EmojiPresentation>().contains(c) || is_sized_emoji(c) {
+                end(&mut run);
+                continue;
+            }
+            let own = Some(scripts.get(c));
+            if !matches!(own, Some(Script::Common | Script::Inherited)) && own != script {
+                if script.is_some() {
+                    end(&mut run);
+                }
+                script = own;
+            }
+            if !c.is_control() && !is_mark(c) && !has(c) {
+                run.push((at, c));
+            }
+        }
+        end(&mut run);
+        out
     }
 
     /// See [`Self::split`]
@@ -425,7 +602,9 @@ impl Fonts {
             let has_key = |font: &(&Font, _)| next != Some(KEYCAP) || has(*font, KEYCAP);
             (self.fonts.iter().zip(&maps)).position(|font| has(font, c) && has_key(&font))
         };
-        let place_of = |c: char, next: Option<char>| match self.presentation(c, next) {
+        let has = |c| with(c, None, None).is_some();
+        let picked = self.picked(text, has);
+        let place_of = |at: usize, c: char, next: Option<char>| match self.presentation(c, next) {
             Some(Presentation::Emoji) => {
                 with(c, Some(true), next).map_or(Place::Emoji, Place::Font)
             }
@@ -433,7 +612,17 @@ impl Fonts {
                 with(c, Some(false), next).map_or(Place::Symbols, Place::Font)
             }
             None => {
-                let font = with(c, None, None).filter(|at| self.fonts[*at].shown != *first);
+                if let Some(family) = picked.get(&at) {
+                    return Place::System(family);
+                }
+                let font = with(c, None, None);
+                if font.is_none() && is_sized_emoji(c) {
+                    return Place::Emoji;
+                }
+                let is_other = |font: &Font| {
+                    font.shown != *first || Some(&*font.family) == crate::fonts::EMOJI
+                };
+                let font = font.filter(|at| is_other(&self.fonts[*at]));
                 Place::Font(font.unwrap_or(self.first))
             }
         };
@@ -445,7 +634,7 @@ impl Fonts {
             if goes_on {
                 continue;
             }
-            let place = place_of(c, text[at + c.len_utf8()..].chars().next());
+            let place = place_of(at, c, text[at + c.len_utf8()..].chars().next());
             if at > start && place != current {
                 pieces.push((&text[start..at], current));
                 start = at;
@@ -477,25 +666,31 @@ struct OwnFont {
 }
 
 impl FontsOfText {
-    /// Those of the text of `elements`, and whether that asks for characters as emoji
+    /// Those of the text of `elements`, and what that asks for
     pub(crate) fn find(
         nodes: &NodeTree,
-        elements: Vec<(NodeId, bool)>,
+        elements: Vec<(NodeId, Asks)>,
         font_ctx: &mut FontContext,
         scale: f32,
     ) -> Self {
         let mut found = HashMap::new();
-        let mut selecting = std::collections::HashSet::new();
-        for (id, selects_emoji) in elements {
+        // (what all the texts of an element ask for)
+        let mut asked: HashMap<NodeId, Asks> = HashMap::new();
+        for (id, asks) in &elements {
+            let known = asked.entry(*id).or_default();
+            *known = known.and(*asks);
+        }
+        for (id, _) in elements {
+            let asks = asked.get(&id).copied().unwrap_or_default();
             let brush = |first_line| TextBrush { id, first_line };
             let own = nodes[id].style().map(|style| (brush(false), style));
             let first = (nodes.first_line_style(id)).map(|style| (brush(true), style));
             for (brush, style) in own.into_iter().chain(first) {
-                let is_new = selects_emoji && selecting.insert(brush);
-                if found.contains_key(&brush) && !is_new {
+                if found.contains_key(&brush) {
                     continue;
                 }
-                let fonts = Fonts::with(font_ctx, style, &nodes.web_fonts, selects_emoji);
+                let asked = (asks, nodes[id].language());
+                let fonts = Fonts::with(font_ctx, style, &nodes.web_fonts, asked);
                 if fonts.is_plain() {
                     continue;
                 }
@@ -563,7 +758,7 @@ fn found(
     font_ctx: &mut FontContext,
     style: &ComputedStyle,
     web_fonts: &WebFonts,
-    has_emoji: bool,
+    (has_emoji, looks): (bool, bool),
 ) -> (Vec<Font>, usize) {
     let mut fonts: Vec<QueryFont> = Vec::new();
     font_metrics::query_for(font_ctx, style).matches_with(|font| {
@@ -606,7 +801,7 @@ fn found(
             }
         })
         .collect();
-    if !has_emoji && fonts.iter().all(|font| font.shown == PLAIN) {
+    if !looks && fonts.iter().all(|font| font.shown == PLAIN) {
         return (Vec::new(), 0);
     }
     let first = fonts
@@ -714,14 +909,96 @@ mod tests {
             &doc.nodes.web_fonts,
         );
         let first = fonts.place_of_first();
+        let people = match is_sized_emoji('\u{1f469}') {
+            true => vec![
+                ("b", first),
+                ("\u{1f469}\u{200d}\u{1f680}", Place::Emoji),
+                ("c", first),
+            ],
+            false => vec![("b\u{1f469}\u{200d}\u{1f680}c", first)],
+        };
         assert_eq!(
-            fonts.split("a\u{2764}\u{fe0f}b\u{1f469}\u{200d}\u{1f680}2\u{20e3}"),
+            fonts.split("a\u{2764}\u{fe0f}b\u{1f469}\u{200d}\u{1f680}c2\u{20e3}"),
             [
-                ("a", first),
-                ("\u{2764}\u{fe0f}", Place::Emoji),
-                ("b\u{1f469}\u{200d}\u{1f680}", first),
-                ("2\u{20e3}", Place::Emoji)
+                &[("a", first), ("\u{2764}\u{fe0f}", Place::Emoji)],
+                &*people,
+                &[("2\u{20e3}", Place::Emoji)],
             ]
+            .concat()
+        );
+    }
+
+    /// By the fonts Chrome 159 has them in (`CSS.getPlatformFontsForNode`): Core Text's for the first of
+    /// them, which goes on for all it has
+    #[cfg(all(target_os = "macos", feature = "system-fonts"))]
+    #[test]
+    fn small_emoji_are_larger_than_the_text() {
+        let size = |size: f32, scale: f32| {
+            let css = format!("<style>p {{ font: {size}px Arial; width: max-content }}</style>");
+            let html = css + "<p id=p>\u{1f600}</p>";
+            let config = crate::DocumentConfig {
+                viewport: Some(crate::traits::shell::Viewport::new(
+                    800,
+                    600,
+                    scale,
+                    crate::traits::shell::ColorScheme::Light,
+                )),
+                ..Default::default()
+            };
+            let mut doc = crate::test_html::load(&html, config);
+            doc.resolve(0.0);
+            let id = doc.get_element_by_id("p").unwrap();
+            let size = doc.nodes[id].unrounded_layout().size;
+            (size.width, size.height)
+        };
+        assert_eq!(size(16.0, 1.0), (20.0, 26.0));
+        assert_eq!(size(14.0, 1.0), (18.0, 23.0));
+        assert_eq!(size(20.0, 1.0), (22.0, 29.0));
+        assert_eq!(size(32.0, 1.0), (32.0, 42.0));
+        assert_eq!(size(16.0, 2.0), (16.0, 21.0));
+        assert_eq!(size(10.0, 2.0), (11.0, 14.5));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "system-fonts"))]
+    #[test]
+    fn symbols_are_in_the_fonts_the_system_picks() {
+        let css = "<style>p { font: 16px Arial }</style><p id=p>\u{2714}</p>";
+        let mut doc = crate::test_html::load(css, crate::DocumentConfig::default());
+        doc.resolve(0.0);
+        let node = doc.get_element_by_id("p").unwrap();
+        let style = doc.nodes[node].style().unwrap();
+        let places = |text: &str| {
+            let fonts = Fonts::with(
+                &mut doc.font_ctx.lock().unwrap(),
+                style,
+                &doc.nodes.web_fonts,
+                (Asks::of(text), None),
+            );
+            let first = fonts.place_of_first();
+            let places = fonts.split(text).into_iter();
+            places
+                .map(|(text, place)| match place {
+                    Place::System(family) => (text.to_owned(), family),
+                    place => {
+                        assert_eq!(place, first);
+                        (text.to_owned(), "")
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let of = |text: &str, family| (text.to_owned(), family);
+        assert_eq!(
+            places("a \u{2714} b\u{2192}"),
+            [
+                of("a ", ""),
+                of("\u{2714}", "Zapf Dingbats"),
+                of(" b\u{2192}", "")
+            ]
+        );
+        assert_eq!(places("\u{2716}"), [of("\u{2716}", "Zapf Dingbats")]);
+        assert_eq!(
+            places("\u{2699}\u{2716}"),
+            [of("\u{2699}\u{2716}", "Menlo")]
         );
     }
 }

@@ -117,7 +117,7 @@ impl BaseDocument {
 
         let mut fonts = (self.font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         let in_fonts = Fonts::of(&mut fonts, style, &self.nodes.web_fonts);
-        let style = in_fonts.first().styled(own, style);
+        let style = in_fonts.first().styled_at(scale, own, style);
         let marked = format!("{text}\u{2026}");
         crate::fonts::seed_fallbacks(&mut fonts.collection, &marked);
         let mut builder = (self.layout_ctx).tree_builder(&mut fonts, scale, true, &style);

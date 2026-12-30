@@ -14,7 +14,7 @@ use crate::layout::construct::{create_generated, generated_image};
 use crate::layout::display::Display;
 use crate::layout::inline::Upright;
 use crate::layout::text_transform::{CaseTransform, TextTransformer};
-use crate::text_fonts::Fonts;
+use crate::text_fonts::{Asks, Fonts};
 use crate::traits::node_id::NodeId;
 use acss::properties::keywords::{Direction, ListStylePosition, WritingMode};
 use acss::values::content::ContentOf;
@@ -228,13 +228,14 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
     let mut font_ctx = doc.font_ctx.lock().unwrap();
     crate::fonts::seed_fallbacks(&mut font_ctx.collection, text);
     (doc.nodes.web_fonts).want_styled(&mut font_ctx, &style, text);
-    let fonts = Fonts::of(&mut font_ctx, &style, &doc.nodes.web_fonts);
+    let asked = (Asks::of(text), lang.as_deref());
+    let fonts = Fonts::with(&mut font_ctx, &style, &doc.nodes.web_fonts, asked);
     let own = marker_style(item, node, &style, lang.as_deref());
-    let mut parley_style = fonts.first().styled(own, &style);
+    let scale = doc.viewport.scale();
+    let mut parley_style = fonts.first().styled_at(scale, own, &style);
     // the space of a suffix ("1. ") sets the marker off from the item
     parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
     parley_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
-    let scale = doc.viewport.scale();
     let of_text = (&*style, lang.as_deref(), scale);
     let (layout, upright) = Upright::lay_out_apart(
         (&mut doc.layout_ctx, &mut font_ctx, scale),
@@ -704,6 +705,7 @@ impl super::LayoutPassState<'_> {
             None => {
                 let mut style = acss_to_parley::style(id, &styles, lang.as_deref());
                 style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
+                crate::fonts::for_scale(&mut style, scale);
                 let doc = &mut **self;
                 let mut font_ctx = doc.font_ctx.lock().unwrap();
                 let mut builder = doc

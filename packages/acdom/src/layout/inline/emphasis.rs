@@ -189,7 +189,7 @@ impl EmphasisMark {
         let language = nodes.get(brush.id).and_then(|node| node.language());
         let fonts = Fonts::of(font_ctx, style, &nodes.web_fonts);
         let own = acss_to_parley::style(brush.id, style, language);
-        let style = fonts.first().without_caps().styled(own, style);
+        let style = fonts.first().without_caps().styled_at(scale, own, style);
         let style = parley::TextStyle {
             brush,
             font_size: style.font_size / 2.0,

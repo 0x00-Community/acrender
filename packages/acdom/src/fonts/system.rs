@@ -16,9 +16,13 @@ mod fallbacks;
 mod members;
 
 use fallbacks::seed_script;
+pub(crate) use fallbacks::{EMOJI, emoji_size, has_symbols, height_of, is_symbol, symbol_families};
 pub use fallbacks::{TextScripts, seed_fallbacks, seed_language, seed_text_fallbacks};
 #[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
 pub(crate) use members::{is_installed, make_way_for_page_faces};
+
+#[cfg(all(target_os = "macos", feature = "system-fonts"))]
+pub(crate) use ascents::{sized, whole_ascent, whole_ascent_of};
 
 /// The font list markers are drawn with, registered in every context
 pub const BULLET_FONT: &[u8] = include_bytes!("../../assets/Mozilla_Bullet.ttf");
@@ -72,6 +76,28 @@ fn prefer_browser_generics(collection: &mut Collection) {
 /// again on Apple platforms (see `members`) need it
 #[cfg(not(all(target_vendor = "apple", feature = "system-fonts")))]
 pub(crate) fn make_way_for_page_faces(_collection: &mut Collection, _family: &str) {}
+
+/// The families for text whose font is `size` device pixels large: on macOS some have other
+/// ascents for some sizes (see `ascents`)
+#[cfg(not(all(target_os = "macos", feature = "system-fonts")))]
+pub(crate) fn sized(
+    families: Vec<parley::FontFamilyName<'static>>,
+    _size: f32,
+) -> Vec<parley::FontFamilyName<'static>> {
+    families
+}
+
+/// The ascent of a font whose ascent depends on its size in this way
+#[cfg(not(all(target_os = "macos", feature = "system-fonts")))]
+pub(crate) fn whole_ascent(_file: u64, _size: f32) -> Option<f32> {
+    None
+}
+
+/// The same by the name of the family
+#[cfg(not(all(target_os = "macos", feature = "system-fonts")))]
+pub(crate) fn whole_ascent_of(_family: &str, _size: f32) -> Option<f32> {
+    None
+}
 
 /// Whether `font` is an installed one, and none a page brought
 #[cfg(not(all(target_vendor = "apple", feature = "system-fonts")))]

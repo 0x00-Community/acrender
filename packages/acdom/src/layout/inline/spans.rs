@@ -77,7 +77,11 @@ impl<'a> OpenSpans<'a> {
                 (Span::Inline(_, [_, others]), false) => *others,
             }
             .unwrap_or_default(),
-            ..shown.styled(acss_to_parley::style(*id, style, node.language()), style)
+            ..shown.styled_at(
+                self.fonts.scale,
+                acss_to_parley::style(*id, style, node.language()),
+                style,
+            )
         });
         let mut style = style.unwrap_or_else(|| TextStyle {
             white_space_collapse: WhiteSpaceCollapse::Collapse,

@@ -18,7 +18,7 @@ use super::chars::{Content, base_direction};
 use crate::acss_to_parley;
 use crate::fonts::Synthetic;
 use crate::small_caps;
-use crate::text_fonts::{Fonts, Place, Shown};
+use crate::text_fonts::{Asks, Fonts, Place, Shown};
 
 /// The most styles Parley takes in one text
 const MAX_STYLES: usize = 1 << 15;
@@ -173,8 +173,11 @@ impl Builder<'_> {
             doc.nodes.web_fonts.want_styled(fonts, &span.style, shown);
         }
         crate::fonts::seed_fallbacks(&mut fonts.collection, &written);
-        let own_fonts: Vec<Fonts> = (spans.iter())
-            .map(|span| Fonts::of(fonts, &span.style, &doc.nodes.web_fonts))
+        let own_fonts: Vec<Fonts> = (spans.iter().zip(&shown))
+            .map(|(span, shown)| {
+                let asked = (Asks::of(shown), doc.nodes[span.node].language());
+                Fonts::with(fonts, &span.style, &doc.nodes.web_fonts, asked)
+            })
             .collect();
         // the font of each character among those of its span
         let mut in_font = Vec::with_capacity(chars.len());

@@ -117,6 +117,183 @@ pub fn seed_language(collection: &mut Collection, language: &str) {
     let _ = (collection, language);
 }
 
+/// The font of the system whose emoji are larger than its size says ([`emoji_size`])
+pub(crate) const EMOJI: Option<&str> =
+    match cfg!(all(target_vendor = "apple", feature = "system-fonts")) {
+        true => Some("Apple Color Emoji"),
+        false => None,
+    };
+
+/// The size (device px) Core Text has [`EMOJI`] in for text of `size`: small ones are a quarter larger, down
+/// to as large as the text from 24px on. Each is a whole number of pixels wide
+pub(crate) const fn emoji_size(size: f32) -> f32 {
+    if size <= 16.0 {
+        size * 1.25
+    } else if size < 24.0 {
+        size / 2.0 + 12.0
+    } else {
+        size
+    }
+}
+
+/// Whether [`symbol_families`] knows better than the cascade list which font the symbols of `text` are drawn with
+pub(crate) fn has_symbols(text: &str) -> bool {
+    cfg!(all(target_vendor = "apple", feature = "system-fonts"))
+        && !text.is_ascii()
+        && text.contains(is_symbol)
+}
+
+/// The sign of a currency, a letterlike symbol, an arrow, a mathematical or technical sign, a shape, a dingbat …
+pub(crate) const fn is_symbol(c: char) -> bool {
+    matches!(c, '\u{20a0}'..='\u{20cf}' | '\u{2100}'..='\u{2bff}')
+}
+
+/// The families the characters `missing` of a run of text are drawn with, which its fonts, of which the
+/// first is `base`, do not have. As in Chrome: Core Text picks a font for the first of them, which draws
+/// all it has, then one for the first of those left. (One order of the cascade list does not do for
+/// symbols: many are in a number of its fonts, and Core Text picks another one for each)
+#[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
+use picked::ems_of;
+#[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
+pub(crate) use picked::symbol_families;
+
+/// The ascent and descent of a font of one of [`symbol_families`] at `size`, in whole pixels
+pub(crate) fn height_of(family: &str, size: f32) -> Option<(f32, f32)> {
+    let (ascent, descent) = ems_of(family)?;
+    let ascent = super::whole_ascent_of(family, size).unwrap_or_else(|| (ascent * size).round());
+    Some((ascent, (descent * size).round()))
+}
+
+/// The same in ems, as the font has them
+#[cfg(not(all(target_vendor = "apple", feature = "system-fonts")))]
+fn ems_of(_family: &str) -> Option<(f32, f32)> {
+    None
+}
+
+#[cfg(not(all(target_vendor = "apple", feature = "system-fonts")))]
+pub(crate) fn symbol_families(
+    _base: &str,
+    _language: Option<&str>,
+    missing: &[char],
+) -> std::sync::Arc<[Option<&'static str>]> {
+    missing.iter().map(|_| None).collect()
+}
+
+#[cfg(all(target_vendor = "apple", feature = "system-fonts"))]
+mod picked {
+    use std::collections::HashMap;
+    use std::ptr::null;
+    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
+    use objc2_core_foundation::{CFRange, CFRetained, CFString};
+    use objc2_core_text::{CTFont, CTFontUIFontType};
+
+    type Families = Arc<[Option<&'static str>]>;
+    type Known = HashMap<(Box<str>, String), Families>;
+
+    /// By the family, the language and the characters
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+    /// More than are kept
+    const MOST_KNOWN: usize = 512;
+
+    /// The names of families met with what [`ems_of`] tells: there are no more than there are fonts
+    static NAMES: LazyLock<Mutex<HashMap<&'static str, (f32, f32)>>> =
+        LazyLock::new(Mutex::default);
+
+    /// The size the fonts are looked for in, which makes no difference (from 24px on, see `emoji_size`)
+    const SIZE: f64 = 64.0;
+
+    pub(crate) fn symbol_families(
+        base: &str,
+        language: Option<&str>,
+        missing: &[char],
+    ) -> Families {
+        let asked: String = missing.iter().collect();
+        let key = (
+            format!("{base}\n{}", language.unwrap_or_default()).into(),
+            asked,
+        );
+        if let Some(known) = lock(&KNOWN).get(&key) {
+            return known.clone();
+        }
+        let found = pick(base, language, missing);
+        let mut known = lock(&KNOWN);
+        if known.len() >= MOST_KNOWN {
+            known.clear();
+        }
+        known.insert(key, found.clone());
+        found
+    }
+
+    fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        of.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn pick(base: &str, language: Option<&str>, missing: &[char]) -> Families {
+        let language = language.filter(|l| !l.is_empty()).map(CFString::from_str);
+        let of_system = || {
+            // SAFETY: a font of the system's
+            unsafe { CTFont::new_ui_font_for_language(CTFontUIFontType::System, SIZE, None) }
+        };
+        let named = || {
+            // SAFETY: a font by name, with no transform
+            unsafe { CTFont::with_name(&CFString::from_str(base), SIZE, null()) }
+        };
+        let base = match base.starts_with('.') {
+            true => of_system().unwrap_or_else(named),
+            false => named(),
+        };
+        let substitute = |font: &CTFont, c: char| -> CFRetained<CTFont> {
+            let text = CFString::from_str(c.encode_utf8(&mut [0; 4]));
+            let range = CFRange::new(0, c.len_utf16() as isize);
+            // SAFETY: the range is that of the whole string
+            unsafe { font.for_string_with_language(&text, range, language.as_deref()) }
+        };
+        // SAFETY: a font has a name
+        let name = |font: &CTFont| unsafe { font.post_script_name() }.to_string();
+        let mut out: Vec<Option<&'static str>> = vec![None; missing.len()];
+        let mut left: Vec<usize> = (0..missing.len()).collect();
+        while let Some(&first) = left.first() {
+            let font = substitute(&base, missing[first]);
+            let family = keep(&font);
+            let own = name(&font);
+            left.retain(|&at| {
+                // (a font is its own substitute for what it has)
+                let has = at == first || name(&substitute(&font, missing[at])) == own;
+                if has {
+                    out[at] = Some(family);
+                }
+                !has
+            });
+        }
+        out.into()
+    }
+
+    fn keep(font: &CTFont) -> &'static str {
+        // SAFETY: a font has a family
+        let name = unsafe { font.family_name() }.to_string();
+        let mut names = lock(&NAMES);
+        if let Some((known, _)) = names.get_key_value(&*name) {
+            return known;
+        }
+        // SAFETY: a font has metrics
+        let height = unsafe { (font.ascent() / SIZE, font.descent() / SIZE) };
+        let kept: &'static str = Box::leak(name.into());
+        names.insert(kept, (height.0 as f32, height.1 as f32));
+        kept
+    }
+
+    pub(super) fn ems_of(family: &str) -> Option<(f32, f32)> {
+        if let Some(known) = lock(&NAMES).get(family) {
+            return Some(*known);
+        }
+        // SAFETY: a font by name, with no transform
+        let font = unsafe { CTFont::with_name(&CFString::from_str(family), SIZE, null()) };
+        let family = keep(&font);
+        lock(&NAMES).get(family).copied()
+    }
+}
+
 /// The system's cascade list: the fonts Core Text (and so Chrome and Safari) falls back through,
 /// for a language, once the page's fonts and the script's font lack a character.
 ///

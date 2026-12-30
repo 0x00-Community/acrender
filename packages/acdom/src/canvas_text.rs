@@ -19,7 +19,7 @@ use crate::font_metrics::{BaseLines, acss_font_metrics, base_lines};
 use crate::fonts::{seed_fallbacks, seed_language};
 use crate::node::TextBrush;
 use crate::small_caps;
-use crate::text_fonts::{Fonts, Shown};
+use crate::text_fonts::{Asks, Fonts, Shown};
 use crate::web_fonts::WebFonts;
 use crate::{BaseDocument, NodeId};
 
@@ -312,9 +312,15 @@ fn layout(
     } else {
         BaseLines::default()
     };
-    let own_fonts = Fonts::of(fonts, style, web_fonts.unwrap_or(&WebFonts::default()));
+    let asked = (Asks::of(&text), lang);
+    let own_fonts = Fonts::with(
+        fonts,
+        style,
+        web_fonts.unwrap_or(&WebFonts::default()),
+        asked,
+    );
     let look = |shown: Shown<'_>, is_small: bool| {
-        let own = shown.styled(acss_to_parley::style(brush.id, style, lang), style);
+        let own = shown.styled_at(1.0, acss_to_parley::style(brush.id, style, lang), style);
         parley::TextStyle {
             font_size: match is_small {
                 true => small_caps::small((style, shown), 1.0).0,

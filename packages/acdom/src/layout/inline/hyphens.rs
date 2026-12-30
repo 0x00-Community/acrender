@@ -414,7 +414,11 @@ fn shape(
         word_spacing: 0.0,
         text_wrap_mode: TextWrapMode::NoWrap,
         vertical_align: Default::default(),
-        ..shown.styled(acss_to_parley::style(id, style, node.language()), style)
+        ..shown.styled_at(
+            scale,
+            acss_to_parley::style(id, style, node.language()),
+            style,
+        )
     };
     let (layout, upright) = Upright::lay_out_apart(
         (layout_ctx, font_ctx, scale),

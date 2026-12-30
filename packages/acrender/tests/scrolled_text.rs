@@ -63,7 +63,7 @@ fn a_scrolled_box_moves_its_lines_by_its_scroll() {
 #[test]
 fn a_sticky_inline_element_shows_its_text() {
     const LINK: [u8; 3] = [0, 0, 200];
-    let html = "<style>body { margin: 0; font: 16px/20px sans-serif }</style>\
+    let html = "<style>body { margin: 0; font: 16px sans-serif }</style>\
          <div id=s style='overflow: hidden; height: 100px'><a style='position: sticky; top: 0; \
          color: rgb(0, 0, 200)'>link</a><div style='height: 900px'></div></div>";
     let still = runs(html, "s", 0.0, LINK);

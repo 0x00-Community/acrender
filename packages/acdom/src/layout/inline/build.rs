@@ -27,7 +27,7 @@ use crate::{
     layout::text_transform::{CaseTransform, TextTransformer, upper_case},
     node::{ListItemLayout, ListItemLayoutPosition, Marker, TextBrush, TextLayout},
     small_caps::Caps,
-    text_fonts::{FontsOfText, Shown, is_by_font, selects_emoji},
+    text_fonts::{Asks, FontsOfText, Shown, is_by_font},
 };
 
 /// acrender: one step of [`build_inline_layout_into`]: a node to add, with the element whose style its
@@ -188,7 +188,7 @@ struct TextElements {
     on_middle: Vec<NodeId>,
     /// Those whose text is not shown in all fonts as their style says, and whether it says of characters
     /// whether they are emoji
-    apart: Vec<(NodeId, bool)>,
+    apart: Vec<(NodeId, Asks)>,
     /// Whether some of the text wraps and some does not
     wraps_differ: bool,
 }
@@ -362,7 +362,7 @@ fn push_inside_marker(
     let own = marker_style(item.id, *node, style, item.language());
     let scale = fonts.scale;
     let fonts = fonts.of(TextBrush::from_id(*node));
-    builder.push_style_span(fonts.first().styled(own, style));
+    builder.push_style_span(fonts.first().styled_at(scale, own, style));
     match marker {
         Marker::String(text) => {
             let apart = bidi.isolate(text, *style.groups.direction(), builder, breaks);
@@ -492,7 +492,10 @@ fn build_with_marks(
 
     let own_brush = TextBrush::from_id(inline_context_root_node_id);
     if let Some(style) = root_node_style {
-        parley_style = fonts.of(own_brush).first().styled(parley_style, style);
+        parley_style = fonts
+            .of(own_brush)
+            .first()
+            .styled_at(scale, parley_style, style);
     }
 
     // acrender: the first line, when it has styles of its own. Parley makes all lines at least as high
@@ -512,7 +515,7 @@ fn build_with_marks(
             white_space_collapse: normal.white_space_collapse,
             text_wrap_mode: normal.text_wrap_mode,
             overflow_wrap: normal.overflow_wrap,
-            ..fonts.of(brush).first().styled(own, style)
+            ..fonts.of(brush).first().styled_at(scale, own, style)
         }
     });
     let strut = first_line_style
@@ -773,12 +776,12 @@ fn build_with_marks(
                     if let Some(parent) = parent.filter(|parent| has_caps(nodes, parent)) {
                         add(&upper_case(&data.content, parent.language()), Some(parent));
                     }
-                    let selects_emoji = selects_emoji(&data.content);
+                    let asks = Asks::of(&data.content);
                     let is_apart = |parent: &&crate::Node| is_shown_apart(nodes, parent);
-                    let parent = parent.filter(|parent| selects_emoji || is_apart(parent));
+                    let parent = parent.filter(|parent| asks.any() || is_apart(parent));
                     elements
                         .apart
-                        .extend(parent.map(|parent| (parent.id, selects_emoji)));
+                        .extend(parent.map(|parent| (parent.id, asks)));
                 }
                 NodeData::Element(element) | NodeData::AnonymousBlock(element) => {
                     if !root {
@@ -805,7 +808,7 @@ fn build_with_marks(
                     // a line is as high as the first font of the elements in it, text or not
                     add(" ", Some(node));
                     if is_shown_apart(nodes, node) {
-                        elements.apart.push((node.id, false));
+                        elements.apart.push((node.id, Asks::default()));
                     }
                     if let Some(ListItemLayout {
                         marker: Marker::String(marker),
@@ -815,11 +818,11 @@ fn build_with_marks(
                     {
                         let drawn = nodes.get(*drawn);
                         add(marker, drawn);
-                        elements.apart.extend(
-                            drawn
-                                .filter(|drawn| is_shown_apart(nodes, drawn))
-                                .map(|drawn| (drawn.id, false)),
-                        );
+                        let asks = Asks::of(marker);
+                        let is_apart =
+                            |drawn: &&crate::Node| asks.any() || is_shown_apart(nodes, drawn);
+                        let drawn = drawn.filter(is_apart).map(|drawn| (drawn.id, asks));
+                        elements.apart.extend(drawn);
                     }
                     let inside = nodes.inline_content(inline_root, node);
                     let has_text = |id: &NodeId| {
