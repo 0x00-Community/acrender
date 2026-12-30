@@ -66,24 +66,24 @@ impl CutLine {
     ) -> Vec<Self> {
         let lines = text.lines().enumerate();
         let (mark, rtl) = (mark.full_width(), text.is_rtl());
-        let cut = lines.filter_map(|at| Self::of_line(at, mark, (room, slack), rtl, |_| 0.0));
+        let cut = lines.filter_map(|at| Self::of_line(at, mark, (room, Some(slack)), rtl, |_| 0.0));
         cut.map(|(cut, _)| cut).collect()
     }
 
-    /// How the `index`th line is cut that has room from `start` to `end` and may be `slack` longer,
+    /// How the `index`th line is cut that has room from `start` to `end` and may be `slack` longer, if at all,
     /// and the atomic boxes on it that go. `margin` is what one has on its left
     fn of_line(
         (index, line): (usize, Line<'_, TextBrush>),
         mark: f32,
-        ((start, end), slack): ((f32, f32), f32),
+        ((start, end), slack): ((f32, f32), Option<f32>),
         rtl: bool,
         margin: impl Fn(u64) -> f32,
     ) -> Option<(Self, Vec<u64>)> {
         let metrics = line.metrics();
-        let is_too_long = match rtl {
+        let is_too_long = slack.is_none_or(|slack| match rtl {
             false => metrics.offset + metrics.advance - metrics.hanging_advance > end + slack,
             true => metrics.offset + metrics.hanging_advance < start - slack,
-        };
+        });
         if !is_too_long {
             return None;
         }
@@ -131,7 +131,7 @@ impl CutLine {
                 PositionedLayoutItem::InlineBox(_) => {}
             }
         }
-        let at = kept.filter(|_| is_over)?;
+        let at = kept.filter(|_| is_over || slack.is_none())?;
         let (kept, mark) = match rtl {
             false => (Kept::Before(at), at),
             true => (Kept::After(-at), -at - mark),
@@ -179,7 +179,13 @@ impl LayoutPassState<'_> {
                 && !is_written;
             text.ellipsis.as_ref().filter(|_| cuts)
         };
-        let Some(mark) = cuts().map(Layout::full_width) else {
+        let clamp = || {
+            text.block_ellipsis
+                .as_ref()
+                .filter(|_| text.clamp_cut.is_some())
+        };
+        let all = cuts();
+        let Some(mark) = all.or_else(clamp).map(Layout::full_width) else {
             return Default::default();
         };
         let slack = super::slack(scale) + Kept::HAIR;
@@ -201,8 +207,10 @@ impl LayoutPassState<'_> {
                 ),
             };
             let room = (beside.0.max(0.0), beside.1.min(content));
-            let shows = text.shows_line(index);
-            shows.then(|| CutLine::of_line((index, line), mark, (room, slack), rtl, margin))?
+            let is_clamped = text.clamp_cut == Some(index);
+            let is_cut = is_clamped || all.is_some() && text.shows_line(index);
+            let slack = (!is_clamped).then_some(slack);
+            is_cut.then(|| CutLine::of_line((index, line), mark, (room, slack), rtl, margin))?
         });
         let (cut, gone): (Vec<_>, Vec<_>) = cut.unzip();
         let gone = gone.into_iter().flatten().map(NodeId::from_u64);
@@ -299,6 +307,28 @@ mod tests {
             let html = format!("<div class=e style='{css}'>0123456789a</div>");
             assert_eq!(marks(&page(&html)), [], "{css}");
         }
+    }
+
+    #[test]
+    fn the_last_line_of_a_legacy_clamp_is_cut_between_characters() {
+        let marks = |css: &str, text: &str| {
+            let clamp = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2";
+            let doc = page(&format!(
+                "<div class=e style='white-space: normal; text-overflow: clip; {clamp}; {css}'>{text}</div>"
+            ));
+            marks(&doc)
+        };
+        assert_eq!(marks("", "0<br>01 3456789<br>0"), [90]);
+        assert_eq!(marks("", "0<br>0123456789abcd<br>0"), [90]);
+        assert_eq!(marks("overflow: visible", "0<br>0123456789abcd<br>0"), [90]);
+        assert_eq!(
+            marks("text-overflow: ellipsis", "0<br>0123456789abcd<br>0"),
+            [90]
+        );
+        assert_eq!(marks("", "<p>0<p>0123456789<p>0"), [90]);
+        // where there is room for the mark, it comes after the line
+        assert_eq!(marks("", "0<br>01 345678 abcd<br>0"), []);
+        assert_eq!(marks("", "0<br>0123456789"), []);
     }
 
     #[test]

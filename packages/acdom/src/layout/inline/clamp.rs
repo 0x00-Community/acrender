@@ -3,7 +3,8 @@
 //!
 //! The mark takes room of its line, which is broken again without it: at the last opportunity that
 //! leaves enough. When there is none, all of the line gives way to the mark, but for the first line,
-//! which is cut between characters.
+//! which is cut between characters. Of `-webkit-line-clamp`, the line stays as it is broken, and is cut
+//! as `text-overflow` cuts one where the mark has no room ([`super::ellipsis`]), as in Chrome 159.
 use icu_segmenter::GraphemeClusterSegmenter;
 use parley::Alignment;
 use parley::layout::{BreakReason, LineBreakData};
@@ -26,6 +27,8 @@ pub(crate) struct Asked {
     pub height: Option<f32>,
     /// The last line that shows has a mark though none comes after it here
     pub goes_on: bool,
+    /// By `-webkit-line-clamp`
+    pub is_legacy: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,6 +51,8 @@ pub(super) struct Clamping {
     shown: Option<usize>,
     /// The line with the mark
     line: Option<usize>,
+    /// The line that is cut for the mark
+    cut_line: Option<usize>,
     /// That line ends where it only may when nothing else is possible (`overflow-wrap`)
     emergency: bool,
     /// Nothing but the mark shows on its line
@@ -76,6 +81,7 @@ impl Clamping {
             stage: Stage::Whole,
             shown: None,
             line: None,
+            cut_line: None,
             emergency: false,
             alone: false,
             free,
@@ -117,7 +123,7 @@ impl Clamping {
             ..asked
         });
         self.stage = Stage::Whole;
-        (self.shown, self.line, self.alone) = (None, None, false);
+        (self.shown, self.line, self.cut_line, self.alone) = (None, None, None, false);
         true
     }
 
@@ -181,7 +187,6 @@ impl Clamping {
                 let Some(line) = self.line else {
                     return false;
                 };
-                self.stage = Stage::Marked;
                 // (a line that ends early for others, with room for the mark, still does)
                 let has_room = text.layout.get(line).is_some_and(|line| {
                     let metrics = line.metrics();
@@ -189,6 +194,11 @@ impl Clamping {
                     let used = metrics.indent + metrics.advance - metrics.hanging_advance;
                     used + self.mark.unwrap_or(0.0) <= room + SLACK
                 });
+                if !has_room && self.asked.is_some_and(|asked| asked.is_legacy) {
+                    self.cut_line = self.line.take();
+                    return false;
+                }
+                self.stage = Stage::Marked;
                 let last = line + usize::from(has_room);
                 forced.retain(|(forced, _)| *forced < last);
                 true
@@ -266,6 +276,7 @@ impl Clamping {
         text.clamp = self.shown.filter(|&shown| shown < count);
         text.whole = self.whole.filter(|_| text.clamp.is_some());
         text.mark = None;
+        text.clamp_cut = self.cut_line;
         let (Some(width), Some(at)) = (self.mark, self.line) else {
             return;
         };
@@ -305,19 +316,16 @@ impl Clamping {
         };
         let (height, baseline) = strut;
         let top = metrics.block_min_coord;
-        text.mark = Some(match self.alone {
-            true => EllipsisMark {
-                line: at,
-                x,
-                baseline: top + baseline,
-                alone: Some(top + height),
-            },
-            false => EllipsisMark {
-                line: at,
-                x,
-                baseline: metrics.baseline,
-                alone: None,
-            },
+        let (baseline, alone) = match self.alone {
+            true => (top + baseline, Some(top + height)),
+            false => (metrics.baseline, None),
+        };
+        text.mark = Some(EllipsisMark {
+            line: at,
+            x,
+            baseline,
+            alone,
+            in_first_line: at == 0 && self.asked.is_some_and(|asked| asked.is_legacy),
         });
     }
 
@@ -415,6 +423,7 @@ impl LayoutPassState<'_> {
             lines: clamp.lines,
             height: height.filter(|_| clamp.auto),
             goes_on: false,
+            is_legacy: self.nodes[node].has_legacy_clamp(),
         })
     }
 }

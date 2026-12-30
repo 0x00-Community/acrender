@@ -77,6 +77,12 @@ impl Node {
             })
     }
 
+    /// Whether its last line is cut for the mark as `text-overflow` cuts one (`-webkit-line-clamp`, as in Chrome 159)
+    pub(crate) fn has_legacy_clamp(&self) -> bool {
+        let style = self.style();
+        style.is_some_and(|style| *style.groups.r#continue() == Continue::WebkitLegacy)
+    }
+
     /// What it is cut off after, if it may be
     pub(crate) fn line_clamp(&self) -> Option<LineClamp> {
         let max = self.style()?.groups.max_lines();
@@ -625,6 +631,7 @@ impl LayoutPassState<'_> {
                 lines: Some(line),
                 height: None,
                 goes_on: true,
+                is_legacy: self.nodes[container].has_legacy_clamp(),
             };
             (root, asked)
         });

@@ -72,6 +72,8 @@ pub struct TextLayout {
     pub(crate) block_ellipsis: Option<parley::layout::Layout<TextBrush>>,
     /// acrender: where that is in the lines, when text is cut off behind it
     pub mark: Option<EllipsisMark>,
+    /// acrender: the line that is cut for the mark of `-webkit-line-clamp`
+    pub(crate) clamp_cut: Option<usize>,
     /// acrender: the lines that are cut for the mark of `text-overflow`, in order (`layout::inline::ellipsis`)
     pub(crate) cuts: Vec<crate::layout::inline::CutLine>,
     /// acrender: the atomic boxes that are gone with what is behind the cuts
@@ -165,6 +167,8 @@ pub struct EllipsisMark {
     pub baseline: f32,
     /// Where its line ends, when that has nothing else on it: all it had gave way to the mark
     pub alone: Option<f32>,
+    /// It has the color of `::first-line`
+    pub in_first_line: bool,
 }
 
 /// acrender: where in an inline root's text an inline element starts: after `text` bytes of it, and
@@ -308,7 +312,7 @@ impl TextLayout {
         &[crate::layout::inline::CutLine],
         &parley::layout::Layout<TextBrush>,
     )> {
-        let mark = self.ellipsis.as_ref();
+        let mark = self.ellipsis.as_ref().or(self.block_ellipsis.as_ref());
         mark.filter(|_| !self.cuts.is_empty())
             .map(|mark| (&self.cuts[..], mark))
     }

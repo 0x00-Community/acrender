@@ -1913,7 +1913,7 @@ pub(crate) fn stroke_text<'a>(
         && mask.is_none_or(|mask| mask.only.is_none_or(|only| only == inline_root_id))
         && root_style.is_none_or(|style| shown(style))
     {
-        let color = color.unwrap_or_else(|| color_of_root(mark.line == 0));
+        let color = color.unwrap_or_else(|| color_of_root(mark.in_first_line));
         let at = (mark.x, mark.baseline);
         draw_ellipsis_marker(scene, layout, root_style, at, color, transform, scale);
     }
