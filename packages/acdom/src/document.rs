@@ -382,6 +382,9 @@ pub struct BaseDocument {
     pub(crate) content_limits: HashMap<NodeId, acss_taffy::ContentLimits>,
     /// acrender: what quirks mode makes of the boxes of the page (`layout::quirks`)
     pub(crate) quirk_boxes: crate::layout::quirks::QuirkBoxes,
+    /// acrender: the layout pass that runs, if any, and how many there were
+    pub(crate) layout_pass: Option<std::num::NonZeroU32>,
+    pub(crate) layout_passes: std::num::Wrapping<u32>,
     /// acrender: the width and margins of the root element (`layout::root`)
     pub(crate) root_box: Option<acss_taffy::RootBox>,
     /// acrender: the boxes other boxes give their place (`layout::anchored`)
@@ -628,6 +631,8 @@ impl BaseDocument {
             content_sizes: HashMap::default(),
             content_limits: HashMap::default(),
             quirk_boxes: HashMap::default(),
+            layout_pass: None,
+            layout_passes: Default::default(),
             root_box: None,
             anchored: Default::default(),
             too_large_across: HashMap::default(),

@@ -788,12 +788,21 @@ impl BaseDocument {
             self.lay_out_page();
         }
         for _ in 0..ROUNDS {
-            if !LayoutPassState::new(self).move_anchored_boxes(only_scrolled) {
+            self.layout_pass_begins();
+            let moved = LayoutPassState::new(self).move_anchored_boxes(only_scrolled);
+            self.layout_pass = None;
+            if !moved {
                 return;
             }
             self.lay_out_page();
         }
         log::debug!("anchored boxes still move after {ROUNDS} layouts");
+    }
+
+    /// acrender: what the boxes are stays as it is until `layout_pass` is none again
+    fn layout_pass_begins(&mut self) {
+        self.layout_passes += 1;
+        self.layout_pass = std::num::NonZeroU32::new(self.layout_passes.0);
     }
 
     fn lay_out_page(&mut self) {
@@ -820,6 +829,7 @@ impl BaseDocument {
 
         self.acss_layout_begins();
         self.lift_sticky_offsets();
+        self.layout_pass_begins();
         let mut state = LayoutPassState::new(self);
         #[cfg(feature = "writing-mode")]
         let available_space = {
@@ -843,6 +853,7 @@ impl BaseDocument {
         }
         state.add_absolute_boxes_to_root_overflow(root_element_id);
         state.round_layout(root_element_id);
+        self.layout_pass = None;
         self.order_sticky_nodes();
         self.update_sticky_offsets();
         self.cut_floats();

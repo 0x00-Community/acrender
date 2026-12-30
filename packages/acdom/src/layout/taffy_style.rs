@@ -37,13 +37,9 @@ impl crate::BaseDocument {
                 self.acss_initial_style()
             }
         };
-        let mut flags = node.layout_flags();
+        let mut flags = self.known_layout_flags(node);
         if self.is_image_as_text(node, &style) {
             flags |= acss_taffy::StyleFlags::HAS_NO_SIZE;
-        }
-        #[cfg(feature = "writing-mode")]
-        if self.is_in_vertical_table(node, flags) {
-            flags |= acss_taffy::StyleFlags::IN_VERTICAL_TABLE;
         }
         #[cfg(feature = "writing-mode")]
         let mut layout_style =
@@ -77,6 +73,29 @@ impl crate::BaseDocument {
         layout_style
     }
 
+    /// acrender: [`Node::layout_flags`] and whether it is in a vertical table, worked out once per layout
+    /// pass, which changes nothing they depend on and asks for them each time it reads a style
+    fn known_layout_flags(&self, node: &Node) -> acss_taffy::StyleFlags {
+        let pass = self.layout_pass;
+        if let Some(running) = pass
+            && let (of, flags) = node.known_layout_flags.get()
+            && of == running.get()
+        {
+            return flags;
+        }
+        let flags = node.layout_flags();
+        #[cfg(feature = "writing-mode")]
+        let flags = if self.is_in_vertical_table(node, flags) {
+            flags | acss_taffy::StyleFlags::IN_VERTICAL_TABLE
+        } else {
+            flags
+        };
+        if let Some(running) = pass {
+            node.known_layout_flags.set((running.get(), flags));
+        }
+        flags
+    }
+
     /// acrender: whether `node` is an `<img>` in a line that has no picture and is a phrasing element like
     /// any other, which `width` and `height` do not apply to (https://html.spec.whatwg.org/#images-3).
     /// One of a known size keeps its place when it says nothing, or in quirks mode, and one that asks for
@@ -84,11 +103,12 @@ impl crate::BaseDocument {
     pub(super) fn is_image_as_text(&self, node: &Node, style: &ComputedStyle) -> bool {
         let element = node.element_data();
         element.is_some_and(|element| {
-            let asks = (element.attr(local_name!("src"))).is_some_and(|src| !src.is_empty());
-            match element.missing_image() {
-                None => return false,
-                Some(MissingImage::Nothing) if !asks => return false,
-                Some(_) => {}
+            let Some(missing) = element.missing_image() else {
+                return false;
+            };
+            let asks = || (element.attr(local_name!("src"))).is_some_and(|src| !src.is_empty());
+            if matches!(missing, MissingImage::Nothing) && !asks() {
+                return false;
             }
             let given = has_both_sides(style);
             let says = element

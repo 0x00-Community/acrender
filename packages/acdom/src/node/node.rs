@@ -179,6 +179,8 @@ pub struct Node {
     /// stacking context after the layers it contains, not by the box itself (see
     /// `HoistedPaintChild::scrollbars`)
     pub hoisted_scrollbars: Cell<bool>,
+    /// acrender: the layout pass that last asked for [`Self::layout_flags`], and what they were
+    pub(crate) known_layout_flags: Cell<(u32, acss_taffy::StyleFlags)>,
 
     // Flags
     pub flags: NodeFlags,
@@ -485,6 +487,7 @@ impl Node {
             stacking_context: None,
             sc_contribution_cache: RefCell::new(ThinVec::new()),
             hoisted_scrollbars: Cell::new(false),
+            known_layout_flags: Cell::default(),
 
             flags: NodeFlags::empty(),
             out_of_flow: AtomicBool::new(false),
