@@ -94,6 +94,8 @@ pub struct DocumentMutator<'doc> {
     defers_images: bool,
     /// acrender: `<details>` that came into the document, whose shadow trees are to be made
     details: Vec<NodeId>,
+    /// acrender: see `keep_state`
+    keeps_state: bool,
 
     #[cfg(feature = "autofocus")]
     node_to_autofocus: Option<NodeId>,
@@ -117,10 +119,17 @@ impl DocumentMutator<'_> {
             title_node: None,
             style_nodes: HashSet::default(),
             details: Vec::new(),
+            keeps_state: false,
             mutations_occurred: false,
             #[cfg(feature = "autofocus")]
             node_to_autofocus: None,
         }
+    }
+
+    /// acrender: what this mutator moves from here on keeps its animations and transitions, as
+    /// `moveBefore()` has it. Otherwise they start again and end at the new place.
+    pub fn keep_state(&mut self) {
+        self.keeps_state = true;
     }
 
     /// acrender: the `<img>`s that this mutator changes ask for their pictures when the embedder says
@@ -753,7 +762,7 @@ impl DocumentMutator<'_> {
         if let Some(parent_id) = self.unlink_child(node_id) {
             self.mutations_occurred |= node_is_in_document;
             self.maybe_record_node(parent_id);
-            self.doc.acss_detached(node_id, parent_id); // acrender
+            self.doc.acss_detached(node_id, parent_id, false); // acrender
         }
     }
 
@@ -881,7 +890,8 @@ impl DocumentMutator<'_> {
                 continue;
             };
             self.maybe_record_node(old_parent_id);
-            self.doc.acss_detached(child_id, old_parent_id); // acrender
+            self.doc
+                .acss_detached(child_id, old_parent_id, self.keeps_state); // acrender
         }
 
         self.doc.before_children_arrive(parent_id, child_ids); // acrender

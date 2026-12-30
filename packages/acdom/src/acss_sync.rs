@@ -587,15 +587,18 @@ impl BaseDocument {
         self.acss_direction_changed_of(slot);
     }
 
-    /// `child` was taken out of `old_parent`'s `children` (and its `parent` cleared).
-    pub(crate) fn acss_detached(&mut self, child: NodeId, old_parent: NodeId) {
+    /// `child` was taken out of `old_parent`'s `children` (and its `parent` cleared). `lifted`: it
+    /// is put elsewhere at once and keeps its animations.
+    pub(crate) fn acss_detached(&mut self, child: NodeId, old_parent: NodeId, lifted: bool) {
         self.acss_standalone_changed(None);
         self.base_select_changed(old_parent);
         #[cfg(feature = "svg")]
         self.svg_changed(old_parent);
         let parent_is_element = self.acss_is_element(old_parent);
         if self.acss_is_element(child) {
-            let result = if parent_is_element {
+            let result = if parent_is_element && lifted {
+                self.acss.engine.get_mut().lift(id(child))
+            } else if parent_is_element {
                 self.acss.engine.get_mut().remove(id(child))
             } else if old_parent == self.root_node_id {
                 self.acss_document_element_changed()
@@ -1431,6 +1434,27 @@ mod tests {
             "40px",
             "the used width, over acss's style"
         );
+    }
+
+    #[test]
+    fn what_moves_starts_its_animation_again_unless_it_keeps_its_state() {
+        let html = "<style>@keyframes fade { from { opacity: 0 } } p { animation: fade 10s linear }</style>\
+                    <div id=a><p id=p></p></div><div id=b></div>";
+        let mut doc = crate::test_html::load(html, crate::DocumentConfig::default());
+        let [a, b, p] = ["a", "b", "p"].map(|id| doc.get_element_by_id(id).unwrap());
+        doc.resolve(0.0);
+        doc.resolve(4.0);
+        assert_eq!(doc.resolved_style_value(p, "opacity"), "0.4");
+        let mut m = doc.mutate();
+        m.keep_state();
+        m.append_children(b, &[p]);
+        drop(m);
+        doc.resolve(5.0);
+        assert_eq!(doc.resolved_style_value(p, "opacity"), "0.5");
+        doc.mutate().append_children(a, &[p]);
+        doc.resolve(5.0);
+        doc.resolve(6.0);
+        assert_eq!(doc.resolved_style_value(p, "opacity"), "0.1");
     }
 
     #[test]
