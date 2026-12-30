@@ -376,10 +376,15 @@ impl BaseDocument {
         }
         let above = &self.nodes[parent];
         let is_root = above.shadow_host().is_some();
-        let shows_fallback = !above.shows_other_children()
-            && above.shadow.as_ref().is_some_and(|l| l.tree.is_some());
-        if shows_fallback {
-            self.slot_changed(parent);
+        let shows_fallback = above.is_slot() && !above.shows_other_children();
+        if shows_fallback && self.nodes[child].is_slottable() {
+            let links = above.shadow.as_ref();
+            // a new slot does not know its tree before the next `update_slots`
+            let tree = links.and_then(|l| l.tree);
+            let tree = tree.unwrap_or_else(|| self.tree_root(parent));
+            if self.nodes[tree].shadow_host().is_some() {
+                self.slot_changed(parent);
+            }
         }
         let has_slots = self.has_slots(child);
         if is_root || has_slots {
@@ -759,10 +764,8 @@ impl BaseDocument {
 
     fn slot_changed(&mut self, slot: NodeId) {
         let tree = self.nodes[slot].links_mut().tree;
-        if tree
-            .and_then(|root| self.nodes.get(root))
-            .is_some_and(Node::is_own_shadow_root)
-        {
+        let tree = tree.unwrap_or_else(|| self.tree_root(slot));
+        if self.nodes.get(tree).is_some_and(Node::is_own_shadow_root) {
             return;
         }
         let links = self.nodes[slot].links_mut();
@@ -1266,6 +1269,34 @@ mod tests {
         settle(&mut doc);
         assert_eq!(doc.resolved_style_value(wrap, "z-index"), "auto");
         assert_eq!(doc.resolved_style_value(host, "z-index"), "1");
+    }
+
+    #[test]
+    fn a_new_slot_is_told_of_fallback_content_that_comes_and_goes() {
+        let mut doc = page("<div id=host></div><x-shadow><p id=p></p></x-shadow>");
+        doc.update_slots();
+        doc.take_slot_changes();
+        let root = doc.nodes[by_id(&doc, "p")].dom_parent().unwrap();
+        let slot_with = |doc: &mut BaseDocument, contents: &[NodeId]| {
+            let mut m = doc.mutate();
+            let slot = m.create_element(qual_name!("slot", html), vec![]);
+            m.append_children(slot, contents);
+            m.append_children(root, &[slot]);
+            slot
+        };
+        let text = doc.mutate().create_text_node("x");
+        let slot = slot_with(&mut doc, &[]);
+        doc.mutate().append_children(slot, &[text]);
+        assert_eq!(doc.take_slot_changes(), [slot], "in the tree already");
+        let text = doc.mutate().create_text_node("x");
+        let slot = slot_with(&mut doc, &[text]);
+        doc.update_slots();
+        assert!(doc.take_slot_changes().is_empty(), "it came with it");
+        let comment = doc.mutate().create_comment_node("c");
+        doc.mutate().append_children(slot, &[comment]);
+        assert!(doc.take_slot_changes().is_empty(), "no slot shows it");
+        doc.mutate().remove_node(text);
+        assert_eq!(doc.take_slot_changes(), [slot]);
     }
 
     #[test]
