@@ -718,6 +718,37 @@ mod tests {
     use crate::{DocumentConfig, test_html};
 
     #[test]
+    fn images_shrink_from_their_natural_size_whatever_their_limits() {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        };
+        let html = "<!doctype html><style>div { display: flex; align-items: start; width: 300px; height: 300px }</style>
+            <div><canvas id=a width=200 height=10 style='max-width: 100px'></canvas><canvas id=b width=200 height=10></canvas></div>
+            <div style='flex-direction: column'><canvas id=c width=10 height=200 style='max-height: 100px'></canvas><canvas id=d width=10 height=200></canvas></div>
+            <div style='width: 0'><canvas id=e width=200 height=10 style='max-width: 100px'></canvas></div>";
+        let mut doc = test_html::load(html, config);
+        doc.resolve(0.0);
+        let sizes = ["a", "b", "c", "d", "e"].map(|id| {
+            let size = doc.nodes[doc.get_element_by_id(id).unwrap()]
+                .final_layout()
+                .size;
+            (size.width, size.height)
+        });
+        // Chrome 159
+        assert_eq!(
+            sizes,
+            [
+                (100.0, 5.0),
+                (200.0, 10.0),
+                (5.0, 100.0),
+                (10.0, 200.0),
+                (100.0, 5.0)
+            ]
+        );
+    }
+
+    #[test]
     fn a_column_is_as_high_as_its_items_are_before_they_grow() {
         let columns = [
             (

@@ -267,7 +267,7 @@ pub(super) fn compute_replaced_layout(
             .maybe_add(adjustment),
     };
 
-    // For ContentSize mode, ignore preferred/min size styles in the axis being measured: the
+    // For ContentSize mode, ignore preferred/min/max size styles in the axis being measured: the
     // parent layout algorithm applies them itself, and content-based measurement should return
     // the content size (the intrinsic size for replaced elements). Constraints in the opposite
     // axis are retained as they transfer through the aspect ratio (transferred size suggestion).
@@ -276,12 +276,14 @@ pub(super) fn compute_replaced_layout(
             RequestedAxis::Horizontal => {
                 styled.size.width = None;
                 styled.min.width = None;
-                styled.max.width = styled.max.width.filter(|_| !context.for_limit);
+                let is_least = available_space.width == AvailableSpace::MinContent;
+                styled.max.width = (styled.max.width).filter(|_| is_least && !context.for_limit);
             }
             RequestedAxis::Vertical => {
                 styled.size.height = None;
                 styled.min.height = None;
-                styled.max.height = styled.max.height.filter(|_| !context.for_limit);
+                let is_least = available_space.height == AvailableSpace::MinContent;
+                styled.max.height = (styled.max.height).filter(|_| is_least && !context.for_limit);
             }
             RequestedAxis::Both => {}
         }
