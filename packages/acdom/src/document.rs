@@ -295,6 +295,12 @@ pub struct BaseDocument {
     /// acrender: the boxes a sticky offset moved since the last layout (the sticky ones, and the
     /// rows and cells of a sticky row group or row)
     pub(crate) sticky_shifted: HashSet<NodeId>,
+    /// acrender: the inline roots with sticky spans in their lines that are moved ([`TextLayout::stuck`])
+    ///
+    /// [`TextLayout::stuck`]: crate::node::TextLayout::stuck
+    pub(crate) stuck_lines: HashSet<NodeId>,
+    /// acrender: how far such spans move what is in them
+    pub(crate) carried_by_spans: HashMap<NodeId, taffy::Point<f32>>,
     /// acrender: a box scrolls over another area since the last frame (see `layout::reach`)
     pub(crate) scrolled_areas_moved: bool,
     /// acrender: the out-of-flow boxes in the rows and row groups of the tables with sticky parts,
@@ -682,6 +688,8 @@ impl BaseDocument {
             sticky_nodes: Vec::new(),
             float_cuts: Default::default(),
             sticky_shifted: HashSet::new(),
+            stuck_lines: HashSet::new(),
+            carried_by_spans: HashMap::new(),
             scrolled_areas_moved: false,
             sticky_part_boxes: HashMap::new(),
             scroll_animations: Vec::new(),

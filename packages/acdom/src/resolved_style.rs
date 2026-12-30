@@ -451,7 +451,11 @@ impl BaseDocument {
                     }
                     // acrender: percentages are of the box it sticks in; `auto` stays
                     UsedPosition::Sticky => {
-                        if let Some((_, view)) = self.sticky_view(node) {
+                        let axis = match property_name {
+                            "top" | "bottom" => taffy::AbsoluteAxis::Vertical,
+                            _ => taffy::AbsoluteAxis::Horizontal,
+                        };
+                        if let Some((_, view)) = self.sticky_view(node, axis) {
                             let (side, basis) = match property_name {
                                 "top" => (InsetSide::Top, view.bottom - view.top),
                                 "bottom" => (InsetSide::Bottom, view.bottom - view.top),

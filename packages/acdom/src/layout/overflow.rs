@@ -469,9 +469,19 @@ impl Node {
     /// acrender: whether this box is a scroll container (its used `overflow` is other than
     /// `visible` or `clip` in either axis), the box a sticky descendant sticks to
     pub fn is_scroll_container(&self) -> bool {
-        let scrolls = |overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
+        self.scrolls_along(taffy::AbsoluteAxis::Horizontal)
+            || self.scrolls_along(taffy::AbsoluteAxis::Vertical)
+    }
+
+    /// acrender: whether this box is a scroll container in the physical `axis`: one with `overflow-x: auto`
+    /// and `overflow-y: clip` is in one alone
+    pub(crate) fn scrolls_along(&self, axis: taffy::AbsoluteAxis) -> bool {
         let overflow = self.used_overflow();
-        scrolls(overflow.x) || scrolls(overflow.y)
+        let overflow = match axis {
+            taffy::AbsoluteAxis::Horizontal => overflow.x,
+            taffy::AbsoluteAxis::Vertical => overflow.y,
+        };
+        !matches!(overflow, Overflow::Visible | Overflow::Clip)
     }
 
     /// acrender: whether any containment applies to this element (Chrome's

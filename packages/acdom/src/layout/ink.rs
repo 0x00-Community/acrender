@@ -356,7 +356,7 @@ pub(crate) fn text_ink(
         else {
             continue;
         };
-        let (from, to) = (text.shift_of(span), text.shift_of(outer));
+        let (from, to) = (text.laid_shift_of(span), text.laid_shift_of(outer));
         let moved = inner + kurbo::Vec2::new((to.x - from.x) as f64, (to.y - from.y) as f64);
         add_ink(&mut layers, outer, moved);
     }

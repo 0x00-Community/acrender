@@ -353,6 +353,9 @@ impl HoistedPaintChild {
                 bottom: r.y1 as f32,
             });
             let bounds = bounds.or_else(|| text.span_layers.bounds.get(&self.node_id).copied())?;
+            let stuck = text.stuck.get(&self.node_id).copied();
+            let stuck = stuck.unwrap_or(taffy::Point::ZERO);
+            let bounds = crate::layout::inline::moved_by(bounds, stuck);
             let bounds = text.line_space().rect_to_box(bounds);
             let corner = text.content_corner();
             let (x, y) = (position.x + corner.x, position.y + corner.y);

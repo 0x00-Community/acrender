@@ -207,7 +207,12 @@ impl InkDep {
         let ink = root
             .element_data()
             .and_then(|e| e.inline_layout_data.as_deref())
-            .and_then(|text| text.span_layers.ink.get(&span).copied());
+            .and_then(|text| {
+                text.span_layers
+                    .ink
+                    .get(&span)
+                    .map(|ink| *ink + text.stuck_by(span))
+            });
         InkDep::Span {
             root: root.id,
             span,

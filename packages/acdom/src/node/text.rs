@@ -56,6 +56,10 @@ pub struct TextLayout {
     /// its own if it is one; a node not here does not move (see [`shift_of`](Self::shift_of)).
     /// Set by each `RunMode::PerformLayout` run of inline layout, top-down in one walk
     pub span_shifts: std::collections::HashMap<NodeId, taffy::Point<f32>>,
+    /// acrender: how far (CSS px, in the space of the lines) the sticky inline spans in this box's lines are from
+    /// there now, and what is in them (`layout::sticky`). What is worked out with the layout, as `span_layers`, is
+    /// without it
+    pub stuck: std::collections::HashMap<NodeId, taffy::Point<f32>>,
     /// acrender: the positioned (relative / sticky) inline spans in this box's lines, which paint
     /// and are hit as layers of their stacking context (CSS 2.1 Appendix E step 8, as in Chrome),
     /// not with the lines (see [`SpanLayers`]). Set with [`span_shifts`](Self::span_shifts)
@@ -376,10 +380,30 @@ impl TextLayout {
     pub fn shift_of(&self, id: NodeId) -> taffy::Point<f32> {
         #[cfg(test)]
         shift_work::step();
+        let laid = self.laid_shift_of(id);
+        match self.stuck.get(&id) {
+            Some(stuck) => taffy::Point {
+                x: laid.x + stuck.x,
+                y: laid.y + stuck.y,
+            },
+            None => laid,
+        }
+    }
+
+    /// acrender: the same as laid out, without what sticky positioning adds
+    pub(crate) fn laid_shift_of(&self, id: NodeId) -> taffy::Point<f32> {
         self.span_shifts
             .get(&id)
             .copied()
             .unwrap_or(taffy::Point::ZERO)
+    }
+
+    /// acrender: how far sticky positioning moves what `id` draws ([`stuck`](Self::stuck))
+    pub fn stuck_by(&self, id: NodeId) -> kurbo::Vec2 {
+        let stuck = self.stuck.get(&id);
+        stuck.map_or(kurbo::Vec2::ZERO, |by| {
+            kurbo::Vec2::new(by.x.into(), by.y.into())
+        })
     }
 
     /// acrender: the innermost positioned inline span the inline element, text or box `id` (in

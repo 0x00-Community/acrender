@@ -59,6 +59,18 @@ fn a_scrolled_box_moves_its_lines_by_its_scroll() {
     );
 }
 
+/// Chrome 159 shows the text of a sticky inline element whose own line is scrolled away
+#[test]
+fn a_sticky_inline_element_shows_its_text() {
+    const LINK: [u8; 3] = [0, 0, 200];
+    let html = "<style>body { margin: 0; font: 16px/20px sans-serif }</style>\
+         <div id=s style='overflow: hidden; height: 100px'><a style='position: sticky; top: 0; \
+         color: rgb(0, 0, 200)'>link</a><div style='height: 900px'></div></div>";
+    let still = runs(html, "s", 0.0, LINK);
+    assert_eq!(still.len(), 1);
+    assert_eq!(runs(html, "s", 400.0, LINK), still);
+}
+
 const LONG: &str = "<style>body { margin: 0 } #s { font: 16px/20px sans-serif; height: 200px; overflow: hidden }
     b { text-shadow: 0 90px red } i { position: relative; top: -110px; color: green } u { text-underline-offset: 70px }
     s { text-decoration: 3px overline blue } em { padding: 45px 0; background: rgb(0 0 255 / 30%) } big { font-size: 90px; line-height: 20px }

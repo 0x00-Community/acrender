@@ -1687,6 +1687,15 @@ impl RoundTree for LayoutPassState<'_> {
                     .filter(|part| self.nodes.get(*part).is_some_and(is_sticky)),
             );
         }
+        let spans = node.element_data().and_then(|element| {
+            let text = element.inline_layout_data.as_deref()?;
+            Some(text.span_layers.spans.iter().map(|&(span, _)| span))
+        });
+        let is_sticky_span = |span: &crate::NodeId| {
+            let span = self.nodes.get(*span);
+            span.is_some_and(|span| is_sticky(span) && !span.is_in_parts())
+        };
+        sticky.extend(spans.into_iter().flatten().filter(is_sticky_span));
         self.doc.sticky_nodes.extend(sticky);
     }
 

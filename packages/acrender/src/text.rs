@@ -112,7 +112,7 @@ impl<'a> Moves<'a> {
             .get_node(inline_root_id)
             .and_then(|root| root.element_data())
             .and_then(|element| element.inline_layout_data.as_deref())
-            .filter(|text| !text.span_shifts.is_empty());
+            .filter(|text| !text.span_shifts.is_empty() || !text.stuck.is_empty());
         Self { text, scale }
     }
 
@@ -2003,6 +2003,12 @@ impl ShownLines {
         let seen = screen.seen(transform);
         let rows = past_line.map_or((f64::NEG_INFINITY, f64::INFINITY), |(over, under)| {
             let (over, under) = (over + past_text.0, under + past_text.1);
+            // (what sticks is drawn away from its line)
+            let stuck = text.into_iter().flat_map(|text| text.stuck.values());
+            let (up, down) = stuck.fold((0.0f64, 0.0f64), |(up, down), by| {
+                (up.max((-by.y).into()), down.max(by.y.into()))
+            });
+            let (over, under) = (over + up, under + down);
             (seen.y0 - under * scale - 1.0, seen.y1 + over * scale + 1.0)
         });
         Self { rows }

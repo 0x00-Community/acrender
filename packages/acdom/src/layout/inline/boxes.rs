@@ -963,7 +963,7 @@ pub(crate) fn span_layer_bounds(
         let Some(&inner) = bounds.get(&span) else {
             continue;
         };
-        let (from, to) = (text.shift_of(span), text.shift_of(outer));
+        let (from, to) = (text.laid_shift_of(span), text.laid_shift_of(outer));
         let (dx, dy) = (to.x - from.x, to.y - from.y);
         let rect = taffy::Rect {
             left: inner.left + dx,

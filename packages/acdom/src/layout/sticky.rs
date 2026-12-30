@@ -25,6 +25,44 @@ pub(crate) struct Edges {
     pub(crate) bottom: f32,
 }
 
+impl Edges {
+    /// These at the left and the right, and `rows` at the top and the bottom
+    fn with_rows_of(self, rows: Self) -> Self {
+        Self {
+            top: rows.top,
+            bottom: rows.bottom,
+            ..self
+        }
+    }
+}
+
+/// Whether `node` is an inline element without a box of its own
+fn is_span(node: &crate::node::Node) -> bool {
+    node.is_non_atomic_inline() && !node.is_in_parts()
+}
+
+/// Whether a box with the writing `axes` ends at its left, and at its top
+fn ends_of(axes: acss::properties::WritingAxes) -> [bool; 2] {
+    use acss::properties::{LogicalSide, PhysicalSide};
+    if !cfg!(feature = "writing-mode") {
+        return [axes.rtl, false];
+    }
+    let ends = [LogicalSide::InlineEnd, LogicalSide::BlockEnd].map(|side| axes.physical(side));
+    [PhysicalSide::Left, PhysicalSide::Top].map(|side| ends.contains(&side))
+}
+
+/// Makes the inset at the end of an axis, the first of the two if `ends_first`, no larger than leaves `room` for the
+/// other
+fn give_way([first, second]: [&mut Option<f32>; 2], ends_first: bool, room: f32) {
+    let (start, end) = match ends_first {
+        true => (second, first),
+        false => (first, second),
+    };
+    if let (Some(start), Some(end)) = (start, end) {
+        *end = end.min(room - *start);
+    }
+}
+
 impl BaseDocument {
     /// Take every box a sticky offset moved back to its place in the flow, before a layout that
     /// may or may not place it again (a cached subtree keeps its boxes where they were).
@@ -35,9 +73,87 @@ impl BaseDocument {
                 continue;
             };
             let offset = std::mem::replace(&mut node.layout_data_mut().sticky_offset, ZERO);
+            if is_span(node) {
+                continue;
+            }
             let location = &mut node.final_layout_mut().location;
             location.x -= offset.x;
             location.y -= offset.y;
+        }
+        self.carried_by_spans.clear();
+        for root in std::mem::take(&mut self.stuck_lines) {
+            let generation = self.nodes.next_text_generation();
+            if let Some(text) = self.text_of(root)
+                && !text.stuck.is_empty()
+            {
+                text.stuck.clear();
+                text.generation = generation;
+            }
+        }
+    }
+
+    fn text_of(&mut self, root: NodeId) -> Option<&mut crate::node::TextLayout> {
+        let element = self.nodes.get_mut(root)?.element_data_mut()?;
+        element.inline_layout_data.as_deref_mut()
+    }
+
+    /// The inline root whose lines the sticky box `node` is an inline element in, unless it has a box of its own
+    fn root_of_span<'a>(&self, node: &'a crate::node::Node) -> Option<&'a crate::node::Node> {
+        is_span(node).then(|| node.inline_root_ancestor()).flatten()
+    }
+
+    /// Moves the inline element `span`, in the lines of `root`, and what is in it by `delta`
+    fn shift_span(&mut self, root: NodeId, span: NodeId, delta: taffy::Point<f32>) {
+        let mut spans = vec![span];
+        let mut boxes = Vec::new();
+        let mut pending = vec![span];
+        while let Some(id) = pending.pop() {
+            for child in self.nodes.inline_content(root, &self.nodes[id]) {
+                let node = &self.nodes[child];
+                let contents = (node.display_style()).is_some_and(|display| {
+                    display.inside() == crate::layout::display::DisplayInside::Contents
+                });
+                if node.is_non_atomic_inline() || contents || !node.is_element() {
+                    spans.push(child);
+                    pending.push(child);
+                } else if !node.is_out_of_flow() && !node.is_float() {
+                    boxes.push(child);
+                }
+            }
+        }
+        // The positioned boxes that one of the spans contains are placed with the lines too
+        for &placed in self.nodes[root].hoisted_children.borrow().iter() {
+            let above = |id: &NodeId| self.nodes.get(*id).and_then(|node| node.parent);
+            let contains = |id: &NodeId| {
+                self.nodes.get(*id).is_some_and(|node| {
+                    *id == root || node.taffy_position() != taffy::Position::Static
+                })
+            };
+            let container = std::iter::successors(above(&placed), above).find(contains);
+            if container.is_some_and(|container| spans.contains(&container)) {
+                boxes.push(placed);
+            }
+        }
+        let generation = self.nodes.next_text_generation();
+        if let Some(text) = self.text_of(root) {
+            let moved = text.line_space().shift(delta);
+            for &id in spans.iter().chain(&boxes) {
+                let stuck = text.stuck.entry(id).or_insert(ZERO);
+                stuck.x += moved.x;
+                stuck.y += moved.y;
+            }
+            text.generation = generation;
+        }
+        self.stuck_lines.insert(root);
+        let sticks = |id: &NodeId| self.nodes[*id].taffy_position() == taffy::Position::Sticky;
+        spans.retain(sticks);
+        for id in spans.into_iter().chain(boxes) {
+            if id != span {
+                let carried = self.carried_by_spans.entry(id).or_insert(ZERO);
+                carried.x += delta.x;
+                carried.y += delta.y;
+            }
+            self.shift_sticky(id, delta);
         }
     }
 
@@ -92,10 +208,14 @@ impl BaseDocument {
             if delta == ZERO {
                 continue;
             }
+            moved = true;
+            if let Some(root) = self.root_of_span(&self.nodes[id]).map(|root| root.id) {
+                self.shift_span(root, id, delta);
+                continue;
+            }
             for moved_id in self.moved_with(id) {
                 self.shift_sticky(moved_id, delta);
             }
-            moved = true;
         }
         if moved {
             self.nodes.bump_geometry_generation();
@@ -110,12 +230,15 @@ impl BaseDocument {
         let offset = &mut node.layout_data_mut().sticky_offset;
         offset.x += delta.x;
         offset.y += delta.y;
+        self.sticky_shifted.insert(id);
+        if is_span(node) {
+            return;
+        }
         // acrender: not rounded, so a stuck box keeps its place on screen however the scroll
         // offset's fraction rounds
         let location = &mut node.final_layout_mut().location;
         location.x += delta.x;
         location.y += delta.y;
-        self.sticky_shifted.insert(id);
     }
 
     /// The table that places `id` and its context, when `id` is a cell, row or row group
@@ -175,8 +298,12 @@ impl BaseDocument {
         boxes
     }
 
-    /// How far the sticky row or row group that `id` (a cell or row) belongs to moves it
+    /// How far the sticky row or row group that `id` (a cell or row) belongs to moves it, or the sticky
+    /// inline elements it is in
     fn carried_sticky_offset(&self, id: NodeId) -> taffy::Point<f32> {
+        if let Some(&carried) = self.carried_by_spans.get(&id) {
+            return carried;
+        }
         let Some(table) = self.placing_table(id) else {
             return ZERO;
         };
@@ -204,13 +331,20 @@ impl BaseDocument {
         }
     }
 
-    /// The scroller the sticky box `node` sticks in (`None`: the page) and the box its insets are
+    /// The scroller the sticky box `node` sticks in along `axis` (`None`: the page) and the box its insets are
     /// measured from; `None` without a containing block
-    pub(crate) fn sticky_view(&self, node: &crate::node::Node) -> Option<(Option<NodeId>, Edges)> {
+    pub(crate) fn sticky_view(
+        &self,
+        node: &crate::node::Node,
+        axis: taffy::AbsoluteAxis,
+    ) -> Option<(Option<NodeId>, Edges)> {
         let mut scroller = None;
-        let mut current = Some(node.containing_block()?);
+        let mut current = match self.root_of_span(node) {
+            Some(root) => Some(root.id),
+            None => Some(node.containing_block()?),
+        };
         while let Some(ancestor) = current.and_then(|id| self.nodes.get(id)) {
-            if ancestor.is_scroll_container() {
+            if ancestor.scrolls_along(axis) {
                 scroller = Some(ancestor.id);
                 break;
             }
@@ -258,11 +392,38 @@ impl BaseDocument {
         if inputs.position() != UsedPosition::Sticky {
             return Some(NONE);
         }
-        let Some(containing_block) = node.containing_block() else {
-            return Some(NONE);
+        let (containing_block, at, layout) = match self.root_of_span(node) {
+            Some(root) => {
+                let Some(bounds) = node.inline_bounds() else {
+                    return Some(NONE);
+                };
+                let (at, _) = self.physical_unrounded_geometry(root.id);
+                let mut layout = taffy::Layout::new();
+                layout.size.width = bounds.width() as f32;
+                layout.size.height = bounds.height() as f32;
+                let scroll = root.scroll_offset();
+                let at = crate::util::Point {
+                    x: at.x + (bounds.x0 - scroll.x) as f32,
+                    y: at.y + (bounds.y0 - scroll.y) as f32,
+                };
+                (root.id, at, layout)
+            }
+            None => {
+                let Some(containing_block) = node.containing_block() else {
+                    return Some(NONE);
+                };
+                let (at, layout) = self.physical_unrounded_geometry(id);
+                (containing_block, at, layout)
+            }
         };
-
-        let (at, layout) = self.physical_unrounded_geometry(id);
+        let mut containing_block = containing_block;
+        while let Some(block) = self.nodes.get(containing_block)
+            && super::is_no_containing_block(block)
+            && !block.is_table_cell()
+            && let Some(around) = block.containing_block()
+        {
+            containing_block = around;
+        }
         let own = self.own_sticky_offset(id);
         let sticky = Edges {
             left: at.x - own.x,
@@ -271,12 +432,20 @@ impl BaseDocument {
             bottom: at.y - own.y + layout.size.height,
         };
 
-        let (scroller, view) = self.sticky_view(node)?;
+        let (across, view) = self.sticky_view(node, taffy::AbsoluteAxis::Horizontal)?;
+        let (down, view_down) = self.sticky_view(node, taffy::AbsoluteAxis::Vertical)?;
+        let view = view.with_rows_of(view_down);
 
         // acrender: a scroller's content box is its scrolled content, all of it
         let block = &self.nodes[containing_block];
         let (at, outer) = self.physical_unrounded_geometry(containing_block);
-        let content = if scroller == Some(containing_block) {
+        let plain = Edges {
+            left: at.x + outer.border.left + outer.padding.left,
+            top: at.y + outer.border.top + outer.padding.top,
+            right: at.x + outer.size.width - outer.border.right - outer.padding.right,
+            bottom: at.y + outer.size.height - outer.border.bottom - outer.padding.bottom,
+        };
+        let scrolled = || {
             let scroll = block.scroll_offset();
             let left = at.x + outer.border.left - scroll.x as f32;
             let top = at.y + outer.border.top - scroll.y as f32;
@@ -287,15 +456,29 @@ impl BaseDocument {
                 right: left + area.right - outer.padding.right,
                 bottom: top + area.bottom - outer.padding.bottom,
             }
-        } else {
-            Edges {
-                left: at.x + outer.border.left + outer.padding.left,
-                top: at.y + outer.border.top + outer.padding.top,
-                right: at.x + outer.size.width - outer.border.right - outer.padding.right,
-                bottom: at.y + outer.size.height - outer.border.bottom - outer.padding.bottom,
-            }
         };
-        let margin = layout.margin;
+        let content_along = |scroller| match scroller == Some(containing_block) {
+            true => scrolled(),
+            false => plain,
+        };
+        let content = content_along(across).with_rows_of(content_along(down));
+        // (`auto` takes the room there is, which the box may stick in)
+        let margin = match node.style() {
+            Some(style) => {
+                let g = &style.groups;
+                let given = |side: &acss::values::length::ComputedMargin, used| match side {
+                    acss::values::length::ComputedMargin::Auto => 0.0,
+                    _ => used,
+                };
+                taffy::Rect {
+                    left: given(g.margin_left(), layout.margin.left),
+                    right: given(g.margin_right(), layout.margin.right),
+                    top: given(g.margin_top(), layout.margin.top),
+                    bottom: given(g.margin_bottom(), layout.margin.bottom),
+                }
+            }
+            None => layout.margin,
+        };
         let limit = Edges {
             left: content.left + margin.left,
             top: content.top + margin.top,
@@ -304,20 +487,39 @@ impl BaseDocument {
         };
 
         let (view_width, view_height) = (view.right - view.left, view.bottom - view.top);
+        let mut insets = taffy::Rect {
+            left: inputs.inset(InsetSide::Left, view_width),
+            right: inputs.inset(InsetSide::Right, view_width),
+            top: inputs.inset(InsetSide::Top, view_height),
+            bottom: inputs.inset(InsetSide::Bottom, view_height),
+        };
+        // Where the box is larger than the room between them, the inset at the end gives way
+        let ends = block.style().map(|style| ends_of(style.axes));
+        let [ends_left, ends_up] = ends.unwrap_or_default();
+        give_way(
+            [&mut insets.left, &mut insets.right],
+            ends_left,
+            view_width - layout.size.width,
+        );
+        give_way(
+            [&mut insets.top, &mut insets.bottom],
+            ends_up,
+            view_height - layout.size.height,
+        );
         let mut offset = NONE;
-        if let Some(right) = inputs.inset(InsetSide::Right, view_width) {
+        if let Some(right) = insets.right {
             let delta = (view.right - right - sticky.right).min(0.0);
             offset.x += delta.max((limit.left - sticky.left).min(0.0));
         }
-        if let Some(left) = inputs.inset(InsetSide::Left, view_width) {
+        if let Some(left) = insets.left {
             let delta = (view.left + left - sticky.left).max(0.0);
             offset.x += delta.min((limit.right - sticky.right).max(0.0));
         }
-        if let Some(bottom) = inputs.inset(InsetSide::Bottom, view_height) {
+        if let Some(bottom) = insets.bottom {
             let delta = (view.bottom - bottom - sticky.bottom).min(0.0);
             offset.y += delta.max((limit.top - sticky.top).min(0.0));
         }
-        if let Some(top) = inputs.inset(InsetSide::Top, view_height) {
+        if let Some(top) = insets.top {
             let delta = (view.top + top - sticky.top).max(0.0);
             offset.y += delta.min((limit.bottom - sticky.bottom).max(0.0));
         }
@@ -911,5 +1113,118 @@ table{border-collapse:collapse;border-spacing:0} th,td{width:10px;height:20px;pa
             large.0 < small.0 * 32 && large.1 < small.1 * 32,
             "8x the rows: layout and scrolls {large:?}, {small:?} for 1000: quadratic"
         );
+    }
+
+    fn open(body: &str) -> BaseDocument {
+        let config = DocumentConfig {
+            viewport: Some(viewport(800)),
+            ..DocumentConfig::default()
+        };
+        let mut doc = test_html::load(&format!("<!doctype html>{body}"), config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    #[test]
+    fn inline_elements_stick_with_what_is_in_them() {
+        let mut doc = open(
+            "<style>body{margin:0} #s{width:200px;height:100px;overflow:auto;line-height:20px} \
+             .k{position:sticky;top:5px} b{display:inline-block;width:10px;height:10px}</style>\
+             <div id=s><div style='height:30px'></div>\
+             <a class=k id=a>x<b id=b></b><i id=i>y</i><b class=k id=c style='top:40px'></b>\
+             <u id=u style='position:absolute;left:0;top:0'>z</u></a> w<div id=w style='height:400px'></div></div>",
+        );
+        let top = |doc: &BaseDocument, name: &str| {
+            doc.get_client_bounding_rect(by_id(doc, name)).unwrap().y
+        };
+        let names = ["a", "b", "i", "c", "u"];
+        let of = |doc: &BaseDocument| names.map(|name| top(doc, name));
+        let laid = of(&doc);
+        assert!(laid[0] >= 30.0);
+        scroll(&mut doc, "s", 0.0, 100.0);
+        // The line is 5px from the top of the scroller, and `c` 40px
+        let moved = of(&doc);
+        assert_eq!(moved[0], 5.0);
+        for index in [1, 2, 4] {
+            let by = moved[index] - moved[0] - (laid[index] - laid[0]);
+            assert!(by.abs() < 0.01, "{}: {by}", names[index]);
+        }
+        assert_eq!(moved[3], 40.0);
+        let offset = doc.offset_rect(by_id(&doc, "a")).unwrap();
+        assert_eq!(offset.y, 105.0);
+        // Again after a layout, and back
+        doc.set_viewport(viewport(700));
+        doc.resolve(0.0);
+        assert_eq!(of(&doc), moved);
+        scroll(&mut doc, "s", 0.0, 0.0);
+        assert_eq!(of(&doc)[0], laid[0]);
+        assert_eq!(top(&doc, "b"), laid[1]);
+    }
+
+    /// Chrome 159: where a box larger than its scroller is, by the scroll offset
+    #[test]
+    fn the_inset_at_the_end_gives_way() {
+        let cases = [
+            (
+                "ltr",
+                "horizontal-tb",
+                [10.0, 110.0, 250.0],
+                [200.0, 200.0, 250.0],
+            ),
+            (
+                "rtl",
+                "horizontal-tb",
+                [0.0, 0.0, 120.0],
+                [200.0, 200.0, 250.0],
+            ),
+            #[cfg(feature = "writing-mode")]
+            (
+                "ltr",
+                "vertical-rl",
+                [0.0, 0.0, 120.0],
+                [10.0, 110.0, 250.0],
+            ),
+        ];
+        for (direction, mode, across, down) in cases {
+            let mut doc = open(&format!(
+                "<style>body{{margin:0}} #s{{width:100px;height:100px;overflow:hidden;position:relative}} \
+                 #c{{position:relative;width:600px;height:600px;direction:{direction};writing-mode:{mode}}} \
+                 #t{{position:sticky;inset:10px 20px 20px 10px;width:200px;height:200px;margin-block:200px}}</style>\
+                 <div id=s><div id=c><div style='width:200px;height:200px'></div>\
+                 <div id=t></div></div></div>"
+            ));
+            for (index, at) in [0.0, 100.0, 240.0].into_iter().enumerate() {
+                scroll(&mut doc, "s", at, at);
+                let offset = doc.offset_rect(by_id(&doc, "t")).unwrap();
+                let expected = (across[index], down[index]);
+                assert_eq!((offset.x, offset.y), expected, "{direction} {mode} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_auto_margin_is_room_to_stick_in() {
+        let doc = open(
+            "<style>body{margin:0} #s{width:100px;height:100px;overflow:hidden} \
+             #f{display:flex;flex-direction:column;height:500px} \
+             #t{height:40px;position:sticky;bottom:0;margin-top:auto}</style>\
+             <div id=s><div id=f><div id=t></div></div></div>",
+        );
+        let rect = doc.get_client_bounding_rect(by_id(&doc, "t")).unwrap();
+        assert_eq!(rect.y, 60.0);
+    }
+
+    #[test]
+    fn a_box_sticks_in_the_scroller_of_each_axis() {
+        let mut doc = open(
+            "<style>body{margin:0} div{width:100px} #t{position:sticky;top:10px;left:20px;width:10px;height:10px}</style>\
+             <div id=o style='overflow:clip scroll;height:100px'>\
+             <div id=i style='overflow:scroll clip;height:200px'><div id=t></div>\
+             <div style='width:400px;height:400px'></div></div></div>",
+        );
+        scroll(&mut doc, "i", 50.0, 0.0);
+        scroll(&mut doc, "o", 0.0, 60.0);
+        let rect = doc.get_client_bounding_rect(by_id(&doc, "t")).unwrap();
+        assert_eq!((rect.x, rect.y), (20.0, 10.0));
     }
 }
