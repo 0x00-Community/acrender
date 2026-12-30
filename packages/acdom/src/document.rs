@@ -2425,6 +2425,7 @@ impl BaseDocument {
             self.focus_hosts(id, false); // acrender
             self.focus_node_id = None;
             self.settle_focus_within(); // acrender
+            self.cuts_other_lines(id); // acrender
             self.shell_provider.request_redraw();
         }
     }
@@ -2454,6 +2455,7 @@ impl BaseDocument {
         if let Some(id) = self.focus_node_id {
             self.change_state(id, |node| node.blur(shell_provider.clone()));
             self.focus_hosts(id, false); // acrender
+            self.cuts_other_lines(id); // acrender
         }
 
         // Focus the new node
@@ -2462,6 +2464,7 @@ impl BaseDocument {
 
         self.focus_node_id = Some(focus_node_id);
         self.settle_focus_within(); // acrender
+        self.cuts_other_lines(focus_node_id); // acrender
 
         // The focus is styled (:focus, :focus-visible, :focus-within), so
         // moving it changes what is on screen. Nothing else asks for the

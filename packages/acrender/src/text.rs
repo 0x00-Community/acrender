@@ -6,6 +6,7 @@ use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::image::ImageOf;
 use acdom::acss::values::length::ComputedMargin;
 use acdom::fonts::{Synthetic, UprightFont};
+use acdom::node::{CutLine, Kept};
 use acdom::{
     BaseDocument, NodeId,
     node::{InSquare, TextBrush, TextLayout, space_advance},
@@ -1106,6 +1107,7 @@ impl TextClip<'_> {
         let mut context = DrawTextContext {
             mask: Some(TextMask {
                 only: Some(self.node),
+                from_line: self.line,
             }),
             ..DrawTextContext::default()
         };
@@ -1194,6 +1196,8 @@ pub(crate) struct DrawTextContext {
 pub(crate) struct TextMask {
     /// Only the runs of this node and its descendants (an inline element's own text)
     pub(crate) only: Option<NodeId>,
+    /// Which line of the inline root the first of the lines is
+    pub(crate) from_line: usize,
 }
 
 /// Whether `node` is `ancestor` or one of its descendants
@@ -1209,48 +1213,13 @@ fn inside(doc: &BaseDocument, mut node: NodeId, ancestor: NodeId) -> bool {
     }
 }
 
-/// acrender: where lines end in a mark, "…" or another string (`text-overflow`).
+/// acrender: the lines that end in a mark, "…" or another string (`text-overflow`)
+#[derive(Clone)]
 pub(crate) struct Ellipsis<'a> {
-    /// From where on the line to where the box's content box is, in layout units.
-    pub start: f32,
-    pub end: f32,
-    /// Whether lines go over the start, as those from right to left do.
-    pub rtl: bool,
-    /// The mark shaped in the box's own style.
+    /// In their order
+    pub cuts: std::borrow::Cow<'a, [CutLine]>,
+    /// The mark, shaped in the box's own style
     pub marker: &'a parley::Layout<TextBrush>,
-}
-
-/// acrender: which glyphs of a line that is too long are kept (`text-overflow`)
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Kept {
-    /// Those that end before this
-    Before(f32),
-    /// Those that start after this (a line from right to left)
-    After(f32),
-}
-
-impl Kept {
-    fn has(self, x: f32, advance: f32) -> bool {
-        match self {
-            Kept::Before(end) => x + advance <= end,
-            Kept::After(start) => x >= start,
-        }
-    }
-
-    /// Where the mark goes, `width` wide, beside the glyphs of `run` that are kept
-    fn mark_beside(self, run: &LineRun<'_>, width: f32) -> f32 {
-        let mut glyphs = run.positioned_glyphs();
-        match self {
-            Kept::Before(_) => glyphs
-                .take_while(|g| self.has(g.x, g.advance))
-                .last()
-                .map_or(run.offset(), |g| g.x + g.advance),
-            Kept::After(_) => {
-                let first = glyphs.find(|g| self.has(g.x, g.advance));
-                first.map_or(run.offset() + run.advance(), |g| g.x) - width
-            }
-        }
-    }
 }
 
 /// acrender: the ascent and descent (physical px) of the font of the element whose text `run` is, in
@@ -1449,12 +1418,6 @@ pub(crate) fn stroke_text<'a>(
     deco_at.clear();
     let moves = Moves::of_root(doc, inline_root_id, scale);
 
-    // acrender: `text-overflow`: the mark and how wide it is
-    let ellipsis = ellipsis.map(|e| {
-        let width = e.marker.full_width();
-        (e, width)
-    });
-
     // Persistent stack mirroring the ancestor path (inline root -> current run's
     // node) as we walk the runs. The `text-decoration-*` properties are *not*
     // inherited; instead a decoration set on an ancestor is propagated to the
@@ -1471,13 +1434,19 @@ pub(crate) fn stroke_text<'a>(
         .and_then(|root| root.element_data())
         .and_then(|element| element.inline_layout_data.as_deref())
         .filter(|_| apart.is_none());
+    // acrender: `text-overflow`, which layout works out but in a text field
+    let ellipsis = ellipsis.or_else(|| {
+        let (cuts, marker) = root_text?.cut_lines()?;
+        let cuts = cuts.into();
+        Some(Ellipsis { cuts, marker })
+    });
     let rtl = root_text.is_some_and(|text| text.layout.is_rtl());
     let hyphens = root_text.map(|text| &text.hyphens);
     let root_style = doc.get_node(inline_root_id).and_then(|node| node.style());
-    let color_of_root = || {
+    let color_of_root = |first_line: bool| {
         let root = TextBrush {
             id: inline_root_id,
-            first_line: false,
+            first_line,
         };
         resolve_decoration_entry(doc, root).text_color
     };
@@ -1491,7 +1460,8 @@ pub(crate) fn stroke_text<'a>(
         let root = doc.get_node(inline_root_id);
         ShownLines::of(root, past_text, transform, scale, screen)
     };
-    for (index, line) in lines.enumerate() {
+    let from_line = mask.map_or(0, |mask| mask.from_line);
+    for (index, line) in (from_line..).zip(lines) {
         while let Some((_, backgrounds)) = late.next_if(|(line, _)| *line <= index) {
             scene.append_scene(backgrounds, Affine::IDENTITY);
         }
@@ -1524,18 +1494,12 @@ pub(crate) fn stroke_text<'a>(
         // acrender: the rooms beside the bases of ruby annotations on this line
         let mut rooms: Vec<(NodeId, f64, f64)> = Vec::new();
 
-        // acrender: on a line that overflows the box, glyphs from the first one that no longer leaves room
-        // for the mark onwards are dropped, and it is drawn after the last glyph kept. A line from right
-        // to left goes over the left side
-        let (line_start, line_advance) = (line.metrics().offset, line.metrics().advance);
-        let mut cut = ellipsis.as_ref().and_then(|(e, width)| match e.rtl {
-            false => (line_start + line_advance - line.metrics().hanging_advance > e.end + 0.5)
-                .then_some(Kept::Before(e.end - width)),
-            true => (line_start + line.metrics().hanging_advance < e.start - 0.5)
-                .then_some(Kept::After(e.start + width)),
+        // acrender: a line that overflows the box shows what leaves room for the mark after it
+        let cut = ellipsis.as_ref().and_then(|ellipsis| {
+            let at = (ellipsis.cuts).binary_search_by_key(&index, |cut| cut.line);
+            ellipsis.cuts.get(at.ok()?).copied()
         });
-        // (whether nothing of the line is kept behind here)
-        let mut is_over = false;
+        let kept = cut.map(|cut| cut.kept);
 
         for item in line.items() {
             // acrender: the symbol of a list item's inside marker
@@ -1556,8 +1520,7 @@ pub(crate) fn stroke_text<'a>(
             }
             if let PositionedLayoutItem::InlineBox(ibox) = &item
                 && let Some(room) = acdom::node::InlineEdge::ruby_of(ibox.id)
-                && !is_over
-                && cut.is_none_or(|kept| kept.has(ibox.x, ibox.width))
+                && kept.is_none_or(|kept| kept.has(ibox.x, ibox.width))
                 && let Some(ruby) = doc.get_node(room.node).and_then(|node| node.parent)
             {
                 let (x0, x1) = (ibox.x, ibox.x + ibox.width);
@@ -1568,9 +1531,6 @@ pub(crate) fn stroke_text<'a>(
                 }
             }
             for glyph_run in LineRun::of(item, hyphens) {
-                if is_over {
-                    continue;
-                }
                 let run = glyph_run.run();
                 let font_size = run.font_size();
                 let style = glyph_run.style();
@@ -1646,24 +1606,14 @@ pub(crate) fn stroke_text<'a>(
 
                 let outlines = outlines(font_size, scale, synthetic, text_color);
 
-                // (what is kept, and where the mark starts) when this run is where the line gets cut
-                let (run_x0, run_x1) =
-                    (glyph_run.offset(), glyph_run.offset() + glyph_run.advance());
-                let cut_here = match cut {
-                    Some(kept @ Kept::Before(end)) if run_x1 > end => {
-                        is_over = true;
-                        Some(kept)
-                    }
-                    Some(Kept::After(start)) if run_x1 <= start => continue,
-                    Some(kept @ Kept::After(_)) => {
-                        cut = None;
-                        Some(kept)
-                    }
-                    _ => None,
+                // (what is kept of this run, when it is where the line is cut)
+                let (run_x0, advance) = (glyph_run.offset(), glyph_run.advance());
+                let whole = (run_x0, run_x0 + advance);
+                let cut_here = kept.filter(|kept| !kept.has(run_x0, advance));
+                let Some(kept_across) = cut_here.map_or(Some(whole), |kept| kept.part(whole))
+                else {
+                    continue;
                 };
-                let cut_here = cut_here
-                    .zip(ellipsis.as_ref())
-                    .map(|(kept, (_, width))| (kept, kept.mark_beside(&glyph_run, *width)));
 
                 let blank = typed
                     .filter(|_| !glyph_run.hyphen)
@@ -1689,10 +1639,9 @@ pub(crate) fn stroke_text<'a>(
                 let shown = run_style.is_none_or(|own| self::shown(own));
                 // acrender: moved with the relatively positioned spans it is in
                 let moved = moves.of(style.brush.id);
-                let across = (glyph_run.offset(), glyph_run.offset() + glyph_run.advance());
                 let across = match named {
-                    true => decoration::without_hanging(doc, style.brush.id, across, strip),
-                    false => Some(across),
+                    true => decoration::without_hanging(doc, style.brush.id, kept_across, strip),
+                    false => Some(kept_across),
                 };
                 let across = across.unwrap_or((glyph_run.offset(), glyph_run.offset()));
                 runs.push(PaintedRun {
@@ -1719,7 +1668,7 @@ pub(crate) fn stroke_text<'a>(
                         Some(own) => Part::of(&looks, &chosen, *own.color()),
                         None => Vec::new(),
                     },
-                    marks: marks.map(|marks| marks.only(cut_here.map(|(kept, _)| kept))),
+                    marks: marks.map(|marks| marks.only(cut_here)),
                     decorations: Vec::new(),
                     across: (across.0.into(), across.1.into()),
                     font_height: font_height(root_text, &glyph_run),
@@ -1753,13 +1702,8 @@ pub(crate) fn stroke_text<'a>(
                     css_font_size,
                 };
                 let run_node_id = style.brush.id;
-                let (run_x0, run_x1) = match (cut_here, &ellipsis) {
-                    (Some((Kept::Before(_), x)), Some((_, width))) => (run_x0, x + width),
-                    (Some((Kept::After(_), x)), _) => (x, run_x1),
-                    _ => (run_x0, run_x1),
-                };
-                let kept = decoration::without_hanging(doc, run_node_id, (run_x0, run_x1), strip);
-                let Some((run_x0, run_x1)) = kept else {
+                let shown = decoration::without_hanging(doc, run_node_id, kept_across, strip);
+                let Some((run_x0, run_x1)) = shown else {
                     continue;
                 };
                 let (run_x0, run_x1) = (run_x0 as f64, run_x1 as f64);
@@ -1773,7 +1717,7 @@ pub(crate) fn stroke_text<'a>(
                             run: glyph_run.clone(),
                             synthetic,
                             embolden: synthetic_bold(font_size, scale, synthetic.bold),
-                            kept: cut_here.map(|(kept, _)| kept),
+                            kept: cut_here,
                             through: match painted.upright || painted.in_square.is_some() {
                                 true => vec![true; glyph_run.glyphs().count()],
                                 false => all_text
@@ -1949,17 +1893,18 @@ pub(crate) fn stroke_text<'a>(
                     marks.paint(scene, scale, color, at);
                 }
             }
-            // the mark in the box's own font and colour
-            if let (Some((_, x)), Some((ellipsis, _))) = (painted.cut, &ellipsis)
-                && root_style.is_none_or(|style| shown(style))
-            {
-                let at = (x, painted.run.baseline());
-                let color = color.unwrap_or_else(color_of_root);
-                let marker = ellipsis.marker;
-                draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
-            }
         }
         decorate(scene, true);
+        // the mark in the box's own font and colour
+        if let Some((cut, marker)) = cut.zip(ellipsis.as_ref().map(|ellipsis| ellipsis.marker))
+            && part.is_lines()
+            && mask.is_none_or(|mask| mask.only.is_none_or(|only| only == inline_root_id))
+            && root_style.is_none_or(|style| shown(style))
+        {
+            let at = (cut.mark, line.metrics().baseline);
+            let color = color.unwrap_or_else(|| color_of_root(index == 0));
+            draw_ellipsis_marker(scene, marker, root_style, at, color, transform, scale);
+        }
     }
 
     // acrender: the mark where text is cut off
@@ -1968,7 +1913,7 @@ pub(crate) fn stroke_text<'a>(
         && mask.is_none_or(|mask| mask.only.is_none_or(|only| only == inline_root_id))
         && root_style.is_none_or(|style| shown(style))
     {
-        let color = color.unwrap_or_else(color_of_root);
+        let color = color.unwrap_or_else(|| color_of_root(mark.line == 0));
         let at = (mark.x, mark.baseline);
         draw_ellipsis_marker(scene, layout, root_style, at, color, transform, scale);
     }
@@ -2157,6 +2102,13 @@ pub(crate) fn behind_selection(
     };
     text.highlight_geometry(start..end, |rect, line_idx| {
         let mut rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
+        // (what is behind the cut of a line is not there)
+        if let Some(kept) = text.kept_of_line(line_idx) {
+            let Some((x0, x1)) = kept.part((rect.x0 as f32, rect.x1 as f32)) else {
+                return;
+            };
+            (rect.x0, rect.x1) = (rect.x0.max(x0.into()), rect.x1.min(x1.into()));
+        }
         // where the last run's piece goes on with the space after the text
         let mut after = (f64::NEG_INFINITY, f64::INFINITY);
         if let Some((line, end, space)) = space

@@ -702,8 +702,10 @@ fn build_with_marks(
 
     // acrender: `text-overflow: ellipsis` marker, see `TextLayout::ellipsis`
     let rtl = text_layout.layout.is_rtl();
-    let text_overflow = root_node_style.map(|s| text_layout.overflow_at_end(s));
-    let marker: Option<Cow<'_, str>> = match text_overflow.flatten() {
+    let cutting = super::ellipsis::cutting_box(nodes, inline_context_root_node_id);
+    let text_overflow = (cutting.and_then(|id| nodes[id].style()))
+        .and_then(|style| text_layout.overflow_at_end(style));
+    let marker: Option<Cow<'_, str>> = match text_overflow {
         Some(OverflowSide::Ellipsis) => Some("\u{2026}".into()),
         Some(OverflowSide::String(text)) if !text.is_empty() => Some(on_one_line(text)),
         _ => None,

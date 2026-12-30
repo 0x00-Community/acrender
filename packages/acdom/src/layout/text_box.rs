@@ -237,7 +237,7 @@ impl BaseDocument {
     }
 }
 
-fn is_block_container(node: &Node) -> bool {
+pub(super) fn is_block_container(node: &Node) -> bool {
     let replaced = node.element_data().is_some_and(|element| {
         is_inline_box_element(element) && element.name.local != local_name!("button")
     });

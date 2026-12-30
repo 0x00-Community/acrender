@@ -6,6 +6,7 @@ mod breaks; // acrender
 mod build;
 mod clamp; // acrender
 mod clones; // acrender
+mod ellipsis; // acrender
 mod emphasis; // acrender
 mod first_line; // acrender
 #[cfg(feature = "floats")]
@@ -27,6 +28,7 @@ pub(crate) use boxes::{Scrolls, moved_by, overflow_reach}; // acrender
 pub(crate) use build::{build_inline_layout_into, push_part};
 pub(crate) use clamp::Asked; // acrender
 pub use clones::{CloneSide, Clones, repeats_edges}; // acrender
+pub use ellipsis::{CutLine, Kept}; // acrender
 pub use emphasis::{Emphasis, EmphasisMark, takes_mark}; // acrender
 pub use hyphens::SoftHyphens; // acrender
 pub(crate) use initial_letter::{InitialLetter, initial_letter}; // acrender

@@ -83,7 +83,8 @@ impl BaseDocument {
         let in_flow = (children.iter().flatten())
             .copied()
             .chain([node.before(), node.after()].into_iter().flatten())
-            .filter(|&child| !self.nodes[child].is_out_of_flow() && !self.is_suppressed(child));
+            .filter(|&child| !self.nodes[child].is_out_of_flow())
+            .filter(|&child| !self.is_suppressed(child) || self.is_behind_cut(child));
         let is_root = self.root_element().id == id;
         let fixed = |child: &Node| {
             (child.style()).is_some_and(|style| *style.groups.position() == Position::Fixed)

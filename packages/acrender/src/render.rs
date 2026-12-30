@@ -33,7 +33,7 @@ use crate::text::DrawTextContext;
 use acde_scene::{Filter, PaintScene, RenderCommand, Scene};
 use acdom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
-    TextLayout, TextNodeData,
+    TextNodeData,
 };
 use acdom::object_fit::compute_object_fit;
 use acdom::{BaseDocument, ElementData, Homography, Node, NodeId, local_name};
@@ -41,7 +41,7 @@ use acdom::{BaseDocument, ElementData, Homography, Node, NodeId, local_name};
 use kurbo::Stroke;
 
 use crate::values::{self, ComputedStyle, Style};
-use acdom::acss::properties::keywords::{Direction, ImageRendering, Overflow, Visibility};
+use acdom::acss::properties::keywords::{Direction, ImageRendering, Visibility};
 use acdom::acss::values::decoration::ComputedCorner;
 use acdom::acss::values::display::Display;
 use acdom::acss::values::image::ImageOf;

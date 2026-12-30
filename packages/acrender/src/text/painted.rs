@@ -42,8 +42,8 @@ pub(super) struct PaintedRun<'a> {
     pub(super) in_square: Option<InSquare>,
     /// How far the spans it is in are moved
     pub(super) moved: kurbo::Vec2,
-    /// Which of its glyphs are kept, and where the mark is then (`text-overflow`)
-    pub(super) cut: Option<(super::Kept, f32)>,
+    /// Which of its glyphs are kept (`text-overflow`)
+    pub(super) cut: Option<super::Kept>,
     /// The glyphs that are not drawn (tabs)
     pub(super) blank: Vec<usize>,
     /// The glyphs of it that are highlighted, by the highlights they are in
@@ -133,10 +133,7 @@ impl PaintedRun<'_> {
             .filter(|(index, _)| !self.blank.contains(index))
             .filter(move |(index, _)| self.is(*index, which))
             .map(|(_, glyph)| glyph)
-            .filter(|glyph| {
-                self.cut
-                    .is_none_or(|(kept, _)| kept.has(glyph.x, glyph.advance))
-            })
+            .filter(|glyph| self.cut.is_none_or(|kept| kept.has(glyph.x, glyph.advance)))
             .map(|glyph| acde_scene::Glyph {
                 id: glyph.id as _,
                 x: glyph.x,

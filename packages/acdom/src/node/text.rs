@@ -72,6 +72,10 @@ pub struct TextLayout {
     pub(crate) block_ellipsis: Option<parley::layout::Layout<TextBrush>>,
     /// acrender: where that is in the lines, when text is cut off behind it
     pub mark: Option<EllipsisMark>,
+    /// acrender: the lines that are cut for the mark of `text-overflow`, in order (`layout::inline::ellipsis`)
+    pub(crate) cuts: Vec<crate::layout::inline::CutLine>,
+    /// acrender: the atomic boxes that are gone with what is behind the cuts
+    pub(crate) behind_cuts: Vec<NodeId>,
     /// acrender: "…" shaped in the root's own style, when the root has `text-overflow: ellipsis` (the
     /// marker uses the box's first available font, not that of the text it replaces).
     pub ellipsis: Option<parley::layout::Layout<TextBrush>>,
@@ -295,6 +299,24 @@ impl TextLayout {
     pub(crate) fn has_lines(&self) -> bool {
         let has_boxes = self.layout.inline_boxes().len() > 0;
         has_boxes || !self.text.is_empty() || self.empty_line.is_some()
+    }
+
+    /// acrender: the lines that are cut for the mark of `text-overflow`, in order, and that
+    pub fn cut_lines(
+        &self,
+    ) -> Option<(
+        &[crate::layout::inline::CutLine],
+        &parley::layout::Layout<TextBrush>,
+    )> {
+        let mark = self.ellipsis.as_ref();
+        mark.filter(|_| !self.cuts.is_empty())
+            .map(|mark| (&self.cuts[..], mark))
+    }
+
+    /// acrender: what is kept of the line `index` when it is cut for the mark of `text-overflow`
+    pub fn kept_of_line(&self, index: usize) -> Option<crate::layout::inline::Kept> {
+        let at = self.cuts.binary_search_by_key(&index, |cut| cut.line);
+        Some(self.cuts.get(at.ok()?)?.kept)
     }
 
     /// acrender: the mark of `block-ellipsis` where text is cut off

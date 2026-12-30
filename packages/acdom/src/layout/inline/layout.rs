@@ -1533,6 +1533,12 @@ impl LayoutPassState<'_> {
             inline_layout.lines_height = height / scale;
             turn_over(&mut inline_layout, height, (width, scale));
         }
+        let (cuts, behind_cuts) = {
+            let content = final_size.width - content_box_inset.horizontal_axis_sum();
+            self.cut_lines(node_id, &inline_layout, (content * scale, scale))
+        };
+        inline_layout.cuts = cuts;
+        inline_layout.behind_cuts = behind_cuts;
         let space = {
             let content = final_size - content_box_inset.sum_axes();
             let place = (block_offset, inline_layout.lines_height);
@@ -1921,9 +1927,13 @@ impl LayoutPassState<'_> {
                 layout.padding = padding; //.map(|p| p / scale);
                 layout.border = border; //.map(|p| p / scale);
                 layout.margin = margin;
-                match is_cut_off {
-                    true => suppressed.push(NodeId::from_u64(box_id)),
-                    false => reaches(layout, clip),
+                // (one behind the cut of its line does not show, and still takes its place)
+                let is_behind = (inline_layout.behind_cuts).contains(&NodeId::from_u64(box_id));
+                if is_cut_off || is_behind {
+                    suppressed.push(NodeId::from_u64(box_id));
+                }
+                if !is_cut_off {
+                    reaches(layout, clip);
                 }
 
                 // Translate anchors from item-relative to container-relative

@@ -3,7 +3,7 @@
 //! the field place it in the field's content box.
 
 use super::line_space::{LineSpace, line_shift, page_shift};
-use super::{Node, TextBrush, TextInputData};
+use super::{CutLine, Node, TextBrush, TextInputData};
 use crate::scrolling::ScrollRange;
 use crate::{BaseDocument, NodeId, Point, acss_to_parley};
 use acss::ComputedStyle;
@@ -129,12 +129,9 @@ impl Node {
     }
 
     /// The mark that a line of this text field, or of its placeholder, ends in where it has no more room
-    /// (`text-overflow`), from where to where on the line that room is, in CSS px, and whether the line
-    /// goes from right to left. There is none while the field has the focus or is scrolled, as in Chrome
-    pub fn text_field_mark(
-        &self,
-        placeholder: bool,
-    ) -> Option<(&Layout<TextBrush>, (f64, f64), bool)> {
+    /// (`text-overflow`), and the lines that do. There is none while the field has the focus or is scrolled, as
+    /// in Chrome
+    pub fn text_field_mark(&self, placeholder: bool) -> Option<(&Layout<TextBrush>, Vec<CutLine>)> {
         let input = self.element_data()?.text_input_data()?;
         let mark = input.marks[usize::from(placeholder)].as_ref()?;
         if self.is_focussed() || input.scroll_offset != Point::ZERO {
@@ -151,8 +148,11 @@ impl Node {
         };
         let (beside_button, room) = self.text_field_box();
         let from = f64::from(beside_button) - start;
-        let room = (from, from + f64::from(room));
-        Some((mark.try_layout()?, room, text.is_rtl()))
+        let room = (from as f32, from as f32 + room);
+        let room = (room.0 * text.scale(), room.1 * text.scale());
+        let mark = mark.try_layout()?;
+        // (the room is in whole device px, which the text need not be)
+        Some((mark, CutLine::of(text, mark, room, 0.5)))
     }
 
     /// The offsets that this text field can be scrolled to: over as much of its text, or in one of more
@@ -416,11 +416,11 @@ mod tests {
         let mark = |doc: &BaseDocument, id: &str, placeholder: bool| {
             let node = doc.get_node(doc.get_element_by_id(id).unwrap()).unwrap();
             let mark = node.text_field_mark(placeholder);
-            mark.map(|(mark, room, _)| (mark.lines().count(), room))
+            mark.map(|(mark, cut)| (mark.lines().count(), cut.len()))
         };
-        assert_eq!(mark(&doc, "a", false), Some((1, (0.0, 100.0))));
+        assert_eq!(mark(&doc, "a", false), Some((1, 1)));
         assert_eq!(mark(&doc, "a", true), None);
-        assert_eq!(mark(&doc, "b", true), Some((1, (0.0, 100.0))));
+        assert_eq!(mark(&doc, "b", true), Some((1, 1)));
         // (the field decides it for its placeholder, whatever the page says)
         assert!(mark(&doc, "c", true).is_some());
         assert_eq!(mark(&doc, "f", true), None);

@@ -11,6 +11,7 @@ use acss::ComputedStyle;
 use acss::properties::Affects;
 use acss::properties::keywords::Position;
 use acss::values::image::ImageOf;
+use acss::values::text::OverflowSide;
 use thin_vec::ThinVec;
 
 bitflags::bitflags! {
@@ -656,6 +657,8 @@ pub(crate) fn style_damage(
             || o.unicode_bidi() != n.unicode_bidi()
             // (the marks at the ends of cut lines are shaped with the text)
             || o.text_overflow() != n.text_overflow()
+            || (!(n.text_overflow().0.iter()).all(|side| matches!(side, OverflowSide::Clip))
+                && (o.overflow_x() != n.overflow_x() || o.overflow_y() != n.overflow_y()))
             || (!std::sync::Arc::ptr_eq(&o.inherited_text, &n.inherited_text)
                 && (o.white_space_collapse() != n.white_space_collapse()
                     || o.text_wrap_mode() != n.text_wrap_mode()

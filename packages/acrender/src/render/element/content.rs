@@ -202,48 +202,6 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    /// acrender: the mark of `text-overflow` (when the box clips its overflow), with the marker
-    /// shaped by layout.
-    pub(in crate::render) fn ellipsis<'l>(
-        &self,
-        text_layout: &'l TextLayout,
-    ) -> Option<crate::text::Ellipsis<'l>> {
-        use acdom::acss::values::text::OverflowSide;
-        let marker = text_layout.ellipsis.as_ref()?;
-        // acrender: by its used overflow (the body whose overflow the viewport takes has no ellipsis
-        // in Chrome 159)
-        let turned = text_layout.line_space().is_turned();
-        let overflow = self.node.used_overflow();
-        let clips = if turned { overflow.y } else { overflow.x } != Overflow::Visible;
-        // the box's content width before layout was rounded to device pixels: a box sized to its text can come out
-        // a fraction of a pixel narrower than the text once rounded, which is no overflow (Chrome keeps layout in
-        // fractional units and snaps only when painting)
-        let u = self.node.unrounded_layout();
-        let unrounded = match turned {
-            true => text_layout.content_size.width,
-            false => {
-                u.size.width - u.border.left - u.border.right - u.padding.left - u.padding.right
-            }
-        };
-        let unrounded = f64::from(unrounded) * self.scale;
-        let content = self.frame.content_box;
-        let content = if turned {
-            content.height()
-        } else {
-            content.width()
-        };
-        let side = text_layout.overflow_at_end(&self.style);
-        if !clips || matches!(side, None | Some(OverflowSide::Clip)) {
-            return None;
-        }
-        Some(crate::text::Ellipsis {
-            start: 0.0,
-            rtl: text_layout.layout.is_rtl(),
-            end: content.max(unrounded) as f32,
-            marker,
-        })
-    }
-
     /// acrender: where the lines of `text` are, whose content box is at `pos`
     fn lines_at(&self, text: &acdom::node::TextLayout, pos: Point) -> Affine {
         let corner = Affine::translate(pos.to_vec2() * self.scale);
@@ -308,7 +266,7 @@ impl ElementCx<'_, '_> {
                 transform,
                 self.scale,
                 self.node.id,
-                self.ellipsis(text_layout),
+                None,
                 Some(&text_layout.text),
                 &mut draw_text_context,
                 &self.screen(),
@@ -376,7 +334,7 @@ impl ElementCx<'_, '_> {
             transform,
             self.scale,
             self.node.id,
-            self.ellipsis(text_layout),
+            None,
             Some(&text_layout.text),
             &mut draw_text_context,
             &self.screen(),
@@ -429,13 +387,9 @@ impl ElementCx<'_, '_> {
 
     /// What cuts the lines of this text field, or its placeholder's (`text-overflow`)
     fn mark_of_field(&self, placeholder: bool) -> Option<crate::text::Ellipsis<'_>> {
-        let (marker, (start, end), rtl) = self.node.text_field_mark(placeholder)?;
-        Some(crate::text::Ellipsis {
-            start: (start * self.scale) as f32,
-            rtl,
-            end: (end * self.scale) as f32,
-            marker,
-        })
+        let (marker, cuts) = self.node.text_field_mark(placeholder)?;
+        let cuts = cuts.into();
+        Some(crate::text::Ellipsis { cuts, marker })
     }
 
     /// Draws the text of a text field whose content box `content` places
