@@ -21,7 +21,7 @@ struct ControlSize {
 }
 
 impl Node {
-    fn contained_control(&self) -> ControlSize {
+    fn contained_control(&self, inline_only: bool) -> ControlSize {
         let kept = |kept| ControlSize {
             kept,
             empty: Size::ZERO,
@@ -40,7 +40,7 @@ impl Node {
                     },
                 },
                 false => ControlSize {
-                    kept: [false, true],
+                    kept: [inline_only, self.has_native_appearance()],
                     empty: Size {
                         width: select.inset.start + select.inset.end,
                         height: 0.0,
@@ -191,7 +191,10 @@ impl LayoutPassState<'_> {
             room => room,
         };
         let columns = node.width_of_empty_columns(room);
-        let control = node.contained_control();
+        let mut control = node.contained_control(inline_only);
+        // (a size the page says for the contents is the one)
+        control.kept[0] &= contents.width.is_none();
+        control.kept[1] &= contents.height.is_none();
         let is_grid = matches!(
             node.taffy_display(),
             taffy::Display::Grid | taffy::Display::GridLanes
@@ -279,6 +282,23 @@ mod tests {
             let rect = doc.get_client_bounding_rect(node).unwrap();
             assert_eq!((rect.width, rect.height), (width, height), "{id}");
         }
+    }
+
+    /// The size the page says for the contents of a control is the one, though Chrome 159 keeps some
+    /// of their sizes without it
+    #[test]
+    fn a_control_takes_the_size_said_for_its_contents() {
+        sizes(
+            "<style>.c { contain: size; contain-intrinsic-size: 50px 40px } select { border: 1px solid; padding: 0 }</style>\
+             <select class=c id=a><option>abc</select><textarea class=c id=b style='border: 1px solid; padding: 2px'></textarea>\
+             <input class=c id=d type=checkbox><select id=e style='appearance: none; contain: size'><option>abc</select>",
+            &[
+                ("a", 52.0, 42.0, true),
+                ("b", 56.0, 46.0, true),
+                ("d", 50.0, 40.0, true),
+                ("e", 2.0, 2.0, true),
+            ],
+        );
     }
 
     /// A size container keeps margins and floats in it and stands beside a float before it, with the
