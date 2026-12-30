@@ -328,6 +328,9 @@ impl LayoutPassState<'_> {
             },
         };
         let mut styled = self.styled_with_ratio(child, ratio, basis);
+        if styled.fills.height && place == Place::Flow {
+            styled.size.height = limits.size.height.maybe_add(styled.adjustment.height);
+        }
         let measured = |limits: Size<Option<f32>>| limits.maybe_add(styled.adjustment);
         let (min, max) = (measured(limits.min), measured(limits.max));
         styled.grows.width &= min.width.is_none();
@@ -688,6 +691,8 @@ impl LayoutPassState<'_> {
             OofItemStyle::align_self(&style),
         ];
         let both = both.iter().all(|a| *a == Some(taffy::AlignSelf::STRETCH));
+        let filled = super::limits::room_between_insets(&style, candidate, area);
+        let filled = filled + styled.adjustment;
         drop(style);
 
         // The room between the insets, or from where the box would be in the flow
@@ -708,11 +713,11 @@ impl LayoutPassState<'_> {
         };
 
         let styled_width = match styled.fills.width {
-            true => Some(width),
+            true => Some(filled.width),
             false => styled.size.width,
         };
         let styled_height = match styled.fills.height {
-            true => Some(height),
+            true => Some(filled.height),
             false => styled.size.height,
         };
         let size = match (styled_width, styled_height) {

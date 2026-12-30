@@ -100,6 +100,13 @@ pub(super) fn room_between_insets(
     }
 }
 
+fn is_block_container(node: &crate::Node) -> bool {
+    matches!(
+        node.taffy_display(),
+        taffy::Display::Block | taffy::Display::FlowRoot
+    ) && !node.flags.is_table_root()
+}
+
 /// The keywords of a box's limits, in the axes of the algorithm laying it out
 #[derive(Clone, Copy)]
 struct Keywords {
@@ -108,6 +115,9 @@ struct Keywords {
     ratio: Option<(Ratio, Place)>,
     /// That of the `width` of an item of a column, which Taffy takes for `auto` while it finds the height
     width: Option<Keyword>,
+    /// Whether its `height` is `stretch` in a block container or a line. Taffy leaves that out for boxes in lines, for
+    /// tables and replaced elements, and where it does not know what the height is of
+    fills: bool,
     /// Whether it is a table that its container sizes
     table: bool,
 }
@@ -221,32 +231,170 @@ impl LayoutPassState<'_> {
         if limited.is_empty() {
             return;
         }
-        let inner = self.inner_size(node_id, inputs);
+        let mut inner = self.inner_size(node_id, inputs);
+        let node = &self.nodes[dom_node_id(node_id)];
+        if let (true, Some(height)) = (
+            super::is_no_containing_block(node),
+            inputs.parent_size.height,
+        ) && node
+            .layout_parent
+            .get()
+            .is_some_and(|parent| is_block_container(&self.nodes[parent]))
+        {
+            inner.height = AvailableSpace::Definite(height);
+        }
         // (its items are as wide as their contents then, not as the room there is)
         let of_items = self.finds_width_of_contents(node_id, inputs);
         let grid = self.nodes[dom_node_id(node_id)].taffy_display().is_grid();
         for limits in limited {
             let (child, mut keywords) = (limits.child, limits.keywords);
             let calc = limits.calc;
-            if grid {
-                // The tracks are as large as their items, which are not limited by them
-                let limits = |keyword: &Keyword| *keyword != Keyword::Stretch;
-                keywords.max = keywords.max.map(|keyword| keyword.filter(limits));
-            }
+            let in_area = grid && !self.nodes[child].is_out_of_flow();
+            let (min_of_area, max_of_area) = match in_area {
+                true => self.limits_of_area(child, &mut keywords, inner),
+                false => (Size::NONE, Size::NONE),
+            };
+            let filled = match keywords.fills {
+                true => self.filled_height(node_id, child, inner, inputs),
+                false => None,
+            };
             // Its contents are measured without its ratio and limits
-            let measured = ContentLimits {
+            let mut measured = ContentLimits {
                 by_ratio: keywords.ratio.is_some(),
                 ..ContentLimits::default()
             };
+            if self.child_layout_style(&self.nodes[child]).is_replaced() {
+                measured.size.height = filled;
+                measured.size = self.layout_frame().logical_size(measured.size);
+            }
             self.doc.content_limits.insert(child, measured);
             if grid {
                 self.lend_before_steps(node_id, inputs, child);
             }
             let axis = inputs.axis;
-            let limits =
-                self.measure_limits_of(node_id, (child, calc), keywords, inner, axis, of_items);
+            let limits = self.measure_limits_of(
+                node_id,
+                (child, calc),
+                (keywords, filled),
+                inner,
+                axis,
+                of_items,
+            );
+            let limits = ContentLimits {
+                min_of_area,
+                max_of_area,
+                ..limits
+            };
             self.doc.content_limits.insert(child, limits);
         }
+    }
+
+    /// Takes the limits of `stretch` of an item of a grid from its `keywords`: how much less than its
+    /// area they are, which Taffy knows once the tracks are sized
+    fn limits_of_area(
+        &self,
+        child: crate::NodeId,
+        keywords: &mut Keywords,
+        inner: Size<AvailableSpace>,
+    ) -> (Size<Option<f32>>, Size<Option<f32>>) {
+        let stretched = |keyword: &Option<Keyword>| *keyword == Some(Keyword::Stretch);
+        let (min, max) = (
+            keywords.min.map(|k| stretched(&k)),
+            keywords.max.map(|k| stretched(&k)),
+        );
+        if ![min.width, min.height, max.width, max.height].contains(&true) {
+            return (Size::NONE, Size::NONE);
+        }
+        let of_contents = |keyword: Option<Keyword>| keyword.filter(|k| *k != Keyword::Stretch);
+        keywords.min = keywords.min.map(of_contents);
+        keywords.max = keywords.max.map(of_contents);
+        let basis = inner.width.into_option();
+        let style = self.child_layout_style(&self.nodes[child]);
+        let mut around = style
+            .margin()
+            .resolve_or_zero(basis, resolve_calc_value)
+            .sum_axes();
+        if style.box_sizing() == taffy::BoxSizing::ContentBox {
+            let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
+            let border = style.border().resolve_or_zero(basis, resolve_calc_value);
+            around = around + (padding + border).sum_axes();
+        }
+        let less = |limit: Size<bool>| {
+            let less = limit.zip_map(around, |limit, around| limit.then_some(around));
+            self.layout_frame().logical_size(less)
+        };
+        (less(min), less(max))
+    }
+
+    /// The `height: stretch`, in terms of its `box-sizing`, of `child` in the block container `parent`, whose content
+    /// box is `inner`. A margin that would collapse with that of `parent` takes no room (csswg-drafts#13260)
+    fn filled_height(
+        &self,
+        parent: NodeId,
+        child: crate::NodeId,
+        inner: Size<AvailableSpace>,
+        inputs: LayoutInput,
+    ) -> Option<f32> {
+        let height = inner.height.into_option()?;
+        let basis = inner.width.into_option();
+        let container = &self.nodes[dom_node_id(parent)];
+        let style = self.child_layout_style(&self.nodes[child]);
+        let margin = style.margin().resolve_or_zero(basis, resolve_calc_value);
+        let around = match style.box_sizing() {
+            taffy::BoxSizing::ContentBox => {
+                let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
+                let border = style.border().resolve_or_zero(basis, resolve_calc_value);
+                (padding + border).vertical_axis_sum()
+            }
+            taffy::BoxSizing::BorderBox => 0.0,
+        };
+        let floats = *style.style.groups.float() != acss::properties::keywords::Float::None;
+        drop(style);
+        let collapses = match floats
+            || container.flags.is_inline_root()
+            || super::is_no_containing_block(container)
+        {
+            true => taffy::Line::FALSE,
+            false => {
+                let style = self.get_core_container_style(parent);
+                let overflow = style.overflow();
+                let own = overflow.x.is_scroll_container()
+                    || overflow.y.is_scroll_container()
+                    || taffy::BlockContainerStyle::align_content(&style).keyword
+                        != taffy::AlignContentKeyword::Normal
+                    || style.contain().establishes_independent_formatting_context()
+                    || style.position().is_out_of_flow();
+                let basis = inputs.parent_size.width;
+                let edges = style.padding().resolve_or_zero(basis, resolve_calc_value)
+                    + style.border().resolve_or_zero(basis, resolve_calc_value);
+                let collapsible = inputs.vertical_margins_are_collapsible;
+                taffy::Line {
+                    start: collapsible.start && !own && edges.top == 0.0,
+                    end: collapsible.end && !own && edges.bottom == 0.0,
+                }
+            }
+        };
+        let top = if collapses.start { 0.0 } else { margin.top };
+        let bottom = if collapses.end { 0.0 } else { margin.bottom };
+        Some((height - top - bottom - around).max(0.0))
+    }
+
+    /// The height of the border box of `table` where it is `stretch`, with the padding and border `edges`
+    pub(super) fn filled_height_of_table(
+        &self,
+        table: crate::NodeId,
+        style: &taffy::Style<String>,
+        edges: f32,
+    ) -> Option<f32> {
+        if !style.size.height.is_stretch() {
+            return None;
+        }
+        let size = self.content_limits.get(&table)?.size;
+        let height = self.layout_frame().logical_size(size).height?;
+        Some(match style.box_sizing {
+            taffy::BoxSizing::ContentBox => height + edges,
+            taffy::BoxSizing::BorderBox => height,
+        })
     }
 
     fn limit_keywords(&self, parent: NodeId, child: crate::NodeId) -> Option<Limited> {
@@ -285,13 +433,23 @@ impl LayoutPassState<'_> {
         let calc = (!node.is_out_of_flow())
             .then(|| self.measured_calc_sizes(parent, child))
             .flatten();
-        (any || table || ratio.is_some() || width.is_some() || calc.is_some()).then(|| Limited {
+        let sizes = self.layout_frame().logical_size(Size {
+            width: keyword(groups.width()),
+            height: keyword(groups.height()),
+        });
+        let fills = sizes.height == Some(Keyword::Stretch)
+            && !node.is_out_of_flow()
+            && !node.is_table_cell()
+            && is_block_container(&self.nodes[dom_node_id(parent)]);
+        let is_sized = ratio.is_some() || width.is_some() || calc.is_some() || fills;
+        (any || table || is_sized).then(|| Limited {
             child,
             keywords: Keywords {
                 min: self.layout_frame().logical_size(min),
                 max: self.layout_frame().logical_size(max),
                 ratio,
                 width,
+                fills,
                 table,
             },
             calc,
@@ -387,7 +545,7 @@ impl LayoutPassState<'_> {
         &mut self,
         parent: NodeId,
         (child, calc): (crate::NodeId, Option<Box<super::calc_size::Measured>>),
-        keywords: Keywords,
+        (keywords, filled): (Keywords, Option<f32>),
         inner: Size<AvailableSpace>,
         axis: RequestedAxis,
         of_items: bool,
@@ -495,10 +653,12 @@ impl LayoutPassState<'_> {
             _ => height,
         };
 
+        // (a minimum of an unknown size is none, also of a flex item)
+        let nothing = |keyword| (keyword == Some(Keyword::Stretch)).then_some(0.0);
         let mut limits = ContentLimits {
             min: Size {
-                width: min_width,
-                height: height_of(keywords.min.height),
+                width: min_width.or(nothing(keywords.min.width)),
+                height: height_of(keywords.min.height).or(nothing(keywords.min.height)),
             },
             max: Size {
                 width: max_width,
@@ -506,7 +666,7 @@ impl LayoutPassState<'_> {
             },
             size: Size {
                 width: width_of_box,
-                height: None,
+                height: filled,
             },
             ..ContentLimits::default()
         };
@@ -575,7 +735,7 @@ impl LayoutPassState<'_> {
         self.size_positioned_by_calc(output, area, claims);
     }
 
-    /// The limits of `stretch` of positioned boxes, which are as large as the room between their insets
+    /// The sizes and the limits of `stretch` of positioned boxes, which are as large as the room between their insets
     /// (css-position-3 §4.1)
     fn stretch_positioned_limits(
         &mut self,
@@ -601,7 +761,12 @@ impl LayoutPassState<'_> {
                 width: keyword(placed.groups.max_width()),
                 height: keyword(placed.groups.max_height()),
             }));
-            if [min.width, min.height, max.width, max.height] == [None; 4] {
+            let size = frame.logical_size(stretched(Size {
+                width: keyword(placed.groups.width()),
+                height: keyword(placed.groups.height()),
+            }));
+            let any = [min, max, size].map(|of| of.width.or(of.height));
+            if any == [None; 3] {
                 continue;
             }
             let style = self.child_layout_style(node);
@@ -624,6 +789,7 @@ impl LayoutPassState<'_> {
                 })
             };
             (limits.min, limits.max) = (of(min, limits.min), of(max, limits.max));
+            limits.size = of(size, Size::NONE);
         }
     }
 
@@ -948,3 +1114,6 @@ impl LayoutPassState<'_> {
         size
     }
 }
+
+#[cfg(test)]
+mod tests;

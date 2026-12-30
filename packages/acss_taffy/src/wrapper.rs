@@ -137,6 +137,9 @@ impl LegendBand {
 pub struct ContentLimits {
     pub min: taffy::Size<Option<f32>>,
     pub max: taffy::Size<Option<f32>>,
+    /// For limits of `stretch` in a grid area: how much less than that they are
+    pub min_of_area: taffy::Size<Option<f32>>,
+    pub max_of_area: taffy::Size<Option<f32>>,
     /// What an `auto` `width` or `height` comes to by `aspect-ratio`
     pub size: taffy::Size<Option<f32>>,
     /// Which of `size` were found by the contents, so that percentages of them are of nothing
@@ -478,6 +481,18 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             }),
             None => limit,
         }
+    }
+
+    /// Limits as large as the grid area but for `less`
+    fn or_of_area(
+        &self,
+        less: taffy::Size<Option<f32>>,
+        limits: taffy::Size<taffy::LengthPercentageAuto>,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        less.zip_map(limits, |less, limit| {
+            let area = taffy::LengthPercentageAuto::percent(1.0);
+            less.map_or(limit, |less| convert::limit_less(area, less, self.calcs))
+        })
     }
 
     #[inline(always)]
@@ -1037,6 +1052,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         }
         let min = convert::used_min_size(&self.style, self.used(), self.flags);
         let min = ContentLimits::over(self.content_limits.min, min);
+        let min = self.or_of_area(self.content_limits.min_of_area, min);
         let of_table = self.limits_of_table();
         let mut height = match of_table.height {
             true => taffy::LengthPercentageAuto::auto(),
@@ -1083,6 +1099,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             height,
         };
         let max = ContentLimits::over(self.content_limits.max, max);
+        let max = self.or_of_area(self.content_limits.max_of_area, max);
         height = max.height;
         if let Some(band) = self.content_box_band() {
             height = band.shrink_limit(height);

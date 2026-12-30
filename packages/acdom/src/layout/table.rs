@@ -763,10 +763,12 @@ impl StyledHeight {
     }
 }
 
-/// The height that the style of a table asks for, with the padding and border `edges`
+/// The height that the style of a table asks for, with the padding and border `edges`. `filled` is
+/// that of `height: stretch`
 pub(super) fn height_of_style(
     style: &taffy::Style<String>,
     edges: f32,
+    filled: Option<f32>,
     inputs: &taffy::LayoutInput,
 ) -> StyledHeight {
     if inputs.sizing_mode != taffy::SizingMode::InherentSize {
@@ -783,7 +785,7 @@ pub(super) fn height_of_style(
     let max = style.max_size.height;
     let max = max.maybe_resolve(parent, resolve_calc_value);
     StyledHeight {
-        size: height.maybe_add(around),
+        size: height.maybe_add(around).or(filled),
         min: min.maybe_add(around),
         max: max.maybe_add(around),
     }
@@ -1393,7 +1395,9 @@ impl LayoutPassState<'_> {
                 };
                 ratio.height_of(width, around)
             });
-        let own_height = || height_of_style(style, edges, &inputs).given(by_ratio);
+        let table = crate::dom_node_id(node_id);
+        let filled = self.filled_height_of_table(table, style, frame.vertical_axis_sum());
+        let own_height = || height_of_style(style, edges, filled, &inputs).given(by_ratio);
         let mut size_rows = |given: Option<f32>| {
             // The spacing around the rows takes room of theirs even where it is not shown
             let inner = given.map(|given| (given - frame.vertical_axis_sum() - hidden).max(0.0));

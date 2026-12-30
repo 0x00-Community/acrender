@@ -448,7 +448,9 @@ impl LayoutPassState<'_> {
         let ratio = self.ratio_of_table(table);
         let ratio = ratio.filter(|_| own && given.is_none() && !fills);
         let edges = (padding + border).vertical_axis_sum() - 2.0 * context.spacing;
-        let height = height_of_style(style, edges, &inputs);
+        let filled =
+            self.filled_height_of_table(table, style, (padding + border).vertical_axis_sum());
+        let height = height_of_style(style, edges, filled, &inputs);
         let by_ratio = |height: Option<f32>| {
             let around = Size {
                 width: frame - spacing,
