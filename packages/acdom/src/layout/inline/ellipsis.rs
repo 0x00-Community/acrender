@@ -92,10 +92,13 @@ impl CutLine {
             false => x + width,
             true => -x,
         };
+        // (measured in 64ths, as in Chrome: text that would fit exactly may not)
+        let down = |side: f32| (side * 64.0 + Kept::HAIR).floor() / 64.0;
+        let mark_room = -down(-mark);
         let room = match rtl {
-            false => end - mark,
-            true => -(start + mark),
-        };
+            false => down(end) - mark_room,
+            true => -(down(start) + mark_room),
+        } + Kept::HAIR / 64.0;
         let mut items: Vec<_> = line.items().collect();
         if rtl {
             items.reverse();
@@ -297,6 +300,9 @@ mod tests {
         // the first character always stays
         let narrow = "<div class=e style='width: 5px'>0123</div>";
         assert_eq!(marks(&page(narrow)), [10]);
+        // where the characters and the mark take the width to the 64th of a px there is no room for them
+        let exact = "<div class=e style='font-size: 16px; width: 96.0234px'>0123456789a</div>";
+        assert_eq!(marks(&page(exact)), [77]);
         let rtl = "<div class=e dir=rtl>אבגדהוזחטיכל</div>";
         let there = marks(&page(rtl));
         assert_eq!(there.len(), 1);
