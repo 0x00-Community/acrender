@@ -781,7 +781,10 @@ impl BaseDocument {
                 continue;
             };
 
-            if element.inline_layout_data.is_some() {
+            let has_text = element.inline_layout_data.is_some()
+                || element.list_item_data.is_some()
+                || element.select_data().is_some();
+            if has_text {
                 if node.is_anonymous() {
                     anon_nodes.push(node.id);
                 } else {

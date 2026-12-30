@@ -1370,14 +1370,23 @@ mod tests {
 
     #[test]
     fn fields_take_the_face_declared_after_them() {
-        let css = "input { font: 20px A, sans-serif; padding: 0; border: 0 }
-             .content { field-sizing: content }";
+        let css = format!(
+            "input, select, li {{ font: 20px A, sans-serif; padding: 0; border: 0 }}
+             .content {{ field-sizing: content }} li {{ list-style-type: '{WIDE}' }}"
+        );
         let body = format!(
             "<style id=s></style><input id=hint class=content placeholder={WIDE}><br>
-             <input id=value class=content value={WIDE}>"
+             <input id=value class=content value={WIDE}><br>
+             <select id=choice><option>{WIDE}</select><ul><li id=item></ul>"
         );
+        let css = css.as_str();
+        let marker = |doc: &BaseDocument| {
+            let item = doc.get_node(doc.get_element_by_id("item").unwrap());
+            item.unwrap().outside_marker_place().unwrap().width()
+        };
         let (mut doc, net) = styled(css, &body);
-        let [hint, value] = ["hint", "value"].map(|field| width_of(&doc, field));
+        let [hint, value, choice] = ["hint", "value", "choice"].map(|field| width_of(&doc, field));
+        let item = marker(&doc);
         assert!(net.asked().is_empty());
         let sheet = doc.get_element_by_id("s").unwrap();
         let mut mutator = doc.mutate();
@@ -1391,6 +1400,8 @@ mod tests {
             "a narrow letter in place of one of 12 px"
         );
         assert!(width_of(&doc, "value") < value * 0.6);
+        assert!(width_of(&doc, "choice") < choice * 0.8);
+        assert!(marker(&doc) < item * 0.6);
     }
 
     #[test]
