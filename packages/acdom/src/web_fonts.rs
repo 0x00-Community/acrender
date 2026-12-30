@@ -1767,6 +1767,25 @@ mod tests {
         assert_eq!(width_of(&doc, "a"), width_of(&doc, "b"));
     }
 
+    #[test]
+    fn a_face_measures_only_the_characters_of_its_range() {
+        let css = "@font-face { font-family: A; src: url(regular.ttf); unicode-range: U+69 }
+            @font-face { font-family: B; src: url(regular.ttf) }
+            span { font-family: A, B }";
+        let (doc, _) = styled(css, "<span>it</span>");
+        let mut fonts = doc.font_ctx.lock().unwrap();
+        let fonts = &mut *fonts;
+        let mut found = |families: &[&'static str], c| {
+            let mut query = fonts.collection.query(&mut fonts.source_cache);
+            query.set_families(families.iter().copied());
+            crate::font_metrics::find_font_for(&mut query, c).map(|font| font.family.0)
+        };
+        let (a, b) = (found(&["A"], 'i'), found(&["B"], 't'));
+        assert!(a.is_some() && b.is_some() && a != b);
+        assert_eq!(found(&["A"], 't'), None);
+        assert_eq!((found(&["A", "B"], 'i'), found(&["A", "B"], 't')), (a, b));
+    }
+
     /// The small letters of `tall.ttf` are as high as its em, those of Go Mono half as high
     #[test]
     fn font_size_adjust_goes_by_the_font_of_each_character() {

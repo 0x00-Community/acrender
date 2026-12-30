@@ -12,9 +12,13 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::metrics::{GlyphMetrics, Metrics};
 use skrifa::raw::TableProvider as _;
 
-fn find_font_for(query: &mut Query, ch: char) -> Option<QueryFont> {
+/// The first font `query` finds that shows `ch` (with `unicode-range`)
+pub(crate) fn find_font_for(query: &mut Query, ch: char) -> Option<QueryFont> {
     let mut font = None;
     query.matches_with(|q_font: &QueryFont| {
+        if !q_font.in_unicode_range(ch) {
+            return QueryStatus::Continue;
+        }
         let Ok(font_ref) = skrifa::FontRef::from_index(q_font.blob.as_ref(), q_font.index) else {
             return QueryStatus::Continue;
         };
@@ -261,7 +265,7 @@ pub(crate) fn acss_font_metrics(
         width: asked.width,
     };
     if let Some(web_fonts) = web_fonts {
-        web_fonts.want(font_ctx, families.clone(), face_query, " ");
+        web_fonts.want(font_ctx, families.clone(), face_query, " 0");
     }
     let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
     query.set_families(families);
