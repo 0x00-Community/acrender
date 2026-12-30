@@ -223,8 +223,9 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
     } else {
         15.0
     };
+    let empty_row = font.height + zoom;
     let (inset, row_height) = match (list_box, native) {
-        (true, _) if items.is_empty() => (SelectInset::default(), font.height + zoom),
+        (true, _) if items.is_empty() => (SelectInset::default(), empty_row),
         (true, _) => {
             let inset = SelectInset {
                 start: 2.0 * zoom,
@@ -257,6 +258,7 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
         summary,
         label_width: 0.0,
         row_height,
+        empty_row,
         font_size,
         label_height,
         font,

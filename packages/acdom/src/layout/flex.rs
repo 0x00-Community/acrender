@@ -436,7 +436,7 @@ impl LayoutPassState<'_> {
         })
     }
 
-    fn lay_out_tracks(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+    pub(super) fn lay_out_tracks(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         match self.nodes[dom_node_id(node_id)].taffy_display() {
             taffy::Display::GridLanes => self.compute_lanes(node_id, inputs),
             _ if self.shares_tracks(node_id) => self.lay_out_shared_tracks(node_id, inputs),

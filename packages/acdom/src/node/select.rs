@@ -92,6 +92,8 @@ pub struct SelectData {
     pub label_width: f32,
     /// One row of a list box, or of a drop-down box's picker (CSS px)
     pub row_height: f32,
+    /// One of a list box without options (CSS px)
+    pub(crate) empty_row: f32,
     /// The select's font size (CSS px)
     pub font_size: f32,
     /// acrender: a drop-down box's label line (CSS px): the page's `line-height`, or for `normal` the

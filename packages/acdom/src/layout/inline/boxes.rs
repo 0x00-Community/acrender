@@ -639,15 +639,8 @@ impl LayoutPassState<'_> {
                     && !style
                         .flags
                         .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
-                let contain_layout = match box_style.contain() {
-                    acss::values::effects::Contain::None => false,
-                    acss::values::effects::Contain::Strict
-                    | acss::values::effects::Contain::Content => true,
-                    acss::values::effects::Contain::Flags(f) => f.layout,
-                };
-                let exports_baseline = !(baseline_source == BaselineSource::Auto
-                    && is_block_axis_scroll_container)
-                    && !contain_layout;
+                let exports_baseline =
+                    !(baseline_source == BaselineSource::Auto && is_block_axis_scroll_container);
                 // acrender: Chrome lays a button's content out as one anonymous flex item, whose
                 // block-end edge stands in for a baseline the content does not have: an empty
                 // button or one holding only blocks sits on the baseline by its content box's

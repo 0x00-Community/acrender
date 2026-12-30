@@ -122,6 +122,10 @@ pub(crate) fn fixed_to_viewport(tree: &NodeTree, id: NodeId) -> Option<&Node> {
         return None;
     }
     let cb = node.containing_block().and_then(|id| tree.get(id))?;
+    // (a root element that contains it itself, with a transform or `contain: layout`, takes it along)
+    if (cb.style()).is_some_and(|style| style.establishes_fixed_containing_block()) {
+        return None;
+    }
     cb.containing_block()
         .and_then(|id| tree.get(id))
         .is_none_or(|parent| matches!(parent.data, crate::node::NodeData::Document(_)))

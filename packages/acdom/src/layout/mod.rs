@@ -11,9 +11,9 @@ use std::cell::Ref;
 use std::ops::{Deref, DerefMut};
 use taffy::{
     BlockContext, CoreStyle as _, DetailedLayoutInfo, LayoutContainingBlock, LayoutPartialTree,
-    MaybeMath as _, MaybeResolve as _, NodeId, ResolveOrZero, RoundTree, RunMode,
-    TraversePartialTree, TraverseTree, compute_block_layout, compute_cached_layout,
-    compute_leaf_layout, compute_oof_layout, prelude::*,
+    MaybeResolve as _, NodeId, ResolveOrZero, RoundTree, RunMode, TraversePartialTree,
+    TraverseTree, compute_block_layout, compute_cached_layout, compute_leaf_layout,
+    compute_oof_layout, prelude::*,
 };
 
 pub(crate) mod anchored; // acrender
@@ -55,7 +55,8 @@ mod root; // acrender
 mod round; // acrender
 mod rows; // acrender
 pub(crate) mod scroll_parts; // acrender
-pub mod select; // acrender
+pub mod select;
+mod size_containment; // acrender
 pub mod space; // acrender
 pub(crate) mod split; // acrender
 pub(crate) mod sticky;
@@ -124,6 +125,8 @@ pub(crate) struct LayoutPassState<'doc> {
     /// acrender: the box whose contents are being measured for its limits or its ratio, which its
     /// ratio does not size meanwhile (see `layout::ratio`)
     measuring_contents: Option<crate::NodeId>,
+    /// acrender: a grid being measured as if there were nothing in it (see `size_of_tracks`)
+    emptied: Option<crate::NodeId>,
     /// acrender: a box whose contents are being measured for its ratio, and the height of its
     /// content box by the ratio
     basis_of_height: Option<(crate::NodeId, f32)>,
@@ -200,6 +203,7 @@ impl<'doc> LayoutPassState<'doc> {
             struts: list::Struts::default(),
             disturbances: 0,
             measuring_contents: None,
+            emptied: None,
             basis_of_height: None,
             height_of_contents: None,
             sized_by_calc: None,
@@ -303,8 +307,11 @@ impl LayoutPassState<'_> {
             self.disturbances += 1;
         }
         let disturbances = self.disturbances;
-        let output =
+        let mut output =
             crate::with_stack(|| self.compute_layout_of_calc_size(node_id, inputs, block_ctx));
+        if self.nodes[dom_node_id(node_id)].suppresses_baseline() {
+            output.baselines = taffy::Baselines::NONE; // acrender
+        }
         // acrender: see `LayoutData::disturbed`
         if inputs.run_mode == RunMode::ComputeSize && self.disturbances != disturbances {
             self.nodes[dom_node_id(node_id)].layout_data_mut().disturbed = true;
@@ -410,104 +417,6 @@ impl LayoutPassState<'_> {
             }
         }
         output
-    }
-
-    /// acrender: the size `contain-intrinsic-size` gives the contents of a box with size containment, and
-    /// whether that is of its width alone. The layout runs in the box's own writing mode, where
-    /// its inline size is the width
-    fn contained_size(&self, node: &crate::Node) -> Option<(bool, Size<f32>)> {
-        let (inline_only, styles) = (node.size_containment()?, node.style()?);
-        let zoom = styles.effective_zoom();
-        let intrinsic = |value: &acss::values::ui::ComputedContainIntrinsic| {
-            value.length.as_ref().map_or(0.0, |px| px.0 * zoom)
-        };
-        let contents = Size {
-            width: intrinsic(styles.groups.contain_intrinsic_width()),
-            height: intrinsic(styles.groups.contain_intrinsic_height()),
-        };
-        Some((inline_only, self.layout_frame().logical_size(contents)))
-    }
-
-    /// acrender: css-contain-2 size containment (`contain: size`, `strict` or `inline-size`, or a
-    /// `container-type` of either size): in each contained axis whose size would come from the
-    /// contents, the box is as large as if it were empty, its contents `contain-intrinsic-width` /
-    /// `-height` large (0 for `none`), clamped by its min and max sizes. Its contents are laid out in
-    /// that size and overflow it. Chrome 159 sizes a 2px padded, 1px bordered `contain: size` box
-    /// around a 40x30 child 800x6 as a block, 6x6 as an inline-block or absolutely positioned, and
-    /// 6x36 as an `inline-size` inline-block
-    /// Replaced elements take the size for their natural one ([`ReplacedContext`])
-    fn size_contained_inputs(
-        &self,
-        node_id: NodeId,
-        mut inputs: taffy::tree::LayoutInput,
-    ) -> taffy::tree::LayoutInput {
-        let node = &self.nodes[dom_node_id(node_id)];
-        let element = node.data.downcast_element();
-        if element.is_some_and(is_replaced_element) {
-            return inputs;
-        }
-        let Some((inline_only, contents)) = self.contained_size(node) else {
-            return inputs;
-        };
-        let style = self.child_layout_style(node);
-        let parent = inputs.parent_size;
-        let padding = style
-            .padding()
-            .resolve_or_zero(parent.width, resolve_calc_value);
-        let border = style
-            .border()
-            .resolve_or_zero(parent.width, resolve_calc_value);
-        let padding_border = (padding + border).sum_axes();
-        let box_sizing = match style.box_sizing() {
-            taffy::BoxSizing::ContentBox => padding_border,
-            taffy::BoxSizing::BorderBox => Size::ZERO,
-        };
-        let min = style
-            .min_size()
-            .maybe_resolve(parent, resolve_calc_value)
-            .maybe_add(box_sizing);
-        let max = style
-            .max_size()
-            .maybe_resolve(parent, resolve_calc_value)
-            .maybe_add(box_sizing);
-        let styled = style.size().maybe_resolve(parent, resolve_calc_value);
-        let has_aspect_ratio = style.aspect_ratio().is_some();
-        drop(style);
-        // Taffy sizes the box by its style where it has one, unless it measures the contents alone
-        let inherent = inputs.sizing_mode == taffy::SizingMode::InherentSize;
-        let size = |contents: f32, padding_border: f32, min: Option<f32>, max: Option<f32>| {
-            let size = contents + padding_border;
-            if inherent {
-                size.maybe_clamp(min, max)
-            } else {
-                size
-            }
-        };
-        let known = inputs.known_dimensions;
-        if known.width.is_none()
-            && !(inherent && styled.width.is_some())
-            && !(has_aspect_ratio && known.height.is_some())
-        {
-            inputs.known_dimensions.width = Some(size(
-                contents.width,
-                padding_border.width,
-                min.width,
-                max.width,
-            ));
-        }
-        if !inline_only
-            && known.height.is_none()
-            && !(inherent && styled.height.is_some())
-            && !(has_aspect_ratio && known.width.is_some())
-        {
-            inputs.known_dimensions.height = Some(size(
-                contents.height,
-                padding_border.height,
-                min.height,
-                max.height,
-            ));
-        }
-        inputs
     }
 
     /// acrender: the writing mode whose axes the running algorithm lays out in
@@ -1180,6 +1089,12 @@ impl TraversePartialTree for LayoutPassState<'_> {
         Self: 'a;
 
     fn child_ids(&self, node_id: NodeId) -> Self::ChildIter<'_> {
+        if self.emptied == Some(dom_node_id(node_id)) {
+            return RefCellChildIter::new(Ref::map(
+                self.node_from_id(node_id).layout_children.borrow(),
+                |_| &[][..],
+            ));
+        }
         // acrender: with those of the grids in it that its tracks are of too
         if let Some(children) = self.children_in_step(dom_node_id(node_id)) {
             return RefCellChildIter::new(children);
@@ -1204,6 +1119,9 @@ impl TraversePartialTree for LayoutPassState<'_> {
     }
 
     fn child_count(&self, node_id: NodeId) -> usize {
+        if self.emptied == Some(dom_node_id(node_id)) {
+            return 0;
+        }
         if let Some(children) = self.children_in_step(dom_node_id(node_id)) {
             return children.len();
         }
@@ -2631,98 +2549,5 @@ mod form_control_tests {
             .map(|l| l.text_range().start)
             .collect();
         assert_eq!(starts, [0, 10, 15, 25], "an anonymous block's lines");
-    }
-}
-
-/// acrender: size containment against Chrome 159 (`size_contained_inputs`)
-#[cfg(test)]
-mod size_containment_tests {
-    use crate::traits::shell::{ColorScheme, Viewport};
-    use crate::{BaseDocument, DocumentConfig};
-
-    fn sizes(html: &str, boxes: &[(&str, f64, f64, bool)]) {
-        let config = DocumentConfig {
-            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-            ..DocumentConfig::default()
-        };
-        let mut doc: BaseDocument = crate::test_html::load(html, config);
-        doc.resolve(0.0);
-        for &(id, width, height, applies) in boxes {
-            if !applies {
-                continue;
-            }
-            let node = doc
-                .nodes
-                .iter()
-                .find(|(_, n)| n.attr(markup5ever::local_name!("id")) == Some(id))
-                .map(|(k, _)| k)
-                .unwrap();
-            let rect = doc.get_client_bounding_rect(node).unwrap();
-            assert_eq!((rect.width, rect.height), (width, height), "{id}");
-        }
-    }
-
-    /// A 2px padded, 1px bordered box around a 40x30 child, as Chrome 159 sizes it on the same
-    /// pages headless: `contain: size` and `strict` (and a size `container-type`) size it as if
-    /// empty in both axes, `inline-size` in its inline axis only, `content` not at all; a style
-    /// size, min and max sizes, `contain-intrinsic-size`, zoom and stretching still apply. The
-    /// float needs the `floats` feature and the vertical boxes `writing-mode`
-    #[test]
-    fn size_contained_boxes_are_sized_as_if_empty_as_in_chrome() {
-        let floats = cfg!(feature = "floats");
-        let vertical = cfg!(feature = "writing-mode");
-        sizes(
-            "<style>body { margin: 0; font: 10px sans-serif } .k { width: 40px; height: 30px; background: #888 } .p { padding: 2px; border: 1px solid }</style><div id=s1 class=p style=\"contain: size\"><div class=k></div></div><div id=s2 class=p style=\"contain: strict\"><div class=k></div></div><div id=s3 class=p style=\"contain: content\"><div class=k></div></div><div id=s4 class=p style=\"contain: size; display: inline-block\"><div class=k></div></div><div id=s5 class=p style=\"contain: inline-size; display: inline-block\"><div class=k></div></div><div id=s6 class=p style=\"contain: size; position: absolute; top: 300px\"><div class=k></div></div><div id=s7 class=p style=\"contain: size; height: 20px\"><div class=k></div></div><div id=s8 class=p style=\"contain: size; contain-intrinsic-size: 33px 22px; display: inline-block\"><div class=k></div></div><div id=s9 class=p style=\"contain: size; display: flex\"><div class=k></div></div><div id=s10 class=p style=\"contain: size; float: left\"><div class=k></div></div><div style=\"clear: both\"></div><div id=s11 class=p style=\"container-type: size\"><div class=k></div></div><div id=s12 class=p style=\"contain: size; display: grid\"><div class=k></div></div><div id=s13 class=p style=\"contain: size; min-height: 10px\"><div class=k></div></div>",
-            &[
-                ("s1", 800.0, 6.0, true),
-                ("s2", 800.0, 6.0, true),
-                ("s3", 800.0, 36.0, true),
-                ("s4", 6.0, 6.0, true),
-                ("s5", 6.0, 36.0, true),
-                ("s6", 6.0, 6.0, true),
-                ("s7", 800.0, 26.0, true),
-                ("s8", 39.0, 28.0, true),
-                ("s9", 800.0, 6.0, true),
-                ("s10", 6.0, 6.0, floats),
-                ("s11", 800.0, 6.0, true),
-                ("s12", 800.0, 6.0, true),
-                ("s13", 800.0, 16.0, true),
-            ],
-        );
-        sizes(
-            "<style>body { margin: 0; font: 10px sans-serif } .k { width: 40px; height: 30px; background: #888 } .p { padding: 2px; border: 1px solid }</style><div id=v1 class=p style=\"writing-mode: vertical-rl; contain: inline-size; display: inline-block\"><div class=k></div></div><div id=v2 class=p style=\"writing-mode: vertical-rl; contain: size; contain-intrinsic-size: 33px 22px; display: inline-block\"><div class=k></div></div><div id=z1 class=p style=\"zoom: 2; contain: size; contain-intrinsic-size: 10px 5px; display: inline-block\"><div class=k></div></div><div style=\"display: flex; align-items: stretch\"><div id=f1 class=p style=\"contain: size\"><div class=k></div></div><div id=f2 style=\"height: 20px; width: 5px\"></div></div><div style=\"position: relative; height: 50px\"><div id=a1 class=p style=\"contain: size; position: absolute; left: 0; right: 100px\"><div class=k></div></div></div><div id=m1 class=p style=\"contain: size; max-height: 3px; min-width: 9px; display: inline-block; box-sizing: border-box\"><div class=k></div></div><div id=g1 style=\"display: grid; grid-template-columns: auto 1fr\"><div id=g1a class=p style=\"contain: inline-size\"><div class=k></div></div><div>x</div></div>",
-            &[
-                ("v1", 46.0, 6.0, vertical),
-                ("v2", 39.0, 28.0, vertical),
-                ("z1", 32.0, 22.0, true),
-                ("f1", 6.0, 20.0, true),
-                ("a1", 700.0, 6.0, true),
-                ("m1", 9.0, 6.0, true),
-                ("g1a", 6.0, 36.0, true),
-            ],
-        );
-    }
-
-    /// Chrome 159: a percentage of the height of a box that is as high as its contents is `auto`,
-    /// however much room there is around that
-    #[test]
-    fn a_percentage_of_the_height_of_an_inline_block_needs_one() {
-        let canvas = |style: &str, size: (f64, f64)| {
-            let html = format!(
-                "<style>body {{ margin: 0; font-size: 0 }}</style><div style='height: 120px'>
-                 <div style='{style}'><canvas id=c width=60 height=30 style='height: 50%'></canvas></div></div>"
-            );
-            sizes(&html, &[("c", size.0, size.1, true)]);
-        };
-        for style in [
-            "display: inline-block",
-            "display: inline-block; min-height: 100px",
-            "display: table",
-            "display: table; min-height: 100px",
-        ] {
-            canvas(style, (60.0, 30.0));
-        }
-        canvas("display: inline-block; height: 100px", (100.0, 50.0));
-        canvas("display: table; height: 100px", (100.0, 50.0));
     }
 }

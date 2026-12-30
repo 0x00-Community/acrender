@@ -148,8 +148,6 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     /// Whether what a 40px box with 5px borders in `css` holds is shown at each of `points`, from the
     /// corner of its border box
     fn shows(css: &str, points: &[(f32, f32)]) -> Vec<bool> {

@@ -987,7 +987,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
 
     #[inline]
     fn is_containing_block(&self) -> taffy::ContainingBlockClaims {
-        let mut claims = convert::containing_block_claims(&self.style);
+        let mut claims = match self.flags.contains(StyleFlags::IS_SPLIT_INLINE) {
+            true => convert::inline_containing_block_claims(&self.style),
+            false => convert::containing_block_claims(&self.style),
+        };
         claims.absolute |= self.flags.contains(StyleFlags::SPAN_ABSOLUTE_CB);
         claims.fixed |= self.flags.contains(StyleFlags::SPAN_FIXED_CB);
         claims

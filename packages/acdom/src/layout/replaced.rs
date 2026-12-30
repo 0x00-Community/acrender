@@ -628,10 +628,10 @@ impl LayoutPassState<'_> {
         match self.contained_size(node) {
             Some((of_width, contents)) => (
                 IntrinsicSizes {
-                    width: Some(contents.width),
+                    width: contents.width.or(Some(0.0)),
                     height: match of_width {
                         true => intrinsic_sizes.height,
-                        false => Some(contents.height),
+                        false => contents.height.or(Some(0.0)),
                     },
                     ratio: None,
                 },

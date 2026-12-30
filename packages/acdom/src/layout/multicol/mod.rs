@@ -318,6 +318,22 @@ impl Style {
 }
 
 impl Node {
+    /// How wide the columns of the box are in `room`, with their gaps, when nothing is in them
+    pub(crate) fn width_of_empty_columns(&self, room: AvailableSpace) -> Option<f32> {
+        let style = self.multicol_style().filter(|_| self.is_multicol())?;
+        let count = style.count.unwrap_or(1) as f32;
+        let most = style.width.unwrap_or(0.0) * count + style.gap_in(None) * (count - 1.0);
+        let least = match style.width {
+            Some(_) => 0.0,
+            None => most,
+        };
+        Some(match room {
+            AvailableSpace::MinContent => least,
+            AvailableSpace::Definite(room) => room.min(most).max(least),
+            AvailableSpace::MaxContent => most,
+        })
+    }
+
     /// Whether the content of the box is in columns
     pub(crate) fn is_multicol(&self) -> bool {
         let Some(style) = self.style() else {

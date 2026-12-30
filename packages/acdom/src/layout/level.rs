@@ -196,7 +196,7 @@ impl BaseDocument {
     pub(super) fn baseline_in(&self, id: NodeId, height: f32, is_last: bool) -> Option<f32> {
         let node = &self.nodes[id];
         let style = self.layout_style_of(node);
-        if style.contain().suppresses_baseline() {
+        if node.suppresses_baseline() {
             return None;
         }
         let known = {

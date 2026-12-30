@@ -334,6 +334,11 @@ impl LayoutPassState<'_> {
             let legend_width = size.width + margin_sum(margin.left, margin.right) + inline_inset;
             output.size.width = output.size.width.max(legend_width);
         }
+        // (the legend does not make one with size containment higher)
+        let contained = self.nodes[fieldset].size_containment() == Some(false);
+        if let Some(height) = inputs.known_dimensions.height.filter(|_| contained) {
+            output.size.height = height;
+        }
         if inputs.run_mode != RunMode::PerformLayout {
             return output;
         }
