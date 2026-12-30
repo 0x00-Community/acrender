@@ -287,7 +287,8 @@ impl BaseDocument {
         let (at, range) = self.scroll_state(scroller, true);
         let from = self.scroll_animation_end(scroller).unwrap_or(at);
         let port = self.scroll_port(scroller);
-        let (width, height) = (page(port.width).floor(), page(port.height).floor());
+        let scale = self.viewport.scale().into();
+        let (width, height) = (page(port.width, scale), page(port.height, scale));
         let (x, y) = match side {
             PhysicalSide::Left => (-width, 0.0),
             PhysicalSide::Right => (width, 0.0),

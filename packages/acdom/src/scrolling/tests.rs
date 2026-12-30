@@ -211,7 +211,9 @@ fn keys_scroll_by_a_line_a_page_and_to_an_end() {
     assert!(page.key("s", true, true, ScrollStep::Line));
     assert_eq!(page.at("s").1, 40.0);
     assert!(page.key("s", true, true, ScrollStep::Page));
-    assert_eq!(page.at("s").1, 128.0);
+    assert_eq!(page.at("s").1, 127.0);
+    assert!(page.key("s", true, false, ScrollStep::Page));
+    assert_eq!(page.at("s").1, 40.0);
     assert!(page.key("s", true, true, ScrollStep::End));
     assert_eq!(page.at("s").1, 400.0);
     assert!(

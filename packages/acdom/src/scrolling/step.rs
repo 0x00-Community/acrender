@@ -20,13 +20,16 @@ pub enum ScrollStep {
 
 /// As in Chrome
 const LINE: f64 = 40.0;
-/// The least part of what is seen that a page is, and how much of it at most is still seen after
+/// The least part of what is seen that a page is, and how much of it (device px) at most is still seen
+/// after
 const PAGE: f64 = 0.875;
-const OVERLAP: f64 = 20.0;
+const OVERLAP: f64 = 40.0;
 
-/// How far a page is where so much is seen
-pub(super) fn page(port: f64) -> f64 {
-    (port * PAGE).max(port - OVERLAP)
+/// How far a page is where so much is seen on a screen of `scale`: whole device pixels, so that as many
+/// pages back end where the first began
+pub(super) fn page(port: f64, scale: f64) -> f64 {
+    let port = port * scale;
+    (port * PAGE).max(port - OVERLAP).floor() / scale
 }
 
 impl BaseDocument {
@@ -105,7 +108,7 @@ impl BaseDocument {
             let port = if vertical { port.height } else { port.width };
             let by = match step {
                 ScrollStep::Line => LINE,
-                ScrollStep::Page => page(port),
+                ScrollStep::Page => page(port, self.viewport.scale().into()),
                 ScrollStep::End => most - least,
             };
             let end = between(at + if forward { by } else { -by }, least, most);
@@ -134,5 +137,26 @@ impl BaseDocument {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page;
+
+    /// Chrome 159
+    #[test]
+    fn a_page_is_whole_device_pixels() {
+        for (port, want) in [
+            (100.0, 87.0),
+            (101.0, 88.0),
+            (300.0, 262.0),
+            (403.0, 363.0),
+            (1000.0, 960.0),
+        ] {
+            assert_eq!(page(port, 1.0), want, "{port}");
+        }
+        assert_eq!(page(100.0, 2.0), 87.5);
+        assert_eq!(page(1000.0, 2.0), 980.0);
     }
 }

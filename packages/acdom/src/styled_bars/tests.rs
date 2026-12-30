@@ -383,9 +383,9 @@ fn a_held_part_scrolls() {
     assert_eq!(hold(&mut doc, 15.0, 1), (1, 160.0));
     assert_eq!(hold(&mut doc, 85.0, 1), (1, 120.0));
     assert_eq!(hold(&mut doc, 5.0, 9), (3, 0.0));
-    // 900 px of content for 34 of the track, pages of 87.5 that end on whole pixels
-    assert_eq!(hold(&mut doc, 60.0, 20), (5, 440.0));
-    assert_eq!(hold(&mut doc, 21.0, 20), (5, 5.0));
+    // 900 px of content for 34 of the track, pages of 87
+    assert_eq!(hold(&mut doc, 60.0, 20), (5, 435.0));
+    assert_eq!(hold(&mut doc, 21.0, 20), (5, 0.0));
     doc.scroll_to(id, 0.0, 0.0, ScrollBehavior::Instant);
     doc.resolve(0.0);
     // the thumb itself does not
