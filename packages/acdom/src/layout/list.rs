@@ -1136,4 +1136,16 @@ mod unplaced_marker_tests {
         let hits = [(x, 1.0), (x, 30.0), (x, 59.0), (x, 61.0), (10.0, 30.0)];
         assert_eq!(hits.map(|(x, y)| at(x, y)), [item, item, item, list, list]);
     }
+
+    /// The marker is on the first line in the item, whatever empty scroll containers (an `<hr>` is
+    /// one) are before it: Chrome 159 puts nothing in their place
+    #[test]
+    fn an_empty_scroll_container_has_no_line_for_the_marker() {
+        let doc = load(
+            "<ul><li id=a><hr>a</ul><ul><li id=b><div class=n style='overflow: hidden'></div>a</ul>\
+             <ul><li id=c><div><div class=n style='overflow: auto'></div></div>a</ul>",
+        );
+        let heights = boxes(&doc, &["a", "b", "c"]).into_iter().map(|b| b.1);
+        assert_eq!(heights.collect::<Vec<_>>(), [30.0, 30.0, 30.0]);
+    }
 }

@@ -639,6 +639,46 @@ impl LayoutPassState<'_> {
         }
     }
 
+    /// Gives a block container whose first box is a scroll container without a line the baseline of
+    /// what is after it, where Taffy takes the bottom of that box
+    pub(super) fn leave_out_empty_scrollers(&self, id: taffy::NodeId, output: &mut LayoutOutput) {
+        if output.baselines.first.is_none() {
+            return;
+        }
+        let node = &self.nodes[dom_node_id(id)];
+        let mut left_out = false;
+        let mut first = None;
+        for &child in node.layout_children.borrow().iter().flatten() {
+            let child = &self.nodes[child];
+            if child.is_out_of_flow() || child.taffy_display() == Display::None || is_floated(child)
+            {
+                continue;
+            }
+            let own = child.layout_data().baselines.first;
+            if own.is_some() && !left_out {
+                return;
+            }
+            let scrolls = self
+                .layout_style_of(child)
+                .overflow()
+                .y
+                .is_scroll_container();
+            if let Some(own) = own {
+                let layout = child.unrounded_layout();
+                let own = match scrolls {
+                    true => own.clamp(0.0, layout.size.height.max(0.0)),
+                    false => own,
+                };
+                first = Some(layout.location.y + own);
+                break;
+            }
+            left_out |= scrolls;
+        }
+        if left_out {
+            output.baselines.first = first;
+        }
+    }
+
     /// Gives a flex container whose items or lines are laid out from the end, or one that is vertical, the
     /// baseline of what is first in it, where Taffy takes that of its first item, or its bottom
     fn correct_baseline(&self, container: NodeId, inputs: LayoutInput, output: &mut LayoutOutput) {

@@ -1072,6 +1072,7 @@ impl LayoutPassState<'_> {
                     Display::Block | Display::FlowRoot if is_clamped => {
                         let mut output = self.compute_clamped_blocks(node_id, inputs);
                         if inputs.run_mode == RunMode::PerformLayout {
+                            self.leave_out_empty_scrollers(node_id, &mut output);
                             self.add_margins_to_overflow(node_id, inputs, &mut output);
                         }
                         output
@@ -1080,6 +1081,7 @@ impl LayoutPassState<'_> {
                         let block_ctx = block_ctx.filter(|_| display == Display::Block);
                         let mut output = self.compute_blocks(node_id, inputs, block_ctx);
                         if inputs.run_mode == RunMode::PerformLayout {
+                            self.leave_out_empty_scrollers(node_id, &mut output);
                             self.add_margins_to_overflow(node_id, inputs, &mut output);
                         }
                         output
