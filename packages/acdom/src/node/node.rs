@@ -1762,7 +1762,7 @@ impl Node {
         if let Some(hit) = self.hit_flow(x, y, scale, walk, FlowPhase::InlineContent) {
             return Some(hit);
         }
-        if let Some(hit) = self.hit_marker_and_lines(x, y, walk) {
+        if let Some(hit) = self.hit_marker_and_lines(x, y, scale, walk) {
             return Some(hit);
         }
         if let Some(hit) = self.hit_flow(x, y, scale, walk, FlowPhase::Floats) {
@@ -1955,7 +1955,7 @@ impl Node {
                 if let Some(hit) = self.hit_flow(x, y, scale, walk, phase) {
                     return Some(hit);
                 }
-                if let Some(hit) = self.hit_marker_and_lines(x, y, walk) {
+                if let Some(hit) = self.hit_marker_and_lines(x, y, scale, walk) {
                     return Some(hit);
                 }
                 let replaced = self

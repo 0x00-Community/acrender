@@ -391,7 +391,27 @@ impl crate::Node {
 
     /// The area of this list item's outside marker in its border-box space (CSS px)
     pub(crate) fn outside_marker_area(&self) -> Option<taffy::Rect<f32>> {
-        let at = self.outside_marker_place()?;
+        self.in_border_box(self.outside_marker_place()?)
+    }
+
+    /// The area it takes hits in, in device pixels: as wide as it is and as high as its line
+    pub(crate) fn outside_marker_target(&self) -> Option<taffy::Rect<f32>> {
+        let (marker, layout) = self.outside_marker()?;
+        let (space, mut place) = self.outside_marker_in_line()?;
+        if !matches!(marker.marker, Marker::String(_)) {
+            let line = layout.lines().next()?;
+            let metrics = line.metrics();
+            let scale = f64::from(layout.scale());
+            let baseline = self.element_data()?.marker_baseline.unwrap_or_default();
+            let top = f64::from(baseline) - f64::from(metrics.baseline) / scale;
+            place.y0 = place.y0.min(top);
+            place.y1 = (place.y1).max(top + f64::from(metrics.line_height) / scale);
+        }
+        let area = self.in_border_box(space.kurbo_rect_to_box(place))?;
+        Some(area.map(|edge| edge * layout.scale()))
+    }
+
+    fn in_border_box(&self, at: kurbo::Rect) -> Option<taffy::Rect<f32>> {
         let geometry = self.final_layout();
         let left = geometry.padding.left + geometry.border.left;
         let top = geometry.padding.top + geometry.border.top;
@@ -1099,5 +1119,21 @@ mod unplaced_marker_tests {
             .map(|b| b.1)
             .collect();
         assert_eq!(heights, vec![20.0, 0.0, 20.0]);
+    }
+
+    /// An outside marker takes hits over the whole height of its line, whatever the size of its
+    /// symbol, as in Chrome 159
+    #[test]
+    fn an_outside_marker_takes_hits_all_along_its_line() {
+        let doc = load("<ul id=u><li id=l style='line-height: 60px; height: 80px'>a</ul>");
+        let place = doc.nodes[doc.get_element_by_id("l").unwrap()].outside_marker_place();
+        let x = 40.0 + place.unwrap().center().x as f32;
+        let at = |x, y| {
+            let hit = doc.hit(x, y).unwrap().node_id;
+            [doc.get_element_by_id("u"), doc.get_element_by_id("l")].map(|id| id == Some(hit))
+        };
+        let [list, item] = [[true, false], [false, true]];
+        let hits = [(x, 1.0), (x, 30.0), (x, 59.0), (x, 61.0), (10.0, 30.0)];
+        assert_eq!(hits.map(|(x, y)| at(x, y)), [item, item, item, list, list]);
     }
 }

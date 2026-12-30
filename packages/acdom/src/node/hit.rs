@@ -148,14 +148,16 @@ impl Node {
         &self,
         x: f32,
         y: f32,
+        scale: f64,
         walk: &mut HitWalk,
     ) -> Option<HitResult> {
         if let Some(hit) = self.hit_lines(x, y, walk) {
             return Some(hit);
         }
         let on_marker = || {
-            let area = self.outside_marker_area()?;
-            Some((area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y))
+            let area = self.outside_marker_target()?;
+            let (x, y) = (x * scale as f32, y * scale as f32);
+            Some(meets(x, area.left, area.right) && meets(y, area.top, area.bottom))
         };
         if self.lets_hits_through() || on_marker() != Some(true) {
             return None;
