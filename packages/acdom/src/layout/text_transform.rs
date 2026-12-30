@@ -559,6 +559,22 @@ impl std::fmt::Write for OutputSink<'_> {
     }
 }
 
+/// Where the words of `segment`, a word of UAX #29, end: a full stop or a colon ends one between
+/// letters too, as CLDR has it, but not between digits
+fn ends_of_words(segment: &str) -> impl Iterator<Item = usize> + '_ {
+    let is_letter = |c: &char| is_typographic_letter_unit(*c);
+    let within = segment.char_indices().filter(move |&(at, c)| {
+        at > 0
+            && matches!(c, '.' | ':' | '\u{fe55}' | '\u{ff0e}' | '\u{ff1a}')
+            && !(segment[..at].chars().rfind(is_letter)).is_some_and(|before| {
+                let after = segment[at + c.len_utf8()..].chars().find(is_letter);
+                before.is_numeric() && after.is_some_and(char::is_numeric)
+            })
+    });
+    let ends = within.map(|(at, c)| at + c.len_utf8());
+    ends.chain(std::iter::once(segment.len()))
+}
+
 /// Writes `text` to `output`, titlecasing the first typographic letter unit of each word and
 /// leaving other characters unchanged. `context` is the text preceding `text` in the same word
 /// segmentation context. `buffer` is scratch space.
@@ -580,7 +596,13 @@ fn capitalize(
     };
 
     let mut segment_start = 0;
-    for segment_end in WORD_SEGMENTER.segment_str(combined).skip(1) {
+    let segments = WORD_SEGMENTER.segment_str(combined).skip(1);
+    let mut last = 0;
+    let segments = segments.flat_map(|end| {
+        let start = std::mem::replace(&mut last, end);
+        ends_of_words(&combined[start..end]).map(move |at| start + at)
+    });
+    for segment_end in segments {
         if segment_end > context_len {
             let part_start = segment_start.max(context_len);
             let part = &combined[part_start..segment_end];
@@ -712,6 +734,14 @@ mod tests {
 
     fn capitalize(texts: &[&str]) -> Vec<String> {
         transform(TextTransform::CAPITALIZE, "und", texts)
+    }
+
+    #[test]
+    fn capitalize_after_a_full_stop_or_a_colon() {
+        assert_eq!(
+            capitalize(&["e.g. www.example.com a:b ", "v1.2b.c 1.2", "a.", "b"]),
+            ["E.G. Www.Example.Com A:B ", "V1.2b.C 1.2", "a.", "B"],
+        );
     }
 
     #[test]
