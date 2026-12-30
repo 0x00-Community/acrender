@@ -159,6 +159,9 @@ pub(crate) struct LayoutPassState<'doc> {
     /// large they are in one axis is worked out, its own limits in that axis have no part in it (Taffy's
     /// algorithms leave out its size alone)
     sized_contents: Option<(crate::NodeId, acss_taffy::StyleFlags)>,
+    /// acrender: whether the flex container whose algorithm runs is a column whose height is being found
+    /// (see `layout::flex`)
+    finds_height: bool,
     /// acrender: where the lines of an inline root go that are in more than one column
     pub(crate) line_places: Option<multicol::LinePlaces>,
     /// acrender: the floats laid out so far, for the lines beside their shapes
@@ -218,6 +221,7 @@ impl<'doc> LayoutPassState<'doc> {
             column_flows: Vec::new(),
             clamp_flows: Vec::new(),
             sized_contents: None,
+            finds_height: false,
             line_places: None,
             #[cfg(feature = "floats")]
             float_shapes: inline::FloatShapes::default(),
@@ -1526,6 +1530,9 @@ impl taffy::LayoutFlexboxContainer for LayoutPassState<'_> {
         // where the size across is a keyword, which keeps it from being stretched
         if self.is_sized_across(child, &style) {
             style.flags |= acss_taffy::StyleFlags::SIZED_ACROSS;
+        }
+        if self.finds_height {
+            style.flags |= acss_taffy::StyleFlags::GROWS_NOT;
         }
         style.level = self.level_of(child.id);
         style

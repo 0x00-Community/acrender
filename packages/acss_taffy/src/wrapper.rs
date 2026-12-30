@@ -100,6 +100,8 @@ bitflags! {
         const CENTERS_CONTENTS = 1 << 25;
         /// The node is a cell of a table whose rows are beside each other
         const IN_VERTICAL_TABLE = 1 << 26;
+        /// The node is an item of a column whose height is being found, in which nothing grows yet
+        const GROWS_NOT = 1 << 27;
     }
 }
 
@@ -1463,6 +1465,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxItemStyle for TaffyAcssStyl
 
     #[inline]
     fn flex_grow(&self) -> f32 {
+        if self.flags.contains(StyleFlags::GROWS_NOT) {
+            return 0.0;
+        }
         self.flexes(self.style.groups.flex_grow().0)
     }
 

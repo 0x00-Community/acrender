@@ -13,6 +13,10 @@
 //! The same for a block container (a float, an inline block, a box out of the flow): what is in it has
 //! nothing to be a percentage of while that width is found, and then has the width. Taffy resolves
 //! those of its children once, before.
+//!
+//! A column as high as its contents is as high as its items are before they flex: each has its
+//! `flex-basis`, within its limits. Taffy takes what they contain or their `height` for those that
+//! grow, where that is more.
 use taffy::{
     AbsoluteAxis, AvailableSpace, BoxSizing, CompactLength, CoreStyle as _, FlexDirection,
     FlexWrap, FlexboxContainerStyle as _, FlexboxItemStyle as _, LayoutInput, LayoutOutput,
@@ -73,7 +77,54 @@ impl LayoutPassState<'_> {
         self.lay_out_level(node_id, inputs, Self::compute_flex)
     }
 
-    fn compute_flex(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+    fn compute_flex(&mut self, node_id: NodeId, mut inputs: LayoutInput) -> LayoutOutput {
+        let around = std::mem::replace(&mut self.finds_height, false);
+        if self.is_as_high_as_its_items(node_id, inputs) {
+            let mut measured = inputs;
+            measured.run_mode = RunMode::ComputeSize;
+            measured.axis = RequestedAxis::Vertical;
+            self.finds_height = true;
+            let output = self.compute_flex_in(node_id, measured);
+            self.finds_height = false;
+            if inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Vertical {
+                self.finds_height = around;
+                return output;
+            }
+            inputs.known_dimensions.height = Some(output.size.height);
+            inputs.known_dimensions_are_definite.height = false;
+        }
+        let output = self.compute_flex_in(node_id, inputs);
+        self.finds_height = around;
+        output
+    }
+
+    /// Whether `node_id` is a column of no height of its own with an item that grows from a length
+    fn is_as_high_as_its_items(&self, node_id: NodeId, inputs: LayoutInput) -> bool {
+        if inputs.known_dimensions.height.is_some() || finds_width(inputs) {
+            return false;
+        }
+        if !self.is_column(node_id) {
+            return false;
+        }
+        let style = self.get_core_container_style(node_id);
+        let height = style.size().height;
+        let has_height = inputs.sizing_mode == SizingMode::InherentSize
+            && (height.maybe_resolve(inputs.parent_size.height, resolve_calc_value)).is_some();
+        if has_height || style.aspect_ratio().is_some() {
+            return false;
+        }
+        let children = self.nodes[dom_node_id(node_id)].layout_children.borrow();
+        let mut children = children.as_deref().unwrap_or_default().iter();
+        children.any(|&child| {
+            let node = &self.nodes[child];
+            let style = self.child_layout_style(node);
+            !node.is_out_of_flow()
+                && style.flex_grow() > 0.0
+                && (style.flex_basis().maybe_resolve(None, resolve_calc_value)).is_some()
+        })
+    }
+
+    fn compute_flex_in(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         let inputs = self.around_edges(node_id, inputs);
         if self.finds_width_of_contents(node_id, inputs)
             && let Some(width) = self.width_of_contents(node_id, inputs)
@@ -665,6 +716,65 @@ impl LayoutPassState<'_> {
 mod tests {
     use crate::traits::shell::{ColorScheme, Viewport};
     use crate::{DocumentConfig, test_html};
+
+    #[test]
+    fn a_column_is_as_high_as_its_items_are_before_they_grow() {
+        let columns = [
+            (
+                "",
+                "<div style='flex: 1 0 0px; height: 500px'><p></p></div>",
+            ),
+            (
+                "",
+                "<div style='flex: 1 1 0px; min-height: 0'><p></p></div>",
+            ),
+            (
+                "",
+                "<div style='flex: 1 1 0px'><p></p></div><div style='flex: 2 1 10px; height: 300px'><p></p></div>",
+            ),
+            (
+                "min-height: 300px",
+                "<div style='flex: 1 1 0px'><p></p></div><div style='flex: 2 1 10px; height: 300px'><p></p></div>",
+            ),
+            (
+                "max-height: 60px",
+                "<div style='flex: 1 1 0px'><p></p></div><div style='flex: 2 1 10px; height: 300px'><p></p></div>",
+            ),
+            (
+                "",
+                "<div style='flex: 1 1 200px; max-height: 80px'><p></p></div><div style='flex: 1 1 20px; min-height: 0; margin: 5px'><p></p></div>",
+            ),
+            (
+                "height: 90px",
+                "<div style='flex: 1 1 0px; min-height: 0'><p></p></div>",
+            ),
+        ];
+        let heights = columns.map(|(style, items)| {
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+                ..Default::default()
+            };
+            let html = format!(
+                "<!doctype html><style>#c {{ display: flex; flex-direction: column }} p {{ height: 50px; margin: 0 }}</style><div id=c style='{style}'>{items}</div>"
+            );
+            let mut doc = test_html::load(&html, config);
+            doc.resolve(0.0);
+            let column = &doc.nodes[doc.get_element_by_id("c").unwrap()];
+            let ids = [column.id].into_iter().chain(column.children.iter().copied());
+            ids.map(|id| doc.nodes[id].final_layout().size.height.round()).collect::<Vec<_>>()
+        });
+        // Chrome 159
+        let expected: [&[f32]; 7] = [
+            &[50.0, 50.0],
+            &[0.0, 0.0],
+            &[100.0, 50.0, 50.0],
+            &[300.0, 97.0, 203.0],
+            &[60.0, 50.0, 50.0],
+            &[110.0, 80.0, 20.0],
+            &[90.0, 90.0],
+        ];
+        assert_eq!(heights, expected.map(<[f32]>::to_vec));
+    }
 
     #[test]
     fn padding_in_percent_counts_in_the_least_width_of_an_item() {
