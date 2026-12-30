@@ -289,6 +289,10 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     /// lays this one out: an anonymous block box, whose children's containing block is around it
     /// (CSS2 §9.2.1.1)
     pub basis_of_height: Option<f32>,
+    /// Whether its margins at its top and its bottom are ignored, as some are in quirks mode
+    pub without_margin: taffy::Line<bool>,
+    /// How high it is at least, whatever `min-height` says
+    pub least_height: Option<f32>,
     /// The room its scrollbars take of its padding box (physical): the vertical one of the width, the
     /// horizontal one of the height; `None` when they are over it
     pub bars: Option<taffy::Size<f32>>,
@@ -337,6 +341,11 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             content_limits: ContentLimits::default(),
             root_box: None,
             basis_of_height: None,
+            without_margin: taffy::Line {
+                start: false,
+                end: false,
+            },
+            least_height: None,
             bars: None,
             #[cfg(feature = "grid")]
             mirror: None,
@@ -1077,6 +1086,16 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         }
         let min =
             self.unless_measured(self.with_limit_of_basis(self.size_in(self.limit_less_bars(min))));
+        let min = match self.least_height {
+            Some(least) => {
+                let own = min.height.maybe_resolve(None, crate::resolve_calc_value);
+                taffy::Size {
+                    height: taffy::LengthPercentageAuto::length(own.unwrap_or(0.0).max(least)),
+                    ..min
+                }
+            }
+            None => min,
+        };
         self.unless_filling(min, taffy::LengthPercentageAuto::auto())
     }
 
@@ -1141,8 +1160,14 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         let margin = self.rect(taffy::Rect {
             left: side(g.margin_left()),
             right: side(g.margin_right()),
-            top: side(g.margin_top()),
-            bottom: side(g.margin_bottom()),
+            top: match self.without_margin.start {
+                true => taffy::LengthPercentageAuto::length(0.0),
+                false => side(g.margin_top()),
+            },
+            bottom: match self.without_margin.end {
+                true => taffy::LengthPercentageAuto::length(0.0),
+                false => side(g.margin_bottom()),
+            },
         });
         if self.flags.contains(StyleFlags::IS_SPLIT_INLINE) {
             return taffy::Rect {

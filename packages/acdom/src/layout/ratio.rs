@@ -911,7 +911,8 @@ impl LayoutPassState<'_> {
     /// measured for its ratio: that of the ratio, as when they are laid out
     pub(super) fn with_basis_of_height(&self, node_id: NodeId, inputs: LayoutInput) -> LayoutInput {
         let child = &self.nodes[dom_node_id(node_id)];
-        if let Some(height) = self.styled_height_of_cell_around(child) {
+        let height = self.styled_height_of_cell_around(child);
+        if let Some(height) = height.or_else(|| self.doc.quirk_basis(child.id)) {
             let mut inputs = inputs;
             inputs.parent_size.height = Some(height);
             return inputs;

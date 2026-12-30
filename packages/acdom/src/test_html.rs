@@ -114,6 +114,8 @@ impl<'a, 'd> TreeSink for Sink<'a, 'd> {
         if self.in_mode {
             let mut m = self.m.borrow_mut();
             m.doc.set_quirks_mode(mode == QuirksMode::Quirks);
+            m.doc
+                .set_limited_quirks_mode(mode == QuirksMode::LimitedQuirks);
         }
     }
     fn add_attrs_if_missing(&self, target: &NodeId, a: Vec<html5ever::Attribute>) {

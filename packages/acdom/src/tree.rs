@@ -46,6 +46,9 @@ pub struct NodeTree {
     /// acrender: the modal dialog on top, which makes everything outside of it inert
     /// ([`Node::is_blocked`])
     pub(crate) modal: Option<NodeId>,
+    /// acrender: whether only the inline elements with text of their own make a line higher
+    /// (`BaseDocument::set_limited_quirks_mode`)
+    pub(crate) line_height_quirk: bool,
     /// acrender: `DocumentConfig::default_lang`
     pub(crate) default_lang: Option<String>,
     /// acrender: what the page says its language is, other than by `lang` (`page_language`)
@@ -77,6 +80,7 @@ impl NodeTree {
             viewport_scroll: crate::Point::ZERO,
             viewport_overflow_element: None,
             modal: None,
+            line_height_quirk: false,
             default_lang: None,
             page_language: None,
             text_generation: AtomicU64::new(1),

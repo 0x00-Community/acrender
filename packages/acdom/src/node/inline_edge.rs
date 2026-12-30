@@ -147,13 +147,22 @@ impl InlineEdge {
 
     /// Whether it has any before its content, and whether after
     pub(crate) fn sides(style: &acss::ComputedStyle) -> (bool, bool) {
+        Self::sides_with(style, true)
+    }
+
+    /// Whether it has padding or a border there
+    pub(crate) fn drawn_sides(style: &acss::ComputedStyle) -> (bool, bool) {
+        Self::sides_with(style, false)
+    }
+
+    fn sides_with(style: &acss::ComputedStyle, margins: bool) -> (bool, bool) {
         use acss::properties::keywords::{BorderStyle, Direction};
         use acss::values::calc::ComputedLp;
         use acss::values::length::ComputedMargin;
         let g = &style.groups;
         let zero =
             |lp: &ComputedLp| matches!(lp, ComputedLp::Px(v) | ComputedLp::Percent(v) if *v == 0.0);
-        let margin = |m: &ComputedMargin| matches!(m, ComputedMargin::Lp(l) if !zero(l));
+        let margin = |m: &ComputedMargin| margins && matches!(m, ComputedMargin::Lp(l) if !zero(l));
         let border = |width: f32, style: BorderStyle| {
             !matches!(style, BorderStyle::None | BorderStyle::Hidden) && width > 0.0
         };

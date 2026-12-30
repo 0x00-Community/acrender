@@ -81,18 +81,18 @@ impl LayoutPassState<'_> {
 
 /// acrender: the margins that collapse with one another where blocks end
 #[derive(Clone, Copy, Default)]
-struct Strut {
+pub(super) struct Strut {
     positive: f32,
     negative: f32,
 }
 
 impl Strut {
-    fn add(&mut self, margin: f32) {
+    pub(super) fn add(&mut self, margin: f32) {
         self.positive = self.positive.max(margin);
         self.negative = self.negative.min(margin);
     }
 
-    fn sum(self) -> f32 {
+    pub(super) fn sum(self) -> f32 {
         self.positive + self.negative
     }
 }

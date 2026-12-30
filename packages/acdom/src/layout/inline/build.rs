@@ -127,6 +127,22 @@ pub(crate) fn push_part(
     builder.push_style_modification_span(properties.iter().chain([&on_baseline]));
 }
 
+/// acrender: adds the edge of an inline element, on a line as high as `line_height` at least
+fn push_edge(
+    builder: &mut TreeBuilder<TextBrush>,
+    edge: InlineBox,
+    spacing: f32,
+    line_height: Option<parley::LineHeight>,
+) {
+    if let Some(height) = line_height {
+        push_part(builder, &[parley::StyleProperty::LineHeight(height)]);
+    }
+    push_box(builder, edge, spacing);
+    if line_height.is_some() {
+        builder.pop_style_span();
+    }
+}
+
 /// acrender: adds `item` where the letters are `spacing` apart, which is none of its own: Parley has
 /// inline boxes be letters there, Chrome does not
 pub(super) fn push_box(builder: &mut TreeBuilder<TextBrush>, item: InlineBox, spacing: f32) {
@@ -184,6 +200,8 @@ fn push_wide_spaces(
 struct TextElements {
     /// Those without text right in them whose font is not the root's
     without_text: Vec<NodeId>,
+    /// All of them, where only those with text of their own make a line higher
+    of_no_height: Vec<NodeId>,
     /// The boxes that have their middle on that of an `x`
     on_middle: Vec<NodeId>,
     /// Those whose text is not shown in all fonts as their style says, and whether it says of characters
@@ -201,15 +219,37 @@ type Spaced<'a> = (
     &'a mut Hyphenation,
 );
 
-/// acrender: adds a forced break
-fn add_break(builder: &mut TreeBuilder<TextBrush>, bidi: &mut Bidi, breaks: &mut Sources<NodeId>) {
+/// acrender: whether there is anything yet on the line that what is added to `builder` next is on
+fn has_line(
+    builder: &TreeBuilder<TextBrush>,
+    line_ends: &LineEnds,
+    last_on_line: Option<usize>,
+) -> bool {
+    !line_ends.is_at_start()
+        || last_on_line.is_some_and(|at| !builder.text()[at..].contains(super::ends_line))
+}
+
+/// acrender: adds a forced break, as high as `line_height`, or no higher than what is on its line in a
+/// document where only text makes lines higher
+fn add_break(
+    builder: &mut TreeBuilder<TextBrush>,
+    bidi: &mut Bidi,
+    breaks: &mut Sources<NodeId>,
+    line_height: Option<parley::LineHeight>,
+) {
     bidi.suspend(builder, breaks);
     // (on the baseline of the element it is in, which is moved by itself)
     builder.push_style_modification_span(&[
         parley::StyleProperty::WhiteSpaceCollapse(WhiteSpaceCollapse::Preserve),
         parley::StyleProperty::VerticalAlign(Default::default()),
     ]);
+    if let Some(height) = line_height {
+        push_part(builder, &[parley::StyleProperty::LineHeight(height)]);
+    }
     builder.push_text("\n");
+    if line_height.is_some() {
+        builder.pop_style_span();
+    }
     builder.pop_style_span();
     breaks.broken();
     bidi.resume(builder, breaks);
@@ -464,9 +504,12 @@ fn build_with_marks(
     // holds the font context until it is built)
     let mut scripts = crate::fonts::TextScripts::default();
     let root_wraps = root_node_style.is_none_or(|style| wraps(style));
+    // (a list item has the height of a line of its own beside its marker)
+    let is_item = (root_node.display_style()).is_some_and(|display| display.is_list_item());
+    let quirk = nodes.line_height_quirk && !is_item;
     let elements = add_text_scripts(
         nodes,
-        (inline_context_root_node_id, root_wraps),
+        (inline_context_root_node_id, root_wraps, quirk),
         true,
         &mut scripts,
         font_ctx,
@@ -487,6 +530,15 @@ fn build_with_marks(
         .filter_map(|id| {
             let line = crate::font_metrics::text_line(font_ctx, nodes[id].style()?, scale);
             Some((id, (line.ascent * scale, line.descent * scale)))
+        })
+        .collect();
+
+    let no_heights: super::spans::NoHeights = (elements.of_no_height.into_iter())
+        .filter_map(|id| {
+            let style = nodes[id].style().or(root_node_style)?;
+            let line = crate::font_metrics::text_line(font_ctx, style, scale);
+            let height = (line.descent * scale).round() - (line.ascent * scale).round();
+            Some((id, height))
         })
         .collect();
 
@@ -531,6 +583,16 @@ fn build_with_marks(
                 ..parley_style.clone()
             })
         });
+    let strut = match quirk {
+        true => {
+            let height = no_heights.get(&inline_context_root_node_id);
+            Some(parley::TextStyle {
+                line_height: parley::LineHeight::Absolute(height.map_or(0.0, |px| px / scale)),
+                ..parley_style.clone()
+            })
+        }
+        false => strut,
+    };
     let strut = strut.as_ref().unwrap_or(&parley_style);
     let old_end = text_layout.first_line.take().and_then(|line| line.end);
 
@@ -595,6 +657,7 @@ fn build_with_marks(
         &mut builder,
         &parley_style,
         own,
+        quirk.then_some((inline_context_root_node_id, &no_heights)),
     );
     build_inline_layout_recursive(
         &mut builder,
@@ -748,7 +811,7 @@ fn build_with_marks(
     /// holds frames. The document's faces it would be shown in are asked for
     fn add_text_scripts(
         nodes: &crate::NodeTree,
-        (node_id, root_wraps): (NodeId, bool),
+        (node_id, root_wraps, quirk): (NodeId, bool, bool),
         root: bool,
         scripts: &mut crate::fonts::TextScripts,
         font_ctx: &mut FontContext,
@@ -804,6 +867,9 @@ fn build_with_marks(
                         elements.wraps_differ |=
                             node.style().is_some_and(|style| wraps(style) != root_wraps)
                                 || (!root_wraps && element.name.local == local_name!("wbr"));
+                    }
+                    if quirk {
+                        elements.of_no_height.push(node_id);
                     }
                     // a line is as high as the first font of the elements in it, text or not
                     add(" ", Some(node));
@@ -926,7 +992,8 @@ fn build_with_marks(
                         let of = crate::node::InlineEdge::of(edge.id);
                         let styles = spans.styles();
                         let spacing = of.map_or(0.0, |edge| letter_spacing_of(styles, edge.node));
-                        push_box(builder, edge, spacing);
+                        let line = of.and_then(|of| spans.line_height_of_edge(of.node, of.end));
+                        push_edge(builder, edge, spacing, line);
                         breaks.edge(builder.text(), Object::EndEdge);
                         if let Some(of) = of {
                             mark_clone(builder, nodes, of);
@@ -969,7 +1036,9 @@ fn build_with_marks(
                 }
                 Step::Break(element) => {
                     has_more = None;
-                    add_break(builder, bidi, breaks);
+                    let has_line = has_line(builder, &line_ends, last_on_line);
+                    let line = spans.line_height_of_break(has_line);
+                    add_break(builder, bidi, breaks, line);
                     // (where the break ends in the text, until all of that is there)
                     line_breaks.extend(element.map(|element| (builder.text().len(), element)));
                     line_ends.added(builder.text());
@@ -1112,10 +1181,7 @@ fn build_with_marks(
                                         starts
                                             && ends
                                             && is_line_of_its_own(node, &nodes[styled])
-                                            && (!line_ends.is_at_start()
-                                                || last_on_line.is_some_and(|at: usize| {
-                                                    !builder.text()[at..].contains(super::ends_line)
-                                                })
+                                            && (has_line(builder, &line_ends, last_on_line)
                                                 || *has_more.get_or_insert_with(|| {
                                                     super::line_ends::has_more(
                                                         (nodes, root),
@@ -1140,10 +1206,11 @@ fn build_with_marks(
                                     }
                                     true => {
                                         bidi.hold(of(false), builder, breaks);
-                                        push_box(
+                                        push_edge(
                                             builder,
                                             edge(false),
                                             letter_spacing_of(styles, node_id),
+                                            spans.line_height_of_edge(node_id, false),
                                         );
                                         breaks.edge(builder.text(), Object::StartEdge);
                                         mark_clone(builder, nodes, of(false));
@@ -1336,32 +1403,58 @@ fn build_with_marks(
                             let last = breaks.last();
                             last.is_some_and(|last| wraps_around(nodes, root, last, parent))
                         });
-                    bidi.text(text, collapse, builder, breaks, |builder, breaks, text| {
-                        let text = match first.take().zip(text.chars().next()) {
-                            Some((overflow_wrap, c)) => {
-                                let (c, rest) = text.split_at(c.len_utf8());
-                                push_part(
+                    // (a line break behind something on its line does not make that higher)
+                    let height = spans.line_height_of_text();
+                    let after = height.is_some()
+                        && text.starts_with('\n')
+                        && collapse != WhiteSpaceCollapse::Collapse
+                        && (spans.line_height_of_break(has_line(
+                            builder,
+                            &line_ends,
+                            last_on_line,
+                        )))
+                        .is_none();
+                    let (end, text) = text.split_at(usize::from(after));
+                    let mut add = |builder: &mut TreeBuilder<TextBrush>,
+                                   breaks: &mut Sources<NodeId>,
+                                   text: &str| {
+                        bidi.text(text, collapse, builder, breaks, |builder, breaks, text| {
+                            let text = match first.take().zip(text.chars().next()) {
+                                Some((overflow_wrap, c)) => {
+                                    let (c, rest) = text.split_at(c.len_utf8());
+                                    push_part(
+                                        builder,
+                                        &[parley::StyleProperty::OverflowWrap(overflow_wrap)],
+                                    );
+                                    push(builder, c);
+                                    builder.pop_style_span();
+                                    rest
+                                }
+                                None => text,
+                            };
+                            match hyphenated || syllables.is_some() {
+                                true => hyphenation.text(
+                                    text,
+                                    (parent, letter_spacing_of(styles, styled)),
+                                    (hyphenated, syllables),
                                     builder,
-                                    &[parley::StyleProperty::OverflowWrap(overflow_wrap)],
-                                );
-                                push(builder, c);
-                                builder.pop_style_span();
-                                rest
+                                    breaks,
+                                    &mut push,
+                                ),
+                                false => push(builder, text),
                             }
-                            None => text,
-                        };
-                        match hyphenated || syllables.is_some() {
-                            true => hyphenation.text(
-                                text,
-                                (parent, letter_spacing_of(styles, styled)),
-                                (hyphenated, syllables),
-                                builder,
-                                breaks,
-                                &mut push,
-                            ),
-                            false => push(builder, text),
-                        }
-                    });
+                        });
+                    };
+                    if after {
+                        add(builder, breaks, end);
+                    }
+                    if let Some(height) = height {
+                        push_part(builder, &[parley::StyleProperty::LineHeight(height)]);
+                    }
+                    add(builder, breaks, text);
+                    if height.is_some() {
+                        builder.pop_style_span();
+                    }
                     if builder.text().len() > start {
                         line_ends.added_text(builder.text());
                     }

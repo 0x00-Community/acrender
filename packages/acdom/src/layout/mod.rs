@@ -47,6 +47,7 @@ pub(crate) mod offset; // acrender
 pub(crate) mod overflow;
 pub(crate) mod paint_tree;
 pub(crate) mod part_layers; // acrender
+pub(crate) mod quirks;
 mod ratio; // acrender
 pub(crate) mod reach;
 mod reading; // acrender
@@ -538,6 +539,9 @@ impl LayoutPassState<'_> {
             use acss::properties::keywords::Overflow::{Auto, Scroll};
             let overflow = node.style().map(|style| *style.groups.overflow_y());
             return matches!(overflow, Some(Auto | Scroll)).then_some(0.0);
+        }
+        if let Some(height) = self.doc.quirk_basis(node.id) {
+            return Some(height);
         }
         let (parent, height) = self.basis_of_height?;
         let child = node.layout_parent.get() == Some(parent) && !node.is_out_of_flow();

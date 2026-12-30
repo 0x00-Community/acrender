@@ -1,6 +1,8 @@
 //! acrender: the style spans of inline elements that are open while an inline root's text is built,
 //! which are changed where its first line ends (`layout::first_line`).
-use parley::{TextStyle, TreeBuilder, VerticalAlign, WhiteSpaceCollapse};
+use std::collections::HashMap;
+
+use parley::{LineHeight, TextStyle, TreeBuilder, VerticalAlign, WhiteSpaceCollapse};
 
 use super::build::len_with_space;
 use crate::acss_to_parley;
@@ -17,12 +19,35 @@ pub(super) enum Span {
     Inline(NodeId, [Option<VerticalAlign>; 2]),
 }
 
+/// The line heights that make no line higher than its baseline, by the elements whose fonts they are
+/// for, in device pixels
+pub(super) type NoHeights = HashMap<NodeId, f32>;
+
+/// In documents in (limited-)quirks mode an inline element counts for the height of a line only where
+/// it has text itself there (<https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk>): its
+/// span has no height, and its text one in it with that of the element
+struct LineHeights<'a> {
+    none: &'a NoHeights,
+    root: NodeId,
+    /// Of the root (in the first line and in the others) and of the spans that are open
+    root_lines: [LineHeight; 2],
+    open: Vec<LineHeight>,
+}
+
+impl LineHeights<'_> {
+    fn none(&self, of: NodeId, scale: f32) -> LineHeight {
+        LineHeight::Absolute(self.none.get(&of).map_or(0.0, |height| height / scale))
+    }
+}
+
 pub(super) struct OpenSpans<'a> {
     nodes: &'a NodeTree,
     fonts: &'a FontsOfText,
     /// Whether some of the text wraps and some does not (see `breaks`)
     mixed: bool,
     root: &'a TextStyle<'static, 'static, TextBrush>,
+    /// Where only what has text of its own makes a line higher: the line heights of what is open
+    quirk: Option<LineHeights<'a>>,
     /// While the first line has styles of its own: what is open in it
     open: Option<Vec<Span>>,
     line: Option<FirstLineText>,
@@ -39,8 +64,19 @@ impl<'a> OpenSpans<'a> {
             Option<TextStyle<'static, 'static, TextBrush>>,
             Option<(NodeId, usize)>,
         ),
+        quirk: Option<(NodeId, &'a NoHeights)>,
     ) -> Self {
-        let line = first_line.map(|style| {
+        let first_height = first_line.as_ref().map(|line| line.line_height);
+        let quirk = quirk.map(|(id, none)| LineHeights {
+            none,
+            root: id,
+            root_lines: [first_height.unwrap_or(root.line_height), root.line_height],
+            open: Vec::new(),
+        });
+        let line = first_line.map(|mut style| {
+            if let Some(quirk) = &quirk {
+                style.line_height = quirk.none(quirk.root, fonts.scale);
+            }
             builder.push_style_span(style);
             FirstLineText::ending_at(end)
         });
@@ -50,6 +86,7 @@ impl<'a> OpenSpans<'a> {
             fonts,
             mixed,
             root,
+            quirk,
             open,
             line,
         }
@@ -63,7 +100,30 @@ impl<'a> OpenSpans<'a> {
         }
     }
 
-    fn add(&self, builder: &mut TreeBuilder<TextBrush>, span: &Span) {
+    /// The line height of a forced break that is added now, which counts for the line where it is in an
+    /// element or (`has_line`) nothing is before it there
+    pub(super) fn line_height_of_break(&self, has_line: bool) -> Option<LineHeight> {
+        let of_root = self.quirk.as_ref()?.open.is_empty();
+        (self.line_height_of_text()).filter(|_| !of_root || !has_line)
+    }
+
+    /// That of an element that is open at an edge of it, which counts for the line it is on where it
+    /// has padding or a border
+    pub(super) fn line_height_of_edge(&self, node: NodeId, end: bool) -> Option<LineHeight> {
+        self.quirk.as_ref()?;
+        let (start, last) = crate::node::InlineEdge::drawn_sides(self.nodes[node].style()?);
+        let counts = if end { last } else { start };
+        self.line_height_of_text().filter(|_| counts)
+    }
+
+    /// The line height of the text that is added now, where its spans have none of their own
+    pub(super) fn line_height_of_text(&self) -> Option<LineHeight> {
+        let quirk = self.quirk.as_ref()?;
+        let of_root = quirk.root_lines[usize::from(self.open.is_none())];
+        Some(quirk.open.last().copied().unwrap_or(of_root))
+    }
+
+    fn add(&mut self, builder: &mut TreeBuilder<TextBrush>, span: &Span) {
         let styles = self.styles();
         let (Span::Contents(id) | Span::Inline(id, _)) = span;
         let node = &self.nodes[*id];
@@ -90,6 +150,10 @@ impl<'a> OpenSpans<'a> {
         if self.mixed {
             super::build::unwrapped(&mut style);
         }
+        if let Some(quirk) = &mut self.quirk {
+            quirk.open.push(style.line_height);
+            style.line_height = quirk.none(*id, self.fonts.scale);
+        }
         builder.push_style_span(style);
     }
 
@@ -102,6 +166,9 @@ impl<'a> OpenSpans<'a> {
 
     pub(super) fn pop(&mut self, builder: &mut TreeBuilder<TextBrush>) {
         builder.pop_style_span();
+        if let Some(quirk) = &mut self.quirk {
+            quirk.open.pop();
+        }
         if let Some(open) = &mut self.open {
             open.pop();
         }
@@ -166,10 +233,15 @@ impl<'a> OpenSpans<'a> {
         for _ in 0..=open.len() {
             builder.pop_style_span();
         }
-        builder.push_style_span(TextStyle {
+        let mut root = TextStyle {
             vertical_align: Default::default(),
             ..self.root.clone()
-        });
+        };
+        if let Some(quirk) = &mut self.quirk {
+            root.line_height = quirk.none(quirk.root, self.fonts.scale);
+            quirk.open.clear();
+        }
+        builder.push_style_span(root);
         for span in &open {
             self.add(builder, span);
         }

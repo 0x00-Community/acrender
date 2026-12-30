@@ -1,8 +1,8 @@
 //! acrender: quirks mode, the document mode of HTML without a doctype (or with an old one)
 //! (<https://quirks.spec.whatwg.org/>). acss takes unitless lengths, colors without `#` and
 //! classes and ids in any case; the sheet here is what Chrome adds to the user-agent styles.
-//! The quirks of layout (the percentage height and the line height calculation quirk, `html` and
-//! `body` filling the viewport) are not there.
+//! The quirks of layout are in `layout::quirks`, that of the height of lines in
+//! `layout::inline::spans`.
 
 use std::sync::LazyLock;
 
@@ -38,7 +38,16 @@ impl BaseDocument {
             true => self.add_user_agent_stylesheet(QUIRKS_SHEET.clone()),
             false => self.remove_user_agent_stylesheet(&QUIRKS_SHEET),
         }
+        self.nodes.line_height_quirk = on;
         true
+    }
+
+    /// Puts the document in limited-quirks mode, or takes it out: one with an old doctype of XHTML or
+    /// HTML 4, where only the line height calculation quirk applies
+    /// (<https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk>). To be called as
+    /// [`Self::set_quirks_mode`] is
+    pub fn set_limited_quirks_mode(&mut self, on: bool) {
+        self.nodes.line_height_quirk = on || self.quirks_mode();
     }
 
     pub fn quirks_mode(&self) -> bool {

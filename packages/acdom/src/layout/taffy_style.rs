@@ -61,6 +61,15 @@ impl crate::BaseDocument {
             let limits = self.content_limits.get(&node.id).copied();
             layout_style.content_limits = limits.unwrap_or_default();
         }
+        if !self.quirk_boxes.is_empty()
+            && let Some(quirks) = self.quirk_boxes.get(&node.id)
+        {
+            layout_style.without_margin = taffy::Line {
+                start: quirks.without_margin.start,
+                end: quirks.without_margin.end,
+            };
+            layout_style.least_height = quirks.least_height;
+        }
         if flags.contains(acss_taffy::StyleFlags::IS_ROOT) {
             layout_style.root_box = self.root_box;
         }

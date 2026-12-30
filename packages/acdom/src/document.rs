@@ -379,6 +379,8 @@ pub struct BaseDocument {
     pub(crate) content_sizes: HashMap<NodeId, IntrinsicSizes>,
     /// acrender: the minimum and maximum sizes that are of a box's contents (`layout::limits`)
     pub(crate) content_limits: HashMap<NodeId, acss_taffy::ContentLimits>,
+    /// acrender: what quirks mode makes of the boxes of the page (`layout::quirks`)
+    pub(crate) quirk_boxes: crate::layout::quirks::QuirkBoxes,
     /// acrender: the width and margins of the root element (`layout::root`)
     pub(crate) root_box: Option<acss_taffy::RootBox>,
     /// acrender: the boxes other boxes give their place (`layout::anchored`)
@@ -624,6 +626,7 @@ impl BaseDocument {
             shadows: Default::default(),
             content_sizes: HashMap::new(),
             content_limits: HashMap::new(),
+            quirk_boxes: HashMap::new(),
             root_box: None,
             anchored: Default::default(),
             too_large_across: HashMap::new(),
@@ -1070,6 +1073,7 @@ impl BaseDocument {
         self.canvas_pictures.remove(&node_id);
         self.content_sizes.remove(&node_id);
         self.content_limits.remove(&node_id);
+        self.quirk_boxes.remove(&node_id);
         self.too_large_across.remove(&node_id);
         let node = self.nodes.remove(node_id)?;
         self.acss_destroyed(node_id, &node); // acrender

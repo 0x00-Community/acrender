@@ -581,7 +581,7 @@ impl LayoutPassState<'_> {
             && (node.style()).is_some_and(|style| *style.groups.float() != Float::None)
     }
 
-    fn is_in_flow(&self, id: NodeId) -> bool {
+    pub(super) fn is_in_flow(&self, id: NodeId) -> bool {
         let node = &self.nodes[id];
         !node.is_out_of_flow()
             && !self.is_float(id)
@@ -591,7 +591,7 @@ impl LayoutPassState<'_> {
 
     /// Whether the content of `id`, which is in the flow, is in the formatting context around it, as
     /// Taffy has it
-    fn is_in_flow_of_parent(&self, id: NodeId) -> bool {
+    pub(super) fn is_in_flow_of_parent(&self, id: NodeId) -> bool {
         let style = self.child_layout_style(&self.nodes[id]);
         let overflow = style.overflow();
         style.is_block()
