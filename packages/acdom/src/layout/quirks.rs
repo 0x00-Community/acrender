@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use acss::properties::keywords::Float;
+use acss::values::length::SizeOf;
 use markup5ever::{local_name, ns};
 use taffy::{
     CoreStyle as _, Display, MaybeResolve as _, ResolveOrZero as _, TraversePartialTree as _,
@@ -160,7 +161,7 @@ impl LayoutPassState<'_> {
     fn filled_page(&self, root: NodeId, page: f32) -> Option<Page> {
         let node = &self.nodes[root];
         let style = self.child_layout_style(node);
-        let is_auto = style.size().height.is_auto();
+        let is_auto = is_auto_height(&style);
         let fills = !style.position().is_out_of_flow()
             && *style.style.groups.float() == Float::None
             && matches!(node.taffy_display(), Display::Block | Display::FlowRoot);
@@ -179,7 +180,7 @@ impl LayoutPassState<'_> {
         let body = self.doc.body_of(root).filter(|body| {
             let node = &self.nodes[*body];
             let style = self.child_layout_style(node);
-            style.size().height.is_auto()
+            is_auto_height(&style)
                 && !node.is_out_of_flow()
                 && (node.display_style()).is_some_and(|it| it.outside() != DisplayOutside::Inline)
                 && *style.style.groups.float() == Float::None
@@ -314,10 +315,11 @@ impl LayoutPassState<'_> {
         }
         let style = self.child_layout_style(node);
         let height = style.size().height;
-        if height.is_sizing_keyword() {
+        let is_auto = is_auto_height(&style);
+        if height.is_sizing_keyword() || height.is_auto() && !is_auto {
             return Around::default();
         }
-        if height.is_auto() {
+        if is_auto {
             return match node.is_out_of_flow() {
                 true => Around::default(),
                 false => Around {
@@ -466,6 +468,12 @@ impl LayoutPassState<'_> {
     }
 }
 
+/// Whether the height is `auto`: what is made from it with `calc-size()` is a height of its own here
+fn is_auto_height(style: &super::taffy_style::LayoutStyle<'_>) -> bool {
+    let is_calc = matches!(style.style.groups.height(), SizeOf::CalcSize(_));
+    style.size().height.is_auto() && !is_calc
+}
+
 fn vertical_edges(style: &super::taffy_style::LayoutStyle<'_>) -> f32 {
     let padding = style.padding().resolve_or_zero(None, resolve_calc_value);
     let border = style.border().resolve_or_zero(None, resolve_calc_value);
@@ -608,7 +616,8 @@ mod tests {
                 assert_eq!(boxes(&doc), want, "{style}");
             }
         }
-        for doc in load("<style>body { display: inline-block }</style><i>x") {
+        for style in ["display: inline-block", "height: calc-size(auto, size)"] {
+            let [doc, _] = load(&format!("<style>body {{ {style} }}</style><i>x"));
             let body = doc.query_selector("body").unwrap().unwrap();
             assert!(doc.nodes[body].unrounded_layout().size.height < 30.0);
         }
