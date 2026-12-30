@@ -78,14 +78,16 @@ impl BaseDocument {
         let natural = sizes.zoomed(style.effective_zoom());
         let object = natural.default_size(container);
         let has_area = |size: Size<f32>| size.width > 0.0 && size.height > 0.0;
-        if fit == ObjectFit::Fill || !has_area(object) || !has_area(container) {
+        if !has_area(container) || fit != ObjectFit::Fill && !has_area(object) {
             return None;
         }
         // (what has no ratio is as large as the box to fill it or to be in it)
         if matches!(fit, ObjectFit::Contain | ObjectFit::Cover) && natural.ratio.is_none() {
             return None;
         }
-        Some(place_of_object(style, container, object))
+        let place = place_of_object(style, container, object);
+        let whole = kurbo::Size::new(container.width.into(), container.height.into());
+        (place != whole.to_rect()).then_some(place)
     }
 
     /// Where the picture of the replaced element `node` is that its `overflow` does not cut in both
@@ -166,6 +168,10 @@ mod tests {
         let sized = [Some(16.0), Some(8.0), Some(2.0)];
         let shaped = [None, None, Some(2.0)];
         assert_eq!(place("", sized), None);
+        assert_eq!(
+            place("object-position: top 3px right 2px", sized),
+            Some([-2.0, 3.0, 96.0, 64.0])
+        );
         assert_eq!(
             place("object-fit: contain", sized),
             Some([0.0, 8.0, 96.0, 48.0])
