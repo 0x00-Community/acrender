@@ -901,8 +901,9 @@ impl ElementCx<'_, '_> {
                 let shade = beveled_edge_color(color, side, style == BorderStyle::Inset);
                 scene.fill(Fill::NonZero, self.transform, shade, None, area);
             }
-            BorderStyle::Dotted => self.draw_dotted_border_edge(scene, side, color, Some(area)),
-            BorderStyle::Dashed => self.draw_dashed_border_edge(scene, side, color, Some(area)),
+            BorderStyle::Dotted | BorderStyle::Dashed => {
+                self.draw_cut_border_edge(scene, side, (style, color), Some(area))
+            }
             BorderStyle::Double => {
                 // acrender: Blink's stripes, a third and two thirds of each side in, rounded
                 let outer = self
@@ -976,8 +977,9 @@ impl ElementCx<'_, '_> {
         };
         match style {
             BorderStyle::None | BorderStyle::Hidden => {}
-            BorderStyle::Dotted => self.draw_dotted_border_edge(scene, side, color, None),
-            BorderStyle::Dashed => self.draw_dashed_border_edge(scene, side, color, None),
+            BorderStyle::Dotted | BorderStyle::Dashed => {
+                self.draw_cut_border_edge(scene, side, (style, color), None)
+            }
             BorderStyle::Double => self.paint_double_side(scene, line, thickness, width1, width2),
             BorderStyle::Groove | BorderStyle::Ridge => {
                 self.paint_ridge_or_groove_side(scene, line, width1, width2)

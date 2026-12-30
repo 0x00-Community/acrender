@@ -373,6 +373,35 @@ impl CssBox {
         path
     }
 
+    /// acrender: the padding box as a closed line that starts where its top left corner ends, as Skia's
+    /// rounded rectangles do
+    pub fn padding_box_line(&self) -> BezPath {
+        use Corner::*;
+        let line = CssBoxKind::PaddingBox;
+        if self.has_corner_past(line) {
+            let mut path = self.padding_box_path();
+            path.close_path();
+            return path;
+        }
+        let corner = |path: &mut BezPath, corner| match self.is_sharp(corner, line) {
+            true => path.insert_point(self.corner(corner, line)),
+            false => self.insert_corner(
+                path,
+                corner,
+                self.corner_arc(corner, line, Direction::Clockwise),
+            ),
+        };
+        let mut first = BezPath::new();
+        corner(&mut first, TopLeft);
+        let mut path = BezPath::new();
+        path.extend(first.current_position().map(PathEl::MoveTo));
+        for at in [TopRight, BottomRight, BottomLeft, TopLeft] {
+            corner(&mut path, at);
+        }
+        path.close_path();
+        path
+    }
+
     /// Construct a bezpath drawing the frame content
     pub fn content_box_path(&self) -> BezPath {
         let mut path = BezPath::new();

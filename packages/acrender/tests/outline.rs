@@ -157,3 +157,39 @@ fn a_focus_ring_does_not_look_at_the_width() {
     assert!(none.rgba == wide.rgba);
     assert_ne!(down(&none), [WHITE; 10]);
 }
+
+/// What is drawn on the pixels of a line, as `#`, `.` for nothing, and `+` for a partly covered one
+fn cut(picture: &Picture, places: impl Iterator<Item = (u32, u32)>) -> String {
+    let mark = |(x, y)| match at(picture, x, y) {
+        RED => '#',
+        WHITE => '.',
+        _ => '+',
+    };
+    places.map(mark).collect()
+}
+
+/// The dots of a line up to 3px thick are squares, and the first one is at its top left corner
+#[test]
+fn a_thin_dotted_outline_is_made_of_squares() {
+    let picture = boxed("outline: 2px dotted red");
+    for y in [38, 39] {
+        let top = cut(&picture, (38..50).map(|x| (x, y)));
+        assert_eq!(top, "##.##..##..#");
+    }
+    // up to the other corner
+    assert_eq!(cut(&picture, (98..104).map(|x| (x, 38))), "..##..");
+    let round = boxed("outline: 6px dotted red");
+    let corner = cut(&round, (37..43).map(|x| (x, 34)));
+    assert!(!corner.contains('#'), "{corner}");
+}
+
+/// All round a box with rounded corners the dashes keep their length and only the gaps are fitted; the first
+/// starts where the top left corner ends
+#[test]
+fn the_dashes_round_a_rounded_box_start_after_its_first_corner() {
+    let picture = boxed("box-sizing: border-box; border: 3px dashed red; border-radius: 10px");
+    let top = cut(&picture, (50..66).map(|x| (x, 41)));
+    assert_eq!(&top[..6], "######");
+    assert_eq!(&top[7..8], ".");
+    assert_eq!(&top[10..15], "#####");
+}

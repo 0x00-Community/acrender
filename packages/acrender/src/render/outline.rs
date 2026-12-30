@@ -6,12 +6,12 @@
 use acde_scene::PaintScene;
 use acdom::acss::properties::keywords::{BorderStyle, OutlineStyle};
 use acdom::acss::values::outline::ComputedOutlineOffset;
-use kurbo::{Affine, BezPath, Circle, Insets, PathEl, Point, Rect, Shape as _, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Insets, PathEl, Point, Rect, Shape as _, Vec2};
 use peniko::{Color, Fill, Mix};
 
-use super::border::{dashed_ratios, sample_points_along_path};
+use super::ElementCx;
+use super::border::cut_line_around;
 use super::focus_ring::{baked_radii, region_contours};
-use super::{ElementCx, MOST_DASHES};
 use crate::color::blink_dark;
 use crate::kurbo_css::{CssBox, Edge, NonUniformRoundedRectRadii};
 use crate::values;
@@ -280,39 +280,12 @@ impl<'dom, 'a> ElementCx<'dom, 'a> {
             BorderStyle::Dotted | BorderStyle::Dashed => {
                 for contour in contours_at(width / 2.0) {
                     let middle = rounded(&contour, width / 2.0);
-                    self.draw_dashes(scene, line, &middle);
+                    let visible = self.visible_part(middle.bounding_box(), width);
+                    let cut = cut_line_around(style, &middle, (width, width), visible);
+                    scene.fill(Fill::NonZero, self.transform, color, None, &cut);
                 }
             }
         }
-    }
-
-    /// Dots or dashes along `middle`, a whole number of them, so that the last one is as far from
-    /// the first as from the one before
-    fn draw_dashes(&self, scene: &mut impl PaintScene, line: Line, middle: &BezPath) {
-        let Line { color, width, .. } = line;
-        let around = middle.perimeter(0.1);
-        let (dash, gap) = match line.style {
-            BorderStyle::Dotted => (1.0, 1.0),
-            _ => dashed_ratios(width, self.scale),
-        };
-        let count = (around / ((dash + gap) * width)).round().max(1.0);
-        let period = around / count;
-        if count > MOST_DASHES {
-            return scene.stroke(&Stroke::new(width), self.transform, color, None, middle);
-        }
-        if line.style == BorderStyle::Dashed {
-            let dash = period * dash / (dash + gap);
-            let stroke = Stroke::new(width)
-                .with_caps(kurbo::Cap::Butt)
-                .with_dashes(0.0, [dash, period - dash]);
-            return scene.stroke(&stroke, self.transform, color, None, middle);
-        }
-        let visible = self.visible_part(middle.bounding_box(), width);
-        let mut dots = BezPath::new();
-        for at in sample_points_along_path(middle, period, count as usize, visible) {
-            dots.extend(Circle::new(at, width / 2.0).to_path(0.1));
-        }
-        scene.fill(Fill::NonZero, self.transform, color, None, &dots);
     }
 
     /// This box with other edges

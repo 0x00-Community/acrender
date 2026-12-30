@@ -95,33 +95,76 @@ pub(super) fn groove_split(width: f64, edge: Edge) -> f64 {
     outer / pixels
 }
 
-/// The `(dash, gap)` lengths of a dashed border, as multiples of the border
-/// thickness.
-///
-/// Matches Chrome: borders that are at least 3px use a 2:1 dash-to-gap ratio,
-/// while thinner borders use longer dashes and gaps (3:2) so they still read as
-/// dashes rather than dots or a solid line. `thickness` and `scale` are in device
-/// pixels; the 3px threshold is applied in CSS pixels.
-pub(super) fn dashed_ratios(thickness: f64, scale: f64) -> (f64, f64) {
-    if thickness >= 3.0 * scale {
+/// The `(dash, gap)` lengths of a dashed line, as multiples of its `thickness` in device pixels: 2:1,
+/// and longer ones for a thinner line, so that they still read as dashes, as in Chrome
+fn dashed_ratios(thickness: f64) -> (f64, f64) {
+    if thickness >= 3.0 {
         (2.0, 1.0)
     } else {
         (3.0, 2.0)
     }
 }
 
-/// acrender: the dash and gap lengths of a dashed straight edge `length` long (device px), the
-/// dash-to-gap ratio kept but scaled so that the edge starts and ends with a dash (covering its
-/// corners), as in Chrome
-fn fitted_dashes(length: f64, thickness: f64, scale: f64) -> (f64, f64) {
-    let (dash_ratio, gap_ratio) = dashed_ratios(thickness, scale);
-    let dash0 = dash_ratio * thickness;
-    let gap0 = gap_ratio * thickness;
-    // acrender: `count` dashes with `count - 1` gaps between them
-    let count = ((length + gap0) / (dash0 + gap0)).round().max(1.0);
-    let r = dash_ratio / gap_ratio;
-    let gap = length / (count * r + count - 1.0);
-    (r * gap, gap)
+/// acrender: the lengths (device px) a dotted or dashed line `thickness` thick is naturally cut into:
+/// what is drawn (the dots of a thin line are squares), and the gap after it
+fn natural_cut(style: BorderStyle, thickness: f64) -> (f64, f64) {
+    let (drawn, gap) = match style {
+        BorderStyle::Dashed => dashed_ratios(thickness),
+        _ => (1.0, 1.0),
+    };
+    (drawn * thickness, gap * thickness)
+}
+
+/// acrender: whether what is drawn of such a line is cut off square, else its dots are round
+fn is_cut_square(style: BorderStyle, thickness: f64) -> bool {
+    style == BorderStyle::Dashed || thickness <= THICKEST_SQUARE_DOTS
+}
+
+/// acrender: the gap between dashes that keep their length on a closed line `length` long, as many
+/// gaps as dashes: of the two counts around the natural one that with the gap closest to `gap`
+fn gap_around(length: f64, dash: f64, gap: f64) -> f64 {
+    let fewer = (length / (dash + gap)).floor().max(1.0);
+    let gap_for = |count: f64| (length - count * dash) / count;
+    let (a, b) = (gap_for(fewer), gap_for(fewer + 1.0));
+    match b <= 0.0 || (a - gap).abs() < (b - gap).abs() {
+        true => a,
+        false => b,
+    }
+}
+
+/// acrender: a closed dotted or dashed line `thickness` thick along `middle`, starting where that starts;
+/// its dashes are drawn `drawn` wide.
+/// It is solid when two dashes leave no gap, or there are too many of them
+pub(super) fn cut_line_around(
+    style: BorderStyle,
+    middle: &BezPath,
+    (thickness, drawn): (f64, f64),
+    visible: Rect,
+) -> BezPath {
+    let length = middle.perimeter(0.1);
+    let (dash, gap) = natural_cut(style, thickness);
+    let stroked = |stroke: Stroke| kurbo::stroke(middle.iter(), &stroke, &Default::default(), 0.1);
+    let solid = Stroke::new(drawn);
+    let two = 2.0 * (dash + gap);
+    let (dash, gap) = match is_cut_square(style, thickness) {
+        true if length <= 2.0 * dash => return stroked(solid),
+        true if length <= two => (dash * length / two, gap * length / two),
+        false if length < two => (dash, length),
+        _ => (dash, gap_around(length, dash, gap)),
+    };
+    let count = length / (dash + gap);
+    if count > MOST_DASHES {
+        return stroked(solid);
+    }
+    if is_cut_square(style, thickness) {
+        return stroked(solid.with_caps(Cap::Butt).with_dashes(0.0, [dash, gap]));
+    }
+    let mut dots = BezPath::new();
+    let count = count.round().max(1.0) as usize;
+    for at in sample_points_along_path(middle, dash + gap, count, visible) {
+        dots.extend(Circle::new(at, thickness / 2.0).path_elements(0.1));
+    }
+    dots
 }
 
 /// acrender: the thickest line (device px) whose dots Chrome draws as squares
@@ -153,24 +196,6 @@ fn best_gap(length: f64, dash: f64, gap: f64) -> f64 {
         true => a,
         false => b,
     }
-}
-
-/// acrender: where the centres of the dots of a dotted straight edge `length` long fall along
-/// it (dots as wide as the edge is thick): one in each corner and the rest spread evenly
-/// between them, about two dots apart, or a single dot in the middle of a short edge. Only
-/// those from `lo` to `hi` along it, so that what shows of a very long edge is all that costs;
-/// none when more than [`MOST_DASHES`] show, the edge being drawn solid as in Chrome
-fn dot_offsets(length: f64, thickness: f64, (lo, hi): (f64, f64)) -> Option<Vec<f64>> {
-    let span = length - thickness;
-    if span <= 0.0 {
-        let middle = length / 2.0;
-        return Some(match (lo..=hi).contains(&middle) {
-            true => vec![middle],
-            false => Vec::new(),
-        });
-    }
-    let gaps = (span / (2.0 * thickness)).round().max(1.0);
-    spread_dots(length, thickness, span / gaps, (lo, hi))
 }
 
 /// acrender: how much closer (device px) than evenly Chrome has the dots of a line, so that rounding
@@ -207,7 +232,7 @@ fn spread_dots(
 /// acrender: only those in `visible`, so that what shows of a very long border is all that
 /// costs (the stretches of the path outside it are skipped whole). Callers draw the path solid
 /// instead when `count` is over [`MOST_DASHES`], as Chrome does
-pub(super) fn sample_points_along_path(
+fn sample_points_along_path(
     path: &BezPath,
     spacing: f64,
     count: usize,
@@ -360,9 +385,8 @@ fn stretches(
     })
 }
 
-/// acrender: a straight piece of a collapsed table border, or a rule between columns (CSS px,
-/// relative to the box): along
-/// the x axis (`horizontal`) or the y axis from `start` to `end`, centred across it on `at`
+/// acrender: a straight piece of a collapsed table border, a rule between columns (CSS px,
+/// relative to the box) or a side of a box: along the x axis (`horizontal`) or the y axis from `start` to `end`, centred across it on `at`
 pub(super) struct BorderPiece {
     pub(super) horizontal: bool,
     pub(super) start: f64,
@@ -436,15 +460,9 @@ impl BorderPiece {
         match style {
             BorderStyle::Dashed | BorderStyle::Dotted if !shows => {}
             // acrender: thin dots are squares, laid out as dashes are
-            BorderStyle::Dashed | BorderStyle::Dotted
-                if style == BorderStyle::Dashed || thickness <= THICKEST_SQUARE_DOTS =>
-            {
-                let (dash_ratio, gap_ratio) = match style {
-                    BorderStyle::Dashed => dashed_ratios(thickness, scale),
-                    _ => (1.0, 1.0),
-                };
-                let dash = dash_ratio * thickness;
-                let Some((dash, gap)) = piece_dashes(length, dash, gap_ratio * thickness) else {
+            BorderStyle::Dashed | BorderStyle::Dotted if is_cut_square(style, thickness) => {
+                let (dash, gap) = natural_cut(style, thickness);
+                let Some((dash, gap)) = piece_dashes(length, dash, gap) else {
                     path.extend(rect(start, end, near, far).path_elements(0.1));
                     return path;
                 };
@@ -674,13 +692,9 @@ impl ElementCx<'_, '_> {
 
                 // Dashed and dotted edges are drawn immediately as their own
                 // (clipped) shapes rather than being batched with the solid edges.
-                BorderStyle::Dotted => {
+                BorderStyle::Dotted | BorderStyle::Dashed => {
                     let clip = self.frame.border_edge_shape(edge);
-                    self.draw_dotted_border_edge(scene, edge, color, Some(&clip))
-                }
-                BorderStyle::Dashed => {
-                    let clip = self.frame.border_edge_shape(edge);
-                    self.draw_dashed_border_edge(scene, edge, color, Some(&clip))
+                    self.draw_cut_border_edge(scene, edge, (edge_style, color), Some(&clip))
                 }
 
                 // A double border is two solid lines separated by a gap, splitting
@@ -800,209 +814,61 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    /// Draw a single `dashed` border edge.
-    ///
-    /// The dashes are produced by stroking the centre line of the border with a
-    /// dash pattern (butt caps give them flat, square ends). acrender: they are
-    /// clipped to `clip` when there is one: the edge's region (mitred corners, any
-    /// border-radius), or where Blink cuts the side (render/box_border.rs).
-    pub(super) fn draw_dashed_border_edge(
-        &self,
-        scene: &mut impl PaintScene,
-        edge: Edge,
-        color: Color,
-        clip: Option<&BezPath>,
-    ) {
-        let thickness = self.edge_width(edge);
-        if thickness <= 0.0 {
-            return;
-        }
-
-        let (dash_ratio, gap_ratio) = dashed_ratios(thickness, self.scale);
-
-        // Work out the centre line to stroke and the dash/gap lengths along it.
-        let (centerline, dash, gap) = if self.frame.has_border_radius() {
-            // Rounded corners: stroke the rounded centre line running through the
-            // whole perimeter. Every edge uses the same centre line and pattern, so
-            // dashes stay continuous and aligned as they wrap around each corner.
-            // Dash and gap keep their ratio, sized so a whole number of periods fit
-            // exactly around the perimeter (kurbo merges the dash across the seam).
-            let mut centerline = self.frame.border_slice(0.0, 0.5).padding_box_path();
-            centerline.close_path();
-            let perimeter = centerline.perimeter(0.1);
-            if perimeter <= 0.0 {
-                return;
-            }
-            let period0 = (dash_ratio + gap_ratio) * thickness;
-            let count = (perimeter / period0).round().max(1.0);
-            let period = perimeter / count;
-            let dash = period * dash_ratio / (dash_ratio + gap_ratio);
-            (centerline, dash, period - dash)
-        } else {
-            // Square corners: stroke a straight line through the middle of the edge,
-            // corner to corner. Dash and gap keep their ratio but are scaled so the
-            // edge both starts and ends with a dash (covering the corners).
-            let bb = self.frame.border_box;
-            let half = thickness / 2.0;
-            let (start, end, length) = match edge {
-                Edge::Top => (
-                    Point::new(bb.x0, bb.y0 + half),
-                    Point::new(bb.x1, bb.y0 + half),
-                    bb.width(),
-                ),
-                Edge::Bottom => (
-                    Point::new(bb.x0, bb.y1 - half),
-                    Point::new(bb.x1, bb.y1 - half),
-                    bb.width(),
-                ),
-                Edge::Left => (
-                    Point::new(bb.x0 + half, bb.y0),
-                    Point::new(bb.x0 + half, bb.y1),
-                    bb.height(),
-                ),
-                Edge::Right => (
-                    Point::new(bb.x1 - half, bb.y0),
-                    Point::new(bb.x1 - half, bb.y1),
-                    bb.height(),
-                ),
-            };
-            if length <= 0.0 {
-                return;
-            }
-            let (dash, gap) = fitted_dashes(length, thickness, self.scale);
-            // acrender: too many dashes show where the edge does, and Chrome draws none (a
-            // squeezing transform; libacde would draw the edge solid, as a canvas line)
-            let visible = self.visible_part(bb, thickness);
-            let (lo, hi) = match edge {
-                Edge::Top | Edge::Bottom => (start.x.max(visible.x0), end.x.min(visible.x1)),
-                Edge::Left | Edge::Right => (start.y.max(visible.y0), end.y.min(visible.y1)),
-            };
-            if (hi - lo) / (dash + gap) > MOST_DASHES {
-                return;
-            }
-
-            let mut line = BezPath::new();
-            line.move_to(start);
-            line.line_to(end);
-            (line, dash, gap)
-        };
-
-        let stroke = Stroke::new(thickness)
-            .with_caps(Cap::Butt)
-            .with_dashes(0.0, [dash, gap]);
-        // acrender: the caller clips the dashes where Blink does
-        if let Some(clip) = clip {
-            scene.push_clip_layer(Fill::NonZero, self.transform, clip);
-        }
-        scene.stroke(&stroke, self.transform, color, None, &centerline);
-        if clip.is_some() {
-            scene.pop_layer();
-        }
-    }
-
-    /// Draw a single `dotted` border edge.
-    ///
-    /// Dots are filled circles (diameter == border thickness). Unlike dashes they
-    /// can't be produced by stroking, because kurbo doesn't emit zero-length dashes
-    /// (so a round-capped dash pattern would render nothing); drawing them
-    /// explicitly also lets us anchor a dot in each square corner. acrender: they
-    /// are clipped to `clip` when there is one, as dashes are.
     /// acrender: the part of the element's space (device px) that shows, grown by `margin`
     /// (see [`super::Screen::part`])
     pub(super) fn visible_part(&self, bounds: Rect, margin: f64) -> Rect {
         self.screen().part(self.transform, bounds, margin)
     }
 
-    pub(super) fn draw_dotted_border_edge(
+    /// Draw a single `dotted` or `dashed` border edge. acrender: it is clipped to `clip` when there is one:
+    /// the edge's region (mitred corners, any border-radius), or where Blink cuts the side
+    /// (render/box_border.rs). Round a box with rounded corners all four edges have the same line
+    /// all round it, so that its dashes go on from one to the next
+    pub(super) fn draw_cut_border_edge(
         &self,
         scene: &mut impl PaintScene,
         edge: Edge,
-        color: Color,
+        (style, color): (BorderStyle, Color),
         clip: Option<&BezPath>,
     ) {
         let thickness = self.edge_width(edge);
         if thickness <= 0.0 {
             return;
         }
-        let radius = thickness / 2.0;
-        // acrender: the dots whose centres fall here (a dot's width beyond the viewport)
-        let visible = self.visible_part(self.frame.border_box, thickness + 1.0);
-
-        let mut path = BezPath::new();
-        if self.frame.has_border_radius() {
-            // Rounded corners: dots spaced evenly around the rounded centre line so
-            // the ring wraps seamlessly around the corners.
-            let mut centerline = self.frame.border_slice(0.0, 0.5).padding_box_path();
-            centerline.close_path();
-            let perimeter = centerline.perimeter(0.1);
-            if perimeter <= 0.0 {
-                return;
-            }
-            let count = (perimeter / (2.0 * thickness)).round().max(1.0);
-            let spacing = perimeter / count;
-            if count > MOST_DASHES {
-                // acrender: too many dots all round, and Chrome draws the ring solid
-                let solid = Stroke::new(thickness);
-                path = kurbo::stroke(centerline.iter(), &solid, &Default::default(), 0.1);
-            } else {
-                for center in
-                    sample_points_along_path(&centerline, spacing, count as usize, visible)
-                {
-                    path.extend(Circle::new(center, radius).path_elements(0.1));
+        let bb = self.frame.border_box;
+        let visible = self.visible_part(bb, thickness + 1.0);
+        let path = if self.frame.has_border_radius() {
+            match is_cut_square(style, thickness) {
+                // as Blink measures it: along whole pixels, and drawn wide enough to be cut off at the
+                // border's edges
+                true => {
+                    let w = self.frame.border_width;
+                    let half = |width: f64| (width / 2.0).floor();
+                    let by = Insets::new(half(w.x0), half(w.y0), half(w.x1), half(w.y1));
+                    let line = self.frame.inset(by).padding_box_line();
+                    cut_line_around(style, &line, (thickness, thickness * 2.0), visible)
+                }
+                false => {
+                    let middle = self.frame.border_slice(0.0, 0.5).padding_box_line();
+                    cut_line_around(style, &middle, (thickness, thickness), visible)
                 }
             }
         } else {
-            // Square corners: a dot is anchored in each corner (both ends of the
-            // edge, inset by the radius so it sits snugly in the corner) and the
-            // rest are spread evenly between them.
-            let bb = self.frame.border_box;
-            let length = match edge {
-                Edge::Top | Edge::Bottom => bb.width(),
-                Edge::Left | Edge::Right => bb.height(),
+            let half = thickness / 2.0;
+            let (horizontal, start, end, at) = match edge {
+                Edge::Top => (true, bb.x0, bb.x1, bb.y0 + half),
+                Edge::Bottom => (true, bb.x0, bb.x1, bb.y1 - half),
+                Edge::Left => (false, bb.y0, bb.y1, bb.x0 + half),
+                Edge::Right => (false, bb.y0, bb.y1, bb.x1 - half),
             };
-            if length <= 0.0 {
-                return;
-            }
-            let dot_center = |along: f64| -> Point {
-                match edge {
-                    Edge::Top => Point::new(bb.x0 + along, bb.y0 + radius),
-                    Edge::Bottom => Point::new(bb.x0 + along, bb.y1 - radius),
-                    Edge::Left => Point::new(bb.x0 + radius, bb.y0 + along),
-                    Edge::Right => Point::new(bb.x1 - radius, bb.y0 + along),
-                }
+            let piece = BorderPiece {
+                horizontal,
+                start,
+                end,
+                at,
             };
-
-            let (lo, hi) = match edge {
-                Edge::Top | Edge::Bottom => (visible.x0 - bb.x0, visible.x1 - bb.x0),
-                Edge::Left | Edge::Right => (visible.y0 - bb.y0, visible.y1 - bb.y0),
-            };
-            let across = dot_center(0.0);
-            let shows = match edge {
-                Edge::Top | Edge::Bottom => (visible.y0..=visible.y1).contains(&across.y),
-                Edge::Left | Edge::Right => (visible.x0..=visible.x1).contains(&across.x),
-            };
-            if shows {
-                match dot_offsets(length, thickness, (lo, hi)) {
-                    Some(offsets) => {
-                        for along in offsets {
-                            path.extend(Circle::new(dot_center(along), radius).path_elements(0.1));
-                        }
-                    }
-                    // acrender: too many dots show, and Chrome draws the edge solid
-                    None => {
-                        let side = match edge {
-                            Edge::Top => Rect::new(bb.x0, bb.y0, bb.x1, bb.y0 + thickness),
-                            Edge::Bottom => Rect::new(bb.x0, bb.y1 - thickness, bb.x1, bb.y1),
-                            Edge::Left => Rect::new(bb.x0, bb.y0, bb.x0 + thickness, bb.y1),
-                            Edge::Right => Rect::new(bb.x1 - thickness, bb.y0, bb.x1, bb.y1),
-                        };
-                        path.extend(side.path_elements(0.1));
-                    }
-                }
-            }
-        }
-
-        // acrender: the caller clips the dots where Blink does
+            piece.path(style, thickness, 1.0, visible)
+        };
         if let Some(clip) = clip {
             scene.push_clip_layer(Fill::NonZero, self.transform, clip);
         }
