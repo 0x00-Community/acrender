@@ -298,6 +298,8 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     /// The room its scrollbars take of its padding box (physical): the vertical one of the width, the
     /// horizontal one of the height; `None` when they are over it
     pub bars: Option<taffy::Size<f32>>,
+    /// The room it leaves at the other side too (`scrollbar-gutter: stable both-edges`)
+    pub other_edge: taffy::Size<f32>,
     /// Lanes that are laid out turned over, this or those it is an item of
     #[cfg(feature = "grid")]
     pub mirror: Option<Mirror>,
@@ -349,6 +351,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             },
             least_height: None,
             bars: None,
+            other_edge: taffy::Size::ZERO,
             #[cfg(feature = "grid")]
             mirror: None,
             #[cfg(feature = "grid")]
@@ -427,10 +430,11 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
         let across = (bars.width - own).max(0.0);
         let at_left = !Frame(self.style.axes).is_vertical()
             && *self.style.groups.direction() == keywords::Direction::Rtl;
+        let other = self.other_edge;
         taffy::Rect {
-            left: if at_left { across } else { 0.0 },
-            right: if at_left { 0.0 } else { across },
-            top: 0.0,
+            left: if at_left { across } else { other.width },
+            right: if at_left { other.width } else { across },
+            top: other.height,
             bottom: (bars.height - own).max(0.0),
         }
     }
@@ -443,7 +447,8 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
 
     /// The room of its scrollbars in the axes of its layout
     pub fn room_of_bars(&self) -> taffy::Size<f32> {
-        self.size_in(self.bars.unwrap_or(taffy::Size::ZERO))
+        let bars = self.bars.unwrap_or(taffy::Size::ZERO);
+        self.size_in(bars + self.other_edge)
     }
 
     /// By how much its `content-box` size is laid out smaller, as the borders are that much wider

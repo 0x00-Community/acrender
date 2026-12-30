@@ -693,7 +693,9 @@ impl LayoutPassState<'_> {
                         .filter(|w| *w > 0.0)
                         .unwrap_or(font_size.unwrap_or(16.0) * 0.6);
                     // (the bars that the page styles are in that room)
-                    let bars = node.room_of_bars().unwrap_or(taffy::Size::ZERO);
+                    let bars = node
+                        .room_of_bars()
+                        .map_or(taffy::Size::ZERO, |(bars, other)| bars + other);
                     let bars = node.writing_mode().logical_size(bars);
                     let gutter = (textarea_scrollbar_gutter(node) - bars.width).max(0.0);
                     let style = self.layout_style_of(node);

@@ -11,6 +11,7 @@ use crate::maps::{HashMap, HashSet};
 use std::sync::Arc;
 
 use acss::properties::keywords::{BorderStyle, Overflow, Resize};
+use acss::values::ScrollbarGutter;
 use acss::values::display::Display;
 use acss::values::length::{ComputedMargin, ComputedSize, SizeOf};
 use acss::{ComputedStyle, Pseudo, Restyled, ScrollbarState};
@@ -151,6 +152,9 @@ struct Bar {
     places: Vec<(BarPart, Rect)>,
     /// How far it scrolls
     extent: f64,
+    /// Its room is there without it (`scrollbar-gutter`), and at the other side too
+    gutter: bool,
+    gutter_at_both: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -198,16 +202,24 @@ impl StyledBars {
         }
     }
 
-    /// The room they take: the vertical one of the width, the horizontal one of the height
-    fn room(&self) -> taffy::Size<f32> {
-        let of = |bar: &Bar| match bar.is_there() {
-            true => bar.thickness,
-            false => 0.0,
-        };
+    /// The thickness of the vertical one where it `counts`, and that of the horizontal one
+    fn thickness(&self, counts: impl Fn(&Bar) -> bool) -> taffy::Size<f32> {
+        let of = |bar: &Bar| if counts(bar) { bar.thickness } else { 0.0 };
         taffy::Size {
             width: of(&self.vertical),
             height: of(&self.horizontal),
         }
+    }
+
+    /// The room that is left for them at their sides: the vertical one of the width, the horizontal
+    /// one of the height
+    fn room(&self) -> taffy::Size<f32> {
+        self.thickness(|bar| bar.is_there() || bar.gutter)
+    }
+
+    /// The room that is left at the sides across from them
+    fn other_edge(&self) -> taffy::Size<f32> {
+        self.thickness(|bar| bar.gutter_at_both)
     }
 
     /// The boxes of their parts, from the lowest; each is laid out from the border box of the
@@ -287,7 +299,12 @@ impl AllStyledBars {
     /// The element `id` has another style
     pub(crate) fn styled(&mut self, id: NodeId, style: Option<&ComputedStyle>) {
         let scrolls = style.is_some_and(|style| {
-            let may = |overflow: Overflow| matches!(overflow, Overflow::Scroll | Overflow::Auto);
+            let gutter = *style.groups.scrollbar_gutter() != ScrollbarGutter::Auto;
+            let may = |overflow: Overflow| match overflow {
+                Overflow::Scroll | Overflow::Auto => true,
+                Overflow::Hidden => gutter,
+                _ => false,
+            };
             may(*style.groups.overflow_x()) || may(*style.groups.overflow_y())
         });
         let changed = match scrolls {
@@ -334,12 +351,12 @@ impl Node {
     }
 
     /// acrender: the room that its styled scrollbars take of its padding box, unless they are the
-    /// viewport's
-    pub(crate) fn room_of_bars(&self) -> Option<taffy::Size<f32>> {
+    /// viewport's: at the sides they are at, and at the ones across
+    pub(crate) fn room_of_bars(&self) -> Option<(taffy::Size<f32>, taffy::Size<f32>)> {
         let bars = &self.tree().styled_bars;
         match bars.page == Some(self.id) {
             true => None,
-            false => bars.of(self.id).map(StyledBars::room),
+            false => (bars.of(self.id)).map(|bars| (bars.room(), bars.other_edge())),
         }
     }
 
@@ -359,12 +376,20 @@ impl Node {
 
     /// The same as `layout` (physical) has them
     pub(crate) fn insets_of_bars(&self, layout: &taffy::Layout) -> taffy::Rect<f32> {
-        let bar = layout.scrollbar_size;
-        let left = bar.width > 0.0 && self.has_bar_at_left();
+        let all = layout.scrollbar_size;
+        if all == taffy::Size::ZERO {
+            return taffy::Rect::ZERO;
+        }
+        let other = (self.room_of_bars()).map_or(taffy::Size::ZERO, |(_, other)| other);
+        let bar = all.zip_map(other, |all, other| (all - other).max(0.0));
+        let (left, right) = match self.has_bar_at_left() {
+            true => (bar.width, all.width - bar.width),
+            false => (all.width - bar.width, bar.width),
+        };
         taffy::Rect {
-            left: if left { bar.width } else { 0.0 },
-            right: if left { 0.0 } else { bar.width },
-            top: 0.0,
+            left,
+            right,
+            top: all.height - bar.height,
             bottom: bar.height,
         }
     }
@@ -713,7 +738,22 @@ impl BaseDocument {
             | (AbsoluteAxis::Vertical, _, Overflow::Auto) => When::Overflowing,
             _ => When::Never,
         };
-        let scrolls = AXES.iter().any(|&axis| when(axis) != When::Never);
+        let is_scroller = !matches!(overflow.x, Overflow::Visible | Overflow::Clip);
+        let gutter = (node.style()).map_or(ScrollbarGutter::Auto, |style| {
+            *style.groups.scrollbar_gutter()
+        });
+        let gutter = if is_scroller {
+            gutter
+        } else {
+            ScrollbarGutter::Auto
+        };
+        // it is at the ends of the lines
+        let gutter_axis = match node.writing_mode().is_vertical() {
+            true => AbsoluteAxis::Horizontal,
+            false => AbsoluteAxis::Vertical,
+        };
+        let scrolls =
+            gutter != ScrollbarGutter::Auto || AXES.iter().any(|&axis| when(axis) != When::Never);
         let old = self.nodes.styled_bars.bars.get(&scroller);
         let states = AXES.map(|axis| old.map_or(State::default(), |bars| bars.bar(axis).state));
         let found = sources.into_iter().flatten().find_map(|source| {
@@ -738,7 +778,7 @@ impl BaseDocument {
                 StyledBars::default()
             }
         };
-        let room = bars.room();
+        let room = (bars.room(), bars.other_edge());
         bars.source = source;
         for (axis, style) in AXES.into_iter().zip(&styles) {
             let bar = bars.bar_mut(axis);
@@ -753,9 +793,13 @@ impl BaseDocument {
                 When::Overflowing => bar.shown,
                 When::Never => false,
             };
+            bar.gutter = gutter != ScrollbarGutter::Auto && axis == gutter_axis;
+            // (Chrome moves the page for the viewport's too)
+            bar.gutter_at_both =
+                bar.gutter && !is_page && gutter == ScrollbarGutter::StableBothEdges;
             bar.styled_for = None;
         }
-        let changed = bars.room() != room;
+        let changed = (bars.room(), bars.other_edge()) != room;
         let all = &mut self.nodes.styled_bars;
         all.bars.insert(scroller, bars);
         if is_page {
@@ -833,14 +877,16 @@ impl BaseDocument {
             return false;
         };
         let before = bars.room();
+        // what is there without them, whatever goes
+        let freed = bars.thickness(|bar| bar.is_there() && !bar.gutter);
         // none is needed where all fits without them: one may only be there for the other
         let [down, along] = [&bars.vertical, &bars.horizontal];
         let may_go = |bar: &Bar| !bar.is_there() || (bar.when == When::Overflowing && !bar.came);
-        let fits = before != taffy::Size::ZERO
+        let fits = freed != taffy::Size::ZERO
             && may_go(down)
             && may_go(along)
-            && scrolled[0].extent <= f64::from(before.height) + 0.5
-            && scrolled[1].extent <= f64::from(before.width) + 0.5;
+            && scrolled[0].extent <= f64::from(freed.height) + 0.5
+            && scrolled[1].extent <= f64::from(freed.width) + 0.5;
         for (axis, scrolled) in AXES.into_iter().zip(scrolled) {
             let bar = bars.bar_mut(axis);
             if bar.when != When::Overflowing {
@@ -911,7 +957,8 @@ impl BaseDocument {
         };
         let room = bars.room().map(f64::from);
         // a bar alone leaves a square of its thickness to the corner by which the box is resized
-        let corner = match (room.width > 0.0, room.height > 0.0) {
+        let other = bars.other_edge().map(f64::from);
+        let corner = match (bars.vertical.is_there(), bars.horizontal.is_there()) {
             (true, true) => Some(room),
             (true, false) if resizes => Some(room.map(|_| room.width)),
             (false, true) if resizes => Some(room.map(|_| room.height)),
@@ -923,8 +970,8 @@ impl BaseDocument {
             false => (area.x1 - room.width, area.x1),
         };
         let along = match at_left {
-            true => (area.x0 + taken.width, area.x1),
-            false => (area.x0, area.x1 - taken.width),
+            true => (area.x0 + taken.width, area.x1 - other.width),
+            false => (area.x0 + other.width, area.x1 - taken.width),
         };
         let beside = match at_left {
             true => (area.x0, along.0),
@@ -934,9 +981,12 @@ impl BaseDocument {
         let mut lost = Vec::new();
         for (axis, scrolled) in AXES.into_iter().zip(scrolled) {
             let place = match axis {
-                AbsoluteAxis::Vertical => {
-                    Rect::new(down.0, area.y0, down.1, area.y1 - taken.height)
-                }
+                AbsoluteAxis::Vertical => Rect::new(
+                    down.0,
+                    area.y0 + other.height,
+                    down.1,
+                    area.y1 - taken.height,
+                ),
                 AbsoluteAxis::Horizontal => Rect::new(along.0, bottom, along.1, area.y1),
             };
             let on = |part: Option<ScrollbarRef>| {

@@ -269,6 +269,86 @@ fn a_thumb_follows_the_scrolling_and_the_pointer() {
     assert_eq!(doc.hovered_scrollbar(), None);
 }
 
+/// Chrome 159
+#[test]
+fn a_gutter_is_there_without_a_scrollbar() {
+    let low = "<div style='height: 20px'></div>";
+    let tall = "<div style='height: 200px'></div>";
+    let cases: &[(&str, &str, &str)] = &[
+        ("", low, "100 100 90 100 90 100 0 0 90 20"),
+        ("overflow: hidden", low, "100 100 90 100 90 100 0 0 90 20"),
+        (
+            "overflow: auto hidden",
+            low,
+            "100 100 90 100 90 100 0 0 90 20",
+        ),
+        ("overflow: scroll", low, "100 100 90 90 90 90 0 0 90 20"),
+        (
+            "overflow: visible",
+            low,
+            "100 100 100 100 100 100 0 0 100 20",
+        ),
+        ("overflow: clip", low, "100 100 100 100 100 100 0 0 100 20"),
+        ("direction: rtl", low, "100 100 90 100 90 100 10 0 90 20"),
+        (
+            "scrollbar-width: thin",
+            low,
+            "100 100 100 100 100 100 0 0 100 20",
+        ),
+        (
+            "scrollbar-gutter: stable both-edges",
+            low,
+            "100 100 80 100 80 100 10 0 80 20",
+        ),
+        (
+            "scrollbar-gutter: stable both-edges",
+            tall,
+            "100 100 80 100 80 200 10 0 80 200",
+        ),
+        (
+            "scrollbar-gutter: stable both-edges; border: 2px solid; padding: 3px",
+            low,
+            "110 110 86 106 86 106 15 5 80 20",
+        ),
+        (
+            "display: flex",
+            "<div style='height: 20px; flex: 1'></div>",
+            "100 100 90 100 90 100 0 0 90 20",
+        ),
+        (
+            "height: 95px; overflow: auto",
+            "<div style='height: 95px; width: 90px'></div>",
+            "100 95 90 95 90 95 0 0 90 95",
+        ),
+    ];
+    for &(css, html, expected) in cases {
+        let css = format!("#s {{ scrollbar-gutter: stable; {css} }}");
+        let doc = page(&css, &format!("<div class=s id=s>{html}</div>"));
+        assert_eq!(sizes(&doc, "s"), expected, "{css}");
+    }
+    let mut doc = page("", "<div class=s id=s><div></div></div>");
+    let id = by_id(&doc, "s");
+    for (style, width) in [("scrollbar-gutter: stable", 90.0), ("", 100.0)] {
+        doc.mutate()
+            .set_attribute(id, crate::qual_name!("style"), style);
+        doc.resolve(0.0);
+        assert_eq!(doc.nodes[id].client_width(), width);
+    }
+}
+
+/// Chrome 159
+#[cfg(feature = "writing-mode")]
+#[test]
+fn the_gutter_of_vertical_lines_is_below_them() {
+    let css = "#s { scrollbar-gutter: stable; writing-mode: vertical-rl }
+         #s::-webkit-scrollbar { height: 7px }";
+    let doc = page(
+        css,
+        "<div class=s id=s><div style='width: 20px'></div></div>",
+    );
+    assert_eq!(sizes(&doc, "s"), "100 100 100 93 100 93 80 0 20 93");
+}
+
 /// Chrome 159 at 800x600, like `/own/sbar3.html`
 #[test]
 fn styled_scrollbars_of_the_viewport_take_room_of_the_page() {
