@@ -86,9 +86,11 @@ pub struct TextLayout {
     /// acrender: how wide and high all of its lines are, when some do not show, as they are broken
     /// when nothing is cut off (layout units): a box that is cut off itself still scrolls over them
     pub whole: Option<(f32, f32)>,
+    /// acrender: how high (layout units) its lines are at least, where they have atomic boxes at their ends
+    pub(crate) strut: f32,
     /// acrender: how far (layout units) under where parley has them the lines are (see
     /// [`line_part`](Self::line_part))
-    pub(crate) line_parts: Vec<f32>,
+    pub(crate) line_parts: Vec<crate::layout::inline::LinePart>,
     /// acrender: a new value (unique in the document) whenever the text is rebuilt or its lines
     /// re-broken / re-aligned, so cached paint fragments can tell (see blitz-paint `PaintCache`)
     pub generation: u64,
@@ -116,6 +118,8 @@ pub struct TextLayout {
     /// acrender: the atomic boxes with `vertical-align: middle`, with how far over the baseline of what
     /// they are in their middle is (CSS px): half the height of an `x`
     pub(crate) on_middle: std::collections::HashMap<NodeId, f32>,
+    /// acrender: the atomic boxes that `vertical-align` moves off the baseline
+    pub(crate) raised: crate::layout::inline::RaisedBoxes,
     /// acrender: where the middles of the fonts are in vertical text
     pub(crate) middles: crate::layout::inline::Middles,
     /// acrender: the text of vertical lines that stands upright in them

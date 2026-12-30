@@ -359,7 +359,11 @@ impl LayoutPassState<'_> {
             (
                 inline_layout.rtl_edges.as_deref(),
                 &inline_layout.rubies,
-                (&inline_layout.on_middle, &inline_layout.middles),
+                (
+                    &inline_layout.on_middle,
+                    &inline_layout.middles,
+                    &inline_layout.raised,
+                ),
             ),
             first_inputs,
             scale,
@@ -586,7 +590,11 @@ impl LayoutPassState<'_> {
                 (
                     inline_layout.rtl_edges.as_deref(),
                     &inline_layout.rubies,
-                    (&inline_layout.on_middle, &inline_layout.middles),
+                    (
+                        &inline_layout.on_middle,
+                        &inline_layout.middles,
+                        &inline_layout.raised,
+                    ),
                 ),
                 child_inputs,
                 scale,
@@ -1404,6 +1412,7 @@ impl LayoutPassState<'_> {
         }
 
         inline_layout.measure_line_parts(frame);
+        height += inline_layout.left_out_of_height();
         if places.is_none() {
             let (over, under) = cut_at;
             let count = inline_layout.layout.len() - usize::from(inline_layout.ends_with_no_line());
@@ -1558,6 +1567,7 @@ impl LayoutPassState<'_> {
         super::ruby::place(&mut inline_layout);
         super::emphasis::place(&mut inline_layout);
         let clones = &inline_layout.clones;
+        let part_of_box = inline_layout.parts_of_boxes();
         for (index, line) in inline_layout.layout.lines().enumerate() {
             let part = inline_layout.line_part(index);
             // acrender: nothing is seen of a line that is cut off
@@ -1567,14 +1577,17 @@ impl LayoutPassState<'_> {
                     parley::layout::PositionedLayoutItem::GlyphRun(_) => None,
                 });
                 let boxes = boxes.filter(|ibox| crate::node::InlineEdge::of(ibox.id).is_none());
-                ordinary_boxes.extend(boxes.map(|b| (None, Some(line), b.id, b.x, b.y + part)));
+                ordinary_boxes.extend(
+                    boxes.map(|b| (None, Some(line), b.id, b.x, b.y + part_of_box(index, b.id))),
+                );
             } else {
                 clones.add_pieces(&mut pieces, (index, &line, part), false);
                 for item in line.items() {
                     if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = &item
                         && crate::node::InlineEdge::of(ibox.id).is_none()
                     {
-                        ordinary_boxes.push((None, Some(line), ibox.id, ibox.x, ibox.y + part));
+                        let y = ibox.y + part_of_box(index, ibox.id);
+                        ordinary_boxes.push((None, Some(line), ibox.id, ibox.x, y));
                     }
                     let parent = |id: NodeId| {
                         let node = self.nodes.get(id)?;

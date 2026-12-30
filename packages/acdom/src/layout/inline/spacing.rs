@@ -1147,7 +1147,7 @@ impl LayoutPassState<'_> {
         let known = (
             text.rtl_edges.as_deref(),
             &text.rubies,
-            (&text.on_middle, &text.middles),
+            (&text.on_middle, &text.middles, &text.raised),
         );
         self.size_inline_boxes(&mut text.layout, known, inputs, scale);
         super::hyphens::hide(text);

@@ -147,11 +147,15 @@ pub(super) fn inline_box_inputs(
 }
 
 /// What is known of the text the boxes are in: the edges whose other side is theirs, the annotations, and
-/// where boxes on the middle of their line are
+/// where boxes on the middle of their line are, and those not on its baseline
 type KnownOfBoxes<'a> = (
     Option<&'a [u64]>,
     &'a crate::node::Rubies,
-    (&'a HashMap<NodeId, f32>, &'a super::Middles),
+    (
+        &'a HashMap<NodeId, f32>,
+        &'a super::Middles,
+        &'a super::RaisedBoxes,
+    ),
 );
 
 impl LayoutPassState<'_> {
@@ -546,7 +550,7 @@ impl LayoutPassState<'_> {
     pub(super) fn size_inline_boxes(
         &mut self,
         layout: &mut parley::Layout<TextBrush>,
-        (rtl_edges, rubies, (on_middle, middles)): KnownOfBoxes<'_>,
+        (rtl_edges, rubies, (on_middle, middles, raised)): KnownOfBoxes<'_>,
         child_inputs: LayoutInput,
         scale: f32,
     ) {
@@ -736,6 +740,7 @@ impl LayoutPassState<'_> {
                     } else {
                         (margin_box_height.max(0.0) * scale).min(f32::MAX)
                     };
+                    raised.raise(ibox);
                 }
             });
         }

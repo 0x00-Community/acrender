@@ -3,43 +3,139 @@
 //! under each other as high as they are (three of `line-height: 19.2px` end at 57.6px), and are
 //! rounded together with the box when they are painted.
 
+use std::collections::HashMap;
+
 use crate::node::{LineSpace, TextBrush, TextLayout};
-use parley::{Layout, Line};
+use parley::layout::PositionedLayoutItem;
+use parley::{BaselineShift, Layout, Line};
 
 /// Lengths are in 64ths of a device pixel, as Blink's
 const UNITS: f64 = 64.0;
 
-/// How far (device px) under where `layout` has them its lines are; nothing when none is
-fn parts_of(layout: &Layout<TextBrush>) -> Vec<f32> {
-    let mut end: Option<f64> = None;
-    let mut parts: Vec<f32> = Vec::new();
+/// How far (device px) under where Parley has them the parts of a line are
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(crate) struct LinePart {
+    top: f32,
+    /// What stands on the baseline
+    content: f32,
+    bottom: f32,
+}
+
+/// The boxes of `layout` that are at an end of their line, not on its baseline: whether at the bottom, and
+/// how high they are
+fn at_ends(layout: &Layout<TextBrush>) -> HashMap<u64, (bool, f32)> {
+    let end = |of: BaselineShift| match of {
+        BaselineShift::Top => Some(false),
+        BaselineShift::Bottom => Some(true),
+        _ => None,
+    };
+    let boxes = layout.inline_boxes();
+    let boxes = boxes.filter_map(|it| Some((it.id, (end(it.vertical_align.shift)?, it.height))));
+    boxes.collect()
+}
+
+/// How much higher `line` is than Parley has it, which rounds the heights of the boxes `at_ends`, and whether
+/// it is so over its baseline
+fn left_out(
+    line: &Line<'_, TextBrush>,
+    strut: f32,
+    at_ends: &HashMap<u64, (bool, f32)>,
+) -> (f32, bool) {
+    let (mut tops, mut bottoms, mut others) = (0.0_f32, 0.0_f32, strut);
+    for item in line.items() {
+        if let PositionedLayoutItem::InlineBox(item) = item {
+            match at_ends.get(&item.id) {
+                Some((false, height)) => tops = tops.max(*height),
+                Some((true, height)) => bottoms = bottoms.max(*height),
+                None => others = others.max(item.height),
+            }
+        }
+    }
+    let known = line.metrics().line_height;
+    let more = tops.max(bottoms).max(others) - known;
+    // (what else is in the line may make it higher)
+    match more.abs() <= 0.5 && tops.max(bottoms) > others {
+        true => (more, bottoms.round() > tops.max(others).round()),
+        false => (0.0, false),
+    }
+}
+
+/// How far (device px) under where `layout`, whose lines are as high as `strut` at least, has them its lines
+/// are; nothing when none is
+fn parts_of(layout: &Layout<TextBrush>, strut: f32) -> Vec<LinePart> {
+    let at_ends = at_ends(layout);
+    let mut end: Option<(f64, f64)> = None;
+    let mut parts: Vec<LinePart> = Vec::new();
     for (index, line) in layout.lines().enumerate() {
         let metrics = line.metrics();
         let top = f64::from(metrics.block_min_coord);
         // (one that is not right under the one before it, as beside floats, is at a place of its own)
-        let start = end.filter(|end| end.round() == top).unwrap_or(top);
-        if start != top {
-            parts.resize(index, 0.0);
-            parts.push((start - top) as f32);
+        let start = end.filter(|(_, theirs)| theirs.round() == top);
+        let start = start.unwrap_or((top, top));
+        let (more, is_over) = match at_ends.is_empty() {
+            true => (0.0, false),
+            false => left_out(&line, strut, &at_ends),
+        };
+        let part = (start.0 - top) as f32;
+        let part = LinePart {
+            top: part,
+            content: if is_over { part + more } else { part },
+            bottom: part + more,
+        };
+        if part != LinePart::default() {
+            parts.resize(index, LinePart::default());
+            parts.push(part);
         }
-        end = Some(start + (f64::from(metrics.line_height) * UNITS).round() / UNITS);
+        let height = f64::from(metrics.line_height);
+        let units = |px: f64| (px * UNITS).round() / UNITS;
+        end = Some((start.0 + units(height + f64::from(more)), start.1 + height));
     }
     parts
 }
 
 impl TextLayout {
+    /// Whether any of its atomic boxes is at an end of its line
+    pub(super) fn has_boxes_at_ends(&self) -> bool {
+        (self.layout.inline_boxes()).any(|it| it.vertical_align.is_line_relative())
+    }
+
     /// Notes the parts of a pixel of its lines, which are in `frame`
     pub(super) fn measure_line_parts(&mut self, frame: acss_taffy::Frame) {
         let is_across = !frame.is_vertical() && !LineSpace::is_upside_down(frame);
         self.line_parts = match is_across {
-            true => parts_of(&self.layout),
+            true => parts_of(&self.layout, self.strut),
             false => Vec::new(),
         };
     }
 
-    /// How far (device px) under where parley has it the `index`th line is: up to half a pixel either way
+    /// How far (device px) under where parley has it what stands on the baseline of the `index`th line is: up
+    /// to half a pixel either way, or as much for each of the lines before it that boxes at their ends make
+    /// higher than whole pixels
     pub fn line_part(&self, index: usize) -> f32 {
-        self.line_parts.get(index).copied().unwrap_or_default()
+        self.line_parts.get(index).map_or(0.0, |part| part.content)
+    }
+
+    /// The same of its atomic boxes, which some are at the ends of the lines and not on their baselines
+    pub(super) fn parts_of_boxes(&self) -> impl Fn(usize, u64) -> f32 + use<> {
+        let at_ends = match self.line_parts.is_empty() {
+            true => HashMap::new(),
+            false => at_ends(&self.layout),
+        };
+        let parts = self.line_parts.clone();
+        move |line, id| {
+            let part = parts.get(line).copied().unwrap_or_default();
+            match at_ends.get(&id) {
+                Some((false, _)) => part.top,
+                Some((true, _)) => part.bottom,
+                None => part.content,
+            }
+        }
+    }
+
+    /// How much higher (device px) its lines are together than Parley has them
+    pub(super) fn left_out_of_height(&self) -> f32 {
+        let of = |part: &LinePart| part.bottom - part.top;
+        self.line_parts.iter().map(of).sum()
     }
 
     /// How far under where it comes to by itself text on `baseline` in the `index`th line is painted, in a box
@@ -70,7 +166,10 @@ impl TextLayout {
         let metrics = line.metrics();
         Some(match self.line_parts.is_empty() {
             true => metrics.block_max_coord,
-            false => metrics.block_min_coord + self.line_part(index) + metrics.line_height,
+            false => {
+                let part = self.line_parts.get(index).copied().unwrap_or_default();
+                metrics.block_min_coord + part.bottom + metrics.line_height
+            }
         })
     }
 
@@ -143,6 +242,61 @@ mod tests {
     }
 
     /// In 64ths of a device pixel (Chrome 159 at a scale of 1 and in a window at 2)
+    /// Chrome 159
+    #[test]
+    fn lines_are_as_high_as_the_boxes_at_their_ends() {
+        let box_ = |align: &str, height: f32| {
+            format!("<i style='vertical-align: {align}; height: {height}px'></i>")
+        };
+        let (top, bottom) = (box_("top", 94.75), box_("bottom", 94.75));
+        let body = [
+            format!("{top} {top} {top} {top} {top}"),
+            format!("{bottom}<b>x</b><br>{bottom}<b>x</b>"),
+            format!("{}{}", box_("bottom", 30.3), box_("top", 40.7)),
+            format!("{}<b>x</b>{}", box_("bottom", 40.7), box_("top", 30.3)),
+            format!("{}<b>x</b>", box_("top", 23.75)),
+            format!("{}{}", box_("baseline", 50.0), box_("top", 50.4)),
+            "x".to_owned(),
+        ];
+        let html = format!(
+            "<!doctype html><style>body {{ margin: 0; font: 16px/24px sans-serif }}\
+             div {{ width: 100px }} i {{ display: inline-block; width: 40px }}</style><div>{}</div>",
+            body.join("</div><div>")
+        );
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(400, 800, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        };
+        let mut doc = test_html::load(&html, config);
+        doc.resolve(0.0);
+        let tops = |of: &str| -> Vec<f64> {
+            let found = doc.query_selector_all(of).unwrap();
+            let tops = found.iter().map(|id| doc.node_client_rects(*id)[0].y);
+            tops.collect()
+        };
+        let lines = [0.0, 284.25, 473.75, 514.4375, 555.125, 579.125, 636.125];
+        assert_eq!(tops("div"), lines);
+        let boxes = [
+            0.0,
+            0.0,
+            94.75,
+            94.75,
+            189.5,
+            284.25,
+            379.0,
+            484.140_625,
+            473.75,
+            514.4375,
+            514.4375,
+            555.125,
+            579.125,
+            579.125,
+        ];
+        assert_eq!(tops("i"), boxes);
+        let parts: Vec<f64> = tops("b").iter().map(|top| top.fract()).collect();
+        assert_eq!(parts, [0.0, 0.75, 0.125, 0.125]);
+    }
+
     #[test]
     fn a_line_is_a_number_of_times_the_rounded_font_size() {
         for (scale, font, want) in [

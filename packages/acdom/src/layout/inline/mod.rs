@@ -17,6 +17,9 @@ mod justify; // acrender
 mod layout;
 mod line_ends; // acrender
 mod line_tops; // acrender
+mod raised; // acrender
+pub(crate) use line_tops::LinePart;
+pub(crate) use raised::RaisedBoxes; // acrender // acrender
 mod ruby; // acrender
 #[cfg(feature = "floats")]
 mod shapes; // acrender

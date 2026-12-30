@@ -740,6 +740,14 @@ fn build_with_marks(
     ); // acrender
     text_layout.emphasis = // acrender
         super::Emphasis::find(nodes, &text_layout.layout, layout_ctx, font_ctx, scale);
+    let vertical = |id| text_layout.middles.around(id).is_some();
+    let root = (inline_context_root_node_id, vertical);
+    text_layout.raised =
+        super::RaisedBoxes::take_from(&mut text_layout.layout, nodes, root, font_ctx, scale);
+    let style = nodes[inline_context_root_node_id].style();
+    text_layout.strut = (style.filter(|_| text_layout.has_boxes_at_ends())).map_or(0.0, |style| {
+        crate::font_metrics::text_line(font_ctx, style, scale).height * scale
+    });
     text_layout.rubies = ruby.done(&text_layout.layout); // acrender
     text_layout.clones = super::clones::Clones::find(&text_layout.layout); // acrender
     let boxes = || (text_layout.layout.inline_boxes()).map(|ibox| (ibox.id, ibox.index));
