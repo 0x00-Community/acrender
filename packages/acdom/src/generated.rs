@@ -184,17 +184,13 @@ impl Walk {
     }
 
     /// The counter an increment or a set changes, made when there is none: among the element's
-    /// siblings, or just inside the style containment the element is in
+    /// siblings, as is one that is outside the style containment the element is in
     fn changed(&mut self, name: &str, scope: Place) -> &mut Counter {
         let contained = self.containments.len();
         let known = (self.counters.get(name))
             .and_then(|list| list.last())
             .is_some_and(|last| last.contained == contained);
         if !known {
-            let scope = self
-                .containments
-                .last()
-                .map_or(scope, |(at, _)| (*at, ITSELF));
             self.make(name, scope, 0, false, None);
         }
         let list = self.counters.get_mut(name);
@@ -740,6 +736,19 @@ mod tests {
              <p></p><div class=s><p></p><p class=q></p></div><p class=q></p>",
         );
         assert_eq!(written(&doc, "p"), ["…1", "…1", "“…2", "“…2"]);
+    }
+
+    /// As in Chrome 159
+    #[test]
+    fn a_counter_made_in_a_containment_is_seen_by_its_siblings() {
+        let doc = load(
+            "<style>body { counter-reset: a 13 } .s { contain: style } i { counter-increment: a 5 }
+             b::after { content: counter(a) }</style><div class=s><p><i></i><b></b><i></i></p><b></b>
+             <p><i></i><b></b></p><i></i><b></b><p><b></b><i></i><b></b></p><b></b></div><b></b>
+             <div class=s style='display: contents'><i></i><b></b></div>",
+        );
+        let counted = ["…5", "…13", "…5", "…5", "…5", "…10", "…10", "…13", "…18"];
+        assert_eq!(written(&doc, "b"), counted);
     }
 
     #[test]
