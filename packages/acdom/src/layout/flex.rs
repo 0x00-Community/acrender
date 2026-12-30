@@ -70,6 +70,10 @@ impl LayoutPassState<'_> {
         node_id: NodeId,
         inputs: LayoutInput,
     ) -> LayoutOutput {
+        self.lay_out_level(node_id, inputs, Self::compute_flex)
+    }
+
+    fn compute_flex(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         let inputs = self.around_edges(node_id, inputs);
         if self.finds_width_of_contents(node_id, inputs)
             && let Some(width) = self.width_of_contents(node_id, inputs)
@@ -352,6 +356,10 @@ impl LayoutPassState<'_> {
     /// Lays out a grid. As wide as its contents it is no wider than there is room for, where its tracks
     /// of `fr` would have it so
     pub(super) fn compute_grid(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        self.lay_out_level(node_id, inputs, Self::compute_grid_of)
+    }
+
+    fn compute_grid_of(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         let inputs = self.around_edges(node_id, inputs);
         if finds_width(inputs)
             && let Some(width) = self.width_of_contents(node_id, inputs)
@@ -554,7 +562,8 @@ impl LayoutPassState<'_> {
             .data
             .downcast_element()
             .is_some_and(is_replaced_element);
-        let style = self.child_layout_style(node);
+        let mut style = self.child_layout_style(node);
+        style.level = self.level_of(child);
         let margin = style.margin().resolve_or_zero(None, resolve_calc_value);
         let margins = margin.horizontal_axis_sum();
         let padding = style.padding().resolve_or_zero(None, resolve_calc_value);

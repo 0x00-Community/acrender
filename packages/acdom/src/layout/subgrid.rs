@@ -13,7 +13,7 @@
 //! Only the last lays anything out for good.
 
 use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use acss::values::flex::GapOf;
@@ -27,6 +27,7 @@ use taffy::{
 };
 
 use super::flex::{finds_width, with_width};
+use super::level::{Wish, tracks_of};
 use super::{LayoutPassState, dom_node_id, resolve_calc_value, taffy_node_id};
 use crate::{BaseDocument, NodeId};
 
@@ -63,9 +64,16 @@ struct Lent {
     areas: [Vec<Area>; 2],
     /// How large they are
     sizes: [Vec<f32>; 2],
-    /// How far down in their areas the items in it are that are aligned by their baselines, with others that
-    /// may be in other grids
-    tops: Vec<(NodeId, f32)>,
+    /// Where in their areas the items in it are that are aligned by their baselines, with others that may be in
+    /// other grids
+    tops: Vec<LevelItem>,
+}
+
+/// How far from a side of its area an item is that is aligned by its baseline, on the page
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LevelItem {
+    item: NodeId,
+    from: Rect<Option<f32>>,
 }
 
 /// The lines of a grid along one axis, from 1 for the first there is
@@ -151,8 +159,12 @@ struct Run {
     info: Option<DetailedGridInfo<String>>,
     /// Where each item starts across and how wide it is
     widths: HashMap<NodeId, (f32, f32)>,
-    /// Where those start that are aligned by their baselines
+    /// Those aligned by their baselines in its rows
+    level: HashSet<NodeId>,
+    /// Where they start
     tops: Vec<(NodeId, f32)>,
+    /// Where they are, where that is looked at
+    layouts: HashMap<NodeId, Layout>,
 }
 
 impl Run {
@@ -188,7 +200,9 @@ impl Run {
             tracks,
             info: None,
             widths: HashMap::new(),
+            level: HashSet::new(),
             tops: Vec::new(),
+            layouts: HashMap::new(),
         }
     }
 
@@ -210,7 +224,7 @@ pub(super) struct SharedTracks {
 struct Found {
     tracks: Tracks,
     widths: HashMap<NodeId, (f32, f32)>,
-    tops: Vec<(NodeId, f32)>,
+    tops: Vec<LevelItem>,
     size: Size<f32>,
 }
 
@@ -497,6 +511,58 @@ impl LayoutPassState<'_> {
         (output, run.expect("a run ends once"))
     }
 
+    /// Finds rows with their items level by their baselines, also where Taffy does not know how
+    fn run_rows(&mut self, inputs: LayoutInput, mut run: Run) -> (LayoutOutput, Run) {
+        let grid = run.grid;
+        let frame = self.nodes[grid].writing_mode();
+        let items: Vec<NodeId> = run.children.borrow().clone();
+        let wishes = items.iter().enumerate().flat_map(|(index, &item)| {
+            let around = self.nodes[item].layout_parent.get();
+            let is_empty = run.items.get(&item).is_none_or(|item| item.empty[1]);
+            let around = around.filter(|_| !is_empty).map(|id| &self.nodes[id]);
+            let wishes = around.map(|around| self.wishes_of(item, index, around, frame));
+            wishes.into_iter().flatten().filter(|wish| wish.axis == 1)
+        });
+        let wishes: Vec<Wish> = wishes.collect();
+        run.level = wishes.iter().map(|wish| wish.item).collect();
+        // (Taffy takes the alignment of an item in a grid across this one for that along the other axis)
+        let is_across = |wish: &Wish| {
+            let around = self.nodes[wish.item].layout_parent.get();
+            around
+                .is_some_and(|id| self.nodes[id].writing_mode().swaps_axes() != frame.swaps_axes())
+        };
+        if BaseDocument::are_known_to_taffy(frame, &wishes) && !wishes.iter().any(is_across) {
+            return self.run_step(inputs, run);
+        }
+        self.put_at_sides(frame, &wishes);
+        let (_, mut run) = self.run_step(inputs, run);
+        let layouts = items.iter().map(|item| run.layouts.get(item).copied());
+        let layouts: Vec<Layout> = layouts.map(Option::unwrap_or_default).collect();
+        let tracks = run.info.take().map(|info| tracks_of(&info, 1));
+        self.set_margins(grid, wishes.iter(), &layouts, &tracks.unwrap_or_default());
+        run.tops.clear();
+        let found = self.run_step(inputs, run);
+        self.forget_sides(&wishes);
+        found
+    }
+
+    /// Which of the tracks of the grid `id` are found with the items of other grids level with its own: those
+    /// that are rows of a grid around it, and its rows where they are those of a grid in it
+    pub(super) fn levels_with_others(&self, id: NodeId) -> [bool; 2] {
+        let node = &self.nodes[id];
+        let around = node.layout_parent.get().map(|id| &self.nodes[id]);
+        let swaps = around.is_some_and(|around| {
+            around.writing_mode().swaps_axes() != node.writing_mode().swaps_axes()
+        });
+        let mut levels = [false; 2];
+        let lent = self.shared.lent.get(&id);
+        levels[usize::from(!swaps)] =
+            lent.is_some_and(|lent| lent.tracks[usize::from(!swaps)].is_some());
+        let children = node.layout_children.borrow();
+        levels[1] |= (children.iter().flatten()).any(|&child| self.subs_of(id, child)[1]);
+        levels
+    }
+
     /// Lays out a grid that shares tracks
     pub(super) fn lay_out_shared_tracks(
         &mut self,
@@ -555,17 +621,29 @@ impl LayoutPassState<'_> {
         }
         let mut tops = lent.tops.clone();
         for top in rows.iter().flat_map(|rows| &rows.tops) {
-            if !tops.iter().any(|(item, _)| *item == top.0) {
+            if !tops.iter().any(|known| known.item == top.item) {
                 tops.push(*top);
             }
         }
         let mut run = Run::new(Step::Whole, &plan, tracks);
+        let frame = self.nodes[id].writing_mode();
         for item in &plan.items {
-            if let Some(&(_, top)) = tops.iter().find(|(id, _)| *id == item.id)
+            if let Some(top) = tops.iter().find(|top| top.item == item.id)
                 && let Some(item) = run.items.get_mut(&item.id)
             {
-                item.part.at_top = true;
-                item.part.margin = Some(Rect { top, ..Rect::ZERO });
+                let from = frame.logical_rect(top.from);
+                let near = frame.direction() == Direction::Ltr;
+                let side = |near: bool| match near {
+                    true => taffy::AlignItems::START,
+                    false => taffy::AlignItems::END,
+                };
+                item.part.at = [
+                    from.left
+                        .or(from.right)
+                        .map(|_| side(from.left.is_some() == near)),
+                    from.top.or(from.bottom).map(|_| side(from.top.is_some())),
+                ];
+                item.part.margin = Some(from.map(|from| from.unwrap_or(0.0)));
             }
             if item.subs != [false, false] {
                 let known = [
@@ -689,7 +767,9 @@ impl LayoutPassState<'_> {
             tracks: lent.tracks.clone(),
             info: None,
             widths: HashMap::new(),
+            level: HashSet::new(),
             tops: Vec::new(),
+            layouts: HashMap::new(),
         };
         let (_, mut run) = self.run_step(light(inputs), run);
         if self.keep_within(&children, lent, &mut run) {
@@ -1038,12 +1118,22 @@ impl LayoutPassState<'_> {
             }
             run.set_lent(item.id, given);
         }
-        let (output, run) = self.run_step(light(inputs), run);
+        let (output, run) = self.run_rows(light(inputs), run);
         let rows = run.info.map(|info| info.rows).unwrap_or_else(no_tracks);
+        let frame = self.nodes[plan.grid].writing_mode();
         let tops = run.tops.iter().filter_map(|&(id, y)| {
             let item = run.items.get(&id)?;
             let row = rows.positions.get(usize::from(item.row).checked_sub(1)?)?;
-            Some((id, y - row.start))
+            let from = Rect {
+                left: None,
+                right: None,
+                top: Some(y - row.start),
+                bottom: None,
+            };
+            Some(LevelItem {
+                item: id,
+                from: frame.physical_rect(from),
+            })
         });
         Found {
             tops: tops.collect(),
@@ -1347,7 +1437,8 @@ impl LayoutPassState<'_> {
         // (Taffy finds baselines in no room)
         let finds_baseline =
             step == Step::Rows && inputs.available_space.width == AvailableSpace::MinContent;
-        if lays_out && finds_baseline && !empty[1] {
+        let is_level = self.level_of(id)[1].is_some();
+        if lays_out && (finds_baseline || is_level) && !empty[1] {
             return None;
         }
         let edges = || {
@@ -1390,7 +1481,7 @@ impl LayoutPassState<'_> {
         let Some(run) = self.shared.runs.last() else {
             return false;
         };
-        let (step, grid) = (run.step, run.grid);
+        let step = run.step;
         if step == Step::Whole {
             return false;
         }
@@ -1398,20 +1489,15 @@ impl LayoutPassState<'_> {
             return false;
         }
         // (what aligns it by its baseline counts as its margin)
-        let top = (step == Step::Rows)
-            .then(|| {
-                let style = self.get_grid_child_style(node_id);
-                let own = style.align_self();
-                let of_grid = || {
-                    self.get_grid_container_style(taffy_node_id(grid))
-                        .align_items()
-                };
-                let is_level = own.unwrap_or_else(of_grid) == taffy::AlignItems::BASELINE;
-                let margin = style.margin().top;
-                is_level.then(|| margin.resolve_or_zero(None, resolve_calc_value))
-            })
-            .flatten();
+        let is_level = step == Step::Rows && run.level.contains(&id);
+        let top = is_level.then(|| {
+            let mut style = self.get_grid_child_style(node_id);
+            style.level = [None; 2];
+            let margin = style.margin().top;
+            margin.resolve_or_zero(None, resolve_calc_value)
+        });
         if let Some(run) = self.shared.runs.last_mut() {
+            run.layouts.insert(id, *layout);
             run.widths
                 .insert(id, (layout.location.x, layout.size.width));
             run.tops

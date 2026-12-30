@@ -12,13 +12,13 @@ use acss::values::grid::GridLanesDirection;
 use acss::values::grid::GridTemplateAreas;
 use acss_taffy::{Mirror, TurnedTracks, convert, turned_name};
 use taffy::{
-    CoreStyle as _, DetailedGridLanesInfo, GridItemStyle as _, LayoutGridContainer as _,
-    LayoutInput, LayoutOutput, LayoutPartialTree as _, NodeId, Point, Rect, ResolveOrZero as _,
-    RunMode, Size, compute_grid_lanes_layout,
+    CoreStyle as _, DetailedGridLanesInfo, GridContainerStyle as _, GridItemStyle as _,
+    LayoutGridContainer as _, LayoutInput, LayoutOutput, LayoutPartialTree as _, NodeId, Point,
+    Rect, ResolveOrZero as _, RunMode, Size, compute_grid_lanes_layout,
 };
 
 use super::{LayoutPassState, dom_node_id, resolve_calc_value};
-use crate::Node;
+use crate::{BaseDocument, Node};
 
 #[cfg(test)]
 mod tests;
@@ -104,31 +104,46 @@ fn lanes_of(
 }
 
 impl Node {
-    /// How the box is turned over, when it is lanes that go the other way
-    pub(super) fn mirror(&self) -> Option<Mirror> {
-        let groups = &self.style()?.groups;
+    /// Whether the box is laid out turned over, across and down: whether it is lanes that go the other way
+    pub(super) fn turns(&self) -> [bool; 2] {
+        let Some(style) = self.style() else {
+            return [false; 2];
+        };
         let is_lanes = matches!(
-            groups.display(),
+            style.groups.display(),
             Display::Pair {
                 inside: Inside::GridLanes,
                 ..
             }
         );
+        match *style.groups.grid_lanes_direction() {
+            GridLanesDirection::Along {
+                column,
+                track_reverse,
+                fill_reverse,
+                ..
+            } if is_lanes => match column {
+                true => [track_reverse, fill_reverse],
+                false => [fill_reverse, track_reverse],
+            },
+            _ => [false; 2],
+        }
+    }
+
+    /// How the box is turned over, when it is lanes that go the other way
+    pub(super) fn mirror(&self) -> Option<Mirror> {
+        let [across, down] = self.turns();
+        let style = self.style().filter(|_| across || down)?;
+        let groups = &style.groups;
         let GridLanesDirection::Along {
             column: columns,
             track_reverse,
-            fill_reverse,
             ..
         } = *groups.grid_lanes_direction()
         else {
             return None;
         };
-        let (across, down) = match columns {
-            true => (track_reverse, fill_reverse),
-            false => (fill_reverse, track_reverse),
-        };
-        let style = self.style()?;
-        (is_lanes && (across || down)).then(|| Mirror {
+        Some(Mirror {
             across,
             down,
             columns,
@@ -141,6 +156,22 @@ impl Node {
     }
 }
 
+impl BaseDocument {
+    /// Whether the tracks of `lanes` are columns
+    pub(super) fn are_lanes_columns(&self, lanes: &Node) -> bool {
+        let style = self.layout_style_of(lanes);
+        match style.grid_lanes_direction() {
+            taffy::GridLanesDirection::Column => true,
+            taffy::GridLanesDirection::Row => false,
+            taffy::GridLanesDirection::Normal => {
+                let columns = style.grid_template_columns().into_iter().flatten().next();
+                let rows = style.grid_template_rows().into_iter().flatten().next();
+                columns.is_some() || rows.is_none()
+            }
+        }
+    }
+}
+
 impl LayoutPassState<'_> {
     pub(super) fn mirror_of(&self, lanes: crate::NodeId) -> Option<Mirror> {
         let (of, mirror) = self.mirrored.as_ref()?;
@@ -148,6 +179,10 @@ impl LayoutPassState<'_> {
     }
 
     pub(super) fn compute_lanes(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        self.lay_out_level(node_id, inputs, Self::compute_lanes_of)
+    }
+
+    fn compute_lanes_of(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         let lanes = dom_node_id(node_id);
         let mirror = self.nodes[lanes].mirror();
         let around = std::mem::replace(
@@ -156,13 +191,13 @@ impl LayoutPassState<'_> {
         );
         let mut output = compute_grid_lanes_layout(self, node_id, inputs);
         self.mirrored = around;
-        if inputs.run_mode == RunMode::PerformLayout {
+        if inputs.run_mode == RunMode::PerformLayout && !self.is_looked_at(lanes) {
             if let Some(mirror) = mirror {
                 self.turn_back(node_id, inputs, mirror, &mut output);
             }
             if output.baselines.first.is_some() {
-                output.baselines.first =
-                    self.first_baseline_of_lanes(lanes, output.baselines.first);
+                let first = self.baseline_of_items(&self.nodes[lanes], false);
+                output.baselines.first = first.or(output.baselines.first);
             }
         }
         output
@@ -399,49 +434,5 @@ impl LayoutPassState<'_> {
             bottom: inner.bottom + padding.bottom,
         };
         info.resolve_absolute_grid_area(rows, columns, style.direction(), padding_box)
-    }
-
-    /// The first baseline of lanes, where Taffy has `found` one: the highest of those that are first in
-    /// each column, or else that of what is first in the first row
-    fn first_baseline_of_lanes(&self, lanes: crate::NodeId, found: Option<f32>) -> Option<f32> {
-        let node = &self.nodes[lanes];
-        let info = &node.element_data()?.detailed_layout_info;
-        let taffy::DetailedLayoutInfo::GridLanes(info) = info else {
-            return found;
-        };
-        let is_in_rows = info.columns().is_none();
-        if is_in_rows && node.mirror().is_none() {
-            return found;
-        }
-        let children = node.layout_children.borrow();
-        let children = children.iter().flatten().map(|&child| &self.nodes[child]);
-        let items = children.filter(|child| {
-            !child.is_out_of_flow() && child.taffy_display() != taffy::Display::None
-        });
-        // The first item of each track with a baseline, or else the first one
-        let mut first: Vec<Option<(bool, f32, &Node)>> = vec![None; info.tracks.positions.len()];
-        for (item, place) in items.zip(&info.items) {
-            let at = item.unrounded_layout().location;
-            let at = if is_in_rows { at.x } else { at.y };
-            let has_none = item.layout_data().baselines.first.is_none();
-            let tracks = usize::from(place.start).saturating_sub(1)..usize::from(place.end) - 1;
-            for first in first.get_mut(tracks).into_iter().flatten() {
-                if first.is_none_or(|(none, before, _)| (has_none, at) < (none, before)) {
-                    *first = Some((has_none, at, item));
-                }
-            }
-        }
-        let first = first.into_iter().flatten();
-        let first = first.take(if is_in_rows { 1 } else { usize::MAX });
-        let (mut baseline, mut bottom) = (None::<f32>, None::<f32>);
-        for (_, _, item) in first {
-            let least = |a: Option<f32>, b: f32| Some(a.map_or(b, |a| a.min(b)));
-            let layout = item.unrounded_layout();
-            match item.layout_data().baselines.first {
-                Some(own) => baseline = least(baseline, layout.location.y + own),
-                None => bottom = least(bottom, layout.location.y + layout.size.height),
-            }
-        }
-        baseline.or(bottom)
     }
 }

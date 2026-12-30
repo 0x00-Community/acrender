@@ -307,6 +307,10 @@ impl LayoutPassState<'_> {
 
         let mut output = self.compute_child_layout_in_current_wm(node_id, inputs, None);
         self.orthogonal_percent_basis = percent_basis;
+        if inputs.run_mode == RunMode::PerformLayout {
+            let data = self.nodes[dom_node_id(node_id)].layout_data_mut();
+            data.baselines_across = output.baselines;
+        }
         let (vertical, horizontal_axis) = match self.layout_wm.is_vertical() {
             true => (self.layout_wm, false),
             false => (parent_wm, true),

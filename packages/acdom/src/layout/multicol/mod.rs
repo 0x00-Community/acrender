@@ -602,10 +602,11 @@ impl LayoutPassState<'_> {
             let (_, y) = places.place(root.moved(f64::from(baseline) - from_top, &|_| true));
             y as f32
         });
-        let ends = self.baselines_of_columns(&root, &places);
+        let of_columns =
+            |is_last| self.baseline_of_columns(&self.nodes[id], &root, &places, is_last);
         output.baselines = taffy::Baselines {
-            first: ends.map(|ends| ends.0).or(baseline),
-            last: ends.map(|ends| ends.1).or(baseline),
+            first: of_columns(false).or(baseline),
+            last: of_columns(true).or(baseline),
         };
         output.oof_positioning_area = strip.oof_positioning_area;
 
@@ -666,55 +667,70 @@ impl LayoutPassState<'_> {
         }
     }
 
-    /// The highest first baseline of the columns of the first row that has one, and the lowest last
-    /// one of those of the last
-    fn baselines_of_columns(&self, root: &Piece, places: &Places) -> Option<(f32, f32)> {
+    /// The highest first baseline of the columns of the first row that has one, or the lowest last one of
+    /// those of the last
+    fn baseline_of_columns(
+        &self,
+        columns: &Node,
+        root: &Piece,
+        places: &Places,
+        is_last: bool,
+    ) -> Option<f32> {
         let mut baselines = Vec::new();
-        self.collect_baselines(root, &mut baselines);
-        let mut ends: Option<((usize, f64), (usize, f64))> = None;
-        for (inside, below) in baselines {
-            let own = (places.shape.of(inside).row, places.place(inside).1 + below);
-            let (first, last) = ends.unwrap_or((own, own));
-            ends = Some((
-                match own.0 < first.0 || own.0 == first.0 && own.1 < first.1 {
-                    true => own,
-                    false => first,
-                },
-                match own.0 > last.0 || own.0 == last.0 && own.1 > last.1 {
-                    true => own,
-                    false => last,
-                },
-            ));
+        self.collect_baselines(columns, root, is_last, &mut baselines);
+        if is_last {
+            baselines.reverse();
         }
-        ends.map(|((_, first), (_, last))| (first as f32, last as f32))
+        // The first that each column has, from the start or the end of it
+        let mut of_columns: Vec<(Column, f64)> = Vec::new();
+        for (inside, below) in baselines {
+            let column = places.shape.of(inside);
+            if of_columns.iter().all(|(known, _)| *known != column) {
+                of_columns.push((column, places.place(inside).1 + below));
+            }
+        }
+        let rows = of_columns.iter().map(|(column, _)| column.row);
+        let row = if is_last { rows.max() } else { rows.min() };
+        let in_row = of_columns.iter().filter(|own| Some(own.0.row) == row);
+        let found = in_row.map(|own| own.1).reduce(match is_last {
+            true => f64::max,
+            false => f64::min,
+        });
+        found.map(|found| found as f32)
     }
 
-    /// Those of what is in `piece`: a place in its column just above the baseline, which may be on the
-    /// edge that the next column starts at, and how far under that place it is
-    fn collect_baselines(&self, piece: &Piece, baselines: &mut Vec<(f64, f64)>) {
-        let above = |baseline: f64| {
-            let inside = (baseline - 1.0 / 64.0).max(piece.at.min(baseline));
-            (inside, baseline - inside)
-        };
+    /// Those of what is in `piece`, the first or the last of each box: a place in its column that is above the
+    /// baseline, which may be on the edge that the next column starts at, and how far under that place it is
+    fn collect_baselines(
+        &self,
+        columns: &Node,
+        piece: &Piece,
+        is_last: bool,
+        baselines: &mut Vec<(f64, f64)>,
+    ) {
         match &piece.inside {
             Inside::Lines(lines) => {
                 let own = lines.baselines.iter().zip(&lines.pushed);
-                baselines.extend(own.map(|(baseline, pushed)| above(piece.at + baseline + pushed)));
+                baselines.extend(own.map(|(baseline, pushed)| {
+                    let baseline = piece.at + baseline + pushed;
+                    let inside = (baseline - 1.0 / 64.0).max(piece.at.min(baseline));
+                    (inside, baseline - inside)
+                }));
             }
             Inside::Stacked(pieces) | Inside::Beside(pieces) => {
                 for piece in pieces {
                     if matches!(piece.role, Role::Flow | Role::Spanner) {
-                        crate::with_stack(|| self.collect_baselines(piece, baselines));
+                        crate::with_stack(|| {
+                            self.collect_baselines(columns, piece, is_last, baselines)
+                        });
                     }
                 }
             }
             Inside::Whole => {
-                let Some(node) = piece.node.map(|id| &self.nodes[id]) else {
-                    return;
-                };
-                let own = node.layout_data().baselines;
-                let own = [own.first, own.last].into_iter().flatten();
-                baselines.extend(own.map(|baseline| above(piece.at + f64::from(baseline))));
+                let own = piece
+                    .node
+                    .and_then(|id| self.baseline_along(columns, id, piece.height as f32, is_last));
+                baselines.extend(own.map(|own| (piece.at, f64::from(own))));
             }
         }
     }
@@ -1287,8 +1303,9 @@ impl LayoutPassState<'_> {
         if text.ends_with_no_line() {
             at.pop();
         }
+        let central = self.central_baseline_of(id);
         let baselines = (text.layout.lines().take(at.len()))
-            .map(|line| down(line.metrics().baseline.into()))
+            .map(|line| down((line.metrics().baseline - central).into()))
             .collect();
         // (not again what is cut off at the start and the end of them all)
         let cut = (f64::from(text.cut.0) / scale, f64::from(text.cut.1) / scale);

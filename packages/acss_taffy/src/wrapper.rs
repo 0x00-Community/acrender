@@ -298,6 +298,8 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     /// How it is laid out in a grid that shares its tracks
     #[cfg(feature = "grid")]
     pub part: GridPart,
+    /// Which side of its line or its area it is at, across and down, to be level with others by its baseline
+    pub level: [Option<crate::LevelSide>; 2],
     /// The writing mode of the algorithm laying this box out
     #[cfg(feature = "writing-mode")]
     pub layout_wm: Frame,
@@ -339,6 +341,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
             borrowed: [None, None],
             #[cfg(feature = "grid")]
             part: GridPart::default(),
+            level: [None; 2],
             #[cfg(feature = "writing-mode")]
             layout_wm,
             #[cfg(feature = "writing-mode")]
@@ -1160,14 +1163,14 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
                     taffy::LengthPercentageAuto::length(own.unwrap_or(0.0) + more)
                 }
             };
-            return taffy::Rect {
+            return self.leveled(taffy::Rect {
                 left: side(margin.left, more.left),
                 right: side(margin.right, more.right),
                 top: side(margin.top, more.top),
                 bottom: side(margin.bottom, more.bottom),
-            };
+            });
         }
-        margin
+        self.leveled(margin)
     }
 
     #[inline]
@@ -1433,6 +1436,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::FlexboxItemStyle for TaffyAcssStyl
         }
         if self.flags.contains(StyleFlags::IN_LEGACY_BOX) {
             return None;
+        }
+        if let Some(side) = self.level[0].or(self.level[1]) {
+            return Some(side.alignment);
         }
         self.self_alignment(
             *self.style.groups.align_self(),
@@ -1839,11 +1845,17 @@ impl<T: Deref<Target = ComputedStyle>> taffy::GridItemStyle for TaffyAcssStyle<'
 
     #[inline]
     fn align_self(&self) -> Option<taffy::AlignSelf> {
-        if self.content_limits.at_start || self.part.at_top {
+        if self.content_limits.at_start {
             return Some(taffy::AlignSelf::START);
+        }
+        if self.part.at[1].is_some() {
+            return self.part.at[1];
         }
         if self.part.fills[1] {
             return Some(taffy::AlignSelf::STRETCH);
+        }
+        if let Some(side) = self.level[1] {
+            return Some(side.alignment);
         }
         let block_axis = !self.align_axis_is_inline();
         let value = self.alignment_in_lanes(*self.style.groups.align_self(), block_axis);
@@ -1853,8 +1865,14 @@ impl<T: Deref<Target = ComputedStyle>> taffy::GridItemStyle for TaffyAcssStyle<'
 
     #[inline]
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
+        if self.part.at[0].is_some() {
+            return self.part.at[0];
+        }
         if self.part.fills[0] {
             return Some(taffy::AlignSelf::STRETCH);
+        }
+        if let Some(side) = self.level[0] {
+            return Some(side.alignment);
         }
         let block_axis = self.align_axis_is_inline();
         let value = self.alignment_in_lanes(*self.style.groups.justify_self(), block_axis);

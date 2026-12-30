@@ -1362,7 +1362,6 @@ impl Node {
 
     /// Whether the node is a flex container with a column `flex-direction`, i.e. aligns its
     /// children's `align-self` in its inline axis.
-    #[cfg(feature = "writing-mode")]
     pub(crate) fn is_column_flex_container(&self) -> bool {
         self.style().is_some_and(|s| {
             Display::from_acss(*s.groups.display()).inside() == DisplayInside::Flex

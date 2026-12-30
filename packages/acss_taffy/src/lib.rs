@@ -6,12 +6,14 @@
 //! [`resolve_calc_value`] when resolving lengths during layout.
 
 mod frame;
+mod level;
 #[cfg(feature = "grid")]
 mod subgrid;
 #[cfg(feature = "grid")]
 mod turned;
 mod wrapper;
 pub use frame::Frame;
+pub use level::{LevelSide, level_by_last};
 #[cfg(feature = "grid")]
 pub use subgrid::{BorrowedTracks, GridPart, add_names, is_subgrid, span_of_names};
 #[cfg(feature = "grid")]

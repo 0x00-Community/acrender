@@ -39,6 +39,7 @@ pub(crate) mod ink; // acrender
 pub(crate) mod inline;
 pub(crate) mod lanes;
 mod last_baseline; // acrender
+mod level; // acrender
 pub(crate) mod limits; // acrender
 pub(crate) mod list;
 pub mod multicol; // acrender
@@ -144,6 +145,8 @@ pub(crate) struct LayoutPassState<'doc> {
     mirrored: Option<(crate::NodeId, acss_taffy::Mirror)>,
     /// acrender: the grids that share their tracks with those in them
     shared: subgrid::SharedTracks,
+    /// acrender: the items that are level with others by their baselines
+    levels: level::Levels,
     /// acrender: the multi-column containers whose content is being laid out in one column
     column_flows: Vec<multicol::ColumnFlow>,
     /// acrender: the boxes whose content is being laid out as it is cut off
@@ -206,6 +209,7 @@ impl<'doc> LayoutPassState<'doc> {
             measured: None,
             mirrored: None,
             shared: subgrid::SharedTracks::default(),
+            levels: level::Levels::default(),
             column_flows: Vec::new(),
             clamp_flows: Vec::new(),
             sized_contents: None,
@@ -1300,7 +1304,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
 
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
         // acrender: the tracks are found before anything is where it stays
-        if self.note_in_step(node_id, layout) {
+        if self.note_in_step(node_id, layout) || self.note_level(node_id, layout) {
             return;
         }
         let node = self.node_from_id(node_id);
@@ -1585,6 +1589,7 @@ impl taffy::LayoutFlexboxContainer for LayoutPassState<'_> {
         if self.is_sized_across(child, &style) {
             style.flags |= acss_taffy::StyleFlags::SIZED_ACROSS;
         }
+        style.level = self.level_of(child.id);
         style
     }
 }
@@ -1616,6 +1621,7 @@ impl taffy::LayoutGridContainer for LayoutPassState<'_> {
         if let Some(part) = self.part_of(dom_node_id(child_node_id)) {
             style.part = part;
         }
+        style.level = self.level_of(child.id);
         style
     }
 
@@ -1625,6 +1631,9 @@ impl taffy::LayoutGridContainer for LayoutPassState<'_> {
         detailed_grid_info: taffy::DetailedGridInfo<String>,
     ) {
         let Some(detailed_grid_info) = self.keep_tracks(node_id, detailed_grid_info) else {
+            return;
+        };
+        let Some(detailed_grid_info) = self.note_tracks(node_id, detailed_grid_info) else {
             return;
         };
         let node = self.node_from_id_mut(node_id);
@@ -1638,6 +1647,9 @@ impl taffy::LayoutGridContainer for LayoutPassState<'_> {
         node_id: NodeId,
         info: taffy::DetailedGridLanesInfo<String>,
     ) {
+        let Some(info) = self.note_lanes(node_id, info) else {
+            return;
+        };
         if let Some(element) = self.node_from_id_mut(node_id).element_data_mut() {
             element.detailed_layout_info = DetailedLayoutInfo::GridLanes(Box::new(info));
         }

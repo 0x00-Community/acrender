@@ -177,6 +177,9 @@ pub struct LayoutData {
     pub measured_baselines: MeasuredBaselines,
     /// acrender: the baselines of the last layout
     pub baselines: taffy::Baselines,
+    /// acrender: those of its own lines, where these run across those of the box around it, which has none
+    /// of them
+    pub baselines_across: taffy::Baselines,
     /// acrender: the sizes of its contents alone (`layout::limits`), which `cache` has no place for:
     /// its entries are all of one sizing mode
     pub content_cache: Option<Box<Cache>>,
@@ -328,6 +331,7 @@ impl LayoutData {
             cache: Cache::new(),
             measured_baselines: MeasuredBaselines(Vec::new()),
             baselines: taffy::Baselines::NONE,
+            baselines_across: taffy::Baselines::NONE,
             content_cache: None,
             no_width_cache: None,
             height_around: None,

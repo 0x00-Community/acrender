@@ -51,8 +51,8 @@ pub struct GridPart {
     pub margin: Option<taffy::Rect<f32>>,
     /// Whether it is as wide and as high as its area, whatever its style says
     pub fills: [bool; 2],
-    /// Whether it is at the top of its area
-    pub at_top: bool,
+    /// Which side of its area it is at, across and down, whatever its style says
+    pub at: [Option<taffy::AlignItems>; 2],
     /// How it is aligned (across and down) where its style leaves that to its container
     pub alignment: Option<(taffy::AlignItems, taffy::AlignItems)>,
 }
