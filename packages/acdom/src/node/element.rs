@@ -1484,7 +1484,7 @@ pub enum MarkerShape {
     Disc,
     Circle,
     Square,
-    /// The triangle of a disclosure, by the side it points to
+    /// The triangle of a disclosure, by the side of its line it points to
     Triangle(Pointing),
 }
 
@@ -1527,7 +1527,7 @@ impl MarkerSymbol {
     pub(crate) fn advance(&self) -> f32 {
         match self.is_bullet() {
             true => self.size() + 1.0 + self.em,
-            false => self.em * 0.86,
+            false => self.size() + self.em * 0.4,
         }
     }
 

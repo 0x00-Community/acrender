@@ -71,3 +71,53 @@ fn a_tall_marker_takes_the_text_down() {
     assert_eq!(large[0].1, large[1].1);
     assert_eq!(large[1].1 - small[1].1, 7.0);
 }
+
+/// The triangle of a disclosure points along the line where it is closed and to where the blocks go where it
+/// is open, 0.4em before the text
+#[cfg(feature = "writing-mode")]
+#[test]
+fn the_triangle_of_a_disclosure_turns_with_its_line() {
+    // (its corners from the middle of its box)
+    let pointing = |style: &str, open: &str| {
+        let mut doc = support::resolved(&format!(
+            "<style>body {{ margin: 0; font: 100px monospace; {style} }}</style>\
+             <details {open}><summary>x</summary></details>"
+        ));
+        let mut scene = Scene::new();
+        acrender::paint_scene(&mut scene, &mut doc, 1.0, 800, 600, 0, 0);
+        let triangle = scene.commands.iter().find_map(|c| match c {
+            RenderCommand::Fill(fill) => {
+                let path = fill.transform * fill.shape.to_path(0.1);
+                (path.elements().len() == 4).then_some(path)
+            }
+            _ => None,
+        });
+        let path = triangle.expect("a triangle");
+        let tip = match path.elements()[1] {
+            kurbo::PathEl::LineTo(tip) => tip,
+            other => panic!("{other:?}"),
+        };
+        let away = tip - path.bounding_box().center();
+        match away.x.abs() > away.y.abs() {
+            true if away.x > 0.0 => "right",
+            true => "left",
+            false if away.y > 0.0 => "down",
+            false => "up",
+        }
+    };
+    for (style, closed, open) in [
+        ("", "right", "down"),
+        ("direction: rtl", "left", "down"),
+        ("writing-mode: vertical-rl", "down", "left"),
+        ("writing-mode: vertical-lr", "down", "right"),
+        ("writing-mode: vertical-rl; direction: rtl", "up", "left"),
+        ("writing-mode: sideways-lr", "up", "right"),
+    ] {
+        assert_eq!(pointing(style, ""), closed, "{style}");
+        assert_eq!(pointing(style, "open"), open, "{style} open");
+    }
+    let drawn =
+        drawn("<style>body { margin: 0; font: 100px monospace }</style><details><summary>x");
+    let gap = drawn[1].0 - drawn[0].0;
+    assert!((gap - 106.0).abs() < 0.1, "{drawn:?}");
+}

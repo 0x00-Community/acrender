@@ -174,22 +174,15 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
                 "disc" => symbol(MarkerShape::Disc),
                 "circle" => symbol(MarkerShape::Circle),
                 "square" => symbol(MarkerShape::Square),
+                // where the blocks go, which in `vertical-lr` is over its lines
                 "disclosure-open" => symbol(MarkerShape::Triangle(match *groups.writing_mode() {
-                    WritingMode::HorizontalTb => Pointing::Down,
-                    WritingMode::VerticalRl | WritingMode::SidewaysRl => Pointing::Left,
-                    _ => Pointing::Right,
+                    WritingMode::VerticalLr => Pointing::Up,
+                    _ => Pointing::Down,
                 })),
-                "disclosure-closed" => {
-                    let vertical = *groups.writing_mode() != WritingMode::HorizontalTb;
-                    symbol(MarkerShape::Triangle(
-                        match (vertical, *groups.direction()) {
-                            (false, Direction::Ltr) => Pointing::Right,
-                            (false, Direction::Rtl) => Pointing::Left,
-                            (true, Direction::Ltr) => Pointing::Down,
-                            (true, Direction::Rtl) => Pointing::Up,
-                        },
-                    ))
-                }
+                "disclosure-closed" => symbol(MarkerShape::Triangle(match *groups.direction() {
+                    Direction::Ltr => Pointing::Right,
+                    Direction::Rtl => Pointing::Left,
+                })),
                 _ => Marker::String(doc.marker_text(item, kind)),
             },
             kind @ ListStyleType::Symbols(..) => Marker::String(doc.marker_text(item, kind)),

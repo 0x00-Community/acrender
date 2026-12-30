@@ -882,14 +882,14 @@ impl ElementCx<'_, '_> {
         if arrow <= 0.0 {
             return;
         }
-        // acrender: Chrome's arrow is 8px wide and 4px high whatever the font, a line of 1px that a
+        // acrender: Chrome's arrow is 8px wide and 4px high whatever the font, a line of 2px that a
         // zoom does not widen, in the middle of the theme's room for it inside the border (not the
-        // padding), as high up as the middle of the box (`ThemePainterDefault::SetupMenuListArrow`)
+        // padding) and a whole number of pixels from that, as high up as the middle of the box (`ThemePainterDefault::SetupMenuListArrow`)
         let zoom = f64::from(self.style.effective_zoom()) * self.scale;
         let (width, height) = (8.0 * zoom, 4.0 * zoom);
         let frame = in_lines(self.frame.border_box);
         let inside = in_lines(self.frame.padding_box);
-        let beside = (arrow - zoom - width) / 2.0;
+        let beside = ((arrow - zoom - width) / 2.0).ceil();
         let x = match rtl {
             true => inside.x0 + beside,
             false => inside.x1 - beside - width,
@@ -903,7 +903,7 @@ impl ElementCx<'_, '_> {
         chevron.move_to((x, ends));
         chevron.line_to((x + width / 2.0, tip));
         chevron.line_to((x + width, ends));
-        let stroke = Stroke::new(self.scale).with_caps(Cap::Butt);
+        let stroke = Stroke::new(2.0 * self.scale).with_caps(Cap::Butt);
         let is_cut = x < frame.x0 || x + width > frame.x1 || height > frame.height();
         if is_cut {
             scene.push_clip_layer(Fill::NonZero, transform, &frame);

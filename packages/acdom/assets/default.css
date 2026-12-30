@@ -127,6 +127,15 @@ a[href]:active {
     color: ActiveText;
 }
 
+/* acrender: as in Chrome's sheets, whatever the pointer is over what a link is in, but in text that is edited */
+:any-link {
+    cursor: pointer;
+}
+
+a:any-link:read-write {
+    cursor: text;
+}
+
 /* https://html.spec.whatwg.org/#bidi-rendering */
 input[type=tel]:dir(ltr) {
     direction: ltr;
@@ -188,7 +197,6 @@ input[type="range" i] {
     appearance: auto;
     padding: initial;
     border: initial;
-    background-color: initial;
     margin: 2px;
 }
 
@@ -228,6 +236,7 @@ button {
     text-indent: 0;
     text-shadow: none;
     text-align: start;
+    text-rendering: auto;
 }
 
 /* acrender: Chrome's borders and padding (its text field theme pads the content 2px on each side);
@@ -257,6 +266,16 @@ textarea,
 select,
 button {
     color: FieldText;
+}
+
+/* acrender: Chrome's: the name of the chosen file is in the page's colour, and a slider has the background
+   of a field once it is not native */
+input[type="file" i] {
+    color: inherit;
+}
+
+input[type="range" i] {
+    color: light-dark(#101010, #FFFFFF);
 }
 
 /* acrender: as in Chrome's html.css, whatever the pointer is over what a control is in */
@@ -550,6 +569,11 @@ textarea:disabled {
     background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3));
 }
 
+input[type="range" i]:disabled {
+    color: #C5C5C5;
+    background-color: transparent;
+}
+
 button:disabled,
 ::scroll-button(*):disabled,
 input:disabled::file-selector-button,
@@ -603,6 +627,7 @@ input[type="file" i] {
    as in Chrome has the input's font size */
 ::file-selector-button {
     appearance: auto;
+    color: ButtonText;
     font: 13.333333px Arial, "Liberation Sans", Arimo, sans-serif;
     font-size: inherit;
     letter-spacing: normal;

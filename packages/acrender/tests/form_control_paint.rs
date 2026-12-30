@@ -711,14 +711,14 @@ fn arrow(html: &str) -> Rect {
 
 #[test]
 fn a_drop_down_box_s_arrow_is_chrome_s_whatever_the_font_and_the_padding() {
-    // Chrome 159: 8 by 4 px, half of what the theme's room has left from the border, as high up as
-    // the middle of the box, on the other side in right-to-left text; it grows with the zoom only
+    // Chrome 159: 8 by 4 px, half of what the theme's room has left from the border in whole pixels, as
+    // high up as the middle of the box, on the other side in right-to-left text; it grows with the zoom only
     let room = if cfg!(target_os = "macos") {
         11.0
     } else {
         15.0
     };
-    let gap = (room - 8.0) / 2.0;
+    let gap = |zoom: f64| ((room - 8.0) / 2.0 * zoom).ceil() / zoom;
     let css = "body { margin: 0 } select { display: block; margin: 0; box-sizing: border-box; \
                width: 100px; height: 40px; border: 5px solid; font-size: 13px }";
     let at = |style: &str| {
@@ -726,13 +726,14 @@ fn a_drop_down_box_s_arrow_is_chrome_s_whatever_the_font_and_the_padding() {
             "<style>{css}</style><select style='{style}'><option>S</select>"
         ))
     };
-    let right = Rect::new(95.0 - gap - 8.0, 18.0, 95.0 - gap, 22.0);
+    let right_at = |zoom| Rect::new(87.0 - gap(zoom), 18.0, 95.0 - gap(zoom), 22.0);
+    let right = right_at(1.0);
     for style in ["", "padding: 7px", "font-size: 30px"] {
         assert!(near(at(style), right), "{style} {:?}", at(style));
     }
-    let left = Rect::new(5.0 + gap, 18.0, 13.0 + gap, 22.0);
+    let left = Rect::new(5.0 + gap(1.0), 18.0, 13.0 + gap(1.0), 22.0);
     assert!(near(at("direction: rtl"), left));
-    let zoomed = right.scale_from_origin(2.0);
+    let zoomed = right_at(2.0).scale_from_origin(2.0);
     assert!(near(at("zoom: 2"), zoomed), "{:?}", at("zoom: 2"));
 }
 
@@ -999,12 +1000,14 @@ fn a_styled_slider_shows_the_boxes_of_its_parts() {
     );
     let drawn = |id| within(&marks, box_of(&doc, id));
     let a = drawn("a");
-    assert_eq!(a.len(), 2, "{a:?}");
-    assert_fill(a[0], Rect::new(10.0, 10.0, 110.0, 30.0), YELLOW, "track");
-    assert_fill(a[1], Rect::new(30.0, 10.0, 50.0, 30.0), RED, "thumb");
+    assert_eq!(a.len(), 3, "{a:?}");
+    let track = Rect::new(10.0, 10.0, 110.0, 30.0);
+    assert_fill(a[0], track, WHITE, "a field's background");
+    assert_fill(a[1], track, YELLOW, "track");
+    assert_fill(a[2], Rect::new(30.0, 10.0, 50.0, 30.0), RED, "thumb");
     let c = drawn("c");
     assert_fill(
-        c[1],
+        c[2],
         Rect::new(70.0, 90.0, 90.0, 110.0),
         RED,
         "from the right",
