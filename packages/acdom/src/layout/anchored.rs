@@ -1774,6 +1774,21 @@ mod tests {
     }
 
     #[test]
+    fn a_box_whose_anchor_is_no_longer_asked_goes_back() {
+        let mut doc = page(
+            "#box { left: anchor(--in right); width: 20px; height: 20px }
+             #box.x { left: auto; right: anchor(--none left) }",
+            "<div id=in style='anchor-name: --in; width: 40px; height: 40px'></div><div id=box></div>",
+        );
+        assert_eq!(rect(&doc, "box")[0], 40.0);
+        let class = markup5ever::QualName::new(None, markup5ever::ns!(), "class".into());
+        let anchored = doc.get_element_by_id("box").unwrap();
+        doc.mutate().set_attribute(anchored, class, "x");
+        doc.resolve(0.0);
+        assert_eq!(rect(&doc, "box")[0], 0.0);
+    }
+
+    #[test]
     fn a_box_stays_where_it_was_shown_while_it_fits_there() {
         let css =
             "#box { position-area: top; position-try-fallbacks: bottom } #anchor { top: 10px }";

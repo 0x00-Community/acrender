@@ -315,7 +315,13 @@ impl BaseDocument {
         };
         // acrender: custom property maps only feed var(), whose results are in the other fields: compare what is drawn
         let drawn_same = match (&data.style, &new) {
-            (Some(old), Some(new)) => Arc::ptr_eq(old, new) || old.same_with(new, &mut |_, _| true),
+            // (what `anchor()` gives is not in the style yet)
+            (Some(old), Some(new)) => {
+                Arc::ptr_eq(old, new)
+                    || !old.is_anchored()
+                        && !new.is_anchored()
+                        && old.same_with(new, &mut |_, _| true)
+            }
             (None, None) => true,
             _ => false,
         };
