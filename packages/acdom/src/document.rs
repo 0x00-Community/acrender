@@ -3272,10 +3272,13 @@ impl BaseDocument {
         // Resolve the offsetParent up through the inline elements around this one to the inline
         // root (the root itself if it is positioned) and above
         // Make the position relative to the offsetParent's padding edge
-        if let Some(parent) = node
+        let parent = node
             .offset_parent()
-            .filter(|parent| !parent.is_static_body())
-        {
+            .filter(|parent| !parent.is_static_body());
+        let (scrolled, _) = self.scrolled_up_to(node, parent);
+        x += scrolled.x;
+        y += scrolled.y;
+        if let Some(parent) = parent {
             let (left, top) = self.offset_origin(parent);
             x -= left;
             y -= top;
@@ -3301,18 +3304,9 @@ impl BaseDocument {
             .offset_parent()
             .filter(|parent| !parent.is_static_body());
         let (mut place, _) = self.physical_unrounded_geometry(node.id);
-        let mut reached = false;
-        let mut current = node.offset_chain_parent();
-        while let Some(block) = current.and_then(|id| self.nodes.get(id)) {
-            let scroll = block.scroll_offset();
-            place.x += scroll.x as f32;
-            place.y += scroll.y as f32;
-            if parent.is_some_and(|parent| parent.id == block.id) {
-                reached = true;
-                break;
-            }
-            current = block.offset_chain_parent();
-        }
+        let (scrolled, reached) = self.scrolled_up_to(node, parent);
+        place.x += scrolled.x as f32;
+        place.y += scrolled.y as f32;
         if let Some(parent) = parent
             && !reached
             && node.oof_containing_block.get().is_some()
@@ -3325,6 +3319,23 @@ impl BaseDocument {
             place.y -= top as f32;
         }
         place
+    }
+
+    /// acrender: how far the boxes around `node` are scrolled, up to its offset parent `parent` with that, and
+    /// whether this is on the way up
+    fn scrolled_up_to(&self, node: &Node, parent: Option<&Node>) -> (crate::Point<f64>, bool) {
+        let mut scrolled = crate::Point { x: 0.0, y: 0.0 };
+        let mut current = node.offset_chain_parent();
+        while let Some(block) = current.and_then(|id| self.nodes.get(id)) {
+            let scroll = block.scroll_offset();
+            scrolled.x += scroll.x;
+            scrolled.y += scroll.y;
+            if parent.is_some_and(|parent| parent.id == block.id) {
+                return (scrolled, true);
+            }
+            current = block.offset_chain_parent();
+        }
+        (scrolled, false)
     }
 
     /// acrender: an out-of-flow `node`'s place in its containing block (in the page where that is
