@@ -7,9 +7,13 @@
 
 mod frame;
 #[cfg(feature = "grid")]
+mod subgrid;
+#[cfg(feature = "grid")]
 mod turned;
 mod wrapper;
 pub use frame::Frame;
+#[cfg(feature = "grid")]
+pub use subgrid::{BorrowedTracks, GridPart, add_names, is_subgrid, span_of_names};
 #[cfg(feature = "grid")]
 pub use turned::{TurnedTracks, turned_name};
 #[cfg(feature = "grid")]

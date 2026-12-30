@@ -394,13 +394,18 @@ impl LayoutPassState<'_> {
     }
 
     /// Whether an item of the grid `node_id` may be as wide as its height makes it
-    fn has_items_by_height(&self, node_id: NodeId) -> bool {
+    pub(super) fn has_items_by_height(&self, node_id: NodeId) -> bool {
         let grid = &self.nodes[dom_node_id(node_id)];
         let children = grid.layout_children.borrow();
         children.iter().flatten().any(|&child| {
             let child = &self.nodes[child];
             if child.is_out_of_flow() {
                 return false;
+            }
+            if self.subs_of(grid.id, child.id) != [false, false]
+                && self.has_items_by_height(taffy_node_id(child.id))
+            {
+                return true;
             }
             let style = self.child_layout_style(child);
             if !style.size().width.is_auto() {
@@ -426,6 +431,7 @@ impl LayoutPassState<'_> {
     fn lay_out_tracks(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         match self.nodes[dom_node_id(node_id)].taffy_display() {
             taffy::Display::GridLanes => self.compute_lanes(node_id, inputs),
+            _ if self.shares_tracks(node_id) => self.lay_out_shared_tracks(node_id, inputs),
             _ => compute_grid_layout(self, node_id, inputs),
         }
     }

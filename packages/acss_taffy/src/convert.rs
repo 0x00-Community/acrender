@@ -64,6 +64,8 @@ fn calc_handle(val: &ComputedLp) -> taffy::style::CalcHandle {
 pub struct Used<'z> {
     pub zoom: f32,
     calcs: &'z CalcHandles,
+    /// Whether lengths are of a layout already, and not in layout units
+    is_exact: bool,
 }
 
 impl<'z> Used<'z> {
@@ -71,11 +73,24 @@ impl<'z> Used<'z> {
         Used {
             zoom: style.effective_zoom(),
             calcs,
+            is_exact: false,
+        }
+    }
+
+    /// For lengths a layout found
+    pub(crate) fn exact(self) -> Self {
+        Used {
+            zoom: 1.0,
+            is_exact: true,
+            ..self
         }
     }
 
     #[inline]
     fn px(self, v: f32) -> f32 {
+        if self.is_exact {
+            return v;
+        }
         in_layout_units(v * self.zoom)
     }
 

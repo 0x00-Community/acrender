@@ -57,7 +57,8 @@ pub(crate) mod scroll_parts; // acrender
 pub mod select; // acrender
 pub mod space; // acrender
 pub(crate) mod split; // acrender
-pub(crate) mod sticky; // acrender
+pub(crate) mod sticky;
+mod subgrid; // acrender
 pub(crate) mod svg; // acrender
 pub(crate) mod table;
 pub(crate) mod taffy_style; // acrender
@@ -141,6 +142,8 @@ pub(crate) struct LayoutPassState<'doc> {
     measured: Option<crate::NodeId>,
     /// acrender: the lanes whose algorithm runs, where they are laid out turned over
     mirrored: Option<(crate::NodeId, acss_taffy::Mirror)>,
+    /// acrender: the grids that share their tracks with those in them
+    shared: subgrid::SharedTracks,
     /// acrender: the multi-column containers whose content is being laid out in one column
     column_flows: Vec<multicol::ColumnFlow>,
     /// acrender: the boxes whose content is being laid out as it is cut off
@@ -202,6 +205,7 @@ impl<'doc> LayoutPassState<'doc> {
             flex_room: None,
             measured: None,
             mirrored: None,
+            shared: subgrid::SharedTracks::default(),
             column_flows: Vec::new(),
             clamp_flows: Vec::new(),
             sized_contents: None,
@@ -1171,6 +1175,10 @@ impl TraversePartialTree for LayoutPassState<'_> {
         Self: 'a;
 
     fn child_ids(&self, node_id: NodeId) -> Self::ChildIter<'_> {
+        // acrender: with those of the grids in it that its tracks are of too
+        if let Some(children) = self.children_in_step(dom_node_id(node_id)) {
+            return RefCellChildIter::new(children);
+        }
         let layout_children = self.node_from_id(node_id).layout_children.borrow(); //.unwrap().as_ref();
         // acrender: nor what is cut off
         if let Some(children) = self.children_kept(dom_node_id(node_id)) {
@@ -1191,6 +1199,9 @@ impl TraversePartialTree for LayoutPassState<'_> {
     }
 
     fn child_count(&self, node_id: NodeId) -> usize {
+        if let Some(children) = self.children_in_step(dom_node_id(node_id)) {
+            return children.len();
+        }
         let count = self
             .node_from_id(node_id)
             .layout_children
@@ -1208,6 +1219,9 @@ impl TraversePartialTree for LayoutPassState<'_> {
     }
 
     fn get_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
+        if let Some(children) = self.children_in_step(dom_node_id(node_id)) {
+            return taffy_node_id(children[index]);
+        }
         let children = self.node_from_id(node_id).layout_children.borrow();
         let children = children.as_ref().unwrap();
         if let Some(children) = self.children_kept(dom_node_id(node_id)) {
@@ -1258,6 +1272,9 @@ impl LayoutPartialTree for LayoutPassState<'_> {
             }
             style.flags |= self.limits_left_out(dom_id);
             style.content_limits.forget_found();
+            if let Some((tracks, fills)) = self.borrowed_by(dom_id) {
+                (style.borrowed, style.part.fills) = (tracks, fills);
+            }
             style
         }
         #[cfg(not(feature = "writing-mode"))]
@@ -1274,11 +1291,18 @@ impl LayoutPartialTree for LayoutPassState<'_> {
             }
             style.flags |= self.limits_left_out(dom_node_id(node_id));
             style.content_limits.forget_found();
+            if let Some((tracks, fills)) = self.borrowed_by(dom_node_id(node_id)) {
+                (style.borrowed, style.part.fills) = (tracks, fills);
+            }
             style
         }
     }
 
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
+        // acrender: the tracks are found before anything is where it stays
+        if self.note_in_step(node_id, layout) {
+            return;
+        }
         let node = self.node_from_id(node_id);
         let bars = node.room_of_bars().map(|_| {
             let style = self.child_layout_style(node);
@@ -1302,6 +1326,9 @@ impl LayoutPartialTree for LayoutPassState<'_> {
             };
             layout.scrollbar_size = room;
         }
+        // acrender: the tracks of a subgrid may be smaller than nothing
+        let size = &mut data.unrounded_layout.size;
+        *size = size.map(|side| side.max(0.0));
         // acrender: it is where it was not moved to a column yet
         data.strip = None;
         data.fragments = None;
@@ -1317,6 +1344,14 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
+        // acrender
+        if let Some(output) = self.answer_in_step(node_id, inputs) {
+            return output;
+        }
+        let mut inputs = inputs;
+        inputs.known_dimensions = inputs
+            .known_dimensions
+            .map(|side| side.map(|px| px.max(0.0)));
         let inputs = self.with_basis_of_height(node_id, inputs); // acrender
         let inputs = self.with_width_of_flex(node_id, inputs); // acrender
         let output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
@@ -1578,6 +1613,9 @@ impl taffy::LayoutGridContainer for LayoutPassState<'_> {
             let parent = child.layout_parent.get();
             style.mirror = parent.and_then(|parent| self.mirror_of(parent));
         }
+        if let Some(part) = self.part_of(dom_node_id(child_node_id)) {
+            style.part = part;
+        }
         style
     }
 
@@ -1586,6 +1624,9 @@ impl taffy::LayoutGridContainer for LayoutPassState<'_> {
         node_id: NodeId,
         detailed_grid_info: taffy::DetailedGridInfo<String>,
     ) {
+        let Some(detailed_grid_info) = self.keep_tracks(node_id, detailed_grid_info) else {
+            return;
+        };
         let node = self.node_from_id_mut(node_id);
         if let Some(element) = node.element_data_mut() {
             element.detailed_layout_info = DetailedLayoutInfo::Grid(Box::new(detailed_grid_info));

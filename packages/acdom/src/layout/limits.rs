@@ -239,6 +239,9 @@ impl LayoutPassState<'_> {
                 ..ContentLimits::default()
             };
             self.doc.content_limits.insert(child, measured);
+            if grid {
+                self.lend_before_steps(node_id, inputs, child);
+            }
             let axis = inputs.axis;
             let limits =
                 self.measure_limits_of(node_id, (child, calc), keywords, inner, axis, of_items);

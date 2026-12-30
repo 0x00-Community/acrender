@@ -222,6 +222,10 @@ impl BaseDocument {
                 }
             }
             "grid-template-columns" | "grid-template-rows" if display.grid => {
+                let rows = property_name == "grid-template-rows";
+                if let Some(names) = self.names_of_subgrid(node_id, rows) {
+                    return names;
+                }
                 if let Some(tracks) = used_tracks(node, property_name == "grid-template-rows", zoom)
                 {
                     return tracks;
