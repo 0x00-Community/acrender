@@ -2337,17 +2337,22 @@ impl BaseDocument {
 
     /// acrender: whether `elementsFromPoint` has the element of `hit`: a run of text is not one, so
     /// the element around it is there for its own box, below what else is over that, and so with an
-    /// anonymous box. Only a `<slot>`, which has no box, is there for its text, as in Chrome
+    /// anonymous box that is no `::before` or `::after`. Only a `<slot>`, which has no box, is there
+    /// for its text, as in Chrome
     fn tells_of_hit(&self, hit: &HitResult) -> bool {
-        let anonymous = self
-            .nodes
-            .get(hit.node_id)
-            .is_some_and(|n| n.is_anonymous());
+        let anonymous = (self.nodes.get(hit.node_id))
+            .is_some_and(|n| n.is_anonymous() && !self.is_before_or_after(n));
         !hit.is_text && !anonymous
             || self.element_at_hit(hit.node_id).is_some_and(|id| {
                 let element = self.nodes[id].element_data();
                 element.is_some_and(|element| element.name.local == local_name!("slot"))
             })
+    }
+
+    fn is_before_or_after(&self, node: &Node) -> bool {
+        (node.parent.and_then(|parent| self.get_node(parent)))
+            .and_then(Node::element_data)
+            .is_some_and(|parent| [parent.before, parent.after].contains(&Some(node.id)))
     }
 
     /// All elements at viewport coordinates (x, y), from topmost to bottommost,

@@ -450,6 +450,16 @@ fn all_elements_at_a_point_are_found_from_the_top() {
 }
 
 #[test]
+fn a_generated_box_is_hit_for_its_element_where_it_is_in_the_order() {
+    let mut page = Page::new(
+        "<style>div { position: absolute; width: 50px; height: 50px } #a::before { content: 'x'; position: absolute; inset: 0; z-index: 1 }</style>
+         <div id=a></div><div id=b></div>",
+    );
+    page.after(0.0);
+    assert_eq!(page.hits(10.0, 40.0), ["a", "b", "a", "html"]);
+}
+
+#[test]
 fn an_inline_box_is_hit_on_its_padding() {
     let page = Page::new(
         "<body id=body><div id=s style='height: 40px; padding-top: 40px; font-size: 20px'>\
