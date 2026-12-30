@@ -24,6 +24,13 @@ fn is_blue(html: &str, places: &[(u32, u32)]) -> Vec<bool> {
         picture.fill(Fill::NonZero, Affine::IDENTITY, blue, None, &area);
         doc.set_canvas_picture(canvas, Some(Arc::new(picture)));
     }
+    if let Some(frame) = doc.query_selector("iframe").unwrap() {
+        let within = "<!doctype html><div style='position: absolute; left: -30px; top: -30px; \
+                      width: 100px; height: 100px; background: #00f'></div>";
+        let mut within = support::load(within, support::config(40, 40, 1.0, None));
+        within.resolve(0.0);
+        doc.mutate().set_sub_document(frame, Box::new(within));
+    }
     doc.resolve(0.0);
     let mut scene = Scene::new();
     acrender::paint_scene(&mut scene, &mut doc, 1.0, 100, 100, 0, 0);
@@ -31,6 +38,21 @@ fn is_blue(html: &str, places: &[(u32, u32)]) -> Vec<bool> {
     (places.iter())
         .map(|(x, y)| picture.rgba[((y * 100 + x) * 4) as usize] == 0)
         .collect()
+}
+
+#[test]
+fn a_document_stays_in_its_frame() {
+    for css in ["", "overflow: visible", "border-radius: 1px"] {
+        let html = format!(
+            "<iframe style='position: absolute; left: 30px; top: 30px; width: 40px; height: 40px; \
+             border: 0; {css}'></iframe>"
+        );
+        assert_eq!(
+            is_blue(&html, &AROUND),
+            [false, false, true, false],
+            "{css}"
+        );
+    }
 }
 
 /// The same of a box from 30px to 70px in `css` that holds a larger one in `inner`

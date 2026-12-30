@@ -1311,6 +1311,10 @@ impl ElementCx<'_, '_> {
     /// acrender: whether what the box holds is all inside its overflow `clip` anyway, so that none is needed:
     /// what an `<svg>` draws, or a picture
     pub(in crate::render) fn fits_in(&self, clip: &OverflowClip) -> bool {
+        // (a document in its frame is as large as it likes)
+        if self.element.sub_doc_data().is_some() {
+            return false;
+        }
         if self.frame.has_border_radius() && clip.is_whole() {
             return false;
         }
