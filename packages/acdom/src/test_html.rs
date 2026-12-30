@@ -172,6 +172,7 @@ fn font_ctx_of(fonts: &[&'static [u8]]) -> parley::FontContext {
         registered.extend(font_ctx.collection.register_fonts(font, None));
     }
     for generic in [
+        GenericFamily::Serif,
         GenericFamily::SansSerif,
         GenericFamily::SystemUi,
         GenericFamily::Monospace,

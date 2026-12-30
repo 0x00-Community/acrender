@@ -280,7 +280,7 @@ pub(crate) fn acss_font_metrics(
         web_fonts.want(font_ctx, families.clone(), face_query, " 0");
     }
     let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
-    query.set_families(families);
+    query.set_families(families.chain([DEFAULT_FAMILY]));
     query.set_attributes(asked);
     let variations: Vec<FontVariation> = face
         .variations
@@ -322,6 +322,10 @@ pub(crate) struct LineMetrics {
     pub underline: (f64, f64),
 }
 
+/// acrender: the font of text none of whose families is there, as in text layout
+const DEFAULT_FAMILY: parley::fontique::QueryFamily<'static> =
+    parley::fontique::QueryFamily::Generic(parley::GenericFamily::Serif);
+
 /// acrender: the fonts of text styled `style`, the first available one first
 pub(crate) fn query_for<'a>(
     font_ctx: &'a mut FontContext,
@@ -330,9 +334,8 @@ pub(crate) fn query_for<'a>(
     use crate::acss_to_parley as convert;
     let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
     let families = &style.groups.font_family().0;
-    let fallback = parley::fontique::QueryFamily::Generic(parley::GenericFamily::Serif);
     let families = families.iter().map(convert::query_font_family);
-    query.set_families(families.chain([fallback]));
+    query.set_families(families.chain([DEFAULT_FAMILY]));
     query.set_attributes(parley::fontique::Attributes {
         width: convert::font_width(style),
         weight: convert::font_weight(style),
@@ -678,15 +681,26 @@ mod tests {
     /// As in Chrome 159, where a line is a whole number of device pixels high
     #[test]
     fn lh_is_as_high_as_a_line() {
-        let html = "<!DOCTYPE html><div id=a style='font: 15px Go Mono'>\
-            <div id=b>x<br>x<br>x</div><div id=c style='height: 3lh'></div></div>";
+        lh_is_a_line_of("Go Mono");
+    }
+
+    #[test]
+    fn lh_is_that_of_the_default_font_when_no_family_is_there() {
+        lh_is_a_line_of("nosuch");
+    }
+
+    fn lh_is_a_line_of(family: &str) {
+        let html = format!(
+            "<!DOCTYPE html><div id=a style='font: 15px {family}'>\
+            <div id=b>x<br>x<br>x</div><div id=c style='height: 3lh'></div></div>"
+        );
         let at = |scale| Viewport::new(800, 600, scale, ColorScheme::Light);
         let config = DocumentConfig {
             viewport: Some(at(1.0)),
             font_ctx: Some(crate::test_html::go_mono_font_ctx()),
             ..DocumentConfig::default()
         };
-        let mut doc = crate::test_html::load(html, config);
+        let mut doc = crate::test_html::load(&html, config);
         let height = |doc: &BaseDocument, selector: &str| {
             let id = doc.query_selector(selector).unwrap().unwrap();
             doc.nodes[id].unrounded_layout().size.height
