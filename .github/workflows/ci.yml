@@ -51,6 +51,9 @@ env:
   EXTRA_TESTS: >-
     cargo nextest run -p acdom -p acrender --locked --no-fail-fast
     --features acdom/floats,acrender/writing-mode,acrender/scrollbars
+  # each test program carries the whole renderer: with full debug information they do not fit on the disk of a
+  # GitHub-hosted runner; the line tables are what a backtrace needs
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   BUN_DIR: ''
   BUN_VERSION: ''
   # the same everywhere
