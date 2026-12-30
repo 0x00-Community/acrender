@@ -326,7 +326,7 @@ impl BaseDocument {
                 let (across, view) = (Span::of(rect, 1 - axis), Span::of(region, 1 - axis));
                 places.push(Place {
                     area,
-                    at: between(at, least, most),
+                    at: self.whole_pixels(between(at, least, most)),
                     reach: Span {
                         start,
                         end: own.end - view.start,
@@ -408,6 +408,7 @@ impl BaseDocument {
             x: ends[0].map_or(course.to.x, |found| found.1),
             y: ends[1].map_or(course.to.y, |found| found.1),
         };
+        let end = self.on_whole_pixels(end);
         // all that is aligned there, and which of it is followed
         let mut snapped = Snapped {
             focus: self.focus_node_id,
@@ -678,14 +679,14 @@ impl BaseDocument {
     /// Where the scroll `course` of `target` would end, snapped
     pub(super) fn snaps_to(&self, target: ScrollTarget, course: Course) -> Point<f64> {
         self.snap_end(target, course)
-            .map_or(course.to, |(end, _)| end)
+            .map_or_else(|| self.on_whole_pixels(course.to), |(end, _)| end)
     }
 
     /// Where the scroll `course` of `target` ends, snapped; `target` is snapped there from now on
     pub(crate) fn snap(&mut self, target: ScrollTarget, course: Course) -> Point<f64> {
         let target = self.canonical_scroll_target(target);
         let Some((end, mut snapped)) = self.snap_end(target, course) else {
-            return course.to;
+            return self.on_whole_pixels(course.to);
         };
         if let Some(before) = self.scroll_snap.snapped.get(&target) {
             for axis in [0, 1] {

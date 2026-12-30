@@ -10,7 +10,7 @@ use crate::net::{Resource, ResourceHandler, ResourceLoadResponse, StylesheetHand
 use crate::node::{
     ImageData, ImageKey, NodeFlags, OverContent, SpecialElementData, Status, TextBrush,
 };
-use crate::scrolling::ScrollToState;
+use crate::scrolling::{ExactScroll, ScrollToState};
 use crate::selection::TextSelection;
 use crate::sheets::{NodeSheet, UserAgentStylesheet};
 use crate::traits::events::HitResult;
@@ -309,6 +309,8 @@ pub struct BaseDocument {
     pub(crate) sticky_part_boxes: HashMap<NodeId, Vec<NodeId>>,
     /// The smooth scrolls in progress, at most one of each scroller
     pub(crate) scroll_animations: Vec<ScrollToState>,
+    /// acrender: where the last scroll of the user went
+    pub(crate) exact_scroll: Option<ExactScroll>,
     /// acrender: the last smooth scroll, and those that are over (`take_finished_scrolls`)
     pub(crate) scroll_serial: u32,
     pub(crate) finished_scrolls: Vec<(u32, bool)>,
@@ -695,6 +697,7 @@ impl BaseDocument {
             scrolled_areas_moved: false,
             sticky_part_boxes: HashMap::new(),
             scroll_animations: Vec::new(),
+            exact_scroll: None,
             scroll_serial: 0,
             finished_scrolls: Vec::new(),
             scroll_snap: Default::default(),

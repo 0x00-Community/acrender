@@ -182,12 +182,36 @@ fn what_starts_at_the_right_scrolls_to_the_left() {
 }
 
 #[test]
+fn a_scroll_ends_on_a_whole_pixel_and_small_ones_add_up() {
+    let mut page = Page::new(TALL);
+    for (to, at) in [(10.2, 10.0), (10.5, 11.0), (11.5, 12.0)] {
+        page.scroll("s", to);
+        assert_eq!(page.at("s").1, at);
+    }
+    let s = page.id("s");
+    page.doc.scroll_by(s, 0.0, 0.3, ScrollBehavior::Instant);
+    page.doc.scroll_by(s, 0.0, 0.3, ScrollBehavior::Instant);
+    assert_eq!(page.at("s").1, 12.0);
+    let wheel = |page: &mut Page| page.doc.scroll_node_by_has_changed(s, 0.0, -0.3, |_| {});
+    assert_eq!(
+        std::array::from_fn(|_| wheel(&mut page)),
+        [false, true, false]
+    );
+    assert_eq!(page.at("s").1, 13.0);
+    page.doc
+        .set_viewport(Viewport::new(800, 600, 2.0, ColorScheme::Light));
+    page.settle();
+    page.scroll("s", 20.3);
+    assert_eq!(page.at("s").1, 20.5);
+}
+
+#[test]
 fn keys_scroll_by_a_line_a_page_and_to_an_end() {
     let mut page = Page::new(TALL);
     assert!(page.key("s", true, true, ScrollStep::Line));
     assert_eq!(page.at("s").1, 40.0);
     assert!(page.key("s", true, true, ScrollStep::Page));
-    assert_eq!(page.at("s").1, 127.5);
+    assert_eq!(page.at("s").1, 128.0);
     assert!(page.key("s", true, true, ScrollStep::End));
     assert_eq!(page.at("s").1, 400.0);
     assert!(

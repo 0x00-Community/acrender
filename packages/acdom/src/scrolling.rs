@@ -157,6 +157,14 @@ pub(crate) struct ScrollToState {
     pub(crate) awaited: bool,
 }
 
+/// acrender: where the user has scrolled something to, which shows it on whole pixels: small steps add up
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExactScroll {
+    target: ScrollTarget,
+    at: Point<f64>,
+    shown: Point<f64>,
+}
+
 /// Cubic ease-in-out easing function, mapping a normalised time `t` in `[0, 1]`
 /// to an eased progress value in `[0, 1]`. Used to give smooth scrolls a natural
 /// acceleration/deceleration curve.
@@ -197,11 +205,16 @@ impl BaseDocument {
 
         let include_hidden = request.source == ScrollSource::Programmatic;
         let (current, range) = self.scroll_state(target, include_hidden);
+        let is_user = request.source == ScrollSource::User;
+        let exact = match self.exact_scroll {
+            Some(exact) if is_user && (exact.target, exact.shown) == (target, current) => exact.at,
+            _ => current,
+        };
         let unclamped = match request.amount {
             ScrollAmount::To(to) => to,
             ScrollAmount::By(by) => Point {
-                x: current.x + by.x,
-                y: current.y + by.y,
+                x: exact.x + by.x,
+                y: exact.y + by.y,
             },
         };
         let mut end = range.clamp(unclamped);
@@ -230,6 +243,9 @@ impl BaseDocument {
             self.scroll_states.went(target, current, end);
         }
 
+        if !is_user {
+            end = self.on_whole_pixels(end);
+        }
         if self.should_scroll_smoothly(target, request.behavior) {
             self.start_scroll_animation(target, end, false);
             return end != current;
@@ -239,6 +255,13 @@ impl BaseDocument {
         }
 
         let has_changed = self.write_scroll_offset(target, end, dispatch_event);
+        if is_user {
+            self.exact_scroll = Some(ExactScroll {
+                target,
+                at: end,
+                shown: self.scroll_state(target, true).0,
+            });
+        }
         if has_changed {
             self.initial_scrolls.scrolled(target);
             self.scroll_anchors_scrolled(target);
@@ -471,8 +494,28 @@ impl BaseDocument {
         }
     }
 
+    /// acrender: `offset` in a whole number of device pixels, which layouts are as large as (all but what a
+    /// float is out by)
+    fn on_whole_pixels(&self, offset: Point<f64>) -> Point<f64> {
+        Point {
+            x: self.whole_pixels(offset.x),
+            y: self.whole_pixels(offset.y),
+        }
+    }
+
+    fn whole_pixels(&self, at: f64) -> f64 {
+        let scale = f64::from(self.viewport.scale());
+        let whole = (at * scale + 0.5).floor();
+        match (whole - at * scale).abs() < 1e-3 {
+            true => at,
+            false => whole / scale,
+        }
+    }
+
     /// Write a scroll target's offset (which must already be clamped to its scrollable
     /// range), dispatching a `scroll` event and returning whether the offset changed.
+    ///
+    /// acrender: as in Chrome the offset is a whole number of device pixels
     pub(crate) fn write_scroll_offset(
         &mut self,
         target: ScrollTarget,
@@ -480,8 +523,10 @@ impl BaseDocument {
         dispatch_event: &mut dyn FnMut(DomEvent),
     ) -> bool {
         let target = self.canonical_scroll_target(target);
+        let whole = self.on_whole_pixels(offset);
         match target {
             ScrollTarget::Viewport => {
+                let offset = whole;
                 let initial = self.viewport_scroll();
                 self.set_viewport_scroll(offset);
                 if offset == initial {
@@ -521,6 +566,7 @@ impl BaseDocument {
                     return false;
                 };
 
+                let offset = whole;
                 let initial = *node.scroll_offset();
                 *node.scroll_offset_mut() = offset;
                 if offset == initial {
