@@ -1,7 +1,7 @@
 use super::{ScrollBehavior, ScrollContainer, ScrollLogicalPosition as Position, ScrollStep};
 use crate::traits::node_id::NodeId;
 use crate::traits::shell::{ColorScheme, Viewport};
-use crate::{BaseDocument, DocumentConfig, QualName};
+use crate::{BaseDocument, DocumentConfig, Point, QualName};
 
 /// A page of 400 x 300 px that is laid out, at 10 s
 struct Page {
@@ -734,4 +734,31 @@ fn a_box_shows_in_the_boxes_around_it() {
     let around = |id: &str| page.doc.box_around_shown(page.id(id)).unwrap();
     assert_eq!(around("auto"), kurbo::Rect::new(0.0, 0.0, 100.0, 100.0));
     assert_eq!(around("over"), kurbo::Rect::new(0.0, 100.0, 200.0, 120.0));
+}
+
+/// As Chrome 159 passes the scroll of a frame on to its page
+#[test]
+fn a_scroll_past_the_end_of_the_document_is_left_to_what_it_is_in() {
+    let past = |style: &str, content: &str| {
+        let mut page = Page::new(&format!("<style>{style}</style>{content}"));
+        let root = page.doc.root_element().id;
+        let mut turn = |y: f64| {
+            page.doc.scroll_node_by_has_changed(root, -3.0, -y, |_| {});
+            let left = page.doc.take_overscroll();
+            assert_eq!(page.doc.take_overscroll(), Point::ZERO);
+            (left.x, left.y)
+        };
+        (turn(-10.0), turn(1e6).1 > 0.0, turn(40.0))
+    };
+    let long = "<div style='height: 5000px'></div>";
+    let all = ((3.0, -10.0), true, (3.0, 40.0));
+    assert_eq!(past("", long), all);
+    assert_eq!(past("", "short"), all);
+    assert_eq!(past("html { overflow: hidden }", long), all);
+    assert_eq!(past("body { overscroll-behavior: contain }", long), all);
+    let none = ((0.0, 0.0), false, (0.0, 0.0));
+    assert_eq!(past("html { overscroll-behavior: contain }", long), none);
+    assert_eq!(past("html { overscroll-behavior: none }", "short"), none);
+    let sideways = ((3.0, 0.0), false, (3.0, 0.0));
+    assert_eq!(past("html { overscroll-behavior-y: none }", long), sideways);
 }

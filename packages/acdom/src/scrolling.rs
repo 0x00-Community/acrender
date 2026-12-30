@@ -289,10 +289,18 @@ impl BaseDocument {
                     return has_changed
                         | crate::with_stack(|| self.scroll(request, dispatch_event));
                 }
+                self.overscroll = remainder; // acrender
             }
         }
 
         has_changed
+    }
+
+    /// acrender: how far the user's last scroll went on past the end of the whole document, in its
+    /// px: whatever the document is in can scroll by as much. Nothing in an axis the root
+    /// element's `overscroll-behavior` keeps (Chrome 159; the body's does not).
+    pub fn take_overscroll(&mut self) -> Point<f64> {
+        std::mem::replace(&mut self.overscroll, Point::ZERO)
     }
 
     /// acrender: how far the text field `node_id` has scrolled its text, and over how much it can;
@@ -442,15 +450,16 @@ impl BaseDocument {
     /// acrender: the axes in which `target` lets no scroll go on to what is around it
     fn keeps_overscroll(&self, target: ScrollTarget) -> [bool; 2] {
         use acss::properties::keywords::OverscrollBehavior;
-        let ScrollTarget::Node(node) = target else {
-            return [false; 2];
+        let keeper = match target {
+            ScrollTarget::Viewport => self.try_root_element(),
+            ScrollTarget::Node(node) => self.nodes.get(node).filter(|node| {
+                node.is_scroll_container()
+                    || node
+                        .element_data()
+                        .is_some_and(|element| element.text_input_data().is_some())
+            }),
         };
-        let Some(node) = self.nodes.get(node).filter(|node| {
-            node.is_scroll_container()
-                || node
-                    .element_data()
-                    .is_some_and(|element| element.text_input_data().is_some())
-        }) else {
+        let Some(node) = keeper else {
             return [false; 2];
         };
         let keeps = |behavior: &OverscrollBehavior| {
@@ -680,7 +689,7 @@ impl BaseDocument {
             ScrollRequest {
                 target: ScrollTarget::Viewport,
                 amount: ScrollAmount::By(Point { x: -x, y: -y }),
-                overflow: ScrollOverflow::Clamp,
+                overflow: ScrollOverflow::Chain,
                 source: ScrollSource::User,
                 behavior: ScrollBehavior::Instant,
                 interrupt_animation: true,

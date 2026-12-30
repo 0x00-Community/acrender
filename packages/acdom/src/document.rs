@@ -317,6 +317,8 @@ pub struct BaseDocument {
     pub(crate) scroll_animations: Vec<ScrollToState>,
     /// acrender: where the last scroll of the user went
     pub(crate) exact_scroll: Option<ExactScroll>,
+    /// acrender: see `take_overscroll`
+    pub(crate) overscroll: crate::Point<f64>,
     /// acrender: the last smooth scroll, and those that are over (`take_finished_scrolls`)
     pub(crate) scroll_serial: u32,
     pub(crate) finished_scrolls: Vec<(u32, bool)>,
@@ -715,6 +717,7 @@ impl BaseDocument {
             sticky_part_boxes: HashMap::default(),
             scroll_animations: Vec::new(),
             exact_scroll: None,
+            overscroll: crate::Point::ZERO,
             scroll_serial: 0,
             finished_scrolls: Vec::new(),
             scroll_snap: Default::default(),
