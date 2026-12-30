@@ -100,6 +100,32 @@ fn a_border_goes_along_a_corner_that_takes_a_whole_side() {
 }
 
 #[test]
+fn a_corner_that_goes_on_past_an_inner_box_is_cut_by_its_sides() {
+    let at = |radius: &str, places: &[(u32, u32)]| {
+        let html = format!(
+            "<div style='width: 40px; height: 40px; padding: 15px; border: 15px solid transparent; \
+             background: blue content-box; border-radius: {radius}'></div>"
+        );
+        colors(&html, (0.0, 0.0), places)
+    };
+    // (the content box is from 30px to 70px, the arc one of 70px around (100px, 100px))
+    let places = [
+        (28, 80),
+        (80, 28),
+        (32, 80),
+        (34, 65),
+        (65, 65),
+        (42, 68),
+        (46, 46),
+    ];
+    let seen = [WHITE, WHITE, WHITE, WHITE, BLUE, BLUE, WHITE];
+    assert_eq!(at("100% 0 0 0", &places), seen);
+    // two of them leave what is in both
+    let places = [(32, 32), (68, 68), (68, 32), (46, 46)];
+    assert_eq!(at("0 100% 0 100%", &places), [WHITE; 4]);
+}
+
+#[test]
 fn a_shadow_that_spreads_far_keeps_a_circle() {
     let shadow = |css: &str| {
         let html = format!(

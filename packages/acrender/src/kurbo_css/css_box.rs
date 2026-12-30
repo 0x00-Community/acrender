@@ -54,6 +54,23 @@ pub struct CssBox {
     pub corner_shapes: [f64; 4],
 }
 
+/// acrender: what of the convex `outline` is on the right of the line from `from` to `to`
+fn right_of(outline: &[Point], from: Point, to: Point) -> Vec<Point> {
+    let inside = |p: Point| (to - from).cross(p - from);
+    let mut left = Vec::with_capacity(outline.len() + 1);
+    let befores = outline.iter().cycle().skip(outline.len().saturating_sub(1));
+    for (&before, &at) in befores.zip(outline) {
+        let (a, b) = (inside(before), inside(at));
+        if (a < 0.0) != (b < 0.0) {
+            left.push(before.lerp(at, a / (a - b)));
+        }
+        if b >= 0.0 {
+            left.push(at);
+        }
+    }
+    left
+}
+
 /// acrender: `rect` moved inwards by `insets`, empty where they meet, as Blink's `gfx::RectF`
 /// insets a rect (so that a box's padding box never turns inside out)
 fn shrink(rect: Rect, insets: Insets) -> Rect {
@@ -410,6 +427,14 @@ impl CssBox {
             Direction::Anticlockwise => [TopLeft, BottomLeft, BottomRight, TopRight],
         };
 
+        if self.has_corner_past(line) {
+            let mut outline = self.cut_outline(line);
+            if matches!(direction, Direction::Anticlockwise) {
+                outline.reverse();
+            }
+            return outline.into_iter().for_each(|p| path.insert_point(p));
+        }
+
         for corner in route {
             if self.is_sharp(corner, line) {
                 path.insert_point(self.corner(corner, line));
@@ -417,6 +442,48 @@ impl CssBox {
                 self.insert_corner(path, corner, self.corner_arc(corner, line, direction));
             }
         }
+    }
+
+    /// acrender: whether a round corner of the inner box `line` goes on past a side of it: one that takes a
+    /// whole side of the border box, next to a sharp one
+    fn has_corner_past(&self, line: CssBoxKind) -> bool {
+        use Corner::*;
+        let size = match line {
+            CssBoxKind::BorderBox => return false,
+            CssBoxKind::PaddingBox => self.padding_box.size(),
+            CssBoxKind::ContentBox => self.content_box.size(),
+        };
+        let hair = 1e-3;
+        [TopLeft, TopRight, BottomRight, BottomLeft]
+            .into_iter()
+            .filter(|corner| !self.is_sharp(*corner, line))
+            .any(|corner| {
+                let radii = self.ellipse(corner, line).1;
+                corner::is_round(self.corner_shape(corner))
+                    && (radii.x > size.width + hair || radii.y > size.height + hair)
+            })
+    }
+
+    /// acrender: the outline of the inner box `line`, clockwise, with what is outside of any of its corners cut
+    /// off
+    fn cut_outline(&self, line: CssBoxKind) -> Vec<Point> {
+        use Corner::*;
+        const TOLERANCE: f64 = 0.05;
+        let corners = [TopLeft, TopRight, BottomRight, BottomLeft];
+        let mut outline = corners.map(|corner| self.corner(corner, line)).to_vec();
+        for corner in corners.into_iter().filter(|c| !self.is_sharp(*c, line)) {
+            let arc = self.corner_arc(corner, line, Direction::Clockwise);
+            let mut last = None;
+            kurbo::flatten(arc.path_elements(TOLERANCE), TOLERANCE, |element| {
+                let (PathEl::MoveTo(to) | PathEl::LineTo(to)) = element else {
+                    return;
+                };
+                if let Some(from) = last.replace(to) {
+                    outline = right_of(&outline, from, to);
+                }
+            });
+        }
+        outline
     }
 
     /// Construct a bezpath drawing the frame
