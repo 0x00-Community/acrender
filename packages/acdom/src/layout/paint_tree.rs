@@ -169,11 +169,30 @@ pub struct HoistedPaintChild {
 pub struct LayerClip {
     pub node_id: NodeId,
     pub offset: Point<f32>,
-    /// The box is a float that shows no further than this (see [`Node::cut_to`]), whether it clips
-    /// what is in it or not
+    /// The box shows no further than this, whether it clips its overflow or not: a float that is
+    /// cut off (see [`Node::cut_to`]), or a box with a `clip`
     pub cut_to: Option<kurbo::Rect>,
     /// The box clips its overflow
     pub overflow: bool,
+}
+
+impl LayerClip {
+    fn new(
+        tree: &NodeTree,
+        sc_root_id: NodeId,
+        node_id: NodeId,
+        cut_to: Option<kurbo::Rect>,
+        overflow: bool,
+    ) -> Self {
+        let position = hoisted_child_position(tree, sc_root_id, node_id);
+        let location = tree.get(node_id).map(|node| node.final_layout().location);
+        Self {
+            node_id,
+            offset: add(position, location.unwrap_or(Point::ZERO)),
+            cut_to,
+            overflow,
+        }
+    }
 }
 
 impl HoistedPaintChild {
@@ -222,6 +241,15 @@ impl HoistedPaintChild {
             let part = tree.get(sc_root_id).filter(|root| root.is_row_or_group());
             let table = part.and_then(|part| part.layout_parent.get());
             while let Some(id) = current {
+                // (a `clip` cuts off all that is in the box, what is fixed too)
+                let up = |inner: &Node| inner.layout_parent.get().or(inner.parent);
+                let fixed = inner.filter(|inner| inner.taffy_position() == taffy::Position::Fixed);
+                let passed = std::iter::successors(fixed.and_then(up), |id| up(tree.get(*id)?))
+                    .take_while(|between| *between != id && *between != sc_root_id)
+                    .filter_map(|between| Some((between, tree.get(between)?.clip_rect()?)));
+                for (between, cut) in passed {
+                    clips.push(LayerClip::new(tree, sc_root_id, between, Some(cut), false));
+                }
                 if id == sc_root_id || Some(id) == table {
                     reached = true;
                     break;
@@ -230,17 +258,11 @@ impl HoistedPaintChild {
                     break;
                 };
                 let is_clipped = inner.is_none_or(|inner| !inner.is_unclipped_by(node));
-                let (cut_to, overflow) =
-                    (node.cut_to(), node.overflow_clip().is_some() && is_clipped);
+                let overflow = node.overflow_clip().is_some() && is_clipped;
+                let cuts = [node.cut_to(), node.clip_rect()].into_iter().flatten();
+                let cut_to = cuts.reduce(|a, b| a.intersect(b));
                 if cut_to.is_some() || overflow {
-                    let position = hoisted_child_position(tree, sc_root_id, id);
-                    let location = node.final_layout().location;
-                    clips.push(LayerClip {
-                        node_id: id,
-                        offset: add(position, location),
-                        cut_to,
-                        overflow,
-                    });
+                    clips.push(LayerClip::new(tree, sc_root_id, id, cut_to, overflow));
                 }
                 inner = Some(node);
                 current = node.containing_block();
@@ -264,7 +286,9 @@ impl HoistedPaintChild {
                 return false;
             };
             let (x, y) = (x - clip.offset.x, y - clip.offset.y);
-            !node.is_cut_at(x, y) && (!clip.overflow || node.shows_overflow_at(x, y))
+            let at = (f64::from(x), f64::from(y));
+            clip.cut_to.is_none_or(|shown| shown.contains(at))
+                && (!clip.overflow || node.shows_overflow_at(x, y))
         })
     }
 

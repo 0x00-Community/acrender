@@ -111,3 +111,21 @@ fn a_picture_is_cut_along_the_corners_of_its_content_box() {
     let visible = html.replace("overflow-clip-margin: content-box", "overflow: visible");
     assert_eq!(is_blue(&visible, &[(12, 12)]), [true]);
 }
+
+#[test]
+fn a_clip_cuts_off_the_layers_in_the_box() {
+    let layers = [
+        "",
+        "position: relative",
+        "transform: translate(0)",
+        "position: fixed; left: 5px; top: 5px; margin: 0",
+    ];
+    for inner in layers {
+        let seen = |css: &str| holds(css, inner, &[(50, 10), (50, 50), (35, 50), (50, 65)]);
+        assert_eq!(seen(""), [true; 4], "{inner}");
+        let clip = "clip: rect(0, 40px, 30px, 10px)";
+        assert_eq!(seen(clip), [false, true, false, false], "{inner}");
+        let both = format!("{clip}; overflow: hidden");
+        assert_eq!(seen(&both)[1..], [true, false, false], "{inner}");
+    }
+}
