@@ -320,7 +320,11 @@ fn layout(
         asked,
     );
     let look = |shown: Shown<'_>, is_small: bool| {
-        let own = shown.styled_at(1.0, acss_to_parley::style(brush.id, style, lang), style);
+        let own = shown.styled_at(
+            1.0,
+            acss_to_parley::style(brush.id, style, lang, 1.0),
+            style,
+        );
         parley::TextStyle {
             font_size: match is_small {
                 true => small_caps::small((style, shown), 1.0).0,

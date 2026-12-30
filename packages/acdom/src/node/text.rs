@@ -86,6 +86,9 @@ pub struct TextLayout {
     /// acrender: how wide and high all of its lines are, when some do not show, as they are broken
     /// when nothing is cut off (layout units): a box that is cut off itself still scrolls over them
     pub whole: Option<(f32, f32)>,
+    /// acrender: how far (layout units) under where parley has them the lines are (see
+    /// [`line_part`](Self::line_part))
+    pub(crate) line_parts: Vec<f32>,
     /// acrender: a new value (unique in the document) whenever the text is rebuilt or its lines
     /// re-broken / re-aligned, so cached paint fragments can tell (see blitz-paint `PaintCache`)
     pub generation: u64,
@@ -217,11 +220,11 @@ pub(crate) const NOWHERE: (f32, f32) = (f32::INFINITY, f32::NEG_INFINITY);
 
 impl LinePiece {
     /// Adds to `pieces` the item `item` of the line `line` (the `index`th), to the last piece when
-    /// that is of the same element and kind; `parent` is the inline element an atomic inline box is
+    /// that is of the same element and kind; `part` is the line's [`TextLayout::line_part`], `parent` the inline element an atomic inline box is
     /// right in, if it is in one and takes a place in the line
     pub(crate) fn add(
         (pieces, fonts): (&mut Vec<LinePiece>, &crate::text_fonts::FontsOfText),
-        (index, line): (usize, &parley::Line<'_, TextBrush>),
+        (index, line, part): (usize, &parley::Line<'_, TextBrush>, f32),
         item: &parley::PositionedLayoutItem<'_, TextBrush>,
         parent: impl FnOnce(NodeId) -> Option<NodeId>,
     ) {
@@ -252,18 +255,22 @@ impl LinePiece {
                 },
             },
         };
-        Self::add_part(pieces, (index, line), (node, run, x0, x1), area);
+        let area = (area.0 + part, area.1 + part);
+        Self::add_part(pieces, (index, line, part), (node, run, x0, x1), area);
     }
 
     /// Adds what is of `node` from `x0` to `x1`, a glyph run or not, as [`Self::add`] does an item
     pub(crate) fn add_part(
         pieces: &mut Vec<LinePiece>,
-        (index, line): (usize, &parley::Line<'_, TextBrush>),
+        (index, line, down): (usize, &parley::Line<'_, TextBrush>, f32),
         (node, run, x0, x1): (NodeId, bool, f32, f32),
         area: (f32, f32),
     ) {
         let metrics = line.metrics();
-        let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
+        let (top, bottom) = (
+            metrics.block_min_coord + down,
+            metrics.block_max_coord + down,
+        );
         match pieces.last_mut() {
             Some(last) if last.node == node && last.run == run => {
                 last.x0 = last.x0.min(x0);
@@ -521,8 +528,15 @@ impl TextLayout {
     pub fn highlight_geometry(
         &self,
         range: Range<usize>,
-        mut f: impl FnMut(parley::BoundingBox, usize),
+        mut told: impl FnMut(parley::BoundingBox, usize),
     ) {
+        let mut f = |at: parley::BoundingBox, line: usize| {
+            let part = f64::from(self.line_part(line));
+            told(
+                parley::BoundingBox::new(at.x0, at.y0 + part, at.x1, at.y1 + part),
+                line,
+            );
+        };
         let mut from = range.start;
         for (square, part) in self.upright.squares_in(&range) {
             super::text_range_geometry(&self.layout, from..square.start.max(from), &mut f);
@@ -536,7 +550,7 @@ impl TextLayout {
                 }
             });
         }
-        super::text_range_geometry(&self.layout, from..range.end, f);
+        super::text_range_geometry(&self.layout, from..range.end, &mut f);
     }
 
     /// acrender: the corner of the content box, from that of the border box, as `content_size` was

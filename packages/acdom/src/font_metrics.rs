@@ -401,7 +401,7 @@ pub(crate) fn text_line(
         None => (((size * 0.8).round(), (size * 0.2).round()), 0.0, None),
     };
     let cap_height = cap_height.unwrap_or(ascent);
-    let height = crate::acss_to_parley::line_height(style)
+    let height = crate::acss_to_parley::line_height(style, scale)
         .map_or(ascent + descent + leading.round(), |height| height * scale);
     let over = ((height - ascent - descent) / 2.0).floor();
     TextLine {

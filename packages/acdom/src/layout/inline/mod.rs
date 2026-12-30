@@ -16,6 +16,7 @@ mod initial_letter; // acrender
 mod justify; // acrender
 mod layout;
 mod line_ends; // acrender
+mod line_tops; // acrender
 mod ruby; // acrender
 #[cfg(feature = "floats")]
 mod shapes; // acrender

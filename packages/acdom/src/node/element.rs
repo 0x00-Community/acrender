@@ -198,6 +198,9 @@ pub struct LayoutData {
     /// rounding took from its place across. Blink paints text there and every box on whole pixels;
     /// the lines themselves are on whole pixels too (their baselines are rounded)
     pub text_shift: f32,
+    /// acrender: the same down the page, for text in lines across it: what is painted there comes to
+    /// whole pixels with the part of a pixel its line is at (`line_tops`)
+    pub text_drop: f32,
     pub scroll_offset: crate::Point<f64>,
     /// acrender: the area the box and what it holds take: its border box, its lines (an inline
     /// root's text past its box included) and its children's, in its own space and device pixels
@@ -340,6 +343,7 @@ impl LayoutData {
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
             text_shift: 0.0,
+            text_drop: 0.0,
             scroll_offset: crate::Point::ZERO,
             scrollable_overflow: KurboRect::ZERO,
             ink_overflow: KurboRect::ZERO,

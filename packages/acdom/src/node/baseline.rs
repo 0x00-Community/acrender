@@ -13,7 +13,7 @@ use crate::NodeId;
 /// Whether the node's box moves off its parent's baseline (`vertical-align` other than `baseline`)
 pub(crate) fn shifts_off_baseline(node: &Node) -> bool {
     node.style().is_some_and(|style| {
-        crate::acss_to_parley::vertical_align(style) != parley::VerticalAlign::BASELINE
+        crate::acss_to_parley::vertical_align(style, 1.0) != parley::VerticalAlign::BASELINE
     })
 }
 

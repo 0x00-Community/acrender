@@ -113,7 +113,7 @@ impl BaseDocument {
             - button.size.width
             - button.margin.horizontal_components().sum();
         let scale = self.viewport.scale();
-        let own = crate::acss_to_parley::style(input, style, node.language());
+        let own = crate::acss_to_parley::style(input, style, node.language(), scale);
 
         let mut fonts = (self.font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         let in_fonts = Fonts::of(&mut fonts, style, &self.nodes.web_fonts);

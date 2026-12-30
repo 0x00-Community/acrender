@@ -283,7 +283,7 @@ fn is_line_of_its_own(node: &crate::Node, parent: &crate::Node) -> bool {
         }
         own.groups.font_family() != of.groups.font_family()
             || acss_to_parley::font_size(own) != acss_to_parley::font_size(of)
-            || acss_to_parley::line_height(own) != acss_to_parley::line_height(of)
+            || acss_to_parley::line_height(own, 1.0) != acss_to_parley::line_height(of, 1.0)
             || crate::node::shifts_off_baseline(node)
     })
 }
@@ -399,8 +399,8 @@ fn push_inside_marker(
     let Some(style) = nodes[*node].style().or(item.style()) else {
         return;
     };
-    let own = marker_style(item.id, *node, style, item.language());
     let scale = fonts.scale;
+    let own = marker_style(item.id, *node, (style, scale), item.language());
     let fonts = fonts.of(TextBrush::from_id(*node));
     builder.push_style_span(fonts.first().styled_at(scale, own, style));
     match marker {
@@ -494,7 +494,7 @@ fn build_with_marks(
     let root_lang = root_node.language();
 
     let mut parley_style = root_node_style
-        .map(|s| acss_to_parley::style(inline_context_root_node_id, s, root_lang))
+        .map(|s| acss_to_parley::style(inline_context_root_node_id, s, root_lang, scale))
         .unwrap_or_else(|| parley::TextStyle {
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             ..Default::default()
@@ -560,7 +560,7 @@ fn build_with_marks(
             first_line: true,
             ..own_brush
         };
-        let own = acss_to_parley::style(inline_context_root_node_id, style, root_lang);
+        let own = acss_to_parley::style(inline_context_root_node_id, style, root_lang, scale);
         parley::TextStyle {
             brush,
             vertical_align: Default::default(),
@@ -1411,11 +1411,10 @@ fn build_with_marks(
                     let after = height.is_some()
                         && text.starts_with('\n')
                         && collapse != WhiteSpaceCollapse::Collapse
-                        && (spans.line_height_of_break(has_line(
-                            builder,
-                            &line_ends,
-                            last_on_line,
-                        )))
+                        && (spans.line_height_of_break(
+                            has_line(builder, &line_ends, last_on_line),
+                            (builder.text(), last_on_line),
+                        ))
                         .is_none();
                     let (end, text) = text.split_at(usize::from(after));
                     let mut add = |builder: &mut TreeBuilder<TextBrush>,

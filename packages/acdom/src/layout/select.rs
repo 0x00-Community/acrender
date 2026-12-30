@@ -118,9 +118,10 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
     let rows = rows(doc, select);
 
     let font_size = acss_to_parley::font_size(&styles);
-    let row_height = acss_to_parley::used_line_height(&styles, font_size, styles.effective_zoom());
     let scale = doc.viewport.scale();
-    let mut parley_style = acss_to_parley::style(select, &styles, lang.as_deref());
+    let zoom = styles.effective_zoom();
+    let row_height = acss_to_parley::used_line_height(&styles, font_size, zoom, scale);
+    let mut parley_style = acss_to_parley::style(select, &styles, lang.as_deref(), scale);
     parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
     parley_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
     super::inline::with_vertical_forms(&styles, &mut parley_style.font_features);

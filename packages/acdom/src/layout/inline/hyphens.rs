@@ -416,7 +416,7 @@ fn shape(
         vertical_align: Default::default(),
         ..shown.styled_at(
             scale,
-            acss_to_parley::style(id, style, node.language()),
+            acss_to_parley::style(id, style, node.language(), scale),
             style,
         )
     };

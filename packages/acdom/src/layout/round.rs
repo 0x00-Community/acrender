@@ -315,9 +315,16 @@ impl LayoutPassState<'_> {
             }
             false => snap.cut(pos.x + to_text(&unrounded)) - (rounded_pos.x + to_text(&layout)),
         };
-        self.nodes[dom_node_id(node_id)]
-            .layout_data_mut()
-            .text_shift = text_shift;
+        // (lines are only at parts of a pixel where they are across the page: `line_tops`)
+        let is_across = !frame.is_vertical() && !crate::node::LineSpace::is_upside_down(frame);
+        let text_drop = match is_across {
+            true => {
+                snap.cut(pos.y + down_to_text(&unrounded)) - (rounded_pos.y + down_to_text(&layout))
+            }
+            false => 0.0,
+        };
+        let data = self.nodes[dom_node_id(node_id)].layout_data_mut();
+        (data.text_shift, data.text_drop) = (text_shift, text_drop);
         (pos, rounded_pos, size)
     }
 

@@ -361,7 +361,7 @@ impl Node {
         }
         kurbo::Point::new(
             f64::from(layout.padding.left + layout.border.left + data.text_shift),
-            f64::from(layout.padding.top + layout.border.top),
+            f64::from(layout.padding.top + layout.border.top + data.text_drop),
         )
     }
 
@@ -2764,13 +2764,14 @@ impl Node {
         let at = start.text + usize::from(spaced);
         let before = text.text[..at].chars().next_back();
         let on_no_line = at == text.text.len() && before.is_none_or(|c| c == '\n');
-        let place = |x: f32, top: f32, bottom: f32| {
+        let place = |x: f32, line: usize, (top, bottom): (f32, f32)| {
             let scale = layout.scale();
+            let down = shift.y + text.line_part(line) / scale;
             taffy::Rect {
                 left: shift.x + x / scale,
                 right: shift.x + x / scale,
-                top: shift.y + top / scale,
-                bottom: shift.y + bottom / scale,
+                top: down + top / scale,
+                bottom: down + bottom / scale,
             }
         };
         let before_all = inline_root.start_of_empty_line(layout.is_rtl()) * layout.scale();
@@ -2779,13 +2780,15 @@ impl Node {
         if on_no_line && !beside_marker {
             let above = layout
                 .lines()
-                .take_while(|line| before.is_some() && line.text_range().start < at)
+                .enumerate()
+                .take_while(|(_, line)| before.is_some() && line.text_range().start < at)
                 .last();
-            let (x, y) = above.map_or((0.0, 0.0), |line| {
+            let above_at = above.as_ref().map_or(0, |(index, _)| *index);
+            let (x, y) = above.map_or((0.0, 0.0), |(_, line)| {
                 let metrics = line.metrics();
                 (metrics.inline_min_coord, metrics.block_max_coord)
             });
-            return Some((layout.len(), place(x + before_all, y, y)));
+            return Some((layout.len(), place(x + before_all, above_at, (y, y))));
         }
         let (index, line) = layout
             .lines()
@@ -2815,7 +2818,7 @@ impl Node {
             ),
             None => (metrics.block_min_coord, metrics.block_max_coord),
         };
-        Some((index, place(x, top, bottom)))
+        Some((index, place(x, index, (top, bottom))))
     }
 
     /// acrender: [`inline_fragment_boxes`](Self::inline_fragment_boxes) from the lines of `text`,
@@ -3013,6 +3016,8 @@ impl Node {
                         line.metrics().block_max_coord,
                     ),
                 };
+                let part = text.line_part(index);
+                let (y0, y1) = (y0 + part, y1 + part);
                 let rect = |(x0, x1): (f32, f32)| taffy::Rect {
                     left: origin_x + x0 / scale,
                     top: origin_y + y0 / scale,
@@ -3111,6 +3116,21 @@ impl Node {
     pub(crate) fn inline_padding_border(&self, basis: f32) -> taffy::Rect<f32> {
         let [_, border, padding] = self.inline_edges(basis);
         border + padding
+    }
+
+    /// acrender: how far its border box is over its text (CSS px) where this inline element has a box of
+    /// its own in the lines, as Blink makes one for: a margin, border, padding, background or
+    /// `vertical-align`; percentages of `basis`
+    pub fn over_text(&self, basis: f32) -> Option<f32> {
+        let style = self.style()?;
+        let edges = self.inline_edges(basis);
+        let is_box = edges.iter().any(|sides| *sides != taffy::Rect::ZERO)
+            || style.groups.background_color().resolve(style.color()).alpha != 0.0
+            || (style.groups.background_image().0.iter())
+                .any(|image| !matches!(image, acss::values::image::ImageOf::None))
+            || crate::node::shifts_off_baseline(self);
+        let [_, border, padding] = edges;
+        is_box.then_some(border.top + padding.top)
     }
 
     /// acrender: the margin, border and padding of this inline element, as

@@ -188,7 +188,7 @@ impl EmphasisMark {
         let spacing = acss_to_parley::letter_spacing(style) * scale;
         let language = nodes.get(brush.id).and_then(|node| node.language());
         let fonts = Fonts::of(font_ctx, style, &nodes.web_fonts);
-        let own = acss_to_parley::style(brush.id, style, language);
+        let own = acss_to_parley::style(brush.id, style, language, scale);
         let style = fonts.first().without_caps().styled_at(scale, own, style);
         let style = parley::TextStyle {
             brush,

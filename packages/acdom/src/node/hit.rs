@@ -240,6 +240,7 @@ impl Node {
             };
             let metrics = line.metrics();
             let reach = text.span_layers.reach * scale;
+            let dy = dy + text.line_part(index);
             let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
             if !(top - reach..bottom + reach).contains(&(py - dy)) {
                 continue;

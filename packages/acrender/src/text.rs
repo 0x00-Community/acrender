@@ -441,6 +441,9 @@ fn draw_inline_pieces<'dom>(
     }
     if let Some(text) = text {
         repeat_edges(&mut fragments, (doc, inline_root_id), text);
+        for fragment in &mut fragments {
+            fragment.move_down(text.line_part(fragment.line).into());
+        }
     }
     // line by line, outer elements first, so nested backgrounds sit on top: by how deep they are
     // in the inline root (an edge-less element is first seen at a run, maybe after an edge of an
@@ -538,9 +541,10 @@ fn draw_inline_pieces<'dom>(
             let (Some(piece), Some(before)) = (piece, line.checked_sub(1)) else {
                 continue;
             };
+            let part = text.map_or(0.0, |text| text.line_part(before));
             let before = layout.get(before).map(|line| *line.metrics());
             let over = before.is_some_and(|before| {
-                let bottom = before.content_block_max_coord.max(before.block_max_coord);
+                let bottom = before.content_block_max_coord.max(before.block_max_coord) + part;
                 piece.at[1] < f64::from(bottom) - 0.01
             });
             if over && late.last().is_none_or(|(last, _)| *last != line) {
@@ -850,6 +854,15 @@ impl InlineFragment {
     fn witness(&mut self, rank: u8, at: f64) {
         if self.baseline.is_none_or(|(best, _)| rank < best) {
             self.baseline = Some((rank, at));
+        }
+    }
+
+    /// acrender: puts it `by` further down
+    fn move_down(&mut self, by: f64) {
+        self.top += by;
+        self.bottom += by;
+        if let Some((_, baseline)) = &mut self.baseline {
+            *baseline += by;
         }
     }
 
@@ -1460,6 +1473,13 @@ pub(crate) fn stroke_text<'a>(
         let root = doc.get_node(inline_root_id);
         ShownLines::of(root, past_text, transform, scale, screen)
     };
+    // (what percentages of the edges of inline elements are of, and how far under a whole pixel the text is)
+    let (basis, drop) = doc.get_node(inline_root_id).map_or((0.0, 0.0), |root| {
+        let layout = root.final_layout();
+        let around = layout.padding.left + layout.padding.right + layout.border.left;
+        let drop = root.layout_data().text_drop * scale as f32;
+        (layout.size.width - around - layout.border.right, drop)
+    });
     let from_line = mask.map_or(0, |mask| mask.from_line);
     for (index, line) in (from_line..).zip(lines) {
         while let Some((_, backgrounds)) = late.next_if(|(line, _)| *line <= index) {
@@ -1468,7 +1488,9 @@ pub(crate) fn stroke_text<'a>(
         if part.skips_line(index) {
             continue;
         }
-        let under = moved_lines.get(index).copied().unwrap_or_default();
+        let under = (moved_lines.get(index).copied())
+            .or_else(|| Some(root_text?.line_part(index)))
+            .unwrap_or_default();
         let transform = transform * Affine::translate((0.0, under.into()));
         if !shown_lines.has_at(&line, under) {
             screen.cut_short();
@@ -1590,7 +1612,13 @@ pub(crate) fn stroke_text<'a>(
                     decorated.pop();
                 }
                 for &at in path_scratch.iter().rev() {
-                    let entry = resolve_decoration_entry(doc, at);
+                    let mut entry = resolve_decoration_entry(doc, at);
+                    let around = stack.last().filter(|around| around.in_lines);
+                    entry.in_lines = around.is_some() || at.id == inline_root_id;
+                    if let Some(around) = around.filter(|_| at.id != inline_root_id) {
+                        let node = doc.get_node(at.id);
+                        entry.over = node.and_then(|node| node.over_text(basis)).or(around.over);
+                    }
                     if entry.decoration.is_some() {
                         decorated.push(stack.len());
                     }
@@ -1638,7 +1666,13 @@ pub(crate) fn stroke_text<'a>(
                 // ancestors propagate are still drawn under the visible text around it
                 let shown = run_style.is_none_or(|own| self::shown(own));
                 // acrender: moved with the relatively positioned spans it is in
-                let moved = moves.of(style.brush.id);
+                let mut moved = moves.of(style.brush.id);
+                if let Some(text) = root_text {
+                    let over = stack.last().and_then(|entry| entry.over);
+                    let over = over.map(|over| over * scale as f32);
+                    let with_box = text.moved_with_box(index, glyph_run.baseline(), over, drop);
+                    moved.y += f64::from(with_box);
+                }
                 let across = match named {
                     true => decoration::without_hanging(doc, style.brush.id, kept_across, strip),
                     false => Some(kept_across),
@@ -1914,7 +1948,8 @@ pub(crate) fn stroke_text<'a>(
         && root_style.is_none_or(|style| shown(style))
     {
         let color = color.unwrap_or_else(|| color_of_root(mark.in_first_line));
-        let at = (mark.x, mark.baseline);
+        let under = root_text.map_or(0.0, |text| text.line_part(mark.line));
+        let at = (mark.x, mark.baseline + under);
         draw_ellipsis_marker(scene, layout, root_style, at, color, transform, scale);
     }
 }

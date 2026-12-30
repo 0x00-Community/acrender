@@ -1403,6 +1403,7 @@ impl LayoutPassState<'_> {
             }
         }
 
+        inline_layout.measure_line_parts(frame);
         if places.is_none() {
             let (over, under) = cut_at;
             let count = inline_layout.layout.len() - usize::from(inline_layout.ends_with_no_line());
@@ -1440,10 +1441,8 @@ impl LayoutPassState<'_> {
         if let Some(shown) = inline_layout.clamp {
             let last = shown
                 .checked_sub(1)
-                .and_then(|at| layout_line(&inline_layout, at));
-            height = last.map_or(0.0, |line| {
-                line.block_max_coord + under_last - cut.0 - cut.1
-            });
+                .and_then(|at| inline_layout.end_of_line(at));
+            height = last.map_or(0.0, |line| line + under_last - cut.0 - cut.1);
         }
         if let Some(bottom) = alone {
             height = bottom - cut.0 - cut.1;
@@ -1560,6 +1559,7 @@ impl LayoutPassState<'_> {
         super::emphasis::place(&mut inline_layout);
         let clones = &inline_layout.clones;
         for (index, line) in inline_layout.layout.lines().enumerate() {
+            let part = inline_layout.line_part(index);
             // acrender: nothing is seen of a line that is cut off
             if !inline_layout.shows_line(index) {
                 let boxes = line.items().filter_map(|item| match item {
@@ -1567,14 +1567,14 @@ impl LayoutPassState<'_> {
                     parley::layout::PositionedLayoutItem::GlyphRun(_) => None,
                 });
                 let boxes = boxes.filter(|ibox| crate::node::InlineEdge::of(ibox.id).is_none());
-                ordinary_boxes.extend(boxes.map(|b| (None, Some(line), b.id, b.x, b.y)));
+                ordinary_boxes.extend(boxes.map(|b| (None, Some(line), b.id, b.x, b.y + part)));
             } else {
-                clones.add_pieces(&mut pieces, (index, &line), false);
+                clones.add_pieces(&mut pieces, (index, &line, part), false);
                 for item in line.items() {
                     if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = &item
                         && crate::node::InlineEdge::of(ibox.id).is_none()
                     {
-                        ordinary_boxes.push((None, Some(line), ibox.id, ibox.x, ibox.y));
+                        ordinary_boxes.push((None, Some(line), ibox.id, ibox.x, ibox.y + part));
                     }
                     let parent = |id: NodeId| {
                         let node = self.nodes.get(id)?;
@@ -1584,20 +1584,20 @@ impl LayoutPassState<'_> {
                     };
                     crate::node::LinePiece::add(
                         (&mut pieces, &inline_layout.fonts),
-                        (index, &line),
+                        (index, &line, part),
                         &item,
                         parent,
                     );
                 }
-                clones.add_pieces(&mut pieces, (index, &line), true);
+                clones.add_pieces(&mut pieces, (index, &line, part), true);
             }
             if let Some((mark, layout)) = inline_layout.shown_mark()
                 && mark.line == index
             {
                 let ends = (mark.x, mark.x + layout.full_width());
-                let part = (node_id, true, ends.0, ends.1);
+                let mark = (node_id, true, ends.0, ends.1);
                 let nowhere = crate::node::NOWHERE;
-                crate::node::LinePiece::add_part(&mut pieces, (index, &line), part, nowhere);
+                crate::node::LinePiece::add_part(&mut pieces, (index, &line, part), mark, nowhere);
             }
         }
 
@@ -1781,12 +1781,17 @@ impl LayoutPassState<'_> {
                 // acrender: moved with the relatively positioned spans it is in, as in Chrome
                 let shift = inline_layout.shift_of(NodeId::from_u64(box_id));
                 let x = box_x / scale;
-                let area = match line.as_ref().map(|line| *line.metrics()) {
-                    Some(line) => space.rect_to_flow(taffy::Rect {
+                let line_of = |line: &parley::Line<'_, _>| {
+                    let (metrics, part) = (line.metrics(), inline_layout.part_of_line(line));
+                    let (top, bottom) = (metrics.block_min_coord, metrics.block_max_coord);
+                    (top + part, bottom + part)
+                };
+                let area = match line.as_ref().map(line_of) {
+                    Some((top, bottom)) => space.rect_to_flow(taffy::Rect {
                         left: x + shift.x,
                         right: x + shift.x,
-                        top: line.block_min_coord / scale + shift.y,
-                        bottom: line.block_max_coord / scale + shift.y,
+                        top: top / scale + shift.y,
+                        bottom: bottom / scale + shift.y,
                     }),
                     None => {
                         let at = space.rect_to_flow(taffy::Rect {
@@ -1955,7 +1960,8 @@ impl LayoutPassState<'_> {
         // acrender: (the baseline of vertical text is in the middle of its font)
         let central = self.central_baseline_of(node_id);
         let line_baseline = |line: parley::Line<'_, _>| {
-            let y = (line.metrics().baseline - central) / scale;
+            let part = inline_layout.part_of_line(&line);
+            let y = (line.metrics().baseline + part - central) / scale;
             space.to_flow(Point { x: 0.0, y }).y + container_pb.top
         };
         let exports_baseline = has_inline_content && !suppresses_baseline;
@@ -2232,6 +2238,7 @@ fn next_forced_line(
 fn place_lines(inline: &mut crate::node::TextLayout, moved: &[Point<f32>], width: f32, scale: f32) {
     let lines = lines_of(inline);
     place_as(inline, lines, moved, (width, scale));
+    inline.measure_line_parts(inline.frame);
 }
 
 /// acrender: where the lines of `inline` start, how wide they are and where their tops are

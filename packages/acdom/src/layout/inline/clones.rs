@@ -169,12 +169,12 @@ impl Clones {
     pub(super) fn add_pieces(
         &self,
         pieces: &mut Vec<LinePiece>,
-        (index, line): (usize, &parley::Line<'_, TextBrush>),
+        (index, line, down): (usize, &parley::Line<'_, TextBrush>, f32),
         right: bool,
     ) {
         for side in self.on_line(index).filter(|side| side.right == right) {
             let part = (side.node, false, side.x0, side.x1);
-            LinePiece::add_part(pieces, (index, line), part, crate::node::NOWHERE);
+            LinePiece::add_part(pieces, (index, line, down), part, crate::node::NOWHERE);
         }
     }
 }

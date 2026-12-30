@@ -166,7 +166,7 @@ impl Shown<'_> {
 /// a line height that keeps them inside of the box of that text
 pub(crate) fn small((style, shown): (&ComputedStyle, Shown<'_>), scale: f32) -> (f32, LineHeight) {
     let size = shown.size(style);
-    let line_height = match acss_to_parley::line_height(style) {
+    let line_height = match acss_to_parley::line_height(style, scale) {
         None => LineHeight::NORMAL,
         Some(height) => LineHeight::Absolute(height - size / 2.0),
     };

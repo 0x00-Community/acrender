@@ -163,7 +163,7 @@ impl<'a> OpenSpans<'a> {
             .unwrap_or_default(),
             ..shown.styled_at(
                 self.fonts.scale,
-                acss_to_parley::style(*id, style, node.language()),
+                acss_to_parley::style(*id, style, node.language(), self.fonts.scale),
                 style,
             )
         });

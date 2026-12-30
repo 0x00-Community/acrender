@@ -587,6 +587,7 @@ impl LayoutPassState<'_> {
             return taffy::LayoutOutput::from_outer_size(Size { width, height: 0.0 });
         }
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
+        let device_scale = self.viewport.scale();
         let node = &mut self.nodes[dom_node_id(node_id)];
         let native_appearance = node.has_native_appearance(); // acrender
         // acrender
@@ -599,7 +600,8 @@ impl LayoutPassState<'_> {
 
             let font_size = crate::acss_to_parley::font_size(style);
             let zoom = style.effective_zoom();
-            let line_height = crate::acss_to_parley::used_line_height(style, font_size, zoom);
+            let line_height =
+                crate::acss_to_parley::used_line_height(style, font_size, zoom, device_scale);
             let normal = matches!(*style.groups.line_height(), ComputedLineHeight::Normal);
 
             (font_size, line_height, normal)

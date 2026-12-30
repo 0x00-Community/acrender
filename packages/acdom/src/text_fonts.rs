@@ -519,7 +519,7 @@ impl Fonts {
         style: &ComputedStyle,
         scale: f32,
     ) -> LineHeight {
-        let Some(height) = acss_to_parley::line_height(style) else {
+        let Some(height) = acss_to_parley::line_height(style, scale) else {
             return LineHeight::NORMAL;
         };
         let first = self.fonts.get(self.first);

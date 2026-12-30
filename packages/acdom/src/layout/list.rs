@@ -230,8 +230,8 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
     (doc.nodes.web_fonts).want_styled(&mut font_ctx, &style, text);
     let asked = (Asks::of(text), lang.as_deref());
     let fonts = Fonts::with(&mut font_ctx, &style, &doc.nodes.web_fonts, asked);
-    let own = marker_style(item, node, &style, lang.as_deref());
     let scale = doc.viewport.scale();
+    let own = marker_style(item, node, (&style, scale), lang.as_deref());
     let mut parley_style = fonts.first().styled_at(scale, own, &style);
     // the space of a suffix ("1. ") sets the marker off from the item
     parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
@@ -285,10 +285,10 @@ fn marker_of(doc: &mut BaseDocument, item: NodeId) -> Option<ListItemLayout> {
 pub(super) fn marker_style(
     item: NodeId,
     node: NodeId,
-    style: &acss::ComputedStyle,
+    (style, scale): (&acss::ComputedStyle, f32),
     lang: Option<&str>,
 ) -> parley::TextStyle<'static, 'static, TextBrush> {
-    let mut parley_style = acss_to_parley::style(node, style, lang);
+    let mut parley_style = acss_to_parley::style(node, style, lang, scale);
     if node == item {
         acss_to_parley::use_tabular_digits(&mut parley_style);
     }
@@ -703,7 +703,7 @@ impl super::LayoutPassState<'_> {
         let line = match self.struts.get(hash, &font, zoom, lang.as_deref()) {
             Some(line) => line,
             None => {
-                let mut style = acss_to_parley::style(id, &styles, lang.as_deref());
+                let mut style = acss_to_parley::style(id, &styles, lang.as_deref(), scale);
                 style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
                 crate::fonts::for_scale(&mut style, scale);
                 let doc = &mut **self;

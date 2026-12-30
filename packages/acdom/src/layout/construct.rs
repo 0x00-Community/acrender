@@ -1278,7 +1278,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
             .map(|s| {
                 let mut font_ctx = font_ctx.lock().unwrap_or_else(PoisonError::into_inner);
                 let fonts = Fonts::of(&mut font_ctx, s, &web_fonts);
-                let own = acss_to_parley::style(node.id, s, language);
+                let own = acss_to_parley::style(node.id, s, language, scale);
                 let mut look = fonts.first().without_caps().styled_at(scale, own, s);
                 super::inline::with_vertical_forms(s, &mut look.font_features);
                 look

@@ -451,19 +451,28 @@ pub(crate) fn white_space_collapse(style: &ComputedStyle) -> parley::WhiteSpaceC
     }
 }
 
-/// The used `line-height` in px; `None` if it is `normal`, the font's
-pub(crate) fn line_height(style: &ComputedStyle) -> Option<f32> {
+/// The used `line-height` in px on a screen of `scale`; `None` if it is `normal`, the font's
+pub(crate) fn line_height(style: &ComputedStyle, scale: f32) -> Option<f32> {
     let normal = matches!(style.groups.line_height(), ComputedLineHeight::Normal);
-    (!normal).then(|| used_line_height(style, font_size(style), style.effective_zoom()))
+    (!normal).then(|| used_line_height(style, font_size(style), style.effective_zoom(), scale))
 }
 
-/// The used `line-height` in px (`normal` approximated as 1.2em, as Stylo's conversion did). As in Chrome
-/// 159 a number of times the font size is rounded down to a layout unit, a length to the nearest
-pub(crate) fn used_line_height(style: &ComputedStyle, font_size: f32, zoom: f32) -> f32 {
+/// The used `line-height` in px on a screen of `scale` (`normal` approximated as 1.2em, as Stylo's
+/// conversion did). As in Chrome 159 it is in layout units of device pixels: a length and the font size
+/// come to the nearest, and what a number of times that font size makes is rounded down
+pub(crate) fn used_line_height(
+    style: &ComputedStyle,
+    font_size: f32,
+    zoom: f32,
+    scale: f32,
+) -> f32 {
+    let nearest = |px: f32| (px * scale * 64.0).round() / 64.0;
     match *style.groups.line_height() {
         ComputedLineHeight::Normal => font_size * 1.2,
-        ComputedLineHeight::Number(num) => acss_taffy::in_layout_units(font_size * num),
-        ComputedLineHeight::Length(px) => (px * zoom * 64.0).round() / 64.0,
+        ComputedLineHeight::Number(num) => {
+            acss_taffy::in_layout_units(nearest(font_size) * num) / scale
+        }
+        ComputedLineHeight::Length(px) => nearest(px * zoom) / scale,
     }
 }
 
@@ -474,7 +483,7 @@ pub(crate) fn font_size(style: &ComputedStyle) -> f32 {
 
 /// css-inline-3 `alignment-baseline` and `baseline-shift` as Parley's `VerticalAlign`.
 /// Percentages resolve against the element's own `line-height`.
-pub(crate) fn vertical_align(style: &ComputedStyle) -> parley::VerticalAlign {
+pub(crate) fn vertical_align(style: &ComputedStyle, scale: f32) -> parley::VerticalAlign {
     use keywords::AlignmentBaseline as A;
     let alignment = match style.groups.alignment_baseline() {
         // (what an atomic box with it or with `middle` has on the baseline is its middle, see
@@ -496,7 +505,7 @@ pub(crate) fn vertical_align(style: &ComputedStyle) -> parley::VerticalAlign {
         BaselineShiftOf::Center => return parley::VerticalAlign::MIDDLE,
         BaselineShiftOf::Length(lp) => {
             let zoom = style.effective_zoom();
-            let line_height = used_line_height(style, font_size(style), zoom);
+            let line_height = used_line_height(style, font_size(style), zoom, scale);
             parley::BaselineShift::Length(used_lp(lp, line_height, zoom))
         }
     };
@@ -516,7 +525,7 @@ pub(crate) fn vertical_align_in(
     parent_font_size: f32,
     scale: f32,
 ) -> parley::VerticalAlign {
-    let align = vertical_align(style);
+    let align = vertical_align(style, scale);
     let (divisor, sign) = match align.shift {
         parley::BaselineShift::Sub => (5, -1.0),
         parley::BaselineShift::Super => (3, 1.0),
@@ -534,7 +543,7 @@ pub(crate) fn vertical_align_in(
 
 /// Whether a box in a line has its middle half the height of an `x` over the baseline of what it is in
 pub(crate) fn is_on_middle(style: &ComputedStyle) -> bool {
-    let align = vertical_align(style);
+    let align = vertical_align(style, 1.0);
     align.alignment == parley::AlignmentBaseline::Middle
         && matches!(align.shift, parley::BaselineShift::Length(_))
 }
@@ -597,13 +606,14 @@ pub(crate) fn style(
     span_id: NodeId,
     style: &ComputedStyle,
     lang: Option<&str>,
+    scale: f32,
 ) -> parley::TextStyle<'static, 'static, TextBrush> {
     let groups = &style.groups;
     let zoom = style.effective_zoom();
     let font_size = font_size(style);
     let line_height = match *groups.line_height() {
         ComputedLineHeight::Normal => parley::LineHeight::NORMAL,
-        _ => parley::LineHeight::Absolute(used_line_height(style, font_size, zoom)),
+        _ => parley::LineHeight::Absolute(used_line_height(style, font_size, zoom, scale)),
     };
     let families = font_families(style);
 
@@ -626,7 +636,7 @@ pub(crate) fn style(
         ))),
         locale: language,
         line_height,
-        vertical_align: vertical_align(style),
+        vertical_align: vertical_align(style, scale),
         word_spacing: word_spacing(style),
         letter_spacing: letter_spacing(style),
         text_wrap_mode: text_wrap_mode(style),

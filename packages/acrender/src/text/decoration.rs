@@ -117,6 +117,10 @@ pub(super) struct DecorationStackEntry {
     pub(super) text_color: Color,
     /// The decoration this node introduces as a decorating box, if any.
     pub(super) decoration: Option<ResolvedDecoration>,
+    /// acrender: of the nearest inline element from this one out that has a box of its own, how far
+    /// that is over its text (`Node::over_text`), and whether this is the inline root or in it
+    pub(super) over: Option<f32>,
+    pub(super) in_lines: bool,
 }
 
 /// Resolve the cached style values for a single node into a [`DecorationStackEntry`].
@@ -134,6 +138,8 @@ pub(super) fn resolve_decoration_entry(
             first_line,
             text_color: Color::BLACK,
             decoration: None,
+            over: None,
+            in_lines: false,
         };
     };
 
@@ -162,6 +168,8 @@ pub(super) fn resolve_decoration_entry(
         first_line,
         text_color,
         decoration,
+        over: None,
+        in_lines: false,
     }
 }
 

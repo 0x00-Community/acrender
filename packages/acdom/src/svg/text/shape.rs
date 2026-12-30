@@ -325,7 +325,7 @@ fn parley_style(
 ) -> parley::TextStyle<'static, 'static, crate::node::TextBrush> {
     // the tree is in unzoomed px, and has the zoom in its transform
     let zoom = style.effective_zoom();
-    let own = acss_to_parley::style(crate::NodeId::default(), style, lang);
+    let own = acss_to_parley::style(crate::NodeId::default(), style, lang, 1.0);
     let mut out = shown.styled(own, style);
     if small {
         out.font_size = small_caps::small((style, shown), 1.0).0;
