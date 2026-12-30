@@ -5,7 +5,6 @@ use acde_scene::PaintScene;
 use acdom::acss::properties::keywords::{Appearance, Direction};
 use acdom::acss::values::outline::AutoOr;
 use acdom::node::{Gauge, GaugeRegion, SelectItem, Upright};
-use acdom::traits::shell::ColorScheme;
 use acdom::{local_name, ns};
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Stroke};
 use peniko::Fill;
@@ -246,8 +245,7 @@ impl ElementCx<'_, '_> {
     /// Whether the control's used colour scheme is dark: its `color-scheme` allows dark and the
     /// page prefers it, or allows only dark
     pub(super) fn dark_scheme(&self) -> bool {
-        let prefers_dark = self.context.dom.viewport().color_scheme == ColorScheme::Dark;
-        self.style.groups.color_scheme().is_dark(prefers_dark)
+        self.style.uses_dark_scheme()
     }
 
     /// Chrome's palette for the control's used colour scheme

@@ -108,9 +108,8 @@ impl ElementCx<'_, '_> {
         // Default thumb palette for the used color scheme; thumbs paint as
         // fill plus a thin contrast stroke so they read over same-colored
         // content.
-        let dark_scheme =
-            self.context.dom.viewport().color_scheme == acdom::traits::shell::ColorScheme::Dark;
-        let (thumb_rest, thumb_hover, thumb_active, stroke_color) = if dark_scheme {
+        let (thumb_rest, thumb_hover, thumb_active, stroke_color) = if self.style.uses_dark_scheme()
+        {
             (
                 Color::from_rgba8(214, 214, 214, 178),
                 Color::from_rgba8(190, 190, 190, 222),

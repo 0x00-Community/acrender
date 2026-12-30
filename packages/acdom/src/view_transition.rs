@@ -735,15 +735,6 @@ impl BaseDocument {
         }
     }
 
-    /// What the page is painted on, where its host shows no more through it
-    pub fn set_page_base(&mut self, base: Option<acde_scene::peniko::Color>) {
-        self.page_base = base;
-    }
-
-    pub fn page_base(&self) -> Option<acde_scene::peniko::Color> {
-        self.page_base
-    }
-
     /// The box with `::view-transition` in it, over all else, while one is shown
     pub fn transition_holder(&self) -> Option<NodeId> {
         self.view_transition.as_ref()?.holder

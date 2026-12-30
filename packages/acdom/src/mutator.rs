@@ -531,6 +531,10 @@ impl DocumentMutator<'_> {
             set_input_checked_state(element, value.to_string());
         } else if (tag, attr) == tag_and_attr!("base", "href") {
             self.doc.update_base_url();
+        } else if (tag, attr) == tag_and_attr!("meta", "name")
+            || (tag, attr) == tag_and_attr!("meta", "content")
+        {
+            self.doc.update_page_schemes();
         } else if (tag, attr) == tag_and_attr!("link", "href")
             || (tag, attr) == tag_and_attr!("link", "rel")
             || (tag, attr) == tag_and_attr!("link", "crossorigin")
@@ -672,6 +676,10 @@ impl DocumentMutator<'_> {
             self.doc.note_moving_bar(node_id);
         } else if (tag, attr) == tag_and_attr!("base", "href") {
             self.doc.update_base_url();
+        } else if (tag, attr) == tag_and_attr!("meta", "name")
+            || (tag, attr) == tag_and_attr!("meta", "content")
+        {
+            self.doc.update_page_schemes();
         } else if (tag, attr) == tag_and_attr!("link", "href")
             || (tag, attr) == tag_and_attr!("link", "rel")
         {
@@ -1114,6 +1122,7 @@ impl<'doc> DocumentMutator<'doc> {
 
     fn process_added_subtree(&mut self, node_id: NodeId) {
         let mut has_base = false;
+        let mut has_meta = false;
         self.doc.visit_with_shadows(node_id, |node_id, doc| {
             doc.note_generated_moved(node_id); // acrender
             doc.note_scroll_parts_moved(node_id); // acrender
@@ -1137,6 +1146,10 @@ impl<'doc> DocumentMutator<'doc> {
             if crate::base::is_base(&doc.nodes[node_id]) {
                 has_base = true;
                 doc.base_element_moved(node_id, true);
+            }
+            if crate::page_schemes::is_meta(&doc.nodes[node_id]) {
+                has_meta = true;
+                doc.meta_element_moved(node_id, true);
             }
 
             // acrender: an <img> that has already started loading its current src (it was
@@ -1188,11 +1201,15 @@ impl<'doc> DocumentMutator<'doc> {
         if has_base {
             self.doc.update_base_url();
         }
+        if has_meta {
+            self.doc.update_page_schemes();
+        }
         self.flush_eager_ops();
     }
 
     fn process_removed_subtree(&mut self, node_id: NodeId) {
         let mut has_base = false;
+        let mut has_meta = false;
         self.doc.visit_with_shadows(node_id, |node_id, doc| {
             doc.nodes[node_id]
                 .flags
@@ -1228,6 +1245,10 @@ impl<'doc> DocumentMutator<'doc> {
             if crate::base::is_base(&doc.nodes[node_id]) {
                 has_base = true;
                 doc.base_element_moved(node_id, false);
+            }
+            if crate::page_schemes::is_meta(&doc.nodes[node_id]) {
+                has_meta = true;
+                doc.meta_element_moved(node_id, false);
             }
 
             let node = &mut doc.nodes[node_id];
@@ -1269,6 +1290,9 @@ impl<'doc> DocumentMutator<'doc> {
 
         if has_base {
             self.doc.update_base_url();
+        }
+        if has_meta {
+            self.doc.update_page_schemes();
         }
         self.flush_eager_ops();
     }

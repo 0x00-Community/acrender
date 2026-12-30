@@ -213,6 +213,13 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
             x: self.initial_x - (viewport_scroll.x * self.scale),
             y: self.initial_y - (viewport_scroll.y * self.scale),
         });
+        // acrender: what the host painted under a dark page is light
+        if self.canvas
+            && self.dom.is_page_dark()
+            && let Some(base) = self.dom.page_base()
+        {
+            scene.fill(Fill::NonZero, Affine::IDENTITY, base, None, &self.shown());
+        }
         // acrender: a view transition of the page itself shows the page in it, and nothing else
         let transition = (self.dom.transition_holder()).filter(|_| self.shown.contains(&root_id));
         if let Some(transition) = transition {

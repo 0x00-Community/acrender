@@ -59,7 +59,7 @@ impl BaseDocument {
     }
 
     /// Whether `id` is in the document's own tree, not in a shadow tree of it
-    fn is_in_light_tree(&self, mut id: NodeId) -> bool {
+    pub(crate) fn is_in_light_tree(&self, mut id: NodeId) -> bool {
         while let Some(parent) = self.nodes.get(id).and_then(|node| node.parent) {
             id = parent;
         }

@@ -198,6 +198,9 @@ pub struct BaseDocument {
     pub(crate) document_url: DocumentUrl,
     /// acrender: the `<base>` elements in the document, in no order
     pub(crate) base_elements: Vec<NodeId>,
+    /// acrender: the `<meta>` elements in it, in no order (page_schemes.rs)
+    pub(crate) meta_elements: Vec<NodeId>,
+    pub(crate) page_schemes: acss::values::PageColorSchemes,
     // Viewport details such as the dimensions, HiDPI scale, and zoom factor,
     pub(crate) viewport: Viewport,
     /// CSS media type used to evaluate `@media` rules.
@@ -597,6 +600,8 @@ impl BaseDocument {
             subdocument_depth: config.subdocument_depth,
             document_url: base_url.clone(),
             base_elements: Vec::new(),
+            meta_elements: Vec::new(),
+            page_schemes: acss::values::PageColorSchemes::default(),
             url: base_url,
             node_sheets: BTreeMap::new(),
             adopted: Default::default(),
@@ -2994,7 +2999,10 @@ impl BaseDocument {
 
     /// acrender: the device its media queries see; an SVG image's viewport is not of whole px
     fn css_device(&self) -> acss::Device {
-        let device = crate::device::acss_device(&self.viewport, self.media_type);
+        let device = acss::Device {
+            page_color_schemes: self.page_schemes,
+            ..crate::device::acss_device(&self.viewport, self.media_type)
+        };
         #[cfg(feature = "svg")]
         if let Some(view) = &self.svg_image {
             let (width, height) = view.size;
