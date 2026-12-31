@@ -766,6 +766,21 @@ fn collect_layout_children_with_wrap(
             sort_layout_children_by_order(&doc.nodes, container_node_id, &mut out.children);
         }
 
+        // acrender: a formula has boxes of elements only: text and what `::before` makes are none of it
+        DisplayInside::Math => {
+            let container = &doc.nodes[container_node_id];
+            let holds_nothing = container.is_math_space();
+            let boxes = container.box_children().filter(|&child| {
+                let child = &doc.nodes[child];
+                let is_contents = |display: Display| display.is_contents();
+                !holds_nothing
+                    && child.is_element()
+                    && !child.is_in_top_layer()
+                    && !child.display_style().is_some_and(is_contents)
+            });
+            out.children.extend(boxes);
+        }
+
         DisplayInside::Table => {
             // acrender: the table's ::before / ::after are among the children its fixup wraps in
             // anonymous rows and cells (table.rs), so they are not pushed here

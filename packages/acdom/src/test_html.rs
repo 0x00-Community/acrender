@@ -154,6 +154,12 @@ pub(crate) fn narrow_forms_font_ctx() -> parley::FontContext {
     font_ctx_of(&[NARROW_FORMS])
 }
 
+/// A font made for the tests of formulas, whose glyphs are all rectangles (`layout::math::tests`)
+pub(crate) fn math_font_ctx() -> parley::FontContext {
+    font_ctx_of(&[MATH])
+}
+
+const MATH: &[u8] = include_bytes!("../assets/test-fonts/math.ttf");
 const NARROW_FORMS: &[u8] = include_bytes!("../assets/test-fonts/narrow-forms.ttf");
 const PUNCTUATION: &[u8] = include_bytes!("../assets/test-fonts/noto-sans-cjk-punctuation.otf");
 

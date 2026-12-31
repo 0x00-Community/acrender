@@ -497,7 +497,7 @@ pub fn display(input: Display) -> taffy::Display {
         } => taffy::Display::Block,
         #[cfg(feature = "block")]
         Display::Pair {
-            inside: Inside::FlowRoot,
+            inside: Inside::FlowRoot | Inside::Math,
             ..
         } => taffy::Display::FlowRoot,
         #[cfg(feature = "block")]

@@ -1901,7 +1901,11 @@ fn collect_table_cells(
                     .and_then(super::select::parse_non_negative_integer)
                     .map_or(1, |v| v.clamp(1, max) as u16)
             };
-            let colspan = span(local_name!("colspan"), 1000);
+            let is_math = (node.element_data()).is_some_and(|el| el.name.ns == crate::ns!(mathml));
+            let colspan = match is_math {
+                true => span(crate::LocalName::from("columnspan"), 1000),
+                false => span(local_name!("colspan"), 1000),
+            };
             // A `rowspan` of 0 is all the rows left in the row group
             let to_the_end = node
                 .attr(local_name!("rowspan"))
@@ -1984,6 +1988,7 @@ fn collect_table_cells(
         DisplayInside::Flow
         | DisplayInside::FlowRoot
         | DisplayInside::Flex
+        | DisplayInside::Math
         | DisplayInside::Grid
         | DisplayInside::GridLanes
         | DisplayInside::Table => {

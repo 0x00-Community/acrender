@@ -223,6 +223,8 @@ pub struct LayoutData {
     /// transform, `scrollable_overflow` and `ink_overflow` were worked out: its lines may have
     /// moved in the same box (a container a fraction of a pixel wider)
     pub laid_out: bool,
+    /// acrender: what a box of a formula keeps (see `layout::math`)
+    pub math: Option<Box<crate::layout::math::MathData>>,
     /// acrender: whether measuring the box since its last layout changed what that layout left in
     /// it: its lines, or the boxes in it, laid out at the measured size (for the baselines of a
     /// flex container's items). The cached layout still says the right size, but taking it would
@@ -354,6 +356,7 @@ impl LayoutData {
             filtered_ink: None,
             overflow_of: (Layout::new(), 0.0),
             laid_out: false,
+            math: None,
             disturbed: false,
             space: None,
             moved: None,

@@ -6,6 +6,7 @@
 /* set default namespace to HTML */
 @namespace xul url(http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul);
 @namespace svg url(http://www.w3.org/2000/svg);
+@namespace math url(http://www.w3.org/1998/Math/MathML);
 
 @font-face {
     font-family: -moz-bullet-font;
@@ -54,6 +55,107 @@ svg|marker,
 svg|pattern,
 svg|foreignObject {
     overflow: hidden;
+}
+
+/* acrender: https://w3c.github.io/mathml-core/#user-agent-stylesheet */
+math|* {
+    font-size: math;
+    display: block math;
+    writing-mode: horizontal-tb !important;
+}
+math|math {
+    direction: ltr;
+    text-indent: 0;
+    letter-spacing: normal;
+    line-height: normal;
+    word-spacing: normal;
+    font-family: math;
+    font-size: inherit;
+    font-style: normal;
+    font-weight: normal;
+    display: inline math;
+    math-shift: normal;
+    math-style: compact;
+    math-depth: 0;
+}
+math|math[display="block" i] {
+    display: block math;
+    math-style: normal;
+}
+math|math[display="inline" i] {
+    display: inline math;
+    math-style: compact;
+}
+math|semantics > math|*:not(:first-child),
+math|maction > math|*:not(:first-child) {
+    display: none;
+}
+math|merror {
+    border: 1px solid red;
+    background-color: lightYellow;
+}
+math|mphantom {
+    visibility: hidden;
+}
+math|mi {
+    text-transform: math-auto;
+}
+math|mtable {
+    display: inline-table;
+    math-style: compact;
+}
+math|mtr {
+    display: table-row;
+}
+math|mtd {
+    display: table-cell;
+    text-align: center;
+    padding: 0.5ex 0.4em;
+}
+math|mfrac {
+    padding-inline: 1px;
+}
+math|mfrac > math|* {
+    math-depth: auto-add;
+    math-style: compact;
+}
+math|mfrac > math|*:nth-child(2) {
+    math-shift: compact;
+}
+math|mroot > math|*:not(:first-child) {
+    math-depth: add(2);
+    math-style: compact;
+}
+math|mroot,
+math|msqrt {
+    math-shift: compact;
+}
+math|msub > math|*:not(:first-child),
+math|msup > math|*:not(:first-child),
+math|msubsup > math|*:not(:first-child),
+math|mmultiscripts > math|*:not(:first-child),
+math|munder > math|*:not(:first-child),
+math|mover > math|*:not(:first-child),
+math|munderover > math|*:not(:first-child) {
+    math-depth: add(1);
+    math-style: compact;
+}
+math|munder[accentunder="true" i] > math|*:nth-child(2),
+math|mover[accent="true" i] > math|*:nth-child(2),
+math|munderover[accentunder="true" i] > math|*:nth-child(2),
+math|munderover[accent="true" i] > math|*:nth-child(3) {
+    font-size: inherit;
+}
+math|msub > math|*:nth-child(2),
+math|msubsup > math|*:nth-child(2),
+math|mmultiscripts > math|*:nth-child(even),
+math|mmultiscripts > math|mprescripts ~ math|*:nth-child(odd),
+math|mover[accent="true" i] > math|*:first-child,
+math|munderover[accent="true" i] > math|*:first-child {
+    math-shift: compact;
+}
+math|mmultiscripts > math|mprescripts ~ math|*:nth-child(even) {
+    math-shift: inherit;
 }
 
 /* acrender: https://drafts.csswg.org/css-lists-3/#ua-stylesheet */

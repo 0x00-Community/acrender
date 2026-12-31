@@ -50,7 +50,7 @@ impl crate::BaseDocument {
             acss_taffy::TaffyAcssStyle::new(style, flags, &self.acss.calcs)
         };
         layout_style.collapsed_border = self.collapsed_border(node, flags);
-        if flags.contains(acss_taffy::StyleFlags::IS_TABLE_CELL) {
+        if flags.contains(acss_taffy::StyleFlags::IS_TABLE_CELL) || node.is_math_text() {
             layout_style.baseline_shift = node.baseline_shift();
             let basis = node.try_layout_data().and_then(|data| data.cell_basis);
             layout_style.cell_basis = basis.and_then(|(basis, off)| (!off).then_some(basis));
@@ -335,7 +335,7 @@ impl Node {
             }
             // acrender: a fieldset and its rendered legend establish new block formatting contexts, and
             // so does an image without a picture, whose icon is a float in it
-            if self.is_fieldset_or_legend() || el.is_image_as_box() {
+            if self.is_fieldset_or_legend() || el.is_image_as_box() || self.math_box().is_some() {
                 flags |= acss_taffy::StyleFlags::IS_FLOW_ROOT;
             }
             if self.is_svg_foreign_object() {

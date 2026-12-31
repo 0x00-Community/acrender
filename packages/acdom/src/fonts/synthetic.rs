@@ -66,13 +66,16 @@ impl Synthetic {
         Self {
             bold: is_light && may_bold,
             slant: (is_upright && may_slant).then(|| Affine::skew(SLOPE, 0.0)),
-            is_smoothed: groups.is_none_or(|g| {
-                use WebkitFontSmoothing::{Antialiased, Auto, None, SubpixelAntialiased};
-                match *g._webkit_font_smoothing() {
-                    Auto | SubpixelAntialiased => true,
-                    Antialiased | None => false,
-                }
-            }),
+            is_smoothed: style.is_none_or(Self::is_smoothed_in),
+        }
+    }
+
+    /// Whether the system may make text styled `style` bolder
+    pub fn is_smoothed_in(style: &ComputedStyle) -> bool {
+        use WebkitFontSmoothing::{Antialiased, Auto, None, SubpixelAntialiased};
+        match *style.groups._webkit_font_smoothing() {
+            Auto | SubpixelAntialiased => true,
+            Antialiased | None => false,
         }
     }
 }

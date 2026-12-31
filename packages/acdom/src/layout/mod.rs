@@ -46,6 +46,7 @@ pub(crate) mod limits; // acrender
 pub(crate) mod list;
 #[cfg(feature = "floats")]
 mod margins; // acrender
+pub(crate) mod math; // acrender
 pub mod multicol; // acrender
 pub(crate) mod offset; // acrender
 pub(crate) mod overflow;
@@ -1061,6 +1062,19 @@ impl LayoutPassState<'_> {
                     }
                     return output;
                 }
+
+                // acrender
+                if let Some(kind) = node.math_box() {
+                    let id = dom_node_id(node_id);
+                    if !node.is_laid_out_as(kind) {
+                        self.nodes[id].forget_math();
+                    } else if node.flags.is_inline_root() {
+                        return self.compute_math_token(id, inputs);
+                    } else {
+                        return self.compute_math_layout(id, kind, inputs);
+                    }
+                }
+                let node = &self.nodes[dom_node_id(node_id)];
 
                 if node.flags.is_table_root() {
                     return self.compute_table_layout(node_id, inputs);

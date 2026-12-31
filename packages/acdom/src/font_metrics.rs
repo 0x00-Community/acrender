@@ -34,7 +34,7 @@ pub(crate) fn find_font_for(query: &mut Query, ch: char) -> Option<QueryFont> {
     font
 }
 
-fn location_of(
+pub(crate) fn location_of(
     font: &skrifa::FontRef<'_>,
     variations: &[FontVariation],
 ) -> skrifa::instance::Location {
@@ -195,11 +195,7 @@ fn advances_of(
     Some((advance * unit, down))
 }
 
-fn metrics_of(
-    query: &mut Query,
-    asked: Asked,
-    variations: &[FontVariation],
-) -> Option<(f32, Option<f32>, Option<f32>)> {
+fn metrics_of(query: &mut Query, asked: Asked, variations: &[FontVariation]) -> Option<Measured> {
     let font = query.first_available_font()?;
     let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
     let location = location_of(&font_ref, variations);
@@ -212,30 +208,50 @@ fn metrics_of(
     let in_layout = Metrics::new(&font_ref, Size::new(font_size * scale), location_ref);
     let (ascent, descent) = whole(&font.blob, &in_layout, font_size * scale);
     let spacing = (ascent + descent + in_layout.leading.round()) / scale;
-    Some((spacing, metrics.x_height, metrics.cap_height))
+    Some(Measured {
+        line_spacing: Some(spacing).filter(|s| *s > 0.0),
+        x_height: metrics.x_height,
+        cap_height: metrics.cap_height,
+        script_scales: script_scales(&font_ref),
+        ..Measured::default()
+    })
 }
 
+/// acrender: how large scripts, and scripts of scripts, are in formulas in `font`, when it says
+fn script_scales(font: &skrifa::FontRef<'_>) -> Option<[f32; 2]> {
+    let constants = font.math().ok()?.math_constants().ok()?;
+    let scales = [
+        constants.script_percent_scale_down(),
+        constants.script_script_percent_scale_down(),
+    ];
+    let scales = scales.map(|percent| f32::from(percent) / 100.0);
+    scales.iter().all(|scale| *scale > 0.0).then_some(scales)
+}
+
+#[derive(Default)]
 struct Measured {
     line_spacing: Option<f32>,
     x_height: Option<f32>,
     cap_height: Option<f32>,
     zero: Option<(f32, f32)>,
     ic: Option<(f32, f32)>,
+    script_scales: Option<[f32; 2]>,
 }
 
 fn measure(query: &mut Query, asked: Asked, variations: &[FontVariation]) -> Measured {
     let zero = advances_of(query, '0', asked, variations);
     let ic = advances_of(query, '\u{6C34}', asked, variations);
-    let (line_spacing, x_height, cap_height) = match metrics_of(query, asked, variations) {
-        Some((spacing, x_height, cap_height)) => (Some(spacing), x_height, cap_height),
-        None => (None, None, None),
+    let Some(of_font) = metrics_of(query, asked, variations) else {
+        return Measured {
+            zero,
+            ic,
+            ..Measured::default()
+        };
     };
     Measured {
-        line_spacing: line_spacing.filter(|s| *s > 0.0),
-        x_height,
-        cap_height,
         zero,
         ic,
+        ..of_font
     }
 }
 
@@ -307,6 +323,7 @@ pub(crate) fn acss_font_metrics(
         ic_width: measured.ic.map(|(across, _)| across),
         zero_height: measured.zero.map(|(_, down)| down),
         ic_height: measured.ic.map(|(_, down)| down),
+        script_scales: measured.script_scales,
     })
 }
 
@@ -518,10 +535,14 @@ pub(crate) fn x_height(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyl
 /// acrender: `1ch` of an element styled `style`, in unzoomed px
 pub(crate) fn zero_advance(font_ctx: &Mutex<FontContext>, style: &acss::ComputedStyle) -> f64 {
     let mut fonts = (font_ctx.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    zero_advance_in(&mut fonts, style)
+}
+
+pub(crate) fn zero_advance_in(fonts: &mut FontContext, style: &acss::ComputedStyle) -> f64 {
     let size = style.font_size();
     let variations = crate::acss_to_parley::font_variations(style);
     let asked = (size, ratio_of(style));
-    let advance = advance_of(&mut query_for(&mut fonts, style), '0', asked, &variations);
+    let advance = advance_of(&mut query_for(fonts, style), '0', asked, &variations);
     f64::from(advance.unwrap_or(size * 0.5))
 }
 

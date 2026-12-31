@@ -789,7 +789,9 @@ impl BaseDocument {
 
             let has_text = element.inline_layout_data.is_some()
                 || element.list_item_data.is_some()
-                || element.select_data().is_some();
+                || element.select_data().is_some()
+                // (the font says how a formula is laid out)
+                || element.name.ns == crate::ns!(mathml);
             if has_text {
                 if node.is_anonymous() {
                     anon_nodes.push(node.id);

@@ -27,6 +27,8 @@ pub enum DisplayInside {
     Flex,
     Grid,
     GridLanes,
+    /// The boxes of a formula (`layout::math`)
+    Math,
     Table,
     TableRowGroup,
     TableColumn,
@@ -168,7 +170,8 @@ impl Display {
                     Outside::Inline => DisplayOutside::Inline,
                 },
                 inside: match inside {
-                    Inside::Flow | Inside::Ruby | Inside::Math => DisplayInside::Flow,
+                    Inside::Flow | Inside::Ruby => DisplayInside::Flow,
+                    Inside::Math => DisplayInside::Math,
                     Inside::FlowRoot => DisplayInside::FlowRoot,
                     Inside::Table => DisplayInside::Table,
                     Inside::Flex | Inside::WebkitBox => DisplayInside::Flex,
@@ -225,6 +228,13 @@ impl Display {
         )
     }
 
+    pub(crate) fn as_flow_root(self) -> Display {
+        Display {
+            inside: DisplayInside::FlowRoot,
+            ..self
+        }
+    }
+
     pub fn for_button_input(self) -> Display {
         match self.outside {
             DisplayOutside::None => self,
@@ -247,6 +257,8 @@ impl Display {
             (O::Inline, I::GridLanes) => "inline-grid-lanes",
             (_, I::GridLanes) => "grid-lanes",
             (O::Inline, I::Table) => "inline-table",
+            (O::Inline, I::Math) => "math",
+            (_, I::Math) => "block math",
             (O::TableCaption, _) => "table-caption",
             (_, I::Flow) => "block",
             (_, I::FlowRoot) => "flow-root",

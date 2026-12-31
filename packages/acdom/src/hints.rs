@@ -383,9 +383,100 @@ pub(crate) fn presentational_hints(
 ) -> Hints {
     if element.name.ns == ns!(svg) {
         Hints::Svg(svg_presentation_attributes(element))
+    } else if element.name.ns == ns!(mathml) {
+        Hints::Html(math_hints(element))
     } else {
         Hints::Html(html_hints(element, table, source))
     }
+}
+
+/// acrender: what the attributes of the MathML element `element` say of its style (MathML Core §2.1.3)
+fn math_hints(element: &ElementData) -> String {
+    let mut out = String::new();
+    let tag = &*element.name.local;
+    let attribute = |name: &str| {
+        let mut attrs = element.attrs().iter();
+        let attr = attrs.find(|a| a.name.ns == ns!() && &*a.name.local == name)?;
+        Some(attr.value.trim_matches(is_html_space))
+    };
+    for attr in element.attrs() {
+        if attr.name.ns != ns!() {
+            continue;
+        }
+        let value = attr.value.trim_matches(is_html_space);
+        let flag = value.to_ascii_lowercase();
+        match &*attr.name.local {
+            "mathcolor" if is_one_value(value) => {
+                let _ = write!(out, "color:{value};");
+            }
+            "mathbackground" if is_one_value(value) => {
+                let _ = write!(out, "background-color:{value};");
+            }
+            "mathsize" if is_math_length(value) || is_math_percentage(value) => {
+                let _ = write!(out, "font-size:{value};");
+            }
+            "dir" if matches!(&*flag, "ltr" | "rtl") => {
+                let _ = write!(out, "direction:{flag};");
+            }
+            "displaystyle" if flag == "true" => out.push_str("math-style:normal;"),
+            "displaystyle" if flag == "false" => out.push_str("math-style:compact;"),
+            "scriptlevel" => {
+                let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                let _ = match digits.len() == value.len() {
+                    true => write!(out, "math-depth:{value};"),
+                    false => write!(out, "math-depth:add({value});"),
+                };
+            }
+            "mathvariant" if tag == "mi" && flag == "normal" => {
+                out.push_str("text-transform:none;");
+            }
+            "width" if matches!(tag, "mspace" | "mpadded") && is_math_length(value) => {
+                let _ = write!(out, "width:{value};");
+            }
+            _ => {}
+        }
+    }
+    if tag == "mspace" {
+        let length = |name| attribute(name).filter(|value| is_math_length(value));
+        match (length("height"), length("depth")) {
+            (Some(height), Some(depth)) => {
+                let _ = write!(out, "height:calc({height} + {depth});");
+            }
+            (Some(one), None) | (None, Some(one)) => {
+                let _ = write!(out, "height:{one};");
+            }
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+/// Whether `value` stays one value in a declaration
+fn is_one_value(value: &str) -> bool {
+    !value.is_empty() && !value.contains([';', '{', '}', '!', '\\', '/', '"', '\''])
+}
+
+/// Whether `value` is a `<length>` with a unit, or zero
+fn is_math_length(value: &str) -> bool {
+    let number = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let unit = number.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let digits = &number[..number.len() - unit.len()];
+    let is_number = digits.parse::<f32>().is_ok() && !digits.ends_with('.');
+    let is_unit = !unit.is_empty() && unit.bytes().all(|b| b.is_ascii_alphabetic());
+    is_number && (is_unit || unit.is_empty() && digits.parse() == Ok(0.0))
+}
+
+fn is_math_percentage(value: &str) -> bool {
+    value.strip_suffix('%').is_some_and(|number| {
+        number.parse::<f32>().is_ok_and(f32::is_finite)
+            && number
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'))
+            && !number.ends_with('.')
+    })
 }
 
 /// acrender: the presentation attributes of SVG element `element`

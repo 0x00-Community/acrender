@@ -586,6 +586,10 @@ impl Node {
             Some(element) if element.name.local == local_name!("fieldset") => {
                 display.for_fieldset()
             }
+            // acrender: a token of a formula is a block container of text
+            Some(_) if display.inside() == DisplayInside::Math && self.is_math_token() => {
+                display.as_flow_root()
+            }
             // acrender: a line break is text, whatever box its style asks for
             Some(_) if self.is_line_break() && !display.is_none() && !display.is_contents() => {
                 Display::INLINE
