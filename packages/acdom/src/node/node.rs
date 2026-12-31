@@ -659,6 +659,8 @@ impl Node {
         match display.outside() {
             DisplayOutside::None => Some(false),
             DisplayOutside::Block => Some(true),
+            // acrender: nor is what a script put in a line break
+            _ if self.is_line_break() => Some(false),
             // acrender: what is in a replaced element (fallback content, the HTML in an `<svg>`) is not
             // laid out around it
             _ if (self.element_data())

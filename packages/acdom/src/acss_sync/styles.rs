@@ -248,12 +248,17 @@ impl BaseDocument {
     }
 
     /// acss's style for `element`'s `::before` (`before`) or `::after`; `None` when it has none
-    /// (no `content` to generate)
+    /// (no `content` to generate), and for the elements that have no such boxes in Chrome whatever
+    /// is declared: `<br>`, `<wbr>`, and an input that is a button
     pub(crate) fn acss_pseudo_style(
         &self,
         element: NodeId,
         before: bool,
     ) -> Option<Arc<ComputedStyle>> {
+        let node = &self.nodes[element];
+        if node.is_line_break() || node.element_data()?.button_input_label().is_some() {
+            return None;
+        }
         let pseudo = if before {
             acss::Pseudo::Before
         } else {

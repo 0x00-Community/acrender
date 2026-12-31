@@ -622,7 +622,10 @@ pub(crate) fn style_damage(
         if new_display.outside() == DisplayOutside::Inline
             && (crate::node::layers_inline(o) != crate::node::layers_inline(n)
                 || InlineEdge::needed(old) != InlineEdge::needed(new)
-                || InlineEdge::sides(old) != InlineEdge::sides(new))
+                || InlineEdge::sides(old) != InlineEdge::sides(new)
+                // (a box in a line is given to Parley with how it is aligned)
+                || o.alignment_baseline() != n.alignment_baseline()
+                || o.baseline_shift() != n.baseline_shift())
         {
             return true;
         }
@@ -984,6 +987,98 @@ mod tests {
             })
             .map(|(key, _)| key)
             .unwrap()
+    }
+
+    fn load(html: &str) -> BaseDocument {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(300, 300, 1.0, ColorScheme::Light)),
+            font_ctx: Some(test_html::go_mono_font_ctx()),
+            ..DocumentConfig::default()
+        };
+        let style = "<style>body { margin: 0; font: 16px/20px monospace }</style>";
+        let mut doc = test_html::load(&format!("{style}{html}"), config);
+        doc.resolve(0.0);
+        doc
+    }
+
+    /// What a changed style leaves is what the style makes of a new page
+    #[test]
+    fn a_changed_style_is_laid_out_as_a_new_one() {
+        let boxes = |doc: &BaseDocument| {
+            ["a", "b"].map(|name| {
+                let rect = doc.get_client_bounding_rect(by_id(doc, name)).unwrap();
+                (rect.x, rect.y, rect.width, rect.height)
+            })
+        };
+        for (html, style) in [
+            ("<i id=a@>ab</i><i id=b>c</i>", "zoom: 2"),
+            ("<div id=a@>a<i id=b></i>b</div>", "zoom: 2"),
+            ("<input id=a@ type=checkbox><i id=b>c</i>", "zoom: 2"),
+            (
+                "<input id=a@ type=checkbox><img id=b width=20 height=20>",
+                "vertical-align: super",
+            ),
+            (
+                "<canvas id=a@ width=40 height=25></canvas><p id=b></p>",
+                "vertical-align: 5px",
+            ),
+            ("<i id=a@></i><i id=b>c</i>", "vertical-align: middle"),
+        ] {
+            let mut doc = load(&html.replace('@', ""));
+            let a = by_id(&doc, "a");
+            let name = crate::QualName::new(None, crate::ns!(), "style".into());
+            doc.mutate().set_attribute(a, name, style);
+            doc.resolve(0.0);
+            let new = load(&html.replace('@', &format!(" style='{style}'")));
+            assert_eq!(boxes(&doc), boxes(&new), "{html} {style}");
+        }
+    }
+
+    /// A `<br>`, a `<wbr>` and an input that is a button have no `::before` and no `::after`, as in
+    /// Chrome 159. (A block in a `<br>` was taken for one that splits it, over and over)
+    #[test]
+    fn a_line_break_has_no_generated_boxes() {
+        for tag in ["br", "wbr", "input type=button value=k"] {
+            for display in ["block", "inline", "inline-block"] {
+                let size = |class: &str| {
+                    let doc = load(&format!(
+                        "<style>.c::before, .c::after {{ content: 'abc'; display: {display} }}</style>\
+                         <div id=a>x<b><rt><{tag} id=b class={class}></rt>y</b></div>"
+                    ));
+                    let size = doc.nodes[by_id(&doc, "a")].final_layout().size;
+                    (size.width, size.height)
+                };
+                assert_eq!(size("c"), size("n"), "{tag} {display}");
+            }
+        }
+    }
+
+    /// What a script puts in a line break is not shown, whatever box it asks for, as in Chrome 159
+    #[test]
+    fn what_is_in_a_line_break_is_not_shown() {
+        for (tag, height) in [("br", 40.0), ("wbr", 20.0)] {
+            for style in [
+                "height: 9px",
+                "display: inline",
+                "display: inline-block",
+                "float: left",
+            ] {
+                let mut doc = load(&format!("<div id=a>x<b><i><{tag} id=b></i>y</b></div>"));
+                let line_break = by_id(&doc, "b");
+                let mut mutator = doc.mutate();
+                let inner = mutator.create_element(crate::qual_name!("div", html), vec![]);
+                let text = mutator.create_text_node("kid");
+                mutator.append_children(inner, &[text]);
+                mutator.append_children(line_break, &[inner]);
+                let name = crate::QualName::new(None, crate::ns!(), "style".into());
+                mutator.set_attribute(inner, name, style);
+                drop(mutator);
+                doc.resolve(0.0);
+                let size = |id| doc.nodes[id].final_layout().size;
+                let (div, inner) = (size(by_id(&doc, "a")), size(inner));
+                assert_eq!((div.height, inner.width), (height, 0.0), "{tag} {style}");
+            }
+        }
     }
 
     /// An element that is moved to where nothing is displayed keeps its boxes, one of which goes elsewhere

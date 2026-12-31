@@ -108,10 +108,12 @@ impl Splits {
 
 impl NodeTree {
     /// What of `node` is in the lines of the inline root `root`: its children, `::before` and `::after`,
-    /// or those of them in this part of it when blocks split it
+    /// or those of them in this part of it when blocks split it. (What a script put in a `<br>` or a
+    /// `<wbr>` is in none)
     pub fn inline_content(&self, root: NodeId, node: &Node) -> Vec<NodeId> {
         match self.splits.part(root, node.id) {
             Some(part) => part.children.clone(),
+            None if node.is_line_break() => Vec::new(),
             None => node.boxes_and_pseudos(),
         }
     }
