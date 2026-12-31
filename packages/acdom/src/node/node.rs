@@ -1455,7 +1455,7 @@ impl Node {
     }
 
     /// acrender: whether this is a float or an absolutely or fixed positioned box
-    pub(crate) fn leaves_the_flow(&self) -> bool {
+    pub fn leaves_the_flow(&self) -> bool {
         self.is_float()
             || !self.is_line_break()
                 && (self.style()).is_some_and(|style| {
@@ -2187,6 +2187,25 @@ impl Node {
             return false;
         };
         !self.flags.is_inline_root() && self.is_styled_inline(element)
+    }
+
+    /// acrender: whether this is the anonymous block around inline content, an inline element laid out
+    /// as a block, or a block in an inline element
+    pub(crate) fn is_block_in_line(&self) -> bool {
+        if self.is_anonymous() {
+            return !self.flags.is_anonymous_table_box();
+        }
+        if self.is_split_inline() {
+            return true;
+        }
+        let mut around = self.parent.map(|parent| self.with(parent));
+        while let Some(node) = around.filter(|node| {
+            node.display_style()
+                .is_some_and(|display| display.is_contents())
+        }) {
+            around = node.parent.map(|parent| self.with(parent));
+        }
+        around.is_some_and(Self::is_non_atomic_inline)
     }
 
     /// acrender: whether a `::view-transition-new()` shows this element

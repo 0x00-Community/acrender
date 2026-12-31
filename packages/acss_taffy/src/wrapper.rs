@@ -102,6 +102,9 @@ bitflags! {
         const IN_VERTICAL_TABLE = 1 << 26;
         /// The node is an item of a column whose height is being found, in which nothing grows yet
         const GROWS_NOT = 1 << 27;
+        /// The node is a block that is not aligned in its container: one around inline content, or one
+        /// in an inline element
+        const KEEPS_PLACE = 1 << 28;
     }
 }
 
@@ -1388,6 +1391,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockItemStyle for TaffyAcssStyle<
 
     #[inline]
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
+        if self.flags.contains(StyleFlags::KEEPS_PLACE) {
+            return Some(taffy::AlignItems::NORMAL);
+        }
         self.oof_self_alignment(
             *self.style.groups.justify_self(),
             self.align_axis_is_inline(),

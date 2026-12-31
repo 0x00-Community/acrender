@@ -1326,4 +1326,45 @@ mod tests {
             assert_eq!(doc.element_from_point(x, y), Some(at), "{display}");
         }
     }
+
+    /// Chrome 159
+    #[test]
+    fn blocks_of_inline_content_are_not_aligned() {
+        let doc = load(
+            "<div style='justify-items: center'>ab<div id=a style='width: 100px; height: 20px'></div>\
+             <img id=i style='width: 20px; height: 20px'><b><div id=b style='height: 20px'></div></b></div>",
+        );
+        let at = |name: &str| {
+            let rect = doc.get_client_bounding_rect(by_id(&doc, name)).unwrap();
+            (rect.x, rect.width)
+        };
+        assert_eq!(at("a"), (100.0, 100.0));
+        assert_eq!(at("i"), (0.0, 20.0));
+        assert_eq!(at("b"), (0.0, 300.0));
+    }
+
+    /// Chrome 159
+    #[test]
+    fn a_picture_whose_margins_take_more_than_its_height_is_below_the_baseline() {
+        let doc = load(
+            "<div id=a style='line-height: 20px'>\
+             <img id=i style='width: 20px; height: 20px; margin: -15px 0'></div>",
+        );
+        let rect = doc.get_client_bounding_rect(by_id(&doc, "i")).unwrap();
+        let line = doc.get_client_bounding_rect(by_id(&doc, "a")).unwrap();
+        assert_eq!((rect.y, line.height), (11.0, 20.0));
+    }
+
+    /// Chrome 159: `li` has no `text-align` of its own
+    #[test]
+    fn text_from_right_to_left_starts_at_the_right_of_a_list_item() {
+        let doc = load(
+            "<ul style='direction: rtl; padding: 0'><li><span id=a>ab</span></li></ul>\
+             <li><div style='direction: rtl'><span id=b>ab</span></div></li>",
+        );
+        for name in ["a", "b"] {
+            let rect = doc.get_client_bounding_rect(by_id(&doc, name)).unwrap();
+            assert!((rect.x + rect.width - 300.0).abs() < 0.1, "{name} {rect:?}");
+        }
+    }
 }

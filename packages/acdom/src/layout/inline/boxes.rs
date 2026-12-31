@@ -718,7 +718,8 @@ impl LayoutPassState<'_> {
                     // Vertical margins adjust the space the box reserves in the line. A box with a
                     // baseline splits that space into ascent (`margin.top + baseline`) and descent
                     // (`margin.bottom + height - baseline`), either of which may be negative. A box
-                    // without a baseline sits on the baseline and cannot reserve negative space.
+                    // without a baseline sits on the baseline, or below it where its margins take more than
+                    // its height.
                     // Kept finite: huge author lengths can sum to infinity, which is taller than
                     // the line breaker's `f32::MAX` height limit, and it then yields
                     // `MaxHeightExceeded` for this box forever without advancing.
@@ -735,11 +736,10 @@ impl LayoutPassState<'_> {
                     if let Some(over) = middle {
                         ibox.baseline = Some((half + over) * scale + around.unwrap_or(0.0));
                     }
-                    ibox.height = if ibox.baseline.is_some() {
-                        (margin_box_height * scale).min(f32::MAX)
-                    } else {
-                        (margin_box_height.max(0.0) * scale).min(f32::MAX)
-                    };
+                    ibox.height = (margin_box_height * scale).min(f32::MAX);
+                    if ibox.height < 0.0 {
+                        ibox.baseline.get_or_insert(ibox.height);
+                    }
                     raised.raise(ibox);
                 }
             });

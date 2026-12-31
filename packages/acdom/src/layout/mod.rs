@@ -1469,6 +1469,9 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         if self.follows_spanner(dom_node_id(child_node_id)) {
             style.flags |= acss_taffy::StyleFlags::CLEARS_FLOATS;
         }
+        if self.node_from_id(child_node_id).is_block_in_line() {
+            style.flags |= acss_taffy::StyleFlags::KEEPS_PLACE;
+        }
         // acrender: while the container is as wide as what is in it, that has nothing to be a part of
         if (self.sized_contents)
             .is_some_and(|(_, flags)| flags.contains(acss_taffy::StyleFlags::FINDS_WIDTH))
