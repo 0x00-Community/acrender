@@ -253,6 +253,11 @@ impl ElementCx<'_, '_> {
                 }
             }
 
+            // acrender: an operator of a formula drawn with another glyph
+            if self.node.math_ink().is_some_and(|ink| ink.covers_text) {
+                return;
+            }
+
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             draw_text_context.selected =
@@ -580,6 +585,35 @@ impl ElementCx<'_, '_> {
         let across = snap(across.0, across.1);
         let place = look.place(bar, (across.x0, across.x1), thickness);
         (place, character.filter(|_| look.shape == CaretShape::Block))
+    }
+
+    /// acrender: the bars, radicals and large operators of a box of a formula (`acdom::layout::math`)
+    pub(in crate::render) fn draw_math(&self, scene: &mut impl PaintScene) {
+        let Some(ink) = self.node.math_ink() else {
+            return;
+        };
+        let color = values::current_color(&self.style);
+        for bar in &ink.bars {
+            let [x0, x1, y0, y1] =
+                [bar.left, bar.right, bar.top, bar.bottom].map(|side| f64::from(side) * self.scale);
+            // (Chrome snaps it as if its top were its middle, and moves it back by whole pixels)
+            let half = (y1 - y0) / 2.0;
+            let bar = [x0, y0 + half, x1, y1 + half];
+            let [x0, y0, x1, y1] = crate::text::snap_to_device(self.transform, bar);
+            let (middle, thick) = (y0, (y1 - y0).max(1.0));
+            let y0 = middle - (thick / 2.0).floor();
+            let bar = Rect::new(x0, y0, x1, y0 + thick);
+            scene.fill(Fill::NonZero, self.transform, color, None, &bar);
+        }
+        if let Some(glyphs) = &ink.glyphs {
+            crate::text::draw_glyphs_of_math(
+                scene,
+                glyphs,
+                &self.style,
+                (color, self.scale),
+                self.transform,
+            );
+        }
     }
 
     pub(in crate::render) fn draw_marker(&self, scene: &mut impl PaintScene, pos: Point) {

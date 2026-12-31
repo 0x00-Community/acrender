@@ -1254,6 +1254,41 @@ fn outlines(font_size: f32, scale: f64, synthetic: Synthetic, color: Color) -> s
     smoothing::Outlines::of(font_size as f64, synthetic.is_smoothed, bold, color)
 }
 
+/// acrender: the glyphs of a formula that are of no line of text, in a box at `transform` styled `style`
+pub(crate) fn draw_glyphs_of_math(
+    scene: &mut impl PaintScene,
+    glyphs: &acdom::MathGlyphs,
+    style: &ComputedStyle,
+    (color, scale): (Color, f64),
+    transform: Affine,
+) {
+    let size = glyphs.size * scale as f32;
+    let synthetic = Synthetic {
+        bold: false,
+        slant: glyphs.is_mirrored.then_some(Affine::FLIP_X),
+        is_smoothed: Synthetic::is_smoothed_in(style),
+    };
+    let outlines = outlines(size, scale, synthetic, color);
+    let placed = glyphs.glyphs.iter().map(|&(id, x, y)| acde_scene::Glyph {
+        id: id as _,
+        x: x * scale as f32,
+        y: y * scale as f32,
+    });
+    scene.draw_glyphs(
+        &glyphs.font,
+        size,
+        outlines.hint,
+        &glyphs.coords,
+        outlines.grown,
+        Fill::NonZero,
+        &acde_scene::Paint::from(color),
+        1.0,
+        transform,
+        outlines.of_glyphs(synthetic.slant),
+        placed,
+    );
+}
+
 /// acrender: the synthetic bold a run gets when its font has no face as heavy as asked for (`synthetic`, from
 /// fontique's synthesis), as Skia (Chrome) makes it: the outline grows by 1/24 of the size at 9 px or less, 1/32 at
 /// 36 px or more and in between linearly (SkScalerContext's fake-bold keys), half of that on each side.

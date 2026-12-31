@@ -1071,6 +1071,9 @@ impl ElementCx<'_, '_> {
             self.draw_marker(scene, content_position);
         }
         self.draw_inline_layout(scene, content_position);
+        if shown {
+            self.draw_math(scene);
+        }
     }
 
     /// acrender: the in-flow children in `phase` of the walk over this box's stacking context, in
