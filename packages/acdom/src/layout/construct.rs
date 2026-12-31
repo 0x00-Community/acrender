@@ -510,6 +510,7 @@ fn classify_flow_children(
             }
 
             if child.leaves_the_flow() {
+                doc.nodes.note_float(child);
                 // acrender: an initial letter is in the first line, which is there for it
                 if doc
                     .nodes

@@ -1,7 +1,7 @@
 //! Versioned storage for the nodes of the DOM tree.
 
 use std::ops::{Index, IndexMut};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::traits::node_id::NodeId;
 use slotmap::{Key as _, KeyData, SlotMap};
@@ -68,11 +68,25 @@ pub struct NodeTree {
     pub(crate) text_box_trims: crate::layout::text_box::TextBoxTrims,
     /// acrender: the inline elements that blocks split
     pub(crate) splits: crate::layout::split::Splits,
+    /// acrender: whether there was ever a float among the boxes
+    floats: AtomicBool,
     /// acrender: the scrollbars that the page styles
     pub(crate) styled_bars: crate::styled_bars::AllStyledBars,
 }
 
 impl NodeTree {
+    /// acrender: notes that `node`, which has a box out of the flow, may be a float
+    pub(crate) fn note_float(&self, node: &Node) {
+        if node.is_float() {
+            self.floats.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(feature = "floats")]
+    pub(crate) fn has_floats(&self) -> bool {
+        self.floats.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             map: SlotMap::with_key(),
@@ -90,6 +104,7 @@ impl NodeTree {
             first_lines: Default::default(),
             text_box_trims: Default::default(),
             splits: Default::default(),
+            floats: AtomicBool::new(false),
             styled_bars: Default::default(),
         }
     }

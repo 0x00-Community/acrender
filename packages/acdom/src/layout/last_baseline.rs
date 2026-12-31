@@ -26,6 +26,11 @@ impl LayoutPassState<'_> {
             Some(output) => with_width(inputs, output.size.width),
             None => inputs,
         };
+        #[cfg(feature = "floats")]
+        let mut output = self.among_margins(node_id, inputs, |tree| {
+            taffy::compute_block_layout(tree, node_id, inputs, block_ctx)
+        });
+        #[cfg(not(feature = "floats"))]
         let mut output = taffy::compute_block_layout(self, node_id, inputs, block_ctx);
         self.note_candidates(dom_node_id(node_id), &mut output);
         if inputs.run_mode == RunMode::PerformLayout {

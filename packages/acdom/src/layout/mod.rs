@@ -42,6 +42,8 @@ mod last_baseline; // acrender
 mod level; // acrender
 pub(crate) mod limits; // acrender
 pub(crate) mod list;
+#[cfg(feature = "floats")]
+mod margins; // acrender
 pub mod multicol; // acrender
 pub(crate) mod offset; // acrender
 pub(crate) mod overflow;
@@ -167,6 +169,9 @@ pub(crate) struct LayoutPassState<'doc> {
     finds_height: bool,
     /// acrender: where the lines of an inline root go that are in more than one column
     pub(crate) line_places: Option<multicol::LinePlaces>,
+    /// acrender: the margins in the blocks being laid out (see `layout::margins`)
+    #[cfg(feature = "floats")]
+    margins: Vec<margins::Margins>,
     /// acrender: the floats laid out so far, for the lines beside their shapes
     #[cfg(feature = "floats")]
     pub(crate) float_shapes: inline::FloatShapes,
@@ -227,6 +232,8 @@ impl<'doc> LayoutPassState<'doc> {
             sized_contents: None,
             finds_height: false,
             line_places: None,
+            #[cfg(feature = "floats")]
+            margins: Vec::new(),
             #[cfg(feature = "floats")]
             float_shapes: inline::FloatShapes::default(),
         }
@@ -465,6 +472,32 @@ impl LayoutPassState<'_> {
             style.basis_of_height = self.basis_of_height_of(node);
             style
         }
+    }
+
+    /// acrender: lays out the block `node_id` in `block_ctx`. The lines beside floats are not only of
+    /// the inputs, and floats in a block go on beside the blocks after it: neither layout is kept
+    #[cfg(feature = "floats")]
+    fn compute_beside_floats(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::LayoutInput,
+        block_ctx: &mut BlockContext<'_>,
+    ) -> taffy::LayoutOutput {
+        use taffy::CacheTree as _;
+        let beside_floats = block_ctx.has_active_floats(0.0);
+        if !beside_floats && let Some(mut output) = self.cache_get(node_id, &inputs) {
+            self.note_line_in_item(node_id, inputs, &mut output);
+            return output;
+        }
+        let before = block_ctx.float_mark();
+        let mut output = self.compute_child_layout_internal(node_id, inputs, Some(&mut *block_ctx));
+        if beside_floats || block_ctx.float_mark() != before {
+            self.node_from_id_mut(node_id).layout_data_mut().disturbed = true;
+        } else {
+            self.cache_store(node_id, &inputs, output.clone());
+        }
+        self.note_line_in_item(node_id, inputs, &mut output);
+        output
     }
 
     /// acrender: what a drop-down box or an image shown as its text says is cut off at its border,
@@ -1315,6 +1348,8 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         });
         #[cfg(feature = "floats")]
         self.note_float(dom_node_id(node_id), inputs, output.size); // acrender
+        #[cfg(feature = "floats")]
+        self.note_margins(node_id, inputs, &output); // acrender
         self.note_calc_size(node_id, inputs, output.size); // acrender
         self.note_line_in_item(node_id, inputs, &mut output); // acrender
         output
@@ -1496,26 +1531,11 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
         let inputs = self.with_basis_of_height(node_id, inputs); // acrender
-        // acrender: the lines beside floats are not only of the inputs, and floats in a block go on
-        // beside the blocks after it: neither layout is kept
         #[cfg(feature = "floats")]
         if let Some(block_ctx) = block_ctx {
-            use taffy::CacheTree as _;
-            let beside_floats = block_ctx.has_active_floats(0.0);
-            if !beside_floats && let Some(mut output) = self.cache_get(node_id, &inputs) {
-                self.note_line_in_item(node_id, inputs, &mut output);
-                return output;
-            }
-            let before = block_ctx.float_mark();
-            let mut output =
-                self.compute_child_layout_internal(node_id, inputs, Some(&mut *block_ctx));
-            if beside_floats || block_ctx.float_mark() != before {
-                self.node_from_id_mut(node_id).layout_data_mut().disturbed = true;
-            } else {
-                self.cache_store(node_id, &inputs, output.clone());
-            }
-            self.note_line_in_item(node_id, inputs, &mut output);
-            return output;
+            return self.where_margins_put(node_id, inputs, block_ctx, |tree, block_ctx| {
+                tree.compute_beside_floats(node_id, inputs, block_ctx)
+            });
         }
         let mut output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, block_ctx)
@@ -1524,7 +1544,6 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         output
     }
 }
-
 impl taffy::LayoutFlexboxContainer for LayoutPassState<'_> {
     type FlexboxContainerStyle<'a>
         = taffy_style::LayoutStyle<'a>
