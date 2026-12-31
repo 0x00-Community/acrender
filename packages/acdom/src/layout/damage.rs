@@ -1099,6 +1099,27 @@ mod tests {
         assert_eq!(lines.final_layout().size.height, 20.0);
     }
 
+    /// What is not displayed keeps the boxes it had. One listed what had been moved out of it, and
+    /// took its style away: a `<style>` then showed its text
+    #[test]
+    fn what_left_a_hidden_box_keeps_its_style() {
+        let html = "<div id=h><div id=a><section id=s><div><h2></h2>one<style id=y>i {}</style></div>\
+                    </section>hello</div></div>";
+        let mut doc = load(html);
+        let [h, a, s, y] = ["h", "a", "s", "y"].map(|id| by_id(&doc, id));
+        let body = doc.nodes[h].dom_parent().unwrap();
+        doc.mutate().set_style_property(s, "display", "none");
+        doc.resolve(0.0);
+        doc.mutate().insert_nodes_before(s, &[y]);
+        doc.resolve(0.0);
+        doc.mutate().remove_node(h);
+        doc.resolve(0.0);
+        doc.mutate().append_children(body, &[h]);
+        doc.resolve(0.0);
+        let element = doc.nodes[a].element_data().unwrap();
+        assert_eq!(element.inline_layout_data.as_ref().unwrap().text, "hello");
+    }
+
     /// A text in a slot is laid out in the shadow tree: its parent is not what holds its lines
     #[test]
     fn a_text_in_a_slot_is_shaped_again() {

@@ -484,7 +484,13 @@ impl BaseDocument {
     fn acss_clear_styles_below(&mut self, root: NodeId) {
         let mut stack = Vec::new();
         let push_below = |node: &Node, stack: &mut Vec<NodeId>| {
-            stack.extend(node.children.iter().copied());
+            // (an anonymous block may still list what has gone elsewhere since)
+            let is_anonymous = matches!(node.data, NodeData::AnonymousBlock(_));
+            let children = node.children.iter().copied();
+            stack.extend(children.filter(|&child| {
+                !is_anonymous
+                    || (node.tree().get(child)).is_some_and(|child| child.parent == Some(node.id))
+            }));
             stack.extend(node.anonymous_blocks.iter().copied());
             if let Some(data) = node.element_data() {
                 stack.extend(data.before);
