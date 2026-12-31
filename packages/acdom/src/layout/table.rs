@@ -1912,6 +1912,10 @@ fn collect_table_cells(
                 false => span(local_name!("rowspan"), 65534),
             };
             let mut style = table_taffy_style(&node_style, node.layout_flags(), calcs, wm);
+            // (a cell is as large as its row and column)
+            style.align_self = Some(taffy::AlignSelf::STRETCH);
+            style.justify_self = Some(taffy::AlignSelf::STRETCH);
+            style.aspect_ratio = None;
             let col = cursor.next_free();
 
             // acrender: in the collapsed borders model a cell's border is half of the borders

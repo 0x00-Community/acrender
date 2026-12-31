@@ -1456,6 +1456,9 @@ impl Node {
 
     /// acrender: whether this is a float or an absolutely or fixed positioned box
     pub fn leaves_the_flow(&self) -> bool {
+        if (self.display_style()).is_some_and(|display| display.is_contents()) {
+            return false;
+        }
         self.is_float()
             || !self.is_line_break()
                 && (self.style()).is_some_and(|style| {

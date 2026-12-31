@@ -3219,7 +3219,11 @@ impl BaseDocument {
         }
 
         let (pos, layout) = self.physical_unrounded_geometry(node_id);
-        let size = layout.size;
+        let mut size = layout.size;
+        // (an inline element around blocks of no height is as wide as the text it has: none)
+        if size.height <= 0.0 && self.get_node(node_id)?.is_split_and_empty() {
+            size.width = 0.0;
+        }
 
         Some(BoundingRect {
             x: snap_to_layout_unit(pos.x as f64 - self.viewport_scroll().x),

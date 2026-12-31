@@ -1367,4 +1367,34 @@ mod tests {
             assert!((rect.x + rect.width - 300.0).abs() < 0.1, "{name} {rect:?}");
         }
     }
+
+    /// Chrome 159: a cell is as large as its row and column, whatever aligns it elsewhere
+    #[test]
+    fn a_table_cell_fills_its_place() {
+        for style in ["align-self: center", "justify-self: end", "aspect-ratio: 1"] {
+            let doc = load(&format!(
+                "<table style='align-items: center; border-spacing: 0'><tr><td style='padding: 0'>\
+                 <div style='width: 50px; height: 20px'></div></td><td id=a style='padding: 0; {style}'></td></tr>\
+                 <tr><td></td><td style='padding: 0'><div style='width: 30px; height: 9px'></div></td></tr></table>"
+            ));
+            let rect = doc.get_client_bounding_rect(by_id(&doc, "a")).unwrap();
+            assert_eq!(
+                (rect.x, rect.y, rect.width, rect.height),
+                (50.0, 0.0, 30.0, 20.0),
+                "{style}"
+            );
+        }
+    }
+
+    /// Chrome 159
+    #[test]
+    fn an_inline_element_around_blocks_of_no_height_has_no_width() {
+        let doc =
+            load("<span id=a><div></div></span><span id=b><div style='height: 5px'></div></span>");
+        let width = |name: &str| {
+            let rect = doc.get_client_bounding_rect(by_id(&doc, name)).unwrap();
+            rect.width
+        };
+        assert_eq!((width("a"), width("b")), (0.0, 300.0));
+    }
 }

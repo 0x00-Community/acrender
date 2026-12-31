@@ -1148,12 +1148,13 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
         self.unless_filling(max, taffy::LengthPercentageAuto::auto())
     }
 
-    /// None for a replaced element, whose own layout finds both sides from its content's ratio too
+    /// None for a replaced element, whose own layout finds both sides from its content's ratio too, and
+    /// for a table cell, which is as large as its row and column
     #[inline]
     fn aspect_ratio(&self) -> Option<f32> {
         let ratio = self.style.groups.aspect_ratio();
         if self.is_sized_by_contents()
-            || self.flags.contains(StyleFlags::IS_REPLACED)
+            || (self.flags).intersects(StyleFlags::IS_REPLACED | StyleFlags::IS_TABLE_CELL)
             || self.content_limits.by_ratio
             || self.fills().width
             || self.fills().height
