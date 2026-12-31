@@ -1053,6 +1053,35 @@ mod tests {
         }
     }
 
+    /// A text in a slot is laid out in the shadow tree: its parent is not what holds its lines
+    #[test]
+    fn a_text_in_a_slot_is_shaped_again() {
+        let mut doc = load(
+            "<details id=a open><summary>s</summary>a</details>\
+             <div id=b style='width: 100px'>a</div>",
+        );
+        let host = by_id(&doc, "b");
+        let mut mutator = doc.mutate();
+        let root = mutator.attach_shadow(host, false);
+        let slot = mutator.create_element(crate::qual_name!("slot", html), vec![]);
+        mutator.append_children(root, &[slot]);
+        drop(mutator);
+        doc.resolve(0.0);
+        let long = "a longer text a longer text a longer";
+        for (id, height, of) in [("a", 60.0, long), ("b", 40.0, "aaaa bbbb cccc")] {
+            let id = by_id(&doc, id);
+            let text = *doc.nodes[id].dom_children().last().unwrap();
+            doc.mutate().set_node_text(text, of);
+            doc.resolve(0.0);
+            assert_eq!(doc.nodes[id].final_layout().size.height, height);
+            doc.mutate().set_node_text(text, "a");
+            doc.resolve(0.0);
+            doc.mutate().append_text_to_node(text, &of[1..]).unwrap();
+            doc.resolve(0.0);
+            assert_eq!(doc.nodes[id].final_layout().size.height, height);
+        }
+    }
+
     /// What a script puts in a line break is not shown, whatever box it asks for, as in Chrome 159
     #[test]
     fn what_is_in_a_line_break_is_not_shown() {

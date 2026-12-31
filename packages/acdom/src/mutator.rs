@@ -262,18 +262,21 @@ impl DocumentMutator<'_> {
             self.mutations_occurred |= node_is_in_document;
             text.content.clear();
             text.content.push_str(value);
-            node.insert_damage(ALL_DAMAGE);
             let parent_id = node.dom_parent();
-
-            // Also insert damage on the parent element, since text content changes
-            // affect the parent's layout (text may wrap differently, change size, etc.)
-            if let Some(parent_id) = parent_id {
-                let parent = &mut self.doc.nodes[parent_id];
-                parent.insert_damage(ALL_DAMAGE);
-            }
-
+            self.damage_lines_of(node_id);
             self.maybe_record_node(parent_id);
             self.doc.acss_text_edited(node_id); // acrender
+        }
+    }
+
+    /// Damages the text `node_id` and what it is laid out in, which may wrap differently or change
+    /// size: its parent, and the slot it is in when its parent has a shadow tree (acrender)
+    fn damage_lines_of(&mut self, node_id: NodeId) {
+        let node = &self.doc.nodes[node_id];
+        for id in [Some(node_id), node.dom_parent(), node.parent] {
+            if let Some(node) = id.and_then(|id| self.doc.nodes.get_mut(id)) {
+                node.insert_damage(ALL_DAMAGE);
+            }
         }
     }
 
@@ -283,9 +286,8 @@ impl DocumentMutator<'_> {
         text: &str,
     ) -> Result<(), AppendTextErr> {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
-        let node = &mut self.doc.nodes[node_id];
-        node.insert_damage(ALL_DAMAGE);
-        match node.text_data_mut() {
+        self.damage_lines_of(node_id);
+        match self.doc.nodes[node_id].text_data_mut() {
             Some(data) => {
                 data.content += text;
                 self.mutations_occurred |= node_is_in_document;
