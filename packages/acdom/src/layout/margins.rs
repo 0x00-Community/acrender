@@ -2,10 +2,12 @@
 //! lays a block out where its own top margin puts it, and only then knows the margins of the blocks in
 //! it that go on through its top: those move it further down, or, where they go through the top of the
 //! block around it too, move that one instead. What is beside a float in it was looked for elsewhere.
+//! The same goes for a block that isn't at the left of what holds it: Taffy looks as if it were.
 
 use taffy::{
-    BlockContext, BlockItemStyle, Clear, CollapsibleMarginSet, CoreStyle, FloatInsets, LayoutInput,
-    LayoutOutput, MaybeResolve, RequestedAxis, ResolveOrZero, RunMode, TraversePartialTree,
+    BlockContainerStyle, BlockContext, BlockItemStyle, Clear, CollapsibleMarginSet, CoreStyle,
+    Direction, FloatInsets, LayoutBlockContainer, LayoutInput, LayoutOutput, MaybeResolve,
+    RequestedAxis, ResolveOrZero, RunMode, TextAlign, TraversePartialTree,
 };
 
 use super::{LayoutPassState, resolve_calc_value};
@@ -58,10 +60,11 @@ impl LayoutPassState<'_> {
         lay_out: impl FnOnce(&mut Self, &mut BlockContext<'_>) -> LayoutOutput,
     ) -> LayoutOutput {
         let by = self.moved_by_margins(dom_node_id(child), inputs, around);
-        let output = if by == 0.0 {
+        let right = self.moved_right(dom_node_id(child), inputs);
+        let output = if by == 0.0 && right == 0.0 {
             lay_out(self, around)
         } else {
-            let mut moved = around.sub_context(by, FloatInsets::ZERO);
+            let mut moved = around.sub_context(by, FloatInsets::new(right, -right));
             let output = lay_out(self, &mut moved);
             let floats = moved.floated_content_height_contribution();
             around.add_child_floated_content_height_contribution(floats);
@@ -93,6 +96,39 @@ impl LayoutPassState<'_> {
         let mut within = CollapsibleMarginSet::ZERO;
         self.first_margins(child, width, &mut within);
         own.collapse_with_set(within).resolve() - own.resolve()
+    }
+
+    /// How much further right than its left margin puts it `child` comes to be
+    fn moved_right(&self, child: NodeId, inputs: LayoutInput) -> f32 {
+        let (Some(room), Some(width)) = (inputs.parent_size.width, inputs.known_dimensions.width)
+        else {
+            return 0.0;
+        };
+        let Some(margins) = self.margins_around(child) else {
+            return 0.0;
+        };
+        let margin = self.child_layout_style(&self.nodes[child]).margin();
+        let known = margin.resolve_or_zero(Some(room), resolve_calc_value);
+        let free = room - width - known.left - known.right;
+        let around = self.get_block_container_style(taffy_node_id(margins.block));
+        let rtl = around.direction() == Direction::Rtl;
+        let shared = free.max(0.0);
+        match (margin.left.is_auto(), margin.right.is_auto()) {
+            (true, true) if rtl => free - shared / 2.0,
+            (true, true) => shared / 2.0,
+            (true, false) if rtl => free,
+            (true, false) => shared,
+            (false, true) if rtl => free - shared,
+            (false, true) => 0.0,
+            (false, false) => match around.text_align() {
+                TextAlign::LegacyLeft if rtl => free - shared,
+                TextAlign::LegacyCenter if rtl => free - shared / 2.0,
+                TextAlign::LegacyCenter => shared / 2.0,
+                TextAlign::LegacyRight => free,
+                _ if rtl => free,
+                _ => 0.0,
+            },
+        }
     }
 
     fn margins_around(&self, child: NodeId) -> Option<&Margins> {
@@ -200,6 +236,50 @@ mod tests {
         let mut doc: BaseDocument = crate::test_html::load(&page, config);
         doc.resolve(0.0);
         doc
+    }
+
+    /// Chrome 159: the left edges of the images
+    #[test]
+    fn lines_beside_a_float_are_told_from_where_their_block_is_across() {
+        let line = "<i style='width: 100px'></i>";
+        let auto = format!("width: 110px; margin-left: auto'>{line}");
+        let cases = [
+            (format!("<div class=f></div><div style='{auto}"), 190.0, 0.0),
+            (
+                format!("<div class=f style='float: right'></div><div style='{auto}"),
+                190.0,
+                50.0,
+            ),
+            (
+                format!("<div class=f></div><div style='width: 110px; margin: 0 auto'>{line}"),
+                95.0,
+                0.0,
+            ),
+            (
+                format!("<div class=f></div><div style='width: 170px; margin: 0 auto'>{line}"),
+                65.0,
+                0.0,
+            ),
+            (
+                format!(
+                    "<div style='direction: rtl'><div class=f></div><div style='width: 110px'>{line}"
+                ),
+                200.0,
+                0.0,
+            ),
+            (
+                format!("<center><div class=f></div><div style='width: 110px'>{line}"),
+                100.0,
+                0.0,
+            ),
+        ];
+        for (html, left, top) in cases {
+            let doc = load(&html);
+            let image = doc.query_selector("i").unwrap().unwrap();
+            let place = doc.get_client_bounding_rect(image).unwrap();
+            let line = if place.y >= 50.0 { 50.0 } else { 0.0 };
+            assert_eq!((place.x, line), (left, top), "{html}");
+        }
     }
 
     /// Chrome 159: how many of the lines are beside the float
