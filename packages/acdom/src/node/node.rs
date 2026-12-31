@@ -1289,8 +1289,7 @@ impl Node {
     }
 
     pub fn attr(&self, name: LocalName) -> Option<&str> {
-        let attr = self.attrs()?.iter().find(|id| id.name.local == name)?;
-        Some(&attr.value)
+        self.element_data()?.attr(name)
     }
 
     /// acrender: this box's acss computed style: an element's own, a `::before` / `::after`

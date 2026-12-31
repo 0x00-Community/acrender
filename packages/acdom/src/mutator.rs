@@ -18,6 +18,14 @@ fn is_preload_set(tag: &markup5ever::LocalName, attr: &markup5ever::LocalName) -
     *tag == local_name!("link") && matches!(&**attr, "imagesrcset" | "imagesizes")
 }
 
+/// acrender: whether an attribute is of a namespace that gives it no meaning to the element, as all
+/// are but `xlink:href` and what `xml` has
+fn is_foreign(name: &QualName) -> bool {
+    use markup5ever::ns;
+    let linked = name.ns == ns!(xlink) && name.local == local_name!("href");
+    name.ns != ns!() && name.ns != ns!(xml) && !linked
+}
+
 /// acrender: attributes of an HTML element that only feed selector matching and presentational hints
 /// (see `DocumentMutator::style_only`): box construction, layout and painting never read them
 fn style_only_attribute(name: &QualName) -> bool {
@@ -327,6 +335,10 @@ impl DocumentMutator<'_> {
     }
 
     pub fn set_attribute(&mut self, node_id: NodeId, name: QualName, value: &str) {
+        // acrender
+        if is_foreign(&name) {
+            return self.set_foreign_attribute(node_id, &name, Some(value));
+        }
         // acrender: acss hears about it after the change
         let changed = name.clone();
         if name.local == local_name!("lang") {
@@ -345,6 +357,25 @@ impl DocumentMutator<'_> {
         if BaseDocument::feeds_control_parts(&changed.local) {
             self.doc.note_control_parts(node_id);
         }
+    }
+
+    /// acrender: sets or removes an attribute that only selectors and the page know of
+    fn set_foreign_attribute(&mut self, node_id: NodeId, name: &QualName, value: Option<&str>) {
+        let node = &mut self.doc.nodes[node_id];
+        let shown = node.flags.is_in_document();
+        let NodeData::Element(element) = &mut node.data else {
+            return;
+        };
+        let had = element.attrs.iter().find(|a| a.name == *name);
+        if had.map(|a| a.value.as_str()) == value {
+            return;
+        }
+        match value {
+            Some(value) => element.attrs.set(name.clone(), value),
+            None => drop(element.attrs.remove(name)),
+        }
+        self.mutations_occurred |= shown;
+        self.doc.acss_attribute_changed(node_id, name);
     }
 
     /// acrender: a button input's label follows its `value`, and what an input draws in itself its
@@ -581,6 +612,10 @@ impl DocumentMutator<'_> {
     }
 
     pub fn clear_attribute(&mut self, node_id: NodeId, name: QualName) {
+        // acrender
+        if is_foreign(&name) {
+            return self.set_foreign_attribute(node_id, &name, None);
+        }
         // acrender: acss hears about it after the change
         let changed = name.clone();
         self.doc.slot_attribute_changes(node_id, &changed, false); // acrender
@@ -2493,5 +2528,44 @@ mod tests {
             assert!(doc.nodes.len() + dropped.len() <= before);
             doc.resolve(1.0);
         }
+    }
+
+    #[test]
+    fn an_attribute_of_a_namespace_changes_only_what_selectors_match() {
+        use markup5ever::ns;
+        let html = "<!doctype html><style>[*|hidden] { color: red }</style><p id=a>x</p>
+             <a id=b xlink:href=y>x</a><input id=c>";
+        let mut doc = load(html, Default::default());
+        let [a, b, c] = ["#a", "#b", "#c"].map(|s| doc.query_selector(s).unwrap().unwrap());
+        let of = |ns, local: &str| crate::QualName::new(None, ns, local.into());
+        for (node, name) in [(a, "id"), (a, "hidden"), (b, "href"), (c, "disabled")] {
+            doc.mutate()
+                .set_attribute(node, of("urn:x".into(), name), "far");
+        }
+        doc.resolve(0.0);
+        let element = |doc: &crate::BaseDocument, node| doc.nodes[node].element_data().cloned();
+        let read = |doc: &crate::BaseDocument, node, name: &str| {
+            let element = element(doc, node).unwrap();
+            element
+                .attr(markup5ever::LocalName::from(name))
+                .map(str::to_owned)
+        };
+        assert_eq!(read(&doc, a, "id").as_deref(), Some("a"));
+        assert_eq!(
+            [read(&doc, b, "href"), read(&doc, c, "disabled")],
+            [None, None]
+        );
+        assert_eq!(
+            doc.query_selector("#far, :disabled, :any-link").unwrap(),
+            None
+        );
+        assert!(doc.nodes[a].final_layout().size.height > 0.0);
+        assert_eq!(doc.resolved_style_value(a, "color"), "rgb(255, 0, 0)");
+        doc.mutate().set_attribute(b, of(ns!(xlink), "href"), "z");
+        assert_eq!(read(&doc, b, "href").as_deref(), Some("z"));
+        doc.mutate()
+            .clear_attribute(a, of("urn:x".into(), "hidden"));
+        doc.resolve(1.0);
+        assert_eq!(doc.resolved_style_value(a, "color"), "rgb(0, 0, 0)");
     }
 }

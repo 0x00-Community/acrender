@@ -731,9 +731,23 @@ impl ElementData {
         &self.attrs
     }
 
+    /// acrender: the attribute `name` of no namespace, or the `xlink:href` that stands for an
+    /// `href` there is not. Any other of a namespace means nothing to the element, whatever its
+    /// local name
+    fn known_attr(&self, name: impl PartialEq<LocalName>) -> Option<&Attribute> {
+        let mut linked = None;
+        for attr in self.attrs.iter().filter(|attr| name == attr.name.local) {
+            if attr.name.ns == ns!() {
+                return Some(attr);
+            } else if attr.name.ns == ns!(xlink) && attr.name.local == local_name!("href") {
+                linked = Some(attr);
+            }
+        }
+        linked
+    }
+
     pub fn attr(&self, name: impl PartialEq<LocalName>) -> Option<&str> {
-        let attr = self.attrs.iter().find(|attr| name == attr.name.local)?;
-        Some(&attr.value)
+        self.known_attr(name).map(|attr| attr.value.as_str())
     }
 
     /// acrender: the attribute `name` as SVG animations leave it, which is what is drawn
@@ -745,13 +759,12 @@ impl ElementData {
     }
 
     pub fn attr_parsed<T: FromStr>(&self, name: impl PartialEq<LocalName>) -> Option<T> {
-        let attr = self.attrs.iter().find(|attr| name == attr.name.local)?;
-        attr.value.parse::<T>().ok()
+        self.known_attr(name)?.value.parse::<T>().ok()
     }
 
     /// Detects the presence of the attribute, treating *any* value as truthy.
     pub fn has_attr(&self, name: impl PartialEq<LocalName>) -> bool {
-        self.attrs.iter().any(|attr| name == attr.name.local)
+        self.known_attr(name).is_some()
     }
 
     pub fn can_be_disabled(&self) -> bool {
