@@ -1066,6 +1066,39 @@ mod tests {
         );
     }
 
+    /// The block beside the row had put it in an anonymous table; in a line it is a box of its own
+    #[test]
+    fn a_row_that_leaves_its_anonymous_table_has_new_boxes() {
+        let html = "<style>u { display: table-row }</style>\
+                    <i><u id=a>q<u id=b>q</u></u><p id=p></p></i>";
+        let mut doc = load(html);
+        let (a, b, p) = (by_id(&doc, "a"), by_id(&doc, "b"), by_id(&doc, "p"));
+        doc.mutate().remove_node(p);
+        doc.resolve(0.0);
+        for node in [a, b] {
+            let mut node = &doc.nodes[node];
+            while let Some(parent) = node.layout_parent.get() {
+                node = &doc.nodes[parent];
+            }
+            assert_eq!(node.id, doc.root_node().id);
+        }
+    }
+
+    /// The table around a cell is made again with what is beside it; the lines in the cell stay
+    #[test]
+    fn a_cell_keeps_its_lines_in_another_anonymous_table() {
+        let html = "<div>a<u id=a style='display: table-cell'>q<p></p></u></div>";
+        let mut doc = load(html);
+        let a = by_id(&doc, "a");
+        let before = doc.nodes[a].dom_parent().unwrap();
+        let before = doc.nodes[before].children[0];
+        doc.mutate().set_node_text(before, "b");
+        doc.resolve(0.0);
+        let boxes = doc.nodes[a].layout_children.borrow().clone();
+        let lines = &doc.nodes[boxes.unwrap()[0]];
+        assert_eq!(lines.final_layout().size.height, 20.0);
+    }
+
     /// A text in a slot is laid out in the shadow tree: its parent is not what holds its lines
     #[test]
     fn a_text_in_a_slot_is_shaped_again() {

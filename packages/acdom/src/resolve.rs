@@ -647,6 +647,18 @@ impl BaseDocument {
 
                 // Recurse into newly collected layout children
                 for child_id in layout_children.iter().copied() {
+                    let child = &mut doc.nodes[child_id];
+                    // acrender: the boxes in a row were made with its table, which may be gone
+                    // (those in a cell are its own)
+                    if child.layout_parent.get() != Some(node_id)
+                        && child.display_style().is_some_and(|display| {
+                            let inside = display.inside();
+                            inside.is_table_part() && inside != crate::DisplayInside::TableCell
+                        })
+                    {
+                        child.insert_damage(CONSTRUCT_BOX);
+                        child.clear_layout_cache();
+                    }
                     crate::with_stack(|| resolve_layout_children_recursive(doc, child_id));
                     doc.nodes[child_id].layout_parent.set(Some(node_id));
                     doc.nodes[child_id]
