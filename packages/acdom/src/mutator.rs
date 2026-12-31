@@ -19,11 +19,16 @@ fn is_preload_set(tag: &markup5ever::LocalName, attr: &markup5ever::LocalName) -
 }
 
 /// acrender: whether an attribute is of a namespace that gives it no meaning to the element, as all
-/// are but `xlink:href` and what `xml` has
+/// are but `xlink:href`, `xml:lang` and `xml:space`
 fn is_foreign(name: &QualName) -> bool {
     use markup5ever::ns;
-    let linked = name.ns == ns!(xlink) && name.local == local_name!("href");
-    name.ns != ns!() && name.ns != ns!(xml) && !linked
+    let known = match name.ns {
+        ns!() => true,
+        ns!(xlink) => name.local == local_name!("href"),
+        ns!(xml) => matches!(&*name.local, "lang" | "space"),
+        _ => false,
+    };
+    !known
 }
 
 /// acrender: attributes of an HTML element that only feed selector matching and presentational hints
@@ -2559,6 +2564,9 @@ mod tests {
             doc.query_selector("#far, :disabled, :any-link").unwrap(),
             None
         );
+        doc.mutate().set_attribute(a, of(ns!(xml), "id"), "gone");
+        assert_eq!(doc.get_element_by_id("gone"), None);
+        assert_eq!(doc.get_element_by_id("a"), Some(a));
         assert!(doc.nodes[a].final_layout().size.height > 0.0);
         assert_eq!(doc.resolved_style_value(a, "color"), "rgb(255, 0, 0)");
         doc.mutate().set_attribute(b, of(ns!(xlink), "href"), "z");
