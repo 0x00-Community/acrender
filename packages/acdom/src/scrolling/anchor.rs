@@ -27,8 +27,6 @@ pub(crate) struct ScrollAnchors {
     /// The geometry the anchors were picked in
     generation: Option<u64>,
     adjusted: Vec<Adjusted>,
-    /// The scrollers a layout moved, not yet asked for
-    moved: Vec<NodeId>,
 }
 
 /// The adjustments of a scroller since it was last scrolled
@@ -165,20 +163,12 @@ enum Shown {
 }
 
 impl BaseDocument {
-    /// The scrollers a layout moved (scroll anchoring, scroll snapping) since the last call; the
-    /// root element stands for the viewport
-    pub fn take_scrolled_by_layout(&mut self) -> Vec<NodeId> {
-        std::mem::take(&mut self.scroll_anchors.moved)
-    }
-
-    /// Moves `target` to `offset` for a layout, which tells no one but `take_scrolled_by_layout`
+    /// Moves `target` to `offset` for a layout
     pub(crate) fn move_scroller(&mut self, target: ScrollTarget, offset: Point<f64>) {
-        let node = match target {
-            ScrollTarget::Node(id) => Some(id),
-            ScrollTarget::Viewport => self.try_root_element().map(|root| root.id),
-        };
-        if self.write_scroll_offset(target, offset, &mut |_| {}) {
-            self.scroll_anchors.moved.extend(node);
+        let target = self.canonical_scroll_target(target);
+        let from = self.scroll_state(target, true).0;
+        if self.put_scroll_offset(target, offset, &mut |_| {}) {
+            self.scroll_news.laid(target, from);
         }
     }
 

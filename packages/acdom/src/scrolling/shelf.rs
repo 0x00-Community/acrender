@@ -11,8 +11,6 @@ use crate::util::Point;
 #[derive(Default)]
 pub(crate) struct ScrollShelf {
     offsets: HashMap<NodeId, Point<f64>>,
-    /// The elements whose offset went away or came back since `take_shelved_scrollers`
-    changed: Vec<NodeId>,
 }
 
 impl ScrollShelf {
@@ -22,14 +20,8 @@ impl ScrollShelf {
 }
 
 impl BaseDocument {
-    /// The elements whose scroll offset changed because they stopped being scrollers or are ones
-    /// again, or were taken out of the document, since the last call: no `scroll` event is for that
-    pub fn take_shelved_scrollers(&mut self) -> Vec<NodeId> {
-        std::mem::take(&mut self.scroll_shelf.changed)
-    }
-
     /// After a layout: puts away the offsets of what is no scroller any more, and puts back those of
-    /// what is one again; whether there were any
+    /// what is one again; whether there were any. No `scroll` event is for that
     pub(super) fn shelve_scroll_offsets(&mut self) -> bool {
         let scrolls = |id: &NodeId| self.is_scroll_container_of_parts(*id);
         let shelved = self.scroll_shelf.offsets.keys().copied();
@@ -42,7 +34,6 @@ impl BaseDocument {
             if let Some(node) = self.nodes.get_mut(id) {
                 let offset = std::mem::replace(node.scroll_offset_mut(), Point::ZERO);
                 self.scroll_shelf.offsets.insert(id, offset);
-                self.scroll_shelf.changed.push(id);
             }
         }
         for &id in &back {
@@ -50,7 +41,6 @@ impl BaseDocument {
             if let (Some(node), Some(offset)) = (self.nodes.get_mut(id), offset) {
                 *node.scroll_offset_mut() = offset;
                 self.scrolled_nodes.insert(id);
-                self.scroll_shelf.changed.push(id);
             }
         }
         !gone.is_empty() || !back.is_empty()
@@ -64,14 +54,12 @@ impl BaseDocument {
     }
 
     pub(crate) fn scroller_removed(&mut self, node: NodeId) {
-        let shelved = self.scroll_shelf.offsets.remove(&node).is_some();
+        self.scroll_shelf.offsets.remove(&node);
+        self.scroll_news.started_anew(node);
         if self.text_field_scroll(node).is_none() && self.scrolled_nodes.remove(&node) {
             *self.nodes[node].scroll_offset_mut() = Point::ZERO;
             self.scroll_anchors.scrolled(ScrollTarget::Node(node));
-        } else if !shelved {
-            return;
         }
-        self.scroll_shelf.changed.push(node);
     }
 }
 
@@ -96,7 +84,7 @@ mod tests {
         let at = |doc: &BaseDocument| doc.nodes[scroller].scroll_offset().y;
         doc.scroll_node_by(scroller, 0.0, -200.0, |_| ());
         doc.resolve(0.0);
-        assert!(doc.take_shelved_scrollers().is_empty());
+        assert_eq!(doc.take_scrolled(), [scroller]);
         for (node, class) in [
             (scroller, "s none"),
             (scroller, "s visible"),
@@ -104,10 +92,10 @@ mod tests {
         ] {
             set(&mut doc, node, class);
             assert_eq!(at(&doc), 0.0, "{class}");
-            assert_eq!(doc.take_shelved_scrollers(), [scroller], "{class}");
+            assert!(doc.take_scrolled().is_empty(), "{class}");
             set(&mut doc, node, if node == scroller { "s" } else { "" });
             assert_eq!(at(&doc), 200.0, "{class}");
-            assert_eq!(doc.take_shelved_scrollers(), [scroller], "{class}");
+            assert!(doc.take_scrolled().is_empty(), "{class}");
         }
         set(&mut doc, scroller, "s none");
         set(&mut doc, scroller, "s short");

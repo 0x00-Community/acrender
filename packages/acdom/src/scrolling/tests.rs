@@ -401,10 +401,10 @@ const LINES: &str = "<style>#s > p { height: 20px }</style><div id=s class=s><di
 fn what_is_seen_stays_when_something_above_grows() {
     let mut page = Page::new(LINES);
     page.scroll("s", 100.0);
-    page.doc.take_scrolled_by_layout();
+    page.doc.take_scrolled();
     page.style("top", "height: 70px");
     assert_eq!(page.at("s").1, 150.0);
-    assert_eq!(page.doc.take_scrolled_by_layout(), [page.id("s")]);
+    assert_eq!(page.doc.take_scrolled(), [page.id("s")]);
 }
 
 #[test]
@@ -832,4 +832,71 @@ fn a_scroll_past_the_end_of_the_document_is_left_to_what_it_is_in() {
     assert_eq!(past("html { overscroll-behavior: none }", "short"), none);
     let sideways = ((3.0, 0.0), false, (3.0, 0.0));
     assert_eq!(past("html { overscroll-behavior-y: none }", long), sideways);
+}
+
+#[test]
+fn a_page_is_told_of_every_scroller_that_was_scrolled_and_of_what_a_layout_left_elsewhere() {
+    let mut page = Page::new(
+        "<style>.s { width: 100px; height: 100px; overflow: auto } i { display: block; height: 600px }</style>
+        <div id=a class=s><i id=ai></i></div><div id=b class=s><i id=bi></i></div><i id=tall style='height: 3000px'></i>",
+    );
+    let [a, b] = ["a", "b"].map(|id| page.id(id));
+    let both = |page: &mut Page| {
+        page.doc.take_scrolled();
+        page.doc.take_ended_scrolls();
+        page.scroll("b", 100.0);
+        page.scroll("a", 100.0);
+        assert_eq!(
+            page.doc.take_scrolled(),
+            [b, a],
+            "in the order they were scrolled in"
+        );
+        assert_eq!(page.doc.take_ended_scrolls().len(), 2);
+    };
+    both(&mut page);
+    page.scroll("a", 20.0);
+    page.scroll("a", 100.0);
+    assert_eq!(page.doc.take_scrolled(), [a], "back where it was");
+    page.style("bi", "height: 0");
+    page.style("ai", "height: 0");
+    assert!(page.doc.has_scrolled());
+    assert_eq!(
+        page.doc.take_scrolled(),
+        [a, b],
+        "in the order of the document"
+    );
+    assert_eq!(page.doc.take_ended_scrolls().len(), 2);
+    for id in ["ai", "bi"] {
+        page.style(id, "");
+    }
+    both(&mut page);
+    page.style("ai", "height: 0");
+    page.scroll("b", 5.0);
+    assert_eq!(
+        page.doc.take_scrolled(),
+        [b, a],
+        "what was scrolled comes first"
+    );
+    page.style("ai", "");
+    both(&mut page);
+    page.style("a", "display: none");
+    assert!(!page.doc.has_scrolled(), "hidden it is where it was");
+    page.style("a", "");
+    assert!(!page.doc.has_scrolled());
+    page.scroll("a", 110.0);
+    page.style("a", "display: none");
+    assert_eq!(
+        page.doc.take_scrolled(),
+        [a],
+        "scrolled before it was hidden"
+    );
+    page.style("a", "");
+    page.style("a", "display: none");
+    page.style("ai", "height: 150px");
+    page.style("a", "");
+    assert_eq!(
+        page.doc.take_scrolled(),
+        [a],
+        "shown again it has less to scroll"
+    );
 }

@@ -806,7 +806,7 @@ impl BaseDocument {
     }
 
     /// The root element for the viewport
-    fn scroller_node(&self, target: ScrollTarget) -> Option<NodeId> {
+    pub(super) fn scroller_node(&self, target: ScrollTarget) -> Option<NodeId> {
         match target {
             ScrollTarget::Node(id) => Some(id),
             ScrollTarget::Viewport => self.try_root_element().map(|root| root.id),

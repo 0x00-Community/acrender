@@ -14,6 +14,7 @@ pub(crate) mod anchor;
 pub(crate) mod geometry;
 pub(crate) mod initial;
 pub(crate) mod markers;
+pub(crate) mod news;
 mod reveal;
 pub(crate) mod shelf;
 mod shown;
@@ -375,7 +376,10 @@ impl BaseDocument {
             .text_field_range()
             .unwrap_or(ScrollRange::NONE)
             .clamp(input.scroll_offset);
-        self.scroll_text_field(node_id, to);
+        let from = input.scroll_offset;
+        if self.scroll_text_field(node_id, to) {
+            self.scroll_news.laid(ScrollTarget::Node(node_id), from);
+        }
         true
     }
 
@@ -533,6 +537,21 @@ impl BaseDocument {
         dispatch_event: &mut dyn FnMut(DomEvent),
     ) -> bool {
         let target = self.canonical_scroll_target(target);
+        let moved = self.put_scroll_offset(target, offset, dispatch_event);
+        if moved {
+            self.scroll_news.scrolled(target);
+            self.scroll_snap.moved(target);
+        }
+        moved
+    }
+
+    /// `write_scroll_offset` without a word to the page
+    fn put_scroll_offset(
+        &mut self,
+        target: ScrollTarget,
+        offset: Point<f64>,
+        dispatch_event: &mut dyn FnMut(DomEvent),
+    ) -> bool {
         let whole = self.on_whole_pixels(offset);
         match target {
             ScrollTarget::Viewport => {
@@ -542,7 +561,6 @@ impl BaseDocument {
                 if offset == initial {
                     return false;
                 }
-                self.scroll_snap.moved(target);
 
                 if let Some(root) = self.try_root_element() {
                     let root_id = root.id;
@@ -565,7 +583,6 @@ impl BaseDocument {
             ScrollTarget::Node(node_id) if self.text_field_scroll(node_id).is_some() => {
                 let moved = self.scroll_text_field(node_id, offset);
                 if moved {
-                    self.scroll_snap.moved(target);
                     self.show_scrollbars(node_id);
                     self.shell_provider.request_redraw();
                 }
@@ -582,7 +599,6 @@ impl BaseDocument {
                 if offset == initial {
                     return false;
                 }
-                self.scroll_snap.moved(target);
                 // acrender: remembered for clamp_scroll_offsets
                 match offset == Point::ZERO {
                     true => self.scrolled_nodes.remove(&node_id),
@@ -628,6 +644,7 @@ impl BaseDocument {
             let clamped = range.clamp(current);
             if clamped != current {
                 *self.nodes[node_id].scroll_offset_mut() = clamped;
+                self.scroll_news.laid(ScrollTarget::Node(node_id), current);
                 clamped_any = true;
                 if clamped == Point::ZERO {
                     self.scrolled_nodes.remove(&node_id);
@@ -638,6 +655,7 @@ impl BaseDocument {
         let clamped = range.clamp(current);
         if clamped != current {
             self.set_viewport_scroll(clamped);
+            self.scroll_news.laid(ScrollTarget::Viewport, current);
             clamped_any = true;
         } else if clamped_any {
             self.update_sticky_offsets();

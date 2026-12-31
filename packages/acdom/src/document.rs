@@ -291,6 +291,7 @@ pub struct BaseDocument {
     pub(crate) scrolled_nodes: HashSet<NodeId>,
     /// acrender: `scrolling/shelf.rs`
     pub(crate) scroll_shelf: crate::scrolling::shelf::ScrollShelf,
+    pub(crate) scroll_news: crate::scrolling::news::ScrollNews,
     /// acrender: the size of the page as it was last laid out
     pub(crate) laid_out_page: (f32, f32),
     /// acrender: the boxes in other lines than those of the text around them that are by that as large as they are
@@ -713,6 +714,7 @@ impl BaseDocument {
             animation_clock: 0.0,
             scrolled_nodes: HashSet::default(),
             scroll_shelf: Default::default(),
+            scroll_news: Default::default(),
             laid_out_page: (0.0, 0.0),
             sized_by_page: HashSet::default(),
             sticky_nodes: Vec::new(),
