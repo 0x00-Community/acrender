@@ -81,9 +81,8 @@ impl LayoutPassState<'_> {
         around: &mut BlockContext<'_>,
         lay_out: impl FnOnce(&mut Self, &mut BlockContext<'_>) -> LayoutOutput,
     ) -> LayoutOutput {
-        let by = self.moved_by_margins(dom_node_id(child), inputs, around);
+        let (by, is_cleared) = self.moved_by_margins(dom_node_id(child), inputs, around);
         let right = self.moved_right(dom_node_id(child), inputs);
-        let is_cleared = self.is_below_float(dom_node_id(child), around);
         let output = if by == 0.0 && right == 0.0 {
             lay_out(self, around)
         } else {
@@ -97,33 +96,41 @@ impl LayoutPassState<'_> {
         output
     }
 
-    /// How much further down than its own margin puts it `child` comes to be
+    /// How much further down than its own margin puts it `child` comes to be, and whether that is where
+    /// `clear` puts it
     fn moved_by_margins(
         &self,
         child: NodeId,
         inputs: LayoutInput,
         around: &BlockContext<'_>,
-    ) -> f32 {
+    ) -> (f32, bool) {
+        let is_below = self.is_below_float(child, around);
         let Some(margins) = self.margins_around(child) else {
-            return 0.0;
+            return (0.0, is_below);
         };
-        if self.is_below_float(child, around) {
+        let end = self.end_of_floats(child, around);
+        if is_below {
             // (a margin higher than a float does not put it further down than that)
-            return (self.end_of_floats(child, around)).map_or(0.0, |end| end.min(0.0));
+            return (end.map_or(0.0, |end| end.min(0.0)), true);
         }
         let width = inputs.parent_size.width;
         let own = (margins.last).collapse_with_margin(self.margin(child, width, false));
-        if margins.joined && !margins.begun {
-            return -own.resolve();
-        }
-        let mut first = FirstMargins {
-            around,
-            own,
-            found: CollapsibleMarginSet::ZERO,
-            floats: floats_in_margins(around),
+        let down = if margins.joined && !margins.begun {
+            -own.resolve()
+        } else {
+            let mut first = FirstMargins {
+                around,
+                own,
+                found: CollapsibleMarginSet::ZERO,
+                floats: floats_in_margins(around),
+            };
+            self.first_margins(child, width, &mut first);
+            first.down()
         };
-        self.first_margins(child, width, &mut first);
-        first.down()
+        match end.filter(|end| *end > down) {
+            Some(end) => (end, true),
+            None => (down, false),
+        }
     }
 
     /// Whether `clear` puts `block`, whose place is that of `around`, below a float: its margins do
@@ -320,6 +327,11 @@ mod tests {
             ("<div style='clear: both; margin-top: 50px'></div><i>", 50.0),
             (
                 "<div style='clear: both; margin-top: 10px'></div><div><i>",
+                50.0,
+            ),
+            (
+                "<div style='height: 40px'></div><div style='clear: both; margin-top: 15px'>\
+                 <div style='margin-top: -10px'><i>",
                 50.0,
             ),
         ];
