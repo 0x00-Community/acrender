@@ -354,6 +354,15 @@ impl LayoutPassState<'_> {
             },
             false => child_inputs,
         };
+        // acrender: (the lines there are stay those of the boxes they were broken with)
+        let finds_width =
+            inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal;
+        let sizes_in_lines: Vec<_> = match finds_width {
+            true => (inline_layout.layout.inline_boxes())
+                .map(|ibox| (ibox.width, ibox.height, ibox.baseline))
+                .collect(),
+            false => Vec::new(),
+        };
         self.size_inline_boxes(
             &mut inline_layout.layout,
             (
@@ -553,9 +562,12 @@ impl LayoutPassState<'_> {
         );
         // block_ctx.apply_content_box_inset(taffy::FloatInsets::new(container_pb.left, container_pb.right));
 
-        if inputs.run_mode == taffy::RunMode::ComputeSize
-            && inputs.axis == RequestedAxis::Horizontal
-        {
+        if finds_width {
+            for (index, size) in sizes_in_lines.into_iter().enumerate() {
+                (inline_layout.layout).edit_inline_box(index, |ibox| {
+                    (ibox.width, ibox.height, ibox.baseline) = size;
+                });
+            }
             // Put layout back
             self.nodes[node_id]
                 .data

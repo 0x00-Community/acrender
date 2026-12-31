@@ -1012,6 +1012,29 @@ mod tests {
         assert_eq!(got, chrome);
     }
 
+    /// A box measured again and found as large as it was is not laid out again: what is in its
+    /// lines must be where it was
+    #[test]
+    fn lines_stay_where_only_their_width_was_asked_for() {
+        let html = "<style>body { margin: 0 } b { display: inline-block; height: 10px } \
+                    i { margin: 0 10% }</style>\
+                    <div id=a style='width: 400px'><b><i id=i></i><b style='width: 50px'></b></b></div>";
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        };
+        let mut doc: BaseDocument = crate::test_html::load(html, config);
+        doc.resolve(0.0);
+        let (a, i) = ["a", "i"]
+            .map(|id| doc.get_element_by_id(id).unwrap())
+            .into();
+        let x = |doc: &BaseDocument| doc.node_client_rects(i)[0].x;
+        assert_eq!(x(&doc), 5.0);
+        doc.mutate().set_style_property(a, "width", "90px");
+        doc.resolve(0.0);
+        assert_eq!(x(&doc), 5.0);
+    }
+
     /// Chrome 159: a percentage in a box sized by its content does not count while the content is
     /// measured, and is of the width that comes out then; a float in it does count. acdom took the
     /// percentages of the space there was, 500px wide here, and left the floats out
