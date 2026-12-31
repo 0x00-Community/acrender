@@ -146,8 +146,11 @@ impl BaseDocument {
         id: u64,
         target: &AnimationTarget,
     ) -> Vec<KeyframeValues> {
-        let engine = self.acss.engine.borrow();
-        (target.acss()).map_or_else(Vec::new, |t| engine.animation_keyframes(AnimationId(id), t))
+        let Some(target) = target.acss() else {
+            return Vec::new();
+        };
+        let mut engine = self.acss.engine.borrow_mut();
+        engine.animation_keyframes(&Facts(self), AnimationId(id), target)
     }
 
     /// The longhands and custom properties its keyframes set, logical ones as those they are on the element
