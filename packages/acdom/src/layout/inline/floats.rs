@@ -944,6 +944,10 @@ mod tests {
         assert_eq!(place("text-align:right", block), (100.0, 30.0));
         assert_eq!(place("text-align:center", &both), (65.0, 30.0));
         assert_eq!(place("text-indent:20px", block), (20.0, 30.0));
+        assert_eq!(place("text-indent:20px each-line", block), (20.0, 30.0));
+        assert_eq!(place("text-indent:20px hanging", block), (0.0, 30.0));
+        assert_eq!(place("text-indent:20px hanging", ""), (0.0, 0.0));
+        assert_eq!(place("text-indent:20px", ""), (20.0, 0.0));
         assert_eq!(place("direction:rtl", block), (90.0, 30.0));
         assert_eq!(place("", &float.replace("30px", "100px")), (100.0, 0.0));
         let shrunk = |inside: &str| {

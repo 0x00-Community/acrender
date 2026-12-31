@@ -1686,7 +1686,8 @@ impl LayoutPassState<'_> {
             (parley::Alignment::Start, 0.0),
             |style| {
                 let (zoom, indent) = (style.effective_zoom(), style.groups.text_indent());
-                let indent = indent.length.resolve(content / zoom) * zoom;
+                let indented = indent.length.resolve(content / zoom) * zoom;
+                let indent = if indent.hanging { 0.0 } else { indented };
                 (acss_to_parley::text_align(style), indent)
             },
         );
