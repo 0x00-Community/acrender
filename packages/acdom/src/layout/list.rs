@@ -1228,6 +1228,7 @@ mod unplaced_marker_tests {
         for inner in [
             format!("a<b style='display: inline-flex; vertical-align: top; {small}'>b</b>"),
             format!("<b style='display: inline-block; vertical-align: top; {small}'>b</b>a"),
+            #[cfg(feature = "floats")]
             format!("<div style='float: right; {small}'>b</div><p style='margin: 0'>a</p>"),
             format!("<div style='position: absolute; {small}'>b</div><p style='margin: 0'>a</p>"),
         ] {
