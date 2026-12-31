@@ -324,6 +324,10 @@ fn push_hoisted_child(
     }
     let child = &doc.nodes[child_id];
     if let Some(wrap_ctx) = wrap {
+        if is_table_part(child_display.outside()) {
+            out.push_table_part(wrap_ctx.container_node_id, child_id, doc);
+            return;
+        }
         let child_node_kind = child.kind_among_items();
         let contains_block = child.is_or_contains_block();
         if contains_block
@@ -882,11 +886,14 @@ pub(super) fn has_inside_marker(node: &Node) -> bool {
 
 /// acrender: the `::before` / `::after` of the elements with `display: contents` in `container_id`
 /// are boxes of the container's, which is laid out by what they are, and so are blocks that are those
-/// of its inline elements, which they split. (An anonymous block has what its container was laid out by)
+/// of its inline elements, which they split. (An anonymous block has what its container was laid out by,
+/// an anonymous table cell has what its row, which is not laid out by it, was not looked through for)
 fn flush_pseudo_elements_of_contents(doc: &mut BaseDocument, container_id: NodeId) {
     let mut pending = vec![container_id];
     let mut found = Vec::new();
-    let is_anonymous = doc.nodes[container_id].is_anonymous();
+    let container = &doc.nodes[container_id];
+    let is_cell = |display: Display| display.inside() == DisplayInside::TableCell;
+    let is_anonymous = container.is_anonymous() && !container.display_style().is_some_and(is_cell);
     while let Some(node_id) = pending.pop() {
         for &child in &doc.nodes[node_id].children {
             let node = &doc.nodes[child];
@@ -1922,9 +1929,16 @@ mod tests {
     fn consecutive_table_parts_outside_a_table_share_one_anonymous_table() {
         let doc = load(
             "<style>body { margin: 0 } span { display: table-cell }</style>\
-             <div><span id=a>a</span> <span id=b>b</span></div>",
+             <div><span id=a>a</span> <span id=b>b</span></div>\
+             <p><i style='display: contents'><span id=c>c</span></i> <span id=d>d</span></p>",
         );
-        let (a, b) = (by_id(&doc, "a"), by_id(&doc, "b"));
+        shares_a_table(&doc, "a", "b");
+        // (they are the box's own where 'display: contents' is around them)
+        shares_a_table(&doc, "c", "d");
+    }
+
+    fn shares_a_table(doc: &BaseDocument, a: &str, b: &str) {
+        let (a, b) = (by_id(doc, a), by_id(doc, b));
         let parent = doc.nodes[a].layout_parent.get();
         assert_eq!(parent, doc.nodes[b].layout_parent.get());
         assert!(doc.nodes[parent.unwrap()].flags.is_anonymous_table());

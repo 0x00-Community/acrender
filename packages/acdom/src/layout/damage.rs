@@ -1053,6 +1053,19 @@ mod tests {
         }
     }
 
+    /// A block generated in an inline element splits it in the anonymous cell of a row too: 'a', the
+    /// block and 'b' are on lines of their own, as in Chrome 159
+    #[test]
+    fn a_generated_block_splits_an_inline_element_in_an_anonymous_cell() {
+        let html = "<style>.c::after { content: 'q'; display: block }</style>\
+                    <div id=row style='display: table-row'><i class=c>a</i>b</div>";
+        let doc = load(html);
+        assert_eq!(
+            doc.nodes[by_id(&doc, "row")].final_layout().size.height,
+            60.0
+        );
+    }
+
     /// A text in a slot is laid out in the shadow tree: its parent is not what holds its lines
     #[test]
     fn a_text_in_a_slot_is_shaped_again() {
