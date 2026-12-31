@@ -1051,13 +1051,15 @@ impl Walk<'_> {
     fn edge_below(&mut self, content: f64, to: f64, below: f64) -> f64 {
         let end = self.end_of(content);
         let over = to + below - end;
-        let fits = below <= SLACK || over <= SLACK;
-        if fits || below > self.shape.height(self.shape.of(to)) {
+        if below <= SLACK || over <= SLACK {
             return 0.0;
         }
         self.trace.short(self.shape, to, over);
         self.trace.row(self.shape, to).early = true;
-        end - to
+        match below > self.shape.height(self.shape.of(to)) {
+            true => 0.0,
+            false => end - to,
+        }
     }
 
     /// How far what cannot be broken in `piece` reaches past the ends of columns
@@ -1159,7 +1161,8 @@ impl Walk<'_> {
             }
             let in_flow = piece.role == Role::Flow;
             let mut to = at + piece.top + pushed[index];
-            if piece.clears {
+            let below_floats = piece.clears && floats > at.max(to - SLACK);
+            if below_floats {
                 to = to.max(floats);
             }
             piece.at_end = in_flow
@@ -1220,7 +1223,7 @@ impl Walk<'_> {
             }
             let piece = &mut pieces[index];
             let opens = spanned || previous_at.is_none() && at <= self.start_of_row(at) + SLACK;
-            if in_flow && opens {
+            if in_flow && opens && !below_floats {
                 self.trace.opens(self.shape, piece, to);
             }
             let grown = match self.place(piece, to, false) {
@@ -1658,11 +1661,18 @@ impl Piece {
         match &self.inside {
             Inside::Whole => self.height,
             Inside::Stacked(pieces) => {
-                let first = pieces.iter().find(|piece| piece.in_flow());
-                first.map_or(0.0, |first| match first.role {
-                    Role::Spanner => first.top,
-                    _ => crate::with_stack(|| first.top + first.first_chunk(shape, at)),
-                })
+                match pieces.iter().find(|piece| piece.in_flow()) {
+                    Some(first) if first.role == Role::Spanner => first.top,
+                    Some(first) => {
+                        let chunk = crate::with_stack(|| first.first_chunk(shape, at));
+                        let is_all = chunk >= first.height - SLACK
+                            && pieces.iter().filter(|piece| piece.in_flow()).count() == 1;
+                        first.top + chunk + if is_all { self.edge_under() } else { 0.0 }
+                    }
+                    // (the padding and border around nothing)
+                    None if self.room <= 0.0 && pieces.is_empty() => self.edges.0 + self.edges.1,
+                    None => 0.0,
+                }
             }
             Inside::Beside(pieces) => {
                 let chunks = pieces.iter();
@@ -1685,8 +1695,17 @@ impl Piece {
                 if chunk > height {
                     chunk = lines.end_of(0);
                 }
-                chunk
+                // (else it is better to break before the last line)
+                chunk + if count == 1 { self.edge_under() } else { 0.0 }
             }
+        }
+    }
+
+    /// The padding and border that are not to be in another column than the content they are under
+    fn edge_under(&self) -> f64 {
+        match self.room > 0.0 {
+            true => 0.0,
+            false => self.edges.1,
         }
     }
 

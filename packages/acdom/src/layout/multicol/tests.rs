@@ -900,6 +900,57 @@ fn columns_are_as_high_as_their_share() {
 
 /// Chrome 159
 #[test]
+fn the_edges_around_nothing_are_in_one_column() {
+    let cases = [
+        (
+            "<div id=b style='padding-bottom: 50px; border-bottom: 50px solid'></div>",
+            "0 0 100 100",
+            "0 0 50 100",
+        ),
+        (
+            "<div style='height: 10px'></div><div id=b style='padding-bottom: 70px'></div>",
+            "0 0 100 70",
+            "50 0 50 70",
+        ),
+    ];
+    for (html, columns, last) in cases {
+        let doc = load(&format!(
+            "<div id=m style='columns: 2; column-gap: 0; width: 100px'>{html}</div>"
+        ));
+        assert_eq!(rects(&doc, "m"), columns, "{html}");
+        assert_eq!(rects(&doc, "b"), last, "{html}");
+    }
+}
+
+/// Chrome 159
+#[test]
+#[cfg(feature = "floats")]
+fn a_first_box_below_floats_starts_in_the_column_they_end_in() {
+    let forced = "<div style='float: left; width: 100px'><div style='height: 20px'></div>\
+                  <div style='break-before: column; height: 50px'></div></div>";
+    let long = "<div style='float: left; width: 100px; height: 90px'></div>";
+    let cases = [
+        (
+            forced,
+            "<div style='clear: both; height: 150px'></div>",
+            "0 0 300 100",
+        ),
+        (
+            long,
+            "<div style='clear: both'>x<br>x<br>x<br>x</div>",
+            "0 0 300 70",
+        ),
+    ];
+    for (float, html, columns) in cases {
+        let doc = load(&format!(
+            "<div id=m style='columns: 3; column-gap: 0; width: 300px; line-height: 20px'>{float}{html}</div>"
+        ));
+        assert_eq!(rects(&doc, "m"), columns, "{html}");
+    }
+}
+
+/// Chrome 159
+#[test]
 fn the_edge_under_a_box_is_in_the_column_of_its_end() {
     let cases = [
         ("<p id=b>x", "0 0 400 25", "0 0 192 25"),
