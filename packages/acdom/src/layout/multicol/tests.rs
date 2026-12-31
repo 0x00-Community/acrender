@@ -878,3 +878,51 @@ fn what_follows_a_line_higher_than_its_column_is_in_the_next() {
     );
     assert!(rects(&doc, "b").starts_with("208 "), "{}", rects(&doc, "b"));
 }
+
+/// Chrome 159: the margin a column ends with counts for how high all are
+#[test]
+fn columns_are_as_high_as_their_share() {
+    let cases = [
+        ("<p></p><p></p>", "0 0 400 44"),
+        (
+            "<div style='height: 20px; margin-bottom: 30px'></div><div style='height: 20px'></div>",
+            "0 0 400 35",
+        ),
+    ];
+    for (html, columns) in cases {
+        let doc = load(&format!(
+            "<style>p {{ height: 20px; margin: 16px 0 }}</style>\
+             <div id=m style='columns: 2; column-gap: 16px; width: 400px'>{html}</div>"
+        ));
+        assert_eq!(rects(&doc, "m"), columns, "{html}");
+    }
+}
+
+/// Chrome 159
+#[test]
+fn the_edge_under_a_box_is_in_the_column_of_its_end() {
+    let cases = [
+        ("<p id=b>x", "0 0 400 25", "0 0 192 25"),
+        ("<p>x<p>x<p id=b>x", "0 0 400 50", "208 0 192 25"),
+        ("<p id=b>x<br>x", "0 0 400 40", "0 0 192 40 | 208 0 192 25"),
+        ("<p id=b><img>", "0 0 400 25", "0 0 192 25"),
+        (
+            "<p id=b><img style='margin-bottom: 9px'>",
+            "0 0 400 34",
+            "0 0 192 34",
+        ),
+        (
+            "<div style='padding-bottom: 3px'><p>x<p>x<p id=b>x</div>",
+            "0 0 400 50",
+            "208 0 192 25",
+        ),
+    ];
+    for (html, columns, last) in cases {
+        let doc = load(&format!(
+            "<style>p {{ margin: 0; border-bottom: 5px solid }} img {{ display: block; height: 20px }}</style>\
+             <div id=m style='columns: 2; column-gap: 16px; width: 400px; line-height: 20px'>{html}</div>"
+        ));
+        assert_eq!(rects(&doc, "m"), columns, "{html}");
+        assert_eq!(rects(&doc, "b"), last, "{html}");
+    }
+}

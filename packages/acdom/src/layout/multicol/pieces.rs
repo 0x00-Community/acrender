@@ -112,6 +112,9 @@ pub(super) struct Chunks {
     whole: bool,
     /// Whether there is a box that spans all columns in it
     spanned: bool,
+    /// The padding and border under the last, which columns can be too low for (see
+    /// [`RowTrace::early`])
+    edge: f64,
 }
 
 #[derive(Debug, Default)]
@@ -160,6 +163,9 @@ pub(super) struct Piece {
     pub starts_all: bool,
     /// Whether it is of no height where the column of the box before it ends, which it stays in
     pub at_end: bool,
+    /// How high what is right under it is that is to be in its last column: the padding and border of
+    /// the boxes it ends
+    pub under: f64,
 }
 
 /// A column: the row it is in, and how many are before it there
@@ -337,6 +343,8 @@ struct Runs {
     first: Option<f64>,
     most: f64,
     run: f64,
+    /// [`Chunks::edge`] of what the run ends with
+    edge: f64,
     /// `most` before the first box that spans all columns
     before_spanner: Option<f64>,
 }
@@ -347,6 +355,7 @@ impl Runs {
             first: None,
             most: 0.0,
             run: edge,
+            edge: 0.0,
             before_spanner: None,
         }
     }
@@ -355,10 +364,11 @@ impl Runs {
         self.first.get_or_insert(self.run);
         self.most = self.most.max(self.run);
         self.run = 0.0;
+        self.edge = 0.0;
     }
 
     fn add(&mut self, chunks: &Chunks) {
-        self.run += chunks.first;
+        self.run += std::mem::take(&mut self.edge) + chunks.first;
         if !chunks.whole {
             self.end();
             if chunks.spanned {
@@ -366,11 +376,13 @@ impl Runs {
             }
             self.run = chunks.last;
         }
+        self.edge = chunks.edge;
     }
 
-    fn all(mut self) -> Chunks {
+    /// The chunks of all there is, over the padding and border `below` it
+    fn all_over(mut self, below: f64) -> Chunks {
         let whole = self.first.is_none();
-        let last = self.run;
+        let (last, edge) = (self.run, self.edge + below);
         self.end();
         Chunks {
             first: self.first.unwrap_or(last),
@@ -378,6 +390,7 @@ impl Runs {
             most: self.before_spanner.unwrap_or(self.most),
             whole,
             spanned: self.before_spanner.is_some(),
+            edge,
         }
     }
 }
@@ -398,7 +411,8 @@ pub(super) struct RowTrace {
     tallest: f64,
     /// The columns that end with a forced break
     forced: Vec<usize>,
-    /// Whether the first column ends before the first box, where there is no place to break at
+    /// Whether a column ends where there is no place to break at: before the first box, or over the
+    /// padding and border at the end of a box
     early: bool,
 }
 
@@ -415,9 +429,18 @@ impl Default for RowTrace {
 }
 
 impl RowTrace {
-    /// How high the row is
+    /// How far down the row is filled
     pub fn filled(&self) -> f64 {
         self.ends.iter().copied().fold(0.0, f64::max)
+    }
+
+    /// How high the row is whose columns are `height`: as high as those are where they are filled
+    /// alike, also where a margin at the end of one is cut off
+    fn height(&self, height: f64) -> f64 {
+        match self.filled() {
+            filled if filled > 0.0 && height < ENDLESS => filled.max(height),
+            filled => filled,
+        }
     }
 }
 
@@ -643,9 +666,14 @@ pub(super) fn fill_columns(root: &mut Piece, wanted: &Wanted, before: &Before<'_
     let (shape, trace) = fill_rows(root, wanted, before);
     let mut height = 0.0;
     let mut bands = Vec::new();
+    let count = trace.rows.len();
     let rows = trace.rows.iter().enumerate().map(|(row, met)| {
         let top = height;
-        height += met.filled();
+        let is_alike = row % 2 == 0 && !(wanted.in_order && row + 1 == count);
+        height += match is_alike {
+            true => met.height(shape.row(row).first),
+            false => met.filled(),
+        };
         if met.filled() > 0.0 {
             bands.push(Band {
                 top: top as f32,
@@ -710,7 +738,10 @@ fn fill_rows(root: &mut Piece, wanted: &Wanted, before: &Before<'_>) -> (Shape, 
                     changed = true;
                 }
             }
-            used += met.filled();
+            used += match row % 2 == 0 && !in_order(row) {
+                true => met.height(shape.row(row).first),
+                false => met.filled(),
+            };
         }
         if !changed {
             break;
@@ -951,20 +982,33 @@ impl Walk<'_> {
             let margins = piece.margin_top.max(0.0) + piece.margin_bottom.max(0.0);
             self.trace.meets(self.shape, at, piece.height + margins);
         }
+        let (_, below) = piece.edges;
+        // (what a height of its own leaves under the content can be broken in)
+        let under = match piece.room > 0.0 {
+            true => 0.0,
+            false => piece.under + below,
+        };
         let grown = match &mut piece.inside {
             Inside::Whole => {
                 let end = self.end_of(at);
                 (end - at - piece.height).min(0.0)
             }
-            Inside::Stacked(pieces) => crate::with_stack(|| self.stack(pieces, at, desperate))?,
+            Inside::Stacked(pieces) => crate::with_stack(|| {
+                self.stack(pieces, at, piece.height - below, under, desperate)
+            })?,
             Inside::Beside(pieces) => self.beside(pieces, at, piece.height, desperate)?,
-            Inside::Lines(lines) => self.lines(lines, at, desperate)?,
+            Inside::Lines(lines) => self.lines(lines, at, under, desperate)?,
         };
         piece.skipped = match &piece.inside {
             Inside::Stacked(pieces) => pieces.iter().map(|piece| piece.skipped).sum(),
             _ => 0.0,
         };
-        let grown = grown - piece.skipped;
+        let mut grown = grown - piece.skipped;
+        if piece.room <= 0.0 && !matches!(piece.inside, Inside::Whole) {
+            let to = at + piece.height + piece.skipped + grown - below;
+            let content = (to - piece.margin_inside() - 2.0 * SLACK).max(at);
+            grown += self.edge_below(content, to, below);
+        }
         piece.over = self.reaches_over(piece);
         piece.grown = piece.skipped
             + match piece.inside {
@@ -1000,6 +1044,20 @@ impl Walk<'_> {
         }
         piece.positioned = positioned;
         Ok(piece.grown)
+    }
+
+    /// How far down the padding and border `below` a box go, which are at `to` and in one column:
+    /// that of the content they are under, which ends at `content`, or the next
+    fn edge_below(&mut self, content: f64, to: f64, below: f64) -> f64 {
+        let end = self.end_of(content);
+        let over = to + below - end;
+        let fits = below <= SLACK || over <= SLACK;
+        if fits || below > self.shape.height(self.shape.of(to)) {
+            return 0.0;
+        }
+        self.trace.short(self.shape, to, over);
+        self.trace.row(self.shape, to).early = true;
+        end - to
     }
 
     /// How far what cannot be broken in `piece` reaches past the ends of columns
@@ -1050,7 +1108,23 @@ impl Walk<'_> {
         -less
     }
 
-    fn stack(&mut self, pieces: &mut [Piece], at: f64, desperate: bool) -> Result<f64, MovesWhole> {
+    /// Places `pieces` one under the other in a box at `at`, whose content ends at `bottom` in it, and
+    /// has `under` right under that
+    fn stack(
+        &mut self,
+        pieces: &mut [Piece],
+        at: f64,
+        bottom: f64,
+        under: f64,
+        desperate: bool,
+    ) -> Result<f64, MovesWhole> {
+        let last = pieces.iter().rposition(Piece::in_flow);
+        for (index, piece) in pieces.iter_mut().enumerate() {
+            piece.under = match under > 0.0 && last == Some(index) {
+                true => under + (bottom - piece.top - piece.height).max(0.0),
+                false => 0.0,
+            };
+        }
         let mut pushed = vec![0.0; pieces.len() + 1];
         // Where the flow before each piece ends, and the floats before it
         let mut ends = vec![(at, at); pieces.len() + 1];
@@ -1115,7 +1189,10 @@ impl Walk<'_> {
                         to = next;
                     }
                 }
-                let chunk = piece.first_chunk(self.shape, to);
+                let mut chunk = piece.first_chunk(self.shape, to);
+                if chunk >= piece.height - SLACK {
+                    chunk += piece.under;
+                }
                 let starts = to <= self.start_of(to) + SLACK;
                 // It starts a column where the one before it ends the last, or does not fit there
                 let first = starts
@@ -1245,7 +1322,14 @@ impl Walk<'_> {
         Ok(grown)
     }
 
-    fn lines(&mut self, lines: &mut Lines, at: f64, desperate: bool) -> Result<f64, MovesWhole> {
+    /// Places `lines` in a box at `at`, which has `under` right under them
+    fn lines(
+        &mut self,
+        lines: &mut Lines,
+        at: f64,
+        under: f64,
+        desperate: bool,
+    ) -> Result<f64, MovesWhole> {
         let count = lines.at.len();
         lines.pushed.clear();
         lines.pushed.resize(count, 0.0);
@@ -1303,11 +1387,19 @@ impl Walk<'_> {
                 true => (height, bottom - top - under_it),
                 false => (over, over - under_it),
             };
-            if (next || short > SLACK && to > start + SLACK) && !is_broken {
-                self.trace.short(self.shape, to - SLACK, short.max(0.0));
+            // (the edge under the last line does not go to the next column without it)
+            let edge = index + 1 == count && !next && short <= SLACK && short + under > SLACK;
+            let edge = edge && (index > first || first == 0 && at > start + SLACK && !desperate);
+            if (next || (edge || short > SLACK) && to > start + SLACK) && !is_broken {
+                if !edge {
+                    self.trace.short(self.shape, to - SLACK, short.max(0.0));
+                }
                 let mut line = index.min(count.saturating_sub(lines.widows));
                 if line < first + lines.orphans {
                     if first == 0 && at > start + SLACK && !desperate {
+                        if edge {
+                            self.trace.short(self.shape, to - SLACK, short + under);
+                        }
                         return Err(MovesWhole);
                     }
                     line = index.min(first + lines.orphans);
@@ -1362,6 +1454,21 @@ impl Piece {
         (pieces.iter()).find_map(|piece| crate::with_stack(|| piece.spanner(index)))
     }
 
+    /// The margin of the last box in it that is over its own padding and border
+    fn margin_inside(&self) -> f64 {
+        let Inside::Stacked(pieces) = &self.inside else {
+            return 0.0;
+        };
+        let last = pieces.iter().rfind(|piece| piece.in_flow());
+        last.map_or(0.0, |last| {
+            let gap = self.height - self.edges.1 - last.top - last.height;
+            match gap <= last.margin_bottom + SLACK {
+                true => gap.max(0.0),
+                false => 0.0,
+            }
+        })
+    }
+
     /// How much higher it can become at most
     fn most_growth(&self) -> f64 {
         match self.most > 0.0 {
@@ -1395,6 +1502,7 @@ impl Piece {
             most: self.height,
             whole: true,
             spanned: false,
+            edge: 0.0,
         };
         let (above, below) = self.edges;
         self.chunks = match &self.inside {
@@ -1425,8 +1533,7 @@ impl Piece {
                 if self.height - below > end + SLACK {
                     runs.end();
                 }
-                runs.run += below;
-                runs.all()
+                runs.all_over(below)
             }
             Inside::Beside(pieces) => {
                 let most = |chunk: fn(&Piece) -> f64| pieces.iter().map(chunk).fold(0.0, f64::max);
@@ -1436,6 +1543,7 @@ impl Piece {
                     most: 0.0,
                     whole: pieces.iter().all(|piece| piece.chunks.whole),
                     spanned: false,
+                    edge: most(|piece| piece.chunks.edge),
                 }
             }
             Inside::Lines(lines) => {
@@ -1456,14 +1564,14 @@ impl Piece {
                         most: 0.0,
                         whole: lines.orphans >= count,
                         spanned: false,
+                        edge: 0.0,
                     });
                     end = last.1;
                 }
                 if self.height - below > end + SLACK {
                     runs.end();
                 }
-                runs.run += below;
-                runs.all()
+                runs.all_over(below)
             }
         };
     }
