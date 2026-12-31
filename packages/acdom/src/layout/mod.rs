@@ -116,6 +116,9 @@ pub(crate) struct LayoutPassState<'doc> {
     /// it (see `layout::list`), found once per box in this pass rather than once per list item it
     /// is in
     pub(crate) holds_a_line_box: crate::maps::HashMap<crate::NodeId, bool>,
+    /// acrender: the first baselines of the blocks in list items, each below its own top, as they
+    /// were laid out or measured last (see `layout::list`)
+    pub(crate) lines_in_items: crate::maps::HashMap<crate::NodeId, f32>,
     /// acrender: the struts of the list items with an outside marker and no line box (see
     /// `layout::list`), by the font they are of, shaped once per font in this pass rather than
     /// once per list item
@@ -204,6 +207,7 @@ impl<'doc> LayoutPassState<'doc> {
             orthogonal_percent_basis: None,
             fieldsets: Vec::new(),
             holds_a_line_box: crate::maps::HashMap::default(),
+            lines_in_items: crate::maps::HashMap::default(),
             struts: list::Struts::default(),
             disturbances: 0,
             measuring_contents: None,
@@ -1304,7 +1308,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
             .map(|side| side.map(|px| px.max(0.0)));
         let inputs = self.with_basis_of_height(node_id, inputs); // acrender
         let inputs = self.with_width_of_flex(node_id, inputs); // acrender
-        let output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+        let mut output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             let mut output = tree.compute_child_layout_internal(node_id, inputs, None);
             tree.stand_on_middle(dom_node_id(node_id), &mut output); // acrender
             output
@@ -1312,6 +1316,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         #[cfg(feature = "floats")]
         self.note_float(dom_node_id(node_id), inputs, output.size); // acrender
         self.note_calc_size(node_id, inputs, output.size); // acrender
+        self.note_line_in_item(node_id, inputs, &mut output); // acrender
         output
     }
 }
@@ -1494,21 +1499,26 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         if let Some(block_ctx) = block_ctx {
             use taffy::CacheTree as _;
             let beside_floats = block_ctx.has_active_floats(0.0);
-            if !beside_floats && let Some(output) = self.cache_get(node_id, &inputs) {
+            if !beside_floats && let Some(mut output) = self.cache_get(node_id, &inputs) {
+                self.note_line_in_item(node_id, inputs, &mut output);
                 return output;
             }
             let before = block_ctx.float_mark();
-            let output = self.compute_child_layout_internal(node_id, inputs, Some(&mut *block_ctx));
+            let mut output =
+                self.compute_child_layout_internal(node_id, inputs, Some(&mut *block_ctx));
             if beside_floats || block_ctx.float_mark() != before {
                 self.node_from_id_mut(node_id).layout_data_mut().disturbed = true;
             } else {
                 self.cache_store(node_id, &inputs, output.clone());
             }
+            self.note_line_in_item(node_id, inputs, &mut output);
             return output;
         }
-        compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+        let mut output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, block_ctx)
-        })
+        });
+        self.note_line_in_item(node_id, inputs, &mut output);
+        output
     }
 }
 

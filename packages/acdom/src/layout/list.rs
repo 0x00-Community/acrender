@@ -506,8 +506,10 @@ impl super::LayoutPassState<'_> {
             return;
         }
         let perform = inputs.run_mode == taffy::RunMode::PerformLayout;
-        // a box measured at a known height may not have laid out what it holds: nothing to do
-        if !perform && inputs.known_dimensions.height.is_some() {
+        // a box measured at a known height, or for its width, may not have laid out what it holds:
+        // nothing to do
+        let of_width = inputs.axis == taffy::RequestedAxis::Horizontal;
+        if !perform && (of_width || inputs.known_dimensions.height.is_some()) {
             return;
         }
         let holds_a_line = self.holds_a_line_box(id);
@@ -530,6 +532,10 @@ impl super::LayoutPassState<'_> {
         };
         // (the line of the marker is cut off where that of the item is: `text-box-trim`)
         let own = first.map_or(own, |_| own - self.cut_of_first_line(id));
+        // the block of the item that holds the line, and how far down in it that is: the margins and
+        // the blocks before it have no part in how high the marker reaches
+        let holder = first.and_then(|_| self.block_with_first_line(id));
+        let within = holder.and_then(|holder| self.lines_in_items.get(&holder).copied());
         let inherent = inputs.sizing_mode == taffy::SizingMode::InherentSize;
         let resolved = (style.size().height)
             .maybe_resolve(parent.height, super::resolve_calc_value)
@@ -544,7 +550,10 @@ impl super::LayoutPassState<'_> {
                 .any(|free| taffy::compute_block_align_content_offset(align, free) != 0.0);
         let (down, baseline) = match first.map(|first| first - inset.top) {
             Some(first) if moved => (0.0, first),
-            Some(first) => ((own - first).max(0.0), first.max(own)),
+            Some(first) => {
+                let down = (own - within.unwrap_or(first)).max(0.0);
+                (down, first + down)
+            }
             None => (0.0, own),
         };
         let mut height = match holds_a_line {
@@ -586,7 +595,7 @@ impl super::LayoutPassState<'_> {
             return;
         }
         if down > 0.0 {
-            self.move_content_down(id, down);
+            self.move_content_down(id, holder, down);
         }
         // (that of its letters, in the space of the lines)
         let marker = self.nodes[id]
@@ -610,10 +619,47 @@ impl super::LayoutPassState<'_> {
         self.size_marker_image(id);
     }
 
-    /// Moves the lines and the boxes in `id` that are in its flow down by `down`
-    fn move_content_down(&mut self, id: NodeId, down: f32) {
+    /// The block of the list item `id` that its first line is in, if it has no lines of its own
+    fn block_with_first_line(&self, id: NodeId) -> Option<NodeId> {
+        let children = self.nodes[id].layout_children.borrow();
+        let mut children = children.iter().flatten().copied();
+        children.find(|child| self.holds_a_line_box.get(child) == Some(&true))
+    }
+
+    /// Notes how far down in `node_id`, a block in a list item with an outside marker, its first
+    /// line is, for [`Self::place_marker`]
+    pub(super) fn note_line_in_item(
+        &mut self,
+        node_id: taffy::NodeId,
+        inputs: taffy::LayoutInput,
+        output: &mut taffy::LayoutOutput,
+    ) {
+        // (its lines are not broken yet)
+        if inputs.run_mode == taffy::RunMode::ComputeSize
+            && inputs.axis == taffy::RequestedAxis::Horizontal
+        {
+            return;
+        }
+        let id = crate::dom_node_id(node_id);
+        let parent = self.nodes[id].layout_parent.get();
+        if parent.is_none_or(|parent| self.nodes[parent].outside_marker().is_none())
+            || !self.holds_a_line_box(id)
+        {
+            return;
+        }
+        self.look_for_baselines(node_id, inputs, false, output);
+        if let Some(first) = output.baselines.first {
+            self.lines_in_items.insert(id, first);
+        }
+    }
+
+    /// Moves the lines and the boxes in `id` that are in its flow down by `down`, from the box
+    /// `first` on if there is one
+    fn move_content_down(&mut self, id: NodeId, first: Option<NodeId>, down: f32) {
         let children = self.nodes[id].layout_children.borrow().clone();
-        for child in children.into_iter().flatten() {
+        let mut children = children.into_iter().flatten().peekable();
+        while first.is_some() && children.peek() != first.as_ref() && children.next().is_some() {}
+        for child in children {
             let child = &mut self.nodes[child];
             if !child.is_out_of_flow() {
                 child.unrounded_layout_mut().location.y += down;
@@ -1135,6 +1181,39 @@ mod unplaced_marker_tests {
         let [list, item] = [[true, false], [false, true]];
         let hits = [(x, 1.0), (x, 30.0), (x, 59.0), (x, 61.0), (10.0, 30.0)];
         assert_eq!(hits.map(|(x, y)| at(x, y)), [item, item, item, list, list]);
+    }
+
+    /// Chrome 159: what makes room for the marker is how high the first line is in its block of the
+    /// item; the block's margin and the blocks before it do not count, and stay where they are. The
+    /// same after the item was in the flow
+    #[test]
+    fn the_marker_makes_room_in_the_block_with_the_first_line() {
+        let small = "font-size: 10px; line-height: 10px";
+        for (inner, top, height) in [
+            ("<p id=p style='margin: -5px 0'>a</p>".into(), -5.0, 10.0),
+            (format!("<p id=p style='margin-top: 3px; {small}'>a</p>"), 11.0, 21.0),
+            (format!("<div style='height: 3px'></div><p id=p style='{small}'>a</p>"), 11.0, 21.0),
+            ("<p id=p style='display: flex; margin-top: -4px'><i>a</i></p>".into(), -4.0, 16.0),
+            (
+                "<p id=p style='overflow: hidden'><b style='display: block; margin: -5px'></b>a</p>".into(),
+                5.0,
+                20.0,
+            ),
+        ] {
+            for before in ["absolute", "static"] {
+                let mut doc = load(&format!(
+                    "<style>p {{ margin: 0 }}</style><ul><li id=a style='position: {before}'>{inner}</li></ul>"
+                ));
+                let [a, p] = ["a", "p"].map(|id| doc.get_element_by_id(id).unwrap());
+                doc.mutate().set_style_property(a, "position", "absolute");
+                doc.resolve(0.0);
+                let got = (
+                    doc.nodes[p].final_layout().location.y,
+                    doc.nodes[a].final_layout().size.height,
+                );
+                assert_eq!(got, (top, height), "{before} {inner}");
+            }
+        }
     }
 
     /// The marker is on the first line in the item, whatever empty scroll containers (an `<hr>` is

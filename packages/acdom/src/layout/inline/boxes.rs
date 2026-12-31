@@ -750,7 +750,7 @@ impl LayoutPassState<'_> {
     /// without its baselines. A line puts such a box on its own bottom edge then, and what holds the
     /// line is measured less high than it is laid out: a grid or flex item with a button in it. The
     /// box is laid out for them, once for each size it is measured at
-    fn look_for_baselines(
+    pub(in crate::layout) fn look_for_baselines(
         &mut self,
         node: taffy::NodeId,
         inputs: LayoutInput,
