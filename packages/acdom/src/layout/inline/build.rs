@@ -439,7 +439,12 @@ fn push_inside_marker(
             let room = crate::node::InlineEdge::marker_id(item.id);
             for id in image.into_iter().chain([room]) {
                 push_box(builder, place(id), acss_to_parley::letter_spacing(style));
-                breaks.edge(builder.text(), Object::StartEdge);
+                // (the first word or picture goes to the next line where it has no room beside the marker)
+                if id == room {
+                    breaks.atomic(builder.text(), *node);
+                } else {
+                    breaks.edge(builder.text(), Object::StartEdge);
+                }
             }
         }
     }

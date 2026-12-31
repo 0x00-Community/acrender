@@ -1227,4 +1227,17 @@ mod unplaced_marker_tests {
         let heights = boxes(&doc, &["a", "b", "c"]).into_iter().map(|b| b.1);
         assert_eq!(heights.collect::<Vec<_>>(), [30.0, 30.0, 30.0]);
     }
+
+    /// Chrome 159
+    #[test]
+    fn what_has_no_room_beside_an_inside_marker_is_on_the_next_line() {
+        let doc = load(
+            "<style>li { list-style-position: inside }</style><ul style='width: 50px; padding: 0'>\
+             <li id=a><i style='display: inline-block; width: 40px; height: 5px'></i></li>\
+             <li id=b><i style='display: inline-block; width: 10px; height: 5px'></i></li>\
+             <li id=c>abcdefgh</li><li id=d style='white-space: nowrap'>abcdefgh</li></ul>",
+        );
+        let heights = boxes(&doc, &["a", "b", "c", "d"]).into_iter().map(|b| b.1);
+        assert_eq!(heights.collect::<Vec<_>>(), [40.0, 20.0, 40.0, 20.0]);
+    }
 }
