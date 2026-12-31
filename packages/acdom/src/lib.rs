@@ -85,6 +85,7 @@ mod html;
 /// Loading of `<iframe>` elements into sub-documents.
 mod iframe;
 mod image_color; // acrender
+mod image_file; // acrender
 mod image_map; // acrender
 /// Integration of taffy and the DOM.
 mod layout;
@@ -127,6 +128,7 @@ pub use resolved_style::{css_property_is_supported, resolved_style_property_name
 
 pub mod net;
 pub use image_color::{WideRaster, decode_raster, take_wide_rasters}; // acrender
+pub use image_file::{BrokenImage, ImageFacts, ImageFile}; // acrender
 mod text_fonts;
 pub mod util;
 mod web_fonts;

@@ -80,10 +80,7 @@ struct State {
 pub(crate) struct Moving {
     bytes: Bytes,
     format: ImageFormat,
-    /// How often it plays; none for always
-    plays: Option<u32>,
-    icc: Option<Vec<u8>>,
-    orientation: Orientation,
+    said: Said,
     state: Mutex<State>,
 }
 
@@ -135,14 +132,28 @@ impl State {
 }
 
 /// What a decoder says before it gives the frames
-struct Said {
+pub(crate) struct Said {
+    /// How often it plays; none for always
     plays: Option<u32>,
     icc: Option<Vec<u8>>,
     orientation: Orientation,
 }
 
+impl Said {
+    /// The pixels of a frame, turned and with the colours as the file has it
+    pub(crate) fn picture(&self, pixels: image::RgbaImage) -> RasterImageData {
+        let mut image = image::DynamicImage::ImageRgba8(pixels);
+        image.apply_orientation(self.orientation);
+        let size = (image.width(), image.height());
+        drawn_by(self.icc.as_deref(), image.into_rgba8().into_raw(), size)
+    }
+}
+
 /// The frames of `bytes`; none when there is but one picture in it
-fn frames(bytes: &Bytes, format: ImageFormat) -> ImageResult<Option<(Frames<'static>, Said)>> {
+pub(crate) fn frames(
+    bytes: &Bytes,
+    format: ImageFormat,
+) -> ImageResult<Option<(Frames<'static>, Said)>> {
     let reader = std::io::Cursor::new(bytes.clone());
     let said = |decoder: &mut dyn ImageDecoderInfo, plays: LoopCount| {
         let (icc, orientation) = decoder.info();
@@ -221,9 +232,7 @@ impl Moving {
         let mut moving = Self {
             bytes: bytes.clone(),
             format,
-            plays: said.plays,
-            icc: said.icc,
-            orientation: said.orientation,
+            said,
             state: Mutex::new(State {
                 shown: Shot {
                     data: first.data.clone(),
@@ -257,13 +266,8 @@ impl Moving {
     fn shot(&self, frame: image::Frame, size: (u32, u32)) -> Option<Shot> {
         let (ms, of) = frame.delay().numer_denom_ms();
         let ms = f64::from(ms) / f64::from(of.max(1));
-        let mut image = image::DynamicImage::ImageRgba8(frame.into_buffer());
-        image.apply_orientation(self.orientation);
-        if (image.width(), image.height()) != size {
-            return None;
-        }
-        let drawn = drawn_by(self.icc.as_deref(), image.into_rgba8().into_raw(), size);
-        Some(Shot {
+        let drawn = self.said.picture(frame.into_buffer());
+        ((drawn.width, drawn.height) == size).then_some(Shot {
             data: drawn.data,
             display_p3: drawn.display_p3,
             lasts: if ms > SHORTEST { ms } else { USUAL } / 1000.0,
@@ -317,7 +321,7 @@ impl Moving {
         };
         let at = match state.kept.len() {
             all if at < all => at,
-            _ if state.plays_again(self.plays) => 0,
+            _ if state.plays_again(self.said.plays) => 0,
             _ => {
                 state.next = Next::None;
                 return;
@@ -345,7 +349,7 @@ impl Moving {
                 return Next::Ready(shot);
             }
             let mut state = self.state();
-            if source.given < 2 || !state.plays_again(self.plays) {
+            if source.given < 2 || !state.plays_again(self.said.plays) {
                 return Next::None;
             }
             if state.keeps {
@@ -383,7 +387,7 @@ impl Source {
     fn next(&mut self, of: &Moving) -> Option<Shot> {
         let frame = self.frames.next()?.ok()?;
         let (width, height) = frame.buffer().dimensions();
-        let turned = of.orientation.to_exif() > 4;
+        let turned = of.said.orientation.to_exif() > 4;
         let size = if turned {
             (height, width)
         } else {
