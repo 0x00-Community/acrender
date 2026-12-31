@@ -775,7 +775,7 @@ fn white_space_at_the_end_of_a_line_is_nothing_to_scroll_to() {
 #[test]
 fn columns_stay_when_only_their_width_was_asked_for() {
     let mut doc = load(
-        "<div id=o style='width: 400px'><div style='float: left'><div style='columns: 2'>\
+        "<div id=o style='width: 400px'><div style='position: absolute'><div style='columns: 2'>\
          <div style='height: 20px'></div><p id=p style='height: 20px; margin: 0'></p></div>\
          <div style='width: 200px'></div></div></div>",
     );

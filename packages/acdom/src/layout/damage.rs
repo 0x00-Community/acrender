@@ -1404,7 +1404,7 @@ mod tests {
         let table = "<table style='width: 120px; border-spacing: 0'><tr><td style='padding: 0'>\
                      <div style='width: 166px; height: 9px'></div></td></tr></table>";
         let cases = [
-            format!("<div id=a style='float: left'>{table}</div>"),
+            format!("<div id=a style='width: max-content'>{table}</div>"),
             format!("<div id=a style='display: inline-block'><div>{table}</div></div>"),
             format!("<div id=a style='position: absolute'>{table}</div>"),
             format!("<div id=a style='display: table-cell'>{table}</div>"),
