@@ -2007,7 +2007,8 @@ impl Node {
     /// acrender: where this in-flow child of `parent` (one of its paint children) is painted and
     /// hit whole in its stacking context's paint order (CSS 2.1 Appendix E), as Chrome does: a
     /// float with the floats (step 5), an inline-level box (an inline block, an inline replaced
-    /// element) and a flex or grid item with the inline content (step 7, atomically). `None` for
+    /// element) and a flex or grid item with the inline content (step 7, atomically). So is a video,
+    /// whose controls are the layers of a stacking context of its own. `None` for
     /// a box painted in each phase: its background with the backgrounds (step 4), its inline
     /// content with the inline content, its outline with the outlines.
     pub fn painted_whole_in(&self, parent: &Node) -> Option<FlowPhase> {
@@ -2025,7 +2026,8 @@ impl Node {
         let item = parent
             .display_style()
             .is_some_and(|display| display.inside().holds_items());
-        (inline || item).then_some(FlowPhase::InlineContent)
+        let video = self.element_data().is_some_and(ElementData::is_video);
+        (inline || item || video).then_some(FlowPhase::InlineContent)
     }
 
     /// acrender: hit-test the layer `child` of this stacking-context root at `(x, y)` (see

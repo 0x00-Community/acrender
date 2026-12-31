@@ -485,22 +485,25 @@ fn a_box_can_be_transformed_to_nowhere() {
 /// Chrome 159, and WPT's video-controls-stacking-hit-test
 #[test]
 fn the_controls_of_a_video_are_not_over_what_is_over_it() {
-    let mut page = Page::new(
-        "<style>#a { position: absolute; width: 60px; height: 60px } video { width: 100px; height: 100px }</style>\
-         <div id=a></div><video id=v></video>",
-    );
-    let video = page.id("v");
-    let mut mutate = page.doc.mutate();
-    let root = mutate.attach_shadow(video, false);
-    let html =
-        "<div style='position: relative; width: 100px; height: 100px; background: red'></div>";
-    let bar = mutate.create_element(crate::qual_name!("div", html), vec![]);
-    mutate.append_children(root, &[bar]);
-    mutate.set_inner_html(bar, html);
-    drop(mutate);
-    page.settle();
-    assert_eq!(page.hits(10.0, 10.0)[..2], ["a", "v"]);
-    assert_eq!(page.hits(80.0, 10.0)[0], "v");
+    for display in ["inline", "block"] {
+        let mut page = Page::new(&format!(
+            "<style>#a {{ position: absolute; width: 60px; height: 60px }} \
+             video {{ width: 100px; height: 100px; display: {display} }}</style>\
+             <div id=a></div><video id=v></video>",
+        ));
+        let video = page.id("v");
+        let mut mutate = page.doc.mutate();
+        let root = mutate.attach_shadow(video, false);
+        let bar = mutate.create_element(crate::qual_name!("div", html), vec![]);
+        let style = "position: relative; width: 100px; height: 100px";
+        mutate.set_attribute(bar, crate::qual_name!("style"), style);
+        mutate.append_children(root, &[bar]);
+        drop(mutate);
+        page.settle();
+        assert_eq!(page.hits(10.0, 10.0)[..3], ["a", "div", "v"]);
+        let inner = page.doc.hit(80.0, 10.0).unwrap().node_id;
+        assert_eq!(inner, bar, "{display}: its control");
+    }
 }
 
 #[test]

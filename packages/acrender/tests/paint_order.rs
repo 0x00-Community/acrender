@@ -150,3 +150,24 @@ fn a_blocks_outline_paints_over_its_childrens_outlines() {
         "the child's outline {blue} is over the block's {red}"
     );
 }
+
+/// The controls of a video are layers in it, whatever box it is
+#[test]
+fn the_controls_of_a_video_are_painted_over_its_picture() {
+    for display in ["inline", "block"] {
+        let html = format!("<video id=v style='display: {display}; width: 90px; height: 90px'>");
+        let mut doc = support::load(&html, support::config(400, 600, 1.0, None));
+        let video = support::by_id(&doc, "v");
+        let mut mutate = doc.mutate();
+        let root = mutate.attach_shadow(video, false);
+        let bar = mutate.create_element(acdom::qual_name!("div", html), vec![]);
+        let style = "position: relative; height: 20px; background: rgb(255, 0, 0)";
+        mutate.set_attribute(bar, acdom::qual_name!("style"), style);
+        mutate.append_children(root, &[bar]);
+        drop(mutate);
+        doc.resolve(0.0);
+        let mut scene = Scene::new();
+        acrender::paint_scene(&mut scene, &mut doc, 1.0, 400, 600, 0, 0);
+        assert!(fill_of(&scene.commands, RED).is_some(), "{display}");
+    }
+}
