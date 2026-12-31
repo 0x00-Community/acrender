@@ -1356,7 +1356,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         #[cfg(feature = "floats")]
         self.note_float(dom_node_id(node_id), inputs, output.size); // acrender
         #[cfg(feature = "floats")]
-        self.note_margins(node_id, inputs, &output); // acrender
+        self.note_margins(node_id, inputs, &output, false); // acrender
         self.note_calc_size(node_id, inputs, output.size); // acrender
         self.note_line_in_item(node_id, inputs, &mut output); // acrender
         output

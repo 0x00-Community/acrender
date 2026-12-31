@@ -6,7 +6,7 @@
 
 use taffy::{
     BlockContainerStyle, BlockContext, BlockItemStyle, Clear, CollapsibleMarginSet, CoreStyle,
-    Direction, FloatInsets, LayoutBlockContainer, LayoutInput, LayoutOutput, MaybeResolve,
+    Direction, Float, FloatInsets, LayoutBlockContainer, LayoutInput, LayoutOutput, MaybeResolve,
     RequestedAxis, ResolveOrZero, RunMode, TextAlign, TraversePartialTree,
 };
 
@@ -22,6 +22,28 @@ pub(crate) struct Margins {
     begun: bool,
     /// Those before the next child, which its own join
     last: CollapsibleMarginSet,
+}
+
+/// The margins that go on through the top of a block, looked for in it
+struct FirstMargins<'a, 'b> {
+    /// Where the block is with its own margin, and those it joins
+    around: &'a BlockContext<'b>,
+    own: CollapsibleMarginSet,
+    found: CollapsibleMarginSet,
+    /// Whether there are floats at the left and at the right that all of these margins move
+    floats: [bool; 2],
+}
+
+impl FirstMargins<'_, '_> {
+    /// How much further down than its own margin puts it the block comes to be
+    fn down(&self) -> f32 {
+        self.own.collapse_with_set(self.found).resolve() - self.own.resolve()
+    }
+}
+
+/// The floats at the left and at the right of the margins in which the block of `around` begins
+fn floats_in_margins(around: &BlockContext<'_>) -> [bool; 2] {
+    [Clear::Left, Clear::Right].map(|side| around.has_adjoining_float(side))
 }
 
 impl LayoutPassState<'_> {
@@ -61,6 +83,7 @@ impl LayoutPassState<'_> {
     ) -> LayoutOutput {
         let by = self.moved_by_margins(dom_node_id(child), inputs, around);
         let right = self.moved_right(dom_node_id(child), inputs);
+        let is_cleared = self.is_below_float(dom_node_id(child), around);
         let output = if by == 0.0 && right == 0.0 {
             lay_out(self, around)
         } else {
@@ -70,7 +93,7 @@ impl LayoutPassState<'_> {
             around.add_child_floated_content_height_contribution(floats);
             output
         };
-        self.note_margins(child, inputs, &output);
+        self.note_margins(child, inputs, &output, is_cleared);
         output
     }
 
@@ -84,18 +107,49 @@ impl LayoutPassState<'_> {
         let Some(margins) = self.margins_around(child) else {
             return 0.0;
         };
-        let clear = BlockItemStyle::clear(&self.child_layout_style(&self.nodes[child]));
-        if clear != Clear::None && around.cleared_threshold(clear).is_some() {
-            return 0.0;
+        if self.is_below_float(child, around) {
+            // (a margin higher than a float does not put it further down than that)
+            return (self.end_of_floats(child, around)).map_or(0.0, |end| end.min(0.0));
         }
         let width = inputs.parent_size.width;
         let own = (margins.last).collapse_with_margin(self.margin(child, width, false));
         if margins.joined && !margins.begun {
             return -own.resolve();
         }
-        let mut within = CollapsibleMarginSet::ZERO;
-        self.first_margins(child, width, &mut within);
-        own.collapse_with_set(within).resolve() - own.resolve()
+        let mut first = FirstMargins {
+            around,
+            own,
+            found: CollapsibleMarginSet::ZERO,
+            floats: floats_in_margins(around),
+        };
+        self.first_margins(child, width, &mut first);
+        first.down()
+    }
+
+    /// Whether `clear` puts `block`, whose place is that of `around`, below a float: its margins do
+    /// not join those around it then (CSS2 §9.5.2)
+    fn is_below_float(&self, block: NodeId, around: &BlockContext<'_>) -> bool {
+        // (`around` is as far down as `clear` puts it)
+        self.clears(block, floats_in_margins(around))
+            || (self.end_of_floats(block, around)).is_some_and(|end| end > -1.0 / 64.0)
+    }
+
+    /// Whether `block` is to be below floats on one of the sides `left` and `right`
+    fn clears(&self, block: NodeId, [left, right]: [bool; 2]) -> bool {
+        match BlockItemStyle::clear(&self.child_layout_style(&self.nodes[block])) {
+            Clear::None => false,
+            Clear::Left => left,
+            Clear::Right => right,
+            Clear::Both => left || right,
+        }
+    }
+
+    /// How far down in `around` the floats end that `block` is to be below
+    fn end_of_floats(&self, block: NodeId, around: &BlockContext<'_>) -> Option<f32> {
+        match BlockItemStyle::clear(&self.child_layout_style(&self.nodes[block])) {
+            Clear::None => None,
+            clear => around.cleared_threshold(clear),
+        }
     }
 
     /// How much further right than its left margin puts it `child` comes to be
@@ -136,13 +190,12 @@ impl LayoutPassState<'_> {
         (self.margins.last()).filter(|margins| Some(margins.block) == around)
     }
 
-    /// Adds the margins that go on through the top of `block` to `found`: whether there is nothing in
-    /// the flow in it, so that its margins join too
+    /// Adds the margins that go on through the top of `block` to those of `first`: whether there is nothing in the flow in it, so that its margins join too
     fn first_margins(
         &self,
         block: NodeId,
         width: Option<f32>,
-        found: &mut CollapsibleMarginSet,
+        first: &mut FirstMargins<'_, '_>,
     ) -> bool {
         let node = &self.nodes[block];
         if node.flags.is_inline_root() || node.is_multicol() {
@@ -154,15 +207,26 @@ impl LayoutPassState<'_> {
         for child in self.child_ids(taffy_node_id(block)) {
             let child = dom_node_id(child);
             if !self.is_in_flow(child) {
+                match self.child_layout_style(&self.nodes[child]).float() {
+                    Float::None => {}
+                    Float::Left => first.floats[0] = true,
+                    Float::Right => first.floats[1] = true,
+                }
                 continue;
             }
-            *found = found.collapse_with_margin(self.margin(child, width, false));
+            let before = first.found;
+            first.found = before.collapse_with_margin(self.margin(child, width, false));
+            let ends = self.end_of_floats(child, first.around);
+            if self.clears(child, first.floats) || ends.is_some_and(|end| end > first.down()) {
+                first.found = before;
+                return false;
+            }
             if !self.is_in_flow_of_parent(child)
-                || !crate::with_stack(|| self.first_margins(child, width, found))
+                || !crate::with_stack(|| self.first_margins(child, width, first))
             {
                 return false;
             }
-            *found = found.collapse_with_margin(self.margin(child, width, true));
+            first.found = (first.found).collapse_with_margin(self.margin(child, width, true));
         }
         let style = self.child_layout_style(node);
         let height = (style.size().height).maybe_resolve(None, resolve_calc_value);
@@ -172,12 +236,13 @@ impl LayoutPassState<'_> {
             && self.edge(block, width, |edges| edges.bottom) <= 0.0
     }
 
-    /// Notes that `child` was laid out, whose margins those of the next join
+    /// Notes that `child` was laid out, whose margins those of the next join, or was put below a float
     pub(super) fn note_margins(
         &mut self,
         child: taffy::NodeId,
         inputs: LayoutInput,
         output: &LayoutOutput,
+        is_cleared: bool,
     ) {
         let measures =
             inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal;
@@ -190,7 +255,7 @@ impl LayoutPassState<'_> {
         let Some(margins) = self.margins.last_mut() else {
             return;
         };
-        if output.margins_can_collapse_through {
+        if output.margins_can_collapse_through && !is_cleared {
             margins.last = (margins.last)
                 .collapse_with_margin(top)
                 .collapse_with_set(output.top_margin)
@@ -236,6 +301,35 @@ mod tests {
         let mut doc: BaseDocument = crate::test_html::load(&page, config);
         doc.resolve(0.0);
         doc
+    }
+
+    /// Chrome 159: the places of the images
+    #[test]
+    fn a_margin_of_what_is_put_below_a_float_does_not_move_it() {
+        let float = "<div class=f></div>";
+        let cases = [
+            (
+                "<div style='margin-top: 19px'><div style='clear: left; margin-top: 25px'><i>",
+                69.0,
+            ),
+            (
+                "<div style='margin-top: 19px'><div style='clear: left; margin-top: 80px'><i>",
+                69.0,
+            ),
+            ("<div style='clear: both; margin-top: 80px'><p><i>", 50.0),
+            ("<div style='clear: both; margin-top: 50px'></div><i>", 50.0),
+            (
+                "<div style='clear: both; margin-top: 10px'></div><div><i>",
+                50.0,
+            ),
+        ];
+        for (html, top) in cases {
+            let doc = load(&format!("{float}{html}"));
+            let image = doc.query_selector("i").unwrap().unwrap();
+            let place = doc.get_client_bounding_rect(image).unwrap();
+            assert_eq!(place.x, 0.0, "{html}");
+            assert!((top..top + 20.0).contains(&place.y), "{html}: {}", place.y);
+        }
     }
 
     /// Chrome 159: the left edges of the images
