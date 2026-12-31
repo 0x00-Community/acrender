@@ -463,6 +463,8 @@ impl LayoutPassState<'_> {
             return LayoutOutput::HIDDEN;
         };
         let before = self.join_columns(id);
+        // (what is in it is in one column again: see `LayoutData::disturbed`)
+        self.disturbances += u64::from(before.is_some());
         let spanning = self.spanning_in(id);
         // (Taffy knows some of them as they were with what now spans all columns in them)
         if before.is_none_or(|before| before.around != spanning.around) {
@@ -1518,7 +1520,8 @@ impl LayoutPassState<'_> {
             Inside::Lines(lines) => {
                 let origin = Seen::default();
                 let from = f64::from(inset.top);
-                let (lines_reach, _) = self.settle_lines(id, lines, 0.0, from, origin, row);
+                let (lines_reach, _) =
+                    self.settle_lines(id, lines, (0.0, from), (origin, frame), row);
                 let floats = self.settle_all(&lines.floats, origin, row, frame);
                 union(lines_reach, floats)
             }
@@ -1604,7 +1607,8 @@ impl LayoutPassState<'_> {
                     self.settle_all(pieces, seen, row, border)
                 }
                 Inside::Lines(lines) => {
-                    let (own, moved) = self.settle_lines(id, lines, piece.at, 0.0, seen, row);
+                    let (own, moved) =
+                        self.settle_lines(id, lines, (piece.at, 0.0), (seen, border), row);
                     lines_moved = moved;
                     union(own, self.settle_all(&lines.floats, seen, row, border))
                 }
@@ -1651,15 +1655,14 @@ impl LayoutPassState<'_> {
     }
 
     /// Breaks the lines of `id` again, a box at `at` seen at `seen`, each in its column, when they
-    /// are not where they were; `from` is where the lines are measured from in the box. What they
-    /// reach, from the padding box
+    /// are not where they were; `from` is where the lines are measured from in the box, whose border is
+    /// as wide as `border`. What they reach, from the padding box
     fn settle_lines(
         &mut self,
         id: crate::NodeId,
         lines: &Lines,
-        at: f64,
-        from: f64,
-        seen: Seen,
+        (at, from): (f64, f64),
+        (seen, border): (Seen, Point<f32>),
         row: &Places,
     ) -> (Option<Rect<f32>>, bool) {
         let place = |((top, pushed), cut): ((f64, f64), f64)| {
@@ -1699,9 +1702,9 @@ impl LayoutPassState<'_> {
             return (None, !still);
         };
         let scale = self.viewport.scale();
-        let left = text.padding_border.left - self.nodes[id].unrounded_layout().border.left;
+        let left = text.padding_border.left - border.x;
         let space = text.line_space();
-        let top = text.padding_border.top - self.nodes[id].unrounded_layout().border.top;
+        let top = text.padding_border.top - border.y;
         let mut reach = None;
         for line in text.layout.lines().take(lines.at.len()) {
             let line = line.metrics();

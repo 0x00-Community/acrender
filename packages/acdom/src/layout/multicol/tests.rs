@@ -771,6 +771,30 @@ fn white_space_at_the_end_of_a_line_is_nothing_to_scroll_to() {
     }
 }
 
+/// Finding the width of what is around the columns puts their content back in one
+#[test]
+fn columns_stay_when_only_their_width_was_asked_for() {
+    let mut doc = load(
+        "<div id=o style='width: 400px'><div style='float: left'><div style='columns: 2'>\
+         <div style='height: 20px'></div><p id=p style='height: 20px; margin: 0'></p></div>\
+         <div style='width: 200px'></div></div></div>",
+    );
+    assert_eq!(rects(&doc, "p"), "108 0 92 20");
+    let o = by_id(&doc, "o");
+    doc.mutate().set_style_property(o, "width", "390px");
+    doc.resolve(0.0);
+    assert_eq!(rects(&doc, "p"), "108 0 92 20");
+}
+
+/// The lines are measured from the padding box, whose border the container does not have yet the
+/// first time it is laid out
+#[test]
+fn a_border_is_nothing_to_scroll_to() {
+    let doc = load("<div id=m style='columns: 2; border: 3px solid'>a</div>");
+    let columns = doc.nodes[by_id(&doc, "m")].unrounded_layout();
+    assert_eq!(columns.scroll_height(), 0.0);
+}
+
 /// Chrome 159
 #[test]
 fn a_line_goes_to_the_next_column_and_the_float_beside_it_stays() {
