@@ -621,9 +621,14 @@ impl super::LayoutPassState<'_> {
 
     /// The block of the list item `id` that its first line is in, if it has no lines of its own
     fn block_with_first_line(&self, id: NodeId) -> Option<NodeId> {
+        if self.nodes[id].flags.is_inline_root() {
+            return None;
+        }
         let children = self.nodes[id].layout_children.borrow();
         let mut children = children.iter().flatten().copied();
-        children.find(|child| self.holds_a_line_box.get(child) == Some(&true))
+        children.find(|&child| {
+            self.is_in_flow(child) && self.holds_a_line_box.get(&child) == Some(&true)
+        })
     }
 
     /// Notes how far down in `node_id`, a block in a list item with an outside marker, its first
@@ -1213,6 +1218,21 @@ mod unplaced_marker_tests {
                 );
                 assert_eq!(got, (top, height), "{before} {inner}");
             }
+        }
+    }
+
+    /// The lines of a box on a line of the item, or of one out of the flow, are not that line
+    #[test]
+    fn what_is_on_the_line_of_the_marker_makes_no_room_for_it() {
+        let small = "font-size: 5px; line-height: 5px; height: 9px";
+        for inner in [
+            format!("a<b style='display: inline-flex; vertical-align: top; {small}'>b</b>"),
+            format!("<b style='display: inline-block; vertical-align: top; {small}'>b</b>a"),
+            format!("<div style='float: right; {small}'>b</div><p style='margin: 0'>a</p>"),
+            format!("<div style='position: absolute; {small}'>b</div><p style='margin: 0'>a</p>"),
+        ] {
+            let doc = load(&format!("<ul><li id=a>{inner}</ul>"));
+            assert_eq!(boxes(&doc, &["a"])[0].1, 20.0, "{inner}");
         }
     }
 
