@@ -371,6 +371,22 @@ pub(super) fn forget_boxes(doc: &mut BaseDocument, node_id: NodeId) {
     }
 }
 
+/// The same for an element that is no box now, but a span of the text around it or
+/// `display: contents`: it has no lines of its own (an `<object>` that stopped showing a document
+/// had some), and nothing transforms it
+fn leave_box(doc: &mut BaseDocument, node_id: NodeId) {
+    forget_boxes(doc, node_id);
+    let node = &mut doc.nodes[node_id];
+    node.flags.reset_construction_flags();
+    if let Some(element) = node.element_data_mut() {
+        element.take_inline_layout();
+    }
+    *node.transform_mut() = None;
+    if node.layout_data().space.is_some() {
+        node.layout_data_mut().space = None;
+    }
+}
+
 /// Push the container's children (and ::before/::after pseudos) as layout
 /// children, hoisting transparently through display:contents nodes and
 /// filtering out comments and whitespace.
@@ -705,7 +721,7 @@ fn collect_layout_children_with_wrap(
         DisplayInside::Contents => {
             doc.nodes[container_node_id]
                 .remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
-            forget_boxes(doc, container_node_id);
+            leave_box(doc, container_node_id);
             // display:contents is transparent for box generation: hoist the
             // children THEMSELVES (not their layout children) into the
             // parent, recursing only through nested contents nodes.
@@ -1709,13 +1725,6 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                                 node.remove_damage(
                                     CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX,
                                 );
-                                // acrender: a span of its inline root's text is no box of its own:
-                                // drop what it kept from being one (an \<object\> that stopped
-                                // showing a document)
-                                node.flags.reset_construction_flags();
-                                if let Some(element) = node.element_data_mut() {
-                                    element.take_inline_layout();
-                                }
                                 Some(node_id)
                             }
                         }
@@ -1735,7 +1744,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
             // its content, to go through next: that of a `display: contents` element is laid out in
             // its parent
             if let Some(layout_parent) = inside {
-                forget_boxes(doc, node_id);
+                leave_box(doc, node_id);
                 push_marker_image(doc, node_id, parent_id, layout_children);
                 let node = &doc.nodes[node_id];
                 let (before, after) = (node.before(), node.after());
@@ -1935,6 +1944,21 @@ mod tests {
         shares_a_table(&doc, "a", "b");
         // (they are the box's own where 'display: contents' is around them)
         shares_a_table(&doc, "c", "d");
+    }
+
+    /// Neither a transform nor lines are of an element that has no box any more
+    #[test]
+    fn a_box_that_is_none_any_more_leaves_its_transform_and_its_lines() {
+        for display in ["inline", "contents"] {
+            let mut doc = load("<div id=a style='transform: translate(5px)'><b id=b>b</b></div>");
+            let a = by_id(&doc, "a");
+            assert!(doc.nodes[a].transform().is_some());
+            doc.mutate().set_style_property(a, "display", display);
+            doc.resolve(0.0);
+            assert!(doc.nodes[a].transform().is_none(), "{display}");
+            let root = doc.nodes[by_id(&doc, "b")].inline_root_ancestor();
+            assert_ne!(root.unwrap().id, a, "{display}");
+        }
     }
 
     fn shares_a_table(doc: &BaseDocument, a: &str, b: &str) {
