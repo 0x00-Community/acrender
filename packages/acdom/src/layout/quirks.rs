@@ -180,7 +180,12 @@ impl LayoutPassState<'_> {
         let body = self.doc.body_of(root).filter(|body| {
             let node = &self.nodes[*body];
             let style = self.child_layout_style(node);
+            // (a height from the width is only filled up as far as the content is the least)
+            let groups = &style.style.groups;
+            let has_height = acss_taffy::convert::aspect_ratio(groups.aspect_ratio()).is_some()
+                && !matches!(groups.min_height(), SizeOf::Auto);
             is_auto_height(&style)
+                && !has_height
                 && !node.is_out_of_flow()
                 && (node.display_style()).is_some_and(|it| it.outside() != DisplayOutside::Inline)
                 && *style.style.groups.float() == Float::None
@@ -616,10 +621,15 @@ mod tests {
                 assert_eq!(boxes(&doc), want, "{style}");
             }
         }
-        for style in ["display: inline-block", "height: calc-size(auto, size)"] {
+        for style in [
+            "display: inline-block",
+            "height: calc-size(auto, size)",
+            "width: 20px; aspect-ratio: 1; min-height: 0",
+        ] {
             let [doc, _] = load(&format!("<style>body {{ {style} }}</style><i>x"));
             let body = doc.query_selector("body").unwrap().unwrap();
-            assert!(doc.nodes[body].unrounded_layout().size.height < 30.0);
+            let height = doc.nodes[body].unrounded_layout().size.height;
+            assert!(height < 30.0, "{style}: {height}");
         }
         let [doc, _] = load(
             "<style>div { height: 200px }</style><div><p><canvas style='height: 5px; min-height: 50%'>",
