@@ -818,3 +818,42 @@ fn gaps_between_columns_keep_their_fractions() {
     );
     assert_eq!(rects(&doc, "q"), "0 0 0 1 | 1.02 0 0 1 | 2.02 0 0 1");
 }
+
+/// Chrome 159
+#[test]
+fn no_column_ends_before_the_first_box() {
+    let cases = [
+        ("height: 10px", "0 0 400 40", "0 30 192 10"),
+        ("height: 0", "0 0 400 30", "0 30 192 0"),
+        (
+            "height: 5px",
+            "0 0 400 32.5",
+            "0 30 192 2.5 | 208 0 192 2.5",
+        ),
+        ("height: 40px", "0 0 400 35", "0 30 192 5 | 208 0 192 35"),
+    ];
+    for (style, columns, first) in cases {
+        let doc = load(&format!(
+            "<div id=m style='columns: 2; column-gap: 16px; width: 400px'>\
+             <div id=b style='margin-top: 30px; {style}'></div></div>"
+        ));
+        assert_eq!(rects(&doc, "m"), columns, "{style}");
+        assert_eq!(rects(&doc, "b"), first, "{style}");
+    }
+}
+
+/// Chrome 159
+#[test]
+fn a_table_cell_has_columns() {
+    let doc = load(
+        "<div id=m style='display: table-cell; columns: 2; column-gap: 10px; width: 100px'>\
+         <div id=b style='height: 60px'></div></div>",
+    );
+    assert_eq!(rects(&doc, "m"), "0 0 100 30");
+    assert_eq!(rects(&doc, "b"), "0 0 45 30 | 55 0 45 30");
+    let doc = load(
+        "<div id=m style='display: table-cell; columns: 3; column-gap: 10px'>\
+         <div style='width: 50px; height: 30px'></div></div>",
+    );
+    assert_eq!(rects(&doc, "m"), "0 0 170 10");
+}

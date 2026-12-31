@@ -156,6 +156,8 @@ pub(super) struct Piece {
     pub over: Vec<(Column, f64)>,
     /// How far down what is in it goes, as laid out in one column
     pub extent: f64,
+    /// Whether it is of no height, with nothing of the flow before it
+    pub starts_all: bool,
 }
 
 /// A column: the row it is in, and how many are before it there
@@ -394,6 +396,8 @@ pub(super) struct RowTrace {
     tallest: f64,
     /// The columns that end with a forced break
     forced: Vec<usize>,
+    /// Whether the first column ends before the first box, where there is no place to break at
+    early: bool,
 }
 
 impl Default for RowTrace {
@@ -403,6 +407,7 @@ impl Default for RowTrace {
             shortage: f64::INFINITY,
             tallest: 0.0,
             forced: Vec::new(),
+            early: false,
         }
     }
 }
@@ -443,6 +448,30 @@ impl Trace {
         if shape.is_balanced(y) {
             let row = self.row(shape, y);
             row.tallest = row.tallest.max(height);
+        }
+    }
+
+    /// Meets `piece`, the first of a row, at `to`: columns that are to be as high as each other are
+    /// high enough for it to start in the first
+    fn opens(&mut self, shape: &Shape, piece: &Piece, to: f64) {
+        let column = shape.of(to);
+        let end = shape.end(Column { index: 0, ..column });
+        let of_nothing = piece.height <= 0.0;
+        let chunk = piece.first_chunk(shape, to);
+        let short = match column.index {
+            0 => to + chunk - end,
+            _ if of_nothing => to - end,
+            _ if chunk > SLACK => chunk,
+            _ => piece.height,
+        };
+        if of_nothing && to <= end + SLACK {
+            let ends = &mut self.row(shape, to - SLACK).ends;
+            ends.resize(ends.len().max(1), 0.0);
+            let start = shape.start(Column { index: 0, ..column });
+            ends[0] = ends[0].max((to - start).min(ENDLESS));
+        } else if short > SLACK && shape.is_balanced(to - SLACK) {
+            self.short(shape, to - SLACK, short);
+            self.row(shape, to).early = true;
         }
     }
 
@@ -667,7 +696,8 @@ fn fill_rows(root: &mut Piece, wanted: &Wanted, before: &Before<'_>) -> (Shape, 
             if row % 2 == 0 {
                 let height = shape.row(row).first;
                 let room = (limit - used).max(least);
-                let short = met.ends.len() > columns_in(row) && met.shortage.is_finite();
+                let short = met.early || met.ends.len() > columns_in(row);
+                let short = short && met.shortage.is_finite();
                 let better = match in_order(row) {
                     true => room,
                     false if short => (height + met.shortage.max(1.0 / 64.0)).min(room),
@@ -795,7 +825,7 @@ fn fill_lines(root: &mut Piece, wanted: &Wanted, grid: &Grid, before: &Before<'_
                     let Some(met) = trace.rows.get(row) else {
                         break;
                     };
-                    let is_short = met.ends.len() > (line + 1) * wanted.count;
+                    let is_short = met.early || met.ends.len() > (line + 1) * wanted.count;
                     let more = match is_short && met.shortage.is_finite() {
                         true => met.shortage.max(1.0 / 64.0),
                         false => 0.0,
@@ -895,6 +925,10 @@ impl Walk<'_> {
 
     fn end_of(&self, y: f64) -> f64 {
         self.shape.end_of(y)
+    }
+
+    fn start_of_row(&self, y: f64) -> f64 {
+        start_of_row(self.shape.of(y).row)
     }
 
     /// Where the column after `column` starts, or `column` itself if it is the last there can be
@@ -1100,6 +1134,10 @@ impl Walk<'_> {
                 }
             }
             let piece = &mut pieces[index];
+            let opens = spanned || previous_at.is_none() && at <= self.start_of_row(at) + SLACK;
+            if in_flow && opens {
+                self.trace.opens(self.shape, piece, to);
+            }
             let grown = match self.place(piece, to, false) {
                 Ok(grown) => grown,
                 Err(MovesWhole) => {
@@ -1324,6 +1362,22 @@ impl Piece {
     }
 
     /// Finds out what of it is not broken, once what is in it is there
+    /// Keeps the boxes of no height that its content starts with at the end of the column they are
+    /// in: the next does not start with them
+    pub fn keep_start(&mut self) {
+        let mut piece = self;
+        while let Inside::Stacked(pieces) = &mut piece.inside {
+            let Some(first) = pieces.iter_mut().find(|piece| piece.in_flow()) else {
+                break;
+            };
+            if first.role != Role::Flow || first.height > 0.0 {
+                break;
+            }
+            first.starts_all = true;
+            piece = first;
+        }
+    }
+
     pub fn measure(&mut self) {
         self.bound();
         let whole = Chunks {

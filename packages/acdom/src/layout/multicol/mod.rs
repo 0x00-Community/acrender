@@ -347,13 +347,13 @@ impl Node {
         }
         let display = Display::from_acss(*style.groups.display());
         let holds_blocks = match display.inside() {
+            _ if self.is_table_cell() => true,
             DisplayInside::Flow => display.outside() == DisplayOutside::Block,
             DisplayInside::FlowRoot => true,
             _ => false,
         };
         holds_blocks
             && !self.flags.is_table_root()
-            && !self.is_table_cell()
             && self.element_data().is_some_and(|element| {
                 !super::replaced::is_replaced_element(element)
                     && !matches!(
@@ -1063,6 +1063,7 @@ impl LayoutPassState<'_> {
             piece.next = piece.next.map(|next| next - top);
         }
         root.inside = Inside::Stacked(pieces);
+        root.keep_start();
         root.measure();
         root
     }
@@ -1554,7 +1555,7 @@ impl LayoutPassState<'_> {
         row: &Places,
         frame: Point<f32>,
     ) -> Option<Rect<f32>> {
-        let (x, y) = row.place(piece.at);
+        let (x, y) = row.place_after(piece.at, piece.starts_all);
         let Some(id) = piece.node else {
             return match &piece.inside {
                 Inside::Stacked(pieces) if piece.role == Role::Spanner => {
