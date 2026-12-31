@@ -5,7 +5,7 @@
 //!
 //! A table is no smaller than its contents, whatever its limits (css-tables-3 §3.8.1), and its
 //! `height` is that of its grid, which its captions add to. A block container leaves both to the
-//! table; to flex and grid containers and a containing block they are limits of the kind above.
+//! table, unless it is itself as wide as its contents; to flex and grid containers and a containing block they are limits of the kind above.
 use crate::layout::display::LaysOut as _;
 use acss::values::length::SizeOf;
 use acss_taffy::ContentLimits;
@@ -120,6 +120,25 @@ struct Keywords {
     fills: bool,
     /// Whether it is a table that its container sizes
     table: bool,
+    /// Whether it is a table with a width of its own that a block container is as wide as
+    wide: bool,
+}
+
+impl Keywords {
+    fn is_only_wide(&self) -> bool {
+        let limits = [
+            self.min.width,
+            self.min.height,
+            self.max.width,
+            self.max.height,
+            self.width,
+        ];
+        self.wide
+            && limits.iter().all(Option::is_none)
+            && self.ratio.is_none()
+            && !self.fills
+            && !self.table
+    }
 }
 
 /// A box with limits, and those of its sizes that are of a `calc-size()`
@@ -225,6 +244,15 @@ impl LayoutPassState<'_> {
             }
         }
         drop(children);
+        if inputs.known_dimensions.width.is_some() {
+            let in_vain =
+                |limits: &Limited| limits.keywords.is_only_wide() && limits.calc.is_none();
+            unlimited.extend(
+                limited
+                    .extract_if(.., |limits| in_vain(limits))
+                    .map(|l| l.child),
+            );
+        }
         for child in unlimited {
             self.doc.content_limits.remove(&child);
         }
@@ -442,7 +470,12 @@ impl LayoutPassState<'_> {
             && !node.is_out_of_flow()
             && !node.is_table_cell()
             && is_block_container(&self.nodes[dom_node_id(parent)]);
-        let is_sized = ratio.is_some() || width.is_some() || calc.is_some() || fills;
+        let wide = node.flags.is_table_root()
+            && !node.is_out_of_flow()
+            && !matches!(groups.width(), SizeOf::Auto)
+            && is_block_container(&self.nodes[dom_node_id(parent)])
+            && self.is_parallel(child);
+        let is_sized = ratio.is_some() || width.is_some() || calc.is_some() || fills || wide;
         (any || table || is_sized).then(|| Limited {
             child,
             keywords: Keywords {
@@ -452,6 +485,7 @@ impl LayoutPassState<'_> {
                 width,
                 fills,
                 table,
+                wide,
             },
             calc,
         })
@@ -603,7 +637,7 @@ impl LayoutPassState<'_> {
         };
         // The content of a replaced element with no more than a ratio has no width to keep to
         let max_width = max_width.filter(|width| !replaced || *width > 0.0);
-        if keywords.table {
+        if keywords.table || keywords.wide {
             let least = self.content_width(room, Keyword::MinContent) - adjustment.width;
             min_width = Some(least.max(min_width.or(min).unwrap_or(0.0)));
         }

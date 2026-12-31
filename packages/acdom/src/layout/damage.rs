@@ -1397,4 +1397,23 @@ mod tests {
         };
         assert_eq!((width("a"), width("b")), (0.0, 300.0));
     }
+
+    /// Chrome 159
+    #[test]
+    fn what_is_as_wide_as_its_contents_holds_a_table_that_is_too_narrow_for_its_own() {
+        let table = "<table style='width: 120px; border-spacing: 0'><tr><td style='padding: 0'>\
+                     <div style='width: 166px; height: 9px'></div></td></tr></table>";
+        let cases = [
+            format!("<div id=a style='float: left'>{table}</div>"),
+            format!("<div id=a style='display: inline-block'><div>{table}</div></div>"),
+            format!("<div id=a style='position: absolute'>{table}</div>"),
+            format!("<div id=a style='display: table-cell'>{table}</div>"),
+            format!("<div id=a style='width: min-content'>{table}</div>"),
+        ];
+        for html in cases {
+            let doc = load(&html);
+            let rect = doc.get_client_bounding_rect(by_id(&doc, "a")).unwrap();
+            assert_eq!(rect.width, 166.0, "{html}");
+        }
+    }
 }
