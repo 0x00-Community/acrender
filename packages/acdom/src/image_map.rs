@@ -103,14 +103,14 @@ impl BaseDocument {
         rest
     }
 
-    /// The first `<map>` of that name in the tree that `beside` is in
+    /// The first `<map>` of that name or id in the tree that `beside` is in
     fn map_named(&self, name: &str, beside: NodeId) -> Option<NodeId> {
         let is_named = |id: NodeId| {
-            let own = self
-                .nodes
-                .get(id)
-                .and_then(|map| map.attr(local_name!("name")));
-            own.is_some_and(|own| own.strip_prefix('#').unwrap_or(own) == name)
+            self.nodes.get(id).is_some_and(|map| {
+                let own = map.attr(local_name!("name"));
+                map.attr(local_name!("id")) == Some(name)
+                    || own.is_some_and(|own| own.strip_prefix('#').unwrap_or(own) == name)
+            })
         };
         let maps = self
             .map_elements
@@ -220,6 +220,9 @@ mod tests {
         let map = doc.get_element_by_id("map").unwrap();
         doc.mutate().set_attribute(map, qual_name!("name"), "M");
         assert_eq!(at(&doc, &[(20.0, 20.0)]), ["i"]);
+        doc.mutate().set_attribute(map, qual_name!("id"), "m");
+        assert_eq!(at(&doc, &[(20.0, 20.0)]), ["a"]);
+        doc.mutate().clear_attribute(map, qual_name!("id"));
         doc.mutate().set_attribute(map, qual_name!("name"), "m");
         assert_eq!(at(&doc, &[(20.0, 20.0)]), ["a"]);
         doc.mutate().remove_node(map);
