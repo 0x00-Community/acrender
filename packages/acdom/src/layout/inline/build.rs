@@ -377,7 +377,12 @@ fn letter_spacing_of(styles: Styles<'_>, id: NodeId) -> f32 {
 fn push_inside_marker(
     builder: &mut TreeBuilder<TextBrush>,
     (breaks, bidi, upright): (&mut Sources<NodeId>, &mut Bidi, &mut super::Upright),
-    (nodes, widened, fonts): (&crate::NodeTree, &super::justify::Widened, &FontsOfText),
+    (nodes, widened, fonts, middles): (
+        &crate::NodeTree,
+        &super::justify::Widened,
+        &FontsOfText,
+        &super::Middles,
+    ),
     item: &crate::Node,
 ) {
     let Some(ListItemLayout {
@@ -400,7 +405,8 @@ fn push_inside_marker(
         return;
     };
     let scale = fonts.scale;
-    let own = marker_style(item.id, *node, (style, scale), item.language());
+    let mut own = marker_style(item.id, *node, (style, scale), item.language());
+    own.vertical_align = middles.raise(*node, own.vertical_align);
     let fonts = fonts.of(TextBrush::from_id(*node));
     builder.push_style_span(fonts.first().styled_at(scale, own, style));
     match marker {
@@ -628,7 +634,7 @@ fn build_with_marks(
     text_layout.unfitted = None; // acrender: of text that was another one
     // (its lines are known, and end after so many characters)
     let has_lines = !spacing.widened.is_empty() || text_layout.hyphens.is_settled();
-    let own = (nodes, &spacing.rooms, &fonts);
+    let own = (nodes, &spacing.rooms, &fonts, &text_layout.middles);
     let mut bidi = Bidi::with(marks, base_direction);
     let added = (&mut breaks, &mut bidi, &mut upright);
     push_inside_marker(&mut builder, added, own, root_node);
@@ -1244,7 +1250,7 @@ fn build_with_marks(
                                     ),
                                 });
                                 if starts {
-                                    let own = (nodes, &spacing.rooms, fonts);
+                                    let own = (nodes, &spacing.rooms, fonts, middles);
                                     push_inside_marker(builder, (breaks, bidi, upright), own, node);
                                 }
                                 let inside: Vec<NodeId> = inside().collect();

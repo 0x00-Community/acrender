@@ -393,6 +393,29 @@ fn a_list_item_has_its_marker() {
     ]);
 }
 
+/// As the same letters in an element there (WPT css/css-lists/list-style-type-decimal-vertical-lr.html)
+#[test]
+fn an_inside_marker_of_another_size_is_on_the_middle_of_the_line() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for size in ["10px", "40px"] {
+            let css = format!("writing-mode: {mode}");
+            let after = |marker: &str, start: &str| {
+                let html = format!(
+                    "<style>li {{ {marker} }} li::marker {{ content: '1.'; font-size: {size} }}</style>\
+                     <li>{start}<i>a</i>"
+                );
+                rects(&css, &html).rsplit(", ").next().map(str::to_owned)
+            };
+            let span = format!("<span style='font-size: {size}'>1.</span>");
+            assert_eq!(
+                after("list-style: inside", ""),
+                after("list-style: none; display: block", &span),
+                "{mode} {size}"
+            );
+        }
+    }
+}
+
 #[test]
 fn emphasis_marks_are_beside_the_letters() {
     check(&[

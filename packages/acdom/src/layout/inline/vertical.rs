@@ -24,7 +24,7 @@ use crate::fonts::UprightFont;
 use crate::layout::LayoutPassState;
 use crate::layout::first_line::Styles;
 use crate::layout::text_transform::is_mark;
-use crate::node::{LineSpace, TextBrush};
+use crate::node::{LineSpace, ListItemLayoutPosition, TextBrush};
 use crate::text_fonts::Shown;
 use crate::traits::node_id::NodeId;
 
@@ -121,6 +121,7 @@ impl Middles {
         }
         let first_line = false;
         let mut pending = nodes.inline_content(root, &nodes[root]);
+        found.raise_marker(nodes, root, font_ctx, scale);
         while let Some(id) = pending.pop() {
             let node = &nodes[id];
             let contents = node
@@ -136,6 +137,7 @@ impl Middles {
             };
             let around = middle(font_ctx, around, scale);
             if is_span {
+                found.raise_marker(nodes, id, font_ctx, scale);
                 let raised = (around - middle(font_ctx, style, scale)) / scale;
                 found.raised.insert(id, (raised, around / scale));
             } else if !contents {
@@ -143,6 +145,29 @@ impl Middles {
             }
         }
         found
+    }
+
+    /// Finds how far the inside marker of `item` that has a style of its own is over what follows it
+    fn raise_marker(
+        &mut self,
+        nodes: &NodeTree,
+        item: NodeId,
+        font_ctx: &mut FontContext,
+        scale: f32,
+    ) {
+        let marker = (nodes[item].element_data())
+            .and_then(|element| element.list_item_data.as_deref())
+            .filter(|marker| matches!(marker.position, ListItemLayoutPosition::Inside))
+            .filter(|marker| marker.node != item);
+        let styles = marker.and_then(|marker| {
+            let style = nodes[marker.node].style()?;
+            Some((marker.node, style, nodes[item].style()?))
+        });
+        if let Some((marker, style, around)) = styles {
+            let around = middle(font_ctx, around, scale);
+            let raised = (around - middle(font_ctx, style, scale)) / scale;
+            self.raised.insert(marker, (raised, around / scale));
+        }
     }
 
     pub(super) fn stands(&self) -> bool {
