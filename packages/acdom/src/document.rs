@@ -1908,7 +1908,7 @@ impl BaseDocument {
             self.unload_linked_stylesheet(node_id);
             return;
         }
-        let css = self.nodes[node_id].text_content();
+        let css = self.nodes[node_id].child_text_content();
         let url = (*self.url).clone();
         // its `load` or `error` waits for the sheets it imports
         let load = crate::net::SheetLoad::new(node_id, crate::net::next_request_id());

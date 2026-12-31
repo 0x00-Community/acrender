@@ -1475,6 +1475,17 @@ impl Node {
         out
     }
 
+    /// acrender: the text right in this node, without that of the elements in it (DOM "child text
+    /// content"): what a `<style>` or a `<title>` says
+    pub fn child_text_content(&self) -> String {
+        let children = self.dom_children().iter().map(|&id| self.with(id));
+        let texts = children.filter_map(|child| match &child.data {
+            NodeData::Text(data) => Some(&*data.content),
+            _ => None,
+        });
+        texts.collect()
+    }
+
     fn write_text_content(&self, out: &mut String) {
         // acrender: an explicit stack rather than a call per level, for subtrees tens of thousands deep
         let mut stack = vec![self];

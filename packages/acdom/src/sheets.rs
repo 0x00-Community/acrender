@@ -1290,6 +1290,22 @@ mod tests {
     /// New text in a `<style>` that stays in the document replaces its rules in place: the same
     /// acss sheet, only what changed is restyled, a CSSOM-disabled sheet is enabled again (a new
     /// sheet for the new text, as in HTML), and a `<style>` that left and came back gets a new one
+    /// Chrome 159
+    #[test]
+    fn the_text_of_elements_in_a_style_is_none_of_its_sheet() {
+        let (mut doc, _) = page("<style id=s></style><div id=t></div>", &[]);
+        let style = doc.get_element_by_id("s").unwrap();
+        let mut m = doc.mutate();
+        let inner = m.create_element(crate::qual_name!("b", html), vec![]);
+        let other = m.create_text_node("zzz {");
+        m.append_children(inner, &[other]);
+        let texts = ["div { color: rgb(2, ", "3, 4) }"].map(|text| m.create_text_node(text));
+        m.append_children(style, &[texts[0], inner, texts[1]]);
+        drop(m);
+        doc.resolve(0.0);
+        assert_eq!(value(&doc, "t", "color"), "rgb(2, 3, 4)");
+    }
+
     #[test]
     fn a_style_whose_text_changes_keeps_its_sheet() {
         let (mut doc, _) = page(

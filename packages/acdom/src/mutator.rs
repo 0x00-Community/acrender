@@ -1087,7 +1087,7 @@ impl<'doc> DocumentMutator<'doc> {
             .title_node
             .filter(|id| self.doc.get_node(*id).is_some())
         {
-            let title = self.doc.nodes[id].text_content();
+            let title = self.doc.nodes[id].child_text_content();
             self.doc.shell_provider.set_window_title(title);
         }
 

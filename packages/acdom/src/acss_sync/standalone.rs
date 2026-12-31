@@ -374,7 +374,13 @@ impl BaseDocument {
                 disabled: false,
             };
             let media = data.attr(local_name!("media")).unwrap_or_default();
-            engine.add_sheet_with(&n.text_content(), acss::Origin::Author, media, None, setup);
+            engine.add_sheet_with(
+                &n.child_text_content(),
+                acss::Origin::Author,
+                media,
+                None,
+                setup,
+            );
         }
         engine.restyle(facts);
         engine
