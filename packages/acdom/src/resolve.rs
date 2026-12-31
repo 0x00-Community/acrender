@@ -100,7 +100,7 @@ impl BaseDocument {
 
         // acrender: scroll-driven animations take this frame's scroll positions (scrolling asks for
         // a redraw) over the last layout, as scroll-animations-1 samples them
-        self.acss_timelines_changed();
+        self.acss_placed_timelines_changed();
         let states_were_behind = self.scroll_states.behind;
         self.take_scroll_states();
 

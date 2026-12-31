@@ -292,10 +292,32 @@ impl BaseDocument {
     /// acrender: scroll-driven animations read this frame's scroll positions and the last layout;
     /// whether any of their elements has to be restyled
     pub(crate) fn acss_timelines_changed(&mut self) -> bool {
-        self.acss
-            .engine
-            .borrow_mut()
-            .timelines_changed(&Facts(self))
+        !self.timelines_held && self.sample_timelines()
+    }
+
+    /// acrender: the same before the layout: an animation without a place yet waits for that one
+    pub(crate) fn acss_placed_timelines_changed(&mut self) {
+        if !self.timelines_held {
+            (self.acss.engine.borrow_mut()).placed_timelines_changed(&Facts(self));
+        }
+    }
+
+    /// acrender: whether the layouts from now on are of a frame that has begun: the time of the
+    /// scroll-driven animations then stays as it is, and new ones have none before the next frame
+    /// (scroll-animations-1 "avoiding cycles with layout")
+    pub fn hold_timelines(&mut self, held: bool) {
+        self.timelines_held = held;
+    }
+
+    /// acrender: a frame begins: the scroll-driven animations go to where the scrollers are now;
+    /// whether one of their elements has to be restyled for it
+    pub fn sample_timelines(&mut self) -> bool {
+        (self.acss.engine.borrow_mut()).timelines_changed(&Facts(self))
+    }
+
+    /// acrender: whether an animation goes by how far something is scrolled
+    pub fn animates_by_scrolling(&self) -> bool {
+        (self.acss.engine.borrow()).has_scroll_driven_animations()
     }
 
     /// acrender: after any restyle (also those of the container query rounds): whether animations
@@ -885,42 +907,72 @@ impl acss::Host for Facts<'_> {
     }
 
     /// acrender: the subject's border box in the scroller's scrollable area as it is with the
-    /// scroller at its origin: the box's offsets are summed up its containing blocks to the
-    /// scroller, less the scroll positions of the scrollers in between, then made relative to the
-    /// scroller's padding box. The root element's box is placed in the initial containing block
-    /// (the viewport scrolls it)
+    /// scroller at its origin, and without what `sticky_in_scroller` tells of: relative to the
+    /// left and top end of what the scroller scrolls (before its padding box where that is to the
+    /// left, or above). The root element's box is placed in the initial containing block
+    /// (the viewport scrolls it). In 64ths of a pixel, as Chrome lays out: a box that fits its
+    /// scroller is at the very ends of the range it is contained for
     fn box_in_scroller(&self, subject: acss::NodeId, scroller: acss::NodeId) -> Option<[f32; 4]> {
         let doc = self.0;
-        let scroller_id = NodeId::from_u64(scroller.as_u64());
-        let mut current = doc.nodes.get(NodeId::from_u64(subject.as_u64()))?;
-        current.element_data()?.layout_data.as_deref()?;
-        let size = current.final_layout().size;
-        let viewport = doc
-            .try_root_element()
-            .is_some_and(|root| root.id == scroller_id);
-        let (mut x, mut y) = (0.0f32, 0.0f32);
-        for _ in 0..doc.nodes.len() {
-            let location = current.final_layout().location;
-            x += location.x;
-            y += location.y;
-            match current.containing_block() {
-                Some(parent) if parent == scroller_id && !viewport => {
-                    let border = doc.nodes.get(parent)?.final_layout().border;
-                    return Some([x - border.left, y - border.top, size.width, size.height]);
-                }
-                Some(parent) => {
-                    let parent = doc.nodes.get(parent)?;
-                    if parent.id != scroller_id {
-                        x -= parent.scroll_offset().x as f32;
-                        y -= parent.scroll_offset().y as f32;
-                    }
-                    current = parent;
-                }
-                None if viewport => return Some([x, y, size.width, size.height]),
-                None => return None,
-            }
+        let subject = NodeId::from_u64(subject.as_u64());
+        let (subject, rect) = doc.drawn_rect(subject)?;
+        let node = doc.nodes.get(subject)?;
+        if node.element_data()?.layout_data.is_none() && !node.is_non_atomic_inline() {
+            return None;
         }
-        None
+        let around = self.scroller_around(subject, scroller)?;
+        let scroller = NodeId::from_u64(scroller.as_u64());
+        let node = crate::scrolling::ScrollTarget::Node(scroller);
+        let (_, range) = doc.scroll_state(node, true);
+        let target = around.map_or(crate::scrolling::ScrollTarget::Viewport, |_| node);
+        let origin = doc.content_origin(target)?;
+        let moved = |axis| -> f64 {
+            let sticks = doc.sticky_boxes_around(subject, around, axis);
+            sticks.iter().map(|stick| f64::from(stick.moved)).sum()
+        };
+        let found = [
+            rect.x0 - origin.x - range.min.x - moved(taffy::AbsoluteAxis::Horizontal),
+            rect.y0 - origin.y - range.min.y - moved(taffy::AbsoluteAxis::Vertical),
+            rect.width(),
+            rect.height(),
+        ];
+        Some(found.map(|at| ((at * 64.0).round() / 64.0) as f32))
+    }
+
+    /// acrender: with the scroll offsets as they are to each box, which the ones around it move
+    /// along with
+    fn sticky_in_scroller(
+        &self,
+        subject: acss::NodeId,
+        scroller: acss::NodeId,
+        vertical: bool,
+    ) -> Vec<acss::StickyRoom> {
+        let doc = self.0;
+        let subject = NodeId::from_u64(subject.as_u64());
+        let subject = doc.drawn_rect(subject).map_or(subject, |(node, _)| node);
+        let Some(around) = self.scroller_around(subject, scroller) else {
+            return Vec::new();
+        };
+        let scroller = NodeId::from_u64(scroller.as_u64());
+        let target = crate::scrolling::ScrollTarget::Node(scroller);
+        let (offset, range) = doc.scroll_state(target, true);
+        let (axis, mut at) = match vertical {
+            true => (taffy::AbsoluteAxis::Vertical, offset.y - range.min.y),
+            false => (taffy::AbsoluteAxis::Horizontal, offset.x - range.min.x),
+        };
+        let sticks = doc.sticky_boxes_around(subject, around, axis);
+        let room = |stick: crate::layout::sticky::Stick| {
+            let (back, on) = (stick.pull.back, stick.pull.on);
+            let found = acss::StickyRoom {
+                until: back.map_or(f64::NEG_INFINITY, |[by, _]| at - f64::from(by)),
+                back: back.map_or(0.0, |[_, most]| f64::from(-most.min(0.0))),
+                from: on.map_or(f64::INFINITY, |[by, _]| at - f64::from(by)),
+                on: on.map_or(0.0, |[_, most]| f64::from(most.max(0.0))),
+            };
+            at -= f64::from(stick.moved);
+            found
+        };
+        sticks.into_iter().map(room).collect()
     }
 
     fn document_element(&self) -> Option<acss::NodeId> {
@@ -1026,6 +1078,21 @@ fn custom_states(data: &ElementData) -> impl Iterator<Item = (&str, &str)> {
 }
 
 impl Facts<'_> {
+    /// acrender: `scroller` if it scrolls `subject` in its box, `Some(None)` if it is the root
+    /// element, for which the viewport scrolls; `None` if it does not scroll it
+    fn scroller_around(&self, subject: NodeId, scroller: acss::NodeId) -> Option<Option<NodeId>> {
+        let doc = self.0;
+        let scroller = NodeId::from_u64(scroller.as_u64());
+        let root = doc.try_root_element().map(|root| root.id);
+        if root == Some(scroller) {
+            return Some(None);
+        }
+        let around = |id: &NodeId| doc.nodes.get(*id).and_then(|node| node.containing_block());
+        std::iter::successors(around(&subject), around)
+            .any(|id| id == scroller)
+            .then_some(Some(scroller))
+    }
+
     fn element_ids(&self, nodes: &[NodeId]) -> Vec<acss::NodeId> {
         nodes
             .iter()
@@ -1479,12 +1546,12 @@ mod tests {
         };
         let playback = Playback::started(0.0);
         let effect = (&frames[..], Composite::Replace);
-        assert!(doc.set_animation(id, &on(""), effect, &timing, playback));
+        assert!(doc.set_animation(id, &on(""), effect, &timing, playback, None));
         doc.resolve(0.5);
         assert_eq!(doc.resolved_style_value(body, "width"), "50px");
         assert_eq!(doc.animated_properties(id, &on("")), ["width"]);
         assert!(doc.remove_animation(id, &on("")));
-        assert!(doc.set_animation(id, &on("::before"), effect, &timing, playback));
+        assert!(doc.set_animation(id, &on("::before"), effect, &timing, playback, None));
         doc.resolve(0.6);
         let read = |doc: &crate::BaseDocument, pseudo: &str| {
             doc.resolved_ungenerated_values(body, pseudo, &["width", "content"])

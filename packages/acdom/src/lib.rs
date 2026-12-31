@@ -175,7 +175,8 @@ pub use node::{Attribute, DocumentData, ElementData, Node, NodeData, TextNodeDat
 pub use parley::FontContext;
 pub use script_animations::{
     AnimationInfo, AnimationKind, AnimationTarget, Composite, EffectTiming, KeyframeValues,
-    Playback, TimingChange, ease, parse_easing,
+    Playback, ScrollDrive, ScrollProgress, ScrollTimeline, TimelineName, TimingChange, ease,
+    parse_easing,
 }; // acrender
 pub use scrolling::{
     MarkerGroup, ScrollBehavior, ScrollContainer, ScrollLogicalPosition, ScrollStep, SnapChange,

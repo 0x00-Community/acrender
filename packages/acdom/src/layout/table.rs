@@ -149,6 +149,18 @@ impl TableContext {
         self.index.part_rows.get(&part).cloned().unwrap_or(0..0)
     }
 
+    /// acrender: the row that holds the cell `part`, or the row group that holds the row `part`
+    pub(crate) fn part_around(&self, part: NodeId) -> Option<NodeId> {
+        match self.cell(part) {
+            Some(cell) => Some(self.rows.get(usize::from(cell.row))?.node_id),
+            None => {
+                (self.rows.get(self.rows_of(part).start))
+                    .filter(|row| row.node_id == part)?
+                    .group
+            }
+        }
+    }
+
     /// acrender: the cells starting in the rows `rows` (a range of [`Self::rows`])
     pub fn cells_in(&self, rows: Range<usize>) -> impl Iterator<Item = &TableCell> + '_ {
         let index = &self.index;

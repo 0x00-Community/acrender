@@ -252,6 +252,19 @@ impl BaseDocument {
         rect.is_finite().then_some(rect)
     }
 
+    /// The border box of the box `node` relative to the viewport, before any transform; of an
+    /// element an inline `<svg>` draws its bounding box, and that `<svg>`, whose box it is part of
+    pub(crate) fn drawn_rect(&self, node: NodeId) -> Option<(NodeId, Rect)> {
+        if let Some(svg) = self.drawn_by(node) {
+            return Some((svg, self.svg_rect(node)?));
+        }
+        let view = self.viewport_scroll();
+        let (_, at, layout) = self.placed_box(node)?;
+        let at = (f64::from(at.x) - view.x, f64::from(at.y) - view.y);
+        let size = (f64::from(layout.size.width), f64::from(layout.size.height));
+        Some((node, Rect::from_origin_size(at, size)))
+    }
+
     /// The border box of `node` relative to the viewport, before any transform
     fn placed_rect(&self, node: NodeId) -> Option<Rect> {
         let own = self.get_client_bounding_rect(node)?;
@@ -306,7 +319,7 @@ impl BaseDocument {
     }
 
     /// Where the content of `target` starts, relative to the viewport
-    pub(super) fn content_origin(&self, target: ScrollTarget) -> Option<Point<f64>> {
+    pub(crate) fn content_origin(&self, target: ScrollTarget) -> Option<Point<f64>> {
         let view = self.viewport_scroll();
         match target {
             ScrollTarget::Viewport => Some(Point {

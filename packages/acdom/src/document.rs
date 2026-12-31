@@ -315,6 +315,8 @@ pub struct BaseDocument {
     /// by the nearest part they are in (laid out against a positioned part but hoisted to the
     /// table, they move with it when it sticks); listed with the sticky boxes after each layout
     pub(crate) sticky_part_boxes: HashMap<NodeId, Vec<NodeId>>,
+    /// acrender: what each sticky box is pulled by
+    pub(crate) sticky_pulls: crate::layout::sticky::StickyPulls,
     /// The smooth scrolls in progress, at most one of each scroller
     pub(crate) scroll_animations: Vec<ScrollToState>,
     /// acrender: where the last scroll of the user went
@@ -328,6 +330,8 @@ pub struct BaseDocument {
     pub(crate) scroll_snap: crate::scrolling::snap::ScrollSnap,
     /// acrender: what `@container scroll-state()` is told
     pub(crate) scroll_states: crate::scrolling::state::ScrollStates,
+    /// acrender: `hold_timelines`
+    pub(crate) timelines_held: bool,
     /// acrender: the states of the markers and buttons that go with scroll containers
     pub(crate) marker_states: crate::scrolling::markers::MarkerStates,
     pub(crate) initial_scrolls: crate::scrolling::initial::InitialScrolls,
@@ -718,6 +722,7 @@ impl BaseDocument {
             carried_by_spans: HashMap::default(),
             scrolled_areas_moved: false,
             sticky_part_boxes: HashMap::default(),
+            sticky_pulls: HashMap::default(),
             scroll_animations: Vec::new(),
             exact_scroll: None,
             overscroll: crate::Point::ZERO,
@@ -725,6 +730,7 @@ impl BaseDocument {
             finished_scrolls: Vec::new(),
             scroll_snap: Default::default(),
             scroll_states: Default::default(),
+            timelines_held: false,
             marker_states: Default::default(),
             initial_scrolls: Default::default(),
             skipped_contents: Default::default(),

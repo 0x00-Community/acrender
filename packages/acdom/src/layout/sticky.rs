@@ -63,11 +63,41 @@ fn give_way([first, second]: [&mut Option<f32>; 2], ends_first: bool, room: f32)
     }
 }
 
+/// How far a sticky box is from where its insets have it along an axis, and the most it may move
+/// there: `back`, to the left or up, by the inset at the right or the bottom, and `on` by the other
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pull {
+    pub(crate) back: Option<[f32; 2]>,
+    pub(crate) on: Option<[f32; 2]>,
+}
+
+impl Pull {
+    fn offset(self) -> f32 {
+        let back = (self.back).map_or(0.0, |[by, most]| by.min(0.0).max(most.min(0.0)));
+        let on = (self.on).map_or(0.0, |[by, most]| by.max(0.0).min(most.max(0.0)));
+        back + on
+    }
+}
+
+/// The scrollers a sticky box sticks in along each axis (`None`: the page), and what pulls it
+type Pulls = ([Option<NodeId>; 2], [Pull; 2]);
+
+/// What the last [`BaseDocument::update_sticky_offsets`] found of each sticky box
+pub(crate) type StickyPulls = HashMap<NodeId, Pulls>;
+
+/// A box that sticks along an axis, and how far it is moved now
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stick {
+    pub(crate) pull: Pull,
+    pub(crate) moved: f32,
+}
+
 impl BaseDocument {
     /// Take every box a sticky offset moved back to its place in the flow, before a layout that
     /// may or may not place it again (a cached subtree keeps its boxes where they were).
     pub(crate) fn lift_sticky_offsets(&mut self) {
         self.sticky_nodes.clear();
+        self.sticky_pulls.clear();
         for id in std::mem::take(&mut self.sticky_shifted) {
             let Some(node) = self.nodes.get_mut(id) else {
                 continue;
@@ -196,8 +226,16 @@ impl BaseDocument {
         let mut moved = false;
         for index in 0..self.sticky_nodes.len() {
             let id = self.sticky_nodes[index];
-            let Some(own) = self.sticky_offset_of(id) else {
+            let Some(pulls) = self.pulls_of(id) else {
                 continue;
+            };
+            let own = pulls.map_or(ZERO, |(_, [x, y])| taffy::Point {
+                x: x.offset(),
+                y: y.offset(),
+            });
+            match pulls {
+                Some(pulls) => self.sticky_pulls.insert(id, pulls),
+                None => self.sticky_pulls.remove(&id),
             };
             let carried = self.carried_sticky_offset(id);
             let previous = self.nodes[id].sticky_offset();
@@ -307,15 +345,8 @@ impl BaseDocument {
         let Some(table) = self.placing_table(id) else {
             return ZERO;
         };
-        let part = match table.cell(id) {
-            Some(cell) => table.rows.get(usize::from(cell.row)).map(|row| row.node_id),
-            None => table
-                .rows
-                .get(table.rows_of(id).start)
-                .filter(|row| row.node_id == id)
-                .and_then(|row| row.group),
-        };
-        part.and_then(|part| self.nodes.get(part))
+        (table.part_around(id))
+            .and_then(|part| self.nodes.get(part))
             .map_or(ZERO, |part| part.sticky_offset())
     }
 
@@ -381,40 +412,103 @@ impl BaseDocument {
         Some((scroller, view))
     }
 
-    /// The sticky offset `id` takes at the current scroll offsets (zero for a box that is no
-    /// longer sticky); `None` for a node dropped since the layout.
-    fn sticky_offset_of(&self, id: NodeId) -> Option<taffy::Point<f32>> {
-        const NONE: taffy::Point<f32> = ZERO;
+    /// The border box of `id` as it is painted now, in document coordinates (the bounds of the
+    /// fragments of an inline element, without the edges in the layout), and the containing block
+    /// or for an inline element its inline root
+    pub(crate) fn placed_box(
+        &self,
+        id: NodeId,
+    ) -> Option<(Option<NodeId>, crate::util::Point<f32>, taffy::Layout)> {
+        let node = self.nodes.get(id)?;
+        let Some(root) = self.root_of_span(node) else {
+            let (at, layout) = self.physical_unrounded_geometry(id);
+            return Some((node.containing_block(), at, layout));
+        };
+        let bounds = node.inline_bounds()?;
+        let (at, _) = self.physical_unrounded_geometry(root.id);
+        let mut layout = taffy::Layout::new();
+        layout.size.width = bounds.width() as f32;
+        layout.size.height = bounds.height() as f32;
+        let scroll = root.scroll_offset();
+        let at = crate::util::Point {
+            x: at.x + (bounds.x0 - scroll.x) as f32,
+            y: at.y + (bounds.y0 - scroll.y) as f32,
+        };
+        Some((Some(root.id), at, layout))
+    }
+
+    /// The boxes whose sticking moves `subject` as `scroller` (`None`: the page) scrolls along
+    /// `axis`, the outermost first
+    pub(crate) fn sticky_boxes_around(
+        &self,
+        subject: NodeId,
+        scroller: Option<NodeId>,
+        axis: taffy::AbsoluteAxis,
+    ) -> Vec<Stick> {
+        if self.sticky_pulls.is_empty() {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        let mut current = Some(subject);
+        while let Some(node) = current.and_then(|id| self.nodes.get(id)) {
+            if scroller == Some(node.id) {
+                break;
+            }
+            let around = match self.root_of_span(node) {
+                Some(root) => Some(root.id),
+                None => node.containing_block(),
+            };
+            let mut movers = vec![node.id];
+            if let Some(table) = self.placing_table(node.id) {
+                let mut part = node.id;
+                while let Some(up) = table.part_around(part) {
+                    movers.push(up);
+                    part = up;
+                }
+            } else if !node.is_float() {
+                let up = |id: &NodeId| self.nodes.get(*id).and_then(|node| node.parent);
+                let spans = std::iter::successors(up(&node.id), up);
+                let inside = spans.take_while(|id| Some(*id) != around);
+                movers.extend(inside.filter(|id| self.nodes.get(*id).is_some_and(is_span)));
+            }
+            found.extend(
+                movers
+                    .into_iter()
+                    .filter_map(|id| self.stick_of(id, axis, scroller)),
+            );
+            current = around;
+        }
+        found.reverse();
+        found
+    }
+
+    fn stick_of(
+        &self,
+        id: NodeId,
+        axis: taffy::AbsoluteAxis,
+        scroller: Option<NodeId>,
+    ) -> Option<Stick> {
+        let (scrollers, [x, y]) = *self.sticky_pulls.get(&id)?;
+        let own = self.own_sticky_offset(id);
+        let (of, pull, moved) = match axis {
+            taffy::AbsoluteAxis::Horizontal => (scrollers[0], x, own.x),
+            taffy::AbsoluteAxis::Vertical => (scrollers[1], y, own.y),
+        };
+        (of == scroller).then_some(Stick { pull, moved })
+    }
+
+    /// What pulls the sticky box `id` at the current scroll offsets; nothing for a box that is no
+    /// longer sticky, and `None` for a node dropped since the layout.
+    fn pulls_of(&self, id: NodeId) -> Option<Option<Pulls>> {
         let node = self.nodes.get(id)?;
         let Some((inputs, _)) = self.acss_answer_inputs(node) else {
-            return Some(NONE);
+            return Some(None);
         };
         if inputs.position() != UsedPosition::Sticky {
-            return Some(NONE);
+            return Some(None);
         }
-        let (containing_block, at, layout) = match self.root_of_span(node) {
-            Some(root) => {
-                let Some(bounds) = node.inline_bounds() else {
-                    return Some(NONE);
-                };
-                let (at, _) = self.physical_unrounded_geometry(root.id);
-                let mut layout = taffy::Layout::new();
-                layout.size.width = bounds.width() as f32;
-                layout.size.height = bounds.height() as f32;
-                let scroll = root.scroll_offset();
-                let at = crate::util::Point {
-                    x: at.x + (bounds.x0 - scroll.x) as f32,
-                    y: at.y + (bounds.y0 - scroll.y) as f32,
-                };
-                (root.id, at, layout)
-            }
-            None => {
-                let Some(containing_block) = node.containing_block() else {
-                    return Some(NONE);
-                };
-                let (at, layout) = self.physical_unrounded_geometry(id);
-                (containing_block, at, layout)
-            }
+        let Some((Some(containing_block), at, layout)) = self.placed_box(id) else {
+            return Some(None);
         };
         let mut containing_block = containing_block;
         while let Some(block) = self.nodes.get(containing_block)
@@ -506,24 +600,18 @@ impl BaseDocument {
             ends_up,
             view_height - layout.size.height,
         );
-        let mut offset = NONE;
-        if let Some(right) = insets.right {
-            let delta = (view.right - right - sticky.right).min(0.0);
-            offset.x += delta.max((limit.left - sticky.left).min(0.0));
-        }
-        if let Some(left) = insets.left {
-            let delta = (view.left + left - sticky.left).max(0.0);
-            offset.x += delta.min((limit.right - sticky.right).max(0.0));
-        }
-        if let Some(bottom) = insets.bottom {
-            let delta = (view.bottom - bottom - sticky.bottom).min(0.0);
-            offset.y += delta.max((limit.top - sticky.top).min(0.0));
-        }
-        if let Some(top) = insets.top {
-            let delta = (view.top + top - sticky.top).max(0.0);
-            offset.y += delta.min((limit.bottom - sticky.bottom).max(0.0));
-        }
-        Some(offset)
+        let x = Pull {
+            back: (insets.right)
+                .map(|right| [view.right - right - sticky.right, limit.left - sticky.left]),
+            on: (insets.left)
+                .map(|left| [view.left + left - sticky.left, limit.right - sticky.right]),
+        };
+        let y = Pull {
+            back: (insets.bottom)
+                .map(|bottom| [view.bottom - bottom - sticky.bottom, limit.top - sticky.top]),
+            on: (insets.top).map(|top| [view.top + top - sticky.top, limit.bottom - sticky.bottom]),
+        };
+        Some(Some(([across, down], [x, y])))
     }
 }
 
