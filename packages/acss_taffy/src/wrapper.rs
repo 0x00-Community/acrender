@@ -299,6 +299,9 @@ pub struct TaffyAcssStyle<'z, T: Deref<Target = ComputedStyle>> {
     pub basis_of_height: Option<f32>,
     /// Whether its margins at its top and its bottom are ignored, as some are in quirks mode
     pub without_margin: taffy::Line<bool>,
+    /// Set while the block container it is in is measured, where it goes beside floats: it counts as
+    /// one more of them, with these margins at its left and its right
+    pub beside_floats: Option<taffy::Line<f32>>,
     /// How high it is at least, whatever `min-height` says
     pub least_height: Option<f32>,
     /// The room its scrollbars take of its padding box (physical): the vertical one of the width, the
@@ -356,6 +359,7 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
                 start: false,
                 end: false,
             },
+            beside_floats: None,
             least_height: None,
             bars: None,
             other_edge: taffy::Size::ZERO,
@@ -1191,6 +1195,13 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
                 ..margin
             };
         }
+        if let Some(beside) = self.beside_floats {
+            return taffy::Rect {
+                left: taffy::LengthPercentageAuto::length(beside.start),
+                right: taffy::LengthPercentageAuto::length(beside.end),
+                ..margin
+            };
+        }
         if let Some(root) = self.root_box {
             return taffy::Rect {
                 left: taffy::LengthPercentageAuto::length(root.margin.start),
@@ -1409,6 +1420,9 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockItemStyle for TaffyAcssStyle<
     #[cfg(feature = "floats")]
     #[inline]
     fn float(&self) -> taffy::Float {
+        if self.beside_floats.is_some() {
+            return taffy::Float::Left;
+        }
         self.layout_wm().float(*self.style.groups.r#float())
     }
 

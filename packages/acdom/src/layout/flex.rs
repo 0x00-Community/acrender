@@ -375,7 +375,17 @@ impl LayoutPassState<'_> {
         if let AvailableSpace::Definite(height) = self.inner_size(node_id, inherent).height {
             self.basis_of_height = Some((dom_node_id(node_id), height));
         }
+        #[cfg(feature = "floats")]
+        let around = self.beside.take();
+        #[cfg(feature = "floats")]
+        {
+            self.beside = self.find_beside_floats(node_id, inputs.available_space.width);
+        }
         let output = compute_block_layout(self, node_id, measured, None);
+        #[cfg(feature = "floats")]
+        {
+            self.beside = around;
+        }
         self.basis_of_height = basis_of_height;
         self.sized_contents = of_contents;
         Some(output)

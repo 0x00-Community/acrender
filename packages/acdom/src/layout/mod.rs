@@ -17,6 +17,8 @@ use taffy::{
 };
 
 pub(crate) mod anchored; // acrender
+#[cfg(feature = "floats")]
+mod beside; // acrender
 mod box_children; // acrender
 mod calc_size; // acrender
 pub(crate) mod caption; // acrender
@@ -172,6 +174,9 @@ pub(crate) struct LayoutPassState<'doc> {
     /// acrender: the margins in the blocks being laid out (see `layout::margins`)
     #[cfg(feature = "floats")]
     margins: Vec<margins::Margins>,
+    /// acrender: what is beside floats in the block being measured (see `layout::beside`)
+    #[cfg(feature = "floats")]
+    beside: Option<beside::Beside>,
     /// acrender: the floats laid out so far, for the lines beside their shapes
     #[cfg(feature = "floats")]
     pub(crate) float_shapes: inline::FloatShapes,
@@ -234,6 +239,8 @@ impl<'doc> LayoutPassState<'doc> {
             line_places: None,
             #[cfg(feature = "floats")]
             margins: Vec::new(),
+            #[cfg(feature = "floats")]
+            beside: None,
             #[cfg(feature = "floats")]
             float_shapes: inline::FloatShapes::default(),
         }
@@ -1506,6 +1513,14 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         }
         if self.node_from_id(child_node_id).is_block_in_line() {
             style.flags |= acss_taffy::StyleFlags::KEEPS_PLACE;
+        }
+        #[cfg(feature = "floats")]
+        if let Some(beside) = &self.beside {
+            let child = dom_node_id(child_node_id);
+            style.beside_floats = beside.margins(child);
+            if beside.is_apart(child) {
+                style.flags |= acss_taffy::StyleFlags::CLEARS_FLOATS;
+            }
         }
         // acrender: while the container is as wide as what is in it, that has nothing to be a part of
         if (self.sized_contents)

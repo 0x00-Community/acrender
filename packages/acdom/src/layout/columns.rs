@@ -560,6 +560,11 @@ impl LayoutPassState<'_> {
     }
 
     fn width_of_cell(&mut self, cell: &TableCell, width: AvailableSpace) -> f32 {
+        self.width_in(crate::taffy_node_id(cell.node_id), width)
+    }
+
+    /// How wide `node` is in the room `width`
+    pub(super) fn width_in(&mut self, node: taffy::NodeId, width: AvailableSpace) -> f32 {
         let inputs = LayoutInput {
             run_mode: RunMode::ComputeSize,
             sizing_mode: SizingMode::InherentSize,
@@ -576,7 +581,6 @@ impl LayoutPassState<'_> {
             },
             vertical_margins_are_collapsible: taffy::Line::FALSE,
         };
-        let node = crate::taffy_node_id(cell.node_id);
         self.compute_child_layout(node, inputs).size.width
     }
 }
