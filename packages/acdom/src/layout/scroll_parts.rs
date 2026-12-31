@@ -137,6 +137,12 @@ pub(crate) struct ScrollParts {
     dirty: bool,
 }
 
+impl ScrollParts {
+    pub(crate) fn is_styled(&self, element: NodeId) -> bool {
+        self.styled.contains(&element)
+    }
+}
+
 /// Those that have what `content` says in them
 pub(crate) fn with_content() -> impl Iterator<Item = Pseudo> {
     let buttons = ScrollSide::ALL.into_iter().map(Pseudo::ScrollButton);

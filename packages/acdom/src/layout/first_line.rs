@@ -53,6 +53,12 @@ pub(crate) struct FirstLineText {
     steps: Vec<(NodeId, NodeId, Range<usize>)>,
 }
 
+impl FirstLines {
+    pub(crate) fn is_styled(&self, element: NodeId) -> bool {
+        self.blocks.contains(&element)
+    }
+}
+
 impl FirstLineText {
     pub(super) fn ending_at(end: Option<(NodeId, usize)>) -> Self {
         Self {

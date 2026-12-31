@@ -508,6 +508,20 @@ impl BaseDocument {
         }
     }
 
+    /// `element` has a style again: one that was out of the tree is not told that the rules for its
+    /// first letter, first line or scroll buttons went meanwhile
+    fn note_pseudos_again(&mut self, element: NodeId) {
+        if self.nodes.first_letters.is_styled(element) {
+            self.note_first_letter(element);
+        }
+        if self.nodes.first_lines.is_styled(element) {
+            self.note_first_line(element);
+        }
+        if self.nodes.scroll_parts.is_styled(element) {
+            self.note_scroll_parts(element);
+        }
+    }
+
     /// After acss restyled: the boxes its change list names get their new styles and the damage
     /// that requires. An incomplete list (over acss's limit) refreshes every box.
     pub(crate) fn acss_store_styles(&mut self, changes: &[acss::StyleChange], complete: bool) {
@@ -571,6 +585,9 @@ impl BaseDocument {
             };
             match change.pseudo {
                 None => {
+                    if change.impact == Affects::Rebuild {
+                        self.note_pseudos_again(element);
+                    }
                     self.acss_restyle_box(element, change.impact);
                     if self.nodes[element]
                         .style()

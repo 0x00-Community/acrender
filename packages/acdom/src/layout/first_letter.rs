@@ -52,6 +52,10 @@ pub(crate) struct FirstLetters {
 }
 
 impl FirstLetters {
+    pub(crate) fn is_styled(&self, element: NodeId) -> bool {
+        self.blocks.contains(&element)
+    }
+
     /// The block whose first letter `boxed` is
     pub(crate) fn block_of(&self, boxed: NodeId) -> Option<NodeId> {
         Some(self.letters.get(self.texts.get(&boxed)?)?.of)
@@ -436,6 +440,26 @@ mod tests {
         let data = doc.nodes[text].text_data().unwrap();
         let rest = doc.nodes.text_in_lines(text, data).to_owned();
         Some((doc.nodes[boxed].text_content(), rest))
+    }
+
+    /// The rules for its first letter and line went while the block was out of the tree
+    #[test]
+    fn a_block_that_comes_back_is_styled_as_it_is_now() {
+        let mut doc = load(
+            "<style id=rules>#a::first-letter { font-size: 40px } #a::first-line { color: red }\
+             </style><p id=a>shell</p>",
+        );
+        let (a, rules) = (by_id(&doc, "a"), by_id(&doc, "rules"));
+        let body = doc.nodes[a].parent.unwrap();
+        assert!(letter(&doc).is_some() && doc.nodes.first_lines.is_styled(a));
+        doc.mutate().remove_node(a);
+        doc.resolve(0.0);
+        doc.mutate().remove_node(rules);
+        doc.resolve(0.0);
+        doc.mutate().append_children(body, &[a]);
+        doc.resolve(0.0);
+        assert!(letter(&doc).is_none() && !doc.nodes.first_lines.is_styled(a));
+        assert_eq!(doc.nodes[a].final_layout().size.height, 20.0);
     }
 
     #[test]
