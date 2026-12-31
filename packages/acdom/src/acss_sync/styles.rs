@@ -376,6 +376,7 @@ impl BaseDocument {
                     || o.groups.mask_image() != n.groups.mask_image()
                     || o.groups.border_image_source() != n.groups.border_image_source()
                     || o.groups.shape_outside() != n.groups.shape_outside()
+                    || o.is_display_none() && !n.is_display_none()
             }
             _ => true,
         };

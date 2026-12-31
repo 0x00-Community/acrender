@@ -898,8 +898,11 @@ impl BaseDocument {
             return;
         };
         // acrender: the layer list from acss's style (an owned `Arc`, so `node.data` can be
-        // borrowed mutably below)
-        let Some(style) = node.style().cloned() else {
+        // borrowed mutably below). One that isn't displayed asks for nothing until it is
+        let Some(style) = (node.style())
+            .filter(|style| !style.is_display_none())
+            .cloned()
+        else {
             return;
         };
         // acrender: what is inside an <svg> paints no pictures but as its mask, where a URL with a
@@ -999,6 +1002,83 @@ mod tests {
         let mut doc = test_html::load(&format!("{style}{html}"), config);
         doc.resolve(0.0);
         doc
+    }
+
+    /// The files a page asks for, which never come
+    #[derive(Default)]
+    struct Asked(std::sync::Mutex<Vec<String>>);
+
+    impl crate::traits::net::NetProvider for Asked {
+        fn fetch(
+            &self,
+            _: usize,
+            request: crate::traits::net::Request,
+            _: Box<dyn crate::traits::net::NetHandler>,
+        ) {
+            let name = request.url.path().trim_start_matches('/').to_owned();
+            self.0.lock().unwrap().push(name);
+        }
+    }
+
+    impl Asked {
+        fn load(html: &str) -> (BaseDocument, std::sync::Arc<Self>) {
+            let asked = std::sync::Arc::new(Self::default());
+            let config = DocumentConfig {
+                viewport: Some(Viewport::new(300, 300, 1.0, ColorScheme::Light)),
+                font_ctx: Some(test_html::go_mono_font_ctx()),
+                base_url: Some("https://a.test/".to_owned()),
+                net_provider: Some(asked.clone()),
+                ..DocumentConfig::default()
+            };
+            let mut doc = test_html::load(html, config);
+            doc.resolve(0.0);
+            (doc, asked)
+        }
+
+        fn names(&self) -> Vec<String> {
+            let mut names = std::mem::take(&mut *self.0.lock().unwrap());
+            names.sort_unstable();
+            names
+        }
+    }
+
+    /// An element that isn't displayed asks for its pictures once it is
+    #[test]
+    fn what_is_not_displayed_asks_for_no_pictures() {
+        let html = "<div id=a style='display: none; background: url(a.png); mask-image: url(m.png)'>
+             <p style='background: url(p.png)'></p></div><div style='background: url(b.png)'></div>";
+        let (mut doc, asked) = Asked::load(html);
+        assert_eq!(asked.names(), ["b.png"]);
+        let a = by_id(&doc, "a");
+        for (display, names) in [
+            ("block", &["a.png", "m.png", "p.png"][..]),
+            ("none", &[]),
+            ("flex", &[]),
+        ] {
+            doc.mutate().set_style_property(a, "display", display);
+            doc.resolve(0.0);
+            assert_eq!(asked.names(), names, "{display}");
+        }
+    }
+
+    /// The pictures a page's styles are waiting for are also those of markers and generated content,
+    /// not those of its own images
+    #[test]
+    fn pictures_of_markers_and_generated_content_are_the_styles() {
+        let of = |css: &str| {
+            Asked::load(&format!(
+                "<style>{css}</style><ul><li><img src=i.png>x</ul>"
+            ))
+        };
+        for (css, is_loading) in [
+            ("", false),
+            ("li { list-style-image: url(l.png) }", true),
+            ("li::before { content: url(l.png) }", true),
+            ("li::marker { content: url(l.png) }", true),
+            ("li { background: url(l.png) }", true),
+        ] {
+            assert_eq!(of(css).0.is_loading_style_images(), is_loading, "{css}");
+        }
     }
 
     /// What a changed style leaves is what the style makes of a new page

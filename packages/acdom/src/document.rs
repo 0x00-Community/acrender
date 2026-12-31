@@ -1773,10 +1773,13 @@ impl BaseDocument {
         sizes.width.zip(sizes.height)
     }
 
-    /// acrender: whether pictures of backgrounds, masks or borders are on their way
+    /// acrender: whether pictures of backgrounds, masks, borders, markers or generated content are
+    /// on their way
     pub fn is_loading_style_images(&self) -> bool {
+        let of_page =
+            |id| (self.nodes.get(id)).is_none_or(|node: &Node| !node.is_generated_image());
         let mut waiting = self.pending_images.values().flatten();
-        waiting.any(|(_, kind)| !matches!(kind, ImageType::Image))
+        waiting.any(|(id, kind)| !(matches!(kind, ImageType::Image) && of_page(*id)))
     }
 
     /// acrender: the document's fonts, to share with text laid out elsewhere (`CanvasTextShaper`)
