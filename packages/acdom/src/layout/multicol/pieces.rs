@@ -158,6 +158,8 @@ pub(super) struct Piece {
     pub extent: f64,
     /// Whether it is of no height, with nothing of the flow before it
     pub starts_all: bool,
+    /// Whether it is of no height where the column of the box before it ends, which it stays in
+    pub at_end: bool,
 }
 
 /// A column: the row it is in, and how many are before it there
@@ -1086,6 +1088,12 @@ impl Walk<'_> {
             if piece.clears {
                 to = to.max(floats);
             }
+            piece.at_end = in_flow
+                && piece.height <= 0.0
+                && previous_at.is_some_and(|previous| {
+                    let column_end = self.shape.end(self.shape.last(previous, end));
+                    (to - column_end).abs() <= SLACK
+                });
             let forced =
                 in_flow && previous_at.is_some() && after.max(piece.before) == Break::Forced;
             if spanned && in_flow {
@@ -1258,7 +1266,8 @@ impl Walk<'_> {
                 let next = match index.checked_sub(1) {
                     Some(previous) => {
                         let (top, bottom) = lines.seen(previous, at);
-                        let bottom = bottom - lines.end_trim(previous);
+                        // (one that is higher than its column does not go on in the next)
+                        let bottom = (bottom - lines.end_trim(previous)).min(self.end_of(top));
                         self.next(self.shape.last(top, bottom.max(top)))
                     }
                     None => self.end_of(to),
@@ -1361,7 +1370,6 @@ impl Piece {
         }
     }
 
-    /// Finds out what of it is not broken, once what is in it is there
     /// Keeps the boxes of no height that its content starts with at the end of the column they are
     /// in: the next does not start with them
     pub fn keep_start(&mut self) {
@@ -1378,6 +1386,7 @@ impl Piece {
         }
     }
 
+    /// Finds out what of it is not broken, once what is in it is there
     pub fn measure(&mut self) {
         self.bound();
         let whole = Chunks {

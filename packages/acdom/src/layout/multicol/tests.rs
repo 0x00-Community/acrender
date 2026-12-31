@@ -857,3 +857,24 @@ fn a_table_cell_has_columns() {
     );
     assert_eq!(rects(&doc, "m"), "0 0 170 10");
 }
+
+/// Chrome 159
+#[test]
+fn a_box_of_no_height_stays_at_the_end_of_its_column() {
+    let doc = load(
+        "<div id=m style='columns: 2; column-gap: 16px; width: 400px; line-height: 20px'>\
+         <div style='height: 20px; break-inside: avoid'></div><div id=b></div></div>",
+    );
+    assert_eq!(rects(&doc, "m"), "0 0 400 20");
+    assert_eq!(rects(&doc, "b"), "0 20 192 0");
+}
+
+/// Chrome 159
+#[test]
+fn what_follows_a_line_higher_than_its_column_is_in_the_next() {
+    let doc = load(
+        "<div style='columns: 2; column-gap: 16px; width: 400px; max-height: 20px; line-height: 20px'>\
+         <img style='width: 30px; height: 20px'><br><span id=b>x</span></div>",
+    );
+    assert!(rects(&doc, "b").starts_with("208 "), "{}", rects(&doc, "b"));
+}

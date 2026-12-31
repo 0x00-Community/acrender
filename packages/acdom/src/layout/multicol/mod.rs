@@ -1555,7 +1555,7 @@ impl LayoutPassState<'_> {
         row: &Places,
         frame: Point<f32>,
     ) -> Option<Rect<f32>> {
-        let (x, y) = row.place_after(piece.at, piece.starts_all);
+        let (x, y) = row.place_after(piece.at, piece.starts_all || piece.at_end);
         let Some(id) = piece.node else {
             return match &piece.inside {
                 Inside::Stacked(pieces) if piece.role == Role::Spanner => {
