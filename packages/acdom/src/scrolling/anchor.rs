@@ -531,7 +531,12 @@ impl BaseDocument {
                 .get(anchor.place.node())
                 .and_then(|node| node.style())
                 .is_some_and(|style| !style.is_display_none());
-            let Some(rect) = self.place_rect(anchor.place, &view).filter(|_| shown) else {
+            let scrolls = match anchor.scroller {
+                ScrollTarget::Node(id) => self.is_scroll_container_of_parts(id),
+                ScrollTarget::Viewport => true,
+            };
+            let place = self.place_rect(anchor.place, &view);
+            let Some(rect) = place.filter(|_| shown && scrolls) else {
                 return false;
             };
             let at = self.start_of(rect, &view);

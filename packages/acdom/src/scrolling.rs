@@ -15,6 +15,7 @@ pub(crate) mod geometry;
 pub(crate) mod initial;
 pub(crate) mod markers;
 mod reveal;
+pub(crate) mod shelf;
 mod shown;
 pub use activation::MarkerGroup;
 pub use reveal::ScrollContainer;
@@ -613,8 +614,8 @@ impl BaseDocument {
     /// content got shorter stays scrolled past its end, showing nothing at the top, and is no longer
     /// scrollable to get back. The embedder sees the new offsets like any other scroll.
     pub(crate) fn clamp_scroll_offsets(&mut self) -> bool {
+        let mut clamped_any = self.shelve_scroll_offsets();
         let nodes: Vec<NodeId> = self.scrolled_nodes.iter().copied().collect();
-        let mut clamped_any = false;
         for node_id in nodes {
             if self.nodes.get(node_id).is_none() {
                 self.scrolled_nodes.remove(&node_id);

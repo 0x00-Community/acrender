@@ -289,6 +289,8 @@ pub struct BaseDocument {
     pub(crate) animation_clock: f64,
     /// acrender: the nodes with a scroll offset other than zero, clamped after layout
     pub(crate) scrolled_nodes: HashSet<NodeId>,
+    /// acrender: `scrolling/shelf.rs`
+    pub(crate) scroll_shelf: crate::scrolling::shelf::ScrollShelf,
     /// acrender: the size of the page as it was last laid out
     pub(crate) laid_out_page: (f32, f32),
     /// acrender: the boxes in other lines than those of the text around them that are by that as large as they are
@@ -706,6 +708,7 @@ impl BaseDocument {
             scrollbar_activity: HashMap::default(),
             animation_clock: 0.0,
             scrolled_nodes: HashSet::default(),
+            scroll_shelf: Default::default(),
             laid_out_page: (0.0, 0.0),
             sized_by_page: HashSet::default(),
             sticky_nodes: Vec::new(),
@@ -1249,6 +1252,7 @@ impl BaseDocument {
         self.scrollbar_activity.remove(&node_id);
         self.forget_styled_bars(node_id);
         self.scrolled_nodes.remove(&node_id);
+        self.scroll_shelf.dropped(node_id);
         self.sized_by_page.remove(&node_id);
         self.scroll_snap.removed(node_id);
         self.scroll_states.removed(node_id);

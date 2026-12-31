@@ -892,6 +892,9 @@ impl DocumentMutator<'_> {
                 continue;
             };
             self.maybe_record_node(old_parent_id);
+            if child_was_in_doc && !self.keeps_state {
+                self.doc.scrollers_moved(child_id); // acrender
+            }
             self.doc
                 .acss_detached(child_id, old_parent_id, self.keeps_state); // acrender
         }
@@ -1237,6 +1240,8 @@ impl<'doc> DocumentMutator<'doc> {
             doc.nodes[node_id]
                 .flags
                 .set(NodeFlags::IS_IN_DOCUMENT, false);
+
+            doc.scroller_removed(node_id); // acrender
 
             // Clear any interaction state that references this node, running
             // the usual teardown steps (unhover/unactive the surviving
