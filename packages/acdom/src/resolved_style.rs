@@ -76,6 +76,14 @@ impl BaseDocument {
         acss::css_supports_declaration(property, value)
     }
 
+    /// The syntax the custom property `name` is registered with, by a script or an `@property` rule
+    pub fn registered_syntax(&self, name: &str) -> Option<String> {
+        let mut engine = self.acss.engine.borrow_mut();
+        engine
+            .registered_syntax(name)
+            .map(|syntax| syntax.to_string())
+    }
+
     /// Register a custom property via script (`CSS.registerProperty()`). acss restyles what
     /// uses it.
     pub fn register_custom_property(
@@ -126,6 +134,22 @@ impl BaseDocument {
             }
             None => String::new(),
         }
+    }
+
+    /// The computed value of a CSS property for the given node, as `computedStyleMap()` exposes it:
+    /// as [`resolved_style_value`](Self::resolved_style_value), but never the used value of a layout.
+    pub fn computed_style_value(&self, node_id: NodeId, property_name: &str) -> String {
+        let Some(node) = self.get_node(node_id) else {
+            return String::new();
+        };
+        if !node.flags.is_in_document() {
+            return (self.standalone_style(node_id))
+                .map(|style| AcssInputs::of(self, style).computed_text(property_name))
+                .unwrap_or_default();
+        }
+        self.acss_answer_inputs(node)
+            .map(|(inputs, _)| inputs.computed_text(property_name))
+            .unwrap_or_default()
     }
 
     /// The resolved values of `names` for the pseudo-element `pseudo` (`"::before"`) of the element
@@ -622,5 +646,23 @@ mod inset_tests {
         let before = doc.get_node(none).unwrap().before().unwrap();
         assert_eq!(doc.resolved_style_value(before, "width"), "20px");
         assert_eq!(doc.resolved_style_value(before, "height"), "auto");
+    }
+
+    #[test]
+    fn computed_values_know_nothing_of_the_layout() {
+        let mut doc: BaseDocument = crate::test_html::load(
+            r#"<!DOCTYPE html><style>#a { width: 50%; line-height: 2; border-top-width: 3px; transform: scale(2) }</style>
+<div id="a">x</div>"#,
+            DocumentConfig::default(),
+        );
+        doc.resolve(0.0);
+        let node = doc.get_element_by_id("a").unwrap();
+        let computed = |name| doc.computed_style_value(node, name);
+        assert_eq!(computed("width"), "50%");
+        assert_eq!(computed("height"), "auto");
+        assert_eq!(computed("line-height"), "2");
+        assert_eq!(computed("border-top-width"), "3px");
+        assert_eq!(computed("transform"), "scale(2)");
+        assert_eq!(doc.resolved_style_value(node, "border-top-width"), "0px");
     }
 }

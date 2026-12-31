@@ -422,6 +422,12 @@ impl AcssInputs<'_> {
         self.style.value(name).unwrap_or_default()
     }
 
+    /// As [`computed`](Self::computed) without what `getComputedStyle` tells otherwise: the width of
+    /// a border without a style, the number of a `line-height`
+    pub(crate) fn computed_text(&self, name: &str) -> String {
+        self.style.computed_text(name).unwrap_or_default()
+    }
+
     /// The resolved value of a property that needs no layout (or of one whose used value does
     /// not apply), serialized
     pub(crate) fn computed(&self, name: &str) -> String {
