@@ -59,11 +59,8 @@ impl BaseDocument {
     }
 
     /// Whether `id` is in the document's own tree, not in a shadow tree of it
-    pub(crate) fn is_in_light_tree(&self, mut id: NodeId) -> bool {
-        while let Some(parent) = self.nodes.get(id).and_then(|node| node.parent) {
-            id = parent;
-        }
-        id == self.root_node().id
+    pub(crate) fn is_in_light_tree(&self, id: NodeId) -> bool {
+        self.tree_root(id) == self.root_node().id
     }
 }
 
@@ -104,5 +101,12 @@ mod tests {
         assert_eq!(base(&doc), "https://page.example/f/e/");
         doc.mutate().remove_node(two);
         assert_eq!(base(&doc), "https://page.example/f/g");
+        let mut m = doc.mutate();
+        let host = m.create_element(qual_name!("div", html), Vec::new());
+        m.append_children(one, &[host]);
+        let shadow = m.attach_shadow(host, false);
+        m.append_children(shadow, &[two]);
+        drop(m);
+        assert_eq!(base(&doc), "https://page.example/f/g", "in a shadow tree");
     }
 }

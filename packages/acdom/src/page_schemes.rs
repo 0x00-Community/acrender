@@ -160,6 +160,13 @@ mod tests {
             .set_attribute(meta, qual_name!("name"), "color-scheme");
         doc.mutate().append_children(p, &[meta]);
         assert!(is_dark(&mut doc), "in the body too");
+        let mut m = doc.mutate();
+        let shadow = m.attach_shadow(p, false);
+        m.append_children(shadow, &[meta]);
+        drop(m);
+        assert!(!is_dark(&mut doc), "not in a shadow tree");
+        doc.mutate().append_children(p, &[meta]);
+        assert!(is_dark(&mut doc));
         doc.mutate().remove_node(p);
         assert!(!is_dark(&mut doc));
     }

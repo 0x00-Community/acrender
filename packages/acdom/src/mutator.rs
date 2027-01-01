@@ -967,6 +967,9 @@ impl DocumentMutator<'_> {
                 self.doc.unload_linked_stylesheet(style);
                 self.style_nodes.insert(style);
             }
+            // the first in tree order counts, and none in a shadow tree
+            self.doc.update_base_url();
+            self.doc.update_page_schemes();
         }
         for details in mem::take(&mut self.details) {
             self.doc.attach_details_tree(details);
