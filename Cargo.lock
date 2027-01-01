@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "acdom"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "acde-scene",
  "acss",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "acrender"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "acde-scene",
  "acdom",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "acss_taffy"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "acss",
  "bitflags",
