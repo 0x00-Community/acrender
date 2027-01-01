@@ -188,9 +188,9 @@ impl BaseDocument {
     }
 
     /// The `as`, `type` or `media` of the `<link>` `node_id` changed: these choose what a preload
-    /// link fetches, so it is fetched again (or no longer); a stylesheet link is not affected
+    /// link fetches, so it is fetched again (or no longer); a stylesheet link has a sheet while its `type` is CSS
     pub(crate) fn link_preload_changed(&mut self, node_id: NodeId) {
-        if !self.links_stylesheet(node_id) {
+        if !self.links_stylesheet(node_id) || !self.sheet_loads.contains_key(&node_id) {
             self.fetch_link(node_id);
         }
     }

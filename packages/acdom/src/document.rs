@@ -1457,6 +1457,7 @@ impl BaseDocument {
     /// acrender: whether `node_id` is a `<link>` in the document whose `rel` has `stylesheet` and
     /// that has an `href` with something in it (an external resource link that contributes to styling; an
     /// empty one is not the document's own URL but no link, as HTML's "create a link request" has it)
+    /// and whose `type` does not say that it is something else than CSS
     pub(crate) fn links_stylesheet(&self, node_id: NodeId) -> bool {
         let node = &self.nodes[node_id];
         node.flags.is_in_document()
@@ -1467,6 +1468,11 @@ impl BaseDocument {
             && node.attr(local_name!("rel")).is_some_and(|rels| {
                 rels.split_ascii_whitespace()
                     .any(|rel| rel.eq_ignore_ascii_case("stylesheet"))
+            })
+            // (a type with a parameter is the type still, unlike a `<style>`'s)
+            && node.attr(local_name!("type")).is_none_or(|t| {
+                let essence = t.split(';').next().unwrap_or_default().trim();
+                t.is_empty() || essence.eq_ignore_ascii_case("text/css")
             })
     }
 

@@ -686,6 +686,34 @@ mod tests {
     }
 
     #[test]
+    fn a_link_whose_type_is_not_css_has_no_sheet() {
+        let files = [("/a.css", "#a { width: 10px }")];
+        let html = "<html><head><link id=l rel=stylesheet type=text/less href=a.css></head><body><div id=a></div>";
+        let (mut doc, net) = page(html, &files);
+        let link = doc.get_element_by_id("l").unwrap();
+        let attr = crate::qual_name!("type");
+        doc.handle_messages();
+        assert_eq!(doc.stylesheet_load(link), None);
+        assert_eq!(net.fetched.lock().unwrap().get("/a.css"), None);
+        for (to, applies) in [
+            (Some(" TEXT/CSS "), true),
+            (Some("text/css2"), false),
+            (Some("text/css; charset=utf-8"), true),
+            (Some("text/plain"), false),
+            (Some(""), true),
+            (Some("x"), false),
+            (None, true),
+        ] {
+            match to {
+                Some(to) => doc.mutate().set_attribute(link, attr.clone(), to),
+                None => doc.mutate().clear_attribute(link, attr.clone()),
+            }
+            doc.handle_messages();
+            assert_eq!(doc.sheet_key_of(link).is_some(), applies, "{to:?}");
+        }
+    }
+
+    #[test]
     fn of_the_titled_sheets_those_of_the_first_title_apply() {
         let html = "<style>#a { width: 1px }</style><style id=p title=one>#a { width: 2px }</style>\
             <style id=q title=two>#a { width: 3px }</style><div id=a></div>";
