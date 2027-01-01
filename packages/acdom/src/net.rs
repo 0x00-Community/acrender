@@ -181,13 +181,13 @@ pub fn cors_setting(value: Option<&str>) -> &'static str {
 }
 
 impl crate::BaseDocument {
-    /// acrender: whether an `<img loading=lazy>` is fetched only once the embedder says the page
+    /// acrender: whether an `<img loading=lazy>`, or the poster of a `<video loading=lazy>`, is fetched only once the embedder says the page
     /// comes near it (`load_lazy_image`); off at first, when it is fetched like any other
     pub fn set_defers_lazy_images(&mut self, defers: bool) {
         self.defers_lazy_images = defers;
     }
 
-    /// acrender: the `<img loading=lazy>`s whose source is not fetched yet
+    /// acrender: the `<img>`s and `<video>`s with `loading=lazy` whose picture is not fetched yet
     pub fn lazy_images(&self) -> impl ExactSizeIterator<Item = NodeId> {
         self.lazy_images.iter().copied()
     }
@@ -196,7 +196,7 @@ impl crate::BaseDocument {
         self.lazy_images.contains(&node_id)
     }
 
-    /// acrender: fetch the source of a waiting `<img loading=lazy>`
+    /// acrender: fetch the picture that a `loading=lazy` has waiting
     pub fn load_lazy_image(&mut self, node_id: NodeId) {
         if self.lazy_images.contains(&node_id) {
             self.update_image(node_id, crate::image_request::ImageUpdate::Wanted);
@@ -205,7 +205,7 @@ impl crate::BaseDocument {
 
     pub(crate) fn is_loading_lazy(&self, node_id: NodeId) -> bool {
         self.nodes[node_id].element_data().is_some_and(|e| {
-            e.name.local == crate::local_name!("img")
+            matches!(&*e.name.local, "img" | "video")
                 && e.attr(crate::local_name!("loading"))
                     .is_some_and(|loading| loading.eq_ignore_ascii_case("lazy"))
         })

@@ -448,15 +448,14 @@ impl DocumentMutator<'_> {
         let tag = element.map(|e| e.name.local.clone());
         if name.local == local_name!("type") && tag == Some(local_name!("input")) {
             self.doc.image_button_changed(node_id);
+        } else if name.local == local_name!("loading") {
+            // one waiting to come near is fetched at once when it is no longer a lazy one
+            if self.doc.lazy_images.contains(&node_id) && !self.doc.is_loading_lazy(node_id) {
+                self.doc.update_image(node_id, ImageUpdate::Eager);
+            }
         } else if element.is_some_and(|e| e.is_picture()) {
             if image_request::of_image(&name.local) {
                 self.doc.image_changed(node_id);
-            } else if name.local == local_name!("loading")
-                && self.doc.lazy_images.contains(&node_id)
-                && !self.doc.is_loading_lazy(node_id)
-            {
-                // one waiting to come near is fetched at once when it is no longer a lazy one
-                self.doc.update_image(node_id, ImageUpdate::Eager);
             }
         } else if tag == Some(local_name!("source")) && image_request::of_source(&name.local) {
             self.doc.source_attribute_changed(node_id);

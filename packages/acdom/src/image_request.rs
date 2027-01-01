@@ -350,6 +350,9 @@ impl BaseDocument {
             .attr(local_name!("sizes"))
             .and_then(|sizes| sizes.split(',').next());
         first.is_some_and(|first| first.trim().eq_ignore_ascii_case("auto"))
+            && !self.nodes[node_id]
+                .element_data()
+                .is_some_and(|e| e.is_video())
             && self.is_loading_lazy(node_id)
     }
 

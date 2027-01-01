@@ -937,6 +937,17 @@ mod tests {
         doc.mutate().clear_attribute(gone, crate::qual_name!("src"));
         doc.load_lazy_image(gone);
         assert_eq!((asked().len(), doc.lazy_images().len()), (4, 0));
+        // the poster of a video as well
+        let mut m = doc.mutate();
+        let video = m.create_element(crate::qual_name!("video", html), Vec::new());
+        m.set_attribute(video, crate::qual_name!("loading"), "lazy");
+        m.set_attribute(video, crate::qual_name!("poster"), "f.png");
+        m.append_children(host, &[video]);
+        drop(m);
+        assert_eq!((asked().len(), doc.lazy_images().len()), (4, 1));
+        let eager = crate::qual_name!("loading");
+        doc.mutate().set_attribute(video, eager, "eager");
+        assert_eq!(asked()[4..], ["/f.png"]);
     }
 
     #[test]
