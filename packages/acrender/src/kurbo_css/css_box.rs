@@ -3,6 +3,7 @@ use acdom::node::grown_radii;
 use kurbo::{Arc, BezPath, Insets, PathEl, Point, Rect, Shape as _, Vec2};
 use std::{f64::consts::FRAC_PI_2, f64::consts::PI};
 
+use super::contour::Contour;
 use super::non_uniform_radii::NonUniformRoundedRectRadii;
 use super::{Corner, CssBoxKind, Direction, Edge, add_insets, get_corner_insets};
 
@@ -49,9 +50,9 @@ pub struct CssBox {
 
     pub border_radii: NonUniformRoundedRectRadii,
 
-    /// acrender: CSS Borders 4 `corner-*-shape` as the `superellipse(k)` parameter of each corner,
-    /// top left, top right, bottom right, bottom left; 1 (`round`) draws the elliptical arcs as before
-    pub corner_shapes: [f64; 4],
+    /// acrender: the border box that the corners are measured from where not all are `round`
+    /// (CSS Borders 4 `corner-shape`); round ones are elliptical arcs
+    contour: Option<Contour>,
 }
 
 /// acrender: what of the convex `outline` is on the right of the line from `from` to `to`
@@ -152,26 +153,65 @@ impl CssBox {
             padding_width: padding,
             border_width: border,
             border_radii,
-            corner_shapes: [corner::ROUND; 4],
+            contour: None,
         }
     }
 
-    /// acrender: the same box with these corner shapes (see [`Self::corner_shapes`])
-    pub fn with_corner_shapes(mut self, corner_shapes: [f64; 4]) -> Self {
-        self.corner_shapes = corner_shapes;
+    /// acrender: the same box with CSS Borders 4 `corner-*-shape`s, as the `superellipse(k)` parameter of each
+    /// corner: top left, top right, bottom right, bottom left
+    pub fn with_corner_shapes(mut self, mut corner_shapes: [f64; 4]) -> Self {
+        let r = &mut self.border_radii;
+        let radii = [
+            &mut r.top_left,
+            &mut r.top_right,
+            &mut r.bottom_right,
+            &mut r.bottom_left,
+        ];
+        for (k, radius) in corner_shapes.iter_mut().zip(radii) {
+            if *k == f64::INFINITY {
+                *radius = Vec2::ZERO;
+            }
+            if radius.x <= 0.0 || radius.y <= 0.0 {
+                *k = corner::ROUND;
+            }
+        }
+        if corner_shapes.iter().all(|k| corner::is_round(*k)) {
+            return self;
+        }
+        let contour = Contour::new(self.border_box, &self.border_radii, corner_shapes);
+        let [top_left, top_right, bottom_right, bottom_left] = contour.radii;
+        self.border_radii = NonUniformRoundedRectRadii {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        };
+        self.contour = Some(contour);
+        self
+    }
+
+    /// acrender: this box with the corners of `of`, which it is as far inside or outside of as their border boxes
+    /// are
+    pub fn with_corners_of(mut self, of: &CssBox) -> Self {
+        self.contour = of.contour;
         self
     }
 
     /// acrender: whether every corner is `round` (the elliptical arcs a `RoundedRect` can draw)
     pub fn has_round_corners(&self) -> bool {
-        self.corner_shapes.iter().all(|k| corner::is_round(*k))
+        self.contour.is_none()
+    }
+
+    /// acrender: the corner shapes, as [`Self::with_corner_shapes`] takes them
+    pub fn corner_shapes(&self) -> [f64; 4] {
+        (self.contour.as_ref()).map_or([corner::ROUND; 4], |contour| contour.shapes)
     }
 
     /// acrender: one radius and corner shape standing in for all four corners where only one fits
     /// (the backdrop area handed to the compositor): the average radius, with
     /// the corner shape of the top left corner
     pub fn average_corner(&self) -> (f64, f64) {
-        (self.border_radii.average(), self.corner_shapes[0])
+        (self.border_radii.average(), self.corner_shapes()[0])
     }
 
     /// acrender: the radii of the corners of the border box, from the top left one clockwise, when they are all
@@ -184,23 +224,21 @@ impl CssBox {
             .then(|| radii.map(|r| r.x.min(r.y).max(0.0)))
     }
 
-    fn corner_shape(&self, corner: Corner) -> f64 {
-        match corner {
-            Corner::TopLeft => self.corner_shapes[0],
-            Corner::TopRight => self.corner_shapes[1],
-            Corner::BottomRight => self.corner_shapes[2],
-            Corner::BottomLeft => self.corner_shapes[3],
+    /// acrender: the lines round the box `line` where not all of its corners are round
+    fn contour(&self, line: CssBoxKind) -> Option<BezPath> {
+        let area = match line {
+            CssBoxKind::BorderBox => self.border_box,
+            CssBoxKind::PaddingBox => self.padding_box,
+            CssBoxKind::ContentBox => self.content_box,
+        };
+        let mut path = BezPath::new();
+        for line in self.contour.as_ref()?.loops(area) {
+            let mut points = line.into_iter();
+            path.extend(points.next().map(PathEl::MoveTo));
+            path.extend(points.map(PathEl::LineTo));
+            path.close_path();
         }
-    }
-
-    fn insert_corner(&self, path: &mut BezPath, corner: Corner, arc: Arc) {
-        let k = self.corner_shape(corner);
-        if corner::is_round(k) {
-            return path.insert_arc(arc);
-        }
-        for point in corner::arc_points(&arc, k) {
-            path.insert_point(point);
-        }
+        Some(path)
     }
 
     /// Construct a BezPath representing one edge of a box's border.
@@ -231,18 +269,12 @@ impl CssBox {
             path.line_to(self.corner(c0, BorderBox));
         } else {
             match self.corner_needs_infill(c0) {
-                true => self.insert_corner(
-                    &mut path,
-                    c0,
-                    self.partial_corner_arc(c0, PaddingBox, edge, Anticlockwise),
-                ),
+                true => {
+                    path.insert_arc(self.partial_corner_arc(c0, PaddingBox, edge, Anticlockwise))
+                }
                 false => path.move_to(self.corner(c0, PaddingBox)),
             }
-            self.insert_corner(
-                &mut path,
-                c0,
-                self.partial_corner_arc(c0, BorderBox, edge, Clockwise),
-            );
+            path.insert_arc(self.partial_corner_arc(c0, BorderBox, edge, Clockwise));
         }
 
         // 2. Second corner
@@ -250,17 +282,11 @@ impl CssBox {
             path.line_to(self.corner(c1, BorderBox));
             path.line_to(self.corner(c1, PaddingBox));
         } else {
-            self.insert_corner(
-                &mut path,
-                c1,
-                self.partial_corner_arc(c1, BorderBox, edge, Clockwise),
-            );
+            path.insert_arc(self.partial_corner_arc(c1, BorderBox, edge, Clockwise));
             match self.corner_needs_infill(c1) {
-                true => self.insert_corner(
-                    &mut path,
-                    c1,
-                    self.partial_corner_arc(c1, PaddingBox, edge, Anticlockwise),
-                ),
+                true => {
+                    path.insert_arc(self.partial_corner_arc(c1, PaddingBox, edge, Anticlockwise))
+                }
                 false => path.line_to(self.corner(c1, PaddingBox)),
             }
         }
@@ -321,7 +347,7 @@ impl CssBox {
             0.0,
             radii,
         )
-        .with_corner_shapes(self.corner_shapes)
+        .with_corners_of(self)
     }
 
     /// Construct a bezpath drawing the frame border
@@ -362,8 +388,7 @@ impl CssBox {
             bottom_left: grow(r.bottom_left, BottomLeft),
         };
         let rect = shrink(self.border_box, Insets::ZERO - by);
-        CssBox::new(rect, Insets::ZERO, Insets::ZERO, 0.0, radii)
-            .with_corner_shapes(self.corner_shapes)
+        CssBox::new(rect, Insets::ZERO, Insets::ZERO, 0.0, radii).with_corners_of(self)
     }
 
     /// Construct a bezpath drawing the frame padding
@@ -378,6 +403,9 @@ impl CssBox {
     pub fn padding_box_line(&self) -> BezPath {
         use Corner::*;
         let line = CssBoxKind::PaddingBox;
+        if let Some(path) = self.contour(line) {
+            return path;
+        }
         if self.has_corner_past(line) {
             let mut path = self.padding_box_path();
             path.close_path();
@@ -385,11 +413,7 @@ impl CssBox {
         }
         let corner = |path: &mut BezPath, corner| match self.is_sharp(corner, line) {
             true => path.insert_point(self.corner(corner, line)),
-            false => self.insert_corner(
-                path,
-                corner,
-                self.corner_arc(corner, line, Direction::Clockwise),
-            ),
+            false => path.insert_arc(self.corner_arc(corner, line, Direction::Clockwise)),
         };
         let mut first = BezPath::new();
         corner(&mut first, TopLeft);
@@ -451,6 +475,12 @@ impl CssBox {
     fn shape(&self, path: &mut BezPath, line: CssBoxKind, direction: Direction) {
         use Corner::*;
 
+        if let Some(lines) = self.contour(line) {
+            return path.extend(match direction {
+                Direction::Clockwise => lines,
+                Direction::Anticlockwise => lines.reverse_subpaths(),
+            });
+        }
         let route = match direction {
             Direction::Clockwise => [TopLeft, TopRight, BottomRight, BottomLeft],
             Direction::Anticlockwise => [TopLeft, BottomLeft, BottomRight, TopRight],
@@ -468,7 +498,7 @@ impl CssBox {
             if self.is_sharp(corner, line) {
                 path.insert_point(self.corner(corner, line));
             } else {
-                self.insert_corner(path, corner, self.corner_arc(corner, line, direction));
+                path.insert_arc(self.corner_arc(corner, line, direction));
             }
         }
     }
@@ -488,8 +518,7 @@ impl CssBox {
             .filter(|corner| !self.is_sharp(*corner, line))
             .any(|corner| {
                 let radii = self.ellipse(corner, line).1;
-                corner::is_round(self.corner_shape(corner))
-                    && (radii.x > size.width + hair || radii.y > size.height + hair)
+                radii.x > size.width + hair || radii.y > size.height + hair
             })
     }
 
@@ -529,15 +558,11 @@ impl CssBox {
             path.insert_point(self.shadow_clip_corner(corner, shadow_rect));
         }
 
+        if self.contour.is_some() {
+            return self.shape(path, CssBoxKind::BorderBox, Direction::Anticlockwise);
+        }
         if self.is_sharp(TopLeft, CssBoxKind::BorderBox) {
             path.move_to(self.corner(TopLeft, CssBoxKind::BorderBox));
-        } else if !corner::is_round(self.corner_shape(TopLeft)) {
-            let arc = self.corner_arc(TopLeft, CssBoxKind::BorderBox, Direction::Anticlockwise);
-            let mut points = corner::arc_points(&arc, self.corner_shape(TopLeft)).into_iter();
-            if let Some(first) = points.next() {
-                path.move_to(first);
-            }
-            points.for_each(|point| path.line_to(point));
         } else {
             const TOLERANCE: f64 = 0.1;
             let arc = self.corner_arc(TopLeft, CssBoxKind::BorderBox, Direction::Anticlockwise);
@@ -549,11 +574,11 @@ impl CssBox {
             if self.is_sharp(corner, CssBoxKind::BorderBox) {
                 path.insert_point(self.corner(corner, CssBoxKind::BorderBox));
             } else {
-                self.insert_corner(
-                    path,
+                path.insert_arc(self.corner_arc(
                     corner,
-                    self.corner_arc(corner, CssBoxKind::BorderBox, Direction::Anticlockwise),
-                );
+                    CssBoxKind::BorderBox,
+                    Direction::Anticlockwise,
+                ));
             }
         }
     }

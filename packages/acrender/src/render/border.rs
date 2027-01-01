@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use super::box_border::{BorderEdge, BoxBorder};
 use crate::{
     color::{blink_dark, blink_light},
-    kurbo_css::Edge,
+    kurbo_css::{CssBox, Edge, NonUniformRoundedRectRadii},
     render::{ElementCx, MOST_DASHES},
     values,
 };
@@ -598,7 +598,7 @@ impl ElementCx<'_, '_> {
             side.0 = BorderEdge::drawn_style(side.0, self.edge_width(edge));
         }
         // acrender: sides that differ are painted side by side as Blink does (box_border.rs)
-        if self.frame.has_round_corners() && self.paint_box_border(scene, &self.border_of(sides)) {
+        if self.paint_box_border(scene, &self.border_of(sides)) {
             return;
         }
 
@@ -618,12 +618,7 @@ impl ElementCx<'_, '_> {
             let same_color = sides.iter().all(|side| side.1 == color);
             let bw = self.frame.border_width;
             let uniform_width = bw.x0 == bw.y0 && bw.x0 == bw.x1 && bw.x0 == bw.y1 && bw.x0 > 0.0;
-            // acrender: the stroked shortcuts draw elliptical corners only; other shapes take the per-edge fill
-            if same_color
-                && uniform_width
-                && color.components[3] > 0.0
-                && self.frame.has_round_corners()
-            {
+            if same_color && uniform_width && color.components[3] > 0.0 {
                 let bb = self.frame.border_box;
                 let pb = self.frame.padding_box;
                 let width = (bb.width() - pb.width()) / 2.0;
@@ -1130,7 +1125,7 @@ impl ElementCx<'_, '_> {
         scene: &mut impl PaintScene,
         (color, alpha): (Color, f32),
         pieces: &[Rect],
-        radii: &crate::kurbo_css::NonUniformRoundedRectRadii,
+        radii: &NonUniformRoundedRectRadii,
     ) {
         use super::focus_ring;
         let g = &self.style.groups;
@@ -1197,7 +1192,7 @@ impl ElementCx<'_, '_> {
             }
             false => Vec2::new(least, least),
         };
-        let corners = crate::kurbo_css::NonUniformRoundedRectRadii {
+        let corners = NonUniformRoundedRectRadii {
             top_left: corner(radii.top_left),
             top_right: corner(radii.top_right),
             bottom_right: corner(radii.bottom_right),
@@ -1232,13 +1227,17 @@ impl ElementCx<'_, '_> {
                 // one box: a rounded rect (`DrawFocusRingRect`)
                 [corners_of] if corners_of.len() == 4 => {
                     let (a, b) = (corners_of[0], corners_of[2]);
-                    path = crate::kurbo_css::CssBox::new(
-                        Rect::from_points(a, b),
-                        Insets::ZERO,
-                        Insets::ZERO,
-                        0.0,
-                        corners,
-                    )
+                    let of = |area: Rect, radii: NonUniformRoundedRectRadii| {
+                        CssBox::new(area, Insets::ZERO, Insets::ZERO, 0.0, radii)
+                    };
+                    let ringed = of(Rect::from_points(a, b), corners);
+                    // (a corner of another shape is followed at the same distance all along)
+                    path = match pieces.as_slice() {
+                        [piece] if !self.frame.has_round_corners() => ringed.with_corners_of(
+                            &of(*piece, *radii).with_corner_shapes(self.frame.corner_shapes()),
+                        ),
+                        _ => ringed,
+                    }
                     .border_box_path();
                     // (the box's path is left open, as a fill needs no close; a stroke round it
                     // does)

@@ -202,8 +202,10 @@ impl<'dom, 'a> ElementCx<'dom, 'a> {
     ) {
         let by = line.outset(inner);
         let (outer, width) = (inner.inflate(by.x, by.y), Insets::uniform(line.width));
-        let frame = CssBox::new(outer, width, Insets::ZERO, 0.0, grown(radii, by))
-            .with_corner_shapes(self.frame.corner_shapes);
+        let round = CssBox::new(inner, Insets::ZERO, Insets::ZERO, 0.0, *radii)
+            .with_corner_shapes(self.frame.corner_shapes());
+        let frame =
+            CssBox::new(outer, width, Insets::ZERO, 0.0, grown(radii, by)).with_corners_of(&round);
         self.framed(frame)
             .draw_sides(scene, [(line.style, line.color); 4]);
     }

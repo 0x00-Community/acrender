@@ -75,7 +75,7 @@ impl ElementCx<'_, '_> {
                 whole.outline_width,
                 whole.border_radii,
             )
-            .with_corner_shapes(whole.corner_shapes);
+            .with_corner_shapes(whole.corner_shapes());
             paint(self, scene);
         }
         self.frame = whole;
@@ -160,7 +160,7 @@ impl ElementCx<'_, '_> {
             };
             let (border, padding) = (sides(whole.border_width), sides(whole.padding_width));
             let piece = CssBox::new(area, border, padding, 0.0, radii)
-                .with_corner_shapes(whole.corner_shapes);
+                .with_corner_shapes(whole.corner_shapes());
             let mut piece = path(&piece);
             piece.apply_affine(Affine::translate(moved));
             clip.extend(piece);

@@ -489,6 +489,11 @@ fn corner_areas(frame: &CssBox) -> [CornerArea; 4] {
     let bb = frame.border_box;
     let w = frame.border_width;
     let r = frame.border_radii;
+    // (what a border takes of a hollow corner goes on past its radius by the widths of the sides)
+    let past = |width: f64, radius: f64| match frame.has_round_corners() {
+        true => width.max(radius).ceil(),
+        false => (width + radius).ceil(),
+    };
     let mut areas = [
         (Point::new(bb.x0, bb.y0), (1.0, 1.0), w.y0, w.x0, r.top_left),
         (
@@ -520,8 +525,8 @@ fn corner_areas(frame: &CssBox) -> [CornerArea; 4] {
             horizontal_width,
             vertical_width,
             extent: (
-                vertical_width.max(radius.x).ceil(),
-                horizontal_width.max(radius.y).ceil(),
+                past(vertical_width, radius.x),
+                past(horizontal_width, radius.y),
             ),
         },
     );
@@ -677,7 +682,11 @@ impl ElementCx<'_, '_> {
             return true;
         }
         if border.is_one_ring() {
-            return false;
+            if self.frame.has_round_corners() {
+                return false;
+            }
+            self.fill_shaped_ring(scene, border);
+            return true;
         }
         let rounded = self.frame.has_border_radius();
         if border.is_side_rects(rounded) {
@@ -696,6 +705,28 @@ impl ElementCx<'_, '_> {
             scene.pop_layer();
         }
         true
+    }
+
+    /// One ring, or the two lines of one, along corners that are not round
+    fn fill_shaped_ring(&self, scene: &mut impl PaintScene, border: &BoxBorder) {
+        let edge = border.edge(SIDES[0]);
+        let mut ring = self.frame.border_box_path();
+        if edge.style == BorderStyle::Double {
+            ring.extend(self.double_gap(border));
+        }
+        ring.extend(self.frame.padding_box_path());
+        scene.fill(Fill::EvenOdd, self.transform, edge.color, None, &ring);
+    }
+
+    /// Between the two lines of a double border
+    fn double_gap(&self, border: &BoxBorder) -> BezPath {
+        let line = |share: f64| {
+            let by = insets_of(border, |w, _| (w * share).round());
+            self.frame.inset(by).border_box_path()
+        };
+        let mut gap = line(1.0 / 3.0);
+        gap.extend(line(2.0 / 3.0));
+        gap
     }
 
     /// The solid sides of one translucent colour filled as one shape, so that they do not
@@ -868,7 +899,7 @@ impl ElementCx<'_, '_> {
         if !self.frame.has_border_radius() {
             return false;
         }
-        if has_inner_detail(border.edge(side).style) {
+        if !self.frame.has_round_corners() || has_inner_detail(border.edge(side).style) {
             return true;
         }
         let r = self.frame.border_radii;
@@ -906,15 +937,8 @@ impl ElementCx<'_, '_> {
             }
             BorderStyle::Double => {
                 // acrender: Blink's stripes, a third and two thirds of each side in, rounded
-                let outer = self
-                    .frame
-                    .inset(insets_of(border, |w, _| (w / 3.0).round()));
-                let inner = self
-                    .frame
-                    .inset(insets_of(border, |w, _| (w * 2.0 / 3.0).round()));
                 let mut stripes = self.frame.border_box_path();
-                stripes.extend(outer.border_box_path());
-                stripes.extend(inner.border_box_path());
+                stripes.extend(self.double_gap(border));
                 scene.push_clip_layer(Fill::NonZero, self.transform, area);
                 scene.fill(Fill::EvenOdd, self.transform, color, None, &stripes);
                 scene.pop_layer();
