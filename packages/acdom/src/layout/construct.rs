@@ -1556,32 +1556,34 @@ fn control_char_widths(
     use skrifa::metrics::{GlyphMetrics, Metrics};
 
     let zero = layout.full_width() / scale;
-    let font = layout.lines().next().and_then(|line| {
+    let run = layout.lines().next().and_then(|line| {
         line.items().find_map(|item| match item {
-            parley::PositionedLayoutItem::GlyphRun(run) => Some(run.run().font().clone()),
+            parley::PositionedLayoutItem::GlyphRun(run) => Some(*run.run()),
             parley::PositionedLayoutItem::InlineBox(_) => None,
         })
     });
-    let Some(font_ref) = font
-        .as_ref()
-        .and_then(|font| skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok())
-    else {
+    let Some(run) = run else {
+        return (zero, 0.0);
+    };
+    let font = run.font();
+    let Ok(font_ref) = skrifa::FontRef::from_index(font.data.as_ref(), font.index) else {
         return (zero, 0.0);
     };
     let size = Size::new(font_size);
-    let metrics = Metrics::new(&font_ref, size, LocationRef::default());
+    // what the text is drawn with: a system font is wider at the optical size of small text
+    let coords: Vec<_> = (run.normalized_coords().iter())
+        .map(|coord| skrifa::instance::NormalizedCoord::from_bits(coord.to_bits()))
+        .collect();
+    let location = LocationRef::new(&coords);
+    let metrics = Metrics::new(&font_ref, size, location);
     let x_width = font_ref
         .charmap()
         .map('x')
-        .and_then(|glyph| {
-            GlyphMetrics::new(&font_ref, size, LocationRef::default()).advance_width(glyph)
-        })
+        .and_then(|glyph| GlyphMetrics::new(&font_ref, size, location).advance_width(glyph))
         .or(metrics.x_height)
         .unwrap_or(0.0);
     let (average, widest) = if cfg!(target_os = "macos") {
-        let ascent = font
-            .as_ref()
-            .and_then(|font| crate::fonts::whole_ascent(font.data.id(), font_size));
+        let ascent = crate::fonts::whole_ascent(font.data.id(), font_size);
         (x_width, ascent.unwrap_or_else(|| metrics.ascent.round()))
     } else {
         (
