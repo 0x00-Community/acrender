@@ -283,6 +283,8 @@ impl Contour {
         let line = cut_to(line, area);
         match meet {
             true => untangled(line),
+            // (the corners may leave nothing of it)
+            false if line.len() < 3 => Vec::new(),
             false => vec![line],
         }
     }

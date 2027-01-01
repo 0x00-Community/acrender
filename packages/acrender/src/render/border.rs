@@ -1240,8 +1240,10 @@ impl ElementCx<'_, '_> {
                     }
                     .border_box_path();
                     // (the box's path is left open, as a fill needs no close; a stroke round it
-                    // does)
-                    path.close_path();
+                    // does, unless the corners leave nothing of it)
+                    if !path.elements().is_empty() {
+                        path.close_path();
+                    }
                 }
                 contours => {
                     for contour in contours {

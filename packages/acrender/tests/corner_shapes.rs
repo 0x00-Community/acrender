@@ -124,3 +124,36 @@ fn a_focus_ring_follows_a_notch() {
     assert_eq!(at(&picture, 60, 60), WHITE);
     assert_eq!(at(&picture, 52, 52), WHITE);
 }
+
+/// Insets that leave nothing between the corners draw nothing, whatever follows the corners there
+#[test]
+fn corners_that_take_everything_leave_no_shape_to_draw() {
+    let followers = [
+        "outline: auto red; outline-offset",
+        "outline: 3px solid red; outline-offset",
+        "outline: 3px dashed red; outline-offset",
+        "outline: 6px double red; outline-offset",
+        "box-shadow: inset 0 0 2px red; outline: 2px dotted red; outline-offset",
+    ];
+    let corners = [
+        "border-radius: 50px; corner-shape: notch",
+        "border-radius: 50px; corner-shape: scoop",
+        "border-radius: 90px 0; corner-shape: notch",
+        "border-radius: 50px; corner-shape: bevel notch superellipse(-3) squircle",
+        "border-radius: 50px; corner-shape: notch; border: 48px solid blue",
+        "border-radius: 50px; corner-shape: scoop; border: 50px double blue",
+        "border-radius: 50px; corner-shape: notch; width: 0; border: 4px groove blue",
+    ];
+    for corner in corners {
+        for follower in followers {
+            for offset in [-10, -30, -49, -50, -60] {
+                for turned in ["", "transform: perspective(200px) rotateY(40deg)"] {
+                    boxed(&format!(
+                        "background: green; background-clip: content-box; overflow: hidden; {corner}; {follower}: \
+                         {offset}px; {turned}"
+                    ));
+                }
+            }
+        }
+    }
+}
