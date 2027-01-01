@@ -399,6 +399,37 @@ impl<'z, T: Deref<Target = ComputedStyle>> TaffyAcssStyle<'z, T> {
         }
     }
 
+    /// `max` where a `border-box` is not held smaller than its padding and borders, which no box is:
+    /// taffy adds what is in a flexbox up without that
+    fn no_less_than_edges(
+        &self,
+        max: taffy::Size<taffy::LengthPercentageAuto>,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        let limits = |limit: taffy::LengthPercentageAuto| !limit.is_auto();
+        if !(limits(max.width) || limits(max.height))
+            || taffy::CoreStyle::box_sizing(self) == taffy::BoxSizing::ContentBox
+        {
+            return max;
+        }
+        let px = |side: taffy::LengthPercentage| {
+            side.maybe_resolve(None, crate::resolve_calc_value)
+                .unwrap_or(0.0)
+        };
+        let padding = taffy::CoreStyle::padding(self).map(px).sum_axes();
+        let edges = padding + taffy::CoreStyle::border(self).map(px).sum_axes();
+        let held = |limit: taffy::LengthPercentageAuto, least: f32| {
+            let own = limit.maybe_resolve(None, crate::resolve_calc_value);
+            match own.is_some_and(|own| own < least) {
+                true => taffy::LengthPercentageAuto::length(least),
+                false => limit,
+            }
+        };
+        taffy::Size {
+            width: held(max.width, edges.width),
+            height: held(max.height, edges.height),
+        }
+    }
+
     /// The writing mode of the algorithm laying this box out (the style's own without the
     /// `writing-mode` feature)
     #[inline(always)]
@@ -1149,6 +1180,7 @@ impl<T: Deref<Target = ComputedStyle>> taffy::CoreStyle for TaffyAcssStyle<'_, T
             height,
         });
         let max = self.unless_measured(self.with_limit_of_basis(self.size_in(max)));
+        let max = self.no_less_than_edges(max);
         self.unless_filling(max, taffy::LengthPercentageAuto::auto())
     }
 

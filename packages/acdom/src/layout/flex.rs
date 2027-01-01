@@ -1018,6 +1018,23 @@ mod tests {
     }
 
     #[test]
+    fn a_column_counts_the_edges_of_an_item_that_may_not_be_so_high() {
+        let column = |line: &str| {
+            let html = format!(
+                "<div id=c style='display: flex; flex-direction: column'>
+                 <div id=a style='overflow: auto; flex: 1 1 auto'><div style='height: 50px'></div></div>
+                 <div id=b style='box-sizing: border-box; {line}'></div></div>"
+            );
+            let sizes = sizes(&html);
+            sizes.iter().map(|size| size.1).collect::<Vec<_>>()
+        };
+        let line = "flex: 1 1 100%; height: 0; max-height: 0; border-top: 1px solid";
+        assert_eq!(column(line), [51.0, 50.0, 1.0]);
+        let padded = "flex: 1 1 100%; height: 4px; max-height: 5px; padding-top: 10px";
+        assert_eq!(column(padded), [60.0, 50.0, 10.0]);
+    }
+
+    #[test]
     fn a_picture_in_a_row_as_high_as_it_is_not_as_high_as_the_room() {
         let picture = "<canvas id=b width=30 height=20></canvas>";
         for (around, row) in [
