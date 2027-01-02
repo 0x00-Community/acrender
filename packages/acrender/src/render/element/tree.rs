@@ -618,6 +618,14 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     }
                                 }
                                 let of = Of::flow(clip.is_some());
+                                // acrender: the outline of a stacking context is under what is
+                                // positioned in it and has no negative `z-index`, as in Blink
+                                // (`PaintLayerPainter::Paint`), and outside what its clip cuts
+                                let has_outline =
+                                    shown && *cx.style.groups.outline_style() != OutlineStyle::None;
+                                let layers_over = has_outline
+                                    && (node.stacking_context.as_ref())
+                                        .is_some_and(|sc| !sc.layers(false).is_empty());
 
                                 // Clip layer if box requires clipping. Opacity set to 1.0
                                 layers::maybe_with_layer(
@@ -655,9 +663,33 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                         cx.draw_flow(scene, child_clip_rect, Phase::Foreground, of);
                                         cx.draw_flow(scene, child_clip_rect, Phase::Outline, of);
                                         cx.draw_inline_outlines(scene, content_position);
-                                        cx.draw_children(scene, cx.transform, child_clip_rect, own);
+                                        if !layers_over {
+                                            cx.draw_children(
+                                                scene,
+                                                cx.transform,
+                                                child_clip_rect,
+                                                own,
+                                            );
+                                        }
                                     },
                                 );
+                                if layers_over {
+                                    let scrolled = cx.transform;
+                                    cx.transform = unscrolled_transform;
+                                    cx.round_each_part(scene, |cx, scene| cx.draw_outline(scene));
+                                    layers::maybe_with_layer(
+                                        scene,
+                                        clip.as_ref(),
+                                        1.0,
+                                        unscrolled_transform,
+                                        None,
+                                        None,
+                                        |scene| {
+                                            cx.transform = scrolled;
+                                            cx.draw_children(scene, scrolled, child_clip_rect, own);
+                                        },
+                                    );
+                                }
 
                                 // Overlay scrollbars, drawn unscrolled above the
                                 // clipped content.
@@ -670,7 +702,7 @@ impl<'dom, 'a> DocumentPainter<'dom, 'a> {
                                     cx.draw_scrollbars(scene, unscrolled_transform);
                                 }
                                 // acrender: last, over the content and scrollbars, unscrolled
-                                if shown {
+                                if has_outline && !layers_over {
                                     cx.transform = unscrolled_transform;
                                     cx.round_each_part(scene, |cx, scene| cx.draw_outline(scene));
                                 }

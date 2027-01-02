@@ -171,3 +171,28 @@ fn the_controls_of_a_video_are_painted_over_its_picture() {
         assert!(fill_of(&scene.commands, RED).is_some(), "{display}");
     }
 }
+
+/// Chrome 159: the outline of a stacking context is under what is positioned in it, unless that has a
+/// negative `z-index`
+#[test]
+fn what_is_positioned_in_a_stacking_context_is_over_its_outline() {
+    let order = |outer: &str, inner: &str| {
+        let list = commands(&format!(
+            "<div style='position: absolute; width: 50px; height: 50px; outline: 5px solid rgb(255, 0, 0); {outer}'>\
+             <p style='margin: 0; width: 80px; height: 80px; background: rgb(0, 128, 255); {inner}'></p></div>"
+        ));
+        let outline = fill_of(&list, RED).expect("the outline is painted");
+        outline < blue(&list)
+    };
+    for outer in [
+        "z-index: 1",
+        "opacity: 0.9",
+        "z-index: 1; overflow: hidden",
+        "",
+    ] {
+        assert!(order(outer, "position: absolute"), "{outer}");
+        assert!(order(outer, "position: relative; z-index: 2"), "{outer}");
+        assert!(!order(outer, ""), "{outer}");
+    }
+    assert!(!order("z-index: 1", "position: absolute; z-index: -1"));
+}
