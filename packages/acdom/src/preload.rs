@@ -14,7 +14,7 @@ use markup5ever::{LocalName, local_name};
 use url::Url;
 
 use crate::BaseDocument;
-use crate::net::{PreloadHandler, ResourceHandler, SheetLoad, cors_setting};
+use crate::net::{PreloadHandler, ResourceHandler, SheetLoad, cors_setting, referrer_policy};
 
 /// The Fetch destination of an `as` value (ASCII case-insensitive) this fork preloads: `fetch` is
 /// the empty destination. The others (`audio`, `video`, `document`, workers, …) fetch nothing,
@@ -168,6 +168,7 @@ impl BaseDocument {
             PreloadHandler {
                 destination,
                 cors,
+                referrer_policy: referrer_policy(node.attr(local_name!("referrerpolicy"))),
                 integrity: integrity.into(),
                 load: None,
             },

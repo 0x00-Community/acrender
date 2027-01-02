@@ -203,6 +203,8 @@ pub struct BaseDocument {
     /// acrender: the `<map>` elements of the document, in no order (`image_map`)
     pub(crate) map_elements: Vec<NodeId>,
     pub(crate) page_schemes: acss::values::PageColorSchemes,
+    /// acrender: see page_referrer.rs
+    pub(crate) meta_referrer_policy: Option<&'static str>,
     // Viewport details such as the dimensions, HiDPI scale, and zoom factor,
     pub(crate) viewport: Viewport,
     /// CSS media type used to evaluate `@media` rules.
@@ -617,6 +619,7 @@ impl BaseDocument {
             meta_elements: Vec::new(),
             map_elements: Vec::new(),
             page_schemes: acss::values::PageColorSchemes::default(),
+            meta_referrer_policy: None,
             url: base_url,
             node_sheets: BTreeMap::new(),
             adopted: Default::default(),
@@ -1515,6 +1518,9 @@ impl BaseDocument {
             StylesheetHandler {
                 source_url: url.clone(),
                 cors,
+                referrer_policy: crate::net::referrer_policy(
+                    node.attr(local_name!("referrerpolicy")),
+                ),
                 integrity: node
                     .attr(local_name!("integrity"))
                     .unwrap_or_default()

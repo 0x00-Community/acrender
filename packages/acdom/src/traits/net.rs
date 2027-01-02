@@ -50,6 +50,12 @@ pub trait NetHandler: Send + Sync + 'static {
         ""
     }
 
+    /// acrender: the referrer policy the element asks for (its `referrerpolicy` attribute); "" when it
+    /// names none, which leaves it to the document's
+    fn referrer_policy(&self) -> &'static str {
+        ""
+    }
+
     /// acrender: the integrity metadata the response has to match (the link's `integrity`
     /// attribute, see Subresource Integrity); "" when it says nothing. The provider checks it, on
     /// the bytes as they came, and an opaque response never matches; one that does not match has

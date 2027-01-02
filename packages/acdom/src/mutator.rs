@@ -581,6 +581,7 @@ impl DocumentMutator<'_> {
             || (tag, attr) == tag_and_attr!("meta", "content")
         {
             self.doc.update_page_schemes();
+            self.doc.read_referrer_meta(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "href")
             || (tag, attr) == tag_and_attr!("link", "rel")
             || (tag, attr) == tag_and_attr!("link", "crossorigin")
@@ -1215,6 +1216,7 @@ impl<'doc> DocumentMutator<'doc> {
             if crate::page_schemes::is_meta(&doc.nodes[node_id]) {
                 has_meta = true;
                 doc.meta_element_moved(node_id, true);
+                doc.read_referrer_meta(node_id);
             }
             if crate::image_map::is_map(&doc.nodes[node_id]) {
                 doc.map_element_moved(node_id, true);

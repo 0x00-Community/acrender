@@ -180,6 +180,23 @@ pub fn cors_setting(value: Option<&str>) -> &'static str {
     }
 }
 
+/// acrender: the referrer policy a `referrerpolicy` attribute names
+/// (https://html.spec.whatwg.org/#referrer-policy-attributes); "" when it names none
+pub(crate) fn referrer_policy(value: Option<&str>) -> &'static str {
+    const POLICIES: [&str; 8] = [
+        "no-referrer",
+        "no-referrer-when-downgrade",
+        "same-origin",
+        "origin",
+        "strict-origin",
+        "origin-when-cross-origin",
+        "strict-origin-when-cross-origin",
+        "unsafe-url",
+    ];
+    let named = |policy: &&str| value.is_some_and(|value| value.eq_ignore_ascii_case(policy));
+    POLICIES.into_iter().find(named).unwrap_or_default()
+}
+
 impl crate::BaseDocument {
     /// acrender: whether an `<img loading=lazy>`, or the poster of a `<video loading=lazy>`, is fetched only once the embedder says the page
     /// comes near it (`load_lazy_image`); off at first, when it is fetched like any other
@@ -216,6 +233,8 @@ pub struct StylesheetHandler {
     pub source_url: Url,
     /// acrender: the link's `crossorigin` attribute (see NetHandler::cors)
     pub(crate) cors: &'static str,
+    /// acrender: the link's `referrerpolicy` attribute (see NetHandler::referrer_policy)
+    pub(crate) referrer_policy: &'static str,
     /// acrender: the link's `integrity` attribute (see NetHandler::integrity)
     pub(crate) integrity: Box<str>,
     /// acrender: the sheet is of another origin than the page, and asked for without CORS
@@ -238,6 +257,11 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
     // acrender
     fn cors(&self) -> &'static str {
         self.data.cors
+    }
+
+    // acrender
+    fn referrer_policy(&self) -> &'static str {
+        self.data.referrer_policy
     }
 
     // acrender
@@ -281,6 +305,7 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
 pub(crate) struct PreloadHandler {
     pub(crate) destination: &'static str,
     pub(crate) cors: &'static str,
+    pub(crate) referrer_policy: &'static str,
     pub(crate) integrity: Box<str>,
     pub(crate) load: Option<Arc<SheetLoad>>,
 }
@@ -292,6 +317,10 @@ impl NetHandler for ResourceHandler<PreloadHandler> {
 
     fn cors(&self) -> &'static str {
         self.data.cors
+    }
+
+    fn referrer_policy(&self) -> &'static str {
+        self.data.referrer_policy
     }
 
     fn integrity(&self) -> &str {
@@ -536,6 +565,8 @@ pub struct ImageHandler {
     opaque: bool,
     /// acrender: see NetHandler::asked_by_styles
     by_styles: bool,
+    /// acrender: see NetHandler::referrer_policy
+    referrer_policy: &'static str,
     /// acrender: the fragment of the image's URL, percent-decoded, which says what an SVG shows
     #[cfg(feature = "svg")]
     fragment: Option<String>,
@@ -552,6 +583,7 @@ impl ImageHandler {
             key: ImageKey::new(url.as_str(), cors),
             opaque: false,
             by_styles: false,
+            referrer_policy: "",
             #[cfg(feature = "svg")]
             fragment: (url.fragment().filter(|fragment| !fragment.is_empty())).map(|fragment| {
                 let decoded = percent_encoding::percent_decode_str(fragment);
@@ -559,6 +591,14 @@ impl ImageHandler {
             }),
             #[cfg(feature = "svg")]
             images: Default::default(),
+        }
+    }
+
+    /// acrender: the element that asks for it has this `referrerpolicy`
+    pub(crate) fn referred(self, value: Option<&str>) -> Self {
+        Self {
+            referrer_policy: referrer_policy(value),
+            ..self
         }
     }
 
@@ -606,6 +646,10 @@ impl NetHandler for ResourceHandler<ImageHandler> {
     // acrender: see ImageKey
     fn cors(&self) -> &'static str {
         self.data.key.cors
+    }
+
+    fn referrer_policy(&self) -> &'static str {
+        self.data.referrer_policy
     }
 
     fn asked_by_styles(&self) -> bool {
@@ -774,7 +818,7 @@ mod tests {
 mod image_origin_tests {
     use crate::traits::net::{Bytes, NetHandler, NetProvider, Request};
     use crate::traits::node_id::NodeId;
-    use crate::{BaseDocument, DocumentConfig, qual_name};
+    use crate::{BaseDocument, DocumentConfig, LocalName, QualName, ns, qual_name};
     use std::sync::{Arc, Mutex};
 
     const PNG_1X1: &[u8] = &[
@@ -833,6 +877,14 @@ mod image_origin_tests {
         img
     }
 
+    fn html_name(local: &str) -> QualName {
+        QualName::new(None, ns!(html), LocalName::from(local))
+    }
+
+    fn attr_name(local: &str) -> QualName {
+        QualName::new(None, ns!(), LocalName::from(local))
+    }
+
     fn clean(document: &BaseDocument, img: NodeId) -> Option<bool> {
         let element = document.get_node(img)?.element_data()?;
         let image = element.image_data()?;
@@ -875,6 +927,43 @@ mod image_origin_tests {
                 ("https://cdn.example/c.png".to_owned(), "anonymous"),
             ]
         );
+    }
+
+    #[test]
+    fn what_an_element_loads_has_the_policy_of_its_referrerpolicy_attribute() {
+        let (mut document, net) = document();
+        let root = document.root_node().id;
+        let mut mutator = document.mutate();
+        for (tag, attrs) in [
+            ("img", [("src", "a.png"), ("referrerpolicy", "NO-referrer")]),
+            ("img", [("src", "b.png"), ("referrerpolicy", "never")]),
+            ("link", [("rel", "stylesheet"), ("href", "c.css")]),
+            ("link", [("rel", "preload"), ("href", "d.css")]),
+        ] {
+            let element = mutator.create_element(html_name(tag), vec![]);
+            for (name, value) in attrs {
+                mutator.set_attribute(element, attr_name(name), value);
+            }
+            if tag == "link" {
+                mutator.set_attribute(element, attr_name("as"), "style");
+                mutator.set_attribute(element, attr_name("referrerpolicy"), "origin");
+            }
+            mutator.append_children(root, &[element]);
+        }
+        drop(mutator);
+        document.flush_image_updates();
+        let asked = net.0.lock().unwrap();
+        let mut policies: Vec<_> = (asked.iter())
+            .map(|(url, _, handler)| (url.rsplit_once('/').unwrap().1, handler.referrer_policy()))
+            .collect();
+        policies.sort_unstable();
+        let expected = [
+            ("a.png", "no-referrer"),
+            ("b.png", ""),
+            ("c.css", "origin"),
+            ("d.css", "origin"),
+        ];
+        assert_eq!(policies, expected);
     }
 
     #[test]

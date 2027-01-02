@@ -57,27 +57,13 @@ pub(crate) fn of_image(name: &LocalName) -> bool {
 /// What the value of an attribute of an `<img>` stands for: another one with the same meaning
 /// changes nothing
 pub(crate) fn state_of(name: &LocalName, value: Option<&str>) -> Option<&'static str> {
-    const POLICIES: [&str; 8] = [
-        "no-referrer",
-        "no-referrer-when-downgrade",
-        "same-origin",
-        "origin",
-        "strict-origin",
-        "origin-when-cross-origin",
-        "strict-origin-when-cross-origin",
-        "unsafe-url",
-    ];
     match &**name {
         "crossorigin" => Some(ImageKey::cors_of(value)),
         "type" => Some(match value {
             Some(kind) if kind.eq_ignore_ascii_case("image") => "image",
             _ => "other",
         }),
-        "referrerpolicy" => {
-            let same =
-                |policy: &&str| value.is_some_and(|value| value.eq_ignore_ascii_case(policy));
-            Some(POLICIES.into_iter().find(|p| same(p)).unwrap_or_default())
-        }
+        "referrerpolicy" => Some(crate::net::referrer_policy(value)),
         _ => None,
     }
 }
@@ -542,7 +528,10 @@ impl BaseDocument {
         }
         self.pending_images
             .insert(key, vec![(node_id, ImageType::Image)]);
-        let handler = ImageHandler::new(&url, cors).parsing_into(self.svg_images());
+        let policy = self.nodes[node_id].attr(local_name!("referrerpolicy"));
+        let handler = ImageHandler::new(&url, cors)
+            .referred(policy)
+            .parsing_into(self.svg_images());
         self.net_provider.fetch(
             self.id(),
             self.build_request(url),
