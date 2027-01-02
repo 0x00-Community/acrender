@@ -1196,24 +1196,20 @@ fn build_with_marks(
                                 });
                                 spans.push(builder, Span::Inline(node_id, align));
                                 // acrender: padding / border / margin of the span (see node::InlineEdge)
-                                let edges = match makes_line((nodes, root), node) {
-                                    true => (node.style())
-                                        .is_some_and(|s| crate::node::InlineEdge::needed(s)),
-                                    // (one with nothing in it has the height of a line of its own
-                                    // on that of others)
-                                    false => {
-                                        starts
-                                            && ends
-                                            && is_line_of_its_own(node, &nodes[styled])
-                                            && (has_line(builder, &line_ends, last_on_line)
-                                                || *has_more.get_or_insert_with(|| {
-                                                    super::line_ends::has_more(
-                                                        (nodes, root),
-                                                        &pending,
-                                                    )
-                                                }))
-                                    }
-                                };
+                                let edges = makes_line((nodes, root), node)
+                                    && (node.style())
+                                        .is_some_and(|s| crate::node::InlineEdge::needed(s));
+                                // (one with nothing in it, or white space that may go, has the height
+                                // of a line of its own on that of others)
+                                let edges = edges
+                                    || starts
+                                        && ends
+                                        && is_line_of_its_own(node, &nodes[styled])
+                                        && !has_content((nodes, root), inside())
+                                        && (has_line(builder, &line_ends, last_on_line)
+                                            || *has_more.get_or_insert_with(|| {
+                                                super::line_ends::has_more((nodes, root), &pending)
+                                            }));
                                 let of = |end| crate::node::InlineEdge { node: node_id, end };
                                 let edge = |end: bool| InlineBox {
                                     id: of(end).id(),

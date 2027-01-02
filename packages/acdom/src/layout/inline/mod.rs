@@ -1460,10 +1460,15 @@ mod tests {
             format!("<img width=1 height=1>{icon}"),
             format!("{icon}<br>"),
             "a<i style='line-height: 40px'><b></b></i>".to_string(),
+            // (white space that goes)
+            "a<i style='line-height: 40px'> </i>".to_string(),
+            "<i style='line-height: 40px'> </i>a".to_string(),
+            "a<b><i style='line-height: 40px'> </i></b> <br>".to_string(),
         ] {
             assert_eq!(high(&content), 40.0, "{content}");
         }
         assert_eq!(high("a<i style='vertical-align: 5px'></i>"), 29.0);
+        assert_eq!(high("a<i style='vertical-align: 5px'> </i>"), 29.0);
         // alone it is on no line
         assert_eq!(high(icon), 0.0);
         assert_eq!(high(&format!("a<br>{icon}")), 24.0);
