@@ -748,6 +748,10 @@ impl LayoutPassState<'_> {
                 .and_then(|element| element.inline_layout_data.as_deref())
                 .and_then(em_of);
             pair.own = lines.unwrap_or(pair.own);
+            // (one without a line takes no room)
+            if output.size.height == 0.0 {
+                pair.own = Extent::default();
+            }
             // (what has something around it is around all of the font, in Chrome)
             if let Some(whole) = whole.filter(|_| is_box) {
                 pair.own = whole;
@@ -1261,6 +1265,13 @@ mod tests {
             boxes(html),
             ["p 0 0 240 80", "a 0 48 24 23", "r 0 40 24 11"]
         );
+        // (an empty one needs none, whatever its font)
+        for of in ["", " ", "<b></b>"] {
+            let html = format!(
+                "<div id=p style='line-height: 20px'>ab<br><ruby>ab<rt style='font-size: 50px'>{of}</rt></ruby></div>"
+            );
+            assert_eq!(boxes(&html), ["p 0 0 240 40"], "{of:?}");
+        }
     }
 
     #[test]
