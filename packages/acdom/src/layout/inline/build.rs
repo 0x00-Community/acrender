@@ -209,6 +209,8 @@ struct TextElements {
     apart: Vec<(NodeId, Asks)>,
     /// Whether some of the text wraps and some does not
     wraps_differ: bool,
+    /// Whether an inline element in it is not on the baseline of what it is in
+    lifted: bool,
 }
 
 /// What the letters of a text are apart by: the tabs in it, the ruby and the punctuation
@@ -759,6 +761,11 @@ fn build_with_marks(
     text_layout.strut = (style.filter(|_| text_layout.has_boxes_at_ends())).map_or(0.0, |style| {
         crate::font_metrics::text_line(font_ctx, style, scale).height * scale
     });
+    let may_lift = elements.lifted && first_line_style.is_none();
+    text_layout.lifted = (may_lift
+        .then(|| super::Lifted::find(nodes, inline_context_root_node_id, font_ctx, scale)))
+    .flatten()
+    .map(Box::new); // acrender
     text_layout.rubies = ruby.done(&text_layout.layout); // acrender
     text_layout.clones = super::clones::Clones::find(&text_layout.layout); // acrender
     let boxes = || (text_layout.layout.inline_boxes()).map(|ibox| (ibox.id, ibox.index));
@@ -884,6 +891,7 @@ fn build_with_marks(
                             }
                             continue;
                         }
+                        elements.lifted |= crate::node::shifts_off_baseline(node);
                         elements.wraps_differ |=
                             node.style().is_some_and(|style| wraps(style) != root_wraps)
                                 || (!root_wraps && element.name.local == local_name!("wbr"));

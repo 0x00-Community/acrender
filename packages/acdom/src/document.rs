@@ -4834,8 +4834,8 @@ mod geometry_tests {
                 .as_ref()
                 .unwrap();
             let baseline = |line: usize| {
-                10.0 + (text.block_offset + text.layout.get(line).unwrap().metrics().baseline)
-                    as f64
+                let on_line = text.layout.get(line).unwrap().metrics().baseline;
+                10.0 + (text.block_offset + on_line + text.line_part(line)) as f64
             };
             assert_eq!(
                 lines[1].0 - baseline(1),

@@ -3,6 +3,8 @@
 //! under each other as high as they are (three of `line-height: 19.2px` end at 57.6px), and are
 //! rounded together with the box when they are painted.
 
+use super::Lifted;
+use crate::NodeId;
 use crate::maps::HashMap;
 
 use crate::node::{LineSpace, TextBrush, TextLayout};
@@ -34,13 +36,13 @@ fn at_ends(layout: &Layout<TextBrush>) -> HashMap<u64, (bool, f32)> {
     boxes.collect()
 }
 
-/// How much higher `line` is than Parley has it, which rounds the heights of the boxes `at_ends`, and whether
-/// it is so over its baseline
+/// How much higher `line` is than Parley has it, which rounds the heights of the boxes `at_ends`: over its
+/// baseline and under it
 fn left_out(
     line: &Line<'_, TextBrush>,
     strut: f32,
     at_ends: &HashMap<u64, (bool, f32)>,
-) -> (f32, bool) {
+) -> (f32, f32) {
     let (mut tops, mut bottoms, mut others) = (0.0_f32, 0.0_f32, strut);
     for item in line.items() {
         if let PositionedLayoutItem::InlineBox(item) = item {
@@ -55,14 +57,19 @@ fn left_out(
     let more = tops.max(bottoms).max(others) - known;
     // (what else is in the line may make it higher)
     match more.abs() <= 0.5 && tops.max(bottoms) > others {
-        true => (more, bottoms.round() > tops.max(others).round()),
-        false => (0.0, false),
+        true if bottoms.round() > tops.max(others).round() => (more, 0.0),
+        true => (0.0, more),
+        false => (0.0, 0.0),
     }
 }
 
 /// How far (device px) under where `layout`, whose lines are as high as `strut` at least, has them its lines
 /// are; nothing when none is. Some of them start where `moved` says, which parley rounded
-fn parts_of(layout: &Layout<TextBrush>, strut: f32, moved: &[(usize, f64)]) -> Vec<LinePart> {
+fn parts_of(
+    layout: &Layout<TextBrush>,
+    strut: f32,
+    (moved, lifted): (&[(usize, f64)], Option<&Lifted>),
+) -> Vec<LinePart> {
     let at_ends = at_ends(layout);
     let mut end: Option<(f64, f64)> = None;
     let mut parts: Vec<LinePart> = Vec::new();
@@ -73,14 +80,16 @@ fn parts_of(layout: &Layout<TextBrush>, strut: f32, moved: &[(usize, f64)]) -> V
         let moved = (moved.iter()).find_map(|(of, top)| (*of == index).then_some((*top, *top)));
         let start = (moved.or(end)).filter(|(_, theirs)| theirs.round() == top);
         let start = start.unwrap_or((top, top));
-        let (more, is_over) = match at_ends.is_empty() {
-            true => (0.0, false),
-            false => left_out(&line, strut, &at_ends),
+        let (over, under) = match (at_ends.is_empty(), lifted) {
+            (true, None) => (0.0, 0.0),
+            (true, Some(lifted)) => lifted.left_out(&line),
+            (false, _) => left_out(&line, strut, &at_ends),
         };
+        let more = over + under;
         let part = (start.0 - top) as f32;
         let part = LinePart {
             top: part,
-            content: if is_over { part + more } else { part },
+            content: part + over,
             bottom: part + more,
         };
         if part != LinePart::default() {
@@ -104,9 +113,20 @@ impl TextLayout {
     pub(super) fn measure_line_parts(&mut self, frame: acss_taffy::Frame) {
         let is_across = !frame.is_vertical() && !LineSpace::is_upside_down(frame);
         self.line_parts = match is_across {
-            true => parts_of(&self.layout, self.strut, &self.moved_lines),
+            true => {
+                let lifted = self.lifted.as_deref();
+                parts_of(&self.layout, self.strut, (&self.moved_lines, lifted))
+            }
             false => Vec::new(),
         };
+    }
+
+    /// How far (device px) under where parley has it what an inline element moved by a part of a pixel has
+    /// on its line is, besides what the line is (see [`line_part`](Self::line_part))
+    pub fn rest_of(&self, id: NodeId) -> f32 {
+        let is_across = !self.frame.is_vertical() && !LineSpace::is_upside_down(self.frame);
+        let lifted = self.lifted.as_deref().filter(|_| is_across);
+        lifted.map_or(0.0, |lifted| lifted.rest_of(id))
     }
 
     /// How far (device px) under where parley has it what stands on the baseline of the `index`th line is: up
@@ -139,11 +159,17 @@ impl TextLayout {
         self.line_parts.iter().map(of).sum()
     }
 
-    /// How far under where it comes to by itself text on `baseline` in the `index`th line is painted, in a box
-    /// whose text is `drop` under a whole pixel (all device px): on a whole pixel. Blink rounds the place of the
-    /// box the text is in and puts the text as far under it as it is: that of the inline element that is `over`
-    /// its text, or the line
-    pub fn moved_with_box(&self, index: usize, baseline: f32, over: Option<f32>, drop: f32) -> f32 {
+    /// How far under where it comes to by itself the text of `of` on `baseline` in the `index`th line is
+    /// painted, in a box whose text is `drop` under a whole pixel (all device px): on a whole pixel. Blink
+    /// rounds the place of the box the text is in and puts the text as far under it as it is: that of the
+    /// inline element `around`, with how far it is over its text, or the line
+    pub fn moved_with_box(
+        &self,
+        (index, of): (usize, NodeId),
+        baseline: f32,
+        around: Option<(NodeId, f32)>,
+        drop: f32,
+    ) -> f32 {
         if self.frame.is_vertical() || LineSpace::is_upside_down(self.frame) {
             return 0.0;
         }
@@ -152,13 +178,19 @@ impl TextLayout {
         };
         let units = |px: f32| (f64::from(px) * UNITS).round() / UNITS;
         let round = |px: f64| (px + 0.5).floor();
-        let base = units(drop + self.line_part(index));
+        let base = units(drop + self.line_part(index) + self.rest_of(of));
         let baseline = units(baseline);
-        let top = match over {
-            Some(over) => baseline - units(over),
-            None => units(line.metrics().block_min_coord),
+        let top = match around {
+            Some((around, over)) => {
+                base + units(self.rest_of(around) - self.rest_of(of)) + baseline - units(over)
+            }
+            None => {
+                let part = self.line_parts.get(index).map_or(0.0, |part| part.top);
+                units(drop + part) + units(line.metrics().block_min_coord)
+            }
         };
-        (round(round(base + top) + baseline - top) - (base + baseline)) as f32
+        let text = base + baseline;
+        (round(round(top) + text - top) - text) as f32
     }
 
     /// Where (layout units) the `index`th line ends

@@ -15,6 +15,7 @@ mod hyphens; // acrender
 mod initial_letter; // acrender
 mod justify; // acrender
 mod layout;
+mod lifted; // acrender
 mod line_ends; // acrender
 mod line_tops; // acrender
 mod raised; // acrender
@@ -38,6 +39,7 @@ pub use hyphens::SoftHyphens; // acrender
 pub(crate) use initial_letter::{InitialLetter, initial_letter}; // acrender
 #[cfg(test)]
 pub(crate) use layout::ceil_to_layout_unit;
+pub(crate) use lifted::Lifted; // acrender
 pub use ruby::Rubies; // acrender
 pub(crate) use ruby::is_ruby; // acrender
 #[cfg(feature = "floats")]
@@ -884,16 +886,10 @@ mod tests {
             let heights: Vec<f32> = (0..rows.len())
                 .map(|i| {
                     let id = doc.get_element_by_id(&format!("r{i}")).unwrap();
-                    doc.nodes[id].final_layout().size.height
+                    doc.nodes[id].unrounded_layout().size.height
                 })
                 .collect();
-            let chrome: Vec<f32> = rows
-                .iter()
-                .map(|row| {
-                    let height = [row.2, row.3][at] as f32;
-                    (height * scale).round() / scale
-                })
-                .collect();
+            let chrome: Vec<f32> = (rows.iter()).map(|row| [row.2, row.3][at] as f32).collect();
             assert_eq!(heights, chrome, "at {scale}x");
         }
     }

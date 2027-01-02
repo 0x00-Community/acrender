@@ -142,3 +142,17 @@ fn a_change_of_the_lines_paints_the_text_in_the_blocks_again() {
     assert_eq!(set(&mut doc, "underline blue"), (many, 1));
     assert_eq!(set(&mut doc, "none"), (0, 0));
 }
+
+/// One line goes on under what `vertical-align` moves by a part of a pixel, wherever the block starts
+#[test]
+fn a_line_is_one_under_what_is_moved_by_a_part_of_a_pixel() {
+    for top in [0.0, 0.3, 0.5, 0.7] {
+        for (around, inside) in [("", "class=u"), ("class=u", "")] {
+            let html = format!(
+                "<div {around} style='padding-top: {top}px'>\
+                 <i {inside}>x<b style='vertical-align: 5.25px'>y</b>z</i></div>"
+            );
+            assert_eq!(rows(&html), [0], "{html}");
+        }
+    }
+}

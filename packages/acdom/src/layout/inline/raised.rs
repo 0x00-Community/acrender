@@ -25,7 +25,7 @@ enum From {
 pub(crate) struct RaisedBoxes(HashMap<u64, (From, f32)>);
 
 /// `px` in Blink's `LayoutUnit`s, cut (all but what a float is out by)
-fn cut(px: f32) -> f32 {
+pub(super) fn cut(px: f32) -> f32 {
     ((px * 64.0) + 0.01_f32.copysign(px)).trunc() / 64.0
 }
 

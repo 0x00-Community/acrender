@@ -88,6 +88,8 @@ pub struct TextLayout {
     pub whole: Option<(f32, f32)>,
     /// acrender: how high (layout units) its lines are at least, where they have atomic boxes at their ends
     pub(crate) strut: f32,
+    /// acrender: its inline elements that are moved by a part of a pixel, with what they make of its lines
+    pub(crate) lifted: Option<Box<crate::layout::inline::Lifted>>,
     /// acrender: how far (layout units) under where parley has them the lines are (see
     /// [`line_part`](Self::line_part))
     pub(crate) line_parts: Vec<crate::layout::inline::LinePart>,

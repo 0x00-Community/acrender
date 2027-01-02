@@ -126,6 +126,11 @@ impl<'a> Moves<'a> {
     }
 }
 
+/// acrender: `shift` (device px) in 64ths
+fn in_units(shift: Vec2) -> [i64; 2] {
+    [shift.x, shift.y].map(|px| (px * 64.0).round() as i64)
+}
+
 /// A piece on the line `line`, from `start`, of an edge-less element: which one of `pieces` it is.
 /// `lines_of` has the first and the last line of each
 fn place_piece(
@@ -1182,7 +1187,7 @@ pub(crate) struct DrawTextContext {
     deco_boxes: Vec<LineDecoration>,
     /// acrender: where each element's piece of the line (by how far a span moves it) is in
     /// `deco_boxes`
-    deco_at: HashMap<(NodeId, bool, [u64; 2]), usize>,
+    deco_at: HashMap<(NodeId, bool, [i64; 2]), usize>,
     ink: InkCache,
     /// acrender: glyph colour for the next stroke_text instead of the runs' own (an input's placeholder)
     pub(crate) color: Option<Color>,
@@ -1652,7 +1657,9 @@ pub(crate) fn stroke_text<'a>(
                     entry.in_lines = around.is_some() || at.id == inline_root_id;
                     if let Some(around) = around.filter(|_| at.id != inline_root_id) {
                         let node = doc.get_node(at.id);
-                        entry.over = node.and_then(|node| node.over_text(basis)).or(around.over);
+                        let own = (node.zip(doc.get_node(inline_root_id)).zip(root_text))
+                            .and_then(|((node, root), text)| node.over_text(root, text, basis));
+                        entry.around = own.map(|over| (at.id, over)).or(around.around);
                     }
                     if entry.decoration.is_some() {
                         decorated.push(stack.len());
@@ -1702,10 +1709,19 @@ pub(crate) fn stroke_text<'a>(
                 let shown = run_style.is_none_or(|own| self::shown(own));
                 // acrender: moved with the relatively positioned spans it is in
                 let mut moved = moves.of(style.brush.id);
+                // (besides what `vertical-align` moves it by, which the lines of what it is in do not
+                // follow)
+                let mut carried = moved;
                 if let Some(text) = root_text {
-                    let over = stack.last().and_then(|entry| entry.over);
-                    let over = over.map(|over| over * scale as f32);
-                    let with_box = text.moved_with_box(index, glyph_run.baseline(), over, drop);
+                    carried.y -= f64::from(text.rest_of(style.brush.id));
+                    let around = stack.last().and_then(|entry| entry.around);
+                    let around = around.map(|(id, over)| (id, over * scale as f32));
+                    let with_box = text.moved_with_box(
+                        (index, style.brush.id),
+                        glyph_run.baseline(),
+                        around,
+                        drop,
+                    );
                     moved.y += f64::from(with_box);
                 }
                 let across = match named {
@@ -1836,13 +1852,25 @@ pub(crate) fn stroke_text<'a>(
                     let entry = &stack[at];
                     // acrender: the runs a span moves have their own piece of the line
                     // (as a key: a zero is a zero whatever its sign)
-                    let shift = [(moved.x + 0.0).to_bits(), (moved.y + 0.0).to_bits()];
-                    let key = (entry.node_id, entry.first_line, shift);
+                    let key = (entry.node_id, entry.first_line, in_units(carried));
+                    let is_own =
+                        entry.node_id == run_node_id && entry.first_line == style.brush.first_line;
                     let idx = *deco_at.entry(key).or_insert_with(|| {
+                        let is_inline = (doc.get_node(entry.node_id))
+                            .is_some_and(|node| node.is_non_atomic_inline());
+                        let shift = match root_text.filter(|_| !is_inline && !is_own) {
+                            Some(text) => {
+                                let at = (index, inline_root_id);
+                                let baseline = line.metrics().baseline;
+                                let with_box = text.moved_with_box(at, baseline, None, drop);
+                                carried + Vec2::new(0.0, with_box.into())
+                            }
+                            None => moved,
+                        };
                         deco_boxes.push(LineDecoration {
                             node_id: entry.node_id,
                             first_line: entry.first_line,
-                            shift: moved,
+                            shift,
                             deco: entry.decoration.clone().unwrap(),
                             covered: Vec::new(),
                             own: None,
@@ -1862,8 +1890,9 @@ pub(crate) fn stroke_text<'a>(
                     }
                     // A run whose innermost node is the box itself is the box's own text, so
                     // its font is the one Firefox positions and sizes the decoration with.
-                    if entry.node_id == run_node_id && entry.first_line == style.brush.first_line {
+                    if is_own {
                         acc.own = Some(geometry.clone());
+                        acc.shift = moved;
                     }
                 }
             }
@@ -1873,8 +1902,7 @@ pub(crate) fn stroke_text<'a>(
         // under the text next to those that its annotation is over
         if !deco_boxes.is_empty() {
             for (ruby, x0, x1) in rooms {
-                let moved = moves.of(ruby);
-                let shift = [(moved.x + 0.0).to_bits(), (moved.y + 0.0).to_bits()];
+                let shift = in_units(moves.of(ruby));
                 let mut at = Some(ruby);
                 while let Some(id) = at {
                     for first_line in [false, true] {

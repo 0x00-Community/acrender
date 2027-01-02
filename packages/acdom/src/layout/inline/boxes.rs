@@ -171,7 +171,7 @@ impl LayoutPassState<'_> {
     /// positioned span they are in
     pub(crate) fn inline_span_shifts(
         &self,
-        root_id: NodeId,
+        (root_id, text): (NodeId, &crate::node::TextLayout),
         content: Size<f32>,
         definite_height: bool,
     ) -> (HashMap<NodeId, taffy::Point<f32>>, crate::node::SpanLayers) {
@@ -190,6 +190,9 @@ impl LayoutPassState<'_> {
         // (node, the shift of its parent, the layer it is in); the children of a node are pushed
         // in reverse, so that they are taken in tree order
         let mut pending: Vec<(NodeId, taffy::Point<f32>, Option<NodeId>)> = Vec::new();
+        // (what is in a span moved by a part of a pixel moves with it)
+        let mut rests: HashMap<NodeId, f32> = HashMap::default();
+        let scale = text.layout.scale();
         let in_flow = |node: &crate::Node| self.nodes.inline_content(root_id, node).into_iter();
         pending.extend(in_flow(root).rev().map(|id| (id, taffy::Point::ZERO, None)));
         while let Some((id, shift, layer)) = pending.pop() {
@@ -218,7 +221,21 @@ impl LayoutPassState<'_> {
                     }),
                 false => shift,
             };
-            if shift != taffy::Point::ZERO {
+            if text.lifted.is_some() {
+                let rest = match span {
+                    true => text.rest_of(id) / scale,
+                    false => (node.parent.and_then(|at| rests.get(&at)))
+                        .copied()
+                        .unwrap_or_default(),
+                };
+                if rest != 0.0 {
+                    rests.insert(id, rest);
+                    let y = shift.y + rest;
+                    shifts.insert(id, taffy::Point { x: shift.x, y });
+                } else if shift != taffy::Point::ZERO {
+                    shifts.insert(id, shift);
+                }
+            } else if shift != taffy::Point::ZERO {
                 shifts.insert(id, shift);
             }
             let layer = match span && node.is_layered_inline() {

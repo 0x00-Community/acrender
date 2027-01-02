@@ -1638,7 +1638,8 @@ impl LayoutPassState<'_> {
         if inputs.run_mode == RunMode::PerformLayout {
             let content = final_size - content_box_inset.sum_axes();
             let definite_height = node_size.height.is_some();
-            let (shifts, layers) = self.inline_span_shifts(node_id, content, definite_height);
+            let (shifts, layers) =
+                self.inline_span_shifts((node_id, &inline_layout), content, definite_height);
             inline_layout.span_shifts = shifts;
             // acrender: their ink is worked out with the overflow (`resolve_transforms`), which
             // visits every box laid out

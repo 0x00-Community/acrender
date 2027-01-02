@@ -3178,16 +3178,18 @@ impl Node {
     }
 
     /// acrender: how far its border box is over its text (CSS px) where this inline element has a box of
-    /// its own in the lines, as Blink makes one for: a margin, border, padding, background or
-    /// `vertical-align`; percentages of `basis`
-    pub fn over_text(&self, basis: f32) -> Option<f32> {
-        let style = self.style()?;
+    /// its own in the lines of `inline_root` ([`is_box_in`](Self::is_box_in)), as one with a border, or
+    /// with something in it that `vertical-align` moves; percentages of `basis`
+    pub fn over_text(
+        &self,
+        inline_root: &Node,
+        text: &crate::node::TextLayout,
+        basis: f32,
+    ) -> Option<f32> {
+        self.style()?;
         let edges = self.inline_edges(basis);
         let is_box = edges.iter().any(|sides| *sides != taffy::Rect::ZERO)
-            || style.groups.background_color().resolve(style.color()).alpha != 0.0
-            || (style.groups.background_image().0.iter())
-                .any(|image| !matches!(image, acss::values::image::ImageOf::None))
-            || crate::node::shifts_off_baseline(self);
+            || self.is_box_in(inline_root, text);
         let [_, border, padding] = edges;
         is_box.then_some(border.top + padding.top)
     }
