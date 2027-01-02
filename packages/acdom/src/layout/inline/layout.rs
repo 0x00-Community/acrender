@@ -897,6 +897,7 @@ impl LayoutPassState<'_> {
                 }
             }
             breaker.finish();
+            inline_layout.moved_lines = Vec::new();
             narrow_ends.extend(spacing.into_iter().flat_map(|spacing| spacing.found()));
             if std::mem::take(&mut first_line)
                 && let Some(chars) = self.close_first_line(
@@ -1041,6 +1042,7 @@ impl LayoutPassState<'_> {
             }
 
             let mut lines_done = 0;
+            let (mut moved_lines, mut end_of_line) = (Vec::new(), 0.0);
             loop {
                 let forced = forced_line(&forced_lines, lines_done);
                 if let (Some(chars), Some(clones)) = (forced, &mut clones) {
@@ -1199,6 +1201,10 @@ impl LayoutPassState<'_> {
                     continue;
                 }
                 clamping.ended(lines_done, line.as_ref());
+                if let Some(line) = line.as_ref().filter(|it| it.line_y_start != end_of_line) {
+                    moved_lines.push((lines_done, line.line_y_start));
+                }
+                end_of_line = breaker.state().line_y();
                 lines_done += 1;
                 if lines.initial.is_some() {
                     let left = (line.as_ref()).and_then(|line| lines.fits_letter(line, hyphen));
@@ -1246,6 +1252,7 @@ impl LayoutPassState<'_> {
                 }
             }
             breaker.finish();
+            inline_layout.moved_lines = moved_lines;
             narrow_ends.extend(spacing.into_iter().flat_map(|spacing| spacing.found()));
             if std::mem::take(&mut first_line)
                 && let Some(chars) = self.close_first_line(
@@ -2297,7 +2304,11 @@ fn place_as(
         state.set_line_x(start + moved.x * scale);
         state.set_layout_max_advance((width + super::slack(scale)).max(advance));
         state.set_line_max_advance(advance);
-        state.set_line_y(f64::from(top + moved.y * scale));
+        let by = moved.y * scale;
+        state.set_line_y(f64::from(top + by));
+        for (_, start) in inline.moved_lines.iter_mut().filter(|it| it.0 == index) {
+            *start += f64::from(by);
+        }
         if let Some(chars) = forced_line(&forced, index) {
             if breaker.break_next_with_length(chars).is_none() {
                 break;

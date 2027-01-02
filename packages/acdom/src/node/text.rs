@@ -91,6 +91,8 @@ pub struct TextLayout {
     /// acrender: how far (layout units) under where parley has them the lines are (see
     /// [`line_part`](Self::line_part))
     pub(crate) line_parts: Vec<crate::layout::inline::LinePart>,
+    /// acrender: where (layout units) the lines start that floats moved down, before parley rounds that
+    pub(crate) moved_lines: Vec<(usize, f64)>,
     /// acrender: a new value (unique in the document) whenever the text is rebuilt or its lines
     /// re-broken / re-aligned, so cached paint fragments can tell (see blitz-paint `PaintCache`)
     pub generation: u64,

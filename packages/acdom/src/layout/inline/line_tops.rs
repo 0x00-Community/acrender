@@ -61,8 +61,8 @@ fn left_out(
 }
 
 /// How far (device px) under where `layout`, whose lines are as high as `strut` at least, has them its lines
-/// are; nothing when none is
-fn parts_of(layout: &Layout<TextBrush>, strut: f32) -> Vec<LinePart> {
+/// are; nothing when none is. Some of them start where `moved` says, which parley rounded
+fn parts_of(layout: &Layout<TextBrush>, strut: f32, moved: &[(usize, f64)]) -> Vec<LinePart> {
     let at_ends = at_ends(layout);
     let mut end: Option<(f64, f64)> = None;
     let mut parts: Vec<LinePart> = Vec::new();
@@ -70,7 +70,8 @@ fn parts_of(layout: &Layout<TextBrush>, strut: f32) -> Vec<LinePart> {
         let metrics = line.metrics();
         let top = f64::from(metrics.block_min_coord);
         // (one that is not right under the one before it, as beside floats, is at a place of its own)
-        let start = end.filter(|(_, theirs)| theirs.round() == top);
+        let moved = (moved.iter()).find_map(|(of, top)| (*of == index).then_some((*top, *top)));
+        let start = (moved.or(end)).filter(|(_, theirs)| theirs.round() == top);
         let start = start.unwrap_or((top, top));
         let (more, is_over) = match at_ends.is_empty() {
             true => (0.0, false),
@@ -103,7 +104,7 @@ impl TextLayout {
     pub(super) fn measure_line_parts(&mut self, frame: acss_taffy::Frame) {
         let is_across = !frame.is_vertical() && !LineSpace::is_upside_down(frame);
         self.line_parts = match is_across {
-            true => parts_of(&self.layout, self.strut),
+            true => parts_of(&self.layout, self.strut, &self.moved_lines),
             false => Vec::new(),
         };
     }
@@ -328,6 +329,21 @@ mod tests {
         let top = 0.296875 + 19.203125 * 3.0;
         assert_eq!(edges(&doc, "b").0, top);
         assert_eq!(edges(&doc, "i"), (top + 19.203125, top + 24.203125));
+    }
+
+    /// Chrome 159
+    #[test]
+    #[cfg(feature = "floats")]
+    fn a_line_under_a_float_starts_where_that_ends() {
+        let lines = "<i style='display: inline-block; height: 30px; width: 200px'></i><br>\
+             <b style='display: inline-block; height: 30px; width: 200px'></b>";
+        let float = "<u style='float: left; height: 20.3px; width: 300px'></u>";
+        let (alone, moved) = (doc(lines), doc(&format!("{float}{lines}")));
+        let under = edges(&moved, "u").1;
+        assert_eq!(under, 20.59375);
+        assert_eq!(edges(&moved, "i"), (under, under + 30.0));
+        let apart = |doc| edges(doc, "b").0 - edges(doc, "i").0;
+        assert_eq!(apart(&moved), apart(&alone));
     }
 
     #[test]
