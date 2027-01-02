@@ -991,14 +991,8 @@ impl LayoutPassState<'_> {
                                     .border()
                                     .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
                             drop(style);
-                            let text = input.and_then(|i| match i.editor.raw_text().is_empty() {
-                                true => i
-                                    .placeholder
-                                    .as_ref()
-                                    .and_then(|p| p.try_layout())
-                                    .or(i.editor.try_layout()),
-                                false => i.editor.try_layout(),
-                            });
+                            // (that of its value: a placeholder in another font moves nothing)
+                            let text = input.and_then(|i| i.editor.try_layout());
                             let scale = self.doc.viewport.scale();
                             let baseline = text.and_then(|t| {
                                 let height = output.size.height;
@@ -1953,6 +1947,37 @@ mod form_control_tests {
             "{} vs {big}",
             text_baseline(&doc, "i2")
         );
+    }
+
+    /// Chrome 159: an empty field is where it is with a value, whatever its placeholder looks like
+    #[test]
+    fn a_placeholder_moves_no_field() {
+        for css in ["font-size: 30px", "font-size: 8px", "line-height: 40px", ""] {
+            for field in ["", "font: 13px/16px 'Go Mono'", "height: 50px"] {
+                let doc = load(&format!(
+                    "<style>body {{ font: 20px/40px 'Go Mono' }} i {{ display: inline-block }}
+                     input {{ {field} }} input::placeholder {{ {css} }}</style>
+                     <input id=a placeholder=one><i></i><input id=b placeholder=one value=x>"
+                ));
+                assert_eq!(rect(&doc, "a").1, rect(&doc, "b").1, "{css}; {field}");
+            }
+        }
+    }
+
+    /// Chrome 159: `align-content` is for the lines of a button that is a flex or a grid container only
+    #[test]
+    fn the_contents_of_a_button_are_in_its_middle() {
+        let place = |css: &str| {
+            let doc = load(&format!(
+                "<style>button {{ font: 20px/30px 'Go Mono'; height: 100px; border: 0; padding: 0;
+                 {css} }} b {{ display: block; height: 20px }}</style><button id=b><b id=x></b></button>"
+            ));
+            rect(&doc, "x").1 - rect(&doc, "b").1
+        };
+        assert_eq!(place(""), 40.0);
+        assert_eq!(place("align-content: start"), 40.0);
+        assert_eq!(place("display: block; align-content: end"), 40.0);
+        assert_eq!(place("display: grid; align-content: end"), 80.0);
     }
 
     /// Chrome 159, and not its margin; a slider whose thumb or track the page styles hung below the line

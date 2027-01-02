@@ -1386,10 +1386,10 @@ impl<T: Deref<Target = ComputedStyle>> taffy::BlockContainerStyle for TaffyAcssS
         let display = self.effective_display();
         let align_content = convert::content_alignment(*self.style.groups.align_content(), display);
         let normal = align_content.keyword() == taffy::AlignContentKeyword::Normal;
-        if normal
-            && self
-                .flags
-                .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT)
+        // (the contents of a button are in its middle whatever it says, as in Chrome)
+        if self
+            .flags
+            .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT)
             && matches!(
                 display,
                 Display::Pair {
