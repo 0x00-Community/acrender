@@ -446,10 +446,6 @@ select:where(:-acss-list-box) {
     border-radius: 2px;
 }
 
-select:focus {
-    outline: 2px solid #4D90FE;
-}
-
 select:disabled {
     color: light-dark(GrayText, #AAAAAA);
     border-color: rgba(118, 118, 118, 0.3);
@@ -486,15 +482,6 @@ select:-acss-base-select {
     cursor: default;
     user-select: none;
     opacity: 1;
-}
-
-select:-acss-base-select:focus {
-    outline: none;
-}
-
-select:-acss-base-select:focus-visible,
-option:-acss-base-select:focus-visible {
-    outline: auto 1px #4D90FE;
 }
 
 select:enabled:-acss-base-select:hover,
@@ -627,11 +614,6 @@ input:is([type="date" i], [type="month" i], [type="week" i], [type="time" i], [t
     font-family: monospace;
     padding: 0;
     padding-inline-start: 1px;
-}
-
-input:focus,
-textarea:focus {
-    outline: 2px solid #4D90FE;
 }
 
 button,
@@ -1465,7 +1447,27 @@ canvas {
     user-select: none;
 }
 
+/* acrender: the focus ring of Chrome's sheets */
+*|*:focus-visible {
+    outline: auto 1px -webkit-focus-ring-color;
+}
+
+svg|*:focus-visible {
+    outline-width: 5px;
+}
+
+*:any-link:focus-visible {
+    outline-offset: 1px;
+}
+
+input:is([type="checkbox" i], [type="radio" i]):focus-visible {
+    outline-offset: 2px;
+}
+
 iframe:focus-visible,
+frame:focus-visible,
+object:focus-visible,
+embed:focus-visible,
 body:focus-visible,
 html:focus-visible {
     /* These elements historically don't show outlines when focused by default.
