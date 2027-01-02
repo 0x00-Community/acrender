@@ -1333,7 +1333,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
             CaseTransform::from_style(s, language)
         }),
     };
-    let own = look(style.as_ref());
+    let mut own = look(style.as_ref());
     let of_placeholder = look(placeholder_style.as_ref().or(style.as_ref()));
 
     let initial_text = if is_multiline {
@@ -1362,6 +1362,9 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     let SpecialElementData::TextInput(text_input_data) = &mut element.special_data else {
         unreachable!();
     };
+
+    text_input_data.own_line.0 = own.style.line_height;
+    own.style.line_height = text_input_data.shown_line();
 
     // acrender: what is shown for the text is of the style
     let selected = text_input_data.set_transform(own.transform.clone());

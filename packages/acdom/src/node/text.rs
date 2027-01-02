@@ -634,6 +634,9 @@ pub struct TextInputData {
     /// acrender: one line of the field's text (CSS px), from its font's metrics when
     /// `line-height` is `normal`
     pub line_height: f32,
+    /// acrender: the `line-height` of a one-line field, and whether its font makes its line instead
+    /// ([`Self::line_by_font`])
+    pub(crate) own_line: (parley::LineHeight, bool),
     /// acrender: the style of `::placeholder`, which the placeholder is laid out and painted with
     pub placeholder_style: Option<std::sync::Arc<acss::ComputedStyle>>,
     /// acrender: the marks that the field's lines and its placeholder's end in where they are cut
@@ -675,9 +678,34 @@ impl TextInputData {
             char_width: 0.0,
             extra_width: 0.0,
             line_height: 0.0,
+            own_line: (parley::LineHeight::NORMAL, false),
             placeholder_style: None,
             marks: [None, None],
             changed: None,
+        }
+    }
+
+    /// acrender: lays out the line of the field as high as its font has it, or else as high as its
+    /// `line-height` says
+    pub(crate) fn line_by_font(
+        &mut self,
+        by_font: bool,
+        font_ctx: &mut parley::FontContext,
+        layout_ctx: &mut parley::LayoutContext<TextBrush>,
+    ) {
+        if self.own_line.1 != by_font {
+            self.own_line.1 = by_font;
+            let line = parley::StyleProperty::LineHeight(self.shown_line());
+            self.editor.edit_styles().insert(line);
+            self.editor.refresh_layout(font_ctx, layout_ctx);
+        }
+    }
+
+    /// acrender: the `line-height` that the line of the field is laid out with
+    pub(crate) fn shown_line(&self) -> parley::LineHeight {
+        match self.own_line {
+            (_, true) => parley::LineHeight::NORMAL,
+            (own, false) => own,
         }
     }
 

@@ -395,7 +395,7 @@ fn share_before(style: &ComputedStyle, rtl: bool) -> f32 {
 mod tests {
     use super::InField;
     use crate::traits::shell::{ColorScheme, Viewport};
-    use crate::{BaseDocument, DocumentConfig, test_html};
+    use crate::{BaseDocument, DocumentConfig, qual_name, test_html};
 
     /// Chrome 159: a field ends its text in what its `text-overflow` says, but while it has the focus;
     /// so it does its placeholder's, unless that says something else
@@ -434,6 +434,46 @@ mod tests {
         doc.clear_focus();
         doc.resolve(0.0);
         assert!(mark(&doc, "a", false).is_some());
+    }
+
+    /// Chrome 159: the font makes the line of a field whose `line-height` is no more than the font size,
+    /// and of one that is higher than it or as high as a percentage says
+    #[test]
+    fn a_field_has_the_line_height_it_is_low_enough_for() {
+        let mut doc = laid_out(
+            "<style>input { font: 20px/40px 'Go Mono'; height: auto; box-sizing: border-box }</style>\
+             <div style='height: 100px'><input id=plain value=x><input id=as style='height: 40px' value=x>\
+             <input id=higher style='height: 41px' value=x><input id=calc style='height: calc(20px + 30px)' value=x>\
+             <input id=part style='height: 50%' value=x><input id=least style='min-height: 60px' value=x>\
+             <input id=low style='line-height: 20px' value=x><input id=tight style='line-height: 21px' value=x></div>",
+        );
+        let lines = |doc: &BaseDocument, id: &str| {
+            let node = doc.get_node(doc.get_element_by_id(id).unwrap()).unwrap();
+            let input = node.element_data().unwrap().text_input_data().unwrap();
+            let text = input.editor.try_layout().unwrap().height();
+            (text, node.final_layout().size.height)
+        };
+        let font = lines(&doc, "low").0;
+        assert!(font > 21.0 && font < 30.0, "{font}");
+        for (id, line, height) in [
+            ("plain", 40.0, 40.0),
+            ("as", 40.0, 40.0),
+            ("higher", font, 41.0),
+            ("calc", font, 50.0),
+            ("part", font, 50.0),
+            ("least", 40.0, 60.0),
+            ("low", font, font),
+            ("tight", 21.0, 21.0),
+        ] {
+            assert_eq!(lines(&doc, id), (line, height), "{id}");
+        }
+        let higher = doc.get_element_by_id("higher").unwrap();
+        for (style, line) in [("height: 39px", 40.0), ("height: 45px", font)] {
+            doc.mutate()
+                .set_attribute(higher, qual_name!("style"), style);
+            doc.resolve(0.0);
+            assert_eq!(lines(&doc, "higher").0, line, "{style}");
+        }
     }
 
     fn laid_out(html: &str) -> BaseDocument {

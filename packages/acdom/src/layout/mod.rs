@@ -935,13 +935,36 @@ impl LayoutPassState<'_> {
                                 .and_then(select::parse_non_negative_integer)
                                 .filter(|&n| n > 0)
                                 .unwrap_or(20);
+                            // acrender: as in Blink (`TextControlInnerEditorElement`), the font makes the line
+                            // of a field whose `line-height` is no more than the font size, and of one that
+                            // is higher than it or as high as a percentage says
+                            let by_font = font_styles.is_some_and(|(font_size, line, normal)| {
+                                let node = &self.doc.nodes[dom_node_id(node_id)];
+                                let height = self.layout_style_of(node).size().height;
+                                let part =
+                                    !height.is_stretch() && height.into_raw().uses_percentage();
+                                let fixed = height.tag() == taffy::CompactLength::LENGTH_TAG;
+                                !normal
+                                    && (font_size >= line || part || fixed && height.value() > line)
+                            });
+                            let doc = &mut *self.doc;
+                            if let Some(input) = doc.nodes[dom_node_id(node_id)]
+                                .data
+                                .downcast_element_mut()
+                                .and_then(|el| el.text_input_data_mut())
+                            {
+                                let font_ctx = &mut doc.font_ctx.lock().unwrap();
+                                input.line_by_font(by_font, font_ctx, &mut doc.layout_ctx);
+                            }
                             // acrender: one with a button beside its text is as high as the higher
                             let container = self.doc.nodes[dom_node_id(node_id)].field_container();
                             let least = container.map_or(0.0, |id| self.height_of_field(id));
                             let node = &self.doc.nodes[dom_node_id(node_id)];
                             let input = node.element_data().and_then(|e| e.text_input_data());
-                            // acrender: a line of a field is never lower than its font's, as in Chrome
-                            let line = control_line_height(input).max(line_height_of_field(node));
+                            let line = match by_font {
+                                true => line_height_of_field(node),
+                                false => control_line_height(input),
+                            };
                             let (char_width, extra_width) = input
                                 .map(|i| (i.char_width, i.extra_width))
                                 .filter(|(w, _)| *w > 0.0)
