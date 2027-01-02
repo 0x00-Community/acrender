@@ -2944,7 +2944,10 @@ impl Node {
                 // acrender: the white space hanging at the line's end: collapsible white space there
                 // is in no fragment (an element with nothing else there gets an empty one where it
                 // starts), preserved white space is a fragment of its own
-                let strip = crate::node::hanging_white_space(&line, rtl);
+                let preserves =
+                    |brush: &crate::node::TextBrush| self.with(brush.id).preserves_white_space();
+                let before_edges = crate::node::white_space_before_edges(&line, rtl, preserves);
+                let strip = before_edges.or_else(|| crate::node::hanging_white_space(&line, rtl));
                 let before_ends = |x: f32, (s0, s1): (f32, f32)| match rtl {
                     true => x >= s1,
                     false => x <= s0,
@@ -3008,7 +3011,16 @@ impl Node {
                             if !inside.contains_key(&id) {
                                 continue;
                             }
-                            let (x0, x1) = (inline_box.x, inline_box.x + inline_box.width);
+                            let x0 = match before_edges {
+                                Some((s0, s1)) if rtl && inline_box.x < s1 => {
+                                    inline_box.x + (s1 - s0)
+                                }
+                                Some((s0, s1)) if !rtl && inline_box.x > s0 => {
+                                    inline_box.x - (s1 - s0)
+                                }
+                                _ => inline_box.x,
+                            };
+                            let x1 = x0 + inline_box.width;
                             // acrender: the element's own edges hold its margins too, on the outside,
                             // and no fragment covers those
                             match edge.filter(|_| id == self.id && hyphen.is_none()) {

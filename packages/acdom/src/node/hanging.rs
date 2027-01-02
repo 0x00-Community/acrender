@@ -1,6 +1,9 @@
 //! acrender: the white space a line ends with, which hangs past the line's end edge
 
+use parley::layout::BreakReason;
 use parley::{Brush, Cluster, Line, PositionedLayoutItem};
+
+use super::InlineEdge;
 
 /// How much apart (layout units) two places on a line are the same: what a line has is added up in more
 /// than one order
@@ -36,6 +39,56 @@ pub fn hanging_white_space<B: Brush>(line: &Line<'_, B>, rtl: bool) -> Option<(f
         true => (left, left + hanging),
         false => (right - hanging, right),
     })
+}
+
+/// acrender: where on `line` the collapsible white space is that it would end with were it not for the
+/// edges of inline elements behind it (`<b style="padding: 0 4px">word </b>`). Parley lets nothing hang
+/// there, Chrome takes the space out all the same and moves the edges up to the word. Only on a line
+/// the text is broken at: elsewhere the space is not in the text. `preserves` is as for [`is_taken_out`]
+pub(crate) fn white_space_before_edges<B: Brush>(
+    line: &Line<'_, B>,
+    rtl: bool,
+    preserves: impl FnOnce(&B) -> bool,
+) -> Option<(f32, f32)> {
+    if !matches!(
+        line.break_reason(),
+        BreakReason::Regular | BreakReason::Emergency
+    ) {
+        return None;
+    }
+    let mut items: Vec<_> = line.items().collect();
+    if !rtl {
+        items.reverse();
+    }
+    let (mut run, mut edges) = (None, false);
+    for item in items {
+        match item {
+            PositionedLayoutItem::GlyphRun(glyphs) => {
+                run = Some(glyphs);
+                break;
+            }
+            PositionedLayoutItem::InlineBox(ibox)
+                if InlineEdge::of(ibox.id).is_some()
+                    && InlineEdge::hyphen_of(ibox.id).is_none() =>
+            {
+                edges = true;
+            }
+            PositionedLayoutItem::InlineBox(_) => return None,
+        }
+    }
+    let run = run.filter(|_| edges)?;
+    let space = run.run().clusters().last()?;
+    // (a no-break space has two bytes)
+    if !space.is_space_or_nbsp() || space.text_range().len() != 1 {
+        return None;
+    }
+    let x0 = space.visual_offset()?;
+    let x1 = x0 + space.advance();
+    let is_at_the_end = match rtl {
+        true => (x0 - run.offset()).abs() < SAME,
+        false => (x1 - run.offset() - run.advance()).abs() < SAME,
+    };
+    (is_at_the_end && !preserves(&space.style().brush)).then_some((x0, x1))
 }
 
 /// How long the text is that `line` has behind its last character of three bytes, as an ideographic
@@ -168,5 +221,15 @@ mod tests {
         assert_eq!(rects("direction: rtl", wide), [(-40.0, 0.0)]);
         // a space alone is taken out
         assert_eq!(rects("", "<b>国国国 </b>国"), [(0.0, 60.0)]);
+    }
+
+    #[test]
+    fn the_edges_of_an_element_are_at_its_last_word_at_the_end_of_a_line() {
+        let css = "b { padding: 0 3px 0 2px; margin: 0 5px }";
+        let css = format!("}} {css} p {{");
+        assert_eq!(rects(&css, "国<b>国 </b>国国"), [(25.0, 50.0)]);
+        // all of it, and what an element holds
+        assert_eq!(rects(&css, "国国<b> </b>国"), [(45.0, 50.0)]);
+        assert_eq!(rects(&css, "国<b><i>国 </i></b>国国"), [(25.0, 50.0)]);
     }
 }
