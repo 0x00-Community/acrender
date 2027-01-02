@@ -242,10 +242,13 @@ pub(crate) fn create_select(doc: &mut BaseDocument, select: NodeId) {
             (inset, font.spacing.max(min_row) + zoom)
         }
         (false, true) => {
+            // (whole device pixels, and the arrow is never smaller)
+            let of_device = zoom * scale;
+            let whole = |px: f32| (px + 1e-4).floor() / scale;
             let inset = SelectInset {
-                start: 4.0 * zoom,
-                end: (1.0 + ARROW) * zoom,
-                block: zoom,
+                start: whole(4.0 * of_device),
+                end: whole(of_device + ARROW * of_device.max(1.0)),
+                block: whole(of_device),
             };
             (inset, row_height)
         }

@@ -1797,7 +1797,7 @@ pub(crate) fn sized_by_content(node: &Node) -> bool {
 
 /// acrender: the room a `<textarea>` keeps beside its text for a scrollbar when it may scroll in
 /// its block direction (Chrome's `TextAreaIntrinsicInlineSize`, which counts its theme's
-/// scrollbar thickness even where scrollbars overlay the content) (CSS px)
+/// scrollbar thickness even where scrollbars overlay the content) (CSS px; the same at every zoom)
 fn textarea_scrollbar_gutter(node: &Node) -> f32 {
     use acss::properties::keywords::{Overflow, ScrollbarWidth};
     // acrender: Chrome's macOS scrollbar theme is 16px thick (thin 14px); Aura's is 15px (thin
@@ -1823,12 +1823,11 @@ fn textarea_scrollbar_gutter(node: &Node) -> f32 {
     ) {
         return 0.0;
     }
-    let thickness = match *g.scrollbar_width() {
-        ScrollbarWidth::None => return 0.0,
+    match *g.scrollbar_width() {
+        ScrollbarWidth::None => 0.0,
         ScrollbarWidth::Thin => THICKNESS[1],
         _ => THICKNESS[0],
-    };
-    thickness * style.effective_zoom()
+    }
 }
 
 /// acrender: how high a line of the font of the text field `node` is, in CSS px
@@ -2497,6 +2496,31 @@ mod form_control_tests {
             (0.0, 3.0 * (18.0 + 1.0)),
             "an empty list box: no padding, three default rows"
         );
+    }
+
+    /// Chrome 159: the padding of a drop-down box is whole pixels, and the room for its arrow is
+    /// never less than that at 1x
+    #[test]
+    fn the_padding_of_a_zoomed_select_is_whole_pixels() {
+        let more = |zoom: f32| {
+            let doc = load(&format!(
+                "<style>select {{ font: 16px monospace; padding: 0; border: 0; zoom: {zoom} }}</style>\
+                 <select id=d><option>abc</option></select>\
+                 <select id=n style='appearance: none'><option>abc</option></select>"
+            ));
+            let of = |id| (content_width(&doc, id), content_height(&doc, id));
+            let (native, plain) = (of("d"), of("n"));
+            (native.0 - plain.0, native.1 - plain.1)
+        };
+        let widths = match cfg!(target_os = "macos") {
+            true => [12.0, 13.0, 14.0, 16.0, 18.0, 24.0, 29.0, 32.0],
+            false => [16.0, 17.0, 18.0, 20.0, 23.0, 30.0, 37.0, 40.0],
+        };
+        let zooms = [0.4, 0.6, 0.8, 1.0, 1.2, 1.5, 1.9, 2.0];
+        let heights = [0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 2.0, 4.0];
+        for (zoom, (width, height)) in zooms.into_iter().zip(widths.into_iter().zip(heights)) {
+            assert_eq!(more(zoom), (width, height), "{zoom}");
+        }
     }
 
     /// acrender: as in Chrome and Firefox, a search field's width is its border box's, a text
