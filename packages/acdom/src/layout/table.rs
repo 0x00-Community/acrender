@@ -1101,6 +1101,15 @@ fn kept_columns(cells: &[TableCell], sizes: &[WidthSpec], count: u16) -> Vec<boo
     kept
 }
 
+/// acrender: where a cell of `span` columns from `column` on is in the grid
+fn grid_columns(column: u16, span: u16) -> taffy::Line<taffy::GridPlacement<String>> {
+    taffy::Line {
+        start: i16::try_from(u32::from(column) + 1)
+            .map_or_else(|_| style_helpers::auto(), style_helpers::line),
+        end: style_helpers::span(span),
+    }
+}
+
 /// acrender: leaves out the columns without a width in which no cell starts. They take no width
 /// and no spacing
 /// (css-tables-3 "track merging", as Chrome does it). Gives how many are left before each, and in
@@ -1132,7 +1141,7 @@ fn merge_columns(
             before[columns.start],
             before[columns.end] - before[columns.start],
         );
-        cell.style.grid_column.end = style_helpers::span(cell.column_span);
+        cell.style.grid_column = grid_columns(cell.column, cell.column_span);
     }
     let mut of_column = kept.iter();
     columns.retain(|_| of_column.next().copied().unwrap_or(false));
@@ -1887,11 +1896,7 @@ fn collect_table_cells(
 
             // In the first free column, also where it reaches over one that a cell of an earlier row
             // takes (<https://html.spec.whatwg.org/#algorithm-for-processing-rows>)
-            style.grid_column = taffy::Line {
-                start: i16::try_from(col + 1)
-                    .map_or_else(|_| style_helpers::auto(), style_helpers::line),
-                end: style_helpers::span(colspan),
-            };
+            style.grid_column = grid_columns(col, colspan);
             style.grid_row = taffy::Line {
                 start: style_helpers::line(*row as i16),
                 end: style_helpers::span(rowspan),
@@ -3871,6 +3876,31 @@ td,th{width:20px;height:20px;padding:0} .a{position:absolute}</style>
         assert_eq!(rect(&doc, "b"), (10.0, 0.0, 10.0, 20.0));
         assert_eq!(rect(&doc, "c"), (0.0, 10.0, 30.0, 10.0));
         assert_eq!(rect(&doc, "e"), (30.0, 10.0, 10.0, 10.0));
+        // (also where a column no cell starts in is left out)
+        for (rows, x, width) in [
+            (
+                "<tr><td colspan=3>{}</td></tr><tr><td colspan=3></td><td id=e>{}</td></tr>",
+                10.0,
+                20.0,
+            ),
+            (
+                "<tr><td colspan=2 rowspan=2>{}</td></tr><tr><td id=e>{}</td><td>{}</td></tr>",
+                10.0,
+                30.0,
+            ),
+            (
+                "<tr><td colspan=3>{}</td></tr><tr><td colspan=2></td><td id=e>{}</td></tr>",
+                0.0,
+                10.0,
+            ),
+        ] {
+            let doc = load(&format!(
+                "<!doctype html><style>body{{margin:0}} table{{border-spacing:0}} td{{padding:0}}\
+                 i{{display:block;width:10px;height:10px}}</style><table id=t>{}</table>",
+                rows.replace("{}", "<i></i>")
+            ));
+            assert_eq!((rect(&doc, "e").0, rect(&doc, "t").2), (x, width), "{rows}");
+        }
     }
 
     /// acrender: a table whose parts are given a style later is laid out as one that had it all
