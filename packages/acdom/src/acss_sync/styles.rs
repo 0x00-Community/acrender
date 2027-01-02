@@ -388,6 +388,12 @@ impl BaseDocument {
             .store(out_of_flow, std::sync::atomic::Ordering::Relaxed);
         if !damage.is_empty() {
             node.insert_damage(damage);
+            let rounded = node.try_layout_data().map(|data| data.between_pixels);
+            if let Some((true, as_turned)) = rounded
+                && node.is_turned() != as_turned
+            {
+                self.rounding_behind = true;
+            }
         }
         if images_changed && new.is_some() {
             self.pending_style_image_nodes.push(node_id);

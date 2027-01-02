@@ -215,6 +215,19 @@ impl Node {
                 .is_some_and(|style| has_transform(&style.groups) || will_be_moved(&style.groups))
     }
 
+    /// Whether its transforms do more than move it: what is between the pixels it starts at is left
+    /// out then, as Blink does, for it cannot be turned with it (`layout::round`)
+    pub(crate) fn is_turned(&self) -> bool {
+        let styled = (self.style()).filter(|style| has_transform(&style.groups));
+        styled
+            .filter(|_| self.is_transformable())
+            .is_some_and(|style| {
+                let own =
+                    crate::acss_to_kurbo::resolve_2d_transform(style, kurbo::Rect::ZERO, None);
+                own.is_some_and(|own| own.as_coeffs()[..4] != [1.0, 0.0, 0.0, 1.0])
+            })
+    }
+
     /// The element around it whose children share its space, if any do: one with
     /// `display: contents` is as good as not there
     fn parent_with_box(&self) -> Option<&Node> {
@@ -617,7 +630,7 @@ impl BaseDocument {
 }
 
 fn size_of(node: &Node, scale: f64) -> (f64, f64) {
-    let size = node.final_layout().size;
+    let size = node.layout_data().exact_size;
     (
         f64::from(size.width) * scale,
         f64::from(size.height) * scale,

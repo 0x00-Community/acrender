@@ -312,6 +312,9 @@ pub struct BaseDocument {
     pub(crate) carried_by_spans: HashMap<NodeId, taffy::Point<f32>>,
     /// acrender: a box scrolls over another area since the last frame (see `layout::reach`)
     pub(crate) scrolled_areas_moved: bool,
+    /// acrender: a box is turned now, or no longer, that is rounded as if it were not (see
+    /// `layout::round`)
+    pub(crate) rounding_behind: bool,
     /// acrender: the out-of-flow boxes in the rows and row groups of the tables with sticky parts,
     /// by the nearest part they are in (laid out against a positioned part but hoisted to the
     /// table, they move with it when it sticks); listed with the sticky boxes after each layout
@@ -723,6 +726,7 @@ impl BaseDocument {
             stuck_lines: HashSet::default(),
             carried_by_spans: HashMap::default(),
             scrolled_areas_moved: false,
+            rounding_behind: false,
             sticky_part_boxes: HashMap::default(),
             sticky_pulls: HashMap::default(),
             scroll_animations: Vec::new(),

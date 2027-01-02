@@ -522,9 +522,13 @@ impl Node {
     }
 
     /// acrender: the box its `transform-origin` and the percentages of its transforms are of
-    /// (`transform-box`), from the top left of its border box, in layout px
+    /// (`transform-box`), from the top left of its border box, in layout px. As in Blink it is not
+    /// rounded to whole pixels, as the painted box is: `translateX(-50%)` of a box 69.3px wide
+    /// moves it by 34.65px
     pub(crate) fn transform_reference(&self) -> kurbo::Rect {
-        self.transform_reference_in(self.final_layout())
+        let mut layout = *self.final_layout();
+        layout.size = self.layout_data().exact_size;
+        self.transform_reference_in(&layout)
     }
 
     pub(crate) fn transform_reference_in(&self, layout: &taffy::Layout) -> kurbo::Rect {

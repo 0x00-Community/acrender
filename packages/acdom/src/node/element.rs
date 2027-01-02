@@ -197,6 +197,12 @@ pub struct LayoutData {
     pub(crate) cell_basis: Option<(taffy::Size<f32>, bool)>,
     pub unrounded_layout: Layout,
     pub final_layout: Layout,
+    /// acrender: the physical size of the box before `final_layout` rounds it to whole pixels, in
+    /// LayoutUnits: what transforms are worked out with
+    pub(crate) exact_size: taffy::Size<f32>,
+    /// acrender: whether the box starts between two pixels, and whether it is rounded as one that
+    /// starts at a whole one, as turned boxes are ([`crate::Node::is_turned`])
+    pub(crate) between_pixels: (bool, bool),
     /// acrender: how far right of the content edge of `final_layout` its text is, in CSS px: what
     /// rounding took from its place across. Blink paints text there and every box on whole pixels;
     /// the lines themselves are on whole pixels too (their baselines are rounded)
@@ -348,6 +354,8 @@ impl LayoutData {
             cell_basis: None,
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
+            exact_size: taffy::Size::ZERO,
+            between_pixels: (false, false),
             text_shift: 0.0,
             text_drop: 0.0,
             scroll_offset: crate::Point::ZERO,

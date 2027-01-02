@@ -21,6 +21,9 @@
 //! box) paints a 2px sliver of its border there. Those are float artifacts and are not followed:
 //! here the far edge lands where the LayoutUnits put it, just short of the container.
 //!
+//! A box whose transforms do more than move it starts at a whole pixel, and so do the sizes and
+//! places in it: Blink leaves out what is between the pixels where it cannot be transformed.
+//!
 //! Known deviation: hit testing reads these snapped boxes where Blink hit-tests its unsnapped
 //! layout, so a point less than half a device pixel past an edge can hit the box beside it.
 //!
@@ -221,6 +224,16 @@ impl LayoutPassState<'_> {
             x: snap.px(x),
             y: snap.px(y),
         };
+        let between = (x, y) != (snap.units(rounded_pos.x), snap.units(rounded_pos.y));
+        let is_turned = between && self.nodes[dom_node_id(node_id)].is_turned();
+        let (pos, x, y) = match is_turned {
+            true => (
+                rounded_pos,
+                snap.units(rounded_pos.x),
+                snap.units(rounded_pos.y),
+            ),
+            false => (pos, x, y),
+        };
         let width = snap.units(pos.x + size.width) - x;
         let height = snap.units(pos.y + size.height) - y;
         let rounded_end = Point {
@@ -329,6 +342,8 @@ impl LayoutPassState<'_> {
         };
         let data = self.nodes[dom_node_id(node_id)].layout_data_mut();
         (data.text_shift, data.text_drop) = (text_shift, text_drop);
+        data.exact_size = size.map(|length| snap.cut(length));
+        data.between_pixels = (between, is_turned);
         (pos, rounded_pos, size)
     }
 
@@ -461,6 +476,42 @@ body{margin:0} div{position:absolute;background:#4a8}
         let mut doc = test_html::load(PAGE, config);
         doc.resolve(0.0);
         doc
+    }
+
+    /// Chrome 159: percentages of transforms are of the size a box has before it is rounded to whole
+    /// pixels, and one that is turned starts at a whole pixel
+    #[test]
+    fn transforms_are_of_the_box_before_it_is_rounded() {
+        let mut doc = test_html::load(
+            "<style>body { margin: 0 } div { position: absolute; top: 0; left: 0.5px; width: 20.5px; height: 10px }</style>\
+             <div id=a style='transform: translateX(-50%)'></div><div id=b style='transform: scale(2)'></div>",
+            DocumentConfig::default(),
+        );
+        doc.resolve(0.0);
+        let at = |doc: &BaseDocument, id: &str| {
+            let node = doc.get_node(doc.get_element_by_id(id).unwrap()).unwrap();
+            let moved = node
+                .transform()
+                .as_ref()
+                .map(|transform| transform.as_coeffs()[4]);
+            let layout = node.final_layout();
+            (layout.location.x, layout.size.width, moved)
+        };
+        assert_eq!(at(&doc, "a"), (1.0, 20.0, Some(-10.25)));
+        assert_eq!(at(&doc, "b"), (1.0, 21.0, Some(-10.25)));
+        for (id, transform, size, moved) in [
+            ("a", "rotate(180deg) translateX(100%)", 21.0, Some(0.0)),
+            ("b", "translateX(100%)", 20.0, Some(20.5)),
+            ("b", "none", 20.0, None),
+        ] {
+            let node = doc.get_element_by_id(id).unwrap();
+            doc.mutate()
+                .set_style_property(node, "transform", transform);
+            doc.resolve(0.0);
+            let (left, width, by) = at(&doc, id);
+            assert_eq!((left, width), (1.0, size), "{transform}");
+            assert_eq!(by.map(|by| (by * 1e3).round() / 1e3), moved, "{transform}");
+        }
     }
 
     #[test]

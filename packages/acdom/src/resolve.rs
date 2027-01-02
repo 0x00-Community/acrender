@@ -322,7 +322,7 @@ impl BaseDocument {
                 .try_layout_data_mut()
                 .is_none_or(|data| data.cache.is_empty());
         self.laid_out_viewport = Some(viewport);
-        needed || self.anchors_moved(root_damage)
+        needed || self.rounding_behind || self.anchors_moved(root_damage)
     }
 
     /// The transforms, overflow and ink overflow (`Node::ink_overflow`) of the boxes with overflow
@@ -840,6 +840,7 @@ impl BaseDocument {
         // println!("\n\nRESOLVE LAYOUT\n===========\n");
 
         self.acss_layout_begins();
+        self.rounding_behind = false;
         self.lift_sticky_offsets();
         self.layout_pass_begins();
         let mut state = LayoutPassState::new(self);
