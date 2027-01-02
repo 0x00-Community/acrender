@@ -20,7 +20,7 @@
 //! Not done: vertical writing modes (the legend is laid out as ordinary content there), and the legend
 //! staying where it is when the fieldset is scrolled.
 
-use acss::properties::keywords::{Direction, Float, Position};
+use acss::properties::keywords::{Direction, Float, Position, TextAlign};
 use markup5ever::local_name;
 
 use crate::layout::display::{DisplayInside, DisplayOutside};
@@ -208,11 +208,17 @@ impl LayoutPassState<'_> {
     }
 
     /// The part of the free room that is on the left of a legend without `auto` margins: what its
-    /// `justify-self` says, else the room is at the end of the line
+    /// `justify-self` says, else its own `text-align` when that names a side or the middle (as in
+    /// Chrome), else the room is at the end of the line
     fn legend_shift(&self, fieldset: crate::NodeId, legend: crate::NodeId) -> f32 {
-        let align = self.nodes[legend]
-            .style()
-            .map_or("auto", |s| s.groups.justify_self().value);
+        let align = self.nodes[legend].style().map_or("auto", |s| {
+            match (s.groups.justify_self().value, *s.groups.text_align()) {
+                ("auto" | "normal" | "stretch", TextAlign::Left) => "left",
+                ("auto" | "normal" | "stretch", TextAlign::Center) => "center",
+                ("auto" | "normal" | "stretch", TextAlign::Right) => "right",
+                (own, _) => own,
+            }
+        });
         let on_the_right = match align {
             "center" | "anchor-center" | "legacy center" => return 0.5,
             "left" | "legacy left" => false,
@@ -451,6 +457,13 @@ mod tests {
             ("", "align=center", middle),
             ("", "align=justify", left),
             ("", "style='justify-self: end'", right),
+            ("style='text-align: center'", "", middle),
+            ("dir=rtl", "style='text-align: left'", left),
+            ("", "style='text-align: right'", right),
+            ("", "style='text-align: end'", left),
+            ("style='text-align: -webkit-center'", "", left),
+            ("", "align=left style='text-align: center'", left),
+            ("", "style='margin: 0 20px; text-align: center'", middle),
             ("dir=rtl", "style='justify-self: end'", left),
             ("", "dir=rtl style='justify-self: self-start'", right),
             ("", "style='margin: 0 auto; justify-self: end'", middle),
