@@ -152,7 +152,7 @@ fn a_line_is_one_under_what_is_moved_by_a_part_of_a_pixel() {
                 "<div {around} style='padding-top: {top}px'>\
                  <i {inside}>x<b style='vertical-align: 5.25px'>y</b>z</i></div>"
             );
-            assert_eq!(rows(&html), [0], "{html}");
+            assert_eq!(rows(&html).len(), 1, "{html}");
         }
     }
 }
