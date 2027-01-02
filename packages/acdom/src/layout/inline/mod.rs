@@ -1574,7 +1574,7 @@ mod tests {
         for style in ["float: right", "position: absolute", "position: fixed"] {
             assert_eq!(height(&format!("abc<br style='{style}'>abc")), 40.0);
             assert_eq!(height(&format!("<br style='{style}'>")), 20.0);
-            assert_eq!(height(&format!("<wbr style='{style}'>")), 0.0);
+            assert_eq!(height(&format!("<wbr style='{style}'>")), 20.0);
             assert_eq!(height(&format!("abc<wbr style='{style}'>abc")), 20.0);
             let between = format!("<p style='margin: 0'>a</p><br style='{style}'>");
             assert_eq!(
@@ -1582,6 +1582,29 @@ mod tests {
                 60.0
             );
         }
+    }
+
+    /// A `<wbr>` makes a line by itself and is otherwise nothing there, as in Chrome 159
+    #[test]
+    fn a_break_opportunity_is_as_high_as_its_root() {
+        let height = |content: &str| {
+            let (all, _) = bounds(&format!(
+                "<div id=s style='line-height: 20px'>{content}</div>"
+            ));
+            all[0][3]
+        };
+        for content in [
+            "<wbr>",
+            "<b><wbr></b>",
+            "<wbr> <wbr>",
+            "<wbr><br>",
+            "<wbr style='font-size: 40px; line-height: 50px'>a",
+            "<wbr style='font-size: 40px; line-height: 50px'>",
+        ] {
+            assert_eq!(height(content), 20.0, "{content}");
+        }
+        assert_eq!(height("<wbr hidden>"), 0.0);
+        assert_eq!(height("<wbr><div>x</div>"), 40.0);
     }
 
     #[test]

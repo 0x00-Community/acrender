@@ -296,6 +296,24 @@ pub(super) fn makes_line((nodes, root): (&NodeTree, NodeId), node: &Node) -> boo
     false
 }
 
+/// Whether a `<wbr>` is in the lines of `root`, which makes a line by itself as in Chrome
+pub(super) fn has_break_opportunity(nodes: &NodeTree, root: NodeId) -> bool {
+    let mut inside = vec![root];
+    while let Some(node) = inside.pop().and_then(|node| nodes.get(node)) {
+        let is_root = node.id == root;
+        let name = node.element_data().map(|element| &*element.name.local);
+        if !is_root && name == Some("wbr") && node.is_line_break() {
+            let shown = (node.display_style()).is_some_and(Display::is_inline_flow);
+            if shown {
+                return true;
+            }
+        } else if is_root || matches!(Content::of(nodes, node), Content::Inside) {
+            inside.extend(nodes.inline_content(root, node));
+        }
+    }
+    false
+}
+
 /// Whether the first that `visits` have on a line is content or, `false`, a forced break
 fn first_content(
     (nodes, root): (&NodeTree, NodeId),

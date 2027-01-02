@@ -776,8 +776,9 @@ fn build_with_marks(
     text_layout.rtl_edges = levels.and_then(|levels| levels.rtl_edges(boxes()));
 
     // acrender: see `TextLayout::empty_line`
-    let empty_line =
-        text_layout.text.is_empty() && holds_line_when_empty(nodes, inline_context_root_node_id);
+    let empty_line = text_layout.text.is_empty()
+        && (holds_line_when_empty(nodes, inline_context_root_node_id)
+            || super::line_ends::has_break_opportunity(nodes, inline_context_root_node_id));
     text_layout.empty_line = empty_line.then(|| {
         let builder = layout_ctx.tree_builder(font_ctx, scale, true, &parley_style);
         let mut layout = builder.build().0;
@@ -1175,12 +1176,13 @@ fn build_with_marks(
                                 let edges = end_edges(nodes, &pending);
                                 let step = Step::Break(Some(node_id));
                                 pending.insert(pending.len() - edges, step);
+                            } else if *tag_name == local_name!("wbr") {
+                                // acrender: only a place where a line may end: it has no fragment,
+                                // and its own font counts for nothing, as in Chrome
+                                breaks.chance(len_with_space(builder));
+                                line_ends.added_break_opportunity();
                             } else {
                                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                                if *tag_name == local_name!("wbr") {
-                                    breaks.chance(len_with_space(builder));
-                                    line_ends.added_break_opportunity();
-                                }
                                 let inside = || nodes.inline_content(root, node).into_iter();
                                 let (starts, ends) = nodes.inline_ends(root, node_id);
                                 let in_bidi = (node.style())
