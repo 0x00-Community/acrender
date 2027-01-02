@@ -2,7 +2,7 @@ use crate::traits::node_id::NodeId;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use acss::ComputedStyle;
-use acss::properties::keywords::{BorderCollapse, Position, TableLayout, Visibility};
+use acss::properties::keywords::{BorderCollapse, TableLayout, Visibility};
 use acss_taffy::Frame as WritingMode;
 use atomic_refcell::AtomicRefCell;
 use markup5ever::local_name;
@@ -50,9 +50,6 @@ struct PlacedCells {
 pub struct TableContext {
     pub style: taffy::Style<String>,
     pub cells: Vec<TableCell>,
-    /// Absolutely positioned descendants of the table's row groups and rows (and of the
-    /// table itself). They take no part in the table grid.
-    pub oof_children: Vec<(NodeId, taffy::Position)>,
     /// acrender: the captions, and what they take above and below the grid as last laid out
     pub captions: Vec<NodeId>,
     pub(crate) caption_sizes: std::cell::Cell<super::caption::Captions>,
@@ -186,7 +183,7 @@ impl TableContext {
 
     /// acrender: whether nothing is laid out in the table
     pub(super) fn is_empty(&self) -> bool {
-        self.cells.is_empty() && self.captions.is_empty() && self.oof_children.is_empty()
+        self.cells.is_empty() && self.captions.is_empty()
     }
 
     /// acrender: the cell `id` of the table, if it is one
@@ -673,7 +670,7 @@ impl ColumnCursor {
         }
         let until = self.rows + u32::from(rowspan);
         for occupied in &mut self.occupied_until[self.col as usize..end as usize] {
-            *occupied = until;
+            *occupied = until.max(*occupied);
         }
         self.col = end;
         self.num_columns = self.num_columns.max(end);
@@ -813,8 +810,6 @@ pub(crate) fn build_table_context(
     anonymous: &mut ThinVec<NodeId>,
 ) -> (TableContext, Vec<NodeId>) {
     let mut cells: Vec<TableCell> = Vec::new();
-    // (each with how many cells are before it)
-    let mut oof_children: Vec<(usize, NodeId, taffy::Position)> = Vec::new();
     let mut rows: Vec<TableRow> = Vec::new();
     let mut row = 0u16;
     let mut cursor = ColumnCursor::default();
@@ -829,12 +824,7 @@ pub(crate) fn build_table_context(
     let flags = doc.nodes[table_root_node_id].layout_flags();
     let mut style = table_taffy_style(&table_style, flags, &calcs, wm);
     style.item_is_table = true;
-    // Use `dense` row-flow so that each cell scans the row from its
-    // leftmost column for the first free track. Without `dense`,
-    // `place_definite_secondary_axis_item` keeps a per-item secondary
-    // cursor across rows, which means cells in later rows do not
-    // backfill columns freed up by rowspan cells from earlier rows.
-    style.grid_auto_flow = taffy::GridAutoFlow::RowDense;
+    style.grid_auto_flow = taffy::GridAutoFlow::Row;
     style.grid_auto_columns = Vec::new();
     style.grid_auto_rows = Vec::new();
 
@@ -908,7 +898,6 @@ pub(crate) fn build_table_context(
                 &mut row,
                 &mut cursor,
                 &mut cells,
-                &mut oof_children,
                 &mut rows,
                 &mut sections,
                 anonymous,
@@ -1070,23 +1059,12 @@ pub(crate) fn build_table_context(
     let index = TableIndex::new(&rows, &cells);
     // acrender: in the order of the document, in which the layers among them paint
     let mut layout_children: Vec<NodeId> = captions.clone();
-    let mut boxes = oof_children.iter().peekable();
-    for (index, cell) in cells.iter().enumerate() {
-        while let Some((_, node, _)) = boxes.next_if(|(before, ..)| *before <= index) {
-            layout_children.push(*node);
-        }
-        layout_children.push(cell.node_id);
-    }
-    layout_children.extend(boxes.map(|(_, node, _)| *node));
-    let oof_children = (oof_children.into_iter())
-        .map(|(_, node, position)| (node, position))
-        .collect();
+    layout_children.extend(cells.iter().map(|cell| cell.node_id));
 
     (
         TableContext {
             style,
             cells,
-            oof_children,
             captions,
             caption_sizes: std::cell::Cell::default(),
             rows,
@@ -1566,31 +1544,6 @@ impl LayoutPassState<'_> {
             for (part, layout) in parts.into_iter().chain(columns) {
                 *self.nodes[part].unrounded_layout_mut() = layout;
             }
-
-            // Absolutely positioned children take no part in the table grid. Their static position
-            // is the top-left of the table's content box.
-            let style = &context.style;
-            let parent_width = inputs.parent_size.width;
-            let padding = style
-                .padding
-                .resolve_or_zero(parent_width, resolve_calc_value);
-            let border = style
-                .border
-                .resolve_or_zero(parent_width, resolve_calc_value);
-            let static_position = taffy::Point {
-                x: padding.left + border.left,
-                y: padding.top + border.top + below,
-            }
-            .map(|pos| taffy::AxisStaticPosition::from_edge(pos, taffy::AxisStaticEdge::Start));
-            let in_flow_count = context.cells.len();
-            for (index, (child, position)) in context.oof_children.iter().enumerate() {
-                output.oof_candidates.push(taffy::OofCandidate {
-                    node: crate::taffy_node_id(*child),
-                    order: (in_flow_count + index) as u32,
-                    position: *position,
-                    static_position,
-                });
-            }
         }
 
         // acrender: the outer halves of collapsed borders are part of what the table scrolls over
@@ -1777,7 +1730,6 @@ fn collect_table_cells(
     row: &mut u16,
     cursor: &mut ColumnCursor,
     cells: &mut Vec<TableCell>,
-    oof_children: &mut Vec<(usize, NodeId, taffy::Position)>,
     rows: &mut Vec<TableRow>,
     sections: &mut Vec<TableSection>,
     anonymous: &mut ThinVec<NodeId>,
@@ -1799,17 +1751,9 @@ fn collect_table_cells(
         return;
     }
 
-    // Absolutely positioned boxes are out-of-flow: they are laid out by their containing
-    // block rather than as part of the table grid.
     let Some(node_style) = node.style().cloned() else {
         return;
     };
-    let position = *node_style.groups.position();
-    if matches!(position, Position::Absolute | Position::Fixed) {
-        let position = acss_taffy::convert::position(position);
-        oof_children.push((cells.len(), node_id, position));
-        return;
-    }
 
     match display.inside() {
         DisplayInside::TableRowGroup
@@ -1836,7 +1780,6 @@ fn collect_table_cells(
                             row,
                             cursor,
                             cells,
-                            oof_children,
                             rows,
                             sections,
                             anonymous,
@@ -1895,7 +1838,6 @@ fn collect_table_cells(
                             row,
                             cursor,
                             cells,
-                            oof_children,
                             rows,
                             sections,
                             anonymous,
@@ -1943,13 +1885,11 @@ fn collect_table_cells(
             // The margin properties do not apply to table-internal elements
             style.margin = taffy::Rect::ZERO.map(style_helpers::length);
 
-            // Let Taffy auto-place the column. Combined with
-            // `grid_auto_flow: RowDense` set on the table root, each cell
-            // scans from the first track in its row for a free position,
-            // which makes cells automatically skip columns occupied by
-            // rowspan cells from earlier rows.
+            // In the first free column, also where it reaches over one that a cell of an earlier row
+            // takes (<https://html.spec.whatwg.org/#algorithm-for-processing-rows>)
             style.grid_column = taffy::Line {
-                start: style_helpers::auto(),
+                start: i16::try_from(col + 1)
+                    .map_or_else(|_| style_helpers::auto(), style_helpers::line),
                 end: style_helpers::span(colspan),
             };
             style.grid_row = taffy::Line {
@@ -2122,8 +2062,8 @@ fn tabular_children(doc: &mut BaseDocument, container_id: NodeId, out: &mut Vec<
 }
 
 /// acrender: `container_id`'s children as a `level` box of a table holds them after the table fixup
-/// (CSS Tables 3 §3.3, CSS 2.1 §17.2.1). Proper children and out-of-flow children stay; each run of
-/// other children (with the white space between them) is wrapped in an anonymous row (in a table or
+/// (CSS Tables 3 §3.3, CSS 2.1 §17.2.1). Proper children stay; each run of other children, floating and
+/// positioned ones too (with the white space between them), is wrapped in an anonymous row (in a table or
 /// row group) or cell (in a row), which is pushed to `anonymous`. White space outside a run
 /// generates no box. An anonymous box inherits from the box whose children it wraps, the nearest
 /// box that is not an anonymous table box.
@@ -2155,10 +2095,6 @@ fn fixed_up_children(
             if run.is_some() {
                 white_space.push(child_id);
             }
-            continue;
-        }
-        if child.is_out_of_flow() {
-            boxes.push(child_id);
             continue;
         }
         if child
@@ -3892,6 +3828,49 @@ td,th{width:20px;height:20px;padding:0} .a{position:absolute}</style>
             (hit(5.0), hit(25.0)),
             (by_id(&doc, "in"), by_id(&doc, "out"))
         );
+    }
+
+    /// acrender: a cell, row or group out of the flow leaves the empty cell Chrome puts it in, one
+    /// for all that are next to each other
+    #[test]
+    fn what_is_out_of_the_flow_of_a_table_leaves_an_empty_cell() {
+        let width = |content: &str| {
+            let doc = load(&format!(
+                "<!doctype html><style>body{{margin:0}} table{{border-spacing:2px}} td{{padding:1px}}\
+                 i{{display:block;width:10px;height:10px}} .o{{position:absolute}}</style>\
+                 <table id=t>{content}</table>"
+            ));
+            let (.., width, height) = rect(&doc, "t");
+            (width, height)
+        };
+        let (cell, out) = ("<td><i></i></td>", "<td class=o><i></i></td>");
+        assert_eq!(width(&format!("<tr>{cell}</tr>")), (16.0, 16.0));
+        for row in [
+            format!("{out}{cell}"),
+            format!("{cell}{out}"),
+            format!("{out}{out}{cell}"),
+        ] {
+            assert_eq!(width(&format!("<tr>{row}</tr>")), (18.0, 16.0), "{row}");
+        }
+        assert_eq!(width(&format!("<tr>{cell}{out}{cell}</tr>")), (32.0, 16.0));
+        assert_eq!(width(&format!("<tr>{out}</tr>")), (4.0, 4.0));
+        assert_eq!(width(&format!("<tr class=o>{cell}</tr>")), (4.0, 4.0));
+    }
+
+    /// acrender: a cell of several columns goes over a column that a cell of an earlier row holds,
+    /// as HTML has it
+    #[test]
+    fn a_cell_of_several_columns_meets_one_of_several_rows() {
+        let doc = load(
+            "<!doctype html><style>body{margin:0} table{border-spacing:0} td{padding:0}\
+             i{display:block;width:10px;height:10px}</style>\
+             <table id=t><tr><td><i></i></td><td id=b rowspan=2><i></i></td><td><i></i></td></tr>\
+             <tr><td id=c colspan=3><i></i></td><td id=e><i></i></td></tr></table>",
+        );
+        assert_eq!(rect(&doc, "t"), (0.0, 0.0, 40.0, 20.0));
+        assert_eq!(rect(&doc, "b"), (10.0, 0.0, 10.0, 20.0));
+        assert_eq!(rect(&doc, "c"), (0.0, 10.0, 30.0, 10.0));
+        assert_eq!(rect(&doc, "e"), (30.0, 10.0, 10.0, 10.0));
     }
 
     /// acrender: a table whose parts are given a style later is laid out as one that had it all
